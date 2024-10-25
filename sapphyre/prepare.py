@@ -38,8 +38,8 @@ def truncate_taxa(taxa: str, extension=None) -> str:
     Returns the string + suffix to check for name matches.
     """
 
-    result = taxa.replace("_001", "")
-    m = re.search(r"(_\d{1,2}.fa)|(_R\d{1,2}.fa)|(_I\d{1,2}.fa)|(_part\d{1,2}.fa)", result + extension)
+    result = taxa#.rstrip("_001")
+    m = re.search(r"(_\d{1,2}.fa)|(_R\d{1,2}.fa)|(_I\d{1,2}.fa)|(_part\d{1,2}.fa)|(_L00\d{1,2}.fa)", result + extension)
 
     if m:
         tail_length = m.end() - m.start() - len(extension)
@@ -75,7 +75,9 @@ def group_taxa_in_glob(
         file_suffix_allowed = any(suff in file_name for suff in ALLOWED_FILETYPES)
 
         if file_is_file and file_suffix_allowed:
-            taxa = f.stem.split(".")[0]
+            taxa = f.stem
+            for file_type in ALLOWED_FILETYPES:
+                taxa.rstrip(file_type)
             formatted_taxa = truncate_taxa(taxa, extension=".fa")
 
             taxa_runs.setdefault(formatted_taxa, [])
