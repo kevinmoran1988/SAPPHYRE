@@ -138,11 +138,15 @@ def cluster_ids(ids, max_id_distance, max_gap, ref_coords, req_seq_coverage = 0.
                                 abs(rec.end - next_rec.end)
                             )
                             
-                            next_direction = determine_direction(next_rec.start, next_rec.end, rec.start, rec.end, current_direction)
+                            if "_A" in rec.node or "_B" in rec.node:
+                                next_direction = current_direction
+                                passed = True
+                            else:
+                                next_direction = determine_direction(next_rec.start, next_rec.end, rec.start, rec.end, current_direction)
 
 
-                            if next_direction and passed_direction and next_direction != passed_direction and next_distance < passed_id_distance and next_amount < passed_distance:
-                                passed = False
+                                if next_direction and passed_direction and next_direction != passed_direction and next_distance < passed_id_distance and next_amount < passed_distance:
+                                    passed = False
                     
             if passed:
                 current_cluster.append(rec)

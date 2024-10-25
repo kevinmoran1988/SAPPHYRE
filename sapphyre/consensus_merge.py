@@ -10,14 +10,13 @@ from os import mkdir, path, listdir
 from shutil import rmtree
 from typing import Any
 
-from msgspec import Struct
+from msgspec import Struct, json
 from sapphyre_tools import find_index_pair, get_overlap
 from .directional_cluster import cluster_ids, quick_rec
 from wrap_rocks import RocksDB
 
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import parseFasta, printv, writeFasta
-
 def get_IUPAC(combination_set):
     combinations = {
         "A":"A",
@@ -89,6 +88,9 @@ class Node(Struct):
     count: int
     start: int
     end: int
+    
+    def clone(self):
+        return Node(self.header, self.sequence, self.count, self.start, self.end)
 
 def get_header_parts(headers):
     headers.sort()
@@ -242,7 +244,7 @@ class do_gene():
     def __call__(self, *args: Any, **kwds: Any) -> Any:
         return self.do_gene(*args, **kwds)
 
-    def do_gene(self, aa_gene, nt_gene):
+    def do_gene(self, aa_gene, nt_gene, alternate_affected, alternate_sites):
         raw_gene = aa_gene.split('.')[0]
         # print("Doing:",raw_gene)
 
@@ -299,50 +301,76 @@ class do_gene():
             else:
                 aa_overlap_groups = disperse_into_overlap_groups(aa_subset)
 
+            final_aa_overlap_groups = []
             move_record = defaultdict(list)
             for group in aa_overlap_groups:
-                gap_regions = detect_ambig_with_gaps(group)
-                
-                for gap_region, kmers in gap_regions:
-                    for i in range(len(kmers)-1, -1, -1):
-                        if i - 1 < 0:
-                            continue
+                # Generate seperate isoforms
+                this_has_isoform = any(node.header in alternate_affected for node in group)
+                isoform_groups = [group]
+                if this_has_isoform:
+                    isoform_groups = []
+                    # Generate the two groups
+                    other_sequences = [node for node in group if node.header not in alternate_affected]
+                    isoform_sequences = [node for node in group if node.header in alternate_affected]
+                    
+                    for parent in alternate_sites:
+                        parent_node = [node for node in isoform_sequences if node.header == parent]
+                        if parent_node:
+                            parent_node = parent_node[0].clone()
+                            children = [node.clone() for node in isoform_sequences if node.header in alternate_sites[parent]]
+                            this_group = [parent_node] + children + [i.clone() for i in other_sequences]
+                            this_group.sort(key=lambda x: x.start)
+                            isoform_groups.append(this_group)
+                        
+                for i, group in enumerate(isoform_groups):
+                    if len(isoform_groups) > 1:
+                        final_aa_overlap_groups.append((group, f"_Isoform{i+1}"))
+                    else:
+                        final_aa_overlap_groups.append((group, ""))
 
-                        kmer_right_start, kmer_right_end = kmers[i]
-                        kmer_left_start, kmer_left_end = kmers[i-1]
+                for isoform_group in isoform_groups:
+                    gap_regions = detect_ambig_with_gaps(isoform_group)
+                    
+                    for gap_region, kmers in gap_regions:
+                        for i in range(len(kmers)-1, -1, -1):
+                            if i - 1 < 0:
+                                continue
 
-                        kmer_left_distance = kmer_left_end - kmer_left_start
-                        kmer_right_distance = kmer_right_end - kmer_right_start
+                            kmer_right_start, kmer_right_end = kmers[i]
+                            kmer_left_start, kmer_left_end = kmers[i-1]
 
-                        if kmer_left_distance != kmer_right_distance:
-                            continue
+                            kmer_left_distance = kmer_left_end - kmer_left_start
+                            kmer_right_distance = kmer_right_end - kmer_right_start
 
-                        # If sequence has overlap with the gap_region generate a flex consensus using left kmer and check if right kmers merge
-                        left_consensus = set()
-                        check_again_for_right = []
-                        for i, node in enumerate(group):
-                            if get_overlap(node.start, node.end, gap_region[0], gap_region[1], 0) is not None:
-                                kmer = node.sequence[kmer_left_start:kmer_left_end + 1].replace("-", "")
-                                if kmer:
-                                    left_consensus.add(kmer)
-                                else:
-                                    check_again_for_right.append(i)
+                            if kmer_left_distance != kmer_right_distance:
+                                continue
 
-                        for i in check_again_for_right:
-                            node = group[i]
-                            
-                            right_kmer = node.sequence[kmer_right_start:kmer_right_end + 1].replace("-", "")
-                            if right_kmer in left_consensus:
+                            # If sequence has overlap with the gap_region generate a flex consensus using left kmer and check if right kmers merge
+                            left_consensus = set()
+                            check_again_for_right = []
+                            for i, node in enumerate(isoform_group):
+                                if get_overlap(node.start, node.end, gap_region[0], gap_region[1], 0) is not None:
+                                    kmer = node.sequence[kmer_left_start:kmer_left_end + 1].replace("-", "")
+                                    if kmer:
+                                        left_consensus.add(kmer)
+                                    else:
+                                        check_again_for_right.append(i)
 
-                                this_sequence = list(node.sequence)
+                            for i in check_again_for_right:
+                                node = isoform_group[i]
+                                
+                                right_kmer = node.sequence[kmer_right_start:kmer_right_end + 1].replace("-", "")
+                                if right_kmer in left_consensus:
 
-                                for x, i in zip(range(kmer_right_start, kmer_right_end+1), range(kmer_left_start, kmer_left_end+1)):
-                                    this_sequence[i] = this_sequence[x]
-                                    this_sequence[x] = "-"
-                                    move_record[node.header].append((i,x))
-                            
-                                node.sequence = "".join(this_sequence)
-                                node.start, node.end = find_index_pair(node.sequence, "-")
+                                    this_sequence = list(node.sequence)
+
+                                    for x, i in zip(range(kmer_right_start, kmer_right_end+1), range(kmer_left_start, kmer_left_end+1)):
+                                        this_sequence[i] = this_sequence[x]
+                                        this_sequence[x] = "-"
+                                        move_record[node.header].append((i,x))
+                                
+                                    node.sequence = "".join(this_sequence)
+                                    node.start, node.end = find_index_pair(node.sequence, "-")
 
             candidates_subset = [node for node in candidates if (cluster_set is None or node.header.split("|")[3] in cluster_set)]
             
@@ -372,14 +400,39 @@ class do_gene():
             else:
                 nt_overlap_groups = disperse_into_overlap_groups(candidates_subset)
 
+            final_nt_overlap_groups = []
             for group in nt_overlap_groups:
+                this_has_isoform = any(node.header in alternate_affected for node in group)
+                isoform_groups = [group]
+                if this_has_isoform:
+                    isoform_groups = []
+                    # Generate the two groups
+                    other_sequences = [node for node in group if node.header not in alternate_affected]
+                    isoform_sequences = [node for node in group if node.header in alternate_affected]
+                    
+                    for parent in alternate_sites:
+                        parent_node = [node for node in isoform_sequences if node.header == parent]
+                        if parent_node:
+                            parent_node = parent_node[0].clone()
+                            children = [node.clone() for node in isoform_sequences if node.header in alternate_sites[parent]]
+                            this_group = [parent_node] + children + [i.clone() for i in other_sequences]
+                            this_group.sort(key=lambda x: x.start)
+                            isoform_groups.append(this_group)
+                        
+                for i, group in enumerate(isoform_groups):
+                    if len(isoform_groups) > 1:
+                        final_nt_overlap_groups.append((group, f"_Isoform{i+1}"))
+                    else:
+                        final_nt_overlap_groups.append((group, ""))
+                        
+            for group, tag in final_nt_overlap_groups:
                 new_node, new_ref, old_taxa = get_header_parts([i.header for i in group])
                 if self.is_genome:
-                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}"
+                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}"
                 else:
                     total = sum(node.count for node in group)
 
-                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}|{total}"
+                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{total}"
                 triplets = defaultdict(list)
                 
                 min_start = min(node.start for node in group)
@@ -420,14 +473,14 @@ class do_gene():
                     for node in group:
                         nt_out.append((node.header.split("|")[3], node.sequence))
                         
-            for group in aa_overlap_groups:
+            for group, tag in final_aa_overlap_groups:
                 new_node, new_ref, old_taxa = get_header_parts([i.header for i in group])
                 if self.is_genome:
-                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}"
+                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}"
                 else:
                     total = sum(node.count for node in group)
 
-                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}|{total}"
+                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{total}"
 
                 new_seq = []
                 
@@ -463,6 +516,10 @@ def do_folder(input_folder, args):
     rocksdb_db = RocksDB(str(rocks_db_path))
     is_genome = rocksdb_db.get("get:isgenome")
     is_genome = is_genome == "True"
+    
+    alternate_affected = json.decode(rocksdb_db.get_bytes("get:alternate_affected"), type=dict[str, list[str]])
+    alternate_sites = json.decode(rocksdb_db.get_bytes("get:alternate_sites"), type=dict[str, dict[str, list[str]]]) 
+    
     del rocksdb_db
 
     aa_gene_input = path.join(p_path, "aa")
@@ -487,7 +544,12 @@ def do_folder(input_folder, args):
     for aa_gene in listdir(aa_gene_input):
         nt_gene = make_nt(aa_gene)
         
-        arguments.append((aa_gene, nt_gene))
+        gene_name = aa_gene.split(".")[0]
+        
+        this_alternate_affected = alternate_affected[gene_name]
+        this_alternate_sites = alternate_sites[gene_name]
+        
+        arguments.append((aa_gene, nt_gene, this_alternate_affected, this_alternate_sites))
         
     if args.processes > 1:
         with Pool(args.processes) as pool:
