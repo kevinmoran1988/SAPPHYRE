@@ -150,40 +150,10 @@ def cluster_ids(ids, max_id_distance, max_gap, ref_coords, req_seq_coverage = 0.
                 if passed_direction != "bi":
                     current_direction = passed_direction
             else:
-                if cluster_distance == 0:
-                    new_cluster = [rec]
-                    new_indices = set(rec.get_ids)
-                    kick_occured = True
-                    changes_made = False
-                    while kick_occured:
-                        kick_occured = False
-                        for rec_in in current_cluster:
-                            if get_min_distance(new_indices, rec_in.get_ids) != 0:
-                                continue
-                            if get_overlap(rec.start, rec.end, rec_in.start, rec_in.end, -(max_gap)+1):
-                                current_cluster.remove(rec_in)
-                                changes_made = True
-                                new_cluster.append(rec_in)
-                                new_indices.update(rec_in.get_ids)
-                                kick_occured = True
-                           
-                    if changes_made: 
-                        current_indices = {id_ for rec in current_cluster for id_ in rec.get_ids}
-
-                    if current_cluster:
-                        finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage)
-                    
-                    current_cluster = new_cluster
-                    current_indices = new_indices
-                    if len(current_cluster) >= 2:
-                        current_direction = determine_direction(current_cluster[0].start, current_cluster[0].end, current_cluster[1].start, current_cluster[1].end, current_direction)
-                    else:
-                        current_direction = "bi"
-                else:
-                    finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage)
-                    current_cluster = [rec]
-                    current_indices = set(rec.get_ids)
-                    current_direction = "bi"
+                finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage)
+                current_cluster = [rec]
+                current_indices = set(rec.get_ids)
+                current_direction = "bi"
     
     if current_cluster:
         finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage)
