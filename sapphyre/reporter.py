@@ -614,94 +614,56 @@ def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
     return internal_introns_removed, intron_coordinates
 
 
-def detect_repeat_nucleotides(hits: list[Hit], min_bp = 9) -> list[Hit]:
+def detect_repeat_nucleotides(hits: list[Hit]) -> list[Hit]:
     repeats_removed = []
     for hit in hits:
         before = hit.seq
-        before = (hit.chomp_start, hit.chomp_end)
-        change_made = False
-        # single bp
-        #start
-        possible = hit.seq[0]
-        repeat_bp = 1
-        for i in range(1, len(hit.seq)):
-            if hit.seq[i] == possible:
-                repeat_bp += 1
-            else:
-                break
-            
-        if repeat_bp >= min_bp:
-            repeat_bp = repeat_bp - (repeat_bp % 3)
-            hit.seq = hit.seq[repeat_bp:]
-            hit.aa_sequence = hit.aa_sequence[repeat_bp//3:]
-            if hit.frame < 0: # Todo fix coords in splice or do this prior to coord flip to stop this jank
-                hit.chomp_end -= repeat_bp
-            else:
-                hit.chomp_start += repeat_bp
-            change_made = True
-            
-            
-        # end
-        possible = hit.seq[-1]
-        repeat_bp = 1
-        for i in range(len(hit.seq) - 2, -1, -1):
-            if hit.seq[i] == possible:
-                repeat_bp += 1
-            else:
-                break
+        before_coords = (hit.chomp_start, hit.chomp_end)
+        change_mades_left = 0
+        changes_made_right = 0
         
-        if repeat_bp >= min_bp:
-            repeat_bp = repeat_bp - (repeat_bp % 3)
-            hit.seq = hit.seq[:-repeat_bp]
-            hit.aa_sequence = hit.aa_sequence[:-repeat_bp//3]
-            if hit.frame < 0: # Todo fix coords in splice or do this prior to coord flip to stop this jank
-                hit.chomp_start += repeat_bp
-            else:
-                hit.chomp_end -= repeat_bp
-            change_made = True
-        
-        # two bp
-        
-        # start
-        possible = hit.seq[:2]
-        repeat_bp = 2
-        for i in range(2, len(hit.seq) - 1, 2):
-            if hit.seq[i:i+2] == possible:
-                repeat_bp += 2
-            else:
-                break
+        for size, min_repeated_bp in [(1, 9), (2, 9), (3, 12)]:
+            possible = hit.seq[:size]
+            repeat_bp = size
+            for i in range(size, len(hit.seq) - 1, size):
+                if hit.seq[i:i+size] == possible:
+                    repeat_bp += size
+                else:
+                    break
+                
+            if repeat_bp >= min_repeated_bp:
+                repeat_bp = repeat_bp - (repeat_bp % 3)
+                hit.seq = hit.seq[repeat_bp:]
+                hit.aa_sequence = hit.aa_sequence[repeat_bp//3:]
+                if hit.frame < 0: # Todo fix coords in splice or do this prior to coord flip to stop this jank
+                    hit.chomp_end -= repeat_bp
+                else:
+                    hit.chomp_start += repeat_bp
+                change_mades_left += repeat_bp
+                
+            # end
+            possible = hit.seq[-size:]
+            repeat_bp = size
+            for i in range(len(hit.seq) - size - 1, -1, -size):
+                if hit.seq[i:i+size] == possible:
+                    repeat_bp += size
+                else:
+                    break
+                
+            if repeat_bp >= min_repeated_bp:
+                repeat_bp = repeat_bp - (repeat_bp % 3)
+                hit.seq = hit.seq[:-repeat_bp]
+                hit.aa_sequence = hit.aa_sequence[:-repeat_bp//3]
+                if hit.frame < 0: # Todo fix coords in splice or do this prior to coord flip to stop this jank
+                    hit.chomp_start += repeat_bp
+                else:
+                    hit.chomp_end -= repeat_bp
+                changes_made_right += repeat_bp
             
-        if repeat_bp >= min_bp:
-            repeat_bp = repeat_bp - (repeat_bp % 3)
-            hit.seq = hit.seq[repeat_bp:]
-            hit.aa_sequence = hit.aa_sequence[repeat_bp//3:]
-            if hit.frame < 0: # Todo fix coords in splice or do this prior to coord flip to stop this jank
-                hit.chomp_end -= repeat_bp
-            else:
-                hit.chomp_start += repeat_bp
-            change_made = True
-            
-        # end
-        possible = hit.seq[-2:]
-        repeat_bp = 2
-        for i in range(len(hit.seq) - 4, -1, -2):
-            if hit.seq[i:i+2] == possible:
-                repeat_bp += 2
-            else:
-                break
-            
-        if repeat_bp >= min_bp:
-            repeat_bp = repeat_bp - (repeat_bp % 3)
-            hit.seq = hit.seq[:-repeat_bp]
-            hit.aa_sequence = hit.aa_sequence[:-repeat_bp//3]
-            if hit.frame < 0: # Todo fix coords in splice or do this prior to coord flip to stop this jank
-                hit.chomp_start += repeat_bp
-            else:
-                hit.chomp_end -= repeat_bp
-            change_made = True
-            
-        if change_made:
-            repeats_removed.append(f"{hit.header}\n{before}\n{hit.seq}\n")
+        if changes_made_right or change_mades_left:
+            gaps_left = "-" * change_mades_left
+            gaps_right = "-" * changes_made_right
+            repeats_removed.append(f"{hit.header} ({before_coords[0]}, {before_coords[1]}) \n{before}\nAfter ({hit.chomp_start}, {hit.chomp_end})\n{gaps_left}{hit.seq}{gaps_right}\n")
 
     return hits, repeats_removed
 
