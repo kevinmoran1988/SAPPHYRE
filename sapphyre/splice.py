@@ -1804,12 +1804,8 @@ def log_excised_consensus(
                 prev_og = insert_gaps(prev_og, prev_internal_gaps, prev_start_index)
                 prev_end_index = prev_start_index + len(prev_kmer) + len(prev_internal_gaps)
 
-                node_header_wt = "|".join(node.header.split("|")[:-1]) #without tag
-                if node_header_wt in introns_removals:
-                    node_removed_coords = introns_removals[node_header_wt]
-                    continue
-                else:
-                    node_start_index = node_og.find(kmer)
+                
+                node_start_index = node_og.find(kmer)
                 if node_start_index == -1:
                     print("Error at part 4", node.header)
                     continue
