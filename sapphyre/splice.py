@@ -984,7 +984,6 @@ def splice_combo(add_results,
 
 
 def edge_check(aa_nodes, cluster_sets, kicked_headers, log_output, min_overlap_amount = 0.85, min_matching_percent = 0.95):
-    alternate_possible_sites = {}
     for cluster_set in cluster_sets:
         aa_subset = [node for node in aa_nodes if (cluster_set is None or node.id in cluster_set)]
         if aa_subset[0].frame < 0:
@@ -1016,9 +1015,6 @@ def edge_check(aa_nodes, cluster_sets, kicked_headers, log_output, min_overlap_a
                     else:
                         kicked_headers.add(left_most.header)
                         log_output.append(f"Kicked {left_most.header} as it greatly overlapped on the edge vs {left_next.header} - {matching_percent}")
-                else:
-                    alternate_possible_sites[left_most.header] = left_next.header
-                    alternate_possible_sites[left_next.header] = left_most.header
                     
         right_most = aa_subset[-1]
         right_next = aa_subset[-2]
@@ -1041,9 +1037,40 @@ def edge_check(aa_nodes, cluster_sets, kicked_headers, log_output, min_overlap_a
                     else:
                         kicked_headers.add(right_most.header)
                         log_output.append(f"Kicked {right_most.header} as it greatly overlapped on the edge vs {right_next.header} - {matching_percent}")
-                else:
-                    alternate_possible_sites[left_most.header] = left_next.header
-                    alternate_possible_sites[left_next.header] = left_most.header
+
+
+def find_alternate_sites(aa_nodes, cluster_sets, kicked_headers, req_overlap_percent = 0.9, req_matching_percent = 0.9):
+    alternate_possible_sites = {}
+    for cluster_set in cluster_sets:
+        aa_subset = [node for node in aa_nodes if (cluster_set is None or node.id in cluster_set) if node.header not in kicked_headers]
+        if aa_subset[0].frame < 0:
+            aa_subset.sort(key=lambda x: x.start, reverse=True)
+        else:
+            aa_subset.sort(key=lambda x: x.start)
+            
+        if len(aa_subset) < 2:
+            continue
+        
+        for i in range(1, len(aa_subset)):
+            node_a = aa_subset[i - 1]
+            node_b = aa_subset[i]
+            
+            overlap = get_overlap(node_a.start, node_a.end, node_b.start, node_b.end, 1)
+            
+            if overlap:
+                overlap_amt = overlap[1] - overlap[0]
+                overlap_percent = overlap_amt / (node_a.end - node_a.start)
+                if overlap_percent >= req_overlap_percent:
+                    node_a_kmer = node_a.sequence[overlap[0]: overlap[1]]
+                    node_b_kmer = node_b.sequence[overlap[0]: overlap[1]]
+                    
+                    distance = constrained_distance(node_a_kmer, node_b_kmer)
+                    matching_percent = 1 - (distance / len(node_a_kmer))
+
+                    if matching_percent > req_matching_percent:
+                        if node_a.header not in alternate_possible_sites and node_b.header not in alternate_possible_sites:
+                            alternate_possible_sites[node_a.header] = node_b.header
+                            alternate_possible_sites[node_b.header] = node_a.header
     return alternate_possible_sites
 
 def log_excised_consensus(
@@ -1136,7 +1163,7 @@ def log_excised_consensus(
     for node in aa_nodes:
         if node.header not in kicked_headers:
             start, end = find_index_pair(node.sequence, "-")
-            ids.append(quick_rec(node.id, node.frame, node.sequence, start, end))
+            ids.append(quick_rec(node.header, node.frame, node.sequence, start, end))
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 
@@ -1146,7 +1173,8 @@ def log_excised_consensus(
         cluster_sets = [i[0] for i in clusters]
         cluster_indices = [set(range(i[1][0],i[1][1]+1)) for i in clusters]
     
-    alternate_possible_sites = edge_check(aa_nodes, cluster_sets, kicked_headers, log_output)
+    edge_check(aa_nodes, cluster_sets, kicked_headers, log_output)
+    alternate_possible_sites = find_alternate_sites(aa_nodes, cluster_sets, kicked_headers)
 
     head_to_node = {}
     for node in aa_nodes:
@@ -1558,7 +1586,6 @@ def log_excised_consensus(
                             aa_nodes[node_i] = node_a
                         else:
                             if node.header not in alternate_site_sides[prev_node.header]:
-                                print("Skipped", prev_node.header, node.header, "due to node not being the right prev node header")
                                 continue
                     
                     if node.header in alternate_possible_sites:
@@ -1996,7 +2023,7 @@ def log_excised_consensus(
         req_coverage = 0.4
         if gene_coverage < req_coverage:
             log_output.append(f">{gene}_kicked_coverage_{gene_coverage}_of_{req_coverage}\n")
-            return log_output, False, False, gene, False, len(aa_nodes), this_rescues, scan_log, multi_log, ends, gff_out, debug_out, rescue_jank_log, gene_name, cluster_indices, sequences_with_alternate_logic, alternate_site_sides
+            return log_output, False, False, gene, False, len(aa_nodes), this_rescues, scan_log, multi_log, ends, gff_out, debug_out, rescue_jank_log, gene_name, cluster_indices, sequences_with_alternate_logic, alternate_site_sides, alternate_possible_sites
         
         writeFasta(aa_out, aa_output, compress_intermediates)
         EXTEND_WINDOW = 45
@@ -2029,8 +2056,8 @@ def log_excised_consensus(
             final_nt_out.append((header, seq))
         writeFasta(nt_out, final_nt_out, compress_intermediates)
 
-        return log_output, had_region, False, False, gene, len(kicked_headers), this_rescues, scan_log, combo_log, multi_log, ends, gff_out, debug_out, rescue_jank_log, gene_name, cluster_indices, sequences_with_alternate_logic, alternate_site_sides
-    return log_output, had_region, gene, False, None, len(kicked_headers), this_rescues, scan_log, combo_log, multi_log, ends, gff_out, debug_out, rescue_jank_log, gene_name, cluster_indices, sequences_with_alternate_logic, alternate_site_sides
+        return log_output, had_region, False, False, gene, len(kicked_headers), this_rescues, scan_log, combo_log, multi_log, ends, gff_out, debug_out, rescue_jank_log, gene_name, cluster_indices, sequences_with_alternate_logic, alternate_site_sides, alternate_possible_sites
+    return log_output, had_region, gene, False, None, len(kicked_headers), this_rescues, scan_log, combo_log, multi_log, ends, gff_out, debug_out, rescue_jank_log, gene_name, cluster_indices, sequences_with_alternate_logic, alternate_site_sides, alternate_possible_sites
 
 ### USED BY __main__
 def do_move(from_, to_):
@@ -2188,6 +2215,7 @@ def main(args, sub_dir):
     
     gene_to_sequences_with_alternate = defaultdict(list)
     gene_to_alternate_key = defaultdict(dict)
+    gene_alternate_pairs = defaultdict(dict)
 
     parent_gff_output = defaultdict(lambda: defaultdict(list))
     end_bp = {}
@@ -2211,10 +2239,12 @@ def main(args, sub_dir):
         gene,
         cluster_sets,
         this_sequences_with_alternates,
-        this_alternate_key) in results:
+        this_alternate_key,
+        this_alt_pairs) in results:
         
         gene_to_sequences_with_alternate[gene] = this_sequences_with_alternates
         gene_to_alternate_key[gene] = this_alternate_key
+        gene_alternate_pairs[gene] = this_alt_pairs
         
         for set in cluster_sets: # TODO Instead of just making a tuple of each set make a dict of each id
             clusters_to_gene.append((set, gene, cluster_index))
@@ -2287,6 +2317,7 @@ def main(args, sub_dir):
 
     nt_db.put_bytes("get:alternate_affected", json.encode(gene_to_sequences_with_alternate))
     nt_db.put_bytes("get:alternate_sites", json.encode(gene_to_alternate_key))
+    nt_db.put_bytes("get:alternate_pairs", json.encode(gene_alternate_pairs))
     
     del nt_db
     
