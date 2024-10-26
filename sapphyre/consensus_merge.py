@@ -286,7 +286,7 @@ class do_gene():
             clusters = [(None, None, None)]
         else:
             ids = [quick_rec(node.header.split("|")[3], int(node.header.split("|")[4]), node.sequence, node.start, node.end) for node in aa_candidates]
-            max_gap_size = round(len(aa_candidates[0].sequence) * 0.15) # Half MSA length
+            max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
     
             clusters, _ = cluster_ids(ids, 100, max_gap_size, reference_cluster_data, self.req_seq_coverage) #TODO: Make distance an arg
 
