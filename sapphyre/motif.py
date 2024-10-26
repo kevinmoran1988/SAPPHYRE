@@ -630,7 +630,7 @@ def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, com
     ids = []
     for node in aa_nodes:
         start, end = find_index_pair(node.sequence, "-")
-        ids.append(quick_rec(node.header.split("|")[3], node.frame, node.sequence, start, end))
+        ids.append(quick_rec(node.header, node.frame, node.sequence, start, end))
 
     max_gap_bp_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 

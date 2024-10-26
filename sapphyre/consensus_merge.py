@@ -244,7 +244,7 @@ class do_gene():
     def __call__(self, *args: Any, **kwds: Any) -> Any:
         return self.do_gene(*args, **kwds)
 
-    def do_gene(self, aa_gene, nt_gene, alternate_affected, alternate_sites):
+    def do_gene(self, aa_gene, nt_gene, alternate_affected, alternate_sites, alternate_pairs):
         raw_gene = aa_gene.split('.')[0]
         # print("Doing:",raw_gene)
 
@@ -285,10 +285,10 @@ class do_gene():
         if not self.is_gfm:
             clusters = [(None, None, None)]
         else:
-            ids = [quick_rec(node.header.split("|")[3], int(node.header.split("|")[4]), node.sequence, node.start, node.end) for node in aa_candidates]
+            ids = [quick_rec(node.header, int(node.header.split("|")[4]), node.sequence, node.start, node.end) for node in aa_candidates]
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
     
-            clusters, _ = cluster_ids(ids, 100, max_gap_size, reference_cluster_data, self.req_seq_coverage) #TODO: Make distance an arg
+            clusters, _ = cluster_ids(ids, 100, max_gap_size, reference_cluster_data, req_seq_coverage = self.req_seq_coverage, forced_pairs = alternate_pairs) #TODO: Make distance an arg
 
         if clusters is None:
             return []
@@ -519,6 +519,7 @@ def do_folder(input_folder, args):
     
     alternate_affected = json.decode(rocksdb_db.get_bytes("get:alternate_affected"), type=dict[str, list[str]])
     alternate_sites = json.decode(rocksdb_db.get_bytes("get:alternate_sites"), type=dict[str, dict[str, list[str]]]) 
+    alternate_pairs = json.decode(rocksdb_db.get_bytes("get:alternate_pairs"), type=dict[str, dict[str, str]]) 
     
     del rocksdb_db
 
@@ -548,8 +549,9 @@ def do_folder(input_folder, args):
         
         this_alternate_affected = alternate_affected[gene_name]
         this_alternate_sites = alternate_sites[gene_name]
+        this_alternate_pairs = alternate_pairs[gene_name]
         
-        arguments.append((aa_gene, nt_gene, this_alternate_affected, this_alternate_sites))
+        arguments.append((aa_gene, nt_gene, this_alternate_affected, this_alternate_sites, this_alternate_pairs))
         
     if args.processes > 1:
         with Pool(args.processes) as pool:

@@ -73,7 +73,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
         start, end = find_index_pair(seq, "-")
 
         frame = int(header.split("|")[4])
-        ids.append(quick_rec(header.split("|")[3], frame, seq, start, end))
+        ids.append(quick_rec(header, frame, seq, start, end))
         sequences.append((header, seq))
         msa_length = len(seq)
 

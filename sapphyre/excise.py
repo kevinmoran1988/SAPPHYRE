@@ -415,7 +415,7 @@ def log_excised_consensus(
     ids = []
     for node in aa_nodes:
         start, end = find_index_pair(node.sequence, "-")
-        ids.append(quick_rec(node.header.split("|")[3], node.frame, node.sequence, start, end))
+        ids.append(quick_rec(node.header, node.frame, node.sequence, start, end))
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 
