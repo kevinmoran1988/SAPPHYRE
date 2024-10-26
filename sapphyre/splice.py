@@ -1010,12 +1010,17 @@ def edge_check(aa_nodes, cluster_sets, kicked_headers, log_output, min_overlap_a
                 
                 if matching_percent <= min_matching_percent:
                     if left_next.start == left_most.start and len(left_next.sequence) < len(left_most.sequence):
+                        aa_subset.pop(1)
                         kicked_headers.add(left_next.header)
                         log_output.append(f"Kicked {left_next.header} as it greatly overlapped on the edge vs {left_most.header} - {matching_percent}")
                     else:
+                        aa_subset.pop(0)
                         kicked_headers.add(left_most.header)
                         log_output.append(f"Kicked {left_most.header} as it greatly overlapped on the edge vs {left_next.header} - {matching_percent}")
-                    
+        
+        if len(aa_subset) < 2:
+            continue
+        
         right_most = aa_subset[-1]
         right_next = aa_subset[-2]
         
@@ -1043,6 +1048,9 @@ def find_alternate_sites(aa_nodes, cluster_sets, kicked_headers, req_overlap_per
     alternate_possible_sites = {}
     for cluster_set in cluster_sets:
         aa_subset = [node for node in aa_nodes if (cluster_set is None or node.id in cluster_set) if node.header not in kicked_headers]
+        if len(aa_subset) < 2:
+            continue
+        
         if aa_subset[0].frame < 0:
             aa_subset.sort(key=lambda x: x.start, reverse=True)
         else:
@@ -1161,9 +1169,8 @@ def log_excised_consensus(
     cluster_indices = [None]
     ids = []
     for node in aa_nodes:
-        if node.header not in kicked_headers:
-            start, end = find_index_pair(node.sequence, "-")
-            ids.append(quick_rec(node.header, node.frame, node.sequence, start, end))
+        start, end = find_index_pair(node.sequence, "-")
+        ids.append(quick_rec(node.header, node.frame, node.sequence, start, end))
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 
