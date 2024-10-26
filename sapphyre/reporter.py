@@ -577,11 +577,11 @@ def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
                     if this_to_remove.intersection(to_remove_final):
                         continue
                     
+                    phase = (gt_coord) % 3
+                    internal_introns_removed.append(f"{hit.header}\nPhase {phase} ({intron})")
                     to_remove_final.update(this_to_remove)
                     break
-                
-                internal_introns_removed.append(f"{hit.header}\n{hit.query}\nRemoved group of size {len(group)} at {group[0]}-{group[-1]} on pairwise alignment\n{intron}\n")
-            
+
             nt_seq = "".join([let for i, let in enumerate(hit.seq) if i not in to_remove_final])
             
             triplets = {nt_seq[i:i+3] for i in range(0, len(nt_seq), 3)}
@@ -673,7 +673,7 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
     Args:
     ----
         oargs (OutputArgs): Output arguments
-    Returns:
+    Returns:    
         tuple:
             Tuple containing the gene name,
             a dict of removed duplicates and the number of sequences written
