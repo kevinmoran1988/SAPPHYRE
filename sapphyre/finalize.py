@@ -188,7 +188,9 @@ def rename_taxon(aa_content: list, nt_content: list, taxa_to_taxon: dict, ids_fo
             # print(taxon)
             
             if ids_for_gfm is not None:
-                taxon = f"{taxon}_OR{ids_for_gfm.get(aa_header, 'ERROR')}_{gene}"
+                id, isoform = ids_for_gfm.get(aa_header, ('ERROR', False))
+                add_isoform = f"_Isoform{isoform}" if isoform else ""
+                taxon = f"{taxon}_OR{id}{add_isoform}_{gene}"
             
             aa_components[1] = taxon
             nt_components[1] = taxon
@@ -542,11 +544,18 @@ def process_folder(args, input_path):
             gene = aa_file.name.split(".")[0]
             for header, _ in parseFasta(str(aa_file)):
                 id = header.split("|")[2]
+                node = header.split("|")[3]
                 if id not in id_counter:
                     id_counter[id] = 0
                     
-                id_counter[id] += 1
-                id_generation[gene][header] = id_counter[id]
+                has_isoform = "_Isoform" in node
+                isoform_id = node.split("_Isoform")[1] if has_isoform else None
+                
+                if has_isoform and "_Isoform1" not in node:
+                    pass
+                else:
+                    id_counter[id] += 1
+                id_generation[gene][header] = id_counter[id], isoform_id
 
     arguments = []
     for aa_file in aa_folder.glob("*.fa*"):
