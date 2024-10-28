@@ -41,6 +41,7 @@ class GeneConfig:
     internal_char: str
     root_taxa: str
     id_for_rename: dict
+    is_gfm: bool
 
 
 def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm) -> list:
@@ -125,7 +126,7 @@ def kick_empty_columns(
     return result, kicks, to_kick
 
 
-def stopcodon(aa_content: list, nt_content: list) -> tuple:
+def stopcodon(aa_content: list, nt_content: list, is_gfm: bool) -> tuple:
     aa_out = []
     nt_out = []
 
@@ -135,6 +136,9 @@ def stopcodon(aa_content: list, nt_content: list) -> tuple:
                 "Warning STOPCODON: Nucleotide order doesn't match Amino Acid order",
             )
         elif STOPCODON in aa_line:
+            if is_gfm:
+                continue
+                
             aa_line = list(aa_line)
             nt_line = list(nt_line)
             for pos, char in enumerate(aa_line):
@@ -259,7 +263,7 @@ def clean_gene(gene_config: GeneConfig):
         ]
 
     if gene_config.stopcodon:
-        aa_content, nt_content = stopcodon(aa_content, nt_content)
+        aa_content, nt_content = stopcodon(aa_content, nt_content, gene_config.is_gfm)
 
     if gene_config.rename and not gene_config.generating_names:
         aa_content, nt_content = rename_taxon(
@@ -271,9 +275,8 @@ def clean_gene(gene_config: GeneConfig):
         )
 
     if gene_config.to_kick:
-        is_gfm = gene_config.id_for_rename is not None
-        aa_content = kick_taxa(aa_content, gene_config.to_kick, is_gfm)
-        nt_content = kick_taxa(nt_content, gene_config.to_kick, is_gfm)
+        aa_content = kick_taxa(aa_content, gene_config.to_kick, gene_config.is_gfm)
+        nt_content = kick_taxa(nt_content, gene_config.to_kick, gene_config.is_gfm)
 
     if gene_config.kick_columns:
         aa_content, aa_kicks, cols_to_kick = kick_empty_columns(
@@ -585,6 +588,7 @@ def process_folder(args, input_path):
             args.replace_internals,
             args.root,
             id_generation[gene],
+            args.gene_finding_mode == 1,
         )
         arguments.append((this_config,))
 
