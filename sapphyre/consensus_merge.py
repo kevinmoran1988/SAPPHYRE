@@ -291,7 +291,9 @@ class do_gene():
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
     
             clusters, _ = cluster_ids(ids, 100, max_gap_size, reference_cluster_data, req_seq_coverage = self.req_seq_coverage, forced_pairs = alternate_pairs) #TODO: Make distance an arg
-            cluster_coords = [i[1] for i in clusters]
+            
+            debug_clusters, _ = cluster_ids(ids, 100, max_gap_size, reference_cluster_data, req_seq_coverage = 0, forced_pairs = alternate_pairs) #TODO: Make distance an arg
+            cluster_coords = [i[1] for i in debug_clusters]
 
         if clusters is None:
             return raw_gene, [], cluster_coords
