@@ -1244,7 +1244,11 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                 seq = str(seq_record.seq)
                 taxon = seq_record.description.replace(" ","_").replace("|","-")
                 gene = os.path.basename(file).split(".")[0]
-                header = f"{gene}_{taxon}"
+                if taxon.startswith(f"{gene}_"):
+                    header = taxon
+                    taxon = taxon[len(gene)+1:]
+                else:
+                    header = f"{gene}_{taxon}"
                 
                 if header in multiheaders:
                     this_counter[header] += 1
