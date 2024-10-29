@@ -520,9 +520,15 @@ def do_folder(input_folder, args):
     is_genome = rocksdb_db.get("get:isgenome")
     is_genome = is_genome == "True"
     
-    alternate_affected = json.decode(rocksdb_db.get_bytes("get:alternate_affected"), type=dict[str, list[str]])
-    alternate_sites = json.decode(rocksdb_db.get_bytes("get:alternate_sites"), type=dict[str, dict[str, list[str]]]) 
-    alternate_pairs = json.decode(rocksdb_db.get_bytes("get:alternate_pairs"), type=dict[str, dict[str, str]]) 
+    alternate_affected = {}
+    alternate_sites = {}
+    alternate_pairs = {}
+    if is_genome:
+        alternate_affected_raw = rocksdb_db.get_bytes("get:alternate_affected")
+        if alternate_affected_raw is not None:
+            alternate_affected = json.decode(alternate_affected_raw, type=dict[str, list[str]])
+            alternate_sites = json.decode(rocksdb_db.get_bytes("get:alternate_sites"), type=dict[str, dict[str, list[str]]]) 
+            alternate_pairs = json.decode(rocksdb_db.get_bytes("get:alternate_pairs"), type=dict[str, dict[str, str]]) 
     
     del rocksdb_db
 
@@ -550,9 +556,9 @@ def do_folder(input_folder, args):
         
         gene_name = aa_gene.split(".")[0]
         
-        this_alternate_affected = alternate_affected[gene_name]
-        this_alternate_sites = alternate_sites[gene_name]
-        this_alternate_pairs = alternate_pairs[gene_name]
+        this_alternate_affected = alternate_affected.get(gene_name, [])
+        this_alternate_sites = alternate_sites.get(gene_name, {})
+        this_alternate_pairs = alternate_pairs.get(gene_name, {})
         
         arguments.append((aa_gene, nt_gene, this_alternate_affected, this_alternate_sites, this_alternate_pairs))
         
