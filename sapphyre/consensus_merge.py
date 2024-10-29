@@ -589,18 +589,22 @@ def do_folder(input_folder, args):
         for gene_a, gene_b in combinations(gene_to_cluster_coords.keys(), 2):
             for cluster_a in gene_to_cluster_coords[gene_a]:
                 for cluster_b in gene_to_cluster_coords[gene_b]:
-                    distance = get_min_distance(cluster_a, cluster_b)
-                    if distance > 100:
+                    # distance = get_min_distance(cluster_a, cluster_b)
+                    # if distance > 100:
+                    #     continue
+                    overlap = get_overlap(cluster_a[0], cluster_a[1], cluster_b[0], cluster_b[1], 1)
+                    if overlap is None:
                         continue
-                    log_distances.append((f"{taxa},{gene_a},{cluster_a[0]}-{cluster_a[1]},{gene_b},{cluster_b[0]}-{cluster_b[1]},{distance}\n", distance))
+                    overlap_amount = overlap[1] - overlap[0]
+                    log_distances.append((f"{taxa},{gene_a},{cluster_a[0]}-{cluster_a[1]},{gene_b},{cluster_b[0]}-{cluster_b[1]},{overlap_amount}\n", overlap_amount))
             
         if not path.exists(args.cluster_log_output):
             with open(path.join(args.cluster_log_output), "w") as f:
-                f.write("Taxa,GeneA,RegionA,GeneB,RegionB,Distance\n")
+                f.write("Taxa,GeneA,RegionA,GeneB,RegionB,Overlap\n")
                  
         with open(path.join(args.cluster_log_output), "a") as f:
             if log_distances:
-                log_distances.sort(key=lambda x: x[1])
+                log_distances.sort(key=lambda x: x[1], reverse=True)
                 for log, _ in log_distances:
                     f.write(log)
 
