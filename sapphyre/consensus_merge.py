@@ -5,6 +5,7 @@ PyLint 9.61/10
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from itertools import combinations
 from multiprocessing.pool import Pool
 from os import mkdir, path, listdir
 from shutil import rmtree
@@ -12,7 +13,7 @@ from typing import Any
 
 from msgspec import Struct, json
 from sapphyre_tools import find_index_pair, get_overlap
-from .directional_cluster import cluster_ids, quick_rec
+from .directional_cluster import cluster_ids, get_min_distance, quick_rec
 from wrap_rocks import RocksDB
 
 from .timekeeper import KeeperMode, TimeKeeper
@@ -274,6 +275,7 @@ class do_gene():
         nt_out = []
         candidates = []
         move_log = []
+        cluster_coords = []
 
         for header, seq in nt_seqs:
             if header.endswith("."):
@@ -289,9 +291,10 @@ class do_gene():
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
     
             clusters, _ = cluster_ids(ids, 100, max_gap_size, reference_cluster_data, req_seq_coverage = self.req_seq_coverage, forced_pairs = alternate_pairs) #TODO: Make distance an arg
+            cluster_coords = [i[1] for i in clusters]
 
         if clusters is None:
-            return []
+            return raw_gene, [], cluster_coords
     
         for cluster_set, _, _ in clusters:
             aa_subset = [node for node in aa_candidates if (cluster_set is None or node.header.split("|")[3] in cluster_set)]
@@ -497,7 +500,7 @@ class do_gene():
             writeFasta(path.join(self.nt_gene_output, nt_gene), nt_out, self.compress)
             writeFasta(path.join(self.aa_gene_output, aa_gene), aa_out, self.compress)
 
-        return move_log
+        return raw_gene, move_log, cluster_coords
 
 def do_folder(input_folder, args):
     print("Processing:", input_folder)
@@ -560,14 +563,40 @@ def do_folder(input_folder, args):
         logs = []
         for argument in arguments:
             logs.append(gene_func(*argument))
-
+    taxa = path.basename(input_folder)
+    gene_to_cluster_coords = defaultdict(list)
+    log_distances = [] 
     if args.debug:
         log_output = []
-        for log in logs:
+        for gene, log, clusters in logs:
             if log:
                 log_output.extend(log)
+            gene_to_cluster_coords[gene].extend(clusters)
         writeFasta(path.join(input_folder, "move_log.fa"), log_output)
+    else:
+        for gene, _, clusters in logs:
+            gene_to_cluster_coords[gene].extend(clusters)
+    
+    if args.cluster_log_output is not None:
+        for gene_a, gene_b in combinations(gene_to_cluster_coords.keys(), 2):
+            for cluster_a in gene_to_cluster_coords[gene_a]:
+                for cluster_b in gene_to_cluster_coords[gene_b]:
+                    distance = get_min_distance(cluster_a, cluster_b)
+                    if distance > 100:
+                        continue
+                    log_distances.append((f"{taxa},{gene_a},{cluster_a[0]}-{cluster_a[1]},{gene_b},{cluster_b[0]}-{cluster_b[1]},{distance}\n", distance))
+            
+        if not path.exists(args.cluster_log_output):
+            with open(path.join(args.cluster_log_output), "w") as f:
+                f.write("Taxa,GeneA,RegionA,GeneB,RegionB,Distance\n")
+                 
+        with open(path.join(args.cluster_log_output), "a") as f:
+            if log_distances:
+                log_distances.sort(key=lambda x: x[1])
+                for log, _ in log_distances:
+                    f.write(log)
 
+    
 
 
 def main(args):

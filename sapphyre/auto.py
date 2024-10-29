@@ -89,6 +89,10 @@ def main(args):
         if args.overwrite:
             if 'overwrite' in this_args:
                 this_args['overwrite'] = True
+                
+        if args.merge_log:
+            if 'cluster_log_output' in this_args:
+                this_args['cluster_log_output'] = args.merge_log
 
         this_args = argparse.Namespace(**this_args)
         for input_path in this_args.INPUT:

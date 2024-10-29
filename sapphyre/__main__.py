@@ -607,6 +607,13 @@ def merge_args(par, skip_reconcile_overlap=False):
             help="Ignore overlapping chunks and merge all candidates for a reference taxon.",
         )
     par.add_argument(
+        "-clo",
+        "--cluster_log_output",
+        type=str,
+        default=None,
+        help="Path to cluster log outptut file.",
+    )
+    par.add_argument(
         "-cmc",
         "--cluster_min_coverage",
         type=float,
@@ -1373,6 +1380,13 @@ def subcmd_auto(subparsers):
         type=str,
         default="datasets",
         help="Folder to look for input in.",
+    )
+    par.add_argument(
+        "-ml",
+        "--merge_log",
+        type=str,
+        default=None,
+        help="Overwrites the merge cluster log file with the specified path for all taxa.",
     )
     par.add_argument("-ovw", "--overwrite", action="store_true", help="Overwrite existing files.")
     par.add_argument(
