@@ -129,8 +129,7 @@ class SeqDeduplicator:
         this_index: IndexIter,
     ):
         CHOMP_LEN = 750
-        CHOMP_CUTOFF = 50000
-        ASSEMBLY_LEN = 1250
+        CHOMP_BEGIN = 50000
 
         self.original_inputs.append(str(fa_file_path))
 
@@ -141,7 +140,7 @@ class SeqDeduplicator:
         elif not self.assembly_mode and not self.is_genome:
             try:
                 for _, seq in parseFasta(fa_file_path, True):
-                    if len(seq) > CHOMP_CUTOFF:
+                    if len(seq) > CHOMP_BEGIN:
                         self.is_genome = True
                         self.this_assembly = False
                         break
@@ -237,8 +236,6 @@ class SeqDeduplicator:
                         continue
                     this_hash_subset[rev_seq_hash] = header
                     
-                    if not self.this_assembly and len(parent_seq) >= ASSEMBLY_LEN:
-                        self.this_assembly = True
                     this_header = header
                     if not self.rename and len(n_sequences) > 1:
                         this_header = append_index_template.format(header, individual_index)
