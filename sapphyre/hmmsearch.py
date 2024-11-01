@@ -1,11 +1,12 @@
 import math
 import warnings
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from os import path, system
 from multiprocessing import Pool
+from .directional_cluster import determine_direction
 from wrap_rocks import RocksDB
 from msgspec import Struct, json
 from sapphyre_tools import bio_revcomp, get_overlap
@@ -23,6 +24,8 @@ class HmmHit(Struct):
     evalue: float|None
     qstart: int
     qend: int
+    hmm_start: int|None
+    hmm_end: int|None
     gene: str
     query: str
     uid: int|str|None
@@ -296,6 +299,10 @@ def get_results(hmm_output):
         line = line.split()
 
         query = line[0]
+        
+        hmm_start = int(line[15]) - 1
+        hmm_end = int(line[16])
+        
         start = int(line[17]) - 1
         end = int(line[18])
         score = float(line[13])
@@ -303,7 +310,7 @@ def get_results(hmm_output):
         if score > high_score:
             high_score = score
 
-        data[query].append((start, end, score))
+        data[query].append((start, end, score, hmm_start, hmm_end))
         
     return data.items()
 
@@ -315,7 +322,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
         if not query in parents_done:
             frame = int(frame)
             for result in results:
-                start, end, score = result
+                start, end, score, hmm_start, hmm_end = result
                 start = start * 3
                 end = end * 3
 
@@ -335,7 +342,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
                 where_from = "Cluster Full"
                 cquery = cluster_queries[cluster_range]
 
-                new_hit = HmmHit(node=id, score=score, frame=int(frame), evalue=0, qstart=new_qstart, qend=new_qstart + len(sequence), gene=gene, query=cquery, uid=None, seq=sequence)
+                new_hit = HmmHit(node=id, score=score, frame=int(frame), evalue=0, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=gene, query=cquery, uid=None, seq=sequence)
                 if debug:
                     hmm_log.append(hmm_log_template.format(new_hit.gene, new_hit.node, new_hit.frame, where_from))
                 output.append(new_hit)
@@ -352,7 +359,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
             hit = children[query]
             frame = int(query.split("|")[1])
         for result in results:
-            start, end, score = result
+            start, end, score, hmm_start, hmm_end = result
             start = start * 3
             end = end * 3
 
@@ -379,7 +386,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
 
             passed_ids.add(hit.node)
             parents_done.add(f"{hit.node}|{frame}")
-            new_hit = HmmHit(node=hit.node, score=score, frame=frame, evalue=hit.evalue, qstart=new_qstart, qend=new_qstart + len(sequence), gene=hit.gene, query=hit.query, uid=new_uid, seq=sequence)
+            new_hit = HmmHit(node=hit.node, score=score, frame=frame, evalue=hit.evalue, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=hit.gene, query=hit.query, uid=new_uid, seq=sequence)
             output.append(new_hit)
 
 
@@ -572,7 +579,7 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
                             new_start = hit.qstart
                             new_end = new_start + len(hit.seq)
                         
-                        new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=new_start, qend=new_end, gene=hit.gene, query=hit.query, uid=hit.uid, seq=hit.seq)
+                        new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=new_start, qend=new_end, hmm_start=None, hmm_end=None,  gene=hit.gene, query=hit.query, uid=hit.uid, seq=hit.seq)
                         output.append(new_hit)
                         parents_done.add(query_template.format(hit.node, hit.frame))
                         if debug:
@@ -783,6 +790,128 @@ def do_folder(input_folder, args):
             log.extend(logs)
             klog.extend(klogs)
             kick_log.extend(dkicks)
+            
+    kicked_targets = defaultdict(set)
+    viable_targets = []
+    cluster_kicks = 0
+    if is_genome:
+        # NEW LOGIC TODO IMPROVE
+        target_clusters = defaultdict(list)
+        for hits in header_based_results.values():
+            hits.sort(key=lambda hit: hit.score, reverse=True)
+            frames_present = set()
+            for hit in hits:
+                if hit.frame not in frames_present:
+                    sign = hit.frame // abs(hit.frame)
+                    frames_present.add(hit.frame)
+                    if hit.hmm_start is not None:
+                        target_clusters[sign].append(hit)
+            
+        clusters = []
+        for sign, group in target_clusters.items():
+            group = sorted(group, key=lambda x: (x.node, x.hmm_start if sign == 1 else -x.hmm_start))
+            current_cluster = None
+            for hit in group:
+                current_id = hit.node
+                target_name = f"{hit.node}|{hit.frame}"
+                query_name = hit.gene
+                dom_score = hit.score
+                hmm_from = hit.hmm_start
+                hmm_to = hit.hmm_end
+
+                if current_cluster is None:
+                    current_cluster = {
+                        'ids': {current_id}, 'names': [target_name], 'queries': [query_name],
+                        'scores': [dom_score], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'bi'
+                    }
+                    continue
+
+                last_cluster_from = current_cluster['hmm_from'][-1]
+                last_cluster_to = current_cluster['hmm_to'][-1]
+                
+                direction = determine_direction(hmm_from, hmm_to, last_cluster_from, last_cluster_to, current_cluster['direction'])
+                
+                if (
+                    (abs(current_id - min(current_cluster['ids'])) <= 100 or abs(current_id - max(current_cluster['ids'])) <= 100)
+                    and direction is not None
+                ):
+                    current_cluster['ids'].add(current_id)  # Extend ID range
+                    current_cluster['names'].append(target_name)  # Add target_name to the cluster
+                    current_cluster['queries'].append(query_name)  # Add query_name to the cluster
+                    current_cluster['scores'].append(dom_score)  # Add dom_score to the cluster
+                    current_cluster['hmm_from'].append(hmm_from)  # Add hmm_from to the cluster
+                    current_cluster['hmm_to'].append(hmm_to)  # Add hmm_to to the cluster
+                    current_cluster['direction'] = direction # Update direction
+                else:
+                    clusters.append(current_cluster)
+                    current_cluster = {
+                        'ids': {current_id}, 'names': [target_name], 'queries': [query_name],
+                        'scores': [dom_score], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'bi'
+                    }
+            if current_cluster:
+                clusters.append(current_cluster)
+                
+        output_file = path.join(input_folder, "clusters.txt")
+        if args.debug:
+            f =  open(output_file, 'w')
+        else:
+            f = None
+            
+        for idx, cluster in enumerate(clusters):
+            if f:
+                f.write(f"Cluster {idx + 1}:\n")
+                f.write("Targets, Queries, Scores, and Coordinates:\n")
+                for target, query, score, hmm_from, hmm_to in zip(
+                    cluster['names'], cluster['queries'], cluster['scores'], cluster['hmm_from'], cluster['hmm_to']
+                ):
+                    f.write(f"  - Target Name: {target}, Query Name: {query}, "
+                            f"Score: {score}, HMM From: {hmm_from}, HMM To: {hmm_to}\n")
+
+            # Determine the most common query name in the cluster
+            most_common_query = Counter(cluster['queries']).most_common(1)[0][0]
+
+            # Find and print sequences with discrepancies
+            discrepancies = [
+                (name, query) for name, query in zip(cluster['names'], cluster['queries'])
+                if query != most_common_query
+            ]
+            viable_ids = [
+                id for id, query in zip(cluster['ids'], cluster['queries'])
+                if query == most_common_query
+            ]
+            viable_targets.append((min(viable_ids), max(viable_ids), most_common_query))
+            if discrepancies:
+                if f:
+                    f.write("Discrepancies:\n")
+                for name, query in discrepancies:
+                    kicked_targets[query].add(name)
+                    if f:
+                        f.write(f"  - Target Name: {name}, Query Name: {query}, Expected Query Name: {most_common_query}\n")
+            if f:
+                f.write("\n")
+            
+        if f:
+            f.close()
+            
+        if kicked_targets:
+            for header, hits in header_based_results.items():
+                new_out = []
+                for hit in hits:
+                    if hit.hmm_start is None:
+                        passed = False
+                        for start, end, gene in viable_targets:
+                            if start-100 <= hit.node <= end+100 and hit.gene == gene: #TODO Chomp distance arg
+                                new_out.append(hit)
+                                passed = True
+                                break
+                        if not passed:
+                            cluster_kicks += 1
+                    elif not f"{hit.node}|{hit.frame}" in kicked_targets[hit.gene]:
+                        new_out.append(hit)
+                    else:
+                        cluster_kicks += 1
+                header_based_results[header] = new_out
+            
     mlog = ["Gene,Node,Score,Start,End,Reason,Master Gene,Header,Score,Start,End"]
     mkicks = 0
 
@@ -814,7 +943,10 @@ def do_folder(input_folder, args):
         for hit in hits:
             gene_based_results[hit.gene].append(hit)
         
-    printv(f"Kicked {mkicks} hits due to miniscule score", args.verbose, 1)
+    if args.debug:
+        printv(f"Kicked {mkicks} hits due to multi-filter. Corrected {cluster_kicks} hits during global cluster check", args.verbose, 1)
+    else:
+        printv(f"Kicked {mkicks} hits due to multi-filter. ", args.verbose, 1)
     printv("Writing results to db", args.verbose, 1)
     encoder = json.Encoder()
     for gene, hits in gene_based_results.items():
