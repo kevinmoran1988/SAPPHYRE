@@ -862,7 +862,7 @@ def do_folder(input_folder, args):
         for idx, cluster in enumerate(clusters):
             # Determine the most common query name in the cluster
             most_common_query = Counter(cluster['queries']).most_common(1)[0][0]
-            most_common_ref = Counter(cluster['refs']).most_common(1)[0][0]
+            most_common_ref = Counter([ref for ref, query in zip(cluster['refs'], cluster['queries']) if query == most_common_query]).most_common(1)[0][0]
             if f:
                 f.write(f"Cluster {idx + 1}:\n")
                 f.write("Targets, Queries, Scores, and Coordinates:\n")
