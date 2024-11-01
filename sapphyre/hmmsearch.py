@@ -917,7 +917,7 @@ def do_folder(input_folder, args):
                         if assignment_debug:
                             assignment_debug.write(f"Kicked {hit.gene}|{hit.node}|{hit.frame} due to being a rescue in the incorrect gene\n")
                         cluster_kicks += 1
-                elif not correct_hmmhit_added:
+                else:
                     correct_gene, cluster_query = viable_targets.get(f"{hit.node}|{hit.frame}", (None, None))
                     if correct_gene is None:
                         if assignment_debug:
@@ -927,12 +927,11 @@ def do_folder(input_folder, args):
                     if correct_gene in genes_present:
                         if correct_gene == hit.gene:
                             new_out.append(hit)
-                            correct_hmmhit_added = True
                         else:
                             if assignment_debug:
                                 assignment_debug.write(f"Removed {hit.gene}|{hit.node}|{hit.frame} in {hit.gene} as {correct_gene} is the correct gene for this cluster\n")
                             cluster_kicks += 1
-                    else:
+                    elif not correct_hmmhit_added:
                         new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=hit.uid, seq=hit.seq)
                         new_out.append(new_hit)
                         correct_hmmhit_added = True
