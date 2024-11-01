@@ -791,8 +791,8 @@ def do_folder(input_folder, args):
             klog.extend(klogs)
             kick_log.extend(dkicks)
             
-    kicked_targets = defaultdict(set)
-    viable_targets = []
+    viable_targets = {}
+    viable_ranges = []
     cluster_kicks = 0
     if is_genome:
         # NEW LOGIC TODO IMPROVE
@@ -814,6 +814,7 @@ def do_folder(input_folder, args):
             for hit in group:
                 current_id = hit.node
                 target_name = f"{hit.node}|{hit.frame}"
+                this_ref = hit.query
                 query_name = hit.gene
                 dom_score = hit.score
                 hmm_from = hit.hmm_start
@@ -821,7 +822,7 @@ def do_folder(input_folder, args):
 
                 if current_cluster is None:
                     current_cluster = {
-                        'ids': {current_id}, 'names': [target_name], 'queries': [query_name],
+                        'ids': {current_id}, 'refs': [this_ref], 'names': [target_name], 'queries': [query_name],
                         'scores': [dom_score], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'bi'
                     }
                     continue
@@ -836,6 +837,7 @@ def do_folder(input_folder, args):
                     and direction is not None
                 ):
                     current_cluster['ids'].add(current_id)  # Extend ID range
+                    current_cluster['refs'].append(this_ref)  # Add target_name to the cluster
                     current_cluster['names'].append(target_name)  # Add target_name to the cluster
                     current_cluster['queries'].append(query_name)  # Add query_name to the cluster
                     current_cluster['scores'].append(dom_score)  # Add dom_score to the cluster
@@ -845,7 +847,7 @@ def do_folder(input_folder, args):
                 else:
                     clusters.append(current_cluster)
                     current_cluster = {
-                        'ids': {current_id}, 'names': [target_name], 'queries': [query_name],
+                        'ids': {current_id}, 'refs': [this_ref], 'names': [target_name], 'queries': [query_name],
                         'scores': [dom_score], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'bi'
                     }
             if current_cluster:
@@ -858,6 +860,9 @@ def do_folder(input_folder, args):
             f = None
             
         for idx, cluster in enumerate(clusters):
+            # Determine the most common query name in the cluster
+            most_common_query = Counter(cluster['queries']).most_common(1)[0][0]
+            most_common_ref = Counter(cluster['refs']).most_common(1)[0][0]
             if f:
                 f.write(f"Cluster {idx + 1}:\n")
                 f.write("Targets, Queries, Scores, and Coordinates:\n")
@@ -866,26 +871,23 @@ def do_folder(input_folder, args):
                 ):
                     f.write(f"  - Target Name: {target}, Query Name: {query}, "
                             f"Score: {score}, HMM From: {hmm_from}, HMM To: {hmm_to}\n")
+                    
+            rstart = min(cluster['ids'])
+            rend = max(cluster['ids']) + 1
+            
+            viable_ranges.append((rstart, rend, most_common_query))
+                    
+            for name in cluster['names']:
+                viable_targets[name] = most_common_query, most_common_ref
 
-            # Determine the most common query name in the cluster
-            most_common_query = Counter(cluster['queries']).most_common(1)[0][0]
-
-            # Find and print sequences with discrepancies
-            discrepancies = [
-                (name, query) for name, query in zip(cluster['names'], cluster['queries'])
-                if query != most_common_query
-            ]
-            viable_ids = [
-                id for id, query in zip(cluster['ids'], cluster['queries'])
-                if query == most_common_query
-            ]
-            viable_targets.append((min(viable_ids), max(viable_ids), most_common_query))
-            if discrepancies:
-                if f:
+            if f:
+                discrepancies = [
+                    (name, query) for name, query in zip(cluster['names'], cluster['queries'])
+                    if query != most_common_query
+                ]
+                if discrepancies:
                     f.write("Discrepancies:\n")
-                for name, query in discrepancies:
-                    kicked_targets[query].add(name)
-                    if f:
+                    for name, query in discrepancies:
                         f.write(f"  - Target Name: {name}, Query Name: {query}, Expected Query Name: {most_common_query}\n")
             if f:
                 f.write("\n")
@@ -893,24 +895,51 @@ def do_folder(input_folder, args):
         if f:
             f.close()
             
-        if kicked_targets:
-            for header, hits in header_based_results.items():
-                new_out = []
-                for hit in hits:
-                    if hit.hmm_start is None:
-                        passed = False
-                        for start, end, gene in viable_targets:
-                            if start-100 <= hit.node <= end+100 and hit.gene == gene: #TODO Chomp distance arg
-                                new_out.append(hit)
-                                passed = True
-                                break
-                        if not passed:
-                            cluster_kicks += 1
-                    elif not f"{hit.node}|{hit.frame}" in kicked_targets[hit.gene]:
-                        new_out.append(hit)
-                    else:
+        if args.debug:
+            assignment_debug = open(path.join(input_folder, "cluster_assignments.txt"), "w")
+        else:
+            assignment_debug = None
+            
+        for header, hits in header_based_results.items():
+            new_out = []
+            genes_present = {hit.gene for hit in hits}
+            hits.sort(key=lambda hit: hit.score, reverse=True)
+            correct_hmmhit_added = False
+            for hit in hits:
+                if hit.hmm_start is None:
+                    passed = False
+                    for start, end, gene in viable_ranges:
+                        if start-100 <= hit.node <= end+100 and hit.gene == gene: #TODO Chomp distance arg
+                            new_out.append(hit)
+                            passed = True
+                            break
+                    if not passed:
+                        if assignment_debug:
+                            assignment_debug.write(f"Kicked {hit.gene}|{hit.node}|{hit.frame} due to being a rescue in the incorrect gene\n")
                         cluster_kicks += 1
-                header_based_results[header] = new_out
+                elif not correct_hmmhit_added:
+                    correct_gene, cluster_query = viable_targets.get(f"{hit.node}|{hit.frame}", (None, None))
+                    if correct_gene is None:
+                        if assignment_debug:
+                            assignment_debug.write(f"Could not find query for {hit.gene}|{hit.node}|{hit.frame} kicked for now\n")
+                        cluster_kicks += 1
+                        continue
+                    if correct_gene in genes_present:
+                        if correct_gene == hit.gene:
+                            new_out.append(hit)
+                            correct_hmmhit_added = True
+                        else:
+                            if assignment_debug:
+                                assignment_debug.write(f"Removed {hit.gene}|{hit.node}|{hit.frame} in {hit.gene} as {correct_gene} is the correct gene for this cluster\n")
+                            cluster_kicks += 1
+                    else:
+                        new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=hit.uid, seq=hit.seq)
+                        new_out.append(new_hit)
+                        correct_hmmhit_added = True
+                        if assignment_debug:
+                            assignment_debug.write(f"Moved {hit.gene}|{hit.node}|{hit.frame} to {correct_gene} as this was the correct gene for this cluster\n")
+                    
+            header_based_results[header] = new_out
             
     mlog = ["Gene,Node,Score,Start,End,Reason,Master Gene,Header,Score,Start,End"]
     mkicks = 0
@@ -944,7 +973,7 @@ def do_folder(input_folder, args):
             gene_based_results[hit.gene].append(hit)
         
     if args.debug:
-        printv(f"Kicked {mkicks} hits due to multi-filter. Corrected {cluster_kicks} hits during global cluster check", args.verbose, 1)
+        printv(f"Kicked {mkicks} hits due to multi-filter. Removed {cluster_kicks} hits during global cluster check", args.verbose, 1)
     else:
         printv(f"Kicked {mkicks} hits due to multi-filter. ", args.verbose, 1)
     printv("Writing results to db", args.verbose, 1)
