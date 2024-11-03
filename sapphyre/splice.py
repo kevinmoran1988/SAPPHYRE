@@ -1579,9 +1579,15 @@ def log_excised_consensus(
                             side_pairs[node_a.header] = node_b.header
                             side_pairs[node_b.header] = node_a.header
                             
+                            # TODO do these two better
                             if before in formed_seqs:
                                 formed_seqs[node_a.header] = formed_seqs[before]
                                 formed_seqs[node_b.header] = formed_seqs[before]
+                                
+                            before_wt = "|".join(before.split("|")[:-1]) #without tag
+                            if before_wt in introns_removals:
+                                introns_removals["|".join(node_a.header.split("|")[:-1])] = introns_removals[before_wt]
+                                introns_removals["|".join(node_b.header.split("|")[:-1])] = introns_removals[before_wt]
                             
                             aa_nodes.append(node_b)
                             aa_nodes[node_i] = node_a
@@ -1613,6 +1619,11 @@ def log_excised_consensus(
                             if before in formed_seqs:
                                 formed_seqs[node_a.header] = formed_seqs[before]
                                 formed_seqs[node_b.header] = formed_seqs[before]
+                            
+                            before_wt = "|".join(before.split("|")[:-1]) #without tag
+                            if before_wt in introns_removals:
+                                introns_removals["|".join(node_a.header.split("|")[:-1])] = introns_removals[before_wt]
+                                introns_removals["|".join(node_b.header.split("|")[:-1])] = introns_removals[before_wt]
                             
                             aa_nodes.append(node_b)
                             aa_nodes[prev_i] = node_a
