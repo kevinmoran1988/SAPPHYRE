@@ -983,7 +983,7 @@ def splice_combo(add_results,
     return None, smallest_change
 
 
-def edge_check(aa_nodes, cluster_sets, kicked_headers, log_output, min_overlap_amount = 0.85, min_matching_percent = 0.95):
+def edge_check(aa_nodes, cluster_sets, kicked_headers, log_output, min_overlap_amount = 0.85, min_matching_percent = 0.66):
     for cluster_set in cluster_sets:
         aa_subset = [node for node in aa_nodes if (cluster_set is None or node.id in cluster_set)]
         if aa_subset[0].frame < 0:
@@ -1044,7 +1044,7 @@ def edge_check(aa_nodes, cluster_sets, kicked_headers, log_output, min_overlap_a
                         log_output.append(f"Kicked {right_most.header} as it greatly overlapped on the edge vs {right_next.header} - {matching_percent}")
 
 
-def find_alternate_sites(aa_nodes, cluster_sets, kicked_headers, req_overlap_percent = 0.9, req_matching_percent = 0.9):
+def find_alternate_sites(aa_nodes, cluster_sets, kicked_headers, req_overlap_percent = 0.9):
     alternate_possible_sites = {}
     for cluster_set in cluster_sets:
         aa_subset = [node for node in aa_nodes if (cluster_set is None or node.id in cluster_set) if node.header not in kicked_headers]
@@ -1068,17 +1068,11 @@ def find_alternate_sites(aa_nodes, cluster_sets, kicked_headers, req_overlap_per
             if overlap:
                 overlap_amt = overlap[1] - overlap[0]
                 overlap_percent = overlap_amt / (node_a.end - node_a.start)
-                if overlap_percent >= req_overlap_percent:
-                    node_a_kmer = node_a.sequence[overlap[0]: overlap[1]]
-                    node_b_kmer = node_b.sequence[overlap[0]: overlap[1]]
-                    
-                    distance = constrained_distance(node_a_kmer, node_b_kmer)
-                    matching_percent = 1 - (distance / len(node_a_kmer))
-
-                    if matching_percent > req_matching_percent:
-                        if node_a.header not in alternate_possible_sites and node_b.header not in alternate_possible_sites:
-                            alternate_possible_sites[node_a.header] = node_b.header
-                            alternate_possible_sites[node_b.header] = node_a.header
+                if overlap_percent < req_overlap_percent:
+                    continue
+                if node_a.header not in alternate_possible_sites and node_b.header not in alternate_possible_sites:
+                    alternate_possible_sites[node_a.header] = node_b.header
+                    alternate_possible_sites[node_b.header] = node_a.header
     return alternate_possible_sites
 
 def log_excised_consensus(
