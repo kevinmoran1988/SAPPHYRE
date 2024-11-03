@@ -93,14 +93,15 @@ def process_genefile(
             continue
 
         seq_hash = xxh3_64(sequence).hexdigest()
-        trimmed_header_to_full[header[:127]] = header
+        header_hash = xxh3_64(header).hexdigest()
+        trimmed_header_to_full[header_hash] = header
         if seq_hash not in seq_to_first_header:
             seq_to_first_header[seq_hash] = header
         else:
             reinsertions[seq_to_first_header[seq_hash]].append(header)
             continue
         # Delete gaps from previous alignment
-        data[header] = sequence.replace("-", "")
+        data[header_hash] = sequence.replace("-", "")
 
     return len(data), data, targets, reinsertions, trimmed_header_to_full
 
@@ -542,7 +543,7 @@ def create_subalignment(
     return []
 
 
-def get_insertions(parent_tmpdir: str, target_dict, ref_path) -> tuple[list, list, list]:
+def get_insertions(parent_tmpdir: str, target_dict, ref_path, candidate_headers) -> tuple[list, list, list]:
     """
     Gets the insertion coords for each subalignment
 
@@ -571,7 +572,7 @@ def get_insertions(parent_tmpdir: str, target_dict, ref_path) -> tuple[list, lis
         references = []
         this_seqs = []
         for header, seq in parseFasta(path.join(parent_tmpdir, item), True):
-            if "|" not in header or header.endswith("."):
+            if not header in candidate_headers:
                 references.append(seq)
                 continue
 
@@ -996,9 +997,10 @@ def run_command(args: CmdArgs) -> None:
 
                 # Otherwise we want to do insertion logic
                 if args.align_method != "frags":
+                    candidates = set(trimmed_header_to_full.keys())
                     # Grab insertions in each subalignment
                     alignment_insertion_coords, subalignments, refs = get_insertions(
-                        parent_tmpdir, targets, tmp_aln.name
+                        parent_tmpdir, targets, tmp_aln.name, candidates
                     )
 
                     # Insert into refs
@@ -1020,17 +1022,19 @@ def run_command(args: CmdArgs) -> None:
         references = []
         inserted = 0
         for header, sequence in final_sequences:
-            if "|" not in header:
+            if not header in trimmed_header_to_full:
+                if header.endswith('.'):
+                    references.append((header, sequence))
+                    continue
+            
                 if header.split(" ")[0] not in targets:
                     continue
                 
                 header = targets[header.split(" ")[0]]
-            elif not header.endswith("."):
-                header = trimmed_header_to_full[header[:127]]
-
-            if header.endswith('.'):
                 references.append((header, sequence))
                 continue
+            else:
+                header = trimmed_header_to_full[header]
 
             if header in reinsertions:
                 for insertion_header in reinsertions[header]:
