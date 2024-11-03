@@ -92,141 +92,64 @@ def finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kic
 def cluster_ids(ids, max_id_distance, max_gap, ref_coords, req_seq_coverage = 0.5, forced_pairs = {}):
     clusters = []
     kicks = set()
-    ids.sort(key=lambda x: x.get_first_id())
-    current_cluster = None
-    for x, rec in enumerate(ids):
-        if current_cluster is None:
-            current_cluster = [rec]
-            current_indices = set(rec.get_ids)
-            current_direction = "bi"
-        else:   
-            passed = False
-            cluster_distance = get_min_distance(current_indices, rec.get_ids)
-            passed_id_distance = None
-            passed_distance = None
-            current_rec = current_cluster[-1]
-            cluster_pos_distance = None
-            if rec.strand == current_cluster[-1].strand:
-                if cluster_distance <= max_id_distance:
-                    cluster_overlap = get_overlap(rec.start, rec.end, current_rec.start, current_rec.end, -(max_gap)+1)
+    negative_ids = sorted([id for id in ids if id.strand == "-"], key=lambda x: (x.get_first_id(), -x.start))
+    positive_ids = sorted([id for id in ids if id.strand == "+"], key=lambda x: (x.get_first_id(), x.start))
+    for ids in [negative_ids, positive_ids]:
+        current_cluster = None
+        for x, rec in enumerate(ids):
+            if current_cluster is None:
+                current_cluster = [rec]
+                current_indices = set(rec.get_ids)
+                current_direction = "reverse" if rec.strand == "-" else "forward"
+            else:   
+                passed = False
+                cluster_distance = get_min_distance(current_indices, rec.get_ids)
+                passed_id_distance = None
+                passed_distance = None
+                current_rec = current_cluster[-1]
+                cluster_pos_distance = None
+                if rec.strand == current_cluster[-1].strand:
+                    if cluster_distance <= max_id_distance:
+                        cluster_overlap = get_overlap(rec.start, rec.end, current_rec.start, current_rec.end, -(max_gap)+1)
 
-                    if rec.start == current_rec.start and rec.end == current_rec.end:
-                        passed = True
-                        passed_direction = current_direction
-                        passed_id_distance = cluster_distance
-                        passed_distance = 0
-                    
-                    elif cluster_overlap:
-                        cluster_pos_distance = min(
-                            abs(rec.start - current_rec.start), 
-                            abs(rec.start - current_rec.end), 
-                            abs(rec.end - current_rec.start), 
-                            abs(rec.end - current_rec.end)
-                        )
-                        if "_A" in rec.node or "_B" in rec.node:
-                            passed_direction = current_direction
+                        if rec.start == current_rec.start and rec.end == current_rec.end:
                             passed = True
-                            passed_id_distance = 0
-                            passed_distance = 0
-                        else:
-                            this_direction = determine_direction(rec.start, rec.end, current_rec.start, current_rec.end, current_direction)
-                            if this_direction:
-                                passed_id_distance = cluster_distance
-                                passed_distance = cluster_pos_distance
-                                passed_direction = this_direction
-                                passed = True
-                
-            if passed:
-                # not last id
-                if x != len(ids) - 1:
-                    next_rec = ids[x + 1]
-                    if within_distance(rec.get_ids, next_rec.get_ids, max_id_distance):
-                        next_overlap = get_overlap(rec.start, rec.end, next_rec.start, next_rec.end, -(max_gap)+1)
-                        if next_overlap:
-                            next_distance = get_min_distance(rec.get_ids, next_rec.get_ids)
-                                
-                            next_amount = min(
-                                abs(rec.start - next_rec.start), 
-                                abs(rec.start - next_rec.end), 
-                                abs(rec.end - next_rec.start), 
-                                abs(rec.end - next_rec.end)
+                            passed_direction = current_direction
+                        
+                        elif cluster_overlap:
+                            cluster_pos_distance = min(
+                                abs(rec.start - current_rec.start), 
+                                abs(rec.start - current_rec.end), 
+                                abs(rec.end - current_rec.start), 
+                                abs(rec.end - current_rec.end)
                             )
-                            
                             if "_A" in rec.node or "_B" in rec.node:
                                 passed_direction = current_direction
                                 passed = True
                             else:
-                                next_direction = determine_direction(next_rec.start, next_rec.end, rec.start, rec.end, current_direction)
+                                this_direction = determine_direction(rec.start, rec.end, current_rec.start, current_rec.end, current_direction)
+                                if this_direction:
+                                    passed_direction = this_direction
+                                    passed = True
 
-
-                                if next_direction and passed_direction and next_direction != passed_direction and next_distance < passed_id_distance and next_amount < passed_distance:
-                                    passed = False
-                                    
-            if not passed and len(current_cluster) <= 2:
-                new_cluster = []
-                new_indices = set(rec.get_ids)
-                kick_occured = True
-                changes_made = False
-                while kick_occured:
-                    kick_occured = False
-                    for rec_in in current_cluster:
-                        cluster_pos_distance = min(
-                            abs(rec.start - rec_in.start), 
-                            abs(rec.start - rec_in.end), 
-                            abs(rec.end - rec_in.start), 
-                            abs(rec.end - rec_in.end)
-                        )
-                        cluster_distance = get_min_distance(new_indices, rec_in.get_ids)
-                        if cluster_distance <= max_id_distance and cluster_pos_distance <= 9 and rec_in.strand == rec.strand:
-                            current_cluster.remove(rec_in)
-                            changes_made = True
-                            new_cluster.append(rec_in)
-                            new_indices.update(rec_in.get_ids)
-                            kick_occured = True
-                            
-                new_cluster.append(rec)
-                if changes_made: 
-                    current_indices = {id_ for rec in current_cluster for id_ in rec.get_ids}
-
-                if current_cluster:
-                    finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage)
-                
-                current_cluster = new_cluster
-                current_indices = new_indices
-                if len(current_cluster) >= 2:
-                    passed_id_distance = get_min_distance(current_cluster[-1].get_ids, current_cluster[-2].get_ids)
-                    passed_distance = min(
-                                abs(current_cluster[-2].start - current_cluster[-1].start), 
-                                abs(current_cluster[-2].start - current_cluster[-1].end), 
-                                abs(current_cluster[-2].end - current_cluster[-1].start), 
-                                abs(current_cluster[-2].end - current_cluster[-1].end)
-                            )
-                    current_direction = determine_direction(current_cluster[1].start, current_cluster[1].end, current_cluster[0].start, current_cluster[0].end, "bi")
+                if (current_rec.header in forced_pairs and rec.header == forced_pairs[current_rec.header] or
+                    rec.header in forced_pairs and current_rec.header == forced_pairs[rec.header]):
+                    passed = True
+                    passed_direction = current_direction
+                        
+                if passed:
+                    current_cluster.append(rec)
+                    current_indices.update(rec.get_ids)
+                    if passed_direction != "bi":
+                        current_direction = passed_direction
                 else:
-                    current_direction = "bi"
-                    
-
-            
-            if (current_rec.header in forced_pairs and rec.header == forced_pairs[current_rec.header] or
-                rec.header in forced_pairs and current_rec.header == forced_pairs[rec.header]):
-                passed = True
-                passed_direction = current_direction
-                next_direction = current_direction
-
-                    
-            if passed:
-                current_cluster.append(rec)
-                current_indices.update(rec.get_ids)
-                if passed_direction != "bi":
-                    current_direction = passed_direction
-            else:
-                finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage)
-                current_cluster = [rec]
-                current_indices = set(rec.get_ids)
-                current_direction = "bi"
-    
-    if current_cluster:
-        finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage)
+                    finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage)
+                    current_cluster = [rec]
+                    current_indices = set(rec.get_ids)
+                    current_direction = "reverse" if rec.strand == "-" else "forward"
+        
+        if current_cluster:
+            finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage)
                 
     return clusters, kicks
 

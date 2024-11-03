@@ -793,7 +793,7 @@ def do_folder(input_folder, args):
             
     viable_targets = {}
     viable_ranges = []
-    cluster_kicks = 0
+    cluster_corrections = 0
     if is_genome:
         # NEW LOGIC TODO IMPROVE
         target_clusters = defaultdict(list)
@@ -823,7 +823,7 @@ def do_folder(input_folder, args):
                 if current_cluster is None:
                     current_cluster = {
                         'ids': {current_id}, 'refs': [this_ref], 'names': [target_name], 'queries': [query_name],
-                        'scores': [dom_score], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'bi'
+                        'scores': [dom_score], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'reverse' if sign == -1 else 'forward'
                     }
                     continue
 
@@ -861,7 +861,17 @@ def do_folder(input_folder, args):
             
         for idx, cluster in enumerate(clusters):
             # Determine the most common query name in the cluster
-            most_common_query = Counter(cluster['queries']).most_common(1)[0][0]
+            # Detect tie
+            query_counts = Counter(cluster['queries'])
+            max_count = max(query_counts.values())
+            most_common_queries = [query for query, count in query_counts.items() if count == max_count]
+
+            if len(most_common_queries) > 1:
+                scored_queries = [(query, score) for query, score in zip(cluster['queries'], cluster['scores']) if query in most_common_queries]
+                most_common_query = max(scored_queries, key=lambda x: x[1])[0]
+            else:
+                most_common_query = most_common_queries[0]
+                
             most_common_ref = Counter([ref for ref, query in zip(cluster['refs'], cluster['queries']) if query == most_common_query]).most_common(1)[0][0]
             if f:
                 f.write(f"Cluster {idx + 1}:\n")
@@ -916,13 +926,13 @@ def do_folder(input_folder, args):
                     if not passed:
                         if assignment_debug:
                             assignment_debug.write(f"Kicked {hit.gene}|{hit.node}|{hit.frame} due to being a rescue in the incorrect gene\n")
-                        cluster_kicks += 1
+                        cluster_corrections += 1
                 else:
                     correct_gene, cluster_query = viable_targets.get(f"{hit.node}|{hit.frame}", (None, None))
                     if correct_gene is None:
                         if assignment_debug:
                             assignment_debug.write(f"Could not find query for {hit.gene}|{hit.node}|{hit.frame} kicked for now\n")
-                        cluster_kicks += 1
+                        cluster_corrections += 1
                         continue
                     if correct_gene in genes_present:
                         if correct_gene == hit.gene:
@@ -930,14 +940,14 @@ def do_folder(input_folder, args):
                         else:
                             if assignment_debug:
                                 assignment_debug.write(f"Removed {hit.gene}|{hit.node}|{hit.frame} in {hit.gene} as {correct_gene} is the correct gene for this cluster\n")
-                            cluster_kicks += 1
+                            cluster_corrections += 1
                     elif not correct_hmmhit_added:
                         new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=hit.uid, seq=hit.seq)
                         new_out.append(new_hit)
                         correct_hmmhit_added = True
                         if assignment_debug:
                             assignment_debug.write(f"Moved {hit.gene}|{hit.node}|{hit.frame} to {correct_gene} as this was the correct gene for this cluster\n")
-                    
+                        cluster_corrections += 1
             header_based_results[header] = new_out
             
     mlog = ["Gene,Node,Score,Start,End,Reason,Master Gene,Header,Score,Start,End"]
@@ -972,7 +982,7 @@ def do_folder(input_folder, args):
             gene_based_results[hit.gene].append(hit)
         
     if args.debug:
-        printv(f"Kicked {mkicks} hits due to multi-filter. Removed {cluster_kicks} hits during global cluster check", args.verbose, 1)
+        printv(f"Kicked {mkicks} hits due to multi-filter. Corrected {cluster_corrections} hits during global cluster check", args.verbose, 1)
     else:
         printv(f"Kicked {mkicks} hits due to multi-filter. ", args.verbose, 1)
     printv("Writing results to db", args.verbose, 1)
