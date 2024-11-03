@@ -21,7 +21,9 @@ class cluster_rec:
 
 def determine_direction(start, end, current_start, current_end, current_direction):
     this_direction = None
-    if start == current_start and end == current_end:
+    overlap = get_overlap(start, end, current_start, current_end, 1)
+    amount = overlap[1] - overlap[0] if overlap else 0
+    if amount == min(end - start, current_end - current_start):
         this_direction =  current_direction
     else:
         middle = (start + end) / 2
