@@ -263,7 +263,6 @@ def tag(sequences: list[tuple[str, str]], prepare_dupes: dict[str, dict[str, int
 
 
 def merge_hits(hits: list[Hit], minimum_bp_overlap = 30) -> tuple[list[Hit], list[str]]:
-    hits.sort(key = lambda x: x.raw_node)
     log = ["Merges for: "+hits[0].gene]
     
     merge_occured = True
@@ -273,24 +272,13 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap = 30) -> tuple[list[Hit], lis
         max_recursion -= 1
         merge_occured = False
         
-        clusters = []
-        current_cluster = []
-        current_index = None
+        clusters = defaultdict(list)
         for i, hit in enumerate(hits):
-            if hit is None:
-                continue
-            if current_index is not None:
-                if hit.raw_node - current_index >= CLUSTER_DISTANCE:
-                    clusters.append(current_cluster)
-                    current_cluster = []
-                
-            current_cluster.append(i)
-            current_index = hit.raw_node
-
-        if current_cluster:
-            clusters.append(current_cluster)
+            if hit is not None:
+                clusters[hit.cluster].append(i)
             
-        for indices in clusters:
+        for indices in clusters.values():
+            indices.sort(key = lambda x: hits[x].chomp_start)
             for i, j in combinations(indices, 2):
                 hit_a = hits[i]
                 hit_b = hits[j]
@@ -707,7 +695,6 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
     intron_coordinates = {}
     if oargs.is_genome or False: # Set False to disable
         this_hits, repeats_removed = detect_repeat_nucleotides(this_hits)
-        
         this_hits, merge_log = merge_hits(this_hits)
         for hit in this_hits:
             hit.header = header_template.format(hit.gene, hit.query, oargs.taxa_id, hit.get_merge_header(), hit.frame)

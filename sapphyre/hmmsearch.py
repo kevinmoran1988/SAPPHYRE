@@ -30,6 +30,7 @@ class HmmHit(Struct):
     query: str
     uid: int|str|None
     seq: str = None
+    cluster: int|None = None
     
 
 def get_score_difference(score_a: float, score_b: float) -> float:
@@ -888,7 +889,7 @@ def do_folder(input_folder, args):
             viable_ranges.append((rstart, rend, most_common_query))
                     
             for name in cluster['names']:
-                viable_targets[name] = most_common_query, most_common_ref
+                viable_targets[name] = idx, most_common_query, most_common_ref
 
             if f:
                 discrepancies = [
@@ -928,12 +929,14 @@ def do_folder(input_folder, args):
                             assignment_debug.write(f"Kicked {hit.gene}|{hit.node}|{hit.frame} due to being a rescue in the incorrect gene\n")
                         cluster_corrections += 1
                 else:
-                    correct_gene, cluster_query = viable_targets.get(f"{hit.node}|{hit.frame}", (None, None))
+                    correct_cluster, correct_gene, cluster_query = viable_targets.get(f"{hit.node}|{hit.frame}", (None, None, None))
                     if correct_gene is None:
                         if assignment_debug:
                             assignment_debug.write(f"Could not find query for {hit.gene}|{hit.node}|{hit.frame} kicked for now\n")
                         cluster_corrections += 1
                         continue
+                    
+                    hit.cluster = correct_cluster
                     if correct_gene in genes_present:
                         if correct_gene == hit.gene:
                             new_out.append(hit)
