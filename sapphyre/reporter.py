@@ -57,7 +57,9 @@ class Hit(HmmHit):#, frozen=True):
     raw_children: list = []
     
     def get_merge_header(self):
-        return "&&".join(map(str, [self.node] + self.children))
+        nodes = [self.node] + self.children
+        nodes.sort(key= lambda x: x if type(x) is int else int(x.split("_")[0]))
+        return "&&".join(map(str, nodes))
 
 def get_hmmresults(
     rocks_hits_db: RocksDB,
