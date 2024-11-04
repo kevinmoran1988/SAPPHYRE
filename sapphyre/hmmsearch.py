@@ -20,7 +20,6 @@ from .timekeeper import TimeKeeper, KeeperMode
 class HmmHit(Struct):
     node: int
     score: float
-    seq_score: float
     frame: int
     evalue: float|None
     qstart: int
@@ -287,6 +286,7 @@ def add_full_cluster_search(clusters, edge_margin, source_clusters, cluster_full
 
 def get_results(hmm_output):
     data = defaultdict(list)
+    best_score = {}
     high_score = 0
     with open(hmm_output) as f:
         file_content = f.readlines()
@@ -308,14 +308,16 @@ def get_results(hmm_output):
         start = int(line[17]) - 1
         end = int(line[18])
         score = float(line[13])
-        seq_score = float(line[7])
+        hmm_score = float(line[7])
+        
+        best_score[query] = max(score, best_score.get(query, 0))
 
         if score > high_score:
             high_score = score
 
-        data[query].append((start, end, score, hmm_start, hmm_end, seq_score))
+        data[query].append((start, end, score, hmm_start, hmm_end))
         
-    return data.items()
+    return data.items(), best_score
 
 
 def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster_to_genes_recovered, cluster_full, cluster_queries, source_clusters, nt_sequences, parents, children, parents_done, passed_ids, output, hmm_log, hmm_log_template, debug):
@@ -325,7 +327,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
         if not query in parents_done:
             frame = int(frame)
             for result in results:
-                start, end, score, hmm_start, hmm_end, seq_score = result
+                start, end, score, hmm_start, hmm_end = result
                 start = start * 3
                 end = end * 3
 
@@ -345,7 +347,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
                 where_from = "Cluster Full"
                 cquery = cluster_queries[cluster_range]
 
-                new_hit = HmmHit(node=id, score=score, seq_score=seq_score, frame=int(frame), evalue=0, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=gene, query=cquery, uid=None, seq=sequence)
+                new_hit = HmmHit(node=id, score=score, frame=int(frame), evalue=0, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=gene, query=cquery, uid=None, seq=sequence)
                 if debug:
                     hmm_log.append(hmm_log_template.format(new_hit.gene, new_hit.node, new_hit.frame, where_from))
                 output.append(new_hit)
@@ -362,7 +364,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
             hit = children[query]
             frame = int(query.split("|")[1])
         for result in results:
-            start, end, score, hmm_start, hmm_end, seq_score = result
+            start, end, score, hmm_start, hmm_end = result
             start = start * 3
             end = end * 3
 
@@ -389,7 +391,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
 
             passed_ids.add(hit.node)
             parents_done.add(f"{hit.node}|{frame}")
-            new_hit = HmmHit(node=hit.node, score=score, seq_score=seq_score, frame=frame, evalue=hit.evalue, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=hit.gene, query=hit.query, uid=new_uid, seq=sequence)
+            new_hit = HmmHit(node=hit.node, score=score, frame=frame, evalue=hit.evalue, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=hit.gene, query=hit.query, uid=new_uid, seq=sequence)
             output.append(new_hit)
 
 
@@ -498,7 +500,7 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
         hmm_log_template = "{},{},{},{}"
         queries = None
         if debug <= 2 and not overwrite and path.exists(this_hmm_output):
-            queries = get_results(this_hmm_output)
+            queries, best_score = get_results(this_hmm_output)
         
         if queries is None:
             if is_full:
@@ -551,7 +553,7 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
             continue#return "", [], [], [], []
 
         if queries is None:
-            queries = get_results(this_hmm_output)
+            queries, best_score = get_results(this_hmm_output)
         
         cluster_to_genes_recovered = defaultdict(set)
         
@@ -582,7 +584,7 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
                             new_start = hit.qstart
                             new_end = new_start + len(hit.seq)
                         
-                        new_hit = HmmHit(node=hit.node, score=0, seq_score=0, frame=hit.frame, evalue=hit.evalue, qstart=new_start, qend=new_end, hmm_start=None, hmm_end=None,  gene=hit.gene, query=hit.query, uid=hit.uid, seq=hit.seq)
+                        new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=new_start, qend=new_end, hmm_start=None, hmm_end=None,  gene=hit.gene, query=hit.query, uid=hit.uid, seq=hit.seq)
                         output.append(new_hit)
                         parents_done.add(query_template.format(hit.node, hit.frame))
                         if debug:
@@ -594,7 +596,7 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
                 
         cluster_to_genes_recovered = {k: list(v)[0] for k, v in cluster_to_genes_recovered.items() if len(v) == 1} 
                 
-        batch_result.append((gene, output, cluster_to_genes_recovered, new_outs, hmm_log, diamond_kicks))
+        batch_result.append((gene, output, cluster_to_genes_recovered, new_outs, hmm_log, diamond_kicks, best_score))
     return batch_result
 
 def get_head_to_seq(nt_db, recipe):
@@ -772,10 +774,12 @@ def do_folder(input_folder, args):
     multi_causing_log = ["Gene,Node,Frame,Evalue,Master Gene"]
     header_based_results = defaultdict(list)
     global_cluster_genes = {}
+    best_scores = {}
     printv("Processing results", args.verbose, 1)
     for batch in all_hits:
         for _ in range(len(batch)):
-            gene, hits, clusters_to_genes, logs, klogs, dkicks = batch.pop(0)
+            gene, hits, clusters_to_genes, logs, klogs, dkicks, bscores = batch.pop(0)
+            best_scores[gene] = bscores
             if not gene:
                 continue
             
@@ -819,14 +823,14 @@ def do_folder(input_folder, args):
                 target_name = f"{hit.node}|{hit.frame}"
                 this_ref = hit.query
                 query_name = hit.gene
-                seq_score = hit.seq_score
+                seq_scores = best_scores[hit.gene][target_name]
                 hmm_from = hit.hmm_start
                 hmm_to = hit.hmm_end
 
                 if current_cluster is None:
                     current_cluster = {
                         'ids': {current_id}, 'refs': [this_ref], 'names': [target_name], 'queries': [query_name],
-                        'scores': [seq_score], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'reverse' if sign == -1 else 'forward'
+                        'scores': [seq_scores], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'reverse' if sign == -1 else 'forward'
                     }
                     continue
 
@@ -843,7 +847,7 @@ def do_folder(input_folder, args):
                     current_cluster['refs'].append(this_ref)  # Add target_name to the cluster
                     current_cluster['names'].append(target_name)  # Add target_name to the cluster
                     current_cluster['queries'].append(query_name)  # Add query_name to the cluster
-                    current_cluster['scores'].append(seq_score)  # Add seq_score to the cluster
+                    current_cluster['scores'].append(seq_scores)  # Add seq_scores to the cluster
                     current_cluster['hmm_from'].append(hmm_from)  # Add hmm_from to the cluster
                     current_cluster['hmm_to'].append(hmm_to)  # Add hmm_to to the cluster
                     current_cluster['direction'] = direction # Update direction
@@ -851,7 +855,7 @@ def do_folder(input_folder, args):
                     clusters.append(current_cluster)
                     current_cluster = {
                         'ids': {current_id}, 'refs': [this_ref], 'names': [target_name], 'queries': [query_name],
-                        'scores': [seq_score], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'bi'
+                        'scores': [seq_scores], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'bi'
                     }
             if current_cluster:
                 clusters.append(current_cluster)
@@ -874,7 +878,7 @@ def do_folder(input_folder, args):
             #     most_common_query = max(scored_queries, key=lambda x: x[1])[0]
             # else:
             #     most_common_query = most_common_queries[0]
-            
+                
             most_common_query = max(zip(cluster['queries'], cluster['scores']), key=lambda x: x[1])[0]
                 
             most_common_ref = Counter([ref for ref, query in zip(cluster['refs'], cluster['queries']) if query == most_common_query]).most_common(1)[0][0]
@@ -918,7 +922,7 @@ def do_folder(input_folder, args):
         for header, hits in header_based_results.items():
             new_out = []
             genes_present = {hit.gene for hit in hits}
-            hits.sort(key=lambda hit: hit.seq_score, reverse=True)
+            hits.sort(key=lambda hit: hit.score, reverse=True)
             correct_hmmhit_added = False
             for hit in hits:
                 if hit.hmm_start is None:
@@ -949,7 +953,7 @@ def do_folder(input_folder, args):
                                 assignment_debug.write(f"Removed {hit.gene}|{hit.node}|{hit.frame} in {hit.gene} as {correct_gene} is the correct gene for this cluster\n")
                             cluster_corrections += 1
                     elif not correct_hmmhit_added:
-                        new_hit = HmmHit(node=hit.node, score=0, seq_score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=hit.uid, seq=hit.seq)
+                        new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=hit.uid, seq=hit.seq)
                         new_out.append(new_hit)
                         correct_hmmhit_added = True
                         if assignment_debug:
