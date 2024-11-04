@@ -779,7 +779,11 @@ def do_folder(input_folder, args):
     for batch in all_hits:
         for _ in range(len(batch)):
             gene, hits, clusters_to_genes, logs, klogs, dkicks, bscores = batch.pop(0)
-            best_scores[gene] = bscores
+            this_best_scores = {}
+            for key, score in bscores.items():
+                node, _ = key.split("|")
+                this_best_scores[int(node)] = this_best_scores.get(node, 0) + score
+            best_scores[gene] = this_best_scores
             if not gene:
                 continue
             
@@ -823,7 +827,7 @@ def do_folder(input_folder, args):
                 target_name = f"{hit.node}|{hit.frame}"
                 this_ref = hit.query
                 query_name = hit.gene
-                seq_scores = best_scores[hit.gene][target_name]
+                seq_scores = best_scores[hit.gene][hit.node]
                 hmm_from = hit.hmm_start
                 hmm_to = hit.hmm_end
 
