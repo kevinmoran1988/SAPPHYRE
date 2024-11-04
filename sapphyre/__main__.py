@@ -1019,6 +1019,13 @@ def subcmd_finalize(subparsers):
         help="Float value of required minimum percentage of non-gap characters in a column. Default = 0.5 ",
     )
     par.add_argument(
+        "-ma",
+        "--max_ambiguities",
+        type=float,
+        default=1,
+        help="Maximum percentage of ambiguities allowed in a sequence.",
+    )
+    par.add_argument(
         "-mb",
         "--minimum_bp",
         type=int,

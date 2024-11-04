@@ -42,6 +42,7 @@ class GeneConfig:
     root_taxa: str
     id_for_rename: dict
     is_gfm: bool
+    max_ambig: float
 
 
 def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm) -> list:
@@ -232,17 +233,26 @@ def kick_gene(present_taxa, minimum_percentage, global_total_taxon):
     return (len(present_taxa) / len(global_total_taxon)) <= minimum_percentage
 
 
-def convert_gaps(aa_content, nt_content, internal_char):
+def convert_gaps(aa_content, nt_content, internal_char, max_ambig):
     out_aa = []
     out_nt = []
     coords = {}
+    
+    kicks = set()
     for header, sequence in aa_content:
+        
+        if sequence.count("X") / len(sequence) >= max_ambig:
+            kicks.add(header)
+            continue
+        
         start, end = find_index_pair(sequence, "-")
         coords[header] = start * 3, end * 3
         sequence = sequence[:start] + sequence[start:end].replace("-", internal_char) + sequence[end:]
         out_aa.append((header, sequence))
     
     for header, sequence in nt_content:
+        if header in kicks:
+            continue
         start, end = coords[header]
         sequence = sequence[:start] + sequence[start:end].replace("-", internal_char) + sequence[end:]
         out_nt.append((header, sequence))
@@ -291,7 +301,7 @@ def clean_gene(gene_config: GeneConfig):
         aa_content, coverage_kicks = coverage_kick(aa_content, gene_config.coverage)
         nt_content, _ = coverage_kick(aa_content, gene_config.coverage)
 
-    aa_content, nt_content = convert_gaps(aa_content, nt_content, gene_config.internal_char)
+    aa_content, nt_content = convert_gaps(aa_content, nt_content, gene_config.internal_char, gene_config.max_ambig)
 
     processed_folder = gene_config.taxa_folder.joinpath("Processed")
 
@@ -589,6 +599,7 @@ def process_folder(args, input_path):
             args.root,
             id_generation[gene],
             args.gene_finding_mode == 1,
+            args.max_ambiguities if args.max_ambiguities <= 1 else args.max_ambiguities / 100,
         )
         arguments.append((this_config,))
 
