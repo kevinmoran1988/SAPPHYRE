@@ -39,100 +39,6 @@ def min_aa_check(sequence: list, minimum: int) -> bool:
     return valid_count >= minimum
 
 
-def first_last_X(string: str) -> tuple:
-    """
-    Finds the first and last occurrence of 'X' in the given string.
-    If found, returns a tuple containing the slice indices [first, last).
-    First in inclusive, last is exclusive.
-    If no 'X' is found in the string, returns (None, None).
-    """
-    first = None
-    last = None
-    for i, bp in enumerate(string):
-        if bp == "X":
-            first = i
-            break
-    for i in range(len(string) - 1, -1, -1):
-        if string[i] == "X":
-            last = i
-            break
-    if first is None or last is None:
-        return None, None
-    return first, last + 1
-
-def check_bad_regions(
-    consensus: str, limit: float, initial_window=16, offset=0, _rig=False
-) -> list:
-    """
-    Checks a consensus sequence for regions containing too many 'X' characters.
-
-    Iterates over the consensus using a sliding window.
-    If the required number of 'X' are found, expands the end of the window until
-    the ratio of X falls below the given threshold, then reduces the window to the
-    indices of the first and last 'X' to make the final result.
-
-    If the required number of 'X' are not found, the current window is dumped and the
-    exclusive ending index of the current window becomes the inclusive starting index of the
-    next window.
-
-    Consensus is the region of the consensus sequence to be searched.
-
-    Limit is a float between 0.0 and 1.0 that represents the minimum ratio of
-    X to all characters to flag a region.
-
-    Initial_window is an int that sets the starting length of the window.
-
-    Offset is the index of the first character to be searched. By passing this to
-    the function and adding it to the results, we can search an arbitrary slice of the
-    consensus sequence and return indices that are usable without modification.
-
-    Rig is a debugging flag which can be ignored by a regular user.
-    """
-    if not _rig:
-        first, last = 0, len(consensus)
-    else:
-        first, last = find_index_pair(consensus, "X")
-    if first is None or last is None:
-        return []
-    left, right = first, first + initial_window
-    num_x = consensus[left:right].count("X")
-    begin = None
-    output = {}
-
-    while right <= last:
-        ratio = num_x / (right - left)
-        if ratio > limit:  # if ratio is above limit, this is a bad region
-            if begin is None:  # if begin is None, this is the start of a region
-                begin = left
-            if right == len(consensus):
-                # This break stops an index error. The region will still be
-                # caught by the last check in this function.
-                break
-            # increment the X count, then expand the window
-            # without this we have to recount all the characters in the window
-            num_x += consensus[right] == "X"
-            right += 1
-            continue
-        # If the following block executes, it means the ratio of X is below the threshold.
-        if begin is not None:  # end of region, so make output
-            a, b = first_last_X(consensus[begin : right + 1])
-            a, b = a + begin + offset, b + begin + offset
-            if b not in output:
-                output[b] = (a, b)
-        # since the current window is below the threshold, discard it and make a new one
-        left = right
-        right = left + initial_window
-        begin = None
-        num_x = consensus[left:right].count("X")
-    # this check catches bad regions at the end of the string
-    if begin is not None:
-        a, b = first_last_X(consensus[begin:last])
-        a, b = a + begin + offset, b + begin + offset
-        if a is not None and b is not None:
-            if b not in output:
-                output[b] = (a, b)
-    return [*output.values()]
-
 def check_covered_bad_regions(nodes, consensus, min_ambiguous, ambig_char='X', max_distance=30):
     x_indices = []
     current_group = []
@@ -506,7 +412,7 @@ def get_combo_results(gt_positions, ag_positions, prev_node, node, FRANKENSTEIN_
                     node_gap_insertions.append(i)
                     node_nt_seq.insert(i, "-")
                     node_nt_seq.pop(0)
-                
+                    
         node_nt_start, node_nt_end = find_index_pair("".join(node_nt_seq), "-")
         length = node_nt_end - node_nt_start
         right_end_codon = node_nt_start - (3 - (length % 3))
@@ -653,14 +559,16 @@ def find_gt_ag(prev_node, node, prev_start_index, prev_end_index, node_start_ind
         act_offset = (prev_node.start * 3) + 3
         prev_start_scan = prev_start_index + 3
     
-    for i in range(prev_start_scan, len(prev_og)):
+    for i in range(prev_start_scan, len(prev_og) - 1):
         x += 1
         prev_act_coord = act_offset + x
             
         # Get last codon
-        
-        if prev_act_coord <= 0:
+        if prev_act_coord <= 0 or prev_act_coord >= len(prev_nt_seq) - 1 or i >= len(prev_og) - 1:
             continue
+
+        if prev_nt_seq[prev_act_coord + 1] == "-" and prev_og[i + 1] != "-":
+            prev_extensions[prev_act_coord + 1] = prev_og[i + 1]
         
         if x > 0 and i >= 3 and i < len(prev_og) - 3 and x % 3 == 0 and i > prev_end_index:
             last_codon = prev_og[i - 3: i]
@@ -675,9 +583,6 @@ def find_gt_ag(prev_node, node, prev_start_index, prev_end_index, node_start_ind
 
         if i + 1 >= len(prev_og) or prev_act_coord >= len(prev_nt_seq) - 1:
             break
-        
-        if prev_nt_seq[prev_act_coord + 1] == "-":
-            prev_extensions[prev_act_coord + 1] = prev_og[i + 1]
 
         scan_index = 0
         if prev_og[i] == "G":
@@ -718,6 +623,9 @@ def find_gt_ag(prev_node, node, prev_start_index, prev_end_index, node_start_ind
         if node_act_coord >= len(node_nt_seq) - 1 or i >= len(node_og) - 1:
             continue
         
+        if node_nt_seq[node_act_coord] == "-" and node_og[i] != "-":
+            node_extensions[node_act_coord] = node_og[i]
+        
         if node_act_coord < 0 or node_act_coord < (prev_node.start * 3):
             break
         
@@ -726,17 +634,11 @@ def find_gt_ag(prev_node, node, prev_start_index, prev_end_index, node_start_ind
             if last_codon not in DNA_CODONS:
                 #Bandaid TODO
                 continue
-            
-            
             if DNA_CODONS[last_codon] == "*":
                 break
         
         # Check if the next nucleotide (i + 1) is "A" and the current is "G"
         scan_index = 0
-        
-        if node_nt_seq[node_act_coord] == "-":
-            node_extensions[node_act_coord] = node_og[i]
-        
         if node_og[i] == "A":
             while True:
                 scan_index += 1
@@ -880,11 +782,15 @@ def splice_combo(add_results,
             codon = prev_nt_seq[i:i+3]
             if codon in DNA_CODONS:
                 prev_seq[i//3] = DNA_CODONS[codon]
+            elif set(codon) != {"-", "A", "C", "T", "G"}: # IUPAC codon
+                prev_seq[i//3] = "X"
             
         for i in range(node_start, node.start * 3, 3):
             codon = node_nt_seq[i:i+3]
             if codon in DNA_CODONS:
                 node_seq[i//3] = DNA_CODONS[codon]
+            elif set(codon) != {"-", "A", "C", "T", "G"}: # IUPAC codon
+                prev_seq[i//3] = "X"
 
     # Extend one codon to the left and right for debug to show end of sequence
     if prev_start >= 3:
