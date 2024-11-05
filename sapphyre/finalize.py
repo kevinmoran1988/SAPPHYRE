@@ -597,7 +597,7 @@ def process_folder(args, input_path):
             args.compress,
             args.replace_internals,
             args.root,
-            id_generation[gene],
+            id_generation[gene] if id_generation is not None else None,
             args.gene_finding_mode == 1,
             args.max_ambiguities if args.max_ambiguities <= 1 else args.max_ambiguities / 100,
         )
