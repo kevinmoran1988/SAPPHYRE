@@ -828,7 +828,7 @@ def process_folder(args, input_path):
         fwcsv.write("\n".join(column_stats_res))
 
     if args.count:
-        out = ["Taxa,Taxon,Present,Total AA"]
+        out = ["ID,Organism name,Present,Total AA"]
 
         for taxon, total_taxa in total.items():
             out.append(
