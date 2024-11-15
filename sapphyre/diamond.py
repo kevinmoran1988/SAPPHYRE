@@ -572,7 +572,7 @@ def top_reference_realign(ortho_path, suffix, most_common_taxa, target_to_taxon,
     for header, seq in source:
         header = header.split(" ", 1)[0]
         key = f"{gene}|{header}"
-        if not key in valid_variants:
+        if not key in valid_variants and not header in valid_variants:
             continue
         
         taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
