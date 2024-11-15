@@ -38,6 +38,7 @@ MainArgs = namedtuple(
         "minimum_bp",
         "gene_list_file",
         "keep_output",
+        "forced_table",
     ],
 )
 
@@ -133,7 +134,7 @@ def get_toprefs(rocks_nt_db: RocksDB) -> list[str]:
     )
 
 
-def translate_cdna(cdna_seq):
+def translate_cdna(cdna_seq, translate_table):
     """Translates Nucleotide sequence to Amino Acid sequence.
 
     Args:
@@ -148,7 +149,7 @@ def translate_cdna(cdna_seq):
     # try:
     #     return translate(cdna_seq)
     # except:
-    return str(Seq(cdna_seq).translate())
+    return str(Seq(cdna_seq).translate(table=translate_table))
 
 def get_core_sequences(
     gene: str,
@@ -238,6 +239,7 @@ OutputArgs = namedtuple(
         "debug",
         "is_assembly_or_genome",
         "is_genome",
+        "forced_table",
     ],
 )
 
@@ -323,7 +325,7 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap = 30) -> tuple[list[Hit], lis
                 a_kmer = a_align_seq[overlap[0]:overlap[1]]
                 b_kmer = b_align_seq[overlap[0]:overlap[1]]
                 
-                if translate_cdna(a_kmer) != translate_cdna(b_kmer):
+                if translate_cdna(a_kmer, 1) != translate_cdna(b_kmer, 1):
                     continue
                 
                 merged_seq = "".join([a_align_seq[i] if a_align_seq[i] != "-" else b_align_seq[i] for i in range(len(a_align_seq))])
@@ -358,9 +360,9 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap = 30) -> tuple[list[Hit], lis
             log.append(hit.get_merge_header())
     return [i for i in hits if i is not None], log
 
-def translate_sequences(hits):
+def translate_sequences(hits, table):
     for hit in hits:
-        hit.aa_sequence = translate_cdna(hit.seq)
+        hit.aa_sequence = translate_cdna(hit.seq, table)
 
 
 def check_minimum_bp(hits, minimum_bp):
@@ -683,8 +685,10 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
    
     this_aa_path = path.join(oargs.aa_out_path, oargs.gene + ".aa.fa")
     header_template = "{}|{}|{}|NODE_{}|{}"
+
+    table = oargs.forced_table
         
-    translate_sequences(this_hits)
+    translate_sequences(this_hits, table)
     
     this_hits = check_minimum_bp(this_hits, oargs.minimum_bp)
         
@@ -702,7 +706,7 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
             hit.header = header_template.format(hit.gene, hit.query, oargs.taxa_id, hit.get_merge_header(), hit.frame)
 
         # Refresh translation
-        translate_sequences(this_hits)
+        translate_sequences(this_hits, table)
         
         for hit in this_hits:
             hit.coords = [(hit.chomp_start, hit.chomp_end)]
@@ -714,7 +718,7 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
             
         removed_introns, intron_coordinates = pairwise_sequences(this_hits, debug_fp, core_sequences)
         
-    translate_sequences(this_hits)
+        translate_sequences(this_hits, table)
         
     # Trim and save the sequences
     aa_output, nt_output, header_to_score = print_unmerged_sequences(
@@ -881,7 +885,8 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
                         args.minimum_bp,
                         args.debug,
                         is_assembly or is_genome,
-                        is_genome
+                        is_genome,
+                        args.forced_table,
                     ),
                 ),
             )

@@ -260,6 +260,13 @@ def reporter_args(par):
         help="Enable debug",
     )
     par.add_argument(
+        "-ft",
+        "--forced_table",
+        type=int,
+        default=1,
+        help="Translate sequences using a specific NCBI translation table.",
+    )
+    par.add_argument(
         "-k",
         "--keep_output",
         action="store_true",
@@ -336,6 +343,7 @@ def reporter(args):
         args.minimum_bp,
         args.gene_list_file,
         args.keep_output,
+        args.forced_table
     )
     if not reporter.main(mainargs):
         print(args.formathelp())
