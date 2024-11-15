@@ -76,8 +76,15 @@ def group_taxa_in_glob(
 
         if file_is_file and file_suffix_allowed:
             taxa = f.stem
-            for file_type in ALLOWED_FILETYPES:
-                taxa.rstrip(file_type)
+            
+            suffix_is_file_type = True # Check for multiple file types eg .fas.fa
+            while suffix_is_file_type:
+                suffix_is_file_type = False
+                for file_type in ALLOWED_FILETYPES:
+                    if taxa.endswith(file_type):
+                        taxa = taxa[0:-len(file_type)]
+                        suffix_is_file_type = True
+                        break
             formatted_taxa = truncate_taxa(taxa, extension=".fa")
 
             taxa_runs.setdefault(formatted_taxa, [])
