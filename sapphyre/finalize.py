@@ -533,6 +533,11 @@ def process_folder(args, input_path):
     generate_names = False
     if args.rename or args.count:
         if args.names_csv and os.path.exists(taxa_folder.joinpath(args.names_csv)):
+            if not args.rename:
+                printv(
+                    "Names.csv file exists. No need to generate.",
+                    args.verbose,
+                )
             with open(taxa_folder.joinpath(args.names_csv), encoding="utf-8-sig") as fp:
                 for line in fp:
                     if line != "\n":
@@ -620,22 +625,24 @@ def process_folder(args, input_path):
         max_candidate_count = max(max_candidate_count, candidate_count)
 
     if generate_names:
-        printv("Attempting to scrape names.csv", args.verbose)
         to_scrape = list(to_scrape)
-        per_thread = ceil(len(to_scrape) / args.processes)
-        scrape_args = [
-            to_scrape[i : i + per_thread] for i in range(0, len(to_scrape), per_thread)
-        ]
-
-        if args.processes > 1:
-            with Pool(args.processes) as pool:
-                scrape_components = pool.map(scrape_taxa, scrape_args)
-        else:
-            scrape_components = [scrape_taxa(i) for i in scrape_args]
-
         scrape = {}
-        for component in scrape_components:
-            scrape.update(json.loads(component))
+        if args.scrape:
+            printv("Attempting to scrape names.csv", args.verbose)
+            
+            per_thread = ceil(len(to_scrape) / args.processes)
+            scrape_args = [
+                to_scrape[i : i + per_thread] for i in range(0, len(to_scrape), per_thread)
+            ]
+
+            if args.processes > 1:
+                with Pool(args.processes) as pool:
+                    scrape_components = pool.map(scrape_taxa, scrape_args)
+            else:
+                scrape_components = [scrape_taxa(i) for i in scrape_args]
+
+            for component in scrape_components:
+                scrape.update(json.loads(component))
 
         with open(taxa_folder.joinpath("names.csv"), "w") as fp:
             for taxa in to_scrape:

@@ -1053,6 +1053,12 @@ def subcmd_finalize(subparsers):
         help="Count taxa in each gene and output to csv file.",
     )
     par.add_argument(
+        "-s",
+        "--scrape",
+        action="store_true",
+        help="Scrape taxonomy using NCBI and organism names in the names.csv.",
+    )
+    par.add_argument(
         "-p",
         "--position",
         type=str,
