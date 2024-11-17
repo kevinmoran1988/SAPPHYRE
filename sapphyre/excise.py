@@ -16,32 +16,49 @@ from .directional_cluster import cluster_ids, quick_rec
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import parseFasta, printv, writeFasta
 
-def check_covered_bad_regions(consensus, min_ambiguous, ambig_char='X', max_distance=18):
-    x_indices = []
-    current_group = []
+def check_covered_bad_regions(consensus, min_ambiguous, ambig_char='X', expansion=16):
+    """
+    Expand and merge regions for every occurrence of an ambiguous character in the consensus sequence,
+    with a minimum ambiguous count filter.
 
-    start, stop = find_index_pair(consensus, "X")
+    Args:
+        consensus (str): The input sequence.
+        ambig_char (str): The ambiguous character to look for (default: 'X').
+        expansion (int): Number of bases to expand on each side of the ambiguous character.
+        min_ambiguous (int): Minimum number of ambiguous characters required to retain a region.
 
-    for i, base in enumerate(consensus[start:stop], start):
+    Returns:
+        List[Tuple[int, int]]: A list of merged regions after expansion, meeting the minimum ambiguity criteria.
+    """
+    regions = []
+
+    for i, base in enumerate(consensus):
         if base == ambig_char:
-            x_indices.append(i)
+            start = max(0, i - expansion)  # Expand backwards, but don't go below 0
+            end = min(len(consensus), i + expansion + 1)  # Expand forwards, but don't exceed sequence length
+            regions.append((start, end))
+    
+    if not regions:
+        return []
 
-    for num in x_indices:
-        if not current_group:
-            current_group.append(num)
-        elif num - current_group[-1] <= max_distance:
-            current_group.append(num)
-        else:
-            if len(current_group) >= min_ambiguous:
-                return (current_group[0], current_group[-1] + 1)
-            current_group = [num]
+    merged_regions = []
+    current_start, current_end = regions[0]
+    current_count = consensus[current_start:current_end].count(ambig_char)
 
-    if current_group:
-        if len(current_group) >= min_ambiguous:
-            return (current_group[0], current_group[-1] + 1)
+    for start, end in regions[1:]:
+        if start <= current_end:
+            current_end = max(current_end, end)
+            current_count += consensus[start:end].count(ambig_char)
+        else: 
+            if current_count >= min_ambiguous:
+                merged_regions.append((current_start, current_end))
+            current_start, current_end = start, end
+            current_count = consensus[start:end].count(ambig_char)
 
+    if current_count >= min_ambiguous:
+        merged_regions.append((current_start, current_end))
 
-    return None, None
+    return merged_regions
 
 
 def make_duped_consensus(
@@ -466,7 +483,8 @@ def log_excised_consensus(
                 consensus_seq = dumb_consensus(sequences, excise_consensus, 0)
 
             consensus_seq = convert_consensus(sequences, consensus_seq)
-            region_start, region_end = check_covered_bad_regions(consensus_seq, excise_minimum_ambig)
+            regions = check_covered_bad_regions(consensus_seq, excise_minimum_ambig) #TODO Don't regen every time
+            region_start, region_end = regions[0]
             if region_start == last_region.get(cluster_i, -1):
                 recursion_max -= 1
                 if recursion_max <= 0:
