@@ -260,8 +260,8 @@ def reporter_args(par):
         help="Enable debug",
     )
     par.add_argument(
-        "-ft",
-        "--forced_table",
+        "-t",
+        "--table",
         type=int,
         default=1,
         help="Translate sequences using a specific NCBI translation table.",
@@ -343,7 +343,7 @@ def reporter(args):
         args.minimum_bp,
         args.gene_list_file,
         args.keep_output,
-        args.forced_table
+        args.table
     )
     if not reporter.main(mainargs):
         print(args.formathelp())
@@ -1429,6 +1429,13 @@ def subcmd_auto(subparsers):
         action="store_true",
         default=False,
         help="Skip motif.",
+    )
+    par.add_argument(
+        "-t",
+        "--table",
+        type=int,
+        default=1,
+        help="Table ID for pal2nal and reporter translation.",
     )
     par.add_argument(
         "-c",

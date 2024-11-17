@@ -38,7 +38,7 @@ MainArgs = namedtuple(
         "minimum_bp",
         "gene_list_file",
         "keep_output",
-        "forced_table",
+        "table",
     ],
 )
 
@@ -239,7 +239,7 @@ OutputArgs = namedtuple(
         "debug",
         "is_assembly_or_genome",
         "is_genome",
-        "forced_table",
+        "table",
     ],
 )
 
@@ -686,7 +686,7 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
     this_aa_path = path.join(oargs.aa_out_path, oargs.gene + ".aa.fa")
     header_template = "{}|{}|{}|NODE_{}|{}"
 
-    table = oargs.forced_table
+    table = oargs.table
         
     translate_sequences(this_hits, table)
     
@@ -886,7 +886,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
                         args.debug,
                         is_assembly or is_genome,
                         is_genome,
-                        args.forced_table,
+                        args.table,
                     ),
                 ),
             )
