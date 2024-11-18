@@ -337,8 +337,7 @@ def clean_gene(gene_config: GeneConfig):
                 col_dict[i].append(char.replace("X", "-").replace("?","-"))
 
         for col, chars in col_dict.items():
-            non_iupac_chars = [char for char in chars if char in {"A", "T", "C", "G", "-"}]
-            this_most_common = Counter(non_iupac_chars).most_common()
+            this_most_common = Counter(chars).most_common()
             most_common_inclusive = this_most_common[0][1]
             if len(this_most_common) == 1:
                 if this_most_common[0][0] == "-":
