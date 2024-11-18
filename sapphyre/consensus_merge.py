@@ -34,6 +34,7 @@ def get_IUPAC(combination_set):
         "AGT": "D",
         "ACT": "H",
         "ACG": "V",
+        "ACGT": "N",
     }
     
     return combinations.get("".join(sorted(list(i for i in combination_set if i != "-"))), "N")
@@ -121,24 +122,31 @@ def do_consensus(nodes, threshold):
             cand_coverage[i] = 0
             continue
 
-
         max_count = max(counts.values())
         total_count = sum(counts.values())
-
         cand_coverage[i] = total_count
 
-        if max_count / total_count > threshold:
-            consensus_sequence += max(counts, key=counts.get)
+        # Check if gaps are dominant
+        gap_count = counts.get("-", 0)
+        if gap_count / total_count > 0.5:
+            consensus_sequence += "-"
+            continue
 
+        # Determine the most common nucleotide (excluding gaps for consensus)
+        filtered_counts = {nt: count for nt, count in counts.items() if nt != "-"}
+        max_count_filtered = max(filtered_counts.values(), default=0)
 
+        if max_count_filtered / total_count > threshold:
+            consensus_sequence += max(filtered_counts, key=filtered_counts.get)
         else:
-            key_set = set(counts.keys()) - {"-"}
+            key_set = set(filtered_counts.keys())
             if len(key_set) == 1:
                 consensus_sequence += key_set.pop()
             else:
                 consensus_sequence += 'X'
 
     return consensus_sequence
+
 
 
 def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
@@ -438,42 +446,61 @@ class do_gene():
                     total = sum(node.count for node in group)
 
                     new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{total}"
-                triplets = defaultdict(list)
-                
+                nucleotide_columns = defaultdict(list)
                 min_start = min(node.start for node in group)
                 msa_end = len(group[0].sequence)
 
+                # Step 1: Collect nucleotides (including gaps) for each position
                 for node in group:
-
-                    for i in range(node.start, node.end, 3):
-                        triplets[i].extend([node.sequence[i: i+3]] * node.count)
+                    for i in range(node.start, node.end):
+                        nucleotide_columns[i].extend([node.sequence[i]] * node.count)
 
                 out_seq = []
-                for i, column in triplets.items():
+
+                # Step 2: Resolve each nucleotide column consistently, handling gaps appropriately
+                for i in sorted(nucleotide_columns.keys()):
+                    column = nucleotide_columns[i]
                     column_counts = Counter(column)
+                    total_count = sum(column_counts.values())
 
-                    most_common = column_counts.most_common(1)[0]
-                    if most_common[1] / sum(column_counts.values()) > self.threshold:
-                        out_seq.append(most_common[0])
+                    # Determine if gaps are dominant
+                    gap_count = column_counts.get("-", 0)
+                    if gap_count / total_count > 0.5:
+                        out_seq.append("-")
                         continue
 
-                    key_set = set(column) - {"---"}
+                    # Filter out nucleotides that are less than 10% of the total count (ignore gaps here)
+                    filtered_counts = {nt: count for nt, count in column_counts.items() if nt != "-" and count / total_count >= 0.1}
 
-                    if len(key_set) == 1:
-                        out_seq.append(key_set.pop())
-                        continue
+                    # Most common nucleotide check after filtering
+                    if filtered_counts:
+                        most_common = Counter(filtered_counts).most_common(1)[0]
+                        if most_common[1] / sum(filtered_counts.values()) > self.threshold:
+                            out_seq.append(most_common[0])
+                            continue
 
-                    for x in range(0,3):
-                        triplet_column = {char[x] for char in column}
-                        if len(triplet_column) == 1:
-                            out_seq.append(triplet_column.pop())
+                        # Get the unique nucleotides after filtering
+                        key_set = set(filtered_counts.keys())
+
+                        # If there's only one unique nucleotide left, use it directly
+                        if len(key_set) == 1:
+                            out_seq.append(key_set.pop())
                         else:
-                            out_seq.append(get_IUPAC(triplet_column))
+                            # Use IUPAC code for the set of nucleotides
+                            out_seq.append(get_IUPAC(key_set))
+                    else:
+                        # If no valid nucleotides remain after filtering, use a gap
+                        out_seq.append("-")
 
+                # Step 3: Construct the final consensus sequence
                 new_seq = ("-" * min_start) + "".join(out_seq)
                 new_seq = new_seq + ("-" * (msa_end - len(new_seq)))
 
                 nt_out.append((new_header, new_seq))
+
+
+
+
                 if self.debug > 1:
                     for node in group:
                         nt_out.append((node.header.split("|")[3], node.sequence))

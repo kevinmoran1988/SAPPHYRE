@@ -481,7 +481,7 @@ def outlier_args(par):
     par.add_argument(
         "-ec",
         "--excise_consensus",
-        default=0.85,
+        default=0.75,
         type=float,
         help="Consensus threshold for read assembly and excise",
     )
@@ -495,7 +495,7 @@ def outlier_args(par):
     par.add_argument(
         "-ema",
         "--excise_minimum_ambig",
-        default=6,
+        default=7,
         type=int,
         help="Minimum ambigous characters for excise to consider a region for assembly",
     )
@@ -653,7 +653,7 @@ def merge_args(par, skip_reconcile_overlap=False):
         "-ct",
         "--consensus_threshold",
         type=float,
-        default=0.5,
+        default=0.75,
         help="Consensus Merge threshold"
     )
     par.add_argument(
