@@ -34,14 +34,13 @@ def parse_gene(path):
                 this_refs[fields[2]] = header, sequence.replace("-", "")
         else:
             this_out.append((header, sequence.replace("-", "")))
-    return {path: (this_out, taxon_to_target, this_refs)}
+    return path, (this_out, taxon_to_target, this_refs)
 
 
 def write_gene(path, gene_sequences, extension, compress):
     for gene, sequences in gene_sequences:
-        gene_out = Path(path, gene+extension)
+        gene_out = Path(path, gene + extension)
         writeFasta(gene_out, sequences, compress)
-
 
 def main(args):
     main_keeper = TimeKeeper(KeeperMode.DIRECT)
@@ -55,79 +54,85 @@ def main(args):
     grabbed_aa_references = defaultdict(set)
     grabbed_nt_references = defaultdict(set)
 
+    all_aa_paths = []
+    all_nt_paths = []
+
+    # Collect all paths to process
+    for item in inputs:
+        printv(f"Merging directory: {item}", args.verbose, 0)
+        for taxa in item.iterdir():
+            if args.gene_finding_mode == 2:
+                aa_path = Path(taxa, "outlier", "blosum", "aa")
+                nt_path = Path(taxa, "outlier", "blosum", "nt")
+            else:
+                aa_path = Path(taxa, "aa_merged")
+                nt_path = Path(taxa, "nt_merged")
+            if not aa_path.exists() or not nt_path.exists():
+                printv(
+                    f"WARNING: Either {aa_path} or {nt_path} doesn't exist. Skipping.",
+                    args.verbose,
+                    0,
+                )
+                continue
+            all_aa_paths.extend(aa_path.iterdir())
+            all_nt_paths.extend(nt_path.iterdir())
+
+    # Process all AA and NT paths in parallel
     with Pool(args.processes) as pool:
-        for item in inputs:
-            printv(f"Merging directory: {item}", args.verbose, 0)
-            for taxa in item.iterdir():
-                if args.gene_finding_mode == 2:
-                    aa_path = Path(taxa, "outlier", "blosum", "aa")
-                    nt_path = Path(taxa, "outlier", "blosum", "nt")
-                else:
-                    aa_path = Path(taxa, "aa_merged")
-                    nt_path = Path(taxa, "nt_merged")
-                if not aa_path.exists() or not nt_path.exists():
-                    printv(
-                        f"WARNING: Either {aa_path} or {nt_path} doesn't exists. Abort",
-                        args.verbose,
-                        0,
-                    )
-                    continue
+        aa_result = pool.map(parse_gene, all_aa_paths, chunksize=8)
+        nt_result = pool.map(parse_gene, all_nt_paths, chunksize=8)
 
-                aa_result = pool.map(parse_gene, aa_path.iterdir(), chunksize=8)
+    # Process AA results with optimized 'already_grabbed' checks
+    for path, out_tuple in aa_result:
+        out_candidates, taxon_to_target, ref_sequences = out_tuple
+        gene_name = path.name.split(".")[0]
+        already_grabbed = grabbed_aa_references[gene_name]
 
-                for result in aa_result:
-                    for path, out_tuple in result.items():
-                        (
-                            out_candidates,
-                            taxon_to_target,
-                            ref_sequences,
-                        ) = out_tuple
-                        path = path.name.split(".")[0]
-                        already_grabbed = grabbed_aa_references[path]
-                        references = []
-                        for taxon_targets in taxon_to_target.values():
-                            for target in taxon_targets:
-                                if target not in already_grabbed:
-                                    references.append(ref_sequences[target])
-                                    already_grabbed.add(target)
+        # Collect all targets into a set
+        all_targets = set()
+        for targets in taxon_to_target.values():
+            all_targets.update(targets)
 
-                        aa_out.setdefault(path, []).extend(references)
-                        aa_out.setdefault(path, []).extend(out_candidates)
-                        grabbed_aa_references[path].update(already_grabbed)
+        # Compute new targets
+        new_targets = all_targets - already_grabbed
 
-                arguments = []
-                for nt_gene in nt_path.iterdir():
-                    arguments.append(
-                        (nt_gene,),
-                    )
+        # Retrieve reference sequences
+        references = [ref_sequences[target] for target in new_targets]
 
-                nt_result = pool.starmap(parse_gene, arguments, chunksize=8)
+        # Update already grabbed targets
+        already_grabbed.update(new_targets)
 
-                for result in nt_result:
-                    for path, out_tuple in result.items():
-                        (
-                            out_candidates,
-                            taxon_to_target,
-                            ref_sequences,
-                        ) = out_tuple
-                        path = path.name.split(".")[0]
-                        already_grabbed = grabbed_nt_references[path]
-                        references = []
-                        for taxon_targets in taxon_to_target.values():
-                            for target in taxon_targets:
-                                if target not in already_grabbed:
-                                    references.append(ref_sequences[target])
-                                    already_grabbed.add(target)
+        # Extend the output
+        aa_out.setdefault(gene_name, []).extend(references + out_candidates)
 
-                        nt_out.setdefault(path, []).extend(references)
-                        nt_out.setdefault(path, []).extend(out_candidates)
-                        grabbed_nt_references[path].update(already_grabbed)
+    # Process NT results with optimized 'already_grabbed' checks
+    for path, out_tuple in nt_result:
+        out_candidates, taxon_to_target, ref_sequences = out_tuple
+        gene_name = path.name.split(".")[0]
+        already_grabbed = grabbed_nt_references[gene_name]
+
+        # Collect all targets into a set
+        all_targets = set()
+        for targets in taxon_to_target.values():
+            all_targets.update(targets)
+
+        # Compute new targets
+        new_targets = all_targets - already_grabbed
+
+        # Retrieve reference sequences
+        references = [ref_sequences[target] for target in new_targets]
+
+        # Update already grabbed targets
+        already_grabbed.update(new_targets)
+
+        # Extend the output
+        nt_out.setdefault(gene_name, []).extend(references + out_candidates)
 
     aa_out_path = Path(args.output_directory, "aa")
     nt_out_path = Path(args.output_directory, "nt")
     aa_out_path.mkdir(parents=True, exist_ok=True)
     nt_out_path.mkdir(parents=True, exist_ok=True)
-    # clear output directories to make reconcile safe
+    # Clear output directories to make reconcile safe
     delete_all_files(aa_out_path)
     delete_all_files(nt_out_path)
 
@@ -138,22 +143,34 @@ def main(args):
         per_thread = ceil(len(aa_sequences) / args.processes)
 
         aa_arguments = [
-            (aa_out_path, aa_sequences[i : i + per_thread], ".aa.fa", args.compress)
+            (
+                aa_out_path,
+                aa_sequences[i : i + per_thread],
+                ".aa.fa",
+                args.compress,
+            )
             for i in range(0, len(aa_sequences), per_thread)
         ]
 
         with Pool(args.processes) as pool:
             pool.starmap(write_gene, aa_arguments)
-        del aa_arguments
 
         nt_arguments = [
-            (nt_out_path, nt_sequences[i : i + per_thread], ".nt.fa", args.compress)
+            (
+                nt_out_path,
+                nt_sequences[i : i + per_thread],
+                ".nt.fa",
+                args.compress,
+            )
             for i in range(0, len(nt_sequences), per_thread)
         ]
 
         with Pool(args.processes) as pool:
             pool.starmap(write_gene, nt_arguments)
-        del nt_arguments
 
-    printv(f"Finished took {main_keeper.differential():.2f}s overall.", args.verbose, 0)
+    printv(
+        f"Finished took {main_keeper.differential():.2f}s overall.",
+        args.verbose,
+        0,
+    )
     return True
