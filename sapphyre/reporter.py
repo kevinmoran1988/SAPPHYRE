@@ -701,6 +701,7 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
     intron_coordinates = {}
     if oargs.is_genome or False: # Set False to disable
         this_hits, repeats_removed = detect_repeat_nucleotides(this_hits)
+        this_hits = check_minimum_bp(this_hits, oargs.minimum_bp)
         this_hits, merge_log = merge_hits(this_hits)
         for hit in this_hits:
             hit.header = header_template.format(hit.gene, hit.query, oargs.taxa_id, hit.get_merge_header(), hit.frame)
