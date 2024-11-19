@@ -725,6 +725,7 @@ def process_folder(args, input_path):
             most_common_AA_count,
             ambig_count,
         ) in column_stats.values():
+            this_ambiguous += ambig_count
             if non_gap >= max_candidate_count:
                 this_strict += 1
                 if most_common_inclusive < max_candidate_count - MISMATCHES:
@@ -741,6 +742,7 @@ def process_folder(args, input_path):
         total_strict += this_strict
         total_inform += this_inform
         total_inform_lax += this_inform_lax
+        total_ambiguous += this_ambiguous
 
         column_stats_res.append(
             (
