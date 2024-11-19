@@ -484,6 +484,10 @@ def log_excised_consensus(
 
             consensus_seq = convert_consensus(sequences, consensus_seq)
             regions = check_covered_bad_regions(consensus_seq, excise_minimum_ambig) #TODO Don't regen every time
+            
+            if not regions:
+                continue
+            
             region_start, region_end = regions[0]
             if region_start == last_region.get(cluster_i, -1):
                 recursion_max -= 1
