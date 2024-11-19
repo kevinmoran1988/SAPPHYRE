@@ -329,12 +329,15 @@ def clean_gene(gene_config: GeneConfig):
             )
 
         col_dict = defaultdict(list)
+        ambig_count = Counter()
         for header, sequence in nt_content:
             if not header.endswith("."):
                 candidate_count += 1
 
             for i, char in enumerate(sequence):
                 col_dict[i].append(char.replace("X", "-").replace("?","-"))
+                if not char in {"?", "-", "A", "T", "C", "G"}:
+                    ambig_count[i] += 1
 
         for col, chars in col_dict.items():
             this_most_common = Counter(chars).most_common()
@@ -355,6 +358,7 @@ def clean_gene(gene_config: GeneConfig):
                 len(chars) - chars.count("-"),
                 most_common_inclusive,
                 most_common_AA_count,
+                ambig_count[col],
             )
 
         aa_target_content.extend(aa_content)
@@ -664,6 +668,7 @@ def process_folder(args, input_path):
     total_strict = 0
     total_inform = 0
     total_inform_lax = 0
+    total_ambiguous = 0
     column_stats_res = []
     MISMATCHES = 2
     
@@ -712,11 +717,13 @@ def process_folder(args, input_path):
         this_strict = 0
         this_inform = 0
         this_inform_lax = 0
+        this_ambiguous = 0
         for (
             _,
             non_gap,
             most_common_inclusive,
             most_common_AA_count,
+            ambig_count,
         ) in column_stats.values():
             if non_gap >= max_candidate_count:
                 this_strict += 1
@@ -738,7 +745,7 @@ def process_folder(args, input_path):
         column_stats_res.append(
             (
                 gene,
-                f"{gene},{str(this_lax)},{str(this_strict)},{str(this_inform)},{str(this_inform_lax)}",
+                f"{gene},{str(this_lax)},{str(this_strict)},{str(this_inform)},{str(this_inform_lax)},{str(this_ambiguous)}",
             )
         )
 
@@ -824,11 +831,11 @@ def process_folder(args, input_path):
     
     column_stats_res.sort(key=lambda x: x[0], reverse=True)
     column_stats_res = [
-        "Gene,Lax Count,Strict Count,Informative Count,Lax Informative Count"
+        "Gene,Lax Count,Strict Count,Informative Count,Lax Informative Count,Ambiguous Count"
     ] + [i[1] for i in column_stats_res]
 
     column_stats_res.append(
-        f"Total,{str(total_lax)},{str(total_strict)},{str(total_inform)},{str(total_inform_lax)}"
+        f"Total,{str(total_lax)},{str(total_strict)},{str(total_inform)},{str(total_inform_lax)},{str(total_ambiguous)}"
     )
 
     with open(str(processed_folder.joinpath("ColumnStats.csv")), "w") as fwcsv:
