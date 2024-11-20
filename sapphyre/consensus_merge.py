@@ -446,21 +446,20 @@ class do_gene():
                     total = sum(node.count for node in group)
 
                     new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{total}"
-                nucleotide_columns = defaultdict(list)
+                nucleotide_columns = defaultdict(Counter)
                 min_start = min(node.start for node in group)
                 msa_end = len(group[0].sequence)
 
                 # Step 1: Collect nucleotides (including gaps) for each position
                 for node in group:
                     for i in range(node.start, node.end):
-                        nucleotide_columns[i].extend([node.sequence[i]] * node.count)
+                        nucleotide_columns[i][node.sequence[i]] += node.count
 
                 out_seq = []
 
                 # Step 2: Resolve each nucleotide column consistently, handling gaps appropriately
                 for i in sorted(nucleotide_columns.keys()):
-                    column = nucleotide_columns[i]
-                    column_counts = Counter(column)
+                    column_counts = nucleotide_columns[i]
                     total_count = sum(column_counts.values())
 
                     # Determine if gaps are dominant
@@ -645,8 +644,7 @@ def main(args):
         return False
     for folder in args.INPUT:
         do_folder(folder, args)
-    if len(args.INPUT) > 1 or not args.verbose:
-        printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)
+    printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)
     return True
 
 
