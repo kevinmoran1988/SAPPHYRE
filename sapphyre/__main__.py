@@ -646,7 +646,7 @@ def merge_args(par, skip_reconcile_overlap=False):
         "-m",
         "--majority",
         type=float,
-        default=0.55,
+        default=0.75,
         help="Percentage for majority ruling.",
     )
     par.add_argument(
