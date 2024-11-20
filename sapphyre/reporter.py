@@ -276,20 +276,17 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap = 30) -> tuple[list[Hit], lis
         max_recursion -= 1
         merge_occured = False
         
-        clusters = defaultdict(list)
+        groups = defaultdict(list)
         for i, hit in enumerate(hits):
             if hit is not None:
-                clusters[hit.cluster].append(i)
+                groups[hit.strand].append(i)
             
-        for indices in clusters.values():
-            indices.sort(key = lambda x: hits[x].chomp_start)
+        for strand, indices in groups.items():
+            indices.sort(key = lambda x: (hits[x].raw_node, hits[x].chomp_start if strand == "+" else -hits[x].chomp_start))
             for i, j in combinations(indices, 2):
                 hit_a = hits[i]
                 hit_b = hits[j]
                 if hit_a is None or hit_b is None:
-                    continue
-                
-                if hit_a.strand != hit_b.strand:
                     continue
                 
                 if get_overlap(hit_a.chomp_start, hit_a.chomp_end, hit_b.chomp_start, hit_b.chomp_end, minimum_bp_overlap) is None:
