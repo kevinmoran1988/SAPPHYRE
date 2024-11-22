@@ -23,7 +23,7 @@ from .timekeeper import KeeperMode, TimeKeeper
 from .utils import gettempdir, parseFasta, printv, writeFasta
 from Bio.Seq import Seq
 from parasail import blosum62, sw_trace_scan_profile_16, profile_create_16
-import pyfamsa
+from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
 
 MainArgs = namedtuple(
     "MainArgs",
@@ -930,8 +930,8 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
                 
             for parent, node, coords, strand, frame in gff:
                 if len(coords) > 1:
-                    for i, (act_start, act_end) in enumerate(coords):
-                        let = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")[i]
+                    for i, (act_start, act_end) in enumerate(coords, 1):
+                        let = get_column_letter(i)
                         parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node} Exon {let};Parent={node};Note={frame};"))
                 else:
                     act_start, act_end = coords[0]

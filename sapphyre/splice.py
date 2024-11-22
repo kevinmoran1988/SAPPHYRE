@@ -25,6 +25,7 @@ from wrap_rocks import RocksDB
 
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import parseFasta, printv, writeFasta
+from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
 
 
 def min_aa_check(sequence: list, minimum: int) -> bool:
@@ -1785,7 +1786,7 @@ def log_excised_consensus(
                                         strand = "+" if prev_node.frame > 0 else "-"
 
                                         for i, coords in enumerate(exon_coords[prev_node.id]):
-                                            let = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")[i]
+                                            let = get_column_letter(i+1)
                                             if i == 0:
                                                 prev_start = prev_gff[0] + coords[0] + chomp_start
                                                 prev_end = coords[1] + chomp_start
@@ -1822,7 +1823,7 @@ def log_excised_consensus(
                                         
                                         
                                         for i, coords in enumerate(exon_coords[node.id]):
-                                            let = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")[i]
+                                            let = get_column_letter(i+1)
                                             if i == 0:
                                                 node_start = node_gff[0] + coords[0] + chomp_start
                                                 node_end = coords[1] + chomp_start
