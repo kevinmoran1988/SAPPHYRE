@@ -413,6 +413,7 @@ def align_cluster(
     debug,
     this_intermediates,
     command_string,
+    trimmed_header_to_full,
 ):
     """
     Performs a pairwise alignment on a cluster of sequences.
@@ -448,7 +449,7 @@ def align_cluster(
                     this_intermediates,
                     this_clus_align,
                 ),
-                cluster_seqs,
+                [(trimmed_header_to_full[header], seq) for header, seq in cluster_seqs],
             )
         return (aligned_cluster, len(cluster_seqs), cluster_i)
 
@@ -456,7 +457,7 @@ def align_cluster(
     if debug:
         writeFasta(
             path.join(this_intermediates, this_clus_align),
-            cluster_seqs,
+            [(trimmed_header_to_full[header], seq) for header, seq in cluster_seqs],
         )
 
     command = command_string.format(
@@ -474,7 +475,7 @@ def align_cluster(
                 this_intermediates,
                 this_clus_align,
             ),
-            aligned_sequences,
+            [(trimmed_header_to_full[header], seq) for header, seq in aligned_sequences],
         )
 
     return (aligned_cluster, len(aligned_sequences), cluster_i)
@@ -869,7 +870,7 @@ def run_command(args: CmdArgs) -> None:
                 if debug:
                     writeFasta(
                         path.join(this_intermediates, f"{args.gene}_sequences"),
-                        sequences,
+                        [(trimmed_header_to_full[header], seq) for header, seq in sequences],
                     )
 
                 # Write the aligned ingredients to a temp file and set the aligned ingredients
@@ -897,7 +898,7 @@ def run_command(args: CmdArgs) -> None:
                         unaligned_path = path.join(
                             this_intermediates, f"unaligned_cluster_{i}"
                         )
-                        test_output = [(header, data[header]) for header in cluster]
+                        test_output = [(trimmed_header_to_full[header], data[header]) for header in cluster]
                         writeFasta(unaligned_path, test_output)
 
                 printv(
@@ -931,6 +932,7 @@ def run_command(args: CmdArgs) -> None:
                             debug,
                             this_intermediates,
                             args.string,
+                            trimmed_header_to_full,
                         )
                     )
 
@@ -1013,7 +1015,6 @@ def run_command(args: CmdArgs) -> None:
 
                     # Consolidate output
                     final_sequences = final_refs + sequences
-                
                 # if realign_rec:
                 del tmp_aln
 
@@ -1094,10 +1095,10 @@ def run_command(args: CmdArgs) -> None:
                 ids.append((get_id(header), data_cols, start, end))
 
     if ids:
+        cluster_string = ""
         if args.is_genome:
             clusters = do_cluster(ids, ref_coords, args.chomp_max_distance)
-
-        cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])         
+            cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])         
             
         printv(f"Done. Took {keeper.differential():.2f}", args.verbose, 3)  # Debug
 
