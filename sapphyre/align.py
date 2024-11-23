@@ -487,7 +487,6 @@ def create_subalignment(
     seq_count: int,
     debug: bool,
     this_intermediates: str,
-    second_run: bool,
 ) -> list[tuple[str, str]]:
     """
     Creates a subalignment by aligning an aligned cluster with the reference alignment.
@@ -508,8 +507,7 @@ def create_subalignment(
     """
     if align_method == "frags":
         out_file = path.join(parent_tmpdir, "aligned.fa")
-        second_run_arg = " --legacygappenalty " if second_run else ""
-        command = f"mafft --anysymbol --quiet --jtt 1{second_run_arg}--addfragments {file} --thread 1 {tmp_aln} > {out_file}"
+        command = f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {file} --thread 1 {tmp_aln} > {out_file}"
 
         system(command)
 
@@ -994,7 +992,6 @@ def run_command(args: CmdArgs) -> None:
                         seq_count,
                         debug,
                         this_intermediates,
-                        args.second_run,
                     )
 
                 # Otherwise we want to do insertion logic
