@@ -167,13 +167,10 @@ def generate_clusters(data: dict[str, str], second_run) -> list[list[str]]:
             "diamond", "cluster",
             "-d", str(tmp_in.name),
             "-o", str(tmp_result.name),
-            "--approx-id", "85",
-            "--member-cover", "70",
+            "--approx-id", "87.5" if second_run else "85",
+            "--member-cover", "75" if second_run else "70",
             "--threads", "1",
             "--ignore-warnings", "--quiet"]
-        if second_run:
-            terminal_args[9] = "65"
-
         with Popen(terminal_args) as diamond_run:
             diamond_process = Process(diamond_run.pid)
             first_zero_time = None
@@ -490,6 +487,7 @@ def create_subalignment(
     seq_count: int,
     debug: bool,
     this_intermediates: str,
+    second_run: bool,
 ) -> list[tuple[str, str]]:
     """
     Creates a subalignment by aligning an aligned cluster with the reference alignment.
@@ -510,7 +508,8 @@ def create_subalignment(
     """
     if align_method == "frags":
         out_file = path.join(parent_tmpdir, "aligned.fa")
-        command = f"mafft --anysymbol --quiet --jtt 1 --addfragments {file} --thread 1 {tmp_aln} > {out_file}"
+        second_run_arg = " --legacygappenalty " if second_run else ""
+        command = f"mafft --anysymbol --quiet --jtt 1{second_run_arg}--addfragments {file} --thread 1 {tmp_aln} > {out_file}"
 
         system(command)
 
@@ -995,6 +994,7 @@ def run_command(args: CmdArgs) -> None:
                         seq_count,
                         debug,
                         this_intermediates,
+                        args.second_run,
                     )
 
                 # Otherwise we want to do insertion logic

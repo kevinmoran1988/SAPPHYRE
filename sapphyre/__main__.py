@@ -742,19 +742,18 @@ def align_args(par, skip_reconcile_overlap = False):
             default=False,
             help="Enable second run logic",
         )
-
+        par.add_argument(
+            "-alm",
+            "--align_method",
+            choices=["clustal", "famsa", "mafft", "base", "frags"],
+            default="clustal",
+            help="What alignment method to use.",
+        )
     par.add_argument(
         "-ovw",
         "--overwrite",
         action="store_true",
         help="Overwrite existing files.",
-    )
-    par.add_argument(
-        "-alm",
-        "--align_method",
-        choices=["clustal", "famsa", "mafft", "base", "frags"],
-        default="clustal",
-        help="What alignment method to use.",
     )
     par.add_argument(
         "-cd",
@@ -1349,6 +1348,13 @@ def subcmd_wrap_final(sp):
         action="store_false",
         default=True,
         help="Ignore overlapping chunks and merge all candidates for a reference taxon.",
+    )
+    par.add_argument(
+        "-alm",
+        "--align_method",
+        choices=["clustal", "famsa", "mafft", "base", "frags"],
+        default="mafft",
+        help="What alignment method to use.",
     )
     combine_args(par, True)
     pal2nal_args(par)
