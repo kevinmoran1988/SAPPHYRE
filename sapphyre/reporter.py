@@ -610,8 +610,9 @@ def detect_repeat_nucleotides(hits: list[Hit]) -> list[Hit]:
         before_coords = (hit.chomp_start, hit.chomp_end)
         change_mades_left = 0
         changes_made_right = 0
-        
-        for size, min_repeated_bp in [(1, 9), (2, 9), (3, 12)]:
+
+        # TODO Optimise and abstract
+        for size, min_repeated_bp in [(1, 9), (2, 9), (3, 12), (4, 12)]:
             possible = hit.seq[:size]
             repeat_bp = size
             for i in range(size, len(hit.seq) - 1, size):
@@ -629,6 +630,23 @@ def detect_repeat_nucleotides(hits: list[Hit]) -> list[Hit]:
                 else:
                     hit.chomp_start += repeat_bp
                 change_mades_left += repeat_bp
+            else:
+                possible = hit.seq[:size-3]
+                repeat_bp = size - 3
+                for i in range(size - 3, len(hit.seq) - 1, size):
+                    if hit.seq[i:i+size-3] == possible:
+                        repeat_bp += size - 3
+                    else:
+                        break
+                    
+                if repeat_bp >= min_repeated_bp:
+                    repeat_bp = repeat_bp - (repeat_bp % 3)
+                    hit.seq = hit.seq[repeat_bp:]
+                    hit.aa_sequence = hit.aa_sequence[repeat_bp//3:]
+                    if hit.frame < 0:
+                        hit.chomp_end -= repeat_bp
+                    else:
+                        hit.chomp_start += repeat_bp
                 
             # end
             possible = hit.seq[-size:]
@@ -648,6 +666,23 @@ def detect_repeat_nucleotides(hits: list[Hit]) -> list[Hit]:
                 else:
                     hit.chomp_end -= repeat_bp
                 changes_made_right += repeat_bp
+            else:
+                possible = hit.seq[-size+3:]
+                repeat_bp = size - 3
+                for i in range(len(hit.seq) - size + 3 - 1, -1, -size):
+                    if hit.seq[i:i+size-3] == possible:
+                        repeat_bp += size - 3
+                    else:
+                        break
+                    
+                if repeat_bp >= min_repeated_bp:
+                    repeat_bp = repeat_bp - (repeat_bp % 3)
+                    hit.seq = hit.seq[:-repeat_bp]
+                    hit.aa_sequence = hit.aa_sequence[:-repeat_bp//3]
+                    if hit.frame < 0:
+                        hit.chomp_start += repeat_bp
+                    else:
+                        hit.chomp_end -= repeat_bp
             
         if changes_made_right or change_mades_left:
             gaps_left = "-" * change_mades_left
