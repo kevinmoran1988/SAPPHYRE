@@ -196,6 +196,7 @@ def run_internal(
     minimum_depth,
     minimum_length,
     minimum_overlap,
+    debug,
 ):
     """
     Given a gene, reads the aa file and compares the candidates to their consensus sequence.
@@ -224,20 +225,21 @@ def run_internal(
 
     aa_passing = [rec for rec in aa_passing if rec.id not in nt_failing]
     # log_path = Path(log_folder_path, "fail.log")
-    if aa_fail_dict:
-        with open(aa_log_path, 'a+') as f:
-            f.write(f"{gene.name}\n")
-            for tup in aa_fail_dict.values():
-                candidate, start, stop, distance, threshold = tup
-                f.write(f'{candidate.id}\tstart:{start}\tstop:{stop}distance:{distance}\tthreshold:{threshold}\n')
-                f.write(f'cand seq:{candidate.seq}\ncons seq:{aa_consensus}\n')
-    if nt_fail_dict:
-        with open(nt_log_path, 'a+') as f:
-            f.write(f"{gene.name}\n")
-            for tup in nt_fail_dict.values():
-                candidate, start, stop, distance, threshold = tup
-                f.write(f'{candidate.id}\tstart:{start}\tstop:{stop}\tdistance:{distance}\tthreshold:{threshold}\n')
-                f.write(f'cand seq:{candidate.seq[start:stop]}\ncons seq:{nt_consensus[start:stop]}\n')
+    if debug:
+        if aa_fail_dict:
+            with open(aa_log_path, 'a+') as f:
+                f.write(f"{gene.name}\n")
+                for tup in aa_fail_dict.values():
+                    candidate, start, stop, distance, threshold = tup
+                    f.write(f'{candidate.id}\tstart:{start}\tstop:{stop}distance:{distance}\tthreshold:{threshold}\n')
+                    f.write(f'cand seq:{candidate.seq}\ncons seq:{aa_consensus}\n')
+        if nt_fail_dict:
+            with open(nt_log_path, 'a+') as f:
+                f.write(f"{gene.name}\n")
+                for tup in nt_fail_dict.values():
+                    candidate, start, stop, distance, threshold = tup
+                    f.write(f'{candidate.id}\tstart:{start}\tstop:{stop}\tdistance:{distance}\tthreshold:{threshold}\n')
+                    f.write(f'cand seq:{candidate.seq[start:stop]}\ncons seq:{nt_consensus[start:stop]}\n')
             
     if not aa_passing:  # if no eligible candidates, don't create the output file
         return
@@ -318,6 +320,7 @@ def main(args, from_folder):
                     args.minimum_depth,
                     args.minimum_candidate_length,
                     args.minimum_candidate_overlap,
+                    args.debug,
                 ),
             )
         pool.starmap(run_internal, arguments, chunksize=1)
