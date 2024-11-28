@@ -7,6 +7,90 @@ import argparse
 from bs4 import BeautifulSoup
 from multiprocessing.pool import ThreadPool as Pool
 from ..utils import printv
+import os
+
+def get_target_col(row, column_name, verbose):
+    order = []
+    for val in row:
+        order.append(val)
+    
+    if column_name not in order:
+        target_col = list(map(lambda x: str(x).lower(), order)).index(column_name.lower())
+        if target_col == -1:
+            printv(f"Column {column_name} not found in the input file. Use -col to set organism col", verbose)
+            return False
+    else:
+        target_col = order.index(column_name)
+        
+    return target_col
+
+def do_scrape(organism, verbose):
+    url = 'https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?name={}'.format(organism.split("_")[0])
+
+    req = requests.get(url)
+    printv(req.url, verbose, 2)
+    soup = BeautifulSoup(req.content, "html.parser")
+
+    for strong in soup.find_all("strong"):
+        strong_content = strong.contents[0]
+        if (" <subgenus>" in strong_content or 
+            "<flies>" in strong_content or 
+            "<flies,subgenus>" in strong_content or
+            "bees>" in strong_content or 
+            "bees,genus>" in strong_content or 
+            "<butterflies>" in strong_content or
+            "<beetle" in strong_content or
+            "<ants>" in strong_content or 
+            ("thrips" in organism.lower() and "<Thrips>" in strong_content)
+            ):
+
+            req = requests.get(f"https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/{strong.parent['href']}")
+            soup = BeautifulSoup(req.content, "html.parser")
+            break
+
+    this_out = {}
+    done = []
+
+    worked = False
+    for a in soup.find_all("a"):
+        if "wwwtax.cgi?mode=Undef" in a["href"]:
+            if a.get("title", ""):
+                field = a.get("title", "").title()
+                done.append(field)
+                if field in this_out:
+                    field = f"{field}_{done.count(field)}"
+                this_out[field.lower()] = a.contents[0]
+                worked = True
+                
+    return this_out, worked
+
+def scrape(organisms, verbose):
+    printv(f"Thread started: Scraping {len(organisms)}", verbose)
+    this_values = {}
+    fails = set()
+    for organism in organisms:
+        if organism in this_values:
+            continue
+        try:
+            search_organism = organism.replace(" sp.","").replace(" spp.","").replace("nr.","").replace("_"," ").strip()
+
+            this_out, worked = do_scrape(search_organism, verbose)    
+            if not worked:
+                genus = search_organism.split(" ")[0]
+                if genus in this_values:
+                    this_out = this_values[genus]
+                    worked = True
+                else:
+                    this_out, worked = do_scrape(genus, verbose)
+                    this_values[genus] = this_out
+
+            if not worked:
+                fails.add(organism)
+
+            this_values[organism] = this_out
+        except:
+            fails.add(organism)
+    return json.dumps(this_values), fails
 
 def main(args):
     input = args.INPUT
@@ -15,13 +99,13 @@ def main(args):
     verbose = args.verbose
     column_name = args.organism_col
 
-    out = "Filled_" + input if not args.output else args.output
+    # Added Filled_ to input file name
+    out = os.path.join(os.path.dirname(input), "Filled_" + os.path.basename(input))
 
     output_type = out.split('.')[-1]
 
     rows = []
     to_scrape = []
-
 
     wb = None
     if input.split('.')[-1] == "csv":
@@ -30,17 +114,7 @@ def main(args):
             csv_reader = csv.reader(f, delimiter=',', quotechar='"')
             for i,row in enumerate(csv_reader):
                 if i == 0:
-                    order = []
-                    for val in row:
-                        order.append(val)
-                    
-                    if column_name not in order:
-                        target_col = list(map(lambda x: str(x).lower(), order)).index(column_name.lower())
-                        if target_col == -1:
-                            printv(f"Column {column_name} not found in the input file. Use -col to set organism col", verbose)
-                            return False
-                    else:
-                        target_col = order.index(column_name)
+                    target_col = get_target_col(row, column_name, verbose)
                 else:
                     rows.append(row)
                     organism_name = row[target_col]
@@ -51,20 +125,10 @@ def main(args):
         sheet = wb[wb.sheetnames[0]]
         for i,row in enumerate(sheet.rows):
             if i == 0:
-                order = []
-                for col in row:
-                    order.append(col.value)
-
-                if column_name not in order:
-                    target_col = list(map(lambda x: str(x).lower(), order)).index(column_name.lower())
-                    if target_col == -1:
-                        printv(f"Column {column_name} not found in the input file. Use -col to set organism col", verbose)
-                        return False
-                else:
-                    target_col = order.index(column_name)
+                target_col = get_target_col(row, column_name, verbose)
             else:
                 rows.append(row)
-                organism_name = row[target_col].value.replace(" sp.","").replace(" spp.","")
+                organism_name = row[target_col].value
                 to_scrape.append(organism_name)
 
     to_scrape = list(set(to_scrape))
@@ -73,7 +137,7 @@ def main(args):
     arguments = [(to_scrape[i: i+x], verbose) for i in range(0, len(to_scrape), x)]
 
     if processes == 1:
-        results = [scrape(i) for i in arguments]
+        results = [scrape(*i) for i in arguments]
     else:
         with Pool(processes) as p:
             results = p.starmap(scrape, arguments)
@@ -137,50 +201,3 @@ def main(args):
         wb.save(out)
 
     return True
-
-def scrape(organisms, verbose):
-    printv(f"Thread started: Scraping {len(organisms)}", verbose)
-    this_values = {}
-    fails = set()
-    for organism in organisms:
-        if organism in this_values:
-            continue
-        try:
-            url = 'https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?name={}'.format(organism.split("_")[0])
-
-            req = requests.get(url)
-            printv(req.url, verbose, 2)
-            soup = BeautifulSoup(req.content, "html.parser")
-
-            for strong in soup.find_all("strong"):
-                strong_content = strong.contents[0]
-                if (" <subgenus>" in strong_content or 
-                    "<flies>" in strong_content or 
-                    "<flies,subgenus>" in strong_content or
-                    "bees>" in strong_content or 
-                    "bees,genus>" in strong_content or 
-                    "<butterflies>" in strong_content or
-                    "<beetle" in strong_content or
-                    "<ants>" in strong_content or 
-                    ("thrips" in organism.lower() and "<Thrips>" in strong_content)
-                    ):
-
-                    req = requests.get(f"https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/{strong.parent['href']}")
-                    soup = BeautifulSoup(req.content, "html.parser")
-
-            this_out = {}
-            done = []
-
-            for a in soup.find_all("a"):
-                if "wwwtax.cgi?mode=Undef" in a["href"]:
-                    if a.get("title", ""):
-                        field = a.get("title", "").title()
-                        done.append(field)
-                        if field in this_out:
-                            field = f"{field}_{done.count(field)}"
-                        this_out[field.lower()] = a.contents[0]
-
-            this_values[organism] = this_out
-        except:
-            fails.add(organism)
-    return json.dumps(this_values), fails
