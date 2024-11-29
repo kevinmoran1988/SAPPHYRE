@@ -368,6 +368,7 @@ def log_excised_consensus(
     excise_rescue_match,
     excise_trim_consensus,
     no_dupes,
+    cluster_max_distance,
     true_cluster_threshold = 24,
     min_overlap_percent = 0.15,
     min_overlap_amount = 10,
@@ -436,7 +437,7 @@ def log_excised_consensus(
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 
-    clusters, _ = cluster_ids(ids, 100, max_gap_size, reference_cluster_data) #TODO: Make distance an arg
+    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_size, reference_cluster_data) #TODO: Make distance an arg
     cluster_sets = [i[0] for i in clusters]
 
     head_to_node = {}
@@ -693,8 +694,7 @@ def main(args, sub_dir):
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
     log_path = Path(output_folder, "excise_regions.txt")
     gene_log_path = Path(output_folder, "excise_genes.txt")
-    if args.processes > 1:
-        arguments = [
+    arguments = [
             (
                 gene,
                 input_folder,
@@ -705,25 +705,19 @@ def main(args, sub_dir):
                 args.excise_rescue_match,
                 args.excise_trim_consensus,
                 no_dupes,
+                args.cluster_max_distance,
             )
             for gene in genes
         ]
+    if args.processes > 1:
         with Pool(args.processes) as pool:
             results = pool.starmap(log_excised_consensus, arguments)
     else:
         results = []
-        for gene in genes:
+        for arg in arguments:
             results.append(
                 log_excised_consensus(
-                    gene,
-                    input_folder,
-                    output_folder,
-                    args.compress,
-                    args.excise_consensus,
-                    args.excise_minimum_ambig,
-                    args.excise_rescue_match,
-                    args.excise_trim_consensus,
-                    no_dupes,
+                    *arg
                 )
             )
 

@@ -368,7 +368,7 @@ CmdArgs = namedtuple(
         "align_method",
         "second_run",
         "top_folder",
-        "chomp_max_distance",
+        "cluster_max_distance",
         "is_genome",
     ],
 )
@@ -1094,7 +1094,7 @@ def run_command(args: CmdArgs) -> None:
     if ids:
         cluster_string = ""
         if args.is_genome:
-            clusters = do_cluster(ids, ref_coords, args.chomp_max_distance)
+            clusters = do_cluster(ids, ref_coords, args.cluster_max_distance)
             cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])         
             
         printv(f"Done. Took {keeper.differential():.2f}", args.verbose, 3)  # Debug
@@ -1181,7 +1181,7 @@ def do_folder(folder, args):
                     args.align_method.lower(),
                     args.second_run,
                     top_folder,
-                    args.chomp_max_distance,
+                    args.cluster_max_distance,
                     is_genome,
                 ),
             ),

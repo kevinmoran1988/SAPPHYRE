@@ -996,6 +996,7 @@ def log_excised_consensus(
     head_to_seq,
     original_coords,
     introns_removals,
+    cluster_max_distance,
     true_cluster_threshold = 24,
 ):
     """
@@ -1075,7 +1076,7 @@ def log_excised_consensus(
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 
-    clusters, _ = cluster_ids(ids, 100, max_gap_size, reference_cluster_data) #TODO: Make distance an arg
+    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_size, reference_cluster_data) #TODO: Make distance an arg
 
     if clusters:
         cluster_sets = [i[0] for i in clusters]
@@ -2103,7 +2104,7 @@ def main(args, sub_dir):
     gene_log_path = Path(output_folder, "excise_genes.txt")
     new_rescue_path = Path(output_folder, "new_rescues.txt")
     coords_path = Path(folder, "coords")
-    arguments = get_args(args, genes, head_to_seq, introns, input_folder, output_folder, args.compress, args.no_dupes, original_coords)
+    arguments = get_args(args, genes, head_to_seq, introns, input_folder, output_folder, args.compress, args.no_dupes, original_coords, cluster_max_distance)
     if args.processes > 1:
         with Pool(args.processes) as pool:
             results = pool.starmap(log_excised_consensus, arguments)

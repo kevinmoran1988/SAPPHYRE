@@ -583,7 +583,7 @@ def do_genes(genes, input_aa, input_nt, seq_source, out_aa_path, out_nt_path, ve
         
     return batch_result
 
-def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, compress):
+def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, compress, cluster_max_distance):
     aa_nodes = []
     reference_cluster_data = set()
     ref_consensus = defaultdict(list)
@@ -634,7 +634,7 @@ def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, com
 
     max_gap_bp_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 
-    clusters, _ = cluster_ids(ids, 100, max_gap_bp_size, reference_cluster_data, req_seq_coverage=0) #TODO: Make distance an arg
+    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_bp_size, reference_cluster_data, req_seq_coverage=0) #TODO: Make distance an arg
     
     if clusters:
         cluster_sets = [i[0] for i in clusters]
@@ -692,7 +692,7 @@ def do_folder(folder, args):
     
     genes = [i for i in listdir(input_aa_path) if ".fa"]
     per_batch = ceil(len(genes) / args.processes)
-    arguments = [(genes[i: i+per_batch], input_aa_path, input_nt_path, head_to_seq_source.name, out_aa_path, out_nt_path, args.verbose, args.compress) for i in range(0, len(genes), per_batch)]
+    arguments = [(genes[i: i+per_batch], input_aa_path, input_nt_path, head_to_seq_source.name, out_aa_path, out_nt_path, args.verbose, args.compress, args.cluster_max_distance) for i in range(0, len(genes), per_batch)]
     new_seqs = []
     if args.processes == 1:
         for arg in arguments:

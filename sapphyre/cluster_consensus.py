@@ -50,7 +50,7 @@ def within_highest_coverage(logs, clusters, overlap_perc, within=0.1): # kick 10
     return within
 
 
-def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene_output_path: str, nt_gene_output_path: str, verbose: int, cluster_overlap_requirement: float):
+def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene_output_path: str, nt_gene_output_path: str, verbose: int, cluster_overlap_requirement: float, cluster_max_distance: int):
     printv(f"Processing {gene}", verbose, 2)
     reference_data_cols = set()
     ids = []
@@ -78,7 +78,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
         msa_length = len(seq)
 
     max_gap_size = round(msa_length * 0.3)
-    clusters, _ = cluster_ids(ids, 100, max_gap_size, reference_data_cols, req_seq_coverage=0)
+    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_size, reference_data_cols, req_seq_coverage=0)
 
     final_clusters = []
     for cluster_set, cluster_range, cluster_coverage in clusters:
@@ -254,7 +254,7 @@ def do_folder(args, folder: str, from_folder: str):
     makedirs(nt_gene_output_path, exist_ok=True)
 
     for gene in listdir(aa_gene_input_path):
-        arguments.append((gene, aa_gene_input_path, nt_gene_input_path, aa_gene_output_path, nt_gene_output_path, args.verbose, args.cluster_overlap_requirement))
+        arguments.append((gene, aa_gene_input_path, nt_gene_input_path, aa_gene_output_path, nt_gene_output_path, args.verbose, args.cluster_overlap_requirement, args.cluster_max_distance))
     
 
     if args.processes >= 1:

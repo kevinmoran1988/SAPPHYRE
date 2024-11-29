@@ -309,13 +309,6 @@ def hmmsearch_args(par):
         help="Magnitude evalue threshold for rescue",
     )
     par.add_argument(
-        "-cd",
-        "--chomp_max_distance",
-        type=int,
-        default=100,
-        help="Max distance for merging cluster in chomp",
-    )
-    par.add_argument(
         "-em",
         "--edge_margin",
         type=int,
@@ -754,13 +747,6 @@ def align_args(par, skip_reconcile_overlap = False):
         "--overwrite",
         action="store_true",
         help="Overwrite existing files.",
-    )
-    par.add_argument(
-        "-cd",
-        "--chomp_max_distance",
-        type=int,
-        default=100,
-        help="Max distance for merging cluster in chomp",
     )
 
 
@@ -1691,6 +1677,13 @@ def main():
         type=str,
         default="Ortholog_set_Mecopterida_v4",
         help="Current Orthoset to be used.",
+    )
+    parser.add_argument(
+        "-cd",
+        "--cluster_max_distance",
+        type=int,
+        default=100,
+        help="Max id distance for merging cluster in directional clustering",
     )
 
     subparsers = parser.add_subparsers()

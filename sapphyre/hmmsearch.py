@@ -395,7 +395,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
             output.append(new_hit)
 
 
-def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, overwrite, debug, verbose, evalue_threshold, chomp_max_distance, edge_margin):
+def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, overwrite, debug, verbose, evalue_threshold, cluster_max_distance, edge_margin):
     batch_result = []
     warnings.filterwarnings("ignore", category=BiopythonWarning)
     this_seqs = {}
@@ -433,7 +433,7 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
                     strand = "+" if frame > 0 else "-"
                     strands_present.add(strand)
                 else:
-                    if child_index - current_index <= chomp_max_distance:
+                    if child_index - current_index <= cluster_max_distance:
                         current_cluster.append(child_index)
                         current_index = child_index
                         strand = "+" if frame > 0 else "-"
@@ -452,7 +452,7 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
                     
             cluster_dict = {}
             for cluster, strands_present in clusters:
-                for i in range(cluster[0]-chomp_max_distance, cluster[1] + chomp_max_distance + 1):
+                for i in range(cluster[0]-cluster_max_distance, cluster[1] + cluster_max_distance + 1):
                     cluster_dict[i] = (cluster, strands_present)
         
         nt_sequences = {}
@@ -568,7 +568,7 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
                     has_neighbour = False
                     neighbour = None
                     for id in passed_ids:
-                        if abs(this_id - id) <= chomp_max_distance:
+                        if abs(this_id - id) <= cluster_max_distance:
                             neighbour = str(id)
                             has_neighbour = True
                             break
@@ -756,7 +756,7 @@ def do_folder(input_folder, args):
 
     per_batch = math.ceil(len(transcripts_mapped_to) / args.processes)
 
-    batches = [(transcripts_mapped_to[i:i + per_batch], seq_source, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, args.overwrite, args.debug, args.verbose, args.evalue_threshold, args.chomp_max_distance, args.edge_margin) for i in range(0, len(transcripts_mapped_to), per_batch)]
+    batches = [(transcripts_mapped_to[i:i + per_batch], seq_source, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, args.overwrite, args.debug, args.verbose, args.evalue_threshold, args.cluster_max_distance, args.edge_margin) for i in range(0, len(transcripts_mapped_to), per_batch)]
 
     if args.processes <= 1:
         all_hits = []

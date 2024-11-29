@@ -235,7 +235,7 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
     return regions
 
 class do_gene():
-    def __init__(self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, is_gfm, compress, debug, threshold, req_seq_coverage) -> None:
+    def __init__(self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, is_gfm, compress, debug, threshold, req_seq_coverage, cluster_max_distance) -> None:
         self.aa_gene_input = aa_gene_input
         self.nt_gene_input = nt_gene_input
 
@@ -249,6 +249,7 @@ class do_gene():
         self.is_gfm = is_gfm
         self.is_genome = is_genome
         self.req_seq_coverage = req_seq_coverage
+        self.cluster_max_distance = cluster_max_distance
 
     def __call__(self, *args: Any, **kwds: Any) -> Any:
         return self.do_gene(*args, **kwds)
@@ -298,7 +299,7 @@ class do_gene():
             ids = [quick_rec(node.header, int(node.header.split("|")[4]), node.sequence, node.start, node.end) for node in aa_candidates]
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
     
-            clusters, _ = cluster_ids(ids, 100, max_gap_size, reference_cluster_data, req_seq_coverage = 0, forced_pairs = alternate_pairs) #TODO: Make distance an arg
+            clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data, req_seq_coverage = 0, forced_pairs = alternate_pairs)
             cluster_coords = [i[1] for i in clusters]
             clusters = [cluster for cluster in clusters if cluster[2] > self.req_seq_coverage]
             
@@ -577,7 +578,7 @@ def do_folder(input_folder, args):
     mkdir(aa_gene_output)
     mkdir(nt_gene_output)
 
-    gene_func = do_gene(aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, alternative_gene_finding_mode, args.compress, args.debug, args.consensus_threshold, args.cluster_min_coverage)
+    gene_func = do_gene(aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, alternative_gene_finding_mode, args.compress, args.debug, args.consensus_threshold, args.cluster_min_coverage, args.cluster_max_distance)
 
     arguments = []
     for aa_gene in listdir(aa_gene_input):
