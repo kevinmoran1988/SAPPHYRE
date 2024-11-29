@@ -634,7 +634,7 @@ def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, com
 
     max_gap_bp_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 
-    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_bp_size, reference_cluster_data, req_seq_coverage=0) #TODO: Make distance an arg
+    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_bp_size, reference_cluster_data, req_seq_coverage=0)
     
     if clusters:
         cluster_sets = [i[0] for i in clusters]

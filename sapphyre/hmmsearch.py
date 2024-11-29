@@ -932,7 +932,7 @@ def do_folder(input_folder, args):
                 if hit.hmm_start is None:
                     passed = False
                     for start, end, gene in viable_ranges:
-                        if start-100 <= hit.node <= end+100 and hit.gene == gene: #TODO Chomp distance arg
+                        if start-100 <= hit.node <= end+100 and hit.gene == gene:
                             new_out.append(hit)
                             passed = True
                             break
