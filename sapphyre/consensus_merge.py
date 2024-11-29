@@ -552,7 +552,10 @@ def do_folder(input_folder, args):
     alternate_sites = {}
     alternate_pairs = {}
     if is_genome and alternative_gene_finding_mode == 1:
-        alternate_affected_raw = rocksdb_db.get_bytes("get:alternate_affected")
+        try:
+            alternate_affected_raw = rocksdb_db.get_bytes("get:alternate_affected")
+        except:
+            alternate_affected_raw = None
         if alternate_affected_raw is not None:
             alternate_affected = json.decode(alternate_affected_raw, type=dict[str, list[str]])
             alternate_sites = json.decode(rocksdb_db.get_bytes("get:alternate_sites"), type=dict[str, dict[str, list[str]]]) 
