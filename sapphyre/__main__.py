@@ -568,23 +568,22 @@ def subcmd_Merge(subparsers):
     par.set_defaults(func=Merge, formathelp=par.format_help)
 
 
-def merge_args(par, skip_reconcile_overlap=False):
-    if not skip_reconcile_overlap:
+def merge_args(par, second_run_default=False, ignore_overlap_default=False):
+    par.add_argument(
+        "-sr",
+        "--second_run",
+        action="store_true" if second_run_default == False else "store_false",
+        default=second_run_default,
+        help="Enable second run logic",
+    )
+    par.add_argument(
+        "-io",
+        "--ignore_overlap_chunks",
+        action="store_true" if ignore_overlap_default == False else "store_false",
+        default=ignore_overlap_default,
+        help="Ignore overlapping chunks and merge all candidates for a reference taxon.",
+    )
         
-        par.add_argument(
-            "-sr",
-            "--second_run",
-            action="store_true",
-            default=False,
-            help="Enable second run logic",
-        )
-        par.add_argument(
-            "-io",
-            "--ignore_overlap_chunks",
-            action="store_true",
-            default=False,
-            help="Ignore overlapping chunks and merge all candidates for a reference taxon.",
-        )
     par.add_argument(
         "-clo",
         "--cluster_log_output",
@@ -657,7 +656,7 @@ def subcmd_Combine(subparsers):
     combine_args(par)
     par.set_defaults(func=Combine, formathelp=par.format_help)
 
-def combine_args(par, skip_reconcile_overlap=False):
+def combine_args(par):
     par.add_argument(
         "-pd",
         "--prepend-directory",
@@ -697,22 +696,21 @@ def subcmd_align(subparsers):
     par.set_defaults(func=align, formathelp=par.format_help)
 
 
-def align_args(par, skip_reconcile_overlap = False):
-    if not skip_reconcile_overlap:
-        par.add_argument(
-            "-sr",
-            "--second_run",
-            action="store_true",
-            default=False,
-            help="Enable second run logic",
-        )
-        par.add_argument(
-            "-alm",
-            "--align_method",
-            choices=["clustal", "famsa", "mafft", "base", "frags"],
-            default="clustal",
-            help="What alignment method to use.",
-        )
+def align_args(par, second_run_default=False, align_method_default="clustal"):
+    par.add_argument(
+        "-sr",
+        "--second_run",
+        action="store_true" if second_run_default == False else "store_false",
+        default=second_run_default,
+        help="Enable second run logic",
+    )
+    par.add_argument(
+        "-alm",
+        "--align_method",
+        choices=["clustal", "famsa", "mafft", "base", "frags"],
+        default=align_method_default,
+        help="What alignment method to use.",
+    )
     par.add_argument(
         "-ovw",
         "--overwrite",
@@ -1273,31 +1271,10 @@ def makeref(argsobj):
 def subcmd_wrap_final(sp):
     par = sp.add_parser("reconcile", help="Wrapper for Second Run")  # TODO add me
     par.add_argument("INPUT", help="Paths of directories.", action="extend", nargs="+")
-    par.add_argument(
-        "-sr",
-        "--second_run",
-        action="store_false",
-        default=True,
-        help="Enable second run logic",
-    )
-    par.add_argument(
-        "-io",
-        "--ignore_overlap_chunks",
-        action="store_false",
-        default=True,
-        help="Ignore overlapping chunks and merge all candidates for a reference taxon.",
-    )
-    par.add_argument(
-        "-alm",
-        "--align_method",
-        choices=["clustal", "famsa", "mafft", "base", "frags"],
-        default="mafft",
-        help="What alignment method to use.",
-    )
-    combine_args(par, True)
+    combine_args(par)
     pal2nal_args(par)
-    align_args(par, True)
-    merge_args(par, True)
+    align_args(par, True, "mafft")
+    merge_args(par, True, True)
     par.set_defaults(func=wrap_final, formathelp=par.format_help)
 
 
