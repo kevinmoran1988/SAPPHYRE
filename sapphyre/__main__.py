@@ -170,7 +170,6 @@ def diamond_args(par):
         action="store_true",
         help="Skip realigning top references.",
     )
-    par.add_argument("-d", "--debug", action="store_true", help="Enable debug outputs.")
     par.add_argument(
         "-s",
         "--sensitivity",
@@ -253,13 +252,6 @@ def reporter_args(par):
         help="Path to a txt file containing target genes for processing. Processes all genes in the input folder if not specified.",
     )
     par.add_argument(
-        "-d",
-        "--debug",
-        action="store_true",
-        default=False,
-        help="Enable debug",
-    )
-    par.add_argument(
         "-t",
         "--table",
         type=int,
@@ -289,7 +281,6 @@ def subcmd_hmmsearch(subparsers):
     par.set_defaults(func=hmmsearch, formathelp=par.format_help)
 
 def hmmsearch_args(par):
-    par.add_argument("-d", "--debug", action="count", default = 0, help="Enable debug outputs.")
     par.add_argument(
         "-ovw",
         "--overwrite",
@@ -361,13 +352,6 @@ def outlier_args(par):
         choices=["blosum", "splice", "assembly", "hmmfilter", "internal", "cluster", "recover"],
         default=None,
         help="Run solo on a script.",
-    )
-    par.add_argument(
-        "-d",
-        "--debug",
-        action="count",
-        default=0,
-        help="Enable debug. When enabled each outlier script will output a log of changes made.",
     )
     par.add_argument(
         "-nd",
@@ -586,13 +570,7 @@ def subcmd_Merge(subparsers):
 
 def merge_args(par, skip_reconcile_overlap=False):
     if not skip_reconcile_overlap:
-        par.add_argument(
-            "-d",
-            "--debug",
-            action="count",
-            default=0,
-            help="Enable debug. When enabled Output log of culls.",
-        )
+        
         par.add_argument(
             "-sr",
             "--second_run",
@@ -721,13 +699,6 @@ def subcmd_align(subparsers):
 
 def align_args(par, skip_reconcile_overlap = False):
     if not skip_reconcile_overlap:
-        par.add_argument(
-            "-d",
-            "--debug",
-            action="store_true",
-            default=False,
-            help="Output intermediate files for debug",
-        )
         par.add_argument(
             "-sr",
             "--second_run",
@@ -872,12 +843,6 @@ def flexcull_args(par):
         type=int,
         default=15,
         help="Minimum bp after cull.",
-    )
-    par.add_argument(
-        "-d",
-        "--debug",
-        action="count",
-        help="Enable debug. When enabled Output log of culls.",
     )
     par.add_argument(
         "-kc",
@@ -1294,12 +1259,6 @@ def subcmd_makeref(sp):
         action="store_true",
         help="Overwrite existing files.",
     )
-    par.add_argument(
-        '-dbg',
-        '--debug',
-        default=False,
-        action="store_true",
-        help="Produce logs for half seqs")
     par.set_defaults(func=makeref, formathelp=par.format_help)
 
 
@@ -1314,13 +1273,6 @@ def makeref(argsobj):
 def subcmd_wrap_final(sp):
     par = sp.add_parser("reconcile", help="Wrapper for Second Run")  # TODO add me
     par.add_argument("INPUT", help="Paths of directories.", action="extend", nargs="+")
-    par.add_argument(
-        "-d",
-        "--debug",
-        action="count",
-        default=0,
-        help="Enable debug. When enabled Output log of culls.",
-    )
     par.add_argument(
         "-sr",
         "--second_run",
@@ -1656,6 +1608,13 @@ def main():
         action="count",
         default=0,
         help="Verbosity level. Repeat for increased verbosity.",
+    )
+    parser.add_argument(
+        "-d",
+        "--debug",
+        action="count",
+        default=0,
+        help="Debug level. Repeat for increased debug.",
     )
     parser.add_argument(
         "-p",
