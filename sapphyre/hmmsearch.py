@@ -1,10 +1,11 @@
+import gzip
 import math
 import warnings
 import subprocess
 from collections import Counter, defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
-from os import path, system
+from os import path, remove, system
 from multiprocessing import Pool
 from .directional_cluster import determine_direction
 from wrap_rocks import RocksDB
@@ -288,11 +289,29 @@ def get_results(hmm_output):
     data = defaultdict(list)
     best_score = {}
     high_score = 0
-    with open(hmm_output) as f:
-        file_content = f.readlines()
+    
+    is_gz = False
+    if not path.exists(hmm_output):
+        if path.exists(hmm_output + ".gz"):
+            hmm_output = hmm_output + ".gz"
+            is_gz = True
+            
+            with gzip.open(hmm_output, 'rt') as f:
+                file_content = f.readlines()
+        else:
+            return None
+    else:
+        with open(hmm_output) as f:
+            file_content = f.readlines()
         
     if not file_content:
         return None
+    
+    #Replace with gunzip
+    if not is_gz:
+        remove(hmm_output)
+        with gzip.open(hmm_output+".gz", 'wt') as f:
+            f.writelines(file_content)
         
     for line in file_content:
         if line.startswith("#"):
