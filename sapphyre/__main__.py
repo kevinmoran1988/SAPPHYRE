@@ -568,14 +568,15 @@ def subcmd_Merge(subparsers):
     par.set_defaults(func=Merge, formathelp=par.format_help)
 
 
-def merge_args(par, second_run_default=False, ignore_overlap_default=False):
-    par.add_argument(
-        "-sr",
-        "--second_run",
-        action="store_true" if second_run_default == False else "store_false",
-        default=second_run_default,
-        help="Enable second run logic",
-    )
+def merge_args(par, second_run_default=False, ignore_overlap_default=False, skip_second_run=False):
+    if not skip_second_run:
+        par.add_argument(
+            "-sr",
+            "--second_run",
+            action="store_true" if second_run_default == False else "store_false",
+            default=second_run_default,
+            help="Enable second run logic",
+        )
     par.add_argument(
         "-io",
         "--ignore_overlap_chunks",
@@ -1274,7 +1275,7 @@ def subcmd_wrap_final(sp):
     combine_args(par)
     pal2nal_args(par)
     align_args(par, True, "mafft")
-    merge_args(par, True, True)
+    merge_args(par, True, True, True)
     par.set_defaults(func=wrap_final, formathelp=par.format_help)
 
 
