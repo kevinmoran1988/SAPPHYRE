@@ -860,9 +860,10 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"))
     gene_dupes = get_prepare_dupes(rocky.get_rock("rocks_nt_db"))
 
-    coords_path = path.join(taxa_path, "coords")
-    if path.exists(coords_path):
-        rmtree(coords_path)
+    if is_genome:
+        coords_path = path.join(taxa_path, "coords")
+        if path.exists(coords_path):
+            rmtree(coords_path)
 
     makedirs(coords_path, exist_ok=True)
     
@@ -983,9 +984,10 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         
         final_count += amount
         this_gene_based_scores[gene] = scores
-        
-    with open(path.join(coords_path,"Diamond_merges.txt"), "w") as fp:
-        fp.write("\n".join(global_merge_log))
+    
+    if coords_path:    
+        with open(path.join(coords_path,"Diamond_merges.txt"), "w") as fp:
+            fp.write("\n".join(global_merge_log))
     
     if args.debug:
         with open(path.join(taxa_path,"Intron_removal.txt"), "w") as fp:
