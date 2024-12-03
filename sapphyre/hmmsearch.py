@@ -290,22 +290,19 @@ def get_results(hmm_output):
     best_score = {}
     high_score = 0
     
-    is_gz = False
-    if not path.exists(hmm_output):
-        if path.exists(hmm_output + ".gz"):
-            hmm_output = hmm_output + ".gz"
-            is_gz = True
-            
-            with gzip.open(hmm_output, 'rt') as f:
-                file_content = f.readlines()
-        else:
-            return None
-    else:
-        with open(hmm_output) as f:
+    is_gz = True
+    file_content = None
+    if path.exists(hmm_output + ".gz"):
+        with gzip.open(hmm_output + ".gz", 'rt') as f:
             file_content = f.readlines()
-        
+    else:
+        if path.exists(hmm_output):
+            with open(hmm_output, 'r') as f:
+                file_content = f.readlines()
+            is_gz = False
+
     if not file_content:
-        return None
+        return None, None
     
     #Replace with gunzip
     if not is_gz:
@@ -556,6 +553,7 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
                     f"hmmsearch -o {this_hmm_output} --nobias --domT 10.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
                     )
                 else:
+                    print("Genearting HMM for", gene)
                     with NamedTemporaryFile(dir=gettempdir()) as aligned_files:
                         writeFasta(aligned_files.name, aligned_sequences)
                         aligned_files.flush()
