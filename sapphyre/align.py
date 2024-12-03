@@ -815,8 +815,16 @@ def run_command(args: CmdArgs) -> None:
         get_id = lambda header: header.split("|")[3].split("&&")[0].replace("NODE_","")
     else:
         get_id = lambda header: header
-
-    if not path.exists(args.result_file) or stat(args.result_file).st_size == 0:
+    
+    result_path = None
+    if path.exists(args.result_file):
+        if stat(args.result_file).st_size > 0:
+            result_path = args.result_file
+    elif path.exists(args.result_file + ".gz"):
+        if stat(args.result_file + ".gz").st_size > 0:
+            result_path = args.result_file + ".gz"
+    
+    if result_path is None:
         this_intermediates = path.join("intermediates", args.gene)
         if debug and not path.exists(this_intermediates):
             mkdir(this_intermediates)
