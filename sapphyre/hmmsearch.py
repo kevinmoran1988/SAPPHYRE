@@ -518,7 +518,7 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
         hmm_log = []
         hmm_log_template = "{},{},{},{}"
         queries = None
-        if debug <= 2 and not overwrite and path.exists(this_hmm_output):
+        if debug <= 2 and not overwrite and (path.exists(this_hmm_output+".gz") or path.exists(this_hmm_output)):
             queries, best_score = get_results(this_hmm_output)
         
         if queries is None:
