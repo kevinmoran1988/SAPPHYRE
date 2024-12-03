@@ -37,7 +37,7 @@ setup(
         "sapphyre_tools>=0.9.0",
         "setuptools>=69.5.1",
         "tqdm>=4.66.2",
-        "wrap_rocks>=0.3.8",
+        "wrap_rocks>=0.4.2",
         "xxhash>=3.4.1",
         "isal>=1.7.0",
         
