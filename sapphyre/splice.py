@@ -2238,7 +2238,7 @@ def main(args, sub_dir):
     nt_db.put_bytes("get:alternate_affected", json.encode(gene_to_sequences_with_alternate))
     nt_db.put_bytes("get:alternate_sites", json.encode(gene_to_alternate_key))
     nt_db.put_bytes("get:alternate_pairs", json.encode(gene_alternate_pairs))
-    
+    nt_db.flush()
     del nt_db
     
     gff_output= []

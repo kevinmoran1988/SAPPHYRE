@@ -750,6 +750,7 @@ def do_folder(input_folder, args):
             seq_source = temp_source_file.name
         else:
             seq_source = get_head_to_seq(seq_db, seq_db.get("getall:batches").split(","))
+    seq_db.flush()
     del seq_db
 
     hmm_output_folder = path.join(input_folder, "hmmsearch")
@@ -1023,6 +1024,7 @@ def do_folder(input_folder, args):
         hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
 
     del temp_source_file
+    hits_db.flush()
     del hits_db
     if args.debug:
         if klog:

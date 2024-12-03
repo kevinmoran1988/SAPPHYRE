@@ -1359,7 +1359,8 @@ def run_process(args: Namespace, input_path: str) -> bool:
         key = "getall:gene_dupes"
         data = json_encoder.encode(gene_dupe_count)  # type=dict[str, dict[str, int]]
         nt_db.put_bytes(key, data)
-
+    db.flush()
+    nt_db.flush()
     del db
     del nt_db
 

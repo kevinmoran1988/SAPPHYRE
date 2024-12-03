@@ -1584,6 +1584,6 @@ def main(args):
 
     for gene, data in this_set.get_core_sequences().items():
         rocksdb_db.put_bytes(f"getcore:{gene}", encoder.encode(data))
-
+    rocksdb_db.flush()
     printv(f"Done! Took {tk.differential():.2f}s", verbosity, 1)
     return True
