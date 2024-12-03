@@ -865,7 +865,8 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         if path.exists(coords_path):
             rmtree(coords_path)
 
-    makedirs(coords_path, exist_ok=True)
+        makedirs(coords_path, exist_ok=True)
+    coords_path = None
     
     debug_path = path.join(taxa_path, "pairwise_debug")
     if path.exists(debug_path):
