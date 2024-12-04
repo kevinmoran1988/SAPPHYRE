@@ -860,13 +860,13 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"))
     gene_dupes = get_prepare_dupes(rocky.get_rock("rocks_nt_db"))
 
+    coords_path = None
     if is_genome:
         coords_path = path.join(taxa_path, "coords")
         if path.exists(coords_path):
             rmtree(coords_path)
 
         makedirs(coords_path, exist_ok=True)
-    coords_path = None
     
     debug_path = path.join(taxa_path, "pairwise_debug")
     if path.exists(debug_path):
