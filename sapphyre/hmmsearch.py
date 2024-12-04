@@ -1,4 +1,4 @@
-import gzip
+from isal import igzip
 import math
 import warnings
 import subprocess
@@ -293,7 +293,7 @@ def get_results(hmm_output):
     is_gz = True
     file_content = None
     if path.exists(hmm_output + ".gz"):
-        with gzip.open(hmm_output + ".gz", 'rt') as f:
+        with igzip.open(hmm_output + ".gz", 'rt') as f:
             file_content = f.readlines()
     else:
         if path.exists(hmm_output):
@@ -307,7 +307,7 @@ def get_results(hmm_output):
     #Replace with gunzip
     if not is_gz:
         remove(hmm_output)
-        with gzip.open(hmm_output+".gz", 'wt') as f:
+        with igzip.open(hmm_output+".gz", 'wt') as f:
             f.writelines(file_content)
         
     for line in file_content:
