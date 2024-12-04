@@ -1019,8 +1019,9 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     data = json.encode(this_gene_based_intron_removals)
     rocky.get_rock("rocks_nt_db").put_bytes(key, data)
     rocky.get_rock("rocks_nt_db").flush()
+    genome_print = f" Coords took {time_keeper.lap():.2f}s. Removed {removed_total} introns." if is_genome else ""
     printv(
-        f"Done! Took {time_keeper.differential():.2f}s overall. Coords took {time_keeper.lap():.2f}s. Found {final_count} sequences. Removed {removed_total} introns.",
+        f"Done! Took {time_keeper.differential():.2f}s overall. Found {final_count} sequences."+genome_print,
         args.verbose,
     )
 

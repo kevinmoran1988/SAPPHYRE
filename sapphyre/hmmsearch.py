@@ -1014,7 +1014,7 @@ def do_folder(input_folder, args):
         for hit in hits:
             gene_based_results[hit.gene].append(hit)
         
-    if args.debug:
+    if args.debug and is_genome:
         printv(f"Kicked {mkicks} hits due to multi-filter. Corrected {cluster_corrections} hits during global cluster check", args.verbose, 1)
     else:
         printv(f"Kicked {mkicks} hits due to multi-filter. ", args.verbose, 1)
