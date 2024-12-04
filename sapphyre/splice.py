@@ -2104,7 +2104,7 @@ def main(args, sub_dir):
     gene_log_path = Path(output_folder, "excise_genes.txt")
     new_rescue_path = Path(output_folder, "new_rescues.txt")
     coords_path = Path(folder, "coords")
-    arguments = get_args(args, genes, head_to_seq, introns, input_folder, output_folder, args.compress, args.no_dupes, original_coords, cluster_max_distance)
+    arguments = get_args(args, genes, head_to_seq, introns, input_folder, output_folder, args.compress, args.no_dupes, original_coords, args.cluster_max_distance)
     if args.processes > 1:
         with Pool(args.processes) as pool:
             results = pool.starmap(log_excised_consensus, arguments)
