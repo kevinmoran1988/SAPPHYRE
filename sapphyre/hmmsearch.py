@@ -824,62 +824,66 @@ def do_folder(input_folder, args):
     cluster_corrections = 0
     if is_genome:
         # NEW LOGIC TODO IMPROVE
-        target_clusters = defaultdict(list)
+        target_clusters = []
         for hits in header_based_results.values():
             hits.sort(key=lambda hit: hit.score, reverse=True)
             frames_present = set()
             for hit in hits:
                 if hit.frame not in frames_present:
-                    sign = hit.frame // abs(hit.frame)
                     frames_present.add(hit.frame)
                     if hit.hmm_start is not None:
-                        target_clusters[sign].append(hit)
+                        target_clusters.append(hit)
             
         clusters = []
-        for sign, group in target_clusters.items():
-            group = sorted(group, key=lambda x: (x.node, x.hmm_start if sign == 1 else -x.hmm_start))
-            current_cluster = None
-            for hit in group:
-                current_id = hit.node
-                target_name = f"{hit.node}|{hit.frame}"
-                this_ref = hit.query
-                query_name = hit.gene
-                seq_scores = best_scores[hit.gene][hit.node]
-                hmm_from = hit.hmm_start
-                hmm_to = hit.hmm_end
+        current_cluster = None
+        target_clusters.sort(key=lambda x: x.node)
+        for hit in target_clusters:
+            # group = sorted(group, key=lambda x: (x.node, x.hmm_start if sign == 1 else -x.hmm_start))
+            sign = hit.frame // abs(hit.frame)
+            current_id = hit.node
+            target_name = f"{hit.node}|{hit.frame}"
+            this_ref = hit.query
+            query_name = hit.gene
+            seq_scores = best_scores[hit.gene][hit.node]
+            hmm_from = hit.hmm_start
+            hmm_to = hit.hmm_end
 
-                if current_cluster is None:
-                    current_cluster = {
-                        'ids': {current_id}, 'refs': [this_ref], 'names': [target_name], 'queries': [query_name],
-                        'scores': [seq_scores], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'reverse' if sign == -1 else 'forward'
-                    }
-                    continue
+            if current_cluster is None:
+                current_cluster = {
+                    'ids': {current_id}, 'refs': [this_ref], 'names': [target_name], 'queries': [query_name],
+                    'scores': [seq_scores], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'reverse' if sign == -1 else 'forward', 'sign': sign
+                }
+                continue
 
-                last_cluster_from = current_cluster['hmm_from'][-1]
-                last_cluster_to = current_cluster['hmm_to'][-1]
-                
+            last_cluster_from = current_cluster['hmm_from'][-1]
+            last_cluster_to = current_cluster['hmm_to'][-1]
+            
+            coord_distance = min(abs(hmm_from - last_cluster_from), abs(hmm_to - last_cluster_to))
+            if current_cluster['sign'] != sign or coord_distance > 30:
+                direction = None
+            else:
                 direction = determine_direction(hmm_from, hmm_to, last_cluster_from, last_cluster_to, current_cluster['direction'])
-                
-                if (
-                    (abs(current_id - min(current_cluster['ids'])) <= 100 or abs(current_id - max(current_cluster['ids'])) <= 100)
-                    and direction is not None
-                ):
-                    current_cluster['ids'].add(current_id)  # Extend ID range
-                    current_cluster['refs'].append(this_ref)  # Add target_name to the cluster
-                    current_cluster['names'].append(target_name)  # Add target_name to the cluster
-                    current_cluster['queries'].append(query_name)  # Add query_name to the cluster
-                    current_cluster['scores'].append(seq_scores)  # Add seq_scores to the cluster
-                    current_cluster['hmm_from'].append(hmm_from)  # Add hmm_from to the cluster
-                    current_cluster['hmm_to'].append(hmm_to)  # Add hmm_to to the cluster
-                    current_cluster['direction'] = direction # Update direction
-                else:
-                    clusters.append(current_cluster)
-                    current_cluster = {
-                        'ids': {current_id}, 'refs': [this_ref], 'names': [target_name], 'queries': [query_name],
-                        'scores': [seq_scores], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'bi'
-                    }
-            if current_cluster:
+            
+            if (
+                (abs(current_id - min(current_cluster['ids'])) <= 100 or abs(current_id - max(current_cluster['ids'])) <= 100)
+                and direction is not None
+            ):
+                current_cluster['ids'].add(current_id)  # Extend ID range
+                current_cluster['refs'].append(this_ref)  # Add target_name to the cluster
+                current_cluster['names'].append(target_name)  # Add target_name to the cluster
+                current_cluster['queries'].append(query_name)  # Add query_name to the cluster
+                current_cluster['scores'].append(seq_scores)  # Add seq_scores to the cluster
+                current_cluster['hmm_from'].append(hmm_from)  # Add hmm_from to the cluster
+                current_cluster['hmm_to'].append(hmm_to)  # Add hmm_to to the cluster
+                current_cluster['direction'] = direction # Update direction
+            else:
                 clusters.append(current_cluster)
+                current_cluster = {
+                    'ids': {current_id}, 'refs': [this_ref], 'names': [target_name], 'queries': [query_name],
+                    'scores': [seq_scores], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'reverse' if sign == -1 else 'forward', 'sign': sign
+                }
+        if current_cluster:
+            clusters.append(current_cluster)
                 
         output_file = path.join(input_folder, "clusters.txt")
         if args.debug:
@@ -901,8 +905,13 @@ def do_folder(input_folder, args):
             #     most_common_query = most_common_queries[0]
                 
             most_common_query = max(zip(cluster['queries'], cluster['scores']), key=lambda x: x[1])[0]
-                
-            most_common_ref = Counter([ref for ref, query in zip(cluster['refs'], cluster['queries']) if query == most_common_query]).most_common(1)[0][0]
+            common_count = len([query for query in cluster['queries'] if query == most_common_query])
+            most_common_ref = None
+            if common_count < 2:
+                most_common_query = None
+            else:
+
+                most_common_ref = Counter([ref for ref, query in zip(cluster['refs'], cluster['queries']) if query == most_common_query]).most_common(1)[0][0]
             if f:
                 f.write(f"Cluster {idx + 1}:\n")
                 f.write("Targets, Queries, Scores, and Coordinates:\n")
@@ -923,7 +932,7 @@ def do_folder(input_folder, args):
             if f:
                 discrepancies = [
                     (name, query) for name, query in zip(cluster['names'], cluster['queries'])
-                    if query != most_common_query
+                    if query != most_common_query and most_common_query is not None
                 ]
                 if discrepancies:
                     f.write("Discrepancies:\n")
@@ -959,27 +968,28 @@ def do_folder(input_folder, args):
                         cluster_corrections += 1
                 else:
                     correct_cluster, correct_gene, cluster_query = viable_targets.get(f"{hit.node}|{hit.frame}", (None, None, None))
-                    if correct_gene is None:
+                    if correct_cluster is None:
                         if assignment_debug:
                             assignment_debug.write(f"Could not find query for {hit.gene}|{hit.node}|{hit.frame} kicked for now\n")
                         cluster_corrections += 1
                         continue
                     
-                    hit.cluster = correct_cluster
-                    if correct_gene in genes_present:
-                        if correct_gene == hit.gene:
-                            new_out.append(hit)
-                        else:
+                    if correct_gene is not None:
+                        hit.cluster = correct_cluster
+                        if correct_gene in genes_present:
+                            if correct_gene == hit.gene:
+                                new_out.append(hit)
+                            else:
+                                if assignment_debug:
+                                    assignment_debug.write(f"Removed {hit.gene}|{hit.node}|{hit.frame} in {hit.gene} as {correct_gene} is the correct gene for this cluster\n")
+                                cluster_corrections += 1
+                        elif not correct_hmmhit_added:
+                            new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=hit.uid, seq=hit.seq)
+                            new_out.append(new_hit)
+                            correct_hmmhit_added = True
                             if assignment_debug:
-                                assignment_debug.write(f"Removed {hit.gene}|{hit.node}|{hit.frame} in {hit.gene} as {correct_gene} is the correct gene for this cluster\n")
+                                assignment_debug.write(f"Moved {hit.gene}|{hit.node}|{hit.frame} to {correct_gene} as this was the correct gene for this cluster\n")
                             cluster_corrections += 1
-                    elif not correct_hmmhit_added:
-                        new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=hit.uid, seq=hit.seq)
-                        new_out.append(new_hit)
-                        correct_hmmhit_added = True
-                        if assignment_debug:
-                            assignment_debug.write(f"Moved {hit.gene}|{hit.node}|{hit.frame} to {correct_gene} as this was the correct gene for this cluster\n")
-                        cluster_corrections += 1
             header_based_results[header] = new_out
             
     mlog = ["Gene,Node,Score,Start,End,Reason,Master Gene,Header,Score,Start,End"]
