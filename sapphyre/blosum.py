@@ -181,14 +181,20 @@ def compare_means(
     ref_gap_percent: float,
     ref_min_percent: float,
     top_refs: set,
+    filename: str,
 ) -> tuple:
     """For each candidate record, finds the index of the first non-gap bp and makes
     matching cuts in the reference sequences. Afterwards finds the mean of the trimmed
     data.
     """
+    dist_dir_path = Path('distance_logs', filename)
+    os.makedirs(dist_dir_path, exist_ok=True)
+
     passing = []
     failing = []
     for index_pair, candidates_at_index in candidates_dict.items():
+        dist_log_path = Path(dist_dir_path, f"{index_pair[0]}-{index_pair[1]}.csv")
+        dist_log = open(dist_log_path, 'w')
         # constrain refs here to avoid deepcopy
         for ref in references:
             ref.sequence = ref.raw[index_pair[0] : index_pair[1]]
@@ -223,9 +229,9 @@ def compare_means(
                 ref.sequence, rejected_indices, ref_gap_percent, index_pair[0]
             )
         ]
-
+        dist_log.write(f"index, header, {','.join(ref.id for ref in ref_alignments)}")
         ref_distances = []
-
+        dist_log.write('\n')
         # find number of unique ref variants remaining after bp kick
         if references[0].id[-9] == ":":
             found_set = set()
@@ -243,7 +249,10 @@ def compare_means(
             for i, ref1 in enumerate(ref_alignments):
                 rd = [calc_ref_distance(ref1, ref2, index_pair[0], index_pair[1]) for j, ref2 in enumerate(ref_alignments) if j != i and not is_same_variant(ref1.id, ref2.id)]
                 ref_distances[i] = nanmedian(rd)
+                rd.insert(i, "Self")
+                dist_log.write(f"{i}, {ref1.id}, {','.join((str(dist) for dist in rd))}\n")
             has_ref_distances = nan_check(ref_distances)
+        dist_log.close()
         if has_ref_distances:
             # First quartile (Q1)
             try:
@@ -305,7 +314,6 @@ def compare_means(
                 candidate.iqr = IQR
                 candidate.upper_bound = cupper_bound
                 failing.append(candidate)
-
     return regulars, passing, failing
 
 
