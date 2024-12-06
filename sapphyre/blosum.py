@@ -239,10 +239,10 @@ def compare_means(
         if found < refs_needed:
             has_ref_distances = False
         else:
-            ref_distances = [
-                nanmedian([[calc_ref_distance(ref1, ref2, index_pair[0], index_pair[1]) for j, ref2 in enumerate(ref_alignments) if j != i]
-                                for i, ref1 in enumerate(ref_alignments)])
-            ]
+            ref_distances = [0] * len(ref_alignments)
+            for i, ref1 in enumerate(ref_alignments):
+                rd = [calc_ref_distance(ref1, ref2, index_pair[0], index_pair[1]) for j, ref2 in enumerate(ref_alignments) if j != i and not is_same_variant(ref1.id, ref2.id)]
+                ref_distances[i] = nanmedian(rd)
             has_ref_distances = nan_check(ref_distances)
         if has_ref_distances:
             # First quartile (Q1)
