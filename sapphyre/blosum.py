@@ -668,6 +668,7 @@ def main_process(
         ref_gap_percent,
         ref_min_percent,
         top_refs,
+        filename,
     )
     logs = []
     # if passing:
