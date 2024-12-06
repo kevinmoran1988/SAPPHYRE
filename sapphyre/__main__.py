@@ -407,7 +407,7 @@ def outlier_args(par):
         "-t",
         "--threshold",
         type=float,
-        default=175,
+        default=200,
         help="Percent scaling IQR in upper bound calculation in blosum.",
     )
     par.add_argument(
