@@ -240,10 +240,8 @@ def compare_means(
             has_ref_distances = False
         else:
             ref_distances = [
-                # blosum62_distance(ref1.sequence, ref2.sequence)
-                calc_ref_distance(ref1, ref2, index_pair[0], index_pair[1])
-                for ref1, ref2 in combinations(ref_alignments, 2)
-                if not is_same_variant(ref1.id, ref2.id)
+                nanmedian([[calc_ref_distance(ref1, ref2, index_pair[0], index_pair[1]) for j, ref2 in enumerate(ref_alignments) if j != i]
+                                for i, ref1 in enumerate(ref_alignments)])
             ]
             has_ref_distances = nan_check(ref_distances)
         if has_ref_distances:
