@@ -680,21 +680,14 @@ def filter_deviation(
     while has_changed and repeats > 0:
         repeats -= 1
         has_changed = False
-        all_distances = []
-        for rec1, rec2 in combinations(records, 2):
-            st, e = max(rec1.start, rec2.start), min(rec1.end, rec2.end)
-            if st >= e:  # nan filter 1, no overlap
-                continue
-            distance = blosum62_distance(rec1.seq[st:e], rec2.seq[st:e])
-            if not distance >= 0:
-                continue  # nan filter 2
-            distance = distance ** distance_exponent
-            rec1.distances.append(distance)
-            rec2.distances.append(distance)
-            all_distances.append(distance)
-        if not all_distances:
+        rec_medians = []
+        for i, rec1 in enumerate(records):
+            rd = [rec2 for j, rec2 in enumerate(records) if j != i and min(rec1.end, rec2.end) > max(rec1.start, rec2.start)]
+            rd = [blosum62_distance(rec1, rec2, max(rec1.start, rec2.start), min(rec1.end, rec2.end)) for rec2 in rd]
+            rec_medians.append = median(rd)
+        if not rec_medians:
             break
-        q3,  med, q1 = np.percentile(all_distances, [75, 50, 25])
+        q3,  med, q1 = np.percentile(rec_medians, [75, 50, 25])
         cutoff = max(med + iqr_coefficient*(q3 - q1), floor)
 
         for i, record in enumerate(records):
