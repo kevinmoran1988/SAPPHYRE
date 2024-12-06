@@ -1480,8 +1480,8 @@ def subcmd_taxonomy_filler(subparser):
         "-col",
         "--organism_col",
         type=str,
-        default="organism name",
-        help="The column in which the organism names are located",
+        default="search",
+        help="The column in which the organism names are located. Search means try known possibilities.",
     )
     parser.set_defaults(func=taxonomy_filler, formathelp=parser.format_help)
 

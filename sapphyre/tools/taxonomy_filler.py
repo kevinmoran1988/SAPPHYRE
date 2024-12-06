@@ -13,14 +13,24 @@ def get_target_col(row, column_name, verbose):
     order = []
     for val in row:
         order.append(val)
-    
-    if column_name not in order:
-        target_col = list(map(lambda x: str(x).lower(), order)).index(column_name.lower())
-        if target_col == -1:
-            printv(f"Column {column_name} not found in the input file. Use -col to set organism col", verbose)
-            return False
+        
+    if column_name.lower() == "search":
+        print("Searching for organism column")
+        column_names = ["organism", "organism_name", "organismname", "organism name"]
     else:
-        target_col = order.index(column_name)
+        column_names = [column_name]
+        
+    lowered_cols = list(map(lambda x: str(x).lower(), order))
+    
+    target_col = None
+    for col_name in column_names:
+        if col_name in lowered_cols:
+            target_col = lowered_cols.index(col_name)
+            break
+        
+    if target_col is None:
+        printv(f"Could not find organism column, tried [{', '.join(column_names)}]", verbose, 1)
+        exit(1)
         
     return target_col
 
@@ -157,7 +167,11 @@ def main(args):
                 for fail in all_fails:
                     f.write(fail + "\n")        
 
-    for row in rows:
+    for i, row in enumerate(rows):
+        if i == 0:
+            order = row
+            continue
+            
         if input_type == "csv":
             if len(order) != len(row):
                 row += [""] * (len(order) - len(row)
