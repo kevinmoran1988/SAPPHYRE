@@ -1274,7 +1274,7 @@ def subcmd_wrap_final(sp):
     par.add_argument("INPUT", help="Paths of directories.", action="extend", nargs="+")
     combine_args(par)
     pal2nal_args(par)
-    align_args(par, True, "mafft")
+    align_args(par, True, "frags")
     merge_args(par, True, True, True)
     par.set_defaults(func=wrap_final, formathelp=par.format_help)
 
