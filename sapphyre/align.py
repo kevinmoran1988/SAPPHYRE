@@ -1087,7 +1087,7 @@ def run_command(args: CmdArgs) -> None:
         ids = []
         if debug:
             ref_coords = set()
-            for header, seq in parseFasta(args.result_file):
+            for header, seq in parseFasta(result_path):
                 if header.endswith("."):
                     start, end = find_index_pair(seq, "-")
                     for i, let in enumerate(seq[start:end], start):
@@ -1202,12 +1202,13 @@ def do_folder(folder, args):
         cluster_logs = [run_command(arg[0]) for arg in func_args]
 
     if args.debug:
-        cluster_logs.sort(key=lambda x: x[0])
-        cluster_logs = [x[1] for x in cluster_logs]
-            
-        with open(path.join(folder, "align_clusters.csv"), "w") as f:
-            f.write("Gene,Seq count,Cluster count,Cluster ranges\n")
-            f.write("\n".join(cluster_logs))
+        if any(cluster_logs):
+            cluster_logs.sort(key=lambda x: x[0])
+            cluster_logs = [x[1] for x in cluster_logs]
+                
+            with open(path.join(folder, "align_clusters.csv"), "w") as f:
+                f.write("Gene,Seq count,Cluster count,Cluster ranges\n")
+                f.write("\n".join(cluster_logs))
 
     printv(f"Done! Took {time_keeper.differential():.2f}s overall", args.verbose, 0)
     return True
