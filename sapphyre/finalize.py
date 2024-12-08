@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 from collections import Counter, defaultdict
@@ -648,10 +649,11 @@ def process_folder(args, input_path):
             for component in scrape_components:
                 scrape.update(json.loads(component))
 
-        with open(taxa_folder.joinpath("names.csv"), "w") as fp:
+        with open(taxa_folder.joinpath("names.csv"), "w", newline="") as fp:
+            writer = csv.writer(fp)
             for taxa in to_scrape:
                 organism_name = scrape.get(taxa, "").replace(" ", "_")
-                fp.write(f"{taxa},{organism_name}\n")
+                writer.writerow([taxa, organism_name])
 
     gene_kick = args.gene_kick if args.gene_kick <= 1 else (args.gene_kick / 100)
 
