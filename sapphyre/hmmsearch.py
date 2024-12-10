@@ -1,3 +1,4 @@
+from time import time
 from isal import igzip
 import math
 import warnings
@@ -16,6 +17,18 @@ from Bio.Seq import Seq
 from .utils import parseFasta, printv, gettempdir, writeFasta
 from .diamond import ReporterHit as Hit
 from .timekeeper import TimeKeeper, KeeperMode
+
+
+class Cluster(Struct):
+    ids: list[int]
+    refs: list[str]
+    names: list[str]
+    queries: list[str]
+    scores: list[float]
+    hmm_from: list[int]
+    hmm_to: list[int]
+    direction: str
+    sign: int
 
 
 class HmmHit(Struct):
@@ -723,6 +736,45 @@ def miniscule_multi_filter(hits, debug, global_cluster_genes):
     return [hit for i, hit in enumerate(hits) if i not in kicked_indices], len(list(kicked_indices)), log, edge_log
 
 
+def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f):
+    most_common_query = max(zip(cluster.queries, cluster.scores), key=lambda x: x[1])[0]
+    common_count = len([query for query in cluster.queries if query == most_common_query])
+    most_common_ref = None
+    if common_count < 2:
+        most_common_query = None
+    else:
+
+        most_common_ref = Counter([ref for ref, query in zip(cluster.refs, cluster.queries) if query == most_common_query]).most_common(1)[0][0]
+    if f:
+        f.write(f"Cluster {idx}:\n")
+        f.write("Targets, Queries, Scores, and Coordinates:\n")
+        for target, query, score, hmm_from, hmm_to in zip(
+            cluster.names, cluster.queries, cluster.scores, cluster.hmm_from, cluster.hmm_to
+        ):
+            f.write(f"  - Target Name: {target}, Query Name: {query}, "
+                    f"Score: {score}, HMM From: {hmm_from}, HMM To: {hmm_to}\n")
+            
+    rstart = min(cluster.ids)
+    rend = max(cluster.ids) + 1
+
+    viable_ranges.append((rstart, rend, most_common_query))
+            
+    for name in cluster.names:
+        viable_targets[name] = idx, most_common_query, most_common_ref
+
+    if f:
+        discrepancies = [
+            (name, query) for name, query in zip(cluster.names, cluster.queries)
+            if query != most_common_query and most_common_query is not None
+        ]
+        if discrepancies:
+            f.write("Discrepancies:\n")
+            for name, query in discrepancies:
+                f.write(f"  - Target Name: {name}, Query Name: {query}, Expected Query Name: {most_common_query}\n")
+    if f:
+        f.write("\n")
+
+
 def do_folder(input_folder, args):
     printv(f"Processing {input_folder}", args.verbose, 1)
     hits_db = RocksDB(path.join(input_folder, "rocksdb", "hits"))
@@ -823,124 +875,93 @@ def do_folder(input_folder, args):
     viable_ranges = []
     cluster_corrections = 0
     if is_genome:
-        # NEW LOGIC TODO IMPROVE
         target_clusters = []
         for hits in header_based_results.values():
             hits.sort(key=lambda hit: hit.score, reverse=True)
-            frames_present = set()
+            best_hits = {}
             for hit in hits:
-                if hit.frame not in frames_present:
-                    frames_present.add(hit.frame)
-                    if hit.hmm_start is not None:
-                        target_clusters.append(hit)
-            
-        clusters = []
-        current_cluster = None
-        target_clusters.sort(key=lambda x: x.node)
-        for hit in target_clusters:
-            # group = sorted(group, key=lambda x: (x.node, x.hmm_start if sign == 1 else -x.hmm_start))
-            sign = hit.frame // abs(hit.frame)
-            current_id = hit.node
-            target_name = f"{hit.node}|{hit.frame}"
-            this_ref = hit.query
-            query_name = hit.gene
-            seq_scores = best_scores[hit.gene][hit.node]
-            hmm_from = hit.hmm_start
-            hmm_to = hit.hmm_end
+                if hit.hmm_start is not None:
+                    if hit.frame in best_hits:
+                        if hit.score > best_hits[hit.frame].score:
+                            best_hits[hit.frame] = hit
+                    else:
+                        best_hits[hit.frame] = hit
+            target_clusters.extend(best_hits.values())
 
-            if current_cluster is None:
-                current_cluster = {
-                    'ids': {current_id}, 'refs': [this_ref], 'names': [target_name], 'queries': [query_name],
-                    'scores': [seq_scores], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'reverse' if sign == -1 else 'forward', 'sign': sign
-                }
-                continue
-
-            last_cluster_from = current_cluster['hmm_from'][-1]
-            last_cluster_to = current_cluster['hmm_to'][-1]
-            
-            coord_distance = min(abs(hmm_from - last_cluster_from), abs(hmm_to - last_cluster_to))
-            if current_cluster['sign'] != sign or coord_distance > 30:
-                direction = None
-            else:
-                direction = determine_direction(hmm_from, hmm_to, last_cluster_from, last_cluster_to, current_cluster['direction'])
-            
-            if (
-                (abs(current_id - min(current_cluster['ids'])) <= 100 or abs(current_id - max(current_cluster['ids'])) <= 100)
-                and direction is not None
-            ):
-                current_cluster['ids'].add(current_id)  # Extend ID range
-                current_cluster['refs'].append(this_ref)  # Add target_name to the cluster
-                current_cluster['names'].append(target_name)  # Add target_name to the cluster
-                current_cluster['queries'].append(query_name)  # Add query_name to the cluster
-                current_cluster['scores'].append(seq_scores)  # Add seq_scores to the cluster
-                current_cluster['hmm_from'].append(hmm_from)  # Add hmm_from to the cluster
-                current_cluster['hmm_to'].append(hmm_to)  # Add hmm_to to the cluster
-                current_cluster['direction'] = direction # Update direction
-            else:
-                clusters.append(current_cluster)
-                current_cluster = {
-                    'ids': {current_id}, 'refs': [this_ref], 'names': [target_name], 'queries': [query_name],
-                    'scores': [seq_scores], 'hmm_from': [hmm_from], 'hmm_to': [hmm_to], 'direction': 'reverse' if sign == -1 else 'forward', 'sign': sign
-                }
-        if current_cluster:
-            clusters.append(current_cluster)
-                
         output_file = path.join(input_folder, "clusters.txt")
         if args.debug:
             f =  open(output_file, 'w')
         else:
             f = None
-            
-        for idx, cluster in enumerate(clusters):
-            # Determine the most common query name in the cluster
-            # Detect tie
-            query_counts = Counter(cluster['queries'])
-            max_count = max(query_counts.values())
-            # most_common_queries = [query for query, count in query_counts.items() if count == max_count]
 
-            # if len(most_common_queries) > 1:
-            #     scored_queries = [(query, score) for query, score in zip(cluster['queries'], cluster['scores']) if query in most_common_queries]
-            #     most_common_query = max(scored_queries, key=lambda x: x[1])[0]
-            # else:
-            #     most_common_query = most_common_queries[0]
-                
-            most_common_query = max(zip(cluster['queries'], cluster['scores']), key=lambda x: x[1])[0]
-            common_count = len([query for query in cluster['queries'] if query == most_common_query])
-            most_common_ref = None
-            if common_count < 2:
-                most_common_query = None
+        cluster_id = 0
+        current_cluster = None
+        target_clusters.sort(key=lambda x: x.node)
+        for hit in target_clusters:
+            sign = hit.frame // abs(hit.frame)
+            target_name = f"{hit.node}|{hit.frame}"
+            seq_scores = best_scores[hit.gene][hit.node]
+            
+            if current_cluster is None:
+                current_cluster = Cluster(
+                    ids=[hit.node],
+                    refs=[hit.query],
+                    names=[target_name],
+                    queries=[hit.gene],
+                    scores=[seq_scores],
+                    hmm_from=[hit.hmm_start],
+                    hmm_to=[hit.hmm_end],
+                    direction='reverse' if sign == -1 else 'forward',
+                    sign=sign
+                )
+                last_cluster_from = hit.hmm_start
+                last_cluster_to = hit.hmm_end
+                continue
+
+            coord_distance = min(abs(hit.hmm_start - last_cluster_from), abs(hit.hmm_end - last_cluster_to))
+
+            if current_cluster.sign != sign or coord_distance > 30:
+                direction = None
             else:
+                direction = determine_direction(hit.hmm_start, hit.hmm_end, last_cluster_from, last_cluster_to, current_cluster.direction)
 
-                most_common_ref = Counter([ref for ref, query in zip(cluster['refs'], cluster['queries']) if query == most_common_query]).most_common(1)[0][0]
-            if f:
-                f.write(f"Cluster {idx + 1}:\n")
-                f.write("Targets, Queries, Scores, and Coordinates:\n")
-                for target, query, score, hmm_from, hmm_to in zip(
-                    cluster['names'], cluster['queries'], cluster['scores'], cluster['hmm_from'], cluster['hmm_to']
-                ):
-                    f.write(f"  - Target Name: {target}, Query Name: {query}, "
-                            f"Score: {score}, HMM From: {hmm_from}, HMM To: {hmm_to}\n")
-                    
-            rstart = min(cluster['ids'])
-            rend = max(cluster['ids']) + 1
-            
-            viable_ranges.append((rstart, rend, most_common_query))
-                    
-            for name in cluster['names']:
-                viable_targets[name] = idx, most_common_query, most_common_ref
+            # Check clustering conditions
+            if ((abs(hit.node - min(current_cluster.ids)) <= 100 or abs(hit.node - max(current_cluster.ids)) <= 100)
+                and direction is not None):
+                # Update the current cluster
+                current_cluster.ids.append(hit.node)
+                current_cluster.refs.append(hit.query)
+                current_cluster.names.append(target_name)
+                current_cluster.queries.append(hit.gene)
+                current_cluster.scores.append(seq_scores)
+                current_cluster.hmm_from.append(hit.hmm_start)
+                current_cluster.hmm_to.append(hit.hmm_end)
+                current_cluster.direction = direction
+                last_cluster_from = hit.hmm_start
+                last_cluster_to = hit.hmm_end
+            else:
+                # Finalize the current cluster and start a new one
+                cluster_id += 1
+                finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f)
+                current_cluster = Cluster(
+                    ids=[hit.node],
+                    refs=[hit.query],
+                    names=[target_name],
+                    queries=[hit.gene],
+                    scores=[seq_scores],
+                    hmm_from=[hit.hmm_start],
+                    hmm_to=[hit.hmm_end],
+                    direction='reverse' if sign == -1 else 'forward',
+                    sign=sign
+                )
+                last_cluster_from = hit.hmm_start
+                last_cluster_to = hit.hmm_end
 
-            if f:
-                discrepancies = [
-                    (name, query) for name, query in zip(cluster['names'], cluster['queries'])
-                    if query != most_common_query and most_common_query is not None
-                ]
-                if discrepancies:
-                    f.write("Discrepancies:\n")
-                    for name, query in discrepancies:
-                        f.write(f"  - Target Name: {name}, Query Name: {query}, Expected Query Name: {most_common_query}\n")
-            if f:
-                f.write("\n")
-            
+        # Finalize the last cluster if it exists
+        if current_cluster:
+            cluster_id += 1
+            finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f)
+
         if f:
             f.close()
             
