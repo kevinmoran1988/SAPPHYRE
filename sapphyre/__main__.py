@@ -2,14 +2,16 @@
 """Order:
     1. Prepare
     2. Diamond
-    3. Reporter
+    3. Hmmsearch
+    4. Reporter
 Post-processing:
     5. align
     6. pal2nal
     7. FlexCull (optional)
     8. Outlier
     9. Merge
-    10. Combine.
+    10. Reconcile.
+    11. Finalize
 """
 import argparse
 from shutil import which
@@ -41,10 +43,8 @@ class CaseInsensitiveArgumentParser(argparse.ArgumentParser):
 def subcmd_prepare(subparsers):
     par = subparsers.add_parser(
         "Prepare",
-        help="Loads NT input files (.fa, .fas or .fasta) into a rocksdb database. "
+        help="Loads NT fasta files (.fa, .fas, .fasta, .fq, .fastq, *.gz) into a rocksdb database. "
         "Unique NT sequences stored with a duplicate count stored for later use. "
-        "Performs six-fold translation of base NT sequences into AA translation. "
-        "Unique AA translation stored with duplicate counts stored for later use.",
     )
     par.add_argument("INPUT", help="Path to directory of Input folder", action="store")
     prepare_args(par)
@@ -1536,8 +1536,8 @@ def main():
     parser = CaseInsensitiveArgumentParser(
         prog="sapphyre",
         # TODO write me
-        description="Order: Prepare, Hmmsearch, BlastPal, Reporter, "
-        "align, pal2nal, FlexCull (optional), outlier, Merge, Combine",
+        description="Order: Prepare, Diamond, Hmmsearch, Reporter, "
+        "Align, pal2nal, FlexCull (optional), outlier, Merge, Reconcile, Finalize",
         epilog="sapphyre  Copyright (C) 2022  Sapphyre Team\n"
         "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
         "This program comes with ABSOLUTELY NO WARRANTY.\n"
