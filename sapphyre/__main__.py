@@ -252,13 +252,6 @@ def reporter_args(par):
         help="Path to a txt file containing target genes for processing. Processes all genes in the input folder if not specified.",
     )
     par.add_argument(
-        "-t",
-        "--table",
-        type=int,
-        default=1,
-        help="Translate sequences using a specific NCBI translation table.",
-    )
-    par.add_argument(
         "-k",
         "--keep_output",
         action="store_true",
@@ -740,13 +733,7 @@ def subcmd_pal2nal(subparsers):
         action="extend",
         nargs="+",
     )
-    pal2nal_args(par)
     par.set_defaults(func=pal2nal, formathelp=par.format_help)
-
-
-def pal2nal_args(par):
-    par.add_argument("-t", "--table", type=int, default=1, help="Table ID.")
-
 
 def pal2nal(args):
     from . import pal2nal
@@ -1273,7 +1260,6 @@ def subcmd_wrap_final(sp):
     par = sp.add_parser("reconcile", help="Wrapper for Second Run")  # TODO add me
     par.add_argument("INPUT", help="Paths of directories.", action="extend", nargs="+")
     combine_args(par)
-    pal2nal_args(par)
     align_args(par, True, "frags")
     merge_args(par, True, True, True)
     par.set_defaults(func=wrap_final, formathelp=par.format_help)
@@ -1351,13 +1337,6 @@ def subcmd_auto(subparsers):
         action="store_true",
         default=False,
         help="Skip motif.",
-    )
-    par.add_argument(
-        "-t",
-        "--table",
-        type=int,
-        default=1,
-        help="Table ID for pal2nal and reporter translation.",
     )
     par.add_argument(
         "-c",
@@ -1579,6 +1558,13 @@ def main():
         type=int,
         default=0,
         help="Alternative logic for gene finding mode. 0 - Normal, 1 - Alternative, 2 - Map Mode",
+    )
+    parser.add_argument(
+        "-t",
+        "--table",
+        type=int,
+        default=1,
+        help="NCBI Table ID for translation.",
     )
     parser.add_argument(
         "-v",

@@ -10,7 +10,6 @@ from .__main__ import (
     # motif_args,
     merge_args,
     outlier_args,
-    pal2nal_args,
     prepare_args,
     reporter_args,
     hmmsearch_args
@@ -37,7 +36,6 @@ def main(args):
         "hmmsearch": get_args(hmmsearch_args),
         "reporter": get_args(reporter_args),
         "align": get_args(align_args),
-        "pal2nal": get_args(pal2nal_args),
         "flexcull": get_args(flexcull_args),
         # "motif": get_args(motif_args),
         "outlier": get_args(outlier_args),
@@ -76,7 +74,7 @@ def main(args):
     for script in scripts:
         if gfm and (script == "merge" or script == "flexcull"):
             continue
-        sargs = config[script]
+        sargs = config.get(script, {})
         if script != "motif":
             print(f"\nExecuting: {script.title()}")
         this_args = global_args.copy()
