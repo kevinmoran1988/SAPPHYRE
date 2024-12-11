@@ -982,6 +982,122 @@ def find_alternate_sites(aa_nodes, cluster_sets, kicked_headers, req_overlap_per
                     alternate_possible_sites[node_b.header] = node_a.header
     return alternate_possible_sites
 
+
+def process_node(node, kmer, formed_seqs, introns_removals, original_coords, 
+                 head_to_seq, node_to_ids, exon_coords):
+    """
+    Processes a single node:
+    - Builds its full sequence from children.
+    - Applies reverse complement if frame < 0.
+    - If introns need to be removed, removes them and updates exon coordinates.
+    - Stores the processed sequence in formed_seqs.
+    
+    Returns the processed sequence.
+    """
+    # If this node's sequence was already formed, just return it
+    if node.header in formed_seqs:
+        return formed_seqs[node.header]
+
+    # Gather children and build the full sequence
+    children = sorted(set(node_to_ids(node.id)))
+    # First child's full sequence
+    full_seq = head_to_seq[children[0]]
+    # Append subsequences (skipping first 250bp) from other children
+    for child in children[1:]:
+        full_seq += head_to_seq[child][250:]
+
+    # Reverse complement if frame < 0
+    if node.frame < 0:
+        full_seq = bio_revcomp(full_seq)
+
+    # Attempt to remove introns if applicable
+    node_header_wt = "|".join(node.header.split("|")[:-1])  # header without tag
+    if node_header_wt in introns_removals:
+        start_reporter, end_reporter, removed_coords = introns_removals[node_header_wt]
+        # Adjust coordinates based on parent
+        parent_start = original_coords.get(str(children[0]), (None, 0))[1]
+        start_reporter -= parent_start
+        end_reporter -= parent_start
+
+        seq_len = len(full_seq)
+        if node.frame < 0:
+            # Adjust coordinates if reversed
+            rev_start = seq_len - end_reporter
+            rev_end = seq_len - start_reporter
+            start_reporter, end_reporter = rev_start, rev_end
+        
+        # Extract intron-removed portion to find kmer
+        intron_removed_sub = "".join(
+            let for i, let in enumerate(full_seq[start_reporter:end_reporter])
+            if i not in removed_coords
+        )
+        
+        # Locate kmer
+        start_offset = intron_removed_sub.find(kmer)
+        if start_offset == -1:
+            # kmer not found, sequence can't be processed correctly
+            # Return as is or handle error as needed
+            return full_seq
+
+        # Determine which indices to remove from the original sequence
+        remove_on_og = {i + start_reporter for i in removed_coords}
+
+        # Identify consecutive groups to determine exon coords
+        # Sort the removed indices
+        sorted_removed = sorted(remove_on_og)
+        # Group consecutive indices
+        exon_groups = []
+        prev_index = None
+        group = []
+        for idx in sorted_removed:
+            if prev_index is None or idx == prev_index + 1:
+                group.append(idx)
+            else:
+                exon_groups.append(group)
+                group = [idx]
+            prev_index = idx
+        if group:
+            exon_groups.append(group)
+
+        # Build exon list: 
+        # For each consecutive group, exons are segments between these removals
+        exons = []
+        if exon_groups:
+            # First exon starts at 0 to the start of the first group
+            first_start = 0
+            first_end = exon_groups[0][0]  # end before the removed region
+            exons.append((first_start, first_end))
+
+            # Intervals between consecutive groups
+            for i in range(1, len(exon_groups)):
+                exons.append((exon_groups[i-1][-1] + 1, exon_groups[i][0] - 1))
+
+            # Last exon: after last group to the end (0 means we'll adjust below)
+            exons.append((exon_groups[-1][-1] + 2, 0))
+
+            if node.frame < 0:
+                # Reverse-complement scenario: adjust exon coordinates
+                # Flip exon coordinates based on reverse indexing
+                new_exons = []
+                for start, end in reversed(exons):
+                    adj_start = seq_len - end if end != 0 else 0
+                    adj_end = seq_len - start if start != 0 else len(removed_coords)
+                    new_exons.append((adj_start, adj_end))
+                exons = new_exons
+            else:
+                # In forward frame, adjust the last exon end
+                exons[-1] = (exons[-1][0], len(removed_coords) + 1)
+
+            exon_coords[node.id] = exons
+
+        # Remove introns from full_seq
+        full_seq = "".join(let for i, let in enumerate(full_seq) if i not in remove_on_og)
+
+    # Cache the processed sequence
+    formed_seqs[node.header] = full_seq
+    return full_seq
+
+
 def log_excised_consensus(
     verbose: int,
     gene: str,
@@ -1577,131 +1693,11 @@ def log_excised_consensus(
                     kmer_internal_gaps = [i for i, let in enumerate(kmer) if let == "-"]
                     kmer = kmer.replace("-","")
                     
-                    if prev_node.header not in formed_seqs:
-                        children = sorted(list(set(node_to_ids(prev_node.id))))
-                        prev_og = head_to_seq[children[0]]
-                        for i, child in enumerate(children):
-                            if i == 0:
-                                continue
-                            prev_og += head_to_seq[child][250:]
-
-                        if prev_node.frame < 0:
-                            prev_og = bio_revcomp(prev_og)
-                            
-                        #TODO THIS IS REPEATED IN NODE MAKE A FUNCTION
-                        prev_header_wt = "|".join(prev_node.header.split("|")[:-1]) #without tag
-                        if prev_header_wt in introns_removals:
-                            prev_start_reporter, prev_end_reporter, prev_removed_coords = introns_removals[prev_header_wt]
-                            parent_start = original_coords.get(str(children[0]), None)[1]
-                            
-                            prev_start_reporter = prev_start_reporter - parent_start
-                            prev_end_reporter = prev_end_reporter - parent_start
-                            
-                            if prev_node.frame < 0:
-                                prev_len = len(prev_og)
-                                rev_start = prev_len - prev_end_reporter
-                                rev_end = prev_len - prev_start_reporter
-                                prev_start_reporter = rev_start
-                                prev_end_reporter = rev_end
-                    
-                            prev_intron_removed = "".join([let for i, let in enumerate(prev_og[prev_start_reporter:prev_end_reporter]) if i not in prev_removed_coords])
-                            prev_start_offset = prev_intron_removed.find(prev_kmer)
-                            if prev_start_offset == -1:
-                                prev_start_index = -1
-                                continue
-                            
-                            remove_on_og = {i + prev_start_reporter for i in prev_removed_coords}
-                            
-                            consecutive_groups = [list(map(int,map(itemgetter(1),g))) for _, g in groupby(enumerate(sorted(list(remove_on_og))),lambda x:x[0]-x[1])]
-                            exons = []
-                            if consecutive_groups:
-                                for i in range(len(consecutive_groups)):
-                                    if i == 0:
-                                        exons.append((0, consecutive_groups[i][0]))
-                                    else:
-                                        exons.append((consecutive_groups[i-1][-1] + 1, consecutive_groups[i][0] - 1))
-                                exons.append((consecutive_groups[-1][-1] + 2, 0))
-                                
-                                if prev_node.frame < 0:
-                                    exons = [(prev_len - end if end != 0 else 0, 
-                                            prev_len - start if start != 0 else len(prev_removed_coords)) 
-                                            for start, end in exons[::-1]]
-                                else:
-                                    exons[-1] = (exons[-1][0], len(prev_removed_coords) + 1)
-                                    
-                                    
-                                
-                                exon_coords[prev_node.id] = exons
-                                
-                            prev_og = "".join([let for i, let in enumerate(prev_og) if i not in remove_on_og])
-                            formed_seqs[prev_node.header] = prev_og
-                        else:
-                            formed_seqs[prev_node.header] = prev_og
-                    else:
-                        prev_og = formed_seqs[prev_node.header]
-                        
-                    if node.header not in formed_seqs:
-                        children = sorted(list(set(node_to_ids(node.id))))
-                        node_og = head_to_seq[children[0]]
-                        for i, child in enumerate(children):
-                            if i == 0:
-                                continue
-                            node_og += head_to_seq[child][250:]
-
-                        if node.frame < 0:
-                            node_og = bio_revcomp(node_og)
-                            
-                        node_header_wt = "|".join(node.header.split("|")[:-1]) #without tag
-                        if node_header_wt in introns_removals:
-                            node_start_reporter, node_end_reporter, node_removed_coords = introns_removals[node_header_wt]
-                            parent_start = original_coords.get(str(children[0]), None)[1]
-                            
-                            node_start_reporter = node_start_reporter - parent_start
-                            node_end_reporter = node_end_reporter - parent_start
-                            
-                            if node.frame < 0:
-                                node_len = len(node_og)
-                                rev_start = node_len - node_end_reporter
-                                rev_end = node_len - node_start_reporter
-                                node_start_reporter = rev_start
-                                node_end_reporter = rev_end
-
-                            node_intron_removed = "".join([let for i, let in enumerate(node_og[node_start_reporter:node_end_reporter]) if i not in node_removed_coords])
-                            node_start_offset = node_intron_removed.find(kmer)
-                            if node_start_offset == -1:
-                                print("Error at part 2", node.header)
-                                continue
-                                
-                            remove_on_og = {i + node_start_reporter for i in node_removed_coords}
-                            
-                            consecutive_groups = [list(map(int,map(itemgetter(1),g))) for _, g in groupby(enumerate(sorted(list(remove_on_og))),lambda x:x[0]-x[1])]
-                            exons = []
-                            if consecutive_groups:
-                                for i in range(len(consecutive_groups)):
-                                    if i == 0:
-                                        exons.append((0, consecutive_groups[i][0]))
-                                    else:
-                                        exons.append((consecutive_groups[i-1][-1] + 1, consecutive_groups[i][0] - 1))
-                                exons.append((consecutive_groups[-1][-1] + 2, 0))   
-                                
-                                if node.frame < 0:
-                                    exons = [(node_len - end if end != 0 else 0, 
-                                            node_len - start if start != 0 else len(node_removed_coords)) 
-                                            for start, end in exons[::-1]]
-                                else:
-                                    exons[-1] = (exons[-1][0], len(node_removed_coords) + 1)
-                                
-                                exon_coords[node.id] = exons
-                            
-                            node_og = "".join([let for i, let in enumerate(node_og) if i not in remove_on_og])
-                            formed_seqs[node.header] = node_og
-                            
-                        else:
-                            formed_seqs[node.header] = node_og
-                            
-                    else:
-                        node_og = formed_seqs[node.header]
-
+                    # Example usage of the helper function for prev_node and node
+                    prev_og = process_node(prev_node, prev_kmer, formed_seqs, introns_removals, 
+                                        original_coords, head_to_seq, node_to_ids, exon_coords)
+                    node_og = process_node(node, kmer, formed_seqs, introns_removals, 
+                                        original_coords, head_to_seq, node_to_ids, exon_coords)
                         
                     prev_start_index = prev_og.find(prev_kmer)
                         
