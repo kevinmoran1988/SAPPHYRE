@@ -142,12 +142,6 @@ def main(args):
                 if not align.main(this_args):
                     print("Error in Align.")
                 gc.collect()
-            elif script == "pal2nal":
-                from . import pal2nal
-
-                if not pal2nal.main(this_args):
-                    print("Error in Pal2Nal.")
-                gc.collect()
             elif script == "flexcull":
                 from . import flexcull
 

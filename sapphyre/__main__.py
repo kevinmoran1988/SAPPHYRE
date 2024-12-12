@@ -6,12 +6,11 @@
     4. Reporter
 Post-processing:
     5. align
-    6. pal2nal
-    7. FlexCull (optional)
-    8. Outlier
-    9. Merge
-    10. Reconcile.
-    11. Finalize
+    6. FlexCull (optional)
+    7. Outlier
+    8. Merge
+    9. Reconcile.
+    10. Finalize
 """
 import argparse
 from shutil import which
@@ -721,28 +720,6 @@ def align(args):
         print(args.formathelp())
 
 
-def subcmd_pal2nal(subparsers):
-    par = subparsers.add_parser(
-        "Pal2Nal",
-        help="Mirrors Amino Acid Alignment to Nucleotide data using specified NCBI "
-        "table. Also performs basic error checking on data.",
-    )
-    par.add_argument(
-        "INPUT",
-        help="Path to directory of Input folder",
-        action="extend",
-        nargs="+",
-    )
-    par.set_defaults(func=pal2nal, formathelp=par.format_help)
-
-def pal2nal(args):
-    from . import pal2nal
-
-    if not pal2nal.main(args):
-        print()
-        print(args.formathelp())
-
-
 def subcmd_flexcull(subparsers):
     par = subparsers.add_parser(
         "FlexCull",
@@ -1266,7 +1243,7 @@ def subcmd_wrap_final(sp):
 
 
 def wrap_final(argsobj):
-    from . import align, combine, merge, pal2nal
+    from . import align, combine, merge
 
     print("Triggering Combine")
     if not combine.main(argsobj):
@@ -1281,10 +1258,7 @@ def wrap_final(argsobj):
     if not align.main(next_args):
         print()
         print(argsobj.formathelp())
-    print("Triggering Pal2Nal")
-    if not pal2nal.main(next_args):
-        print()
-        print(argsobj.formathelp())
+
     if argsobj.gene_finding_mode == 0:
         print("Triggering Merge")
         if not merge.main(next_args):
@@ -1537,7 +1511,7 @@ def main():
         prog="sapphyre",
         # TODO write me
         description="Order: Prepare, Diamond, Hmmsearch, Reporter, "
-        "Align, pal2nal, FlexCull (optional), outlier, Merge, Reconcile, Finalize",
+        "Align, FlexCull (optional), outlier, Merge, Reconcile, Finalize",
         epilog="sapphyre  Copyright (C) 2022  Sapphyre Team\n"
         "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
         "This program comes with ABSOLUTELY NO WARRANTY.\n"
@@ -1618,7 +1592,6 @@ def main():
     subcmd_reporter(subparsers)
 
     subcmd_align(subparsers)
-    subcmd_pal2nal(subparsers)
     subcmd_flexcull(subparsers)
     subcmd_motif(subparsers)
     subcmd_outlier(subparsers)

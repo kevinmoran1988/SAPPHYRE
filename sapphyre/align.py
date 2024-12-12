@@ -17,6 +17,8 @@ from xxhash import xxh3_64
 from wrap_rocks import RocksDB
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import gettempdir, parseFasta, printv, writeFasta
+from pr2codon import pn2codon
+
 
 def get_aln_path(orthoset_dir: str) -> str:
     """
@@ -370,6 +372,8 @@ CmdArgs = namedtuple(
         "top_folder",
         "cluster_max_distance",
         "is_genome",
+        "nt_path",
+        "table",
     ],
 )
 
@@ -802,6 +806,150 @@ def cull_reference_outliers(reference_records: list, debug: int) -> list:
 
     return output, filtered, total_median, allowable, iqr
 
+
+def original_order_sort(order: list, sequences: list) -> list:
+    """Accepts a list of headers and a list of Records. Returns a list of
+    Records in the order of the original list.
+    """
+    candidates = {header: (header, seq) for header, seq in sequences}
+    output = [candidates.get(header, False) for header in order]
+    return [x for x in output if x]
+
+
+def align_nt(
+    aa_file: str,
+    nt_file: str,
+    out_file: str,
+    specified_dna_table: int,
+    verbose: bool,
+    compress: bool,
+) -> bool:
+    """
+    Runs pr2codon on a single gene and writes the result to a file
+
+    Args:
+    ----
+        aa_file (str): Path to amino acid file
+        nt_file (str): Path to nucleotide file
+        out_file (Path): Path to output file
+        specified_dna_table (dict): DNA table to use
+        verbose (int): Verbosity level
+        compress (bool): Whether to compress output
+    Returns:
+    -------
+        bool: Whether the gene was processed successfully
+    """
+    gene = path.basename(aa_file).split(".")[0]
+    printv(f"Doing: {gene}", verbose, 2)
+    if not path.exists(aa_file):
+        if path.exists(aa_file + ".gz"):
+            aa_file += ".gz"
+        else:
+            printv(f"ERROR CAUGHT in {gene}: AA file does not exist", verbose, 0)
+            return False
+    if not path.exists(nt_file):
+        if path.exists(nt_file + ".gz"):
+            nt_file += ".gz"
+        else:
+            printv(f"ERROR CAUGHT in {gene}: NT file does not exist", verbose, 0)
+            return False
+    seqs, order = read_and_convert_fasta_files(gene, aa_file, nt_file, verbose)
+
+    if seqs is False:
+        return False
+
+    outfile_stem = path.basename(out_file).split(".")[0]
+    aligned_result = pn2codon(outfile_stem, specified_dna_table, seqs)
+    aligned_lines = aligned_result.splitlines()
+
+    records = []
+    for i in range(0, len(aligned_lines) - 1, 2):
+        records.append((aligned_lines[i].lstrip(">"), aligned_lines[i + 1]))
+
+    records = original_order_sort(order, records)
+
+    writeFasta(str(out_file), records, compress)
+
+    return True
+
+
+def read_and_convert_fasta_files(
+    gene: str,
+    aa_file: str,
+    nt_file: str,
+    verbose: bool,
+) -> dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]]:
+    """
+    Grabs the aa and nt sequence pairs while also checking whether the NT file has refs or if any of the headers are missing in either files
+
+    Args:
+    ----
+        gene (str): Name of gene
+        aa_file (str): Path to amino acid file
+        nt_file (str): Path to nucleotide file
+        verbose (int): Verbosity level
+    Returns:
+    -------
+        dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]]: Dictionary of headers to tuples of (AA header, AA sequence) and (NT header, NT sequence)
+    """
+    aas = []
+    nts = {}
+
+    aa_order = []
+
+    nt_has_refs = False
+    for i, nt in enumerate(parseFasta(nt_file)):
+        nt_header = nt[0]
+        if i == 0 and nt_header[-1] == ".":
+            nt_has_refs = True
+
+        nts[nt_header] = nt
+    # sort shouldn't affect refs, so they need a seperate list
+    aa_intermediate = []
+
+    for aa_header, aa_seq in parseFasta(aa_file, True):
+        if aa_header[-1] == ".":
+            aas.append((aa_header.strip(), aa_seq.strip()))
+        else:
+            aa_order.append(aa_header)
+            aa_intermediate.append((aa_header.strip(), aa_seq.strip()))
+    # sort aa candidates by first and last data bp
+    aa_intermediate.sort(key=lambda x: find_index_pair(x[1], "-"))
+    # add candidates to references
+    aas.extend(aa_intermediate)
+
+    # if no nt refs found, do not process aa refs
+    aa_final = aas
+    if not nt_has_refs:
+        aa_final = aa_intermediate
+
+    # Nt has header AA doesn't
+    if len(nts) > len(aa_final):
+        printv(
+            f"ERROR CAUGHT in {gene}: There are more headers in NUC sequence FASTA ({len(nts)}) file than in PEP sequence FASTA file ({len(aa_final)})",
+            verbose,
+            0,
+        )
+        return False, []
+
+    result = {}
+    i = -1
+    for header, sequence in aa_final:
+        try:
+            if header not in result:
+                i += 1
+            result[header] = ((header, sequence), (i, *nts[header]))
+        except KeyError as e:
+            printv(
+                f"ERROR CAUGHT in {gene}: There is a single header in PEP sequence FASTA file that does not exist in NUC sequence FASTA file",
+                verbose,
+                0,
+            )
+            printv(f"SEQUENCE MISSING: {e}", verbose, 0)
+            return False, []
+    return result, aa_order
+
+
 def run_command(args: CmdArgs) -> None:
     keeper = TimeKeeper(KeeperMode.DIRECT)
     debug = args.debug
@@ -1070,6 +1218,9 @@ def run_command(args: CmdArgs) -> None:
         else:
             to_write.sort(key=lambda x: find_index_pair(x[1], "-")[0])
         writeFasta(args.result_file, references + to_write, compress=args.compress)
+        result_path = args.result_file
+        if args.compress:
+            result_path += ".gz"
         
         ids = []
         if debug:
@@ -1107,28 +1258,39 @@ def run_command(args: CmdArgs) -> None:
             
         printv(f"Done. Took {keeper.differential():.2f}", args.verbose, 3)  # Debug
 
+    nt_path = result_path.replace(".aa.", ".nt.").replace("/align/", "/nt/")
+    nt_out = path.join(args.nt_path, path.basename(nt_path))
+    align_nt(result_path, nt_path, nt_out, args.table, args.verbose, args.compress)
+
     if not args.is_genome:
         return
     return (args.gene, f"{args.gene},{len(ids)},{len(clusters)},{cluster_string}")
 
 
 def do_folder(folder, args):
+    NT_ALIGN_FOLDER = "nt_aligned"
     ALIGN_FOLDER = "align"
     AA_FOLDER = "aa"
 
     printv(f"Processing: {path.basename(folder)}", args.verbose, 0)
     time_keeper = TimeKeeper(KeeperMode.DIRECT)
     align_path = path.join(folder, ALIGN_FOLDER)
+    nt_aligned_path = path.join(folder, NT_ALIGN_FOLDER)
     aa_path = path.join(folder, AA_FOLDER)
     if not path.exists(aa_path):
         printv(f"ERROR: Can't find aa ({aa_path}) folder. Abort", args.verbose, 0)
         printv("Please make sure Reporter finished succesfully", args.verbose, 0)
         return False
+    # Always remove as its quick to generate
+    rmtree(nt_aligned_path, ignore_errors=True)
+    
     if args.overwrite:
         rmtree(align_path, ignore_errors=True)
     if not path.exists(align_path):
         mkdir(align_path)
-
+    if not path.exists(nt_aligned_path):
+        mkdir(nt_aligned_path)
+        
     genes = [
         (gene, stat(path.join(aa_path, gene)).st_size)
         for gene in listdir(aa_path)
@@ -1191,6 +1353,8 @@ def do_folder(folder, args):
                     top_folder,
                     args.cluster_max_distance,
                     is_genome,
+                    nt_aligned_path,
+                    args.table,
                 ),
             ),
         )
