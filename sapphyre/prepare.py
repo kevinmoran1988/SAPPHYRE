@@ -1,12 +1,11 @@
-from collections import Counter, defaultdict
-from isal import igzip as isal_gzip
+from collections import Counter, defaultdict, Generator
 import os
 import re
-from collections.abc import Generator
 from itertools import count
 from pathlib import Path
 from shutil import rmtree
 from typing import Any
+from isal import igzip as isal_gzip
 from tqdm import tqdm
 
 import sapphyre_tools

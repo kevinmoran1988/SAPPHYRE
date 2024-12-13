@@ -7,17 +7,18 @@ from multiprocessing.pool import Pool
 from os import listdir, mkdir, path, stat, system
 from shutil import rmtree
 from statistics import median
-from numpy import percentile
 from subprocess import Popen, run
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import time
+from numpy import percentile
 from psutil import Process
 from sapphyre_tools import blosum62_distance, find_index_pair, sigclust, delete_empty_columns
 from xxhash import xxh3_64
 from wrap_rocks import RocksDB
+from pr2codon import pn2codon
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import gettempdir, parseFasta, printv, writeFasta
-from pr2codon import pn2codon
+
 
 
 def get_aln_path(orthoset_dir: str) -> str:

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from itertools import combinations
 from multiprocessing.pool import Pool
 from os import mkdir, path, remove, makedirs
 from pathlib import Path

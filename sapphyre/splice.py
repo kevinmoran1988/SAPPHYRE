@@ -1,8 +1,7 @@
 from collections import defaultdict
-from itertools import combinations, groupby, product
+from itertools import combinations, product
 from math import ceil, floor
 from multiprocessing import Pool
-from operator import itemgetter
 from os import listdir, makedirs, path
 from pathlib import Path
 from shutil import move
@@ -14,18 +13,17 @@ from sapphyre_tools import (
     dumb_consensus_dupe,
     find_index_pair,
     get_overlap,
-    is_same_kmer,
     constrained_distance,
     bio_revcomp,
     join_with_exclusions,
     join_triplets_with_exclusions,
 )
-from .directional_cluster import cluster_ids, node_to_ids, quick_rec, within_distance
 from wrap_rocks import RocksDB
+from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
+from .directional_cluster import cluster_ids, node_to_ids, quick_rec, within_distance
 
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import parseFasta, printv, writeFasta
-from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
 
 
 def min_aa_check(sequence: list, minimum: int) -> bool:

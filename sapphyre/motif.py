@@ -12,10 +12,10 @@ from sapphyre_tools import (
     get_overlap,
     bio_revcomp,
 )
-from .directional_cluster import cluster_ids, node_to_ids, quick_rec
 from wrap_rocks import RocksDB
 from Bio.Seq import Seq
 from Bio import BiopythonWarning
+from .directional_cluster import cluster_ids, node_to_ids, quick_rec
 
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import gettempdir, parseFasta, printv, writeFasta

@@ -2,7 +2,7 @@ from argparse import Namespace
 from collections import Counter, defaultdict
 from decimal import Decimal
 from isal import igzip as isal_gzip
-from itertools import chain, combinations, count
+from itertools import combinations, count
 from math import ceil
 from multiprocessing.pool import Pool
 from os import makedirs, path, stat, system

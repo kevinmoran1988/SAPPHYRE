@@ -1,8 +1,8 @@
 import argparse
 import os
 from shutil import rmtree
-from sapphyre import recover
 from wrap_rocks import RocksDB
+from sapphyre import recover
 from . import blosum, excise, splice, hmmfilter, internal, cluster_consensus, read_assembly
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import printv

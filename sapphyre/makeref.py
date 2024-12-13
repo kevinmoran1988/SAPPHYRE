@@ -1,5 +1,4 @@
 import re
-from isal import igzip as isal_gzip
 import os
 import sqlite3
 from collections import Counter, defaultdict, namedtuple
@@ -10,6 +9,7 @@ from pathlib import Path
 from shutil import copyfileobj, rmtree
 from statistics import median
 from tempfile import NamedTemporaryFile
+from isal import igzip as isal_gzip
 
 import wrap_rocks
 import xxhash

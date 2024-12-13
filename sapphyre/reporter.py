@@ -17,13 +17,13 @@ from sapphyre_tools import (
     find_index_pair,
     get_overlap
 )
+from Bio.Seq import Seq
+from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
+
 from . import rocky
 from .hmmsearch import HmmHit
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import gettempdir, parseFasta, printv, writeFasta
-from Bio.Seq import Seq
-from parasail import blosum62, sw_trace_scan_profile_16, profile_create_16
-from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
 
 MainArgs = namedtuple(
     "MainArgs",
@@ -271,7 +271,6 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap = 30) -> tuple[list[Hit], lis
     
     merge_occured = True
     max_recursion = 15
-    CLUSTER_DISTANCE = 300
     while merge_occured and max_recursion:
         max_recursion -= 1
         merge_occured = False

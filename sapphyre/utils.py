@@ -1,9 +1,9 @@
 # © 2022 GPLv3+ Sapphyre Team
-from isal import igzip as isal_gzip
 import os
 from collections.abc import Generator
 from queue import Queue
 from threading import Thread
+from isal import igzip as isal_gzip
 
 import sapphyre_tools
 from needletail import parse_fastx_file

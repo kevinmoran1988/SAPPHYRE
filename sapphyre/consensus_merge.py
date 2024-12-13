@@ -13,8 +13,9 @@ from typing import Any
 
 from msgspec import Struct, json
 from sapphyre_tools import find_index_pair, get_overlap
-from .directional_cluster import cluster_ids, get_min_distance, quick_rec
 from wrap_rocks import RocksDB
+from .directional_cluster import cluster_ids, quick_rec
+
 
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import parseFasta, printv, writeFasta

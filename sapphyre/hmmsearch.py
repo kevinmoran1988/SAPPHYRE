@@ -1,5 +1,3 @@
-from time import time
-from isal import igzip
 import math
 import warnings
 import subprocess
@@ -8,12 +6,13 @@ from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from os import path, remove, system
 from multiprocessing import Pool
-from .directional_cluster import determine_direction
+from isal import igzip
 from wrap_rocks import RocksDB
 from msgspec import Struct, json
 from sapphyre_tools import bio_revcomp, get_overlap
 from Bio import BiopythonWarning
 from Bio.Seq import Seq
+from .directional_cluster import determine_direction
 from .utils import parseFasta, printv, gettempdir, writeFasta
 from .diamond import ReporterHit as Hit
 from .timekeeper import TimeKeeper, KeeperMode
