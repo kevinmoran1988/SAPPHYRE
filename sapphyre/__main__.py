@@ -58,12 +58,6 @@ def prepare_args(par):
         help="Overwrite existing rocksdb database.",
     )
     par.add_argument(
-        "-sn",
-        "--skip_ntrim",
-        action="store_true",
-        help="Skip ntrim and allow N seqs to pass through.",
-    )
-    par.add_argument(
         "-skip",
         "--skip_entropy",
         help="Skip removal of low entropy sequences.",
@@ -76,13 +70,6 @@ def prepare_args(par):
         default=90,
         type=int,
         help="Minimum length of an input sequence. {DEFAULT: 90}",
-    )
-    par.add_argument(
-        "-cs",
-        "--chunk_size",
-        default=500000,
-        type=int,
-        help="Sequences per chunk in database.",
     )
     par.add_argument(
         "-k",

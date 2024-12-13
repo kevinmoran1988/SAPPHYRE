@@ -1,4 +1,5 @@
-from collections import Counter, defaultdict, Generator
+from collections import Counter, defaultdict
+from collections.abc import Generator
 import os
 import re
 from itertools import count
@@ -107,7 +108,6 @@ class SeqDeduplicator:
         verbose: int,
         overlap_length,
         rename,
-        skip_ntrim,
         prepared_output,
         assembly_mode,
     ) -> None:
@@ -121,7 +121,6 @@ class SeqDeduplicator:
         self.this_assembly = False
         self.is_genome = False
         self.overlap_length = overlap_length
-        self.skip_ntrim = skip_ntrim
         self.rename = rename
         self.transcript_mapped_to = defaultdict(dict)
         self.assembly_mode = assembly_mode
@@ -283,9 +282,7 @@ def map_taxa_runs(
     rename,
     components,
     keep_prepared,
-    chunk_size,
     skip_entropy,
-    skip_ntrim,
     assembly_mode,
 ):
     """
@@ -334,7 +331,6 @@ def map_taxa_runs(
         verbose,
         overlap_length,
         rename,
-        skip_ntrim,
         prepared_file,
         assembly_mode,
     )
@@ -381,7 +377,7 @@ def map_taxa_runs(
         current_batch.append(line)
         next(current_count)
 
-        if current_count.x > chunk_size:
+        if current_count.x > 500000:
             current_count = IndexIter()
             next(recipe_index)
             recipe.append(str(recipe_index.x))
@@ -456,9 +452,7 @@ def main(args):
             not args.no_rename,
             components,
             args.keep_prepared,
-            args.chunk_size,
             args.skip_entropy,
-            args.skip_ntrim,
             args.assembly or args.gene_finding_mode == 2,
         )
 
