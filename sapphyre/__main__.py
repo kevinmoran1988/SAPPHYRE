@@ -1350,73 +1350,6 @@ def internal(argsobj):
         print()
         print(argsobj.formathelp())
 
-
-def subcmd_internal(subparser):
-    parser = subparser.add_parser(
-        "internal", help="Filter sequences by distance to the consensus sequence."
-    )
-    parser.add_argument("INPUT", help="Paths of directories.", type=str)
-    parser.add_argument(
-        "-nd",
-        "--no_dupes",
-        default=False,
-        action="store_true",
-        help="Use prepare and reporter dupe counts in consensus generation",
-    )
-    parser.add_argument(
-        "-uci",
-        "--uncompress-intermediates",
-        default=False,
-        action="store_true",
-        help="Compress intermediate files",
-    )
-    parser.add_argument(
-        "-out",
-        "--output",
-        type=str,
-        default="internal",
-        help="Path to output directory",
-    )
-    parser.add_argument(
-        "-ict",
-        "--internal_consensus_threshold",
-        type=float,
-        default=0.65,
-        dest="internal_consensus_threshold",
-        help="Minimum ratio for choosing a character in the consensus sequence",
-    )
-    parser.add_argument(
-        "-md",
-        "--minimum-depth",
-        type=int,
-        default=3,
-        help="Minium depth for choosing a character in the consensus sequence"
-    )
-    parser.add_argument(
-        "-mcl",
-        "--minimum-candidate-length",
-        type=int,
-        default=5,
-        help="Minimum length a candidate region must have to be compared to the consensus"
-    )
-    parser.add_argument(
-        "-mco",
-        "--minimum-candidate-overlap",
-        type=int,
-        default=5,
-        help="Minimum overlap necessary to enable the distance check between a candidate region and the consensus"
-    )
-    parser.add_argument(
-        "-idt",
-        "--internal_distance_threshold",
-        type=float,
-        default=0.15,
-        dest="internal_distance_threshold",
-        help="Maximum allowable ratio of distance/len for a candidate and the consensus sequence.",
-    )
-
-    parser.set_defaults(func=internal, formathelp=parser.format_help)
-
 def subcmd_taxonomy_filler(subparser):
     parser = subparser.add_parser(
         "taxonomy_filler", help="Fill in missing taxonomy information from NCBI."
@@ -1602,7 +1535,6 @@ def main():
     subcmd_flexcull(subparsers)
     subcmd_motif(subparsers)
     subcmd_outlier(subparsers)
-    subcmd_internal(subparsers)
     subcmd_Merge(subparsers)
     subcmd_Combine(subparsers)
     # Finalize
