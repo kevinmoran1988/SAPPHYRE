@@ -328,220 +328,90 @@ def reporter(args):
 def subcmd_outlier(subparsers):
     par = subparsers.add_parser(
         "outlier",
-        help="A bundle of scripts used to remove outlier sequences from aligned MSAs prior to assembly. ",
+        help="A bundle of scripts used to remove outlier sequences from aligned MSAs prior to contig creation.",
     )
     par.add_argument("INPUT", help="Path to taxa", action="extend", nargs="+")
     outlier_args(par)
     par.set_defaults(func=outlier, formathelp=par.format_help)
 
-    #"Blosum: Calculates Blosum62 distance matrixes which are used to remove outliers past a threshold. "
-    #"Splice: Scans for intron-exon boundaries and calculates splices. {Genome Only!!!} "
-    #"Assembly: Generates a candidate consensus, checks for regions of ambiguity, and uses simple assembly methods to determine which option (if any) is superior. {Reads only!!!}"
-    #"Hmmfilter: Uses hmmsearch scores to determine best mapped contig from an assembly. {Assembly Only!!!}"
-    #"Internal: Generates a candidate consensus which is used to remove sequences which grossly disagree. {Reads Only!!!} " 
-    #"Cluster: Clusters sequences based on ID and direction and then uses a PSSM to assign each a score which is used to evaluate fit. {Genome Only!!!}"
-    #"Recover: Checks that sequences kicked by Blosum don't cleanly merge into our candidate consensus. These are false positive kicks. {Reads Only!!!} ",
-
-
 def outlier_args(par):
-    # Globally used args
-    par.add_argument(
-        "-s",
-        "--solo",
+    # General arguments
+    general_args = par.add_argument_group("General Arguments")
+    general_args.add_argument(
+        "-s", "--solo",
         choices=["blosum", "splice", "assembly", "hmmfilter", "internal", "cluster", "recover"],
-        default=None,
-        help="Run one of the individual outlier sub-modules.",
+        help="Run a specific outlier submodule.",
     )
-    par.add_argument(
-        "-nd",
-        "--no_dupes",
-        default=False,
+    general_args.add_argument(
+        "-nd", "--no-dupes",
         action="store_true",
-        help="Don't use prepare and reporter dupe counts in consensus generation.",
-    )
-    # Blosum args
-    par.add_argument(
-        "-ccp",
-        "--col-cull-percent",
-        type=float,
-        default=0.33,
-        help="Minimum percentage of data required not to ignore column during blosum distance comparison. {DEFAULT: 0.33}",
-    )
-    par.add_argument(
-        "-refcp",
-        "--ref-gap-percent",
-        type=float,
-        default=0.5,
-        help="Minimum percent of non-gap characters in a reference sequence after cull to keep it. {DEFAULT: 0.5}",
-    )
-    par.add_argument(
-        "-refmp",
-        "--ref-min-percent",
-        type=float,
-        default=0.33,
-        help="Minimum percent of references required after reference kick. {DEFAULT: 0.33}",
-    )
-    par.add_argument(
-        "-imp",
-        "--index_group_min_bp",
-        type=int,
-        default=10,
-        help="Minimum bp for index group after column cull in blosum. {DEFAULT: 10}",
-    )
-    par.add_argument(
-        "-rpc",
-        "--rescue_passing_cluster",
-        type=float,
-        default=0.5,
-        help="Minimum percent of passing candidates in a cluster to rescue kicked sequences in blosum. {DEFAULT: 0.5}",
-    )
-    par.add_argument(
-        "-rcp",
-        "--rescue_consensus_percent",
-        type=float,
-        default=0.8,
-        help="Minimum percent of matching columns of a sequence to the candidate consensus to rescue in blosum. {DEFAULT: 0.8}."
-    )
-    par.add_argument(
-        "-t",
-        "--threshold",
-        type=float,
-        default=200,
-        help="Percent scaling IQR in upper bound calculation in blosum.{DEFAULT: 200}",
-    )
-    par.add_argument(
-        "-tct",
-        "--true_cluster_threshold",
-        help="Largest distance between two ids to be considered in the same cluster for id based clustering. {DEFAULT: 100}",
-        type=int,
-        default=100,
-    )
-    #Hmmfilter args
-    par.add_argument(
-        "-moh",
-        "--min_overlap_hmmfilter",
-        type=float,
-        default=0.6,
-        help="Minimum overlap percent between reads to constitute and internal kick in hmmfilter. {DEFAULT: 0.6}",
-    )
-    par.add_argument(
-        "-hc",
-        "--hmmfilter_consensus",
-        default=0.65,
-        type=float,
-        help="Threshold for selecting a consensus bp in hmmfilter. {DEFAULT: 0.65}",
-    )
-    par.add_argument(
-        "-mcp",
-        "--matching_consensus_percent",
-        help="Minimum percent of similar columns required for candidates to match the consensus in hmmfilter. {DEFAULT: 0.3}",
-        type=float,
-        default=0.3,
-    )
-    par.add_argument(
-        "-sdi",
-        "--score_diff_internal",
-        type=float,
-        default=1.15,
-        help="Minimum score difference between reads for hmmfilter internal overlap filter. {DEFAULT: 1.15}",
-    )
-    # Cluster consensus args
-    par.add_argument(
-        "-cor",
-        "--cluster_overlap_requirement",
-        help="Overlap requirement to compare clusters in cluster consensus for genomic data. {DEFAULT: 0.5}",
-        type=float,
-        default=0.5,
-    )
-    # Excise args
-    par.add_argument(
-        "-ec",
-        "--excise_consensus",
-        default=0.75,
-        type=float,
-        help="Consensus threshold for read assembly and excise. {DEFAULT: 0.75}",
-    )
-    par.add_argument(
-        "-ead",
-        "--excise_allowed_distance",
-        default=0,
-        type=int,
-        help="# of bp a read is allowed to deviate from a resolving contig in excise. {DEFAULT: 0}",
-    )
-    par.add_argument(
-        "-ema",
-        "--excise_minimum_ambig",
-        default=7,
-        type=int,
-        help="Minimum ambigous characters for excise to consider a region for assembly. {DEFAULT: 7}",
-    )
-    par.add_argument(
-        "-erm",
-        "--excise_rescue_match",
-        default=0.75,
-        type=float,
-        help="Minimum percent of matching characters to the references a read must have for it to be rescued in excise. {DEFAULT: .75}",
-    )
-    par.add_argument(
-        "-etc",
-        "--excise_trim_consensus",
-        default=0.85,
-        type=float,
-        help="Minimum percent of allowable X characters in edge trim for genomic splice. {DEFAULT: .85}",
-    )
-    # Internal Args
-    par.add_argument(
-        "-md",
-        "--minimum-depth",
-        type=int,
-        default=5,
-        help="Minimum depth for choosing a character in the consensus sequence in internal. {DEFAULT: 5}"
-    )
-    par.add_argument(
-        "-mcl",
-        "--minimum-candidate-length",
-        type=int,
-        default=5,
-        help="Minimum length a candidate region must have to be compared to the consensus in internal. {DEFAULT: 5}."
-    )
-    par.add_argument(
-        "-mco",
-        "--minimum-candidate-overlap",
-        type=int,
-        default=5,
-        help="Minimum overlap necessary to enable the distance check between a candidate region and the consensus in internal. {DEFAULT: 5}"
-    )
-    par.add_argument(
-        "-ict",
-        "--internal_consensus_threshold",
-        type=float,
-        default=0.67,
-        help="Minimum ratio for choosing a character in the consensus sequence in internal. {DEFAULT: 0.67}",
-    )  
-    par.add_argument(
-        "-idt",
-        "--internal_distance_threshold",
-        type=float,
-        default=0.075,
-        help="Maximum allowable ratio of distance/len for a candidate and the consensus sequence in internal. {DEFAULT: 0.075}",
-    ) 
-    par.add_argument(
-        "-ictn",
-        "--internal_consensus_threshold_nt",
-        type=float,
-        default=0.65,
-        dest="internal_consensus_threshold_nt",
-        help="Minimum ratio for choosing a character in the consensus sequence in the nt run of internal. {DEFAULT: 0.65}",
-    )  
-    par.add_argument(
-        "-idtn",
-        "--internal_distance_threshold_nt",
-        type=float,
-        default=0.075,
-        dest="internal_distance_threshold_nt",
-        help="Maximum allowable ratio of distance/len for a candidate and the consensus sequence in the nt run of internal. {DEFAULT: 0.075}",
+        help="Disable usage of duplicate counts in consensus generation.",
     )
 
+    # Blosum-specific arguments
+    blosum_args = par.add_argument_group("Blosum-specific Arguments")
+    blosum_args.add_argument("-ccp", "--col-cull-percent", type=float, default=0.33,
+                             help="Min percent data to keep column in Blosum. {DEFAULT: 0.33}")
+    blosum_args.add_argument("-refcp", "--ref-gap-percent", type=float, default=0.5,
+                             help="Min non-gap percent in reference sequence. {DEFAULT: 0.5}")
+    blosum_args.add_argument("-refmp", "--ref-min-percent", type=float, default=0.33,
+                             help="Min percent references required post-kick. {DEFAULT: 0.33}")
+    blosum_args.add_argument("-imp", "--index-group-min-bp", type=int, default=10,
+                             help="Min bp for index group after column cull. {DEFAULT: 10}")
+    blosum_args.add_argument("-rpc", "--rescue-passing-cluster", type=float, default=0.5,
+                             help="Min percent of passing candidates in a cluster to rescue kicked sequences. {DEFAULT: 0.5}")
+    blosum_args.add_argument("-rcp", "--rescue-consensus-percent", type=float, default=0.8,
+                             help="Min percent of matching columns of a sequence to the candidate consensus to rescue. {DEFAULT: 0.8}")
+    blosum_args.add_argument("-t", "--threshold", type=float, default=200,
+                             help="Percent scaling IQR in upper bound calculation. {DEFAULT: 200}")
+    blosum_args.add_argument("-tct", "--true-cluster-threshold", type=int, default=100,
+                             help="Largest distance between two IDs to be considered in the same cluster. {DEFAULT: 100}")
+
+    # Hmmfilter-specific arguments
+    hmmfilter_args = par.add_argument_group("Hmmfilter-specific Arguments")
+    hmmfilter_args.add_argument("-moh", "--min-overlap-hmmfilter", type=float, default=0.6,
+                                help="Min overlap percent between reads for internal kick. {DEFAULT: 0.6}")
+    hmmfilter_args.add_argument("-hc", "--hmmfilter-consensus", type=float, default=0.65,
+                                help="Threshold for consensus bp. {DEFAULT: 0.65}")
+    hmmfilter_args.add_argument("-mcp", "--matching-consensus-percent", type=float, default=0.3,
+                                help="Min percent of similar columns required for candidates to match consensus. {DEFAULT: 0.3}")
+    hmmfilter_args.add_argument("-sdi", "--score-diff-internal", type=float, default=1.15,
+                                help="Min score difference between reads for internal overlap filter. {DEFAULT: 1.15}")
+
+    # Cluster-specific arguments
+    cluster_args = par.add_argument_group("Cluster-specific Arguments")
+    cluster_args.add_argument("-cor", "--cluster-overlap-requirement", type=float, default=0.5,
+                               help="Overlap requirement to compare clusters. {DEFAULT: 0.5}")
+
+    # Excise-specific arguments
+    excise_args = par.add_argument_group("Excise-specific Arguments")
+    excise_args.add_argument("-ec", "--excise-consensus", type=float, default=0.75,
+                              help="Consensus threshold for assembly and excise. {DEFAULT: 0.75}")
+    excise_args.add_argument("-ead", "--excise-allowed-distance", type=int, default=0,
+                              help="BP deviation allowed for reads from resolving contig. {DEFAULT: 0}")
+    excise_args.add_argument("-ema", "--excise-minimum-ambig", type=int, default=7,
+                              help="Min ambiguous characters for region assembly. {DEFAULT: 7}")
+    excise_args.add_argument("-erm", "--excise-rescue-match", type=float, default=0.75,
+                              help="Min percent matching characters to references for rescue. {DEFAULT: 0.75}")
+    excise_args.add_argument("-etc", "--excise-trim-consensus", type=float, default=0.85,
+                              help="Min percent allowable X characters in edge trim for genomic splice. {DEFAULT: 0.85}")
+
+    # Internal-specific arguments
+    internal_args = par.add_argument_group("Internal-specific Arguments")
+    internal_args.add_argument("-md", "--minimum-depth", type=int, default=5,
+                                help="Min depth for consensus character. {DEFAULT: 5}")
+    internal_args.add_argument("-mcl", "--minimum-candidate-length", type=int, default=5,
+                                help="Min length of candidate region for comparison. {DEFAULT: 5}")
+    internal_args.add_argument("-mco", "--minimum-candidate-overlap", type=int, default=5,
+                                help="Min overlap for distance check between candidate region and consensus. {DEFAULT: 5}")
+    internal_args.add_argument("-ict", "--internal-consensus-threshold", type=float, default=0.67,
+                                help="Min ratio for consensus character selection. {DEFAULT: 0.67}")
+    internal_args.add_argument("-idt", "--internal-distance-threshold", type=float, default=0.075,
+                                help="Max ratio of distance/length for candidate and consensus. {DEFAULT: 0.075}")
+    internal_args.add_argument("-ictn", "--internal-consensus-threshold-nt", type=float, default=0.65,
+                                help="Min ratio for nt consensus character selection. {DEFAULT: 0.65}")
+    internal_args.add_argument("-idtn", "--internal-distance-threshold-nt", type=float, default=0.075,
+                                help="Max ratio of distance/length for nt candidate and consensus. {DEFAULT: 0.075}")
 
 def outlier(argsobj):
     from . import outlier
