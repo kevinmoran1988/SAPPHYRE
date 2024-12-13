@@ -196,7 +196,6 @@ def do_gene(gene, blosum_folder, trimmed_folder, aa_input, nt_input, aa_output, 
                     if amount >= best_small_overlap: # Greater than 12
                         best_small_overlap = amount
                         bso_coords = overlap_coords
-                        region = (rstart, rend)
             
             if doesnt_overlap and bso_coords:
                 to_check.append((header, sequence, bso_coords[0], bso_coords[1]))

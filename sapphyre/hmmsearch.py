@@ -336,7 +336,6 @@ def get_results(hmm_output):
         start = int(line[17]) - 1
         end = int(line[18])
         score = float(line[13])
-        hmm_score = float(line[7])
         
         best_score[query] = max(score, best_score.get(query, 0))
 

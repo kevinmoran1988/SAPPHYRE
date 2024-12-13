@@ -123,7 +123,6 @@ def do_consensus(nodes, threshold):
             cand_coverage[i] = 0
             continue
 
-        max_count = max(counts.values())
         total_count = sum(counts.values())
         cand_coverage[i] = total_count
 

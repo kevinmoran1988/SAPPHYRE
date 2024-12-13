@@ -1192,7 +1192,6 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
     Grabs alls sequences in a fasta file and inserts them into a subset.
     """
     subset = Sequence_Set("subset")
-    index = count()
     for raw_file in file_paths:
 
         nt_seqs = {}

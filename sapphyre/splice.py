@@ -2247,7 +2247,6 @@ def main(args, sub_dir):
             _, id, line = row
             new_id = None
             crange = "None"
-            cluster_found = False
             
             for set, gene, index in clusters_to_gene:
                 if set is None:
@@ -2256,7 +2255,6 @@ def main(args, sub_dir):
                 elif within_distance(node_to_ids(id), set, 0):
                     crange = f"{min(set)}-{max(set)}"
                     new_id = f"{gene}_{index}"
-                    cluster_found = True
                     break
                 else:
                     new_id = f"{gene}_{cluster_index}"
