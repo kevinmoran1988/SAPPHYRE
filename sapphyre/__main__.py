@@ -66,7 +66,7 @@ def prepare_args(par):
     par.add_argument(
         "-skip",
         "--skip_entropy",
-        help="Skip entropy calculation.",
+        help="Skip removal of low entropy sequences.",
         default=False,
         action="store_true",
     )
@@ -94,21 +94,21 @@ def prepare_args(par):
         "-asm",
         "--assembly",
         action="store_true",
-        help="Force dataset as assembly only.",
+        help="Force tag dataset as assembly.",
     )
     par.add_argument(
         "-ol",
         "--overlap_length",
         type=int,
         default=250,
-        help="Amount of overlap between chomped segments. Genome only!!! {DEFAULT: 250}",
+        help="Overlap between chomped segments. Genome only! {DEFAULT: 250}",
     )
     par.add_argument(
         "-nr",
         "--no_rename",
         action="store_true",
         default=False,
-        help="Disables prepare from renaming headers.",
+        help="Don't rename headers. Warning: Likely will cause pipeline to break!",
     )
     par.add_argument(
         "-out",
@@ -159,9 +159,9 @@ def diamond_args(par):
     )
     par.add_argument(
         "-ot",
-        "--overwrite_top",
+        "--regen_top",
         action="store_true",
-        help="Overwrite top reference alignment files.",
+        help="Regenerate top reference alignment files.",
     )
     par.add_argument(
         "-sr",
@@ -181,7 +181,7 @@ def diamond_args(par):
         "--genome_score_filter",
         type=float,
         default=200,
-        help="Minimum score for assembly and genomic hits to be used to calculate top hits. Genome and assembly only!!! {DEFAULT: 200}",
+        help="Minimum score for assembly and genomic hits to be used to calculate top hits. Genome and assembly only! {DEFAULT: 200}",
     )
     par.add_argument(
         "-e",
@@ -202,7 +202,7 @@ def diamond_args(par):
         "--top-ref",
         type=int,
         default=10,
-        help="How many references are sampled. We recommend lowering this number if you have a broadly sampled reference set with few closely related species. {DEFAULT: 10}",
+        help="How many references are retained. We recommend lowering this number if you have a broadly sampled reference set with few closely related species. {DEFAULT: 10}",
     )
     par.add_argument(
         "-ip",
@@ -248,7 +248,7 @@ def reporter_args(par):
         "--gene_list_file",
         type=str,
         default=None,
-        help="Path to a txt file containing target genes for processing. Processes all genes in the input folder if not specified.",
+        help="Path to a txt file containing target genes for output. Outputs all genes if not specified.",
     )
     par.add_argument(
         "-k",
@@ -289,14 +289,14 @@ def hmmsearch_args(par):
         "--evalue_threshold",
         type=int,
         default=5,
-        help="Magnitude evalue threshold for rescue. Genome only!!! {DEFAULT: 5}",
+        help="Magnitude evalue threshold for rescue. Genome only! {DEFAULT: 5}",
     )
     par.add_argument(
         "-em",
         "--edge_margin",
         type=int,
         default=50,
-        help="Max distance for expanding cluster for search. Genome only!!! {DEFAULT: 50}",
+        help="Max distance for expanding cluster for search. Genome only! {DEFAULT: 50}",
     )
 
 def hmmsearch(args):
@@ -328,7 +328,7 @@ def reporter(args):
 def subcmd_outlier(subparsers):
     par = subparsers.add_parser(
         "outlier",
-        help="A bundle of scripts used to remove outlier sequences from aligned MSAs prior to contig creation.",
+        help="Bundled scripts used to remove outlier sequences from aligned MSAs prior to contig creation.",
     )
     par.add_argument("INPUT", help="Path to taxa", action="extend", nargs="+")
     outlier_args(par)
@@ -336,7 +336,7 @@ def subcmd_outlier(subparsers):
 
 def outlier_args(par):
     # General arguments
-    general_args = par.add_argument_group("General Arguments")
+    general_args = par.add_argument_group("General arguments")
     general_args.add_argument(
         "-s", "--solo",
         choices=["blosum", "splice", "assembly", "hmmfilter", "internal", "cluster", "recover"],
@@ -349,7 +349,7 @@ def outlier_args(par):
     )
 
     # Blosum-specific arguments
-    blosum_args = par.add_argument_group("Blosum-specific Arguments")
+    blosum_args = par.add_argument_group("Blosum-specific arguments")
     blosum_args.add_argument("-ccp", "--col-cull-percent", type=float, default=0.33,
                              help="Min percent data to keep column in Blosum. {DEFAULT: 0.33}")
     blosum_args.add_argument("-refcp", "--ref-gap-percent", type=float, default=0.5,
@@ -359,7 +359,7 @@ def outlier_args(par):
     blosum_args.add_argument("-imp", "--index-group-min-bp", type=int, default=10,
                              help="Min bp for index group after column cull. {DEFAULT: 10}")
     blosum_args.add_argument("-rpc", "--rescue-passing-cluster", type=float, default=0.5,
-                             help="Min percent of passing candidates in a cluster to rescue kicked sequences. {DEFAULT: 0.5}")
+                             help="Min percent of passing candidates in a cluster to rescue kicked sequences. Genome only! {DEFAULT: 0.5}")
     blosum_args.add_argument("-rcp", "--rescue-consensus-percent", type=float, default=0.8,
                              help="Min percent of matching columns of a sequence to the candidate consensus to rescue. {DEFAULT: 0.8}")
     blosum_args.add_argument("-t", "--threshold", type=float, default=200,
@@ -368,7 +368,7 @@ def outlier_args(par):
                              help="Largest distance between two IDs to be considered in the same cluster. {DEFAULT: 100}")
 
     # Hmmfilter-specific arguments
-    hmmfilter_args = par.add_argument_group("Hmmfilter-specific Arguments")
+    hmmfilter_args = par.add_argument_group("Hmmfilter-specific arguments - Assembly only!")
     hmmfilter_args.add_argument("-moh", "--min-overlap-hmmfilter", type=float, default=0.6,
                                 help="Min overlap percent between reads for internal kick. {DEFAULT: 0.6}")
     hmmfilter_args.add_argument("-hc", "--hmmfilter-consensus", type=float, default=0.65,
@@ -379,12 +379,12 @@ def outlier_args(par):
                                 help="Min score difference between reads for internal overlap filter. {DEFAULT: 1.15}")
 
     # Cluster-specific arguments
-    cluster_args = par.add_argument_group("Cluster-specific Arguments")
+    cluster_args = par.add_argument_group("Cluster-specific arguments - Genome only!") 
     cluster_args.add_argument("-cor", "--cluster-overlap-requirement", type=float, default=0.5,
                                help="Overlap requirement to compare clusters. {DEFAULT: 0.5}")
 
     # Excise-specific arguments
-    excise_args = par.add_argument_group("Excise-specific Arguments")
+    excise_args = par.add_argument_group("Excise-specific arguments")
     excise_args.add_argument("-ec", "--excise-consensus", type=float, default=0.75,
                               help="Consensus threshold for assembly and excise. {DEFAULT: 0.75}")
     excise_args.add_argument("-ead", "--excise-allowed-distance", type=int, default=0,
@@ -397,7 +397,7 @@ def outlier_args(par):
                               help="Min percent allowable X characters in edge trim for genomic splice. {DEFAULT: 0.85}")
 
     # Internal-specific arguments
-    internal_args = par.add_argument_group("Internal-specific Arguments")
+    internal_args = par.add_argument_group("Internal-specific arguments - Reads only!")
     internal_args.add_argument("-md", "--minimum-depth", type=int, default=5,
                                 help="Min depth for consensus character. {DEFAULT: 5}")
     internal_args.add_argument("-mcl", "--minimum-candidate-length", type=int, default=5,
@@ -465,14 +465,14 @@ def merge_args(par, second_run_default=False, ignore_overlap_default=False, skip
         "--cluster_min_coverage",
         type=float,
         default=0.5,
-        help="Minimum coverage required for a cluster to be processed in the merge.",
+        help="Minimum coverage required for a cluster to be processed in the merge. Genome only! {DEFAULT: 0.5}",
     )
     par.add_argument(
         "-min",
         "--min_count",
         type=int,
         default=0,
-        help="Minimum nodes (dupes inclusive) required in a contig sequence.",
+        help="Minimum nodes (dupes inclusive) required in a contig sequence. {DEFAULT: 0}",
     )
     par.add_argument(
         "-sm",
@@ -578,7 +578,7 @@ def align_args(par, second_run_default=False, align_method_default="clustal"):
         "--align_method",
         choices=["clustal", "famsa", "mafft", "base", "frags"],
         default=align_method_default,
-        help="Alignment method to use. {DEFAULT: famsa}",
+        help="Alignment method to use. {DEFAULT: clustal}",
     )
     par.add_argument(
         "-ovw",

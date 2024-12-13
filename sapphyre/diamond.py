@@ -1023,7 +1023,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     orthoset_final_path = path.join(orthosets_dir, orthoset, "final")
     top_path = path.join(input_path, "top")
 
-    if args.overwrite_top and path.exists(top_path):
+    if args.regen_top and path.exists(top_path):
         rmtree(top_path)
     makedirs(top_path, exist_ok=True)
 
