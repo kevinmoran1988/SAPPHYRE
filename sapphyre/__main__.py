@@ -514,14 +514,6 @@ def subcmd_Combine(subparsers):
 
 def combine_args(par):
     par.add_argument(
-        "-pd",
-        "--prepend-directory",
-        action="store",
-        type=str,
-        dest="DIRECTORY",
-        help="Prepend DIRECTORY to the list of INPUT.",
-    )
-    par.add_argument(
         "-out",
         "--output-directory",
         type=str,

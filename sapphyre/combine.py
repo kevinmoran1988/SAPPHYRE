@@ -16,10 +16,6 @@ def delete_all_files(path: str) -> None:
         os.remove(fasta)
 
 
-def prepend(inputs, directory):
-    return [Path(directory, i) for i in inputs]
-
-
 def parse_gene(path):
     this_out = []
     this_refs = {}
@@ -44,10 +40,7 @@ def write_gene(path, gene_sequences, extension, compress):
 
 def main(args):
     main_keeper = TimeKeeper(KeeperMode.DIRECT)
-    if args.DIRECTORY:
-        inputs = prepend(args.INPUT, args.DIRECTORY)
-    else:
-        inputs = [Path(i) for i in args.INPUT]
+    inputs = [Path(i) for i in args.INPUT]
 
     aa_out = {}
     nt_out = {}
