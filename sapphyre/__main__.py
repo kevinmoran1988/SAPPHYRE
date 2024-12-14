@@ -52,12 +52,6 @@ def subcmd_prepare(subparsers):
 
 def prepare_args(par):
     par.add_argument(
-        "-ovw",
-        "--overwrite",
-        action="store_true",
-        help="Overwrite existing rocksdb database.",
-    )
-    par.add_argument(
         "-skip",
         "--skip_entropy",
         help="Skip removal of low entropy sequences.",
