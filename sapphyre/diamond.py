@@ -1297,7 +1297,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
         
         passes = 0
         encoder = json.Encoder()
-        present_genes = set()
+        present_genes = []
         for result in output:
             if is_assembly_or_genome:
                 hits, gene = result.hits, result.gene
@@ -1323,7 +1323,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
                     hit.seq = bio_revcomp(hit.seq)
                 out.append(hit)
                 dupe_divy_headers[gene].add(hit.node)
-            present_genes.add(gene)
+            present_genes.append((gene, len(out)))
 
             passes += len(out)
             db.put_bytes(f"gethits:{gene}", encoder.encode(out))
@@ -1354,6 +1354,8 @@ def run_process(args: Namespace, input_path: str) -> bool:
                 if header in dupe_counts:
                     gene_dupe_count[gene][header] = dupe_counts[header]
 
+        present_genes.sort(key=lambda x: x[1], reverse=True)
+        present_genes = [i[0] for i in present_genes]
         db.put("getall:presentgenes", ",".join(present_genes))
 
         key = "getall:gene_dupes"
