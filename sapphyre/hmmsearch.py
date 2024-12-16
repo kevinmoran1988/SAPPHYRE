@@ -1,4 +1,5 @@
 import math
+import uuid
 import warnings
 import subprocess
 from collections import Counter, defaultdict
@@ -374,7 +375,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
                 where_from = "Cluster Full"
                 cquery = cluster_queries[cluster_range]
 
-                new_hit = HmmHit(node=id, score=score, frame=int(frame), evalue=0, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=gene, query=cquery, uid=None, seq=sequence)
+                new_hit = HmmHit(node=id, score=score, frame=int(frame), evalue=0, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=gene, query=cquery, uid=uuid.uuid4().hex, seq=sequence)
                 if debug:
                     hmm_log.append(hmm_log_template.format(new_hit.gene, new_hit.node, new_hit.frame, where_from))
                 output.append(new_hit)
@@ -611,7 +612,7 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
                             new_start = hit.qstart
                             new_end = new_start + len(hit.seq)
                         
-                        new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=new_start, qend=new_end, hmm_start=None, hmm_end=None,  gene=hit.gene, query=hit.query, uid=hit.uid, seq=hit.seq)
+                        new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=new_start, qend=new_end, hmm_start=None, hmm_end=None,  gene=hit.gene, query=hit.query, uid=uuid.uuid4().hex, seq=hit.seq)
                         output.append(new_hit)
                         parents_done.add(query_template.format(hit.node, hit.frame))
                         if debug:
@@ -666,7 +667,7 @@ def get_head_to_seq(nt_db, recipe):
     return head_to_seq
 
 
-def miniscule_multi_filter(hits, debug, global_cluster_genes):
+def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
     hits.sort(key=lambda hit: hit.score, reverse=True)
     
     MULTI_PERCENTAGE_OF_OVERLAP = 0.3
@@ -721,7 +722,7 @@ def miniscule_multi_filter(hits, debug, global_cluster_genes):
                     if debug:
                         log = [internal_template.format(hit.gene, hit.node, hit.score, hit.qstart, hit.qend, master.gene, master.node, master.score, master.qstart, master.qend) for hit in kicked_hits]
 
-                    return hits_with_cluster_genes, len(hits) - len(hits_with_cluster_genes), log, edge_log
+                    return [hit.uid for hit in kicked_hits], genes_present, len(hits) - len(hits_with_cluster_genes), log, edge_log
             else:
                 edge_log.append(f"{candidate.gene},{candidate.node},{candidate.frame},{candidate.evalue},{master.gene}")
 
@@ -731,7 +732,7 @@ def miniscule_multi_filter(hits, debug, global_cluster_genes):
             log.append(internal_template_kick.format(candidate.gene, candidate.node, candidate.score, candidate.qstart, candidate.qend, master.gene, master.gene, master.node, master.score, master.qstart, master.qend))
         kicked_indices.add(i)
 
-    return [hit for i, hit in enumerate(hits) if i not in kicked_indices], len(list(kicked_indices)), log, edge_log
+    return [hit.uid for i, hit in enumerate(hits) if i in kicked_indices], genes_present, len(list(kicked_indices)), log, edge_log
 
 
 def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f):
@@ -780,6 +781,8 @@ def do_folder(input_folder, args):
     diamond_genes, transcripts_mapped_to = get_diamondhits(
         hits_db
     )
+    
+    transcripts_mapped_to.reverse()
 
     seq_source = None
     temp_source_file = None
@@ -840,6 +843,7 @@ def do_folder(input_folder, args):
     kick_log = ["Gene,Node,Frame"]
     multi_causing_log = ["Gene,Node,Frame,Evalue,Master Gene"]
     header_based_results = defaultdict(list)
+    gene_based_results = {}
     global_cluster_genes = {}
     best_scores = {}
     printv("Processing results", args.verbose, 1)
@@ -861,8 +865,8 @@ def do_folder(input_folder, args):
                         continue
                     global_cluster_genes[i] = gene
 
-            for _ in range(len(hits)):
-                hit = hits.pop(0)
+            gene_based_results[gene] = hits
+            for hit in hits:
                 header_based_results[hit.node].append(hit)
             
             log.extend(logs)
@@ -1003,7 +1007,7 @@ def do_folder(input_folder, args):
                                     assignment_debug.write(f"Removed {hit.gene}|{hit.node}|{hit.frame} in {hit.gene} as {correct_gene} is the correct gene for this cluster\n")
                                 cluster_corrections += 1
                         elif not correct_hmmhit_added:
-                            new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=hit.uid, seq=hit.seq)
+                            new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=uuid.uuid4().hex, seq=hit.seq)
                             new_out.append(new_hit)
                             correct_hmmhit_added = True
                             if assignment_debug:
@@ -1011,37 +1015,44 @@ def do_folder(input_folder, args):
                             cluster_corrections += 1
             header_based_results[header] = new_out
             
+        gene_based_results = {gene: [] for gene in diamond_genes}
+        for hits in header_based_results.values():
+            for hit in hits:
+                gene_based_results[hit.gene].append(hit)
+            
     mlog = ["Gene,Node,Score,Start,End,Reason,Master Gene,Header,Score,Start,End"]
     mkicks = 0
 
     multi_filter_args = []
 
-    gene_based_results = {gene: [] for gene in diamond_genes}
     for hits in header_based_results.values():
         genes_present = {hit.gene for hit in hits}
         if len(genes_present) > 1:
-            multi_filter_args.append((hits, args.debug, global_cluster_genes))
-        else:
-            for hit in hits:
-                gene_based_results[hit.gene].append(hit)
+            multi_filter_args.append((hits, args.debug, genes_present, global_cluster_genes))
+
+                
     del header_based_results
     if args.processes <= 1:
         result = []
-        for hits, debug, cgenes in multi_filter_args:
-            result.append(miniscule_multi_filter(hits, debug, cgenes))
+        for hits, debug, genes_present, cgenes in multi_filter_args:
+            result.append(miniscule_multi_filter(hits, debug, genes_present, cgenes))
     else:
         with Pool(args.processes) as p:
             result = p.starmap(miniscule_multi_filter, multi_filter_args)
     
-    for hits, kicked_count, this_log, edge_log in result:
+    global_kicked_uids = set()
+    global_genes_affected = set()
+    for kicked_uids, genes_affected, kicked_count, this_log, edge_log in result:
         mlog.extend(this_log)
         multi_causing_log.extend(edge_log)
         if kicked_count:
             mkicks += kicked_count
+            global_genes_affected.update(genes_affected)
+            global_kicked_uids.update(kicked_uids)
+    
+    for gene in global_genes_affected:
+        gene_based_results[gene] = [hit for hit in gene_based_results[gene] if hit.uid not in global_kicked_uids]
 
-        for hit in hits:
-            gene_based_results[hit.gene].append(hit)
-        
     if args.debug and is_genome:
         printv(f"Kicked {mkicks} hits due to multi-filter. Corrected {cluster_corrections} hits during global cluster check", args.verbose, 1)
     else:
