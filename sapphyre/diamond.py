@@ -430,8 +430,6 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
                 if pargs.debug:
                     this_log.extend(result.log)
 
-            # Delegate hits into a gene based dict. If multi was ran then apply kicks
-            if len(genes_present) > 1:
                 gene_done = set()
                 for i in indices:
                     hit = hits[i]
