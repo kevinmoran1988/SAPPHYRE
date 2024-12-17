@@ -569,7 +569,7 @@ def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
                     internal_introns_removed.append(f"{hit.header}\nPhase {phase} ({intron})")
                     to_remove_final.update(this_to_remove)
                     break
-
+            
             nt_seq = "".join([let for i, let in enumerate(hit.seq) if i not in to_remove_final])
             
             triplets = {nt_seq[i:i+3] for i in range(0, len(nt_seq), 3)}
@@ -581,12 +581,23 @@ def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
         if not consecutive_groups:
             exons = [(hit.chomp_start, hit.chomp_end)]
         else:
-            for i in range(len(consecutive_groups)):
-                if i == 0:
-                    exons.append((hit.chomp_start, hit.chomp_start + consecutive_groups[i][0] - 1))
-                else:
-                    exons.append((hit.chomp_start + consecutive_groups[i-1][-1] + 1, hit.chomp_start + consecutive_groups[i][0] - 1))
-            exons.append((hit.chomp_start + consecutive_groups[-1][-1] + 1, hit.chomp_end))                   
+            if hit.frame < 0:
+                seq_len = hit.chomp_end - hit.chomp_start
+                consecutive_groups.reverse()
+                for i in range(len(consecutive_groups)):
+                    if i == 0:
+                        exons.append((hit.chomp_start, hit.chomp_start + (seq_len - consecutive_groups[i][-1]) - 1))
+                    else:
+                        exons.append((hit.chomp_start + (len(hit.seq) - consecutive_groups[i-1][0]), hit.chomp_start + (len(hit.seq) - consecutive_groups[i][-1]) - 2))
+                exons.append((hit.chomp_start + (len(hit.seq) - consecutive_groups[-1][0]), hit.chomp_end))             
+            else:
+
+                for i in range(len(consecutive_groups)):
+                    if i == 0:
+                        exons.append((hit.chomp_start, hit.chomp_start + consecutive_groups[i][0] - 1))
+                    else:
+                        exons.append((hit.chomp_start + consecutive_groups[i-1][-1] + 1, hit.chomp_start + consecutive_groups[i][0] - 1))
+                exons.append((hit.chomp_start + consecutive_groups[-1][-1] + 1, hit.chomp_end))                   
 
         hit.coords = exons
             
