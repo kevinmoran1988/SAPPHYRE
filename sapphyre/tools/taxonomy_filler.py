@@ -35,7 +35,7 @@ def get_target_col(row, column_name, verbose):
     return target_col
 
 def do_scrape(organism, verbose):
-    url = 'https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?name={}'.format(organism.split("_")[0])
+    url = 'https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?name={}'.format(organism.split(" ")[0])
 
     req = requests.get(url)
     printv(req.url, verbose, 2)
