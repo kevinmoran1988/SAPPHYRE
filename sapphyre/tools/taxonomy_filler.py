@@ -9,7 +9,7 @@ from multiprocessing.pool import ThreadPool as Pool
 from ..utils import printv
 import os
 
-def get_target_col(row, column_name, verbose):
+def get_target_col(row, column_name, verbose, is_xlsx=False):
     order = []
     for val in row:
         order.append(val)
@@ -20,7 +20,10 @@ def get_target_col(row, column_name, verbose):
     else:
         column_names = [column_name]
         
-    lowered_cols = list(map(lambda x: str(x).lower(), order))
+    if is_xlsx:
+        lowered_cols = list(map(lambda x: str(x.value).lower(), order))
+    else:
+        lowered_cols = list(map(lambda x: str(x).lower(), order))
     
     target_col = None
     for col_name in column_names:
@@ -135,7 +138,7 @@ def main(args):
         sheet = wb[wb.sheetnames[0]]
         for i,row in enumerate(sheet.rows):
             if i == 0:
-                target_col = get_target_col(row, column_name, verbose)
+                target_col = get_target_col(row, column_name, verbose, True)
             else:
                 rows.append(row)
                 organism_name = row[target_col].value
