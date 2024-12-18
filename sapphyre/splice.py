@@ -2185,7 +2185,7 @@ def main(args, sub_dir):
 
     reporter_coords_path = coords_path.joinpath("coords.gff")
     reporter_fill_in = defaultdict(lambda: defaultdict(list))
-    if False:#reporter_coords_path.exists():
+    if reporter_coords_path.exists():
         with open(reporter_coords_path, "r") as fp:
             for line in fp:
                 if line.startswith("#"):
