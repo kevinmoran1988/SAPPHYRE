@@ -846,6 +846,7 @@ def do_folder(input_folder, args):
     gene_based_results = {}
     global_cluster_genes = {}
     best_scores = {}
+    # MAX_DISTANCE = 30
     printv("Processing results", args.verbose, 1)
     for batch in all_hits:
         for _ in range(len(batch)):
@@ -898,7 +899,7 @@ def do_folder(input_folder, args):
 
         cluster_id = 0
         current_cluster = None
-        target_clusters.sort(key=lambda x: x.node)
+        target_clusters.sort(key=lambda x: (x.node, x.hmm_start if x.frame > 0 else -x.hmm_start))
         for hit in target_clusters:
             sign = hit.frame // abs(hit.frame)
             target_name = f"{hit.node}|{hit.frame}"
@@ -920,9 +921,11 @@ def do_folder(input_folder, args):
                 last_cluster_to = hit.hmm_end
                 continue
 
-            coord_distance = min(abs(hit.hmm_start - last_cluster_from), abs(hit.hmm_end - last_cluster_to))
+            # coord_overlap = get_overlap(hit.hmm_start, hit.hmm_end, last_cluster_from, last_cluster_to, -MAX_DISTANCE)
+            # coord_distance = (coord_overlap[1] - coord_overlap[0]) / -1 if coord_overlap else None
 
-            if current_cluster.sign != sign or coord_distance > 30:
+            # if current_cluster.sign != sign or coord_distance is None or coord_distance > MAX_DISTANCE:
+            if current_cluster.sign != sign:
                 direction = None
             else:
                 direction = determine_direction(hit.hmm_start, hit.hmm_end, last_cluster_from, last_cluster_to, current_cluster.direction)
