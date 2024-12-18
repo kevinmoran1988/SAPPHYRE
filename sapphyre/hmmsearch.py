@@ -1016,6 +1016,8 @@ def do_folder(input_folder, args):
                             if assignment_debug:
                                 assignment_debug.write(f"Moved {hit.gene}|{hit.node}|{hit.frame} to {correct_gene} as this was the correct gene for this cluster\n")
                             cluster_corrections += 1
+                    else:
+                        new_out.append(hit) # Let multi deal with it
             header_based_results[header] = new_out
             
         gene_based_results = {gene: [] for gene in diamond_genes}
