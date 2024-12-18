@@ -56,6 +56,7 @@ def group_taxa_in_glob(
     """Filters and truncates fasta files for processing. Returns a dict of taxa to files."""
     ALLOWED_FILETYPES_NORMAL = [
         ".fa",
+        ".fna",
         ".fas",
         ".fasta",
         ".fq",
