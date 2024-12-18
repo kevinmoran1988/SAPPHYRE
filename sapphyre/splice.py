@@ -2252,7 +2252,8 @@ def main(args, sub_dir):
                 
             gff_output.append(line+f"ID={new_id};Name={new_id};Description={crange};")
 
-    if gff_output:
+    if gff_output and args.debug >= 1:
+        printv("Writing GFF. Warning, these results are still experimental and may be slightly off", args.verbose)
         with open(path.join(coords_path, "splice.gff"), "w") as fp:
             fp.write("\n".join(gff_output))
 
