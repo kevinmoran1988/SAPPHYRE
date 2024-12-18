@@ -982,7 +982,7 @@ def find_alternate_sites(aa_nodes, cluster_sets, kicked_headers, req_overlap_per
 
 
 def process_node(node, kmer, formed_seqs, introns_removals, original_coords, 
-                 head_to_seq, node_to_ids, exon_coords):
+                 head_to_seq, node_to_ids, intron_coords):
     """
     Processes a single node:
     - Builds its full sequence from children.
@@ -1057,36 +1057,11 @@ def process_node(node, kmer, formed_seqs, introns_removals, original_coords,
         if group:
             exon_groups.append(group)
 
-        # Build exon list: 
-        # For each consecutive group, exons are segments between these removals
-        exons = []
-        if exon_groups:
-            # First exon starts at 0 to the start of the first group
-            first_start = 0
-            first_end = exon_groups[0][0]  # end before the removed region
-            exons.append((first_start, first_end))
-
-            # Intervals between consecutive groups
-            for i in range(1, len(exon_groups)):
-                exons.append((exon_groups[i-1][-1] + 1, exon_groups[i][0] - 1))
-
-            # Last exon: after last group to the end (0 means we'll adjust below)
-            exons.append((exon_groups[-1][-1] + 2, 0))
-
-            if node.frame < 0:
-                # Reverse-complement scenario: adjust exon coordinates
-                # Flip exon coordinates based on reverse indexing
-                new_exons = []
-                for start, end in reversed(exons):
-                    adj_start = seq_len - end if end != 0 else 0
-                    adj_end = seq_len - start if start != 0 else len(removed_coords)
-                    new_exons.append((adj_start, adj_end))
-                exons = new_exons
-            else:
-                # In forward frame, adjust the last exon end
-                exons[-1] = (exons[-1][0], len(removed_coords) + 1)
-
-            exon_coords[node.id] = exons
+        if node.frame < 0:
+            # Reverse the coordinates if reversed
+            intron_coords[node.id] = [(seq_len - group[-1], seq_len - group[0]) for group in exon_groups]
+        else:
+            intron_coords[node.id] = [(group[0] + 1, group[-1] + 1) for group in exon_groups]
 
         # Remove introns from full_seq
         full_seq = "".join(let for i, let in enumerate(full_seq) if i not in remove_on_og)
@@ -1094,6 +1069,85 @@ def process_node(node, kmer, formed_seqs, introns_removals, original_coords,
     # Cache the processed sequence
     formed_seqs[node.header] = full_seq
     return full_seq
+
+
+def adjust_exon_with_introns(exon_start, exon_end, introns):
+    # Sort introns by their start coordinate
+    introns_sorted = sorted(introns, key=lambda x: x[0])
+
+    segments = []
+    current_position = exon_start
+    adjustment = 0
+
+    for intron_start, intron_end in introns_sorted:
+        # Add the segment before this intron if it exists
+        if current_position <= intron_start - 1:
+            segments.append((current_position, (intron_start - 1) + adjustment))
+
+        # Update adjustment based on the intron's length
+        adjustment += (intron_end - intron_start)
+
+        # Move past this intron
+        current_position = intron_end + 1
+
+    # Add the remaining segment after the last intron
+    if current_position <= exon_end:
+        segments.append((current_position, exon_end + adjustment))
+
+    return segments
+
+
+def get_gff_coords(node, gff_out, original_coords, intron_coords, ends, splice_gff):
+    node_id = node.id
+    tup = original_coords.get(node_id.split("&&")[0].replace("NODE_", "").split("_")[0], None)
+    
+    if tup:
+        parent, chomp_start, chomp_end, input_len, _ = tup     
+
+        # Initialize structures if needed
+        if parent not in gff_out:
+            gff_out[parent] = {}
+        if parent not in ends:
+            ends[parent] = input_len
+
+        strand = "+" if node.frame > 0 else "-"
+
+        # Check if there are exon coordinates for this node
+        if node_id in intron_coords:
+            # Process each exon
+            exon_coords = adjust_exon_with_introns(splice_gff[0], splice_gff[1], intron_coords[node_id])
+            
+            gff_out[parent][node_id] = []
+            for i, coords in enumerate(exon_coords):
+                col_letter = get_column_letter(i + 1)
+                exon_start = chomp_start + coords[0]
+                exon_end = chomp_start + coords[1]
+                
+                if i == len(exon_coords) - 1:
+                    exon_end += 1
+                
+                gff_out[parent][node_id].append(
+                        (
+                            exon_start, 
+                            node_id, 
+                            f"{parent}\tSapphyre\texon\t{exon_start}\t{exon_end}\t.\t{strand}\t.\tAlias={node_id} Exon {col_letter};Parent={node_id};Note={node.frame};"
+                        )
+                    )
+        else:
+            # If no exon coords, just create a single exon entry
+            exon_start = splice_gff[0] + chomp_start
+            exon_end = splice_gff[1] + chomp_start
+            gff_out[parent][node_id] = [
+                (
+                    exon_start, 
+                    node_id, 
+                    f"{parent}\tSapphyre\texon\t{exon_start}\t{exon_end}\t.\t{strand}\t.\tParent={node_id};Note={node.frame};"
+                )
+            ]
+            
+
+    return gff_out
+
 
 
 def log_excised_consensus(
@@ -1479,7 +1533,7 @@ def log_excised_consensus(
     gff_out = defaultdict(dict)
     gff_coords = {}
     formed_seqs = {}
-    exon_coords = defaultdict(list)
+    intron_coords = defaultdict(list)
     has_exisiting_result = defaultdict(dict)
 
     DNA_CODONS = {
@@ -1693,9 +1747,9 @@ def log_excised_consensus(
                     
                     # Example usage of the helper function for prev_node and node
                     prev_og = process_node(prev_node, prev_kmer, formed_seqs, introns_removals, 
-                                        original_coords, head_to_seq, node_to_ids, exon_coords)
+                                        original_coords, head_to_seq, node_to_ids, intron_coords)
                     node_og = process_node(node, kmer, formed_seqs, introns_removals, 
-                                        original_coords, head_to_seq, node_to_ids, exon_coords)
+                                        original_coords, head_to_seq, node_to_ids, intron_coords)
                         
                     prev_start_index = prev_og.find(prev_kmer)
                         
@@ -1768,81 +1822,13 @@ def log_excised_consensus(
                                 has_exisiting_result[prev_node.header]["Right"] = this_best_splice[1]
                                 has_exisiting_result[node.header]["Left"] = this_best_splice[1]
                                 
+                               
                                 splice_found = True
                                 prev_gff, node_gff = gff
                                 
-                                prev_id = prev_node.id
-                                tup = original_coords.get(prev_id.split("&&")[0].split("_")[0], None)
-                                if tup:
-                                    if prev_node.id in exon_coords:
-                                        parent, chomp_start, _, input_len, _ = tup
-                                        if parent not in ends:
-                                            ends[parent] = input_len
-                                        strand = "+" if prev_node.frame > 0 else "-"
-
-                                        for i, coords in enumerate(exon_coords[prev_node.id]):
-                                            let = get_column_letter(i+1)
-                                            if i == 0:
-                                                prev_start = prev_gff[0] + coords[0] + chomp_start
-                                                prev_end = coords[1] + chomp_start
-                                                gff_out[parent][prev_id] = [(prev_start, prev_id, f"{parent}\tSapphyre\texon\t{prev_start}\t{prev_end}\t.\t{strand}\t.\tAlias={prev_id} Exon {let};Parent={prev_id};Note={prev_node.frame};")]
-                                            elif i != len(coords) - 1:
-                                                prev_start = coords[0] + chomp_start
-                                                prev_end = coords[1] + chomp_start
-                                                gff_out[parent][prev_id].append((prev_start, prev_id, f"{parent}\tSapphyre\texon\t{prev_start}\t{prev_end}\t.\t{strand}\t.\tAlias={prev_id} Exon {let};Parent={prev_id};Note={prev_node.frame};"))
-                                            else:
-                                                prev_start = coords[0] + chomp_start
-                                                prev_end = prev_gff[1] + coords[1] + chomp_start
-                                                gff_out[parent][prev_id].append((prev_start, prev_id, f"{parent}\tSapphyre\texon\t{prev_start}\t{prev_end}\t.\t{strand}\t.\tAlias={prev_id} Exon {let};Parent={prev_id};Note={prev_node.frame};"))
-                                        
-                                    else:
-                                        parent, chomp_start, _, input_len, _ = tup
-                                        
-                                        prev_start = prev_gff[0] + chomp_start
-                                        prev_end = prev_gff[1] + chomp_start
-                                        
-                                        if parent not in ends:
-                                            ends[parent] = input_len
-                                            
-                                        strand = "+" if prev_node.frame > 0 else "-"
-                                        gff_out[parent][prev_id] = [(prev_start, prev_id, f"{parent}\tSapphyre\texon\t{prev_start}\t{prev_end}\t.\t{strand}\t.\tParent={prev_id};Note={prev_node.frame};")]
-                                    
-                                node_id = node.id
-                                tup = original_coords.get(node_id.split("&&")[0].split("_")[0], None)
-                                if tup:
-                                    if node.id in exon_coords:
-                                        parent, chomp_start, _, input_len, _ = tup
-                                        if parent not in ends:
-                                            ends[parent] = input_len
-                                        strand = "+" if node.frame > 0 else "-"
-                                        
-                                        
-                                        for i, coords in enumerate(exon_coords[node.id]):
-                                            let = get_column_letter(i+1)
-                                            if i == 0:
-                                                node_start = node_gff[0] + coords[0] + chomp_start
-                                                node_end = coords[1] + chomp_start
-                                                gff_out[parent][node_id] = [(node_start, node_id, f"{parent}\tSapphyre\texon\t{node_start}\t{node_end}\t.\t{strand}\t.\tAlias={node_id} Exon {let};Parent={node_id};Note={node.frame};")]
-                                            elif i != len(coords):
-                                                node_start = coords[0] + chomp_start
-                                                node_end = coords[1] + chomp_start
-                                                gff_out[parent][node_id].append((node_start, node_id, f"{parent}\tSapphyre\texon\t{node_start}\t{node_end}\t.\t{strand}\t.\tAlias={node_id} Exon {let};Parent={node_id};Note={node.frame};"))
-                                            else:
-                                                node_start = coords[0] + chomp_start
-                                                node_end = node_gff[1] + coords[1] + chomp_start
-                                                gff_out[parent][node_id].append((node_start, node_id, f"{parent}\tSapphyre\texon\t{node_start}\t{node_end}\t.\t{strand}\t.\tAlias={node_id} Exon {let};Parent={node_id};Note={node.frame};"))
-                                        
-                                    else:
-                                        parent, chomp_start, _, input_len, _ = tup
-                                        
-                                        node_start = node_gff[0] + chomp_start
-                                        node_end = node_gff[1] + chomp_start
-                                        
-                                        if parent not in ends:
-                                            ends[parent] = input_len
-                                            
-                                        strand = "+" if node.frame > 0 else "-"
-                                        gff_out[parent][node_id] = [(node_start, node_id, f"{parent}\tSapphyre\texon\t{node_start}\t{node_end}\t.\t{strand}\t.\tParent={node_id};Note={node.frame};")]
+                                get_gff_coords(prev_node, gff_out, original_coords, intron_coords, ends, prev_gff)
+                                get_gff_coords(node, gff_out, original_coords, intron_coords, ends, node_gff)
+                                
                     if True and not splice_found:    
                         scan_log.append(f">{prev_node.header}_orf")
                         # print(prev_start_index, node_end_index)
@@ -1987,7 +1973,7 @@ def move_flagged(to_move, processes):
             pool.starmap(do_move, to_move)
 
 
-def get_args(args, genes, head_to_seq, gene_introns, input_folder, output_folder, compress, no_dupes, original_coords):
+def get_args(args, genes, head_to_seq, gene_introns, input_folder, output_folder, compress, no_dupes, original_coords, cluster_max_distance):
     for gene in genes:
         this_headers = []
         for header, _ in parseFasta(str(Path(input_folder, "aa", gene))):
@@ -2015,6 +2001,7 @@ def get_args(args, genes, head_to_seq, gene_introns, input_folder, output_folder
             this_seqs,
             this_original_coords,
             this_gene_introns,
+            cluster_max_distance,
         )
     
 def get_head_to_seq(nt_db):
