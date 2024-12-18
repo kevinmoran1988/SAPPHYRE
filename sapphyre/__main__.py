@@ -1185,14 +1185,21 @@ def auto(args):
         print()
         print(args.formathelp())
 
+def subcmd_cross_contam(subparser):
+    parser = subparser.add_parser(
+        "cross_contam", help="TODO Cross Contamination filtering script."
+    )
+    parser.add_argument("INPUT", help="Input csv or excel file", type=str)
+    parser.add_argument('-n', '--names', required=True, help="Path to the Excel file containing the subfamily names")
+    parser.set_defaults(func=cross_contam, formathelp=parser.format_help)
 
-def internal(argsobj):
-    from . import internal
+def cross_contam(args):
+    from .tools import cross_contam
 
-    if not internal.main(argsobj):
+    if not cross_contam.main(args):
         print()
-        print(argsobj.formathelp())
-
+        print(args.formathelp())
+        
 def subcmd_taxonomy_filler(subparser):
     parser = subparser.add_parser(
         "taxonomy_filler", help="Fill in missing taxonomy information from NCBI."
