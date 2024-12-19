@@ -347,6 +347,7 @@ def outlier_args(par):
                              help="Percent scaling IQR in upper bound calculation. {DEFAULT: 200}")
     blosum_args.add_argument("-tct", "--true-cluster-threshold", type=int, default=100,
                              help="Largest distance between two IDs to be considered in the same cluster. {DEFAULT: 100}")
+    blosum_args.add_argument("-nk", "--no_kick", action="store_true", help="Disable kicking sequences. DEBUG")
 
     # Hmmfilter-specific arguments
     hmmfilter_args = par.add_argument_group("Hmmfilter-specific arguments - Assembly only!")
