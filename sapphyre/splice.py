@@ -2123,6 +2123,7 @@ def main(args, sub_dir):
 
     clusters_to_gene = []
     cluster_index = 1
+    has_none_clusters = True
     for (glog,
         ghas_ambig,
         ghas_no_resolution,
@@ -2148,6 +2149,8 @@ def main(args, sub_dir):
         gene_alternate_pairs[gene] = this_alt_pairs
         
         for set in cluster_sets: # TODO Instead of just making a tuple of each set make a dict of each id
+            if set is not None:
+                has_none_clusters = False
             clusters_to_gene.append((set, gene, cluster_index))
             cluster_index += 1
         for parent, node_values in gff_result.items():
@@ -2235,10 +2238,17 @@ def main(args, sub_dir):
             new_id = None
             crange = "None"
             
+            # fields = line.split("\t")
+            # start = int(fields[3])
+            # end = int(fields[4])
+            # if end < start:
+            #     print(line)
+            
             for set, gene, index in clusters_to_gene:
                 if set is None:
-                    new_id = f"{gene}_{index}"
-                    break
+                    if has_none_clusters:
+                        new_id = f"{gene}_{index}"
+                        break
                 elif within_distance(node_to_ids(id), set, 0):
                     crange = f"{min(set)}-{max(set)}"
                     new_id = f"{gene}_{index}"
@@ -2251,9 +2261,9 @@ def main(args, sub_dir):
             #     print(f"WARNING: No cluster found for {id}")
                 
             gff_output.append(line+f"ID={new_id};Name={new_id};Description={crange};")
+            
 
-    if gff_output and args.debug >= 1:
-        printv("Writing GFF. Warning, these results are still experimental and may be slightly off", args.verbose)
+    if gff_output:
         with open(path.join(coords_path, "splice.gff"), "w") as fp:
             fp.write("\n".join(gff_output))
 
