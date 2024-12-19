@@ -91,19 +91,12 @@ def main(argsobj):
                         print(argsobj.formathelp())
                         return
                     from_folder = "clusters"
-                    
-                if argsobj.gene_finding_mode == 1:
-                    printv("Detecting and Splicing Ambiguous Regions.", argsobj.verbose)
-                    excise_passed = splice.main(this_args, from_folder)
-                    if not excise_passed:
-                        print()
-                        print(argsobj.formathelp())
-                else:
-                    printv("Using Reference Consensus to Cut Genomic Sequences.", argsobj.verbose)
-                    excise_passed = excise.main(this_args, from_folder)
-                    if not excise_passed:
-                        print()
-                        print(argsobj.formathelp())
+                
+                printv("Detecting and Splicing Ambiguous Regions.", argsobj.verbose)
+                excise_passed = splice.main(this_args, from_folder)
+                if not excise_passed:
+                    print()
+                    print(argsobj.formathelp())
                 from_folder = "excise"
             else:   
                 printv("Detecting and Removing Ambiguous Regions.", argsobj.verbose)
