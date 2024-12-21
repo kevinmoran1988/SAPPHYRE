@@ -560,7 +560,7 @@ def cull_ref_columns(refs: list[str], gap_consensus_threshold: float, min_gap_le
     return output
 
 
-def top_reference_realign(ortho_path, suffix, most_common_taxa, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg, method):
+def top_reference_realign(gfm, ortho_path, suffix, most_common_taxa, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg, method):
     out = []
     gene_path = path.join(ortho_path, gene + suffix) 
     source = parseFasta(gene_path, True)
@@ -570,12 +570,12 @@ def top_reference_realign(ortho_path, suffix, most_common_taxa, target_to_taxon,
     for header, seq in source:
         header = header.split(" ", 1)[0]
         key = f"{gene}|{header}"
-        if not key in valid_variants and not header in valid_variants:
-            continue
-        
         taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
-        if not taxon:
-            continue
+        if not gfm:
+            if not key in valid_variants and not header in valid_variants:
+                continue
+            if not taxon:
+                continue
         
         if not skip_realign:
             seq = seq.replace("-", "")
@@ -594,7 +594,7 @@ def top_reference_realign(ortho_path, suffix, most_common_taxa, target_to_taxon,
             out.append((header, seq))
         current_count += 1
 
-        if current_count == top_ref_arg:
+        if not gfm and current_count == top_ref_arg:
             break
         
     if len(out) == 0:
@@ -1042,7 +1042,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     arguments = []
     for gene in present_genes:
         arguments.append(
-            (ortho_path, suffix, most_common, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.skip_realign, args.top_ref, args.align_method)
+            (gfm, ortho_path, suffix, most_common, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.skip_realign, args.top_ref, args.align_method)
         )
     if post_threads > 1:
         top_ref_result = pool.starmap(top_reference_realign, arguments)
