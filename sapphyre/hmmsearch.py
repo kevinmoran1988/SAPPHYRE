@@ -82,7 +82,7 @@ def get_diamondhits(
     if not present_genes:
         printv("ERROR: No genes found in hits database", 0)
         printv("Please make sure Diamond completed successfully", 0)
-        return None
+        return None, None
     genes_to_process = present_genes.split(",")
 
     gene_based_results = []
@@ -781,6 +781,9 @@ def do_folder(input_folder, args):
     diamond_genes, transcripts_mapped_to = get_diamondhits(
         hits_db
     )
+    
+    if diamond_genes is None:
+        return False
     
     transcripts_mapped_to.reverse()
 
