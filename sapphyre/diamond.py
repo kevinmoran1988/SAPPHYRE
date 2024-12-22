@@ -567,35 +567,38 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxa, target_to_t
     top_chosen = []
     header_set = set()
     ref_to_seq = defaultdict(list)
-    for header, seq in source:
-        header = header.split(" ", 1)[0]
-        key = f"{gene}|{header}"
-        taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
-        if not gfm:
+    if gfm:
+        out = [(header, seq) for header, seq in source]
+    else:
+        for header, seq in source:
+            header = header.split(" ", 1)[0]
+            key = f"{gene}|{header}"
+            taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
             if not key in valid_variants and not header in valid_variants:
                 continue
             if not taxon:
                 continue
         
-        if not skip_realign:
-            seq = seq.replace("-", "")
+            if not skip_realign:
+                seq = seq.replace("-", "")
 
-        ref_to_seq[taxon].append((header, seq))
+            ref_to_seq[taxon].append((header, seq))
 
-    current_count = 0
-    for taxa, _ in most_common_taxa:
-        this_seqs = ref_to_seq[taxa]
-        if not this_seqs:
-            continue
         
-        for header, seq in this_seqs:
-            header_set.add(header)
-            top_chosen.append(taxa)
-            out.append((header, seq))
-        current_count += 1
+        current_count = 0
+        for taxa, _ in most_common_taxa:
+            this_seqs = ref_to_seq[taxa]
+            if not this_seqs:
+                continue
+            
+            for header, seq in this_seqs:
+                header_set.add(header)
+                top_chosen.append(taxa)
+                out.append((header, seq))
+            current_count += 1
 
-        if not gfm and current_count == top_ref_arg:
-            break
+            if current_count == top_ref_arg:
+                break
         
     if len(out) == 0:
         return gene, top_chosen
