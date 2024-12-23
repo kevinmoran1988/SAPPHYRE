@@ -560,7 +560,7 @@ def cull_ref_columns(refs: list[str], gap_consensus_threshold: float, min_gap_le
     return output
 
 
-def top_reference_realign(gfm, ortho_path, suffix, most_common_taxa, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg, method):
+def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg, method):
     out = []
     gene_path = path.join(ortho_path, gene + suffix) 
     source = parseFasta(gene_path, True)
@@ -571,11 +571,13 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxa, target_to_t
         out = []
         for header, seq in source:
             header = header.split(" ", 1)[0]
-            taxon = target_to_taxon.get(header)
+            taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
             if not taxon:
                 continue
             if not skip_realign:
                 seq = seq.replace("-", "")
+            header_set.add(header)
+            top_chosen.append(taxon)
             out.append((header, seq))
     else:
         for header, seq in source:
@@ -594,14 +596,14 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxa, target_to_t
 
         
         current_count = 0
-        for taxa, _ in most_common_taxa:
-            this_seqs = ref_to_seq[taxa]
+        for taxon, _ in most_common_taxon:
+            this_seqs = ref_to_seq[taxon]
             if not this_seqs:
                 continue
             
             for header, seq in this_seqs:
                 header_set.add(header)
-                top_chosen.append(taxa)
+                top_chosen.append(taxon)
                 out.append((header, seq))
             current_count += 1
 
