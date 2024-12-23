@@ -801,11 +801,6 @@ def run_process(args: Namespace, input_path: str) -> bool:
     MINIMUM_HEADERS = 32000
     # Minimum amount of hits to delegate to a process
     MINIMUM_CHUNKSIZE = 5000
-    # Hard coded values for assembly datasets
-    ASSEMBLY_EVALUE = 5
-    ASSEMBLY_MIN_ORF = 15
-    # Default min orf value
-    NORMAL_MIN_ORF = 15
     
     gfm = args.gene_finding_mode > 0
     if gfm:
@@ -899,13 +894,9 @@ def run_process(args: Namespace, input_path: str) -> bool:
     dbis_assembly = nt_db.get("get:isassembly") == "True"
     dbis_genome = nt_db.get("get:isgenome") == "True"
     evalue = args.evalue
-    min_orf = NORMAL_MIN_ORF
     is_assembly_or_genome = dbis_assembly or dbis_genome
-    if is_assembly_or_genome:
-        evalue = ASSEMBLY_EVALUE
-        min_orf = ASSEMBLY_MIN_ORF
 
-    precision = Decimal("5") * Decimal("0.1") ** Decimal(
+    precision = Decimal("0.1") ** Decimal(
         evalue,
     )
 
@@ -959,7 +950,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
             if sensitivity in {"more", "very", "mid", "ultra"}:
                 sensitivity += "-sensitive"
             system(
-                f"diamond blastx -d {diamond_db_path} -q {input_file.name} -o {out_path} --{sensitivity} --masking 0 -e {precision} --compress 1 --outfmt 6 qseqid sseqid qframe evalue bitscore qstart qend sstart send {quiet} --top {top_amount} --min-orf {min_orf} --max-hsps 0 -p {num_threads}",
+                f"diamond blastx -d {diamond_db_path} -q {input_file.name} -o {out_path} --{sensitivity} --masking 0 -e {precision} --compress 1 --outfmt 6 qseqid sseqid qframe evalue bitscore qstart qend sstart send {quiet} --top {top_amount} --min-orf 15 --max-hsps 0 -p {num_threads}",
             )
             if not path.exists(path.join(out_path)) and path.exists(path.join(out_path+".gz")):
                 out_path += ".gz"

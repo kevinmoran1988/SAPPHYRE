@@ -168,8 +168,8 @@ def diamond_args(par):
         "-e",
         "--evalue",
         type=int,
-        default=6,
-        help="Diamond hit evalue threshold. {DEFAULT: 6}",
+        default=5,
+        help="Diamond hit evalue threshold. {DEFAULT: 5}",
     )
     par.add_argument(
         "-t",
