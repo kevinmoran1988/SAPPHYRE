@@ -568,7 +568,15 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxa, target_to_t
     header_set = set()
     ref_to_seq = defaultdict(list)
     if gfm:
-        out = [(header, seq) for header, seq in source]
+        out = []
+        for header, seq in source:
+            header = header.split(" ", 1)[0]
+            taxon = target_to_taxon.get(header)
+            if not taxon:
+                continue
+            if not skip_realign:
+                seq = seq.replace("-", "")
+            out.append((header, seq))
     else:
         for header, seq in source:
             header = header.split(" ", 1)[0]
