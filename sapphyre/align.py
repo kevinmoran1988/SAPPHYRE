@@ -567,7 +567,6 @@ def get_insertions(parent_tmpdir: str, target_dict, ref_path, candidate_headers)
             refs.append((target_dict[header], seq))
         elif header.endswith('.'):
             refs.append((header, seq))
-
     for item in listdir(parent_tmpdir):
         if not item.startswith("part_"):
             continue
@@ -744,69 +743,6 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
                 clusters.append((current_cluster[0][0], current_cluster[0][0], cluster_coverage))
                 
     return clusters
-
-
-def cull_reference_outliers(reference_records: list, debug: int) -> list:
-    """
-    Removes reference sequences which have an unusually large mean
-    blosum distance. Finds the constrained blosum distance between
-    each reference pull any reference with a mean 1.5x higher than
-    the group mean. Returns the remaining references in a list.
-    """
-    needs_to_check = True
-    filtered = []
-    loop = 0
-    while needs_to_check:
-        loop += 1
-        needs_to_check = False
-        distances_by_index = defaultdict(list)
-        all_distances = []
-        indices = {i:find_index_pair(reference_records[i][1], '-') for i in range(len(reference_records))}
-        # generate reference distances
-        for i, ref1 in enumerate(reference_records[:-1]):
-            start1, stop1 = indices[i]
-            for j, ref2 in enumerate(reference_records[i+1:],i+1):
-                start2, stop2 = indices[j]
-                start = max(start1, start2)
-                stop = min(stop1, stop2)
-                # avoid the occasional rust-nan result
-                if start >= stop:
-                    distances_by_index[i].append(1)
-                    distances_by_index[j].append(1)
-                    continue
-                dist = blosum62_distance(ref1[1][start:stop], ref2[1][start:stop]) ** 2
-                distances_by_index[i].append(dist)
-                distances_by_index[j].append(dist)
-                all_distances.append(dist)
-
-        if not all_distances:
-            return list(itertools.chain(*reference_records)), filtered, 0, 0, 0
-
-        total_median = median(all_distances)
-        q3, q1 = percentile(all_distances, [75, 25])
-        iqr = q3 - q1
-        iqr_coeff = 1
-
-        allowable = max(total_median + iqr_coeff * iqr, 0.02)
-
-        # if a record's mean is too high, cull it
-        for index, distances in distances_by_index.items():
-            this_median = median(distances)
-            if this_median > allowable:# or mean > 1:
-                distances_by_index[index] = None
-                filtered.append( (reference_records[index], this_median, "kicked") )
-                needs_to_check = True
-
-            if debug == 2:
-                filtered.append( (reference_records[index], this_median, "") )
-        reference_records = [reference_records[i] for i in range(len(reference_records)) if distances_by_index[i] is not None]
-            # else:
-            #     distances_by_index[index] = mean
-# get all remaining records
-    output = list(itertools.chain(*(reference_records[i] for i in range(len(reference_records)) if distances_by_index[i] is not None)))
-
-    return output, filtered, total_median, allowable, iqr
-
 
 def original_order_sort(order: list, sequences: list) -> list:
     """Accepts a list of headers and a list of Records. Returns a list of
@@ -1119,17 +1055,6 @@ def run_command(args: CmdArgs) -> None:
                     )
                 else:
                     references = list(parseFasta(top_aln_path, has_interleave=True))
-                    references, filtered_refs, ref_total_median, ref_allowable, ref_iqr = cull_reference_outliers(references, args.debug)
-                    references, _ = delete_empty_columns(references)
-                    references = [(references[i], references[i + 1]) for i in range(0, len(references), 2)]
-                    
-                    culled_references = []
-                    if filtered_refs:
-                        culled_references.append(f'{args.gene} total median: {ref_total_median}\n')
-                        culled_references.append(f'{args.gene} threshold: {ref_allowable}\n')
-                        culled_references.append(f'{args.gene} standard deviation: {ref_iqr}\n')
-                        for ref_kick, ref_median, kick in filtered_refs:
-                            culled_references.append(f'{ref_kick[0]},{ref_median},{kick}\n')
                     writeFasta(tmp_aln.name, references)
                     tmp_aln.flush()
                     
