@@ -441,6 +441,9 @@ def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
     
     # aligner = pyfamsa.Aligner(threads=1)
     for hit in hits:
+        if not "*" in hit.aa_sequence:
+            continue
+        
         ref_seq = ref_dict[hit.query]
         # this_aa = hit.aa_sequence
         # profile = profile_create_16(this_aa, blosum62)
