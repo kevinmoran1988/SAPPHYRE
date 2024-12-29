@@ -440,9 +440,8 @@ def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
     intron_coordinates = defaultdict(list)
     
     # aligner = pyfamsa.Aligner(threads=1)
-    for hit in hits:
-        if not "*" in hit.aa_sequence:
-            continue
+    hits_to_check = [hit for hit in hits if "*" in hit.aa_sequence]
+    for hit in hits_to_check:
         
         ref_seq = ref_dict[hit.query]
         # this_aa = hit.aa_sequence
@@ -569,7 +568,7 @@ def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
                         continue
                     
                     phase = (gt_coord) % 3
-                    internal_introns_removed.append(f"{hit.header}\nPhase {phase} ({intron})")
+                    internal_introns_removed.append(f"{hit.header}\n{hit.seq}\nPhase {phase} ({intron})")
                     to_remove_final.update(this_to_remove)
                     break
             
