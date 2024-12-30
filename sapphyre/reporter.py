@@ -658,9 +658,9 @@ def detect_repeat_nucleotides(hits: list[Hit], debug) -> list[Hit]:
                         possible = hit.seq[-size:]
                     else:
                         possible = hit.seq[-(size+offset):-(offset)]
-                        
+
                     repeat_bp = size
-                    for i in range(len(hit.seq) - size - offset, -1, -size):
+                    for i in range(len(hit.seq) - (2 * size) - offset, -1, -size):
                         if hit.seq[i:i+size] == possible:
                             repeat_bp += size
                         else:
