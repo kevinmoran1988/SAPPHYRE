@@ -3,7 +3,7 @@ import os
 from shutil import rmtree
 from wrap_rocks import RocksDB
 from sapphyre import recover
-from . import blosum, excise, splice, hmmfilter, internal, cluster_consensus, read_assembly
+from . import blosum, splice, hmmfilter, internal, cluster_consensus, read_assembly
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import printv
 
@@ -44,7 +44,7 @@ def main(argsobj):
                 "blosum": ("trimmed", blosum.main),
                 "hmmfilter": ("blosum", hmmfilter.main),
                 "clusters": ("blosum", cluster_consensus.main),
-                "splice": ("clusters", excise.main),
+                "splice": ("clusters", splice.main),
                 "assembly": ("blosum", read_assembly.main),
                 "internal": ("excise", internal.main),
                 "recover": ("internal", recover.main),
