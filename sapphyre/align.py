@@ -336,17 +336,6 @@ def generate_tmp_aln(
                         del_columns.add(i)
 
                 references = [(header, "".join([let for i, let in enumerate(seq) if i not in del_columns])) for header, seq in references]
-            else:
-                references, filtered_refs, ref_total_median, ref_allowable, ref_iqr = cull_reference_outliers(references, debug)
-                references, _ = delete_empty_columns(references)
-                references = [(references[i], references[i + 1]) for i in range(0, len(references), 2)]
-                
-                if filtered_refs:
-                    culled_references.append(f'{gene} total median: {ref_total_median}\n')
-                    culled_references.append(f'{gene} threshold: {ref_allowable}\n')
-                    culled_references.append(f'{gene} standard deviation: {ref_iqr}\n')
-                    for ref_kick, ref_median, kick in filtered_refs:
-                        culled_references.append(f'{ref_kick[0]},{ref_median},{kick}\n')
 
             writeFasta(dest.name, references)
     dest.flush()
