@@ -1,3 +1,4 @@
+from itertools import combinations
 import math
 import uuid
 import warnings
@@ -20,13 +21,7 @@ from .timekeeper import TimeKeeper, KeeperMode
 
 
 class Cluster(Struct):
-    ids: list[int]
-    refs: list[str]
-    names: list[str]
-    queries: list[str]
-    scores: list[float]
-    hmm_from: list[int]
-    hmm_to: list[int]
+    hits: list[Hit]
     direction: str
     sign: int
 
@@ -45,6 +40,12 @@ class HmmHit(Struct):
     uid: int|str|None
     seq: str = None
     cluster: int|None = None
+    chomp_start: int = None
+    chomp_end: int = None
+    strand: str = None
+    raw_node: int = None
+    parent: str = None
+
     
 
 def get_score_difference(score_a: float, score_b: float) -> float:
@@ -736,42 +737,56 @@ def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
 
 
 def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f):
-    most_common_query = max(zip(cluster.queries, cluster.scores), key=lambda x: x[1])[0]
-    common_count = len([query for query in cluster.queries if query == most_common_query])
+    hits = sorted(cluster.hits, key=lambda hit: hit.score, reverse=True)
+    most_common_query = hits[0].gene
+    common_count = len([1 for hit in hits if hit.gene == most_common_query])
     most_common_ref = None
+    kicks = []
+    kicked_uids = []
     if common_count < 2:
         most_common_query = None
+        for hit_a, hit_b in combinations(hits, 2):
+            if hit_a.gene == hit_b.gene:
+                continue
+            overlap = get_overlap_amount(hit_a.chomp_start, hit_a.chomp_end, hit_b.chomp_start, hit_b.chomp_end)
+            if overlap > 0:
+                kicks.append((f"{hit_b.node}|{hit_b.frame}", hit_b.gene))
+                kicked_uids.append(hit_b.uid)
     else:
-
-        most_common_ref = Counter([ref for ref, query in zip(cluster.refs, cluster.queries) if query == most_common_query]).most_common(1)[0][0]
+        most_common_ref = Counter([hit.query for hit in hits if hit.gene == most_common_query]).most_common(1)[0][0]
     if f:
         f.write(f"Cluster {idx}:\n")
         f.write("Targets, Queries, Scores, and Coordinates:\n")
-        for target, query, score, hmm_from, hmm_to in zip(
-            cluster.names, cluster.queries, cluster.scores, cluster.hmm_from, cluster.hmm_to
-        ):
-            f.write(f"  - Target Name: {target}, Query Name: {query}, "
-                    f"Score: {score}, HMM From: {hmm_from}, HMM To: {hmm_to}\n")
+        for hit in hits:
+            f.write(f"  - Target Name: {hit.node}|{hit.frame}, Query Name: {hit.gene}, "
+                    f"Score: {hit.score}, HMM From: {hit.hmm_start}, HMM To: {hit.hmm_end}\n")
             
-    rstart = min(cluster.ids)
-    rend = max(cluster.ids) + 1
+    cluster_ids = [hit.node for hit in hits]
+    rstart = min(cluster_ids)
+    rend = max(cluster_ids) + 1
 
     viable_ranges.append((rstart, rend, most_common_query))
             
-    for name in cluster.names:
-        viable_targets[name] = idx, most_common_query, most_common_ref
+    for hit in hits:
+        viable_targets[f"{hit.node}|{hit.frame}"] = idx, most_common_query, most_common_ref
 
     if f:
         discrepancies = [
-            (name, query) for name, query in zip(cluster.names, cluster.queries)
-            if query != most_common_query and most_common_query is not None
+            (f"{hit.node}|{hit.frame}", hit.gene) for hit in hits
+            if hit.gene != most_common_query and most_common_query is not None
         ]
         if discrepancies:
             f.write("Discrepancies:\n")
             for name, query in discrepancies:
                 f.write(f"  - Target Name: {name}, Query Name: {query}, Expected Query Name: {most_common_query}\n")
+        if kicks:
+            f.write("Kicked Hits:\n")
+            for name, query in kicks:
+                f.write(f"  - Target Name: {name}, Query Name: {query}, Kicked due to overlapping coords in different genes with better scoring seq\n")
     if f:
         f.write("\n")
+        
+    return kicked_uids
 
 
 def do_folder(input_folder, args):
@@ -805,8 +820,6 @@ def do_folder(input_folder, args):
             seq_source = temp_source_file.name
         else:
             seq_source = get_head_to_seq(seq_db, seq_db.get("getall:batches").split(","))
-    seq_db.flush()
-    del seq_db
 
     hmm_output_folder = path.join(input_folder, "hmmsearch")
     
@@ -846,11 +859,18 @@ def do_folder(input_folder, args):
     kick_log = ["Gene,Node,Frame"]
     multi_causing_log = ["Gene,Node,Frame,Evalue,Master Gene"]
     header_based_results = defaultdict(list)
-    gene_based_results = {}
+    gene_based_results = defaultdict(list)
     global_cluster_genes = {}
     best_scores = {}
     # MAX_DISTANCE = 30
     printv("Processing results", args.verbose, 1)
+    original_coords = {}
+    if is_genome:
+        raw_data = seq_db.get("getall:original_coords")
+        
+        if raw_data:
+            original_coords = json.decode(raw_data, type = dict[str, tuple[str, int, int, int, int]])
+            
     for batch in all_hits:
         for _ in range(len(batch)):
             gene, hits, clusters_to_genes, logs, klogs, dkicks, bscores = batch.pop(0)
@@ -869,8 +889,20 @@ def do_folder(input_folder, args):
                         continue
                     global_cluster_genes[i] = gene
 
-            gene_based_results[gene] = hits
             for hit in hits:
+                if is_genome:
+                    parent, chomp_start, chomp_end, _, chomp_len = original_coords.get(str(hit.node), (None, None, None, None, None))
+                    hit.parent = parent
+                    hit.raw_node = hit.node
+                    if hit.frame < 0:
+                        hit.strand = "-"
+                        hit.chomp_start = (chomp_len - hit.qend) + chomp_start
+                        hit.chomp_end = (chomp_len - hit.qstart) + chomp_start - 1
+                    else:
+                        hit.strand = "+"
+                        hit.chomp_start = hit.qstart + chomp_start
+                        hit.chomp_end = hit.qend + chomp_start - 1
+                gene_based_results[gene].append(hit)
                 header_based_results[hit.node].append(hit)
             
             log.extend(logs)
@@ -880,7 +912,7 @@ def do_folder(input_folder, args):
     viable_targets = {}
     viable_ranges = []
     cluster_corrections = 0
-    if is_genome:
+    if is_genome:        
         target_clusters = []
         for hits in header_based_results.values():
             hits.sort(key=lambda hit: hit.score, reverse=True)
@@ -903,6 +935,7 @@ def do_folder(input_folder, args):
         cluster_id = 0
         current_cluster = None
         target_clusters.sort(key=lambda x: (x.node, x.hmm_start if x.frame > 0 else -x.hmm_start))
+        cluster_kicks = set()
         for hit in target_clusters:
             sign = hit.frame // abs(hit.frame)
             target_name = f"{hit.node}|{hit.frame}"
@@ -910,16 +943,11 @@ def do_folder(input_folder, args):
             
             if current_cluster is None:
                 current_cluster = Cluster(
-                    ids=[hit.node],
-                    refs=[hit.query],
-                    names=[target_name],
-                    queries=[hit.gene],
-                    scores=[seq_scores],
-                    hmm_from=[hit.hmm_start],
-                    hmm_to=[hit.hmm_end],
+                    hits=[hit],
                     direction='reverse' if sign == -1 else 'forward',
                     sign=sign
                 )
+                cluster_ids = [hit.node]
                 last_cluster_from = hit.hmm_start
                 last_cluster_to = hit.hmm_end
                 continue
@@ -934,41 +962,31 @@ def do_folder(input_folder, args):
                 direction = determine_direction(hit.hmm_start, hit.hmm_end, last_cluster_from, last_cluster_to, current_cluster.direction)
 
             # Check clustering conditions
-            if ((abs(hit.node - min(current_cluster.ids)) <= 100 or abs(hit.node - max(current_cluster.ids)) <= 100)
+            if ((abs(hit.node - min(cluster_ids)) <= 100 or abs(hit.node - max(cluster_ids)) <= 100)
                 and direction is not None):
                 # Update the current cluster
-                current_cluster.ids.append(hit.node)
-                current_cluster.refs.append(hit.query)
-                current_cluster.names.append(target_name)
-                current_cluster.queries.append(hit.gene)
-                current_cluster.scores.append(seq_scores)
-                current_cluster.hmm_from.append(hit.hmm_start)
-                current_cluster.hmm_to.append(hit.hmm_end)
+                current_cluster.hits.append(hit)
                 current_cluster.direction = direction
+                cluster_ids.append(hit.node)
                 last_cluster_from = hit.hmm_start
                 last_cluster_to = hit.hmm_end
             else:
                 # Finalize the current cluster and start a new one
                 cluster_id += 1
-                finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f)
+                cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f))
                 current_cluster = Cluster(
-                    ids=[hit.node],
-                    refs=[hit.query],
-                    names=[target_name],
-                    queries=[hit.gene],
-                    scores=[seq_scores],
-                    hmm_from=[hit.hmm_start],
-                    hmm_to=[hit.hmm_end],
+                    hits=[hit],
                     direction='reverse' if sign == -1 else 'forward',
                     sign=sign
                 )
+                cluster_ids = [hit.node]
                 last_cluster_from = hit.hmm_start
                 last_cluster_to = hit.hmm_end
 
         # Finalize the last cluster if it exists
         if current_cluster:
             cluster_id += 1
-            finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f)
+            cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f))
 
         if f:
             f.close()
@@ -984,6 +1002,8 @@ def do_folder(input_folder, args):
             hits.sort(key=lambda hit: hit.score, reverse=True)
             correct_hmmhit_added = False
             for hit in hits:
+                if hit.uid in cluster_kicks:
+                    continue
                 if hit.hmm_start is None:
                     passed = False
                     for start, end, gene in viable_ranges:
@@ -1013,7 +1033,7 @@ def do_folder(input_folder, args):
                                     assignment_debug.write(f"Removed {hit.gene}|{hit.node}|{hit.frame} in {hit.gene} as {correct_gene} is the correct gene for this cluster\n")
                                 cluster_corrections += 1
                         elif not correct_hmmhit_added:
-                            new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=uuid.uuid4().hex, seq=hit.seq)
+                            new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, chomp_start=hit.chomp_start, chomp_end=hit.chomp_end, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=uuid.uuid4().hex, seq=hit.seq, parent=hit.parent, raw_node=hit.raw_node, strand=hit.strand)
                             new_out.append(new_hit)
                             correct_hmmhit_added = True
                             if assignment_debug:
@@ -1028,6 +1048,8 @@ def do_folder(input_folder, args):
             for hit in hits:
                 gene_based_results[hit.gene].append(hit)
             
+    seq_db.flush()
+    del seq_db
     mlog = ["Gene,Node,Score,Start,End,Reason,Master Gene,Header,Score,Start,End"]
     mkicks = 0
 

@@ -45,15 +45,10 @@ MainArgs = namedtuple(
 
 # Extend hit with new functions
 class Hit(HmmHit):#, frozen=True):
-    raw_node: int = None
     header: str = None
     coords: list[tuple[int, int]] = None
     base_header: str = None
     aa_sequence: str = None
-    parent: str = None
-    strand: str = None
-    chomp_start: int = None
-    chomp_end: int = None
     children: list = []
     raw_children: list = []
     
@@ -82,9 +77,6 @@ def get_hmmresults(
         printv("Please make sure Hmmsearch completed successfully", 0)
         return None
     genes_to_process = list_of_wanted_genes or present_genes.split(",")
-    
-    if is_genome:
-        decoder = json.Decoder(type=list[Hit])
 
     gene_based_results = []
     for gene in genes_to_process:
@@ -95,10 +87,7 @@ def get_hmmresults(
                 0,
             )
             continue
-        if is_genome:
-            gene_based_results.append((gene, decoder.decode(gene_result)))
-        else:
-            gene_based_results.append((gene, gene_result))
+        gene_based_results.append((gene, gene_result))
 
     return gene_based_results
 
@@ -267,6 +256,8 @@ def tag(sequences: list[tuple[str, str]], prepare_dupes: dict[str, dict[str, int
 
 
 def merge_hits(hits: list[Hit], minimum_bp_overlap = 30) -> tuple[list[Hit], list[str]]:
+    if not hits:
+        return [], []
     log = ["Merges for: "+hits[0].gene]
     
     merge_occured = True
@@ -701,7 +692,7 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
     printv(f"Doing output for: {oargs.gene}", oargs.verbose, 2)
 
     # Unpack the hits
-    this_hits = oargs.list_of_hits if oargs.is_genome else json.decode(oargs.list_of_hits, type=list[Hit])
+    this_hits = json.decode(oargs.list_of_hits, type=list[Hit])
     gene_nodes = [hit.node for hit in this_hits]
 
     # Get reference sequences
@@ -875,29 +866,8 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     )
 
     arguments: list[OutputArgs | None] = []
-    original_coords = {}
-    if is_genome:
-        raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
-        
-        if raw_data:
-            original_coords = json.decode(raw_data, type = dict[str, tuple[str, int, int, int, int]])
-        
+ 
     for gene, transcript_hits in transcripts_mapped_to:
-        if transcript_hits:
-            if is_genome:
-                for hit in transcript_hits:
-                    parent, chomp_start, chomp_end, _, chomp_len = original_coords.get(str(hit.node), (None, None, None, None, None))
-                    hit.parent = parent
-                    hit.raw_node = hit.node
-                    if hit.frame < 0:
-                        hit.strand = "-"
-                        hit.chomp_start = (chomp_len - hit.qend) + chomp_start
-                        hit.chomp_end = (chomp_len - hit.qstart) + chomp_start - 1
-                    else:
-                        hit.strand = "+"
-                        hit.chomp_start = hit.qstart + chomp_start
-                        hit.chomp_end = hit.qend + chomp_start - 1
-                    
             arguments.append(
                 (
                     OutputArgs(
@@ -943,6 +913,14 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     gff_output = ["##gff-version\t3"]
     global_merge_log = []
     global_repeats_log = []
+    
+    original_coords = {}
+    if is_genome:
+        raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
+        
+        if raw_data:
+            original_coords = json.decode(raw_data, type = dict[str, tuple[str, int, int, int, int]])
+        
     
     for gene, remove_introns, amount, scores, nodes, gff, merge_log, gene_intron_coordinates, gene_repeats in recovered:
         this_gene_based_intron_removals[gene] = gene_intron_coordinates
