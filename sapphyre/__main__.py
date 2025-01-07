@@ -331,6 +331,7 @@ def outlier_args(par):
 
     # Blosum-specific arguments
     blosum_args = par.add_argument_group("Blosum-specific arguments")
+    blosum_args.add_argument("-sb", "--skip_blosum", action="store_true", help="Skip blosum outlier removal. DEBUG")
     blosum_args.add_argument("-ccp", "--col-cull-percent", type=float, default=0.33,
                              help="Min percent data to keep column in Blosum. {DEFAULT: 0.33}")
     blosum_args.add_argument("-refcp", "--ref-gap-percent", type=float, default=0.5,
@@ -347,7 +348,6 @@ def outlier_args(par):
                              help="Percent scaling IQR in upper bound calculation. {DEFAULT: 200}")
     blosum_args.add_argument("-tct", "--true-cluster-threshold", type=int, default=100,
                              help="Largest distance between two IDs to be considered in the same cluster. {DEFAULT: 100}")
-    blosum_args.add_argument("-nk", "--no_kick", action="store_true", help="Disable kicking sequences. DEBUG")
 
     # Hmmfilter-specific arguments
     hmmfilter_args = par.add_argument_group("Hmmfilter-specific arguments - Assembly only!")

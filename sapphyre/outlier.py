@@ -63,13 +63,14 @@ def main(argsobj):
             else:
                 from_folder = "trimmed"
 
-            printv("Blosum62 Outlier Removal.", argsobj.verbose)
-            blosum_passed = blosum.main(this_args, is_genome, from_folder)
-            if not blosum_passed:
-                print()
-                print(argsobj.formathelp())
-                return
-            from_folder = "blosum"
+            if not argsobj.skip_blosum:
+                printv("Blosum62 Outlier Removal.", argsobj.verbose)
+                blosum_passed = blosum.main(this_args, is_genome, from_folder)
+                if not blosum_passed:
+                    print()
+                    print(argsobj.formathelp())
+                    return
+                from_folder = "blosum"
             
             if argsobj.gene_finding_mode == 2:
                 continue

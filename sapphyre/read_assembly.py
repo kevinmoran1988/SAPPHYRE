@@ -649,9 +649,17 @@ def main(args, sub_dir):
     timer = TimeKeeper(KeeperMode.DIRECT)
     
     folder = args.INPUT
-    input_folder = Path(folder, "outlier", sub_dir)
-    if not input_folder.exists():
-        input_folder = Path(folder, sub_dir)
+    
+    if sub_dir == "align":
+        aa_input = Path(folder, "align")
+        nt_input = Path(folder, "nt_aligned")
+    else:
+        if sub_dir == "trimmed":
+            input_folder = Path(folder, sub_dir)
+        else:
+            input_folder = Path(folder, "outlier", sub_dir)
+        aa_input = input_folder.joinpath("aa")
+        nt_input = input_folder.joinpath("nt")
 
     printv(f"Processing: {folder}", args.verbose)
 
@@ -664,8 +672,7 @@ def main(args, sub_dir):
         makedirs(str(aa_output), exist_ok=True)
         makedirs(str(nt_output), exist_ok=True)
 
-    aa_input = input_folder.joinpath("aa")
-    nt_input = input_folder.joinpath("nt")
+    
 
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 

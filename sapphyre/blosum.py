@@ -625,7 +625,6 @@ def main_process(
     top_refs: set,
     passing_rescue_percent: float,
     rescue_consensus_percent: float,
-    no_kick: bool,
 ):
     file_input = args_input
     filename = path.basename(file_input)
@@ -771,16 +770,6 @@ def main_process(
     # else:
 
     to_be_excluded = {candidate.id for candidate in failing}
-    
-    if no_kick:
-        to_be_excluded = set()
-        regulars = []
-        for ref in reference_records:
-            regulars.append(ref.id)
-            regulars.append(ref.raw)
-        for candidate in candidate_records:
-            regulars.append(candidate.id)
-            regulars.append(candidate.raw)  
 
     if passing:  # If candidate added to fasta
         write2Line2Fasta(aa_output, regulars, compress)
@@ -907,7 +896,6 @@ def do_folder(folder, args, is_genome, gene_source):
                     top_refs,
                     args.rescue_passing_cluster,
                     args.rescue_consensus_percent,
-                    args.no_kick,
                 ),
             )
 
@@ -937,7 +925,6 @@ def do_folder(folder, args, is_genome, gene_source):
                     top_refs,
                     args.rescue_passing_cluster,
                     args.rescue_consensus_percent,
-                    args.no_kick,
                 ),
             )
     if args.debug:

@@ -1153,7 +1153,8 @@ def get_gff_coords(node, gff_out, original_coords, intron_coords, ends, splice_g
 def log_excised_consensus(
     verbose: int,
     gene: str,
-    input_path: Path,
+    aa_input_path: Path,
+    nt_input_path: Path,
     output_path: Path,
     compress_intermediates: bool,
     excise_consensus,
@@ -1197,11 +1198,13 @@ def log_excised_consensus(
     this_rescues = []
     rescue_jank_log = set()
 
-    aa_in = input_path.joinpath("aa", gene)
+    aa_in = aa_input_path.joinpath(gene)
     aa_out = output_path.joinpath("aa", gene)
 
-    nt_in = input_path.joinpath("nt", gene.replace(".aa.", ".nt."))
+    nt_in = nt_input_path.joinpath(gene.replace(".aa.", ".nt."))
     nt_out = output_path.joinpath("nt", gene.replace(".aa.", ".nt."))
+
+    print(aa_in, nt_in)
 
     x_positions = defaultdict(set)
 
@@ -1973,10 +1976,10 @@ def move_flagged(to_move, processes):
             pool.starmap(do_move, to_move)
 
 
-def get_args(args, genes, head_to_seq, gene_introns, input_folder, output_folder, compress, no_dupes, original_coords, cluster_max_distance):
+def get_args(args, genes, head_to_seq, gene_introns, aa_input_path, nt_input_path, output_folder, compress, no_dupes, original_coords, cluster_max_distance):
     for gene in genes:
         this_headers = []
-        for header, _ in parseFasta(str(Path(input_folder, "aa", gene))):
+        for header, _ in parseFasta(str(Path(aa_input_path, gene))):
             if header.endswith("."):
                 continue
             this_headers.extend(
@@ -1990,7 +1993,8 @@ def get_args(args, genes, head_to_seq, gene_introns, input_folder, output_folder
         yield (
             args.verbose,
             gene,
-            input_folder,
+            aa_input_path,
+            nt_input_path,
             output_folder,
             compress,
             args.excise_consensus,
@@ -2044,9 +2048,16 @@ def main(args, sub_dir):
             )
 
     folder = args.INPUT
-    input_folder = Path(folder, "outlier", sub_dir)
-    if not input_folder.exists():
-        input_folder = Path(folder, sub_dir)
+    if sub_dir == "align":
+        aa_input_path = Path(folder, "align")
+        nt_input_path = Path(folder, "nt_aligned")
+    else:
+        if sub_dir == "trimmed":
+            input_folder = Path(folder, sub_dir)
+        else:
+            input_folder = Path(folder, "outlier", sub_dir)
+        aa_input_path = Path(input_folder, "aa")
+        nt_input_path = Path(input_folder, "nt")
 
     output_folder = Path(folder, "outlier", "excise")
 
@@ -2057,7 +2068,7 @@ def main(args, sub_dir):
         makedirs(str(output_aa_folder), exist_ok=True)
         makedirs(str(output_nt_folder), exist_ok=True)
 
-    aa_input = input_folder.joinpath("aa")
+    
 
     rocksdb_path = path.join(folder, "rocksdb", "sequences", "nt")
     nt_db = RocksDB(rocksdb_path)
@@ -2076,7 +2087,7 @@ def main(args, sub_dir):
 
     head_to_seq = get_head_to_seq(nt_db)
 
-    genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
+    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta]
     log_path = Path(output_folder, "excise_regions.txt")
     scan_log_path = Path(output_folder, "gt_ag_scan.txt")
     combo_log_path = Path(output_folder, "combo_log.txt")
@@ -2085,7 +2096,7 @@ def main(args, sub_dir):
     gene_log_path = Path(output_folder, "excise_genes.txt")
     new_rescue_path = Path(output_folder, "new_rescues.txt")
     coords_path = Path(folder, "coords")
-    arguments = get_args(args, genes, head_to_seq, introns, input_folder, output_folder, args.compress, args.no_dupes, original_coords, args.cluster_max_distance)
+    arguments = get_args(args, genes, head_to_seq, introns, aa_input_path, nt_input_path, output_folder, args.compress, args.no_dupes, original_coords, args.cluster_max_distance)
     if args.processes > 1:
         with Pool(args.processes) as pool:
             results = pool.starmap(log_excised_consensus, arguments)

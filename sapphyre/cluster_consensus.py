@@ -240,10 +240,17 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
 
 def do_folder(args, folder: str, from_folder: str):
     arguments = []
-    gene_input_path = path.join(folder, "outlier", from_folder)
-
-    aa_gene_input_path = path.join(gene_input_path, "aa")
-    nt_gene_input_path = path.join(gene_input_path, "nt")
+    
+    if from_folder == "align":
+        aa_gene_input_path = path.join(folder, "align")
+        nt_gene_input_path = path.join(folder, "nt_aligned")
+    else:
+        if from_folder == "trimmed":
+            gene_input_path = path.join(folder, from_folder)
+        else:
+            gene_input_path = path.join(folder, "outlier", from_folder)
+        aa_gene_input_path = path.join(gene_input_path, "aa")
+        nt_gene_input_path = path.join(gene_input_path, "nt")
 
     gene_output_path = path.join(folder, "outlier", "clusters")
 

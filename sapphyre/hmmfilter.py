@@ -544,8 +544,16 @@ def do_folder(args: HmmfilterArgs, input_path: str):
         gene_scores = json.decode(nt_db.get("getall:hmm_gene_scores"), type=dict[str, dict[str, float]])
         del nt_db
 
-    nt_input_path = path.join(input_path, "outlier", args.from_folder, "nt")
-    aa_input_path = path.join(input_path, "outlier", args.from_folder, "aa")
+    if args.from_folder == "align":
+        aa_input_path = path.join(input_path, "align")
+        nt_input_path = path.join(input_path, "nt_aligned")
+    else:
+        if args.from_folder == "trimmed":
+            input_folder = path.join(input_path, args.from_folder)
+        else:
+            input_folder = path.join(input_path, "outlier", args.from_folder)
+        nt_input_path = path.join(input_folder, "nt")
+        aa_input_path = path.join(input_folder, "aa")
 
     # Process NT
     genes = [
