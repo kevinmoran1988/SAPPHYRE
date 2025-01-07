@@ -942,10 +942,10 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
                 if len(coords) > 1:
                     for i, (act_start, act_end) in enumerate(coords, 1):
                         let = get_column_letter(i)
-                        parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node} Exon {let};Parent={node};Note={frame};"))
+                        parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node} Exon {let};Note={frame};"))
                 else:
                     act_start, act_end = coords[0]
-                    parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tParent={node};Note={frame};"))
+                    parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node};Note={frame};"))
                     
         
             if out_data:

@@ -2199,8 +2199,8 @@ def main(args, sub_dir):
                 
                 fields = line[-1].split(";")
                 for field in fields:
-                    if field.startswith("Parent="):
-                        id = field.split("=")[1]
+                    if field.startswith("Name="):
+                        id = field.split("=")[1].split(" ")[0]
                         break
                 
                 if not parent in parent_gff_output:
