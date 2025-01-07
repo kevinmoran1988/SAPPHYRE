@@ -101,8 +101,13 @@ def get_gene_variants(rocks_hits_db: RocksDB) -> dict[str, list[str]]:
     Returns:
         dict: Dictionary of gene to corresponding target variants
     """
+    variants_data = rocks_hits_db.get("getall:target_variants")
+    if variants_data is None:
+        printv("ERROR: No target variants found in hits database", 0)
+        printv("Please make sure diamond completed successfully.", 0)
+
     return json.decode(
-        rocks_hits_db.get("getall:target_variants"),
+        variants_data,
         type=dict[str, list[str]],
     )
 
@@ -116,8 +121,14 @@ def get_toprefs(rocks_nt_db: RocksDB) -> list[str]:
     Returns:
         list: List of top references
     """
+    
+    ref_data = rocks_nt_db.get("getall:valid_refs")
+    if ref_data is None:
+        printv("ERROR: No valid references found in nt database", 0)
+        printv("Please make sure diamond completed successfully.", 0)
+    
     return (
-        json.decode(rocks_nt_db.get("getall:valid_refs"), type=dict[str, list]),
+        json.decode(ref_data, type=dict[str, list]),
         rocks_nt_db.get("get:isassembly") == "True",
         rocks_nt_db.get("get:isgenome") == "True",
     )
@@ -153,8 +164,13 @@ def get_core_sequences(
     Returns:
         tuple: Tuple of core AA and NT sequences
     """
+    core_data = orthoset_db.get(f"getcore:{gene}")
+    if core_data is None:
+        printv(f"ERROR: No references sequences found for {gene}.", 0)
+        printv("Please make sure the orthoset database is correct.", 0)
+
     core_seqs = json.decode(
-        orthoset_db.get(f"getcore:{gene}"),
+        core_data,
         type=dict[str, list[tuple[str, str, str]]],
     )
     return core_seqs["aa"]#, core_seqs["nt"]
