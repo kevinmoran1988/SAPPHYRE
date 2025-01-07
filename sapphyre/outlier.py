@@ -29,8 +29,6 @@ def main(argsobj):
                 "ERROR: All folders passed as argument must exists.", argsobj.verbose, 0
             )
             return
-
-        rmtree(os.path.join(folder, "outlier"), ignore_errors=True)
         
         this_args = vars(argsobj)
         this_args["INPUT"] = folder
@@ -40,11 +38,12 @@ def main(argsobj):
         
         if argsobj.solo:
             script_name = argsobj.solo.lower()
+            printv(f"Processing: {folder}\nRunning {argsobj.solo} in isolation.", argsobj.verbose)
             default_path = {
-                "blosum": ("trimmed", blosum.main),
+                "blosum": ("align" if argsobj.gene_finding_mode == 2 else "trimmed", blosum.main),
                 "hmmfilter": ("blosum", hmmfilter.main),
                 "clusters": ("blosum", cluster_consensus.main),
-                "splice": ("clusters", splice.main),
+                "splice": ("blosum" if argsobj.gene_finding_mode else "clusters", splice.main),
                 "assembly": ("blosum", read_assembly.main),
                 "internal": ("excise", internal.main),
                 "recover": ("internal", recover.main),
