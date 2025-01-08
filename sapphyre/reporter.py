@@ -61,7 +61,7 @@ class Hit(HmmHit):#, frozen=True):
 def get_hmmresults(
     rocks_hits_db: RocksDB,
     list_of_wanted_genes: list,
-    is_genome,
+    verbose,
 ) -> dict[str, list[Hit]]:
     """Returns a dictionary of gene to corresponding hits.
 
@@ -74,8 +74,8 @@ def get_hmmresults(
     """
     present_genes = rocks_hits_db.get("getall:presentgenes")
     if not present_genes:
-        printv("ERROR: No genes found in hits database", 0)
-        printv("Please make sure Hmmsearch completed successfully", 0)
+        printv("ERROR: No genes found in hits database", verbose, 0)
+        printv("Please make sure Hmmsearch completed successfully", verbose, 0)
         return None
     genes_to_process = list_of_wanted_genes or present_genes.split(",")
 
@@ -93,7 +93,7 @@ def get_hmmresults(
     return gene_based_results
 
 
-def get_gene_variants(rocks_hits_db: RocksDB) -> dict[str, list[str]]:
+def get_gene_variants(rocks_hits_db: RocksDB, verbose) -> dict[str, list[str]]:
     """Grabs the target variants from the hits database.
 
     Args:
@@ -104,8 +104,8 @@ def get_gene_variants(rocks_hits_db: RocksDB) -> dict[str, list[str]]:
     """
     variants_data = rocks_hits_db.get("getall:target_variants")
     if variants_data is None:
-        printv("ERROR: No target variants found in hits database", 0)
-        printv("Please make sure diamond completed successfully.", 0)
+        printv("ERROR: No target variants found in hits database", verbose, 0)
+        printv("Please make sure diamond completed successfully.", verbose, 0)
 
     return json.decode(
         variants_data,
@@ -113,7 +113,7 @@ def get_gene_variants(rocks_hits_db: RocksDB) -> dict[str, list[str]]:
     )
 
 
-def get_toprefs(rocks_nt_db: RocksDB) -> list[str]:
+def get_toprefs(rocks_nt_db: RocksDB, verbose) -> list[str]:
     """Grabs the top references from the nt database.
 
     Args:
@@ -125,8 +125,8 @@ def get_toprefs(rocks_nt_db: RocksDB) -> list[str]:
     
     ref_data = rocks_nt_db.get("getall:valid_refs")
     if ref_data is None:
-        printv("ERROR: No valid references found in nt database", 0)
-        printv("Please make sure diamond completed successfully.", 0)
+        printv("ERROR: No valid references found in nt database", verbose ,0)
+        printv("Please make sure diamond completed successfully.", verbose ,0)
     
     return (
         json.decode(ref_data, type=dict[str, list]),
@@ -135,7 +135,7 @@ def get_toprefs(rocks_nt_db: RocksDB) -> list[str]:
     )
 
 
-def translate_cdna(cdna_seq, translate_table):
+def translate_cdna(cdna_seq, translate_table, verbose = 1):
     """Translates Nucleotide sequence to Amino Acid sequence.
 
     Args:
@@ -145,7 +145,7 @@ def translate_cdna(cdna_seq, translate_table):
         str: Amino Acid sequence
     """
     if len(cdna_seq) % 3 != 0:
-        printv("WARNING: NT Sequence length is not divisable by 3", 0)
+        printv("WARNING: NT Sequence length is not divisable by 3", verbose ,0)
 
     # try:
     #     return translate(cdna_seq)
@@ -155,6 +155,7 @@ def translate_cdna(cdna_seq, translate_table):
 def get_core_sequences(
     gene: str,
     orthoset_db: RocksDB,
+    verbose,
 ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
     """Returns the core reference sequences for a given gene.
 
@@ -167,8 +168,8 @@ def get_core_sequences(
     """
     core_data = orthoset_db.get(f"getcore:{gene}")
     if core_data is None:
-        printv(f"ERROR: No references sequences found for {gene}.", 0)
-        printv("Please make sure the orthoset database is correct.", 0)
+        printv(f"ERROR: No references sequences found for {gene}.", verbose, 0)
+        printv("Please make sure the orthoset database is correct.", verbose, 0)
 
     core_seqs = json.decode(
         core_data,
@@ -721,6 +722,7 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
     core_sequences = get_core_sequences(
         oargs.gene,
         rocky.get_rock("rocks_orthoset_db"),
+        oargs.verbose,
     )
    
     this_aa_path = path.join(oargs.aa_out_path, oargs.gene + ".aa.fa")
@@ -853,12 +855,12 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         args.verbose,
     )
     
-    top_refs, is_assembly, is_genome = get_toprefs(rocky.get_rock("rocks_nt_db"))
+    top_refs, is_assembly, is_genome = get_toprefs(rocky.get_rock("rocks_nt_db"), args.verbose)
 
     transcripts_mapped_to = get_hmmresults(
         rocky.get_rock("rocks_hits_db"),
         list_of_wanted_genes,
-        is_genome,
+        args.verbose,
     )
 
     printv(
@@ -866,7 +868,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         args.verbose,
     )
 
-    target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"))
+    target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
     gene_dupes = get_prepare_dupes(rocky.get_rock("rocks_nt_db"))
 
     coords_path = None
