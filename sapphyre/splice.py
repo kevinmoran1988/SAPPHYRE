@@ -1204,8 +1204,6 @@ def log_excised_consensus(
     nt_in = nt_input_path.joinpath(gene.replace(".aa.", ".nt."))
     nt_out = output_path.joinpath("nt", gene.replace(".aa.", ".nt."))
 
-    print(aa_in, nt_in)
-
     x_positions = defaultdict(set)
 
     bp_count = lambda x: len(x) - x.count("-")
