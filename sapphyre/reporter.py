@@ -39,6 +39,7 @@ MainArgs = namedtuple(
         "gene_list_file",
         "keep_output",
         "table",
+        "gfm",
     ],
 )
 
@@ -245,6 +246,7 @@ OutputArgs = namedtuple(
         "is_assembly_or_genome",
         "is_genome",
         "table",
+        "gfm",
     ],
 )
 
@@ -755,7 +757,8 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
         else:
             debug_fp = None
             
-        removed_introns, intron_coordinates = pairwise_sequences(this_hits, debug_fp, core_sequences)
+        if not oargs.gfm:
+            removed_introns, intron_coordinates = pairwise_sequences(this_hits, debug_fp, core_sequences)
         
         translate_sequences(this_hits, table)
         
@@ -907,6 +910,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
                         is_assembly or is_genome,
                         is_genome,
                         args.table,
+                        args.gfm,
                     ),
                 ),
             )

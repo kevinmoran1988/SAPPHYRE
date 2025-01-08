@@ -300,7 +300,8 @@ def reporter(args):
         args.minimum_bp,
         args.gene_list_file,
         args.keep_output,
-        args.table
+        args.table,
+        args.gene_finding_mode,
     )
     if not reporter.main(mainargs):
         print(args.formathelp())
