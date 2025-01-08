@@ -622,9 +622,13 @@ def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
     return internal_introns_removed, intron_coordinates
 
 
-def detect_repeat_nucleotides(hits: list[Hit], debug) -> list[Hit]:
+def detect_repeat_nucleotides(hits: list[Hit], debug, verbose) -> list[Hit]:
     repeats_removed = []
     for hit in hits:
+        if hit.chomp_start is None:
+            printv(f"ERROR: Coordinates for {hit.header} are not found", verbose, 0)
+            printv(f"Please make sure hmmsearch ran successfully.", verbose, 0)
+            exit(1)
         if debug:
             before = hit.seq
             before_coords = (hit.chomp_start, hit.chomp_end)
@@ -734,7 +738,7 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
     repeats_removed = []
     intron_coordinates = {}
     if oargs.is_genome or False: # Set False to disable
-        this_hits, repeats_removed = detect_repeat_nucleotides(this_hits, oargs.debug)
+        this_hits, repeats_removed = detect_repeat_nucleotides(this_hits, oargs.debug, oargs.verbose)
         this_hits = check_minimum_bp(this_hits, oargs.minimum_bp)
         this_hits, merge_log = merge_hits(this_hits)
         for hit in this_hits:

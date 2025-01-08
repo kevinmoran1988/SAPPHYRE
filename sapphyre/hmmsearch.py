@@ -40,11 +40,11 @@ class HmmHit(Struct):
     uid: int|str|None
     seq: str = None
     cluster: int|None = None
-    chomp_start: int = None
-    chomp_end: int = None
-    strand: str = None
-    raw_node: int = None
-    parent: str = None
+    chomp_start: int|None = None
+    chomp_end: int|None = None
+    strand: str|None = None
+    raw_node: int|None = None
+    parent: str|None = None
 
     
 
