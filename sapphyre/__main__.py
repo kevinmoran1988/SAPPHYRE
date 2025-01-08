@@ -515,6 +515,13 @@ def combine_args(par):
         required=True,
         help="Target directory for merged output. (Example: MergedGenes)",
     )
+    par.add_argument(
+        "-b",
+        "--blacklist",
+        type=str,
+        default=None,
+        help="Path to blacklist file.",
+    )
 
 def Combine(args):
     from . import combine

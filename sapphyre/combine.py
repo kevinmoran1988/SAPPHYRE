@@ -41,6 +41,12 @@ def write_gene(path, gene_sequences, extension, compress):
 def main(args):
     main_keeper = TimeKeeper(KeeperMode.DIRECT)
     inputs = [Path(i) for i in args.INPUT]
+    
+    blacklist = set()
+    if args.blacklist:
+        with open(args.blacklist) as f:
+            for line in f:
+                blacklist.add(line.strip().lower().replace(".fa",""))
 
     aa_out = {}
     nt_out = {}
@@ -54,6 +60,9 @@ def main(args):
     for item in inputs:
         printv(f"Merging directory: {item}", args.verbose, 0)
         for taxa in item.iterdir():
+            if taxa.name.lower().replace(".fa","") in blacklist:
+                printv(f"Skipping {taxa.name} due to blacklist.", args.verbose, 0)
+                continue
             if args.gene_finding_mode == 2:
                 aa_path = Path(taxa, "outlier", "blosum", "aa")
                 nt_path = Path(taxa, "outlier", "blosum", "nt")
