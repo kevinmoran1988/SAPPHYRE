@@ -1335,9 +1335,10 @@ def main():
     parser.add_argument(
         "-gfm",
         "--gene_finding_mode",
-        type=int,
-        default=0,
-        help="Alternative logic for gene finding mode. 0 - Normal, 1 - Alternative, 2 - Map Mode",
+        type=str,
+        default="normal",
+        choices=["normal", "multi", "map"],
+        help="Alternative logic for gene finding mode",
     )
     parser.add_argument(
         "-t",

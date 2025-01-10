@@ -40,10 +40,10 @@ def main(argsobj):
             script_name = argsobj.solo.lower()
             printv(f"Processing: {folder}\nRunning {argsobj.solo} in isolation.", argsobj.verbose)
             default_path = {
-                "blosum": ("align" if argsobj.gene_finding_mode == 2 else "trimmed", blosum.main),
+                "blosum": ("align" if argsobj.gene_finding_mode == "map" else "trimmed", blosum.main),
                 "hmmfilter": ("blosum", hmmfilter.main),
                 "clusters": ("blosum", cluster_consensus.main),
-                "splice": ("blosum" if argsobj.gene_finding_mode else "clusters", splice.main),
+                "splice": ("blosum" if argsobj.gene_finding_mode != "normal" else "clusters", splice.main),
                 "assembly": ("blosum", read_assembly.main),
                 "internal": ("excise", internal.main),
                 "recover": ("internal", recover.main),
@@ -58,7 +58,7 @@ def main(argsobj):
         else:
             printv(f"Processing: {folder}", argsobj.verbose)
             rmtree(os.path.join(folder, "outlier"), ignore_errors=True)
-            if argsobj.gene_finding_mode == 2:
+            if argsobj.gene_finding_mode == "map":
                 from_folder = "align"
             else:
                 from_folder = "trimmed"
@@ -72,7 +72,7 @@ def main(argsobj):
                     return
                 from_folder = "blosum"
             
-            if argsobj.gene_finding_mode == 2:
+            if argsobj.gene_finding_mode == "map":
                 continue
 
             if is_assembly:
@@ -84,7 +84,7 @@ def main(argsobj):
                 from_folder = "hmmfilter"    
 
             elif is_genome:
-                if not argsobj.gene_finding_mode:
+                if argsobj.gene_finding_mode == "Normal":
                     printv("Filtering Clusters.", argsobj.verbose)
                     if not cluster_consensus.main(this_args, from_folder):
                         print()

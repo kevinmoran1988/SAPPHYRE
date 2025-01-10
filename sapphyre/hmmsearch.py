@@ -808,7 +808,7 @@ def do_folder(input_folder, args):
     is_genome = seq_db.get("get:isgenome")
     is_genome = is_genome == "True"
     is_full = is_genome or args.full
-    gfm = args.gene_finding_mode == 2
+    gfm = args.gene_finding_mode == "map"
     if is_full:
         temp_source_file = None
         if args.processes > 1:

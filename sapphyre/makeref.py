@@ -1416,11 +1416,12 @@ def main(args):
     if not inputs:
         inputs = [(input_file, nt_input)]
 
+    gfm = args.gene_finding_mode != "normal"
     for input_file, nt_input in inputs:
         printv(f"Reading files from {input_file}", verbosity)
         if input_file.split(".")[-1] == "fa" and os.path.isfile(input_file):
             printv("Input Detected: Single fasta", verbosity)
-            subset = generate_subset([input_file], kick, args.skip_multi_headers, args.gene_finding_mode)
+            subset = generate_subset([input_file], kick, args.skip_multi_headers, gfm)
             this_set.absorb(subset)
 
         elif input_file.split(".")[-1] in {

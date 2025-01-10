@@ -29,7 +29,7 @@ def get_args(arg_function):
 
 
 def main(args):
-    gfm = args.gene_finding_mode == 2
+    gfm = args.gene_finding_mode == "map"
     default_config = {
         "prepare": get_args(prepare_args),
         "diamond": get_args(diamond_args),

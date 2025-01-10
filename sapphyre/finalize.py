@@ -560,7 +560,7 @@ def process_folder(args, input_path):
             generate_names = True
 
     id_generation = None    
-    if args.gene_finding_mode == 1:
+    if args.gene_finding_mode == "multi":
         id_generation = defaultdict(dict)
         id_counter = defaultdict(dict)
         for aa_file in aa_folder.glob("*.fa*"):
@@ -608,7 +608,7 @@ def process_folder(args, input_path):
             args.replace_internals,
             args.root,
             id_generation[gene] if id_generation is not None else None,
-            args.gene_finding_mode == 1,
+            args.gene_finding_mode == "multi",
             args.max_ambiguities if args.max_ambiguities <= 1 else args.max_ambiguities / 100,
         )
         arguments.append((this_config,))

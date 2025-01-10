@@ -63,7 +63,7 @@ def main(args):
             if taxa.name.lower().replace(".fa","") in blacklist:
                 printv(f"Skipping {taxa.name} due to blacklist.", args.verbose, 0)
                 continue
-            if args.gene_finding_mode == 2:
+            if args.gene_finding_mode == "map":
                 aa_path = Path(taxa, "outlier", "blosum", "aa")
                 nt_path = Path(taxa, "outlier", "blosum", "nt")
             else:

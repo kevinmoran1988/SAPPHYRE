@@ -759,7 +759,7 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
         else:
             debug_fp = None
             
-        if not oargs.gene_finding_mode:
+        if oargs.gene_finding_mode != "normal":
             removed_introns, intron_coordinates = pairwise_sequences(this_hits, debug_fp, core_sequences)
         
         translate_sequences(this_hits, table)

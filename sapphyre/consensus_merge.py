@@ -531,7 +531,7 @@ class do_gene():
         return raw_gene, move_log, cluster_coords
 
 def do_folder(input_folder, args):
-    alternative_gene_finding_mode = args.gene_finding_mode == 1
+    alternative_gene_finding_mode = args.gene_finding_mode == "map"
     print("Processing:", input_folder)
     for p_folder in ["internal", "excise", "clusters", "hmmfilter", "blosum"]:
         p_path = path.join(input_folder, "outlier", p_folder)
@@ -552,7 +552,7 @@ def do_folder(input_folder, args):
     alternate_affected = {}
     alternate_sites = {}
     alternate_pairs = {}
-    if is_genome and alternative_gene_finding_mode == 1:
+    if is_genome and alternative_gene_finding_mode:
         try:
             alternate_affected_raw = rocksdb_db.get_bytes("get:alternate_affected")
         except:

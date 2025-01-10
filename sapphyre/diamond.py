@@ -85,7 +85,7 @@ class ConvertArgs(Struct, frozen=True):
     gene: str
     clusters: list[tuple[int, int]]
     evalue: float
-    gfm: int
+    gfm: str
 
 
 class ConvertReturn(Struct, frozen=True):
@@ -311,7 +311,7 @@ def convert_and_cull(this_args: ConvertArgs) -> ConvertReturn:
     """
     output = []
     for hit in this_args.hits:
-        if this_args.gfm == 1:
+        if this_args.gfm == "multi":
             if hit.evalue > this_args.evalue:
                 has_cluster = False
                 for cluster in this_args.clusters:
@@ -510,7 +510,7 @@ def count_taxa(df, gfm, genome_score_filter, is_assembly_or_genome):
     print("Average length: ", average_length)
 
     # Apply score filters
-    if gfm:
+    if gfm != "normal":
         filtered_df = df
     elif is_assembly_or_genome and genome_score_filter:
         filtered_df = df[df["score"] > genome_score_filter]
@@ -579,7 +579,7 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_
     top_chosen = []
     header_set = set()
     ref_to_seq = defaultdict(list)
-    if gfm:
+    if gfm != "normal":
         out = []
         for header, seq in source:
             header = header.split(" ", 1)[0]
@@ -756,7 +756,7 @@ def get_valid_variants(df, gfm, target_to_taxon):
         if taxon not in gene_to_taxons[gene]:
             gene_to_taxons[gene].add(taxon)
         else:
-            if not gfm:
+            if gfm == "normal":
                 genes_to_check_variants.add(gene)  # Gene needs variant checking
         gene_targets[gene].append((taxon, target))
 
@@ -815,7 +815,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     MINIMUM_CHUNKSIZE = 5000
     
     gfm = args.gene_finding_mode
-    if gfm:
+    if gfm != "normal":
         print("Gene finding mode is enabled. Skipping top reference filters.")
         args.genome_score_filter = 0.0
         args.top_ref = -1
@@ -1077,7 +1077,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
         f"Wrote top refs. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Processing data.",
         args.verbose,
     )
-    if not is_assembly_or_genome or not gfm == 1:
+    if not is_assembly_or_genome or not gfm == "multi":
         df = df[df["evalue"] <= precise_hit_threshold]
     else:
         df = df[df["evalue"] <= precise_diamond_threshold]
