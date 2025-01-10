@@ -859,7 +859,7 @@ def do_folder(input_folder, args):
     kick_log = ["Gene,Node,Frame"]
     multi_causing_log = ["Gene,Node,Frame,Evalue,Master Gene"]
     header_based_results = defaultdict(list)
-    gene_based_results = defaultdict(list)
+    gene_based_results = {gene: [] for gene in diamond_genes}
     global_cluster_genes = {}
     best_scores = {}
     # MAX_DISTANCE = 30
