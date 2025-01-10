@@ -165,11 +165,18 @@ def diamond_args(par):
         help="Minimum score for assembly and genomic hits to be used to calculate top hits. Genome and assembly only! {DEFAULT: 200}",
     )
     par.add_argument(
-        "-e",
-        "--evalue",
+        "-he",
+        "--hit_evalue",
         type=int,
         default=5,
-        help="Diamond hit evalue threshold. {DEFAULT: 5}",
+        help="Hit evalue threshold applied during hit processing. GFM allows hits that fail this threshold to pass as long as they don't fail diamond threhsold {DEFAULT: 5}",
+    )
+    par.add_argument(
+        "-de",
+        "--diamond_evalue",
+        type=int,
+        default=5,
+        help="Strict maximum evalue threshold. Applied to dataframe prior to processing. {DEFAULT: 5}",
     )
     par.add_argument(
         "-t",

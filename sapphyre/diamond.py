@@ -83,6 +83,9 @@ class MultiReturn(Struct, frozen=True):
 class ConvertArgs(Struct, frozen=True):
     hits: list[Hit]
     gene: str
+    clusters: list[tuple[int, int]]
+    evalue: float
+    gfm: int
 
 
 class ConvertReturn(Struct, frozen=True):
@@ -296,8 +299,8 @@ def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
 
 
 def convert_and_cull(this_args: ConvertArgs) -> ConvertReturn:
-    """Converts a list of the larger Hit class to a smaller ReporterHit class and culls
-    left over data
+    """Converts a list of the larger Hit class to a smaller ReporterHit class and
+    applies an evalue filter to the hits.
 
     Args:
     ----
@@ -308,6 +311,15 @@ def convert_and_cull(this_args: ConvertArgs) -> ConvertReturn:
     """
     output = []
     for hit in this_args.hits:
+        if this_args.gfm == 1:
+            if hit.evalue > this_args.evalue:
+                has_cluster = False
+                for cluster in this_args.clusters:
+                    if hit.node >= cluster[0] and hit.node <= cluster[1]:
+                        has_cluster = True
+                        break
+                if not has_cluster:
+                    continue
         output.append(
             ReporterHit(
                 hit.node,
@@ -802,7 +814,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     # Minimum amount of hits to delegate to a process
     MINIMUM_CHUNKSIZE = 5000
     
-    gfm = args.gene_finding_mode > 0
+    gfm = args.gene_finding_mode
     if gfm:
         print("Gene finding mode is enabled. Skipping top reference filters.")
         args.genome_score_filter = 0.0
@@ -893,11 +905,13 @@ def run_process(args: Namespace, input_path: str) -> bool:
     # Check if sequence is assembly
     dbis_assembly = nt_db.get("get:isassembly") == "True"
     dbis_genome = nt_db.get("get:isgenome") == "True"
-    evalue = args.evalue
     is_assembly_or_genome = dbis_assembly or dbis_genome
 
-    precision = Decimal("0.1") ** Decimal(
-        evalue,
+    precise_hit_threshold = Decimal("0.1") ** Decimal(
+        args.hit_evalue,
+    )
+    precise_diamond_threshold = Decimal("0.1") ** Decimal(
+        args.diamond_evalue,
     )
 
     recipe = nt_db.get("getall:batches")
@@ -950,7 +964,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
             if sensitivity in {"more", "very", "mid", "ultra"}:
                 sensitivity += "-sensitive"
             system(
-                f"diamond blastx -d {diamond_db_path} -q {input_file.name} -o {out_path} --{sensitivity} --masking 0 -e {precision} --compress 1 --outfmt 6 qseqid sseqid qframe evalue bitscore qstart qend sstart send {quiet} --top {top_amount} --min-orf 15 --max-hsps 0 -p {num_threads}",
+                f"diamond blastx -d {diamond_db_path} -q {input_file.name} -o {out_path} --{sensitivity} --masking 0 -e {precise_diamond_threshold} --compress 1 --outfmt 6 qseqid sseqid qframe evalue bitscore qstart qend sstart send {quiet} --top {top_amount} --min-orf 15 --max-hsps 0 -p {num_threads}",
             )
             if not path.exists(path.join(out_path)) and path.exists(path.join(out_path+".gz")):
                 out_path += ".gz"
@@ -1063,8 +1077,10 @@ def run_process(args: Namespace, input_path: str) -> bool:
         f"Wrote top refs. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Processing data.",
         args.verbose,
     )
-    
-    df = df[df["evalue"] <= precision]
+    if not is_assembly_or_genome or not gfm == 1:
+        df = df[df["evalue"] <= precise_hit_threshold]
+    else:
+        df = df[df["evalue"] <= precise_diamond_threshold]
     df = df[df["ref_taxa"].isin(raw_top_ref)] # Quickly filter out hits that are not in the top refs
     headers = df["header"].unique()
     
@@ -1246,7 +1262,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
 
         cluster_out = []
         for gene, hits in output:
-            ids = [hit.node for hit in hits]
+            ids = [hit.node for hit in hits if hit.evalue <= precise_hit_threshold]
             ids.sort()
             clusters = []
 
@@ -1256,7 +1272,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
                     current_cluster.append(node)
                     current_index = node
                 else:
-                    if node - current_index <= 35:
+                    if node - current_index <= args.cluster_max_distance:
                         current_cluster.append(node)
                         current_index = node
                     else:
@@ -1288,6 +1304,9 @@ def run_process(args: Namespace, input_path: str) -> bool:
                     ConvertArgs(
                         hits,
                         gene,
+                        clusters,
+                        precise_hit_threshold,
+                        gfm,
                     ),
                 )
 
