@@ -43,7 +43,7 @@ def main(argsobj):
                 "blosum": ("align" if argsobj.gene_finding_mode == "map" else "trimmed", blosum.main),
                 "hmmfilter": ("blosum", hmmfilter.main),
                 "clusters": ("blosum", cluster_consensus.main),
-                "splice": ("blosum" if argsobj.gene_finding_mode != "normal" else "clusters", splice.main),
+                "splice": ("blosum" if argsobj.gene_finding_mode == "multi" else "clusters", splice.main),
                 "assembly": ("blosum", read_assembly.main),
                 "internal": ("excise", internal.main),
                 "recover": ("internal", recover.main),
@@ -84,7 +84,7 @@ def main(argsobj):
                 from_folder = "hmmfilter"    
 
             elif is_genome:
-                if argsobj.gene_finding_mode == "Normal":
+                if argsobj.gene_finding_mode != "multi":
                     printv("Filtering Clusters.", argsobj.verbose)
                     if not cluster_consensus.main(this_args, from_folder):
                         print()
