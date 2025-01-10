@@ -1173,7 +1173,7 @@ def run_command(args: CmdArgs) -> None:
             
         printv(f"Done. Took {keeper.differential():.2f}", args.verbose, 3)  # Debug
 
-    nt_path = result_path.replace(".aa.", ".nt.").replace("/align/", "/nt/")
+    nt_path = result_path.replace(".aa.", ".nt.").replace("/align/", "/nt/").replace(".gz", "")
     nt_out = path.join(args.nt_path, path.basename(nt_path))
     align_nt(result_path, nt_path, nt_out, args.table, args.verbose, args.compress)
 
