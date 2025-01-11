@@ -22,6 +22,7 @@ from openpyxl.utils.cell import get_column_letter # Borrow the get col letter fu
 
 from . import rocky
 from .hmmsearch import HmmHit
+from .diamond import ReporterHit
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import gettempdir, parseFasta, printv, writeFasta
 
@@ -53,15 +54,21 @@ class Hit(HmmHit):#, frozen=True):
     children: list = []
     raw_children: list = []
     
-    def get_merge_header(self):
-        nodes = [self.node] + self.children
-        nodes.sort(key= lambda x: x if type(x) is int else int(x.split("_")[0]))
-        return "&&".join(map(str, nodes))
+class MapHit(ReporterHit):
+    header: str = None
+    base_header: str = None
+    aa_sequence: str = None
+    
+def get_merge_header(hit):
+    nodes = [hit.node] + hit.children
+    nodes.sort(key= lambda x: x if type(x) is int else int(x.split("_")[0]))
+    return "&&".join(map(str, nodes))
 
 def get_hmmresults(
     rocks_hits_db: RocksDB,
     list_of_wanted_genes: list,
     verbose,
+    is_mapreads,
 ) -> dict[str, list[Hit]]:
     """Returns a dictionary of gene to corresponding hits.
 
@@ -81,7 +88,10 @@ def get_hmmresults(
 
     gene_based_results = []
     for gene in genes_to_process:
-        gene_result = rocks_hits_db.get_bytes(f"gethmmhits:{gene}")
+        if is_mapreads:
+            gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")
+        else:
+            gene_result = rocks_hits_db.get_bytes(f"gethmmhits:{gene}")
         if not gene_result:
             printv(
                 f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue",
@@ -363,7 +373,7 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap = 30) -> tuple[list[Hit], lis
 
     for hit in hits:
         if hit is not None and hit.children:
-            log.append(hit.get_merge_header())
+            log.append(get_merge_header(hit))
     return [i for i in hits if i is not None], log
 
 def translate_sequences(hits, table):
@@ -715,7 +725,10 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
     printv(f"Doing output for: {oargs.gene}", oargs.verbose, 2)
 
     # Unpack the hits
-    this_hits = json.decode(oargs.list_of_hits, type=list[Hit])
+    if oargs.gene_finding_mode == "mapreads":
+        this_hits = json.decode(oargs.list_of_hits, type=list[MapHit])
+    else:
+        this_hits = json.decode(oargs.list_of_hits, type=list[Hit])
     gene_nodes = [hit.node for hit in this_hits]
 
     # Get reference sequences
@@ -741,12 +754,13 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
     removed_introns = []
     repeats_removed = []
     intron_coordinates = {}
+    merge_result = []
     if oargs.is_genome or False: # Set False to disable
         this_hits, repeats_removed = detect_repeat_nucleotides(this_hits, oargs.debug, oargs.verbose)
         this_hits = check_minimum_bp(this_hits, oargs.minimum_bp)
         this_hits, merge_log = merge_hits(this_hits)
         for hit in this_hits:
-            hit.header = header_template.format(hit.gene, hit.query, oargs.taxa_id, hit.get_merge_header(), hit.frame)
+            hit.header = header_template.format(hit.gene, hit.query, oargs.taxa_id, get_merge_header(hit), hit.frame)
 
         # Refresh translation
         translate_sequences(this_hits, table)
@@ -763,6 +777,7 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
             removed_introns, intron_coordinates = pairwise_sequences(this_hits, debug_fp, core_sequences)
         
         translate_sequences(this_hits, table)
+        merge_result = [(hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame) for hit in this_hits]
         
     # Trim and save the sequences
     aa_output, nt_output, header_to_score = print_unmerged_sequences(
@@ -792,13 +807,14 @@ def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
         oargs.verbose,
         2,
     )
+    
     return (
         oargs.gene,
         removed_introns,
         before_merge_count,
         header_to_score,
         gene_nodes,
-        [(hit.parent, hit.get_merge_header(), hit.coords, hit.strand, hit.frame) for hit in this_hits],
+        merge_result,
         merge_log,
         intron_coordinates,
         repeats_removed
@@ -857,10 +873,12 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     
     top_refs, is_assembly, is_genome = get_toprefs(rocky.get_rock("rocks_nt_db"), args.verbose)
 
+    mapreads = args.gene_finding_mode == "mapreads"
     transcripts_mapped_to = get_hmmresults(
         rocky.get_rock("rocks_hits_db"),
         list_of_wanted_genes,
         args.verbose,
+        mapreads,
     )
 
     printv(

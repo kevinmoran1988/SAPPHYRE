@@ -402,11 +402,6 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
                 if len(sequence) % 3 != 0:
                     sequence += ("N" * (3 - len(sequence) % 3))
                 start = 0
-            elif gfm == "mapreads":
-                sequence = nt_sequences[query]
-                if len(sequence) % 3 != 0:
-                    sequence = sequence[:-1 * (len(sequence) % 3)]
-                start = 0
             else:
                 sequence = nt_sequences[query][start: end]
 
@@ -429,45 +424,11 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
             output.append(new_hit)
 
 
-def simple_shift(nt_sequences, this_seqs, diamond_hits, query_template):
-    done_ids = defaultdict(set)
-    for hit in diamond_hits:
-        strand = hit.frame / abs(hit.frame)
-        node = hit.node
-        if node in done_ids[strand]:
-            continue
-        
-        done_ids[strand].add(hit.node)
-        parent_seq = this_seqs.get(hit.node)
-        if isinstance(parent_seq, bytes):
-            parent_seq = parent_seq.decode()
-
-        if hit.frame > 0:
-            # Forward frame 1
-            query = query_template.format(node, 1)
-            nt_sequences[query] = parent_seq
-            # Forward 2 & 3
-            for shift_by in [1, 2]:
-                shifted = shift(1, shift_by)
-                new_query = query_template.format(node, shifted)
-                nt_sequences[new_query] = parent_seq[shift_by:]
-        else:
-            # Reversed frame 1
-            bio_revcomp_seq = bio_revcomp(parent_seq)
-            query = query_template.format(node, -1)
-            nt_sequences[query] = bio_revcomp_seq
-            # Reversed 2 & 3
-            for shift_by in [1, 2]:
-                shifted = shift(-1, shift_by)
-                new_query = query_template.format(node, shifted)
-                nt_sequences[new_query] = bio_revcomp_seq[shift_by:]
-
-
 def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, overwrite, debug, verbose, evalue_threshold, cluster_max_distance, edge_margin):
     batch_result = []
     warnings.filterwarnings("ignore", category=BiopythonWarning)
     this_seqs = {}
-    if is_full or gfm == "mapreads":
+    if is_full:
         this_seqs = load_Sequences(source_seqs)
     decoder = json.Decoder(type=list[Hit])
     
@@ -589,8 +550,7 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
                             aligned_sequences.append((query, seq))
             else:
                 for header, seq in unaligned_sequences:
-                    if gfm == "normal":
-                        nt_sequences[header] = seq
+                    nt_sequences[header] = seq
                     aligned_sequences.append((header, str(Seq(seq).translate())))
                     
                         
@@ -616,11 +576,8 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
                         #)
         elif not is_full:
             for header, seq in unaligned_sequences:
-                if gfm == "normal":
-                    nt_sequences[header] = seq
-                    
-        if gfm == "mapreads":
-            simple_shift(nt_sequences, this_seqs, diamond_hits, query_template)
+                nt_sequences[header] = seq
+        
         del (unaligned_sequences, aligned_sequences, diamond_ids)
         if debug > 2:
             continue#return "", [], [], [], []
@@ -853,7 +810,7 @@ def do_folder(input_folder, args):
     is_genome = is_genome == "True"
     is_full = is_genome or args.full
     gfm = args.gene_finding_mode
-    if is_full or gfm == "mapreads":
+    if is_full:
         temp_source_file = None
         if args.processes > 1:
             recipe = seq_db.get("getall:batches").split(",")

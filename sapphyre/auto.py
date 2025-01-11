@@ -29,7 +29,7 @@ def get_args(arg_function):
 
 
 def main(args):
-    gfm = args.gene_finding_mode == "map"
+    gfm = args.gene_finding_mode
     default_config = {
         "prepare": get_args(prepare_args),
         "diamond": get_args(diamond_args),
@@ -72,7 +72,9 @@ def main(args):
 
     time = TimeKeeper(KeeperMode.DIRECT)
     for script in scripts:
-        if gfm and (script == "merge" or script == "flexcull"):
+        if gfm == "map" and (script == "merge" or script == "flexcull"):
+            continue
+        if gfm == "mapreads" and script == "hmmsearch":
             continue
         sargs = config.get(script, {})
         if script != "motif":

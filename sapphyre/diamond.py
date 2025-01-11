@@ -42,6 +42,7 @@ class ReporterHit(Struct):
     qend: int
     gene: str
     query: str
+    score: float|None
     uid: str|int
     seq: str | None
 
@@ -329,6 +330,7 @@ def convert_and_cull(this_args: ConvertArgs) -> ConvertReturn:
                 hit.qend,
                 hit.gene,
                 hit.ref,
+                hit.score,
                 hit.uid,
                 None,
             ),
@@ -1336,12 +1338,22 @@ def run_process(args: Namespace, input_path: str) -> bool:
                         hit.qend,
                         hit.gene,
                         hit.ref,
+                        hit.score,
                         hit.uid,
                         None,
                     )
-                hit.seq = head_to_seq[hit.node][hit.qstart - 1 : hit.qend].decode()
-                if hit.frame < 0:
-                    hit.seq = bio_revcomp(hit.seq)
+                if gfm == "mapreads":
+                    this_seq = head_to_seq[hit.node].decode()
+                    if hit.frame < 0:
+                        this_seq = bio_revcomp(this_seq)
+                    this_seq = this_seq[abs(hit.frame) - 1 :]
+                    if len(this_seq) % 3 != 0:
+                        this_seq = this_seq[:-1 * (len(this_seq) % 3)]
+                    hit.seq = this_seq
+                else:
+                    hit.seq = head_to_seq[hit.node][hit.qstart - 1 : hit.qend].decode()
+                    if hit.frame < 0:
+                        hit.seq = bio_revcomp(hit.seq)
                 out.append(hit)
                 dupe_divy_headers[gene].add(hit.node)
             present_genes.append((gene, len(out)))
