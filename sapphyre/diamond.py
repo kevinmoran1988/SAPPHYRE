@@ -17,7 +17,7 @@ from pyfamsa import Aligner, Sequence
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import gettempdir, parseFasta, printv, writeFasta, cull_columns
 
-GAP_PERCENT = 0.6
+GAP_PERCENT = 0.75
 MIN_GAP_LENGTH = 6
 
 class Hit(Struct, frozen=True):
