@@ -663,10 +663,7 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_
             
             recs = list(parseFasta(tmp_result.name, True))
         
-    if gfm == "normal":
-        out = cull_ref_columns(recs, GAP_PERCENT, MIN_GAP_LENGTH)
-    else:
-        out = recs
+    out = cull_ref_columns(recs, GAP_PERCENT, MIN_GAP_LENGTH)
     
     writeFasta(out_path, out)
 
