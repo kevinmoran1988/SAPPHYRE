@@ -76,6 +76,8 @@ def main(args):
             continue
         if gfm == "mapreads" and script == "hmmsearch":
             continue
+        if gfm == "exonfinder" and script == "flexcul":
+            break
         sargs = config.get(script, {})
         if script != "motif":
             print(f"\nExecuting: {script.title()}")
