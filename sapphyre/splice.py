@@ -999,10 +999,10 @@ def process_node(node, kmer, formed_seqs, introns_removals, original_coords,
     # Gather children and build the full sequence
     children = sorted(set(node_to_ids(node.id)))
     # First child's full sequence
-    full_seq = head_to_seq[children[0]]
+    full_seq = head_to_seq[children[0]].decode()
     # Append subsequences (skipping first 250bp) from other children
     for child in children[1:]:
-        full_seq += head_to_seq[child][250:]
+        full_seq += head_to_seq[child][250:].decode()
 
     # Reverse complement if frame < 0
     if node.frame < 0:
