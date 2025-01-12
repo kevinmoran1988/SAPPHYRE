@@ -2012,25 +2012,12 @@ def get_head_to_seq(nt_db):
     Args:
     ----
         nt_db (RocksDB): The NT rocksdb database.
-        recipe (list[str]): A list of each batch index.
     Returns:
     -------
-        dict[str, str]: A dictionary of headers to sequences.
+        dict[int, bytes]: A dictionary of headers to sequences.
     """
-    recipe = nt_db.get("getall:batches")
-    if recipe:
-        recipe = recipe.split(",")
-        
-    head_to_seq = {}
-    for i in recipe:
-        lines = nt_db.get_bytes(f"ntbatch:{i}").decode().splitlines()
-        head_to_seq.update(
-            {
-                int(lines[i][1:]): lines[i + 1]
-                for i in range(0, len(lines), 2)
-                if lines[i] != ""
-            },
-        )
+
+    head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes])
 
     return head_to_seq
 

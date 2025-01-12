@@ -205,14 +205,6 @@ def merge_clusters(clusters):
     
     return merged_clusters
 
-def load_Sequences(source_seqs):
-    if type(source_seqs) is dict:
-        this_seqs = source_seqs
-    else:
-        this_seqs = {int(header): seq for header, seq in parseFasta(source_seqs)}
-
-    return this_seqs
-
 def shift_targets(is_full, query_template, nodes_in_gene, diamond_hits, cluster_full, fallback, hits_have_frames_already, unaligned_sequences, nt_sequences, parents, children, required_frames, this_seqs, bio_revcomp):
     if is_full:
         for node in nodes_in_gene:
@@ -424,12 +416,9 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
             output.append(new_hit)
 
 
-def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, overwrite, debug, verbose, evalue_threshold, cluster_max_distance, edge_margin):
+def hmm_search(batches, this_seqs, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, overwrite, debug, verbose, evalue_threshold, cluster_max_distance, edge_margin):
     batch_result = []
     warnings.filterwarnings("ignore", category=BiopythonWarning)
-    this_seqs = {}
-    if is_full:
-        this_seqs = load_Sequences(source_seqs)
     decoder = json.Decoder(type=list[Hit])
     
     new_uid_template = "{}_{}{}"
@@ -629,42 +618,18 @@ def hmm_search(batches, source_seqs, is_full, is_genome, gfm, hmm_output_folder,
         batch_result.append((gene, output, cluster_to_genes_recovered, new_outs, hmm_log, diamond_kicks, best_score))
     return batch_result
 
-def get_head_to_seq(nt_db, recipe):
+def get_head_to_seq(nt_db):
     """Get a dictionary of headers to sequences.
 
     Args:
     ----
         nt_db (RocksDB): The NT rocksdb database.
-        recipe (list[str]): A list of each batch index.
     Returns:
     -------
-        dict[str, str]: A dictionary of headers to sequences.
+        dict[int, bytes]: A dictionary of headers to sequences.
     """
 
-    head_to_seq = {}
-    for i in recipe:
-        lines = nt_db.get_bytes(f"ntbatch:{i}")
-        
-        # Using memory-efficient chunk reading and processing
-        start = 0
-        while start < len(lines):
-            # Find the end of the current header line
-            end = lines.find(b'\n', start)
-            if end == -1:
-                break
-
-            header = int(lines[start + 1:end])  # Skipping the '>'
-
-            start = end + 1  # Move to the sequence line
-
-            # Find the end of the current sequence line
-            end = lines.find(b'\n', start)
-            if end == -1:
-                break
-            
-            head_to_seq[header] = lines[start:end]
-
-            start = end + 1  # Move to the next header
+    head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes])
 
     return head_to_seq
 
@@ -811,16 +776,7 @@ def do_folder(input_folder, args):
     is_full = is_genome or args.full
     gfm = args.gene_finding_mode
     if is_full:
-        temp_source_file = None
-        if args.processes > 1:
-            recipe = seq_db.get("getall:batches").split(",")
-            temp_source_file = NamedTemporaryFile(dir=gettempdir(), prefix="seqs_", suffix=".fa")
-            for i in recipe:
-                temp_source_file.write(seq_db.get_bytes(f"ntbatch:{i}"))
-            temp_source_file.flush()
-            seq_source = temp_source_file.name
-        else:
-            seq_source = get_head_to_seq(seq_db, seq_db.get("getall:batches").split(","))
+        seq_source = get_head_to_seq(seq_db)
 
     hmm_output_folder = path.join(input_folder, "hmmsearch")
     

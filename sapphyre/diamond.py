@@ -1201,7 +1201,11 @@ def run_process(args: Namespace, input_path: str) -> bool:
         nodes_in_gene = set()
         for gene, hits in output.items():
             this_counter = Counter([i.node for i in hits]).most_common()
-            nodes_in_gene.update(i.node for i in hits)
+            if is_assembly_or_genome:
+                for hit in hits:
+                    nodes_in_gene.update(range(hit.node-args.cluster_max_distance, hit.node+args.cluster_max_distance+1))
+            else:
+                nodes_in_gene.update(i.node for i in hits)
             if this_counter[0][1] > 1:
                 this_hits = sum(i[1] for i in this_counter if i[1] > 1)
                 this_common = {i[0] for i in this_counter if i[1] > 1}
@@ -1342,8 +1346,11 @@ def run_process(args: Namespace, input_path: str) -> bool:
                         hit.uid,
                         None,
                     )
+                
+                this_seq = head_to_seq[hit.node]
+                
                 if gfm == "mapreads":
-                    this_seq = head_to_seq[hit.node].decode()
+                    this_seq = this_seq.decode()
                     if hit.frame < 0:
                         this_seq = bio_revcomp(this_seq)
                     this_seq = this_seq[abs(hit.frame) - 1 :]
@@ -1351,7 +1358,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
                         this_seq = this_seq[:-1 * (len(this_seq) % 3)]
                     hit.seq = this_seq
                 else:
-                    hit.seq = head_to_seq[hit.node][hit.qstart - 1 : hit.qend].decode()
+                    hit.seq = this_seq[hit.qstart - 1 : hit.qend].decode()
                     if hit.frame < 0:
                         hit.seq = bio_revcomp(hit.seq)
                 out.append(hit)
@@ -1363,7 +1370,8 @@ def run_process(args: Namespace, input_path: str) -> bool:
         if post_threads > 1:
             pool.close()
             pool.terminate()
-        del head_to_seq
+            
+        
         if global_log:
             with open(path.join(input_path, "multi.log"), "w") as fp:
                 fp.write("\n".join(global_log))
@@ -1390,6 +1398,10 @@ def run_process(args: Namespace, input_path: str) -> bool:
         present_genes.sort(key=lambda x: x[1], reverse=True)
         present_genes = [i[0] for i in present_genes]
         db.put("getall:presentgenes", ",".join(present_genes))
+        
+        
+        nt_db.put_bytes("getall:nodetoseq", json_encoder.encode(head_to_seq))
+        del head_to_seq
 
         key = "getall:gene_dupes"
         data = json_encoder.encode(gene_dupe_count)  # type=dict[str, dict[str, int]]
