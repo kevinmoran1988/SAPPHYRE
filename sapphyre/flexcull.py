@@ -5,6 +5,7 @@ PyLint 9.81/10
 from __future__ import annotations
 
 from collections import Counter, defaultdict, namedtuple
+from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
 from shutil import rmtree
@@ -23,7 +24,7 @@ from sapphyre_tools import (
 from wrap_rocks import RocksDB
 
 from .timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv, writeFasta
+from .utils import iter_queue, parseFasta, printv, writeFasta
 
 MainArgs = namedtuple(
     "MainArgs",
@@ -1140,287 +1141,319 @@ def cull_reference_outliers(reference_records: list, debug: int) -> list:
     return output, filtered, total_median, allowable, iqr
 
 
-def do_gene(fargs: FlexcullArgs) -> None:
-    """FlexCull main function. Culls input aa and nt using specified amount of matches."""
-    warnings.filterwarnings("ignore", category=BiopythonWarning)
-    gene_path = path.join(fargs.aa_input, fargs.aa_file)
-    this_gene = fargs.aa_file.split(".")[0]
+class Flexcull:
+    def __init__(self, aa_path, nt_path, output_path, amt_matches, debug, bp, verbose, compress, gap_threshold, mismatches,
+                 column_cull_percent, filtered_mat, is_assembly_or_genome, keep_codons, blosum_max_percent, genome) -> None:
+        self.aa_input = aa_path
+        self.nt_input = nt_path
+        self.output = output_path
+        self.amt_matches = amt_matches
+        self.debug = debug
+        self.bp = bp
+        self.verbosity = verbose
+        self.compress = compress
+        self.gap_threshold = gap_threshold
+        self.mismatches = mismatches
+        self.column_cull_percent = column_cull_percent
+        self.filtered_mat = filtered_mat
+        self.is_assembly_or_genome = is_assembly_or_genome
+        self.keep_codons = keep_codons
+        self.blosum_max_percent = blosum_max_percent
+        self.genome = genome
+        
+        self.jobs_queue = None
+        self.results_queue = None
+        
+    def do_threaded(self, index):
+        while True:
+            queue_item = self.jobs_queue.get()
+            if queue_item is None:
+                break
+            gene, is_ncg = queue_item
+            self.results_queue.put(self.do_gene(gene, is_ncg))
+        return index
 
-    printv(f"Doing: {this_gene}", fargs.verbosity, 2)
+    def do_gene(self, aa_file, is_ncg) -> None:
+        """FlexCull main function. Culls input aa and nt using specified amount of matches."""
+        warnings.filterwarnings("ignore", category=BiopythonWarning)
+        gene_path = path.join(self.aa_input, aa_file)
+        this_gene = aa_file.split(".")[0]
 
-    references, candidates = parse_fasta(gene_path)
+        printv(f"Doing: {this_gene}", self.verbosity, 2)
 
-    # references, filtered_refs, total_median, allowable, iqr = cull_reference_outliers(references, fargs.debug)
-    culled_references = []
-    # if filtered_refs:
-    #     culled_references.append(f'{this_gene} total median: {total_median}\n')
-    #     culled_references.append(f'{this_gene} threshold: {allowable}\n')
-    #     culled_references.append(f'{this_gene} standard deviation: {iqr}\n')
-    #     for ref_kick, ref_median, kick in filtered_refs:
-    #         culled_references.append(f'{ref_kick[0]},{ref_median},{kick}\n')
+        references, candidates = parse_fasta(gene_path)
 
-    if not references:
-        printv(f"No references for {this_gene} after cull", fargs.verbosity, 1)
-        return [], 0, culled_references
+        # references, filtered_refs, total_median, allowable, iqr = cull_reference_outliers(references, self.debug)
+        culled_references = []
+        # if filtered_refs:
+        #     culled_references.append(f'{this_gene} total median: {total_median}\n')
+        #     culled_references.append(f'{this_gene} threshold: {allowable}\n')
+        #     culled_references.append(f'{this_gene} standard deviation: {iqr}\n')
+        #     for ref_kick, ref_median, kick in filtered_refs:
+        #         culled_references.append(f'{ref_kick[0]},{ref_median},{kick}\n')
 
-    (
-        blosum_at_each_pos,
-        character_at_each_pos,
-        gap_present_threshold,
-        all_dashes_by_index,
-        column_cull,
-    ) = process_refs(
-        references, fargs.gap_threshold, fargs.column_cull_percent, fargs.filtered_mat
-    )
+        if not references:
+            printv(f"No references for {this_gene} after cull", self.verbosity, 1)
+            return [], 0, culled_references
 
-    log = []
-    codon_log = []
-
-    follow_through = {}
-    offset = fargs.amt_matches + 1
-
-    aa_out_path = path.join(fargs.output, "aa", fargs.aa_file.rstrip(".gz"))
-    aa_out = references.copy()
-    this_seqs = []
-
-    get_id = lambda header: header.split("|")[3].replace("NODE_","")
-
-    flattened_set = set()
-    if fargs.genome:
-        ids = []
-        for header, raw_sequence in candidates:
-            start, end = find_index_pair(raw_sequence, "-")
-            data_cols = {i for i, let in enumerate(raw_sequence[start:end], start) if let != "-"}
-            ids.append((get_id(header), data_cols, start, end))
-
-        ref_coords = set()
-        for header, sequence in references:
-            start, end = find_index_pair(sequence, "-")
-            for i, let in enumerate(sequence[start:end], start):
-                if let != "-":
-                    ref_coords.add(i)
-
-        clusters = do_cluster(ids, ref_coords)
-        if clusters:
-            cluster_sets = [set(range(start, end+1)) for start, end in clusters]
-            flattened_set = set.union(*cluster_sets)
-
-    for header, raw_sequence in candidates:
-        sequence = list(raw_sequence)
-
-        gene = header.split("|")[0]
-
-        kick = False
-        data_removed = 0
-        data_length = 0
-
-        sequence_length = len(sequence)
-
-        cull_start, cull_end, kick = do_cull(
-            sequence,
-            sequence_length,
-            offset,
-            fargs.amt_matches,
-            fargs.mismatches,
-            all_dashes_by_index,
-            character_at_each_pos,
-            fargs.blosum_max_percent,
+        (
             blosum_at_each_pos,
+            character_at_each_pos,
             gap_present_threshold,
+            all_dashes_by_index,
+            column_cull,
+        ) = process_refs(
+            references, self.gap_threshold, self.column_cull_percent, self.filtered_mat
         )
 
-        # If cull didn't kick
-        if not kick:
-            # Pad the sequence with gaps and cull
-            out_line = ["-"] * cull_start + sequence[cull_start:cull_end]
+        log = []
+        codon_log = []
 
-            characters_till_end = sequence_length - len(out_line)
-            out_line += ["-"] * characters_till_end
+        follow_through = {}
+        offset = self.amt_matches + 1
 
-            # If gene is not NCG and we don't want to keep codons, cull codons
-            positions_to_trim = set()
-            if not fargs.genome and not fargs.is_ncg and not fargs.keep_codons:
-                out_line, positions_to_trim, kick = cull_codons(
-                    out_line,
-                    cull_start,
-                    cull_end,
-                    fargs.amt_matches,
-                    fargs.mismatches,
-                    all_dashes_by_index,
-                    character_at_each_pos,
-                    gap_present_threshold,
-                )
-                if kick:
+        aa_out_path = path.join(self.output, "aa", aa_file.rstrip(".gz"))
+        aa_out = references.copy()
+        this_seqs = []
+
+        get_id = lambda header: header.split("|")[3].replace("NODE_","")
+
+        flattened_set = set()
+        if self.genome:
+            ids = []
+            for header, raw_sequence in candidates:
+                start, end = find_index_pair(raw_sequence, "-")
+                data_cols = {i for i, let in enumerate(raw_sequence[start:end], start) if let != "-"}
+                ids.append((get_id(header), data_cols, start, end))
+
+            ref_coords = set()
+            for header, sequence in references:
+                start, end = find_index_pair(sequence, "-")
+                for i, let in enumerate(sequence[start:end], start):
+                    if let != "-":
+                        ref_coords.add(i)
+
+            clusters = do_cluster(ids, ref_coords)
+            if clusters:
+                cluster_sets = [set(range(start, end+1)) for start, end in clusters]
+                flattened_set = set.union(*cluster_sets)
+
+        for header, raw_sequence in candidates:
+            sequence = list(raw_sequence)
+
+            gene = header.split("|")[0]
+
+            kick = False
+            data_removed = 0
+            data_length = 0
+
+            sequence_length = len(sequence)
+
+            cull_start, cull_end, kick = do_cull(
+                sequence,
+                sequence_length,
+                offset,
+                self.amt_matches,
+                self.mismatches,
+                all_dashes_by_index,
+                character_at_each_pos,
+                self.blosum_max_percent,
+                blosum_at_each_pos,
+                gap_present_threshold,
+            )
+
+            # If cull didn't kick
+            if not kick:
+                # Pad the sequence with gaps and cull
+                out_line = ["-"] * cull_start + sequence[cull_start:cull_end]
+
+                characters_till_end = sequence_length - len(out_line)
+                out_line += ["-"] * characters_till_end
+
+                # If gene is not NCG and we don't want to keep codons, cull codons
+                positions_to_trim = set()
+                if not self.genome and not is_ncg and not self.keep_codons:
+                    out_line, positions_to_trim, kick = cull_codons(
+                        out_line,
+                        cull_start,
+                        cull_end,
+                        self.amt_matches,
+                        self.mismatches,
+                        all_dashes_by_index,
+                        character_at_each_pos,
+                        gap_present_threshold,
+                    )
+                    if kick:
+                        follow_through[header] = True, 0, 0, []
+
+                        if self.debug:
+                            codon_log.append(f"{header},{kick}\n")
+                        kick = False
+                        # continue
+
+                # Join sequence and check bp after cull
+                out_line = "".join(out_line)
+
+                data_length = cull_end - cull_start
+                bp_after_cull = len(out_line) - out_line.count("-")
+
+                if get_id(header) in flattened_set or bp_after_cull >= self.bp:
+                    follow_through[header] = (
+                        False,
+                        cull_start,
+                        cull_end,
+                        positions_to_trim,
+                    )
+
+                    this_seqs.append((header, out_line, *find_index_pair(out_line, "-")))
+
+                    # Log removed data
+                    if self.debug:
+                        rescued = " - Rescued" if get_id(header) in flattened_set and bp_after_cull < self.bp else ""
+                        removed_section = sequence[:cull_start] + sequence[cull_end:]
+                        data_removed = len(removed_section) - removed_section.count("-")
+                        log.append(
+                            gene
+                            + ","
+                            + header + rescued
+                            + ","
+                            + str(cull_start)
+                            + ","
+                            + str(cull_end)
+                            + ","
+                            + str(data_length)
+                            + ","
+                            + str(data_removed)
+                            + "\n",
+                        )
+                else:
                     follow_through[header] = True, 0, 0, []
-
-                    if fargs.debug:
-                        codon_log.append(f"{header},{kick}\n")
-                    kick = False
-                    # continue
-
-            # Join sequence and check bp after cull
-            out_line = "".join(out_line)
-
-            data_length = cull_end - cull_start
-            bp_after_cull = len(out_line) - out_line.count("-")
-
-            if get_id(header) in flattened_set or bp_after_cull >= fargs.bp:
-                follow_through[header] = (
-                    False,
-                    cull_start,
-                    cull_end,
-                    positions_to_trim,
-                )
-
-                this_seqs.append((header, out_line, *find_index_pair(out_line, "-")))
-
-                # Log removed data
-                if fargs.debug:
-                    rescued = " - Rescued" if get_id(header) in flattened_set and bp_after_cull < fargs.bp else ""
-                    removed_section = sequence[:cull_start] + sequence[cull_end:]
-                    data_removed = len(removed_section) - removed_section.count("-")
-                    log.append(
-                        gene
-                        + ","
-                        + header + rescued
-                        + ","
-                        + str(cull_start)
-                        + ","
-                        + str(cull_end)
-                        + ","
-                        + str(data_length)
-                        + ","
-                        + str(data_removed)
-                        + "\n",
-                    )
-            else:
+                    if self.debug:
+                        log.append(
+                            gene
+                            + ","
+                            + header
+                            + ",Kicked,Minimum BP Not Met,"
+                            + str(bp_after_cull)
+                            + ",\n",
+                        )
+            if kick:
                 follow_through[header] = True, 0, 0, []
-                if fargs.debug:
-                    log.append(
-                        gene
-                        + ","
-                        + header
-                        + ",Kicked,Minimum BP Not Met,"
-                        + str(bp_after_cull)
-                        + ",\n",
-                    )
-        if kick:
-            follow_through[header] = True, 0, 0, []
 
-            if fargs.debug:
-                log.append(gene + "," + header + ",Kicked,Zero Data After Cull,0,\n")
+                if self.debug:
+                    log.append(gene + "," + header + ",Kicked,Zero Data After Cull,0,\n")
 
-    # If sequences still present after cull
-    if this_seqs:
-        # Cull columns
-        this_seqs, kicks, this_column_cull = column_cull_seqs(
-            this_seqs, column_cull, fargs.gap_threshold
-        )
-        for header in kicks:
-            follow_through[header] = True, 0, 0, []
+        # If sequences still present after cull
+        if this_seqs:
+            # Cull columns
+            this_seqs, kicks, this_column_cull = column_cull_seqs(
+                this_seqs, column_cull, self.gap_threshold
+            )
+            for header in kicks:
+                follow_through[header] = True, 0, 0, []
 
-        # Remove empty columns from refs and candidates
-        aa_out, aa_positions_to_keep = delete_empty_columns(aa_out + this_seqs, False)
-        if len(aa_out) == len(references):
-            return log, culled_references, codon_log  # Only refs
+            # Remove empty columns from refs and candidates
+            aa_out, aa_positions_to_keep = delete_empty_columns(aa_out + this_seqs, False)
+            if len(aa_out) == len(references):
+                return log, culled_references, codon_log  # Only refs
 
-        # Recalcuate position based tables
-        # post_references = [i for i in aa_out if i[0].endswith(".")]
+            # Recalcuate position based tables
+            # post_references = [i for i in aa_out if i[0].endswith(".")]
 
-        # (
-        #     _,
-        #     _,#post_character_at_each_pos,
-        #     post_gap_present_threshold,
-        #     _,#post_all_dashes_by_index,
-        #     _,
-        # ) = process_refs(
-        #     post_references,
-        #     fargs.gap_threshold,
-        #     fargs.column_cull_percent,
-        #     fargs.filtered_mat,
-        # )
+            # (
+            #     _,
+            #     _,#post_character_at_each_pos,
+            #     post_gap_present_threshold,
+            #     _,#post_all_dashes_by_index,
+            #     _,
+            # ) = process_refs(
+            #     post_references,
+            #     self.gap_threshold,
+            #     self.column_cull_percent,
+            #     self.filtered_mat,
+            # )
 
-        # reference_gap_col = {i for i, x in post_gap_present_threshold.items() if not x}
+            # reference_gap_col = {i for i, x in post_gap_present_threshold.items() if not x}
 
-        # Trim large gaps
-        # aa_out, gap_pass_through, trim_log, kicks = trim_large_gaps(
-        #     aa_out,
-        #     reference_gap_col,
-        #     fargs.amt_matches,
-        #     fargs.mismatches,
-        #     post_all_dashes_by_index,
-        #     post_character_at_each_pos,
-        #     post_gap_present_threshold,
-        #     fargs.bp,
-        #     fargs.debug,
-        # )
+            # Trim large gaps
+            # aa_out, gap_pass_through, trim_log, kicks = trim_large_gaps(
+            #     aa_out,
+            #     reference_gap_col,
+            #     self.amt_matches,
+            #     self.mismatches,
+            #     post_all_dashes_by_index,
+            #     post_character_at_each_pos,
+            #     post_gap_present_threshold,
+            #     self.bp,
+            #     self.debug,
+            # )
 
-        # if fargs.debug:
-        #     log.extend(trim_log)
+            # if self.debug:
+            #     log.extend(trim_log)
 
-        for kick in kicks:
-            follow_through[kick] = True, 0, 0, []
+            for kick in kicks:
+                follow_through[kick] = True, 0, 0, []
 
-        # If sequences still present after column cull and gap cull, output
-        if len(aa_out) != len(references):
-            writeFasta(aa_out_path, aa_out, fargs.compress)
+            # If sequences still present after column cull and gap cull, output
+            if len(aa_out) != len(references):
+                writeFasta(aa_out_path, aa_out, self.compress)
 
-            nt_file_name = fargs.aa_file.replace(".aa.", ".nt.")
-            gene_path = path.join(fargs.nt_input, nt_file_name)
+                nt_file_name = aa_file.replace(".aa.", ".nt.")
+                gene_path = path.join(self.nt_input, nt_file_name)
 
-            references, candidates = parse_fasta(gene_path)
+                references, candidates = parse_fasta(gene_path)
 
-            # Align culls to NT
-            nt_out_path = path.join(fargs.output, "nt", nt_file_name.rstrip(".gz"))
-            nt_out = references.copy()
-            for header, sequence in candidates:
-                gene = header.split("|")[0]
-                kick, cull_start, cull_end, positions_to_trim = follow_through[header]
+                # Align culls to NT
+                nt_out_path = path.join(self.output, "nt", nt_file_name.rstrip(".gz"))
+                nt_out = references.copy()
+                for header, sequence in candidates:
+                    gene = header.split("|")[0]
+                    kick, cull_start, cull_end, positions_to_trim = follow_through[header]
 
-                if not kick:
-                    cull_start_adjusted = cull_start * 3
-                    cull_end_adjusted = cull_end * 3
+                    if not kick:
+                        cull_start_adjusted = cull_start * 3
+                        cull_end_adjusted = cull_end * 3
 
-                    out_line = ("-" * cull_start_adjusted) + sequence[
-                        cull_start_adjusted:cull_end_adjusted
-                    ]
-                    characters_till_end = len(sequence) - len(out_line)
-                    out_line += (
-                        "-" * characters_till_end
-                    )  # Add dashes till reached input distance
+                        out_line = ("-" * cull_start_adjusted) + sequence[
+                            cull_start_adjusted:cull_end_adjusted
+                        ]
+                        characters_till_end = len(sequence) - len(out_line)
+                        out_line += (
+                            "-" * characters_till_end
+                        )  # Add dashes till reached input distance
 
-                    out_line = "".join(out_line)
-                    out_line = join_triplets_with_exclusions(
-                        out_line, positions_to_trim, this_column_cull
-                    )
-                    nt_out.append((header, out_line))
+                        out_line = "".join(out_line)
+                        out_line = join_triplets_with_exclusions(
+                            out_line, positions_to_trim, this_column_cull
+                        )
+                        nt_out.append((header, out_line))
 
-            nt_out = align_col_removal(nt_out, aa_positions_to_keep)
-            out_nt = []
-            for header, sequence in nt_out:
-                # gap_cull = gap_pass_through.get(header, None)
+                nt_out = align_col_removal(nt_out, aa_positions_to_keep)
+                out_nt = []
+                for header, sequence in nt_out:
+                    # gap_cull = gap_pass_through.get(header, None)
 
-                # if gap_cull:
-                #     out_nt.append(
-                #         (
-                #             header,
-                #             "".join(
-                #                 [
-                #                     sequence[i : i + 3] if i not in gap_cull else "---"
-                #                     for i in range(0, len(sequence), 3)
-                #                 ],
-                #             ),
-                #         ),
-                #     )
-                # else:
-                out_nt.append((header, sequence))
+                    # if gap_cull:
+                    #     out_nt.append(
+                    #         (
+                    #             header,
+                    #             "".join(
+                    #                 [
+                    #                     sequence[i : i + 3] if i not in gap_cull else "---"
+                    #                     for i in range(0, len(sequence), 3)
+                    #                 ],
+                    #             ),
+                    #         ),
+                    #     )
+                    # else:
+                    out_nt.append((header, sequence))
 
-            # Align order
-            out_nt = align_to_aa_order(out_nt, aa_out)
+                # Align order
+                out_nt = align_to_aa_order(out_nt, aa_out)
 
-            writeFasta(nt_out_path, out_nt, fargs.compress)
+                writeFasta(nt_out_path, out_nt, self.compress)
 
-    return log, culled_references, codon_log
+        return log, culled_references, codon_log
 
 
 def do_folder(folder, args: MainArgs, non_coding_gene: set):
@@ -1470,17 +1503,11 @@ def do_folder(folder, args: MainArgs, non_coding_gene: set):
         }
         for key, sub_dict in mat.items()
     }
-
-    arguments = []
-    for input_gene in file_inputs:
-        arguments.append(
-            (
-                FlexcullArgs(
-                    aa_path,
+    
+    flexcull = Flexcull(aa_path,
                     nt_path,
                     output_path,
                     args.matches,
-                    input_gene,
                     args.debug,
                     args.base_pair,
                     args.verbose,
@@ -1490,24 +1517,33 @@ def do_folder(folder, args: MainArgs, non_coding_gene: set):
                     args.column_cull,
                     filtered_mat,
                     is_assembly_or_genome,
-                    input_gene in non_coding_gene,
                     args.keep_codons,
                     args.blosum_max_percent,
-                    dbis_genome,
-                    
-                ),
-            ),
-        )
+                    dbis_genome)
+
+    manager = None
     if args.processes > 1:
+        manager = Manager()
+        job_queue = manager.Queue()
+        result_queue = manager.Queue()
+    
+        for input_gene in file_inputs:
+            job_queue.put((input_gene, input_gene in non_coding_gene))
+            
+        for _ in range(args.processes):
+            job_queue.put(None)
+            
+        flexcull.jobs_queue = job_queue
+        flexcull.results_queue = result_queue
+        
         with Pool(args.processes) as pool:
-            log_components = pool.starmap(do_gene, arguments, chunksize=1)
+            pool.starmap(flexcull.do_threaded, [(i,) for i in range(args.processes)])
+            
+        log_components = iter_queue(flexcull.results_queue)
     else:
-        log_components = [
-            do_gene(
-                arg[0]
-            )
-            for arg in arguments
-        ]
+        log_components = []
+        for input_gene in file_inputs:
+            log_components.append(flexcull.do_gene(input_gene, input_gene in non_coding_gene))
 
     if args.debug:
         log_global = []

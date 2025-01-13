@@ -3,6 +3,7 @@ from __future__ import annotations
 from argparse import Namespace
 from collections import Counter, defaultdict, namedtuple
 from itertools import combinations, groupby, product
+from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from operator import itemgetter
 from os import makedirs, path, system
@@ -24,7 +25,10 @@ from . import rocky
 from .hmmsearch import HmmHit
 from .diamond import ReporterHit
 from .timekeeper import KeeperMode, TimeKeeper
-from .utils import gettempdir, parseFasta, printv, writeFasta
+from .utils import gettempdir, iter_queue, parseFasta, printv, writeFasta
+from Bio.Seq import Seq
+from parasail import blosum62, sw_trace_scan_profile_16, profile_create_16
+from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
 
 MainArgs = namedtuple(
     "MainArgs",
@@ -710,115 +714,131 @@ def detect_repeat_nucleotides(hits: list[Hit], debug, verbose) -> list[Hit]:
 
     return hits, repeats_removed
 
-def merge_and_write(oargs: OutputArgs) -> tuple[str, dict, int]:
-    """Merges, dedupes and writes the output for a given gene.
-
-    Args:
-    ----
-        oargs (OutputArgs): Output arguments
-    Returns:    
-        tuple:
-            Tuple containing the gene name,
-            a dict of removed duplicates and the number of sequences written
-    """
-    t_gene_start = TimeKeeper(KeeperMode.DIRECT)
-    printv(f"Doing output for: {oargs.gene}", oargs.verbose, 2)
-
-    # Unpack the hits
-    if oargs.gene_finding_mode == "mapreads":
-        this_hits = json.decode(oargs.list_of_hits, type=list[MapHit])
-    else:
-        this_hits = json.decode(oargs.list_of_hits, type=list[Hit])
-    gene_nodes = [hit.node for hit in this_hits]
-
-    # Get reference sequences
-    core_sequences = get_core_sequences(
-        oargs.gene,
-        rocky.get_rock("rocks_orthoset_db"),
-        oargs.verbose,
-    )
-   
-    this_aa_path = path.join(oargs.aa_out_path, oargs.gene + ".aa.fa")
-    header_template = "{}|{}|{}|NODE_{}|{}"
-
-    table = oargs.table
+class Reporter:
+    def __init__(self, aa_out_path, debug_path, taxa_id, nt_out_path, verbose, compress, minimum_bp, debug, is_assembly_or_genome, is_genome, table, gene_finding_mode):
+        self.aa_out_path = aa_out_path
+        self.debug_path = debug_path
+        self.taxa_id = taxa_id
+        self.nt_out_path = nt_out_path
+        self.verbose = verbose
+        self.compress = compress
+        self.minimum_bp = minimum_bp
+        self.debug = debug
+        self.is_assembly_or_genome = is_assembly_or_genome
+        self.is_genome = is_genome
+        self.table = table
+        self.gene_finding_mode = gene_finding_mode
+        self.jobs_queue = None
+        self.results_queue = None
         
-    translate_sequences(this_hits, table)
+    def report_hits_threads(self, index):
+        while True:
+            queue_entry = self.jobs_queue.get()
+            if queue_entry is None:
+                break
+            gene, list_of_hits, target_taxon, prepare_dupes, top_refs = queue_entry
+            self.results_queue.put(self.merge_and_report_hits(gene, list_of_hits, target_taxon, prepare_dupes, top_refs))
+        return index
     
-    this_hits = check_minimum_bp(this_hits, oargs.minimum_bp)
-        
-    this_hits, this_gene_dupes = do_dupe_check(this_hits, header_template, oargs.is_assembly_or_genome, oargs.taxa_id)
-    before_merge_count = len(this_hits)
-        
-    merge_log = []
-    removed_introns = []
-    repeats_removed = []
-    intron_coordinates = {}
-    merge_result = []
-    if oargs.is_genome or False: # Set False to disable
-        this_hits, repeats_removed = detect_repeat_nucleotides(this_hits, oargs.debug, oargs.verbose)
-        this_hits = check_minimum_bp(this_hits, oargs.minimum_bp)
-        this_hits, merge_log = merge_hits(this_hits)
-        for hit in this_hits:
-            hit.header = header_template.format(hit.gene, hit.query, oargs.taxa_id, get_merge_header(hit), hit.frame)
+    def merge_and_report_hits(self, gene, list_of_hits, target_taxon, prepare_dupes, top_refs):
+        t_gene_start = TimeKeeper(KeeperMode.DIRECT)
+        printv(f"Doing output for: {gene}", self.verbose, 2)
 
-        # Refresh translation
-        translate_sequences(this_hits, table)
-        
-        for hit in this_hits:
-            hit.coords = [(hit.chomp_start, hit.chomp_end)]
-        
-        if oargs.debug:
-            debug_fp = open(path.join(oargs.debug_path, oargs.gene + ".debug"), "w")
+        # Unpack the hits
+        if self.gene_finding_mode == "mapreads":
+            this_hits = json.decode(list_of_hits, type=list[MapHit])
         else:
-            debug_fp = None
-            
-        if oargs.gene_finding_mode == "normal":
-            removed_introns, intron_coordinates = pairwise_sequences(this_hits, debug_fp, core_sequences)
-        
-        translate_sequences(this_hits, table)
-        merge_result = [(hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame) for hit in this_hits]
-        
-    # Trim and save the sequences
-    aa_output, nt_output, header_to_score = print_unmerged_sequences(
-        this_hits,
-        oargs.is_assembly_or_genome,
-    )
+            this_hits = json.decode(list_of_hits, type=list[Hit])
+        gene_nodes = [hit.node for hit in this_hits]
 
-    aa_output = tag(aa_output, oargs.prepare_dupes, this_gene_dupes)
-    nt_output = tag(nt_output, oargs.prepare_dupes, this_gene_dupes)
-
-    if aa_output:
-        # If valid sequences were found, insert the present references
-        aa_core_sequences = print_core_sequences(
-            oargs.gene,
-            core_sequences,
-            oargs.target_taxon,
-            oargs.top_refs,
-        )
-        # Write the output
-        writeFasta(this_aa_path, aa_core_sequences + aa_output, oargs.compress)
-
-        this_nt_path = path.join(oargs.nt_out_path, oargs.gene + ".nt.fa")
-        writeFasta(this_nt_path, nt_output, oargs.compress)
-
-    printv(
-        f"{oargs.gene} took {t_gene_start.differential():.2f}s. Had {len(aa_output)} sequences",
-        oargs.verbose,
-        2,
+        # Get reference sequences
+        core_sequences = get_core_sequences(
+            gene,
+            rocky.get_rock("rocks_orthoset_db"),
+            self.verbose,
     )
     
-    return (
-        oargs.gene,
-        removed_introns,
-        before_merge_count,
-        header_to_score,
-        gene_nodes,
-        merge_result,
-        merge_log,
-        intron_coordinates,
-        repeats_removed
-    )
+        this_aa_path = path.join(self.aa_out_path, gene + ".aa.fa")
+        header_template = "{}|{}|{}|NODE_{}|{}"
+
+        table = self.table
+            
+        translate_sequences(this_hits, table)
+        
+        this_hits = check_minimum_bp(this_hits, self.minimum_bp)
+            
+        this_hits, this_gene_dupes = do_dupe_check(this_hits, header_template, self.is_assembly_or_genome, self.taxa_id)
+        before_merge_count = len(this_hits)
+            
+        merge_log = []
+        removed_introns = []
+        repeats_removed = []
+        intron_coordinates = {}
+        merge_result = []
+        if self.is_genome or False: # Set False to disable
+            this_hits, repeats_removed = detect_repeat_nucleotides(this_hits, self.debug, self.verbose)
+            this_hits = check_minimum_bp(this_hits, self.minimum_bp)
+            this_hits, merge_log = merge_hits(this_hits)
+            for hit in this_hits:
+                hit.header = header_template.format(hit.gene, hit.query, self.taxa_id, get_merge_header(hit), hit.frame)
+
+            # Refresh translation
+            translate_sequences(this_hits, table)
+            
+            for hit in this_hits:
+                hit.coords = [(hit.chomp_start, hit.chomp_end)]
+            
+            if self.debug:
+                debug_fp = open(path.join(self.debug_path, gene + ".debug"), "w")
+            else:
+                debug_fp = None
+                
+            if self.gene_finding_mode == "normal":
+                removed_introns, intron_coordinates = pairwise_sequences(this_hits, debug_fp, core_sequences)
+            
+            translate_sequences(this_hits, table)
+            merge_result = [(hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame) for hit in this_hits]
+            
+        # Trim and save the sequences
+        aa_output, nt_output, header_to_score = print_unmerged_sequences(
+            this_hits,
+            self.is_assembly_or_genome,
+        )
+
+        aa_output = tag(aa_output, prepare_dupes, this_gene_dupes)
+        nt_output = tag(nt_output, prepare_dupes, this_gene_dupes)
+        
+        if aa_output:
+            # If valid sequences were found, insert the present references
+            aa_core_sequences = print_core_sequences(
+                gene,
+                core_sequences,
+                target_taxon,
+                top_refs,
+            )
+            # Write the output
+            writeFasta(this_aa_path, aa_core_sequences + aa_output, self.compress)
+
+            this_nt_path = path.join(self.nt_out_path, gene + ".nt.fa")
+            writeFasta(this_nt_path, nt_output, self.compress)
+
+        printv(
+            f"{gene} took {t_gene_start.differential():.2f}s. Had {len(aa_output)} sequences",
+            self.verbose,
+            2,
+        )
+            
+        return (
+                gene,
+                removed_introns,
+                before_merge_count,
+                header_to_score,
+                gene_nodes,
+                merge_result,
+                merge_log,
+                intron_coordinates,
+                repeats_removed
+            )
 
 
 def get_prepare_dupes(rocks_nt_db: RocksDB) -> dict[str, dict[str, int]]:
@@ -910,36 +930,63 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
 
     arguments: list[OutputArgs | None] = []
  
+    reporter = Reporter(
+        aa_out_path,
+        debug_path,
+        taxa_id,
+        nt_out_path,
+        args.verbose,
+        args.compress,
+        args.minimum_bp,
+        args.debug,
+        is_assembly or is_genome,
+        is_genome,
+        args.table,
+        args.gene_finding_mode,
+    )
+    
+    manager = None
+    if num_threads > 1:
+        manager = Manager()
+        job_queue = manager.Queue()
+        results_queue = manager.Queue()
+        
     for gene, transcript_hits in transcripts_mapped_to:
-            arguments.append(
-                (
-                    OutputArgs(
+        if transcript_hits:
+            if manager is None:   
+                arguments.append(
+                    (
                         gene,
                         transcript_hits,
-                        aa_out_path,
-                        debug_path,
-                        taxa_id,
-                        nt_out_path,
-                        args.verbose,
-                        args.compress,
                         set(target_taxon.get(gene, [])),
                         gene_dupes.get(gene, {}),
                         top_refs.get(gene, []),
-                        args.minimum_bp,
-                        args.debug,
-                        is_assembly or is_genome,
-                        is_genome,
-                        args.table,
-                        args.gene_finding_mode,
                     ),
-                ),
-            )
+                )
+            else:
+                job_queue.put(
+                    (
+                        gene,
+                        transcript_hits,
+                        set(target_taxon.get(gene, [])),
+                        gene_dupes.get(gene, {}),
+                        top_refs.get(gene, []),
+                    ),
+                )
+            
     if num_threads > 1:
-        with Pool(num_threads) as pool:
-            recovered = pool.starmap(merge_and_write, arguments, chunksize=1)
-    else:
-        recovered = [merge_and_write(i[0]) for i in arguments]
+        reporter.jobs_queue = job_queue
+        reporter.results_queue = results_queue
         
+        for _ in range(num_threads + 1):
+            job_queue.put(None)
+        
+        with Pool(num_threads) as pool:
+            pool.map(reporter.report_hits_threads, list(range(num_threads)), chunksize=1)
+            
+        recovered = iter_queue(results_queue)
+    else:
+        recovered = [reporter.merge_and_report_hits(*i) for i in arguments]
     
     printv(
         f"Done! Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing coord data.",

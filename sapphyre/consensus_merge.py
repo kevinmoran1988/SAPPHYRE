@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from itertools import combinations
+from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import mkdir, path, listdir
 from shutil import rmtree
@@ -18,7 +19,7 @@ from .directional_cluster import cluster_ids, quick_rec
 
 
 from .timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv, writeFasta
+from .utils import iter_queue, parseFasta, printv, writeFasta
 def get_IUPAC(combination_set):
     combinations = {
         "A":"A",
@@ -234,7 +235,7 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
 
     return regions
 
-class do_gene():
+class Consensus_merge:
     def __init__(self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, is_gfm, compress, debug, threshold, req_seq_coverage, cluster_max_distance) -> None:
         self.aa_gene_input = aa_gene_input
         self.nt_gene_input = nt_gene_input
@@ -250,15 +251,21 @@ class do_gene():
         self.is_genome = is_genome
         self.req_seq_coverage = req_seq_coverage
         self.cluster_max_distance = cluster_max_distance
+        
+        self.jobs_queue = None
+        self.results_queue = None
 
-    def __call__(self, *args: Any, **kwds: Any) -> Any:
-        return self.do_gene(*args, **kwds)
+    def do_threaded(self, index):
+        while True:
+            queue_entry = self.jobs_queue.get()
+            if queue_entry is None:
+                break
+            self.results_queue.put(self.do_gene(*queue_entry))
+        return index
 
     def do_gene(self, aa_gene, nt_gene, alternate_affected, alternate_sites, alternate_pairs):
         raw_gene = aa_gene.split('.')[0]
         # print("Doing:",raw_gene)
-
-        
 
         aa_gene_path = path.join(self.aa_gene_input, aa_gene)
         nt_gene_path = path.join(self.nt_gene_input, nt_gene)
@@ -578,27 +585,47 @@ def do_folder(input_folder, args):
     mkdir(aa_gene_output)
     mkdir(nt_gene_output)
 
-    gene_func = do_gene(aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, alternative_gene_finding_mode, args.compress, args.debug, args.consensus_threshold, args.cluster_min_coverage, args.cluster_max_distance)
+    consensus_merge = Consensus_merge(aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, alternative_gene_finding_mode, args.compress, args.debug, args.consensus_threshold, args.cluster_min_coverage, args.cluster_max_distance)
 
-    arguments = []
-    for aa_gene in listdir(aa_gene_input):
-        nt_gene = make_nt(aa_gene)
-        
-        gene_name = aa_gene.split(".")[0]
-        
-        this_alternate_affected = alternate_affected.get(gene_name, [])
-        this_alternate_sites = alternate_sites.get(gene_name, {})
-        this_alternate_pairs = alternate_pairs.get(gene_name, {})
-        
-        arguments.append((aa_gene, nt_gene, this_alternate_affected, this_alternate_sites, this_alternate_pairs))
-        
+    logs = []
     if args.processes > 1:
+        manager = Manager()
+        jobs_queue = manager.Queue()
+        results_queue = manager.Queue()
+    
+        for aa_gene in listdir(aa_gene_input):
+            nt_gene = make_nt(aa_gene)
+            
+            gene_name = aa_gene.split(".")[0]
+            
+            this_alternate_affected = alternate_affected.get(gene_name, [])
+            this_alternate_sites = alternate_sites.get(gene_name, {})
+            this_alternate_pairs = alternate_pairs.get(gene_name, {})
+            
+            jobs_queue.put((aa_gene, nt_gene, this_alternate_affected, this_alternate_sites, this_alternate_pairs))
+            
+        for _ in range(args.processes):
+            jobs_queue.put(None)
+            
+        consensus_merge.jobs_queue = jobs_queue
+        consensus_merge.results_queue = results_queue
+        
         with Pool(args.processes) as pool:
-            logs = pool.starmap(gene_func, arguments)
+            pool.map(consensus_merge.do_threaded, range(args.processes))
+        
+        logs = iter_queue(results_queue)
     else:
-        logs = []
-        for argument in arguments:
-            logs.append(gene_func(*argument))
+        for aa_gene in listdir(aa_gene_input):
+            nt_gene = make_nt(aa_gene)
+            
+            gene_name = aa_gene.split(".")[0]
+            
+            this_alternate_affected = alternate_affected.get(gene_name, [])
+            this_alternate_sites = alternate_sites.get(gene_name, {})
+            this_alternate_pairs = alternate_pairs.get(gene_name, {})
+            
+            logs.append(consensus_merge.do_gene(aa_gene, nt_gene, this_alternate_affected, this_alternate_sites, this_alternate_pairs))
+            
     taxa = path.basename(input_folder)
     gene_to_cluster_coords = defaultdict(list)
     log_distances = [] 

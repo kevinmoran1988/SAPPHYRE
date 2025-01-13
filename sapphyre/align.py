@@ -1,6 +1,7 @@
 from __future__ import annotations
 from collections import Counter, defaultdict, namedtuple
 import itertools
+from multiprocessing import Manager
 import subprocess
 from math import ceil
 from multiprocessing.pool import Pool
@@ -17,9 +18,7 @@ from xxhash import xxh3_64
 from wrap_rocks import RocksDB
 from pr2codon import pn2codon
 from .timekeeper import KeeperMode, TimeKeeper
-from .utils import gettempdir, parseFasta, printv, writeFasta
-
-
+from .utils import gettempdir, parseFasta, printv, writeFasta, iter_queue
 
 def get_aln_path(orthoset_dir: str) -> str:
     """
@@ -266,7 +265,6 @@ def generate_tmp_aln(
     Returns:
         None
     """
-    culled_references = []
     with NamedTemporaryFile(
         dir=parent_tmpdir, mode="w+", prefix="References_"
     ) as tmp_prealign:
@@ -343,8 +341,6 @@ def generate_tmp_aln(
         writeFasta(
             path.join(this_intermediates, "references.fa"), parseFasta(dest.name, True)
         )
-
-    return culled_references
 
 CmdArgs = namedtuple(
     "CmdArgs",
@@ -876,310 +872,391 @@ def read_and_convert_fasta_files(
     return result, aa_order
 
 
-def run_command(args: CmdArgs) -> None:
-    keeper = TimeKeeper(KeeperMode.DIRECT)
-    debug = args.debug
-    printv(f"Doing: {args.gene} ", args.verbose, 2)
+class Aligner:
+    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table):
+        self.string = string
+        self.verbose = verbose
+        self.compress = compress
+        self.aln_path = aln_path
+        self.debug = debug
+        self.align_method = align_method
+        self.second_run = second_run
+        self.top_folder = top_folder
+        self.cluster_max_distance = cluster_max_distance
+        self.is_genome = is_genome
+        self.nt_path = nt_path
+        self.table = table
+        self.jobs_queue = None
+        self.results_queue = None
+        
+    def align_jobs(self, id):
+        while True:
+            queue_entry = self.jobs_queue.get()
+            if queue_entry is None:
+                break
+            gene_file, result_file, gene = queue_entry
+ 
+            self.results_queue.put(self.align(gene_file, result_file, gene))
+        return id
 
-    temp_dir = gettempdir()
-    clusters = []
-    cluster_string = ""
-    aligned_ingredients = []
-    if args.is_genome:
-        get_id = lambda header: header.split("|")[3].split("&&")[0].replace("NODE_","")
-    else:
-        get_id = lambda header: header
-    
-    result_path = None
-    if path.exists(args.result_file):
-        if stat(args.result_file).st_size > 0:
-            result_path = args.result_file
-    elif path.exists(args.result_file + ".gz"):
-        if stat(args.result_file + ".gz").st_size > 0:
-            result_path = args.result_file + ".gz"
-    
-    if result_path is None:
-        this_intermediates = path.join("intermediates", args.gene)
-        if debug and not path.exists(this_intermediates):
-            mkdir(this_intermediates)
-        aln_file = path.join(args.aln_path, args.gene + ".fa" if "raw" in args.aln_path else args.gene + ".aln.fa")
+    def align(self, gene_file, result_file, gene):
+        keeper = TimeKeeper(KeeperMode.DIRECT)
+        debug = self.debug
+        printv(f"Doing: {gene} ", self.verbose, 2)
 
-        with TemporaryDirectory(dir=temp_dir) as parent_tmpdir, TemporaryDirectory(
-            dir=parent_tmpdir,
-        ) as raw_files_tmp, TemporaryDirectory(dir=parent_tmpdir) as aligned_files_tmp:
-            printv(
-                f"Cleaning AA file. Elapsed time: {keeper.differential():.2f}",
-                args.verbose,
-                3,
-            )  # Debug
+        temp_dir = gettempdir()
+        clusters = []
+        cluster_string = ""
+        aligned_ingredients = []
+        if self.is_genome:
+            get_id = lambda header: header.split("|")[3].split("&&")[0].replace("NODE_","")
+        else:
+            get_id = lambda header: header
 
-            # Grab sequences, reinsertions, trimmed header to full header dict and targets
-            (
-                seq_count,
-                data,
-                targets,
-                reinsertions,
-                trimmed_header_to_full,
-            ) = process_genefile(args.gene_file)
+        if not path.exists(result_file) and not path.exists(result_file + ".gz"):
+            this_intermediates = path.join("intermediates", gene)
+            if debug and not path.exists(this_intermediates):
+                mkdir(this_intermediates)
+            aln_file = path.join(self.aln_path, gene + ".fa" if "raw" in self.aln_path else gene + ".aln.fa")
 
+        result_path = None
+        if path.exists(result_file):
+            if stat(result_file).st_size > 0:
+                result_path = result_file
+        elif path.exists(result_file + ".gz"):
+            if stat(result_file + ".gz").st_size > 0:
+                result_path = result_file + ".gz"
 
-            # If only one sequence is present we can just output the singleton
-            if seq_count == 1:
+        if result_path is None:
+            this_intermediates = path.join("intermediates", gene)
+            if debug and not path.exists(this_intermediates):
+                mkdir(this_intermediates)
+            aln_file = path.join(self.aln_path, gene + ".fa" if "raw" in self.aln_path else gene + ".aln.fa")
+
+            with TemporaryDirectory(dir=temp_dir) as parent_tmpdir, TemporaryDirectory(
+                dir=parent_tmpdir,
+            ) as raw_files_tmp, TemporaryDirectory(dir=parent_tmpdir) as aligned_files_tmp:
                 printv(
-                    f"Outputting singleton alignment. Elapsed time: {keeper.differential():.2f}",
-                    args.verbose,
-                    3,
-                )  # Debug
-                aligned_file = path.join(aligned_files_tmp, f"{args.gene}_cluster_1_0")
-                sequences = list(data.items())
-                writeFasta(aligned_file, sequences)
-                if debug:
-                    writeFasta(path.join(this_intermediates, aligned_file), sequences)
-                    unaligned_path = path.join(
-                        this_intermediates, "unaligned_cluster_singleton"
-                    )
-                    writeFasta(unaligned_path, sequences)
-                aligned_ingredients.append((aligned_file, len(sequences), 0))
-            # Otherwise if align method is frags
-            elif args.align_method == "frags":
-                aligned_file = path.join(aligned_files_tmp, f"{args.gene}_sequences")
-
-                sequences = list(data.items())
-
-                if debug:
-                    writeFasta(
-                        path.join(this_intermediates, f"{args.gene}_sequences"),
-                        [(trimmed_header_to_full[header], seq) for header, seq in sequences],
-                    )
-
-                # Write the aligned ingredients to a temp file and set the aligned ingredients
-                # to equal just this file
-                writeFasta(aligned_file, sequences)
-
-                aligned_ingredients = [(aligned_file, len(sequences), 0)]
-            # Else any other method is selected
-            else:
-                printv(
-                    f"Generating Cluster. Elapsed time: {keeper.differential():.2f}",
-                    args.verbose,
+                    f"Cleaning AA file. Elapsed time: {keeper.differential():.2f}",
+                    self.verbose,
                     3,
                 )  # Debug
 
-                # Seperate into clusters if more than 5 sequences are present
-                if len(data) < 5:
-                    cluster_children = [[i] for i in data]
-                else:
-                    cluster_children = generate_clusters(data, args.second_run)
-                clusters = seperate_into_clusters(cluster_children, data)
+                # Grab sequences, reinsertions, trimmed header to full header dict and targets
+                (
+                    seq_count,
+                    data,
+                    targets,
+                    reinsertions,
+                    trimmed_header_to_full,
+                ) = process_genefile(gene_file)
 
-                if debug:
-                    for i, cluster in enumerate(clusters):
-                        unaligned_path = path.join(
-                            this_intermediates, f"unaligned_cluster_{i}"
-                        )
-                        test_output = [(trimmed_header_to_full[header], data[header]) for header in cluster]
-                        writeFasta(unaligned_path, test_output)
 
-                printv(
-                    f"Found {seq_count} sequences over {len(clusters)} clusters. Elapsed time: {keeper.differential():.2f}",
-                    args.verbose,
-                    3,
-                )
-                printv(
-                    f"Aligning Clusters. Elapsed time: {keeper.differential():.2f}",
-                    args.verbose,
-                    3,
-                )
-
-                # Align each cluster
-                for cluster_i, cluster in enumerate(clusters):
-                    cluster_seqs = [(header, data[header]) for header in cluster]
-
+                # If only one sequence is present we can just output the singleton
+                if seq_count == 1:
                     printv(
-                        f"Aligning cluster {cluster_i}. Elapsed time: {keeper.differential():.2f}",
-                        args.verbose,
+                        f"Outputting singleton alignment. Elapsed time: {keeper.differential():.2f}",
+                        self.verbose,
+                        3,
+                    )  # Debug
+                    aligned_file = path.join(aligned_files_tmp, f"{gene}_cluster_1_0")
+                    sequences = list(data.items())
+                    writeFasta(aligned_file, sequences)
+                    if debug:
+                        writeFasta(path.join(this_intermediates, aligned_file), sequences)
+                        unaligned_path = path.join(
+                            this_intermediates, "unaligned_cluster_singleton"
+                        )
+                        writeFasta(unaligned_path, sequences)
+                    aligned_ingredients.append((aligned_file, len(sequences), 0))
+                # Otherwise if align method is frags
+                elif self.align_method == "frags":
+                    aligned_file = path.join(aligned_files_tmp, f"{gene}_sequences")
+
+                    sequences = list(data.items())
+
+                    if debug:
+                        writeFasta(
+                            path.join(this_intermediates, f"{gene}_sequences"),
+                            [(trimmed_header_to_full[header], seq) for header, seq in sequences],
+                        )
+
+                    # Write the aligned ingredients to a temp file and set the aligned ingredients
+                    # to equal just this file
+                    writeFasta(aligned_file, sequences)
+
+                    aligned_ingredients = [(aligned_file, len(sequences), 0)]
+                # Else any other method is selected
+                else:
+                    printv(
+                        f"Generating Cluster. Elapsed time: {keeper.differential():.2f}",
+                        self.verbose,
                         3,
                     )  # Debug
 
-                    aligned_ingredients.append(
-                        align_cluster(
-                            cluster_seqs,
-                            cluster_i,
-                            args.gene,
-                            raw_files_tmp,
-                            aligned_files_tmp,
-                            debug,
-                            this_intermediates,
-                            args.string,
-                            trimmed_header_to_full,
-                        )
-                    )
+                    # Seperate into clusters if more than 5 sequences are present
+                    if len(data) < 5:
+                        cluster_children = [[i] for i in data]
+                    else:
+                        cluster_children = generate_clusters(data, self.second_run)
+                    clusters = seperate_into_clusters(cluster_children, data)
 
+                    if debug:
+                        for i, cluster in enumerate(clusters):
+                            unaligned_path = path.join(
+                                this_intermediates, f"unaligned_cluster_{i}"
+                            )
+                            test_output = [(trimmed_header_to_full[header], data[header]) for header in cluster]
+                            writeFasta(unaligned_path, test_output)
 
-            if aligned_ingredients:
-                # Merge subalignments in order by seq count
-                aligned_ingredients.sort(key=lambda x: x[1])
-                printv(
-                    f"Merging Alignments. Elapsed time: {keeper.differential():.2f}",
-                    args.verbose,
-                    3,
-                )  # Debug
-
-                # Grab target reference sequences
-                top_aln_path = path.join(args.top_folder, args.gene + ".aln.fa")
-                realign_rec = args.second_run or not path.exists(top_aln_path)
-
-                tmp_aln = NamedTemporaryFile(dir=parent_tmpdir, mode="w+", prefix="References_")
-                if realign_rec:
-                    culled_references = generate_tmp_aln(
-                        aln_file,
-                        targets,
-                        tmp_aln,
-                        parent_tmpdir,
-                        debug,
-                        this_intermediates,
-                        args.align_method,
-                        args.second_run,
-                        args.gene,
-                    )
-                else:
-                    references = list(parseFasta(top_aln_path, has_interleave=True))
-                    writeFasta(tmp_aln.name, references)
-                    tmp_aln.flush()
-                    
-                for i, (file, seq_count, cluster_i) in enumerate(aligned_ingredients):
                     printv(
-                        f"Creating reference subalignment {i+1} of {len(aligned_ingredients)}.",
-                        args.verbose,
+                        f"Found {seq_count} sequences over {len(clusters)} clusters. Elapsed time: {keeper.differential():.2f}",
+                        self.verbose,
                         3,
                     )
-                    # If frags we want to save the final_sequences from the aligned result
-                    final_sequences = create_subalignment(
-                        args.align_method,
-                        parent_tmpdir,
-                        file,
-                        tmp_aln.name, #if realign_rec else top_aln_path,
-                        cluster_i,
-                        seq_count,
-                        debug,
-                        this_intermediates,
+                    printv(
+                        f"Aligning Clusters. Elapsed time: {keeper.differential():.2f}",
+                        self.verbose,
+                        3,
                     )
 
-                # Otherwise we want to do insertion logic
-                if args.align_method != "frags":
-                    candidates = set(trimmed_header_to_full.keys())
-                    # Grab insertions in each subalignment
-                    alignment_insertion_coords, subalignments, refs = get_insertions(
-                        parent_tmpdir, targets, tmp_aln.name, candidates
-                    )
+                    # Align each cluster
+                    for cluster_i, cluster in enumerate(clusters):
+                        cluster_seqs = [(header, data[header]) for header in cluster]
 
-                    # Insert into refs
-                    final_refs = insert_refs(refs, alignment_insertion_coords)
+                        printv(
+                            f"Aligning cluster {cluster_i}. Elapsed time: {keeper.differential():.2f}",
+                            self.verbose,
+                            3,
+                        )  # Debug
 
-                    # Insert into each subalignment
-                    sequences = insert_sequences(
-                        subalignments, alignment_insertion_coords
-                    )
+                        aligned_ingredients.append(
+                            align_cluster(
+                                cluster_seqs,
+                                cluster_i,
+                                gene,
+                                raw_files_tmp,
+                                aligned_files_tmp,
+                                debug,
+                                this_intermediates,
+                                self.string,
+                                trimmed_header_to_full,
+                            )
+                        )
 
-                    # Consolidate output
-                    final_sequences = final_refs + sequences
-                # if realign_rec:
-                del tmp_aln
 
-        # Reinsert and sort by start position
-        to_write = []
-        references = []
-        inserted = 0
-        for header, sequence in final_sequences:
-            if not header in trimmed_header_to_full:
-                if header.endswith('.'):
+                if aligned_ingredients:
+                    # Merge subalignments in order by seq count
+                    aligned_ingredients.sort(key=lambda x: x[1])
+                    printv(
+                        f"Merging Alignments. Elapsed time: {keeper.differential():.2f}",
+                        self.verbose,
+                        3,
+                    )  # Debug
+
+                    # Grab target reference sequences
+                    top_aln_path = path.join(self.top_folder, gene + ".aln.fa")
+                    realign_rec = self.second_run or not path.exists(top_aln_path)
+
+                    tmp_aln = NamedTemporaryFile(dir=parent_tmpdir, mode="w+", prefix="References_")
+                    if realign_rec:
+                        generate_tmp_aln(
+                            aln_file,
+                            targets,
+                            tmp_aln,
+                            parent_tmpdir,
+                            debug,
+                            this_intermediates,
+                            self.align_method,
+                            self.second_run,
+                            gene,
+                        )
+                    else:
+                        references = list(parseFasta(top_aln_path, has_interleave=True))
+                        writeFasta(tmp_aln.name, references)
+                        tmp_aln.flush()
+                        
+                    for i, (file, seq_count, cluster_i) in enumerate(aligned_ingredients):
+                        printv(
+                            f"Creating reference subalignment {i+1} of {len(aligned_ingredients)}.",
+                            self.verbose,
+                            3,
+                        )
+                        # If frags we want to save the final_sequences from the aligned result
+                        final_sequences = create_subalignment(
+                            self.align_method,
+                            parent_tmpdir,
+                            file,
+                            tmp_aln.name, #if realign_rec else top_aln_path,
+                            cluster_i,
+                            seq_count,
+                            debug,
+                            this_intermediates,
+                        )
+
+                    # Otherwise we want to do insertion logic
+                    if self.align_method != "frags":
+                        candidates = set(trimmed_header_to_full.keys())
+                        # Grab insertions in each subalignment
+                        alignment_insertion_coords, subalignments, refs = get_insertions(
+                            parent_tmpdir, targets, tmp_aln.name, candidates
+                        )
+
+                        # Insert into refs
+                        final_refs = insert_refs(refs, alignment_insertion_coords)
+
+                        # Insert into each subalignment
+                        sequences = insert_sequences(
+                            subalignments, alignment_insertion_coords
+                        )
+
+                        # Consolidate output
+                        final_sequences = final_refs + sequences
+                    # if realign_rec:
+                    del tmp_aln
+
+            # Reinsert and sort by start position
+            to_write = []
+            references = []
+            inserted = 0
+            for header, sequence in final_sequences:
+                if not header in trimmed_header_to_full:
+                    if header.endswith('.'):
+                        references.append((header, sequence))
+                        continue
+                
+                    if header.split(" ")[0] not in targets:
+                        continue
+                    
+                    header = targets[header.split(" ")[0]]
                     references.append((header, sequence))
                     continue
-            
-                if header.split(" ")[0] not in targets:
-                    continue
-                
-                header = targets[header.split(" ")[0]]
-                references.append((header, sequence))
-                continue
-            else:
-                header = trimmed_header_to_full[header]
-
-            if header in reinsertions:
-                for insertion_header in reinsertions[header]:
-                    inserted += 1
-                    to_write.append((insertion_header, sequence))
-            to_write.append((header, sequence))
-
-        if args.is_genome:
-            reordered = []
-            group = defaultdict(list)
-            for header, seq in to_write:
-                group[int(header.split("|")[3].split("&&")[0].split("_")[1])].append((header, seq))
-                
-            for key in sorted(group.keys()):
-                seqs = group[key]
-                
-                if len(seqs) == 1:
-                    reordered.append(seqs[0])
                 else:
-                    strand = int(seqs[0][0].split("|")[4])
-                    if strand < 0:
-                        seqs.reverse()
+                    header = trimmed_header_to_full[header]
+
+                if header in reinsertions:
+                    for insertion_header in reinsertions[header]:
+                        inserted += 1
+                        to_write.append((insertion_header, sequence))
+                to_write.append((header, sequence))
+
+            if self.is_genome:
+                reordered = []
+                group = defaultdict(list)
+                for header, seq in to_write:
+                    group[int(header.split("|")[3].split("&&")[0].split("_")[1])].append((header, seq))
                     
-                    reordered.extend(seqs)
-                
-            to_write = reordered
-        else:
-            to_write.sort(key=lambda x: find_index_pair(x[1], "-")[0])
-        writeFasta(args.result_file, references + to_write, compress=args.compress)
-        result_path = args.result_file
-        if args.compress:
-            result_path += ".gz"
-        
-        ids = []
-        if debug:
-            for header, seq in to_write:
-                start, end = find_index_pair(seq, "-")
-                data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
-                ids.append((get_id(header), data_cols, start, end))
-            ref_coords = set()
-            for _, seq in references:
-                start, end = find_index_pair(seq, "-")
-                for i, let in enumerate(seq[start:end], start):
-                    if let != "-":
-                        ref_coords.add(i)
-    else:
-        ids = []
-        if debug:
-            ref_coords = set()
-            for header, seq in parseFasta(result_path):
-                if header.endswith("."):
+                for key in sorted(group.keys()):
+                    seqs = group[key]
+                    
+                    if len(seqs) == 1:
+                        reordered.append(seqs[0])
+                    else:
+                        strand = int(seqs[0][0].split("|")[4])
+                        if strand < 0:
+                            seqs.reverse()
+                        
+                        reordered.extend(seqs)
+                    
+                to_write = reordered
+            else:
+                to_write.sort(key=lambda x: find_index_pair(x[1], "-")[0])
+            writeFasta(result_file, references + to_write, compress=self.compress)
+            result_path = result_file
+            if self.compress:
+                result_path += ".gz"
+            
+            ids = []
+            if debug:
+                for header, seq in to_write:
+                    start, end = find_index_pair(seq, "-")
+                    data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
+                    ids.append((get_id(header), data_cols, start, end))
+                ref_coords = set()
+                for _, seq in references:
                     start, end = find_index_pair(seq, "-")
                     for i, let in enumerate(seq[start:end], start):
                         if let != "-":
                             ref_coords.add(i)
-                    continue
+        else:
+            ids = []
+            if self.debug:
+                ref_coords = set()
+                for header, seq in parseFasta(result_path):
+                    if header.endswith("."):
+                        start, end = find_index_pair(seq, "-")
+                        for i, let in enumerate(seq[start:end], start):
+                            if let != "-":
+                                ref_coords.add(i)
+                        continue
+                if self.is_genome:
+                    reordered = []
+                    group = defaultdict(list)
+                    for header, seq in to_write:
+                        group[int(header.split("|")[3].split("&&")[0].split("_")[1])].append((header, seq))
+                        
+                    for key in sorted(group.keys()):
+                        seqs = group[key]
+                        
+                        if len(seqs) == 1:
+                            reordered.append(seqs[0])
+                        else:
+                            strand = int(seqs[0][0].split("|")[4])
+                            if strand < 0:
+                                seqs.reverse()
+                            
+                            reordered.extend(seqs)
+                        
+                    to_write = reordered
+                else:
+                    to_write.sort(key=lambda x: find_index_pair(x[1], "-")[0])
+                writeFasta(result_file, references + to_write, compress=self.compress)
+                
+                ids = []
+                if debug:
+                    for header, seq in to_write:
+                        start, end = find_index_pair(seq, "-")
+                        data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
+                        ids.append((get_id(header), data_cols, start, end))
+                    ref_coords = set()
+                    for _, seq in references:
+                        start, end = find_index_pair(seq, "-")
+                        for i, let in enumerate(seq[start:end], start):
+                            if let != "-":
+                                ref_coords.add(i)
+            else:
+                ids = []
+                if debug:
+                    ref_coords = set()
+                    for header, seq in parseFasta(result_file):
+                        if header.endswith("."):
+                            start, end = find_index_pair(seq, "-")
+                            for i, let in enumerate(seq[start:end], start):
+                                if let != "-":
+                                    ref_coords.add(i)
+                            continue
 
-                start, end = find_index_pair(seq, "-")
-                data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
-                ids.append((get_id(header), data_cols, start, end))
+                        start, end = find_index_pair(seq, "-")
+                        data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
+                        ids.append((get_id(header), data_cols, start, end))
 
-    if ids:
-        cluster_string = ""
-        if args.is_genome:
-            clusters = do_cluster(ids, ref_coords, args.cluster_max_distance)
-            cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])         
-            
-        printv(f"Done. Took {keeper.differential():.2f}", args.verbose, 3)  # Debug
+            if ids:
+                cluster_string = ""
+                if self.is_genome:
+                    clusters = do_cluster(ids, ref_coords, self.cluster_max_distance)
+                    cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])         
+                    
+                printv(f"Done. Took {keeper.differential():.2f}", self.verbose, 3)  # Debug
 
-    nt_path = result_path.replace(".aa.", ".nt.").replace("/align/", "/nt/").replace(".gz", "")
-    nt_out = path.join(args.nt_path, path.basename(nt_path))
-    align_nt(result_path, nt_path, nt_out, args.table, args.verbose, args.compress)
+        nt_path = result_path.replace(".aa.", ".nt.").replace("/align/", "/nt/")
+        if not path.exists(nt_path) and ".gz" in nt_path:
+            nt_path = nt_path.replace(".gz", "")
+        nt_out = path.join(self.nt_path, path.basename(nt_path))
+        align_nt(result_path, nt_path, nt_out, self.table, self.verbose, self.compress)
 
-    if not args.is_genome:
-        return
-    return (args.gene, f"{args.gene},{len(ids)},{len(clusters)},{cluster_string}")
+        if not self.is_genome:
+            return
+        return (gene, f"{gene},{len(ids)},{len(clusters)},{cluster_string}")
 
 
 def do_folder(folder, args):
@@ -1246,39 +1323,65 @@ def do_folder(folder, args):
         is_genome = rocksdb_db.get("get:isgenome")
         is_genome = is_genome == "True"
         del rocksdb_db
-    
-    for file, _ in genes:
-        gene = file.split(".")[0]
-        gene_file = path.join(aa_path, file)
-        compress_result_file = path.join(align_path, file)
-        result_file = compress_result_file.rstrip(".gz")
-        func_args.append(
-            (
-                CmdArgs(
-                    command,
-                    gene_file,
-                    result_file,
-                    gene,
-                    args.verbose,
-                    args.compress,
-                    aln_path,
-                    args.debug,
-                    args.align_method.lower(),
-                    args.second_run,
-                    top_folder,
-                    args.cluster_max_distance,
-                    is_genome,
-                    nt_aligned_path,
-                    args.table,
-                ),
-            ),
-        )
+        
+    if args.processes:
+        with Manager() as manager:
+            jobs_queue = manager.Queue()
+            results_queue = manager.Queue()
+            
+            for file, _ in genes:
+                gene = file.split(".")[0]
+                gene_file = path.join(aa_path, file)
+                compress_result_file = path.join(align_path, file)
+                result_file = compress_result_file.rstrip(".gz")
+                jobs_queue.put((gene_file, result_file, gene,))
+                
+            for _ in range(args.processes + 1):
+                jobs_queue.put(None)
 
-    if args.processes > 1:
-        with Pool(args.processes) as pool:
-            cluster_logs = pool.starmap(run_command, func_args, chunksize=1)
+            aligner = Aligner(
+                command,
+                args.verbose,
+                args.compress,
+                aln_path,
+                args.debug,
+                args.align_method.lower(),
+                args.second_run,
+                top_folder,
+                args.cluster_max_distance,
+                is_genome,
+                nt_aligned_path,
+                args.table,
+            )
+            
+            aligner.jobs_queue = jobs_queue
+            aligner.results_queue = results_queue
+            
+            process_indices = list(range(args.processes))
+            with Pool(args.processes) as pool:
+                pool.map(aligner.align_jobs, process_indices)
+            
+            cluster_logs = iter_queue(results_queue)
     else:
-        cluster_logs = [run_command(arg[0]) for arg in func_args]
+        aligner = Aligner(
+            command,
+            args.verbose,
+            args.compress,
+            aln_path,
+            args.debug,
+            args.align_method.lower(),
+            args.second_run,
+            top_folder,
+            args.cluster_max_distance,
+            is_genome,
+        )
+        cluster_logs = []
+        for file, _ in genes:
+            gene = file.split(".")[0]
+            gene_file = path.join(aa_path, file)
+            compress_result_file = path.join(align_path, file)
+            result_file = compress_result_file.rstrip(".gz")
+            cluster_logs.append(aligner.align(gene_file, result_file, gene))
 
     if args.debug:
         if any(cluster_logs):

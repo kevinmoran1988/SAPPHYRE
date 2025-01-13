@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from itertools import combinations
+from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import mkdir, path, remove, makedirs
 from pathlib import Path
@@ -19,7 +21,7 @@ from sapphyre_tools import (
 from wrap_rocks import RocksDB
 
 from .timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv, write2Line2Fasta
+from .utils import iter_queue, parseFasta, printv, write2Line2Fasta
 
 
 class Record(Struct):
@@ -607,193 +609,210 @@ def do_cluster(ids, ref_coords, max_distance=100):
 #     return clusters
 
 
-def main_process(
-    args_input,
-    nt_input,
-    args_output,
-    args_threshold,
-    nt_output_path: str,
-    debug: int,
-    verbose: int,
-    compress: bool,
-    true_cluster_threshold: int,
-    col_cull_percent: float,
-    index_group_min_bp: int,
-    ref_gap_percent: float,
-    ref_min_percent: int,
-    is_genome: bool,
-    top_refs: set,
-    passing_rescue_percent: float,
-    rescue_consensus_percent: float,
-):
-    file_input = args_input
-    filename = path.basename(file_input)
+class Blosum:
+    def __init__(self, nt_input, output, threshold, nt_output, debug, verbose, compress, true_cluster_threshold,
+                 col_cull_percent, index_group_min_bp, ref_gap_percent, ref_min_percent, is_genome, top_refs,
+                 passing_rescue_percent, rescue_consensus_percent):
+        self.nt_input = nt_input
+        self.output = output
+        self.threshold = threshold
+        self.nt_output_folder = nt_output
+        self.debug = debug
+        self.verbose = verbose
+        self.compress = compress
+        self.true_cluster_threshold = true_cluster_threshold
+        self.col_cull_percent = col_cull_percent
+        self.index_group_min_bp = index_group_min_bp
+        self.ref_gap_percent = ref_gap_percent
+        self.ref_min_percent = ref_min_percent
+        self.is_genome = is_genome
+        self.top_refs = top_refs
+        self.passing_rescue_percent = passing_rescue_percent
+        self.rescue_consensus_percent = rescue_consensus_percent
 
-    printv(f"Doing: {filename}", verbose, 2)
+        self.jobs_queue = None
+        self.results_queue = None
 
-    threshold = args_threshold
-    aa_output = path.join(args_output, "aa")
-    aa_output = path.join(aa_output, filename.rstrip(".gz"))
-    reference_records, candidate_records, ref_check = split_sequences(file_input)
-    
-    original_order = [candidate.id for candidate in candidate_records]
+    def process_threaded(self, index):
+        while True:
+            queue_entry = self.jobs_queue.get()
+            if queue_entry is None:
+                break
+            aa_input = queue_entry
+            self.results_queue.put(self.main_process(aa_input))
 
-    candidates_dict = find_index_groups(candidate_records)
-    # if not assembly:
-    #     candidates_dict = find_index_groups(candidate_records)
-    # else:
-    #     candidates_dict = find_asm_index_groups(candidate_records)
+    def main_process(
+        self,
+        args_input,
+    ):
+        file_input = args_input
+        filename = path.basename(file_input)
 
-    # calculate indices that have valid data columns
-    rejected_indices = set()
-    # ref_seqs = reference_sequences[1::2]
-    ref_seqs = [ref.raw for ref in reference_records]
-    for i in range(len(ref_seqs[0])):
-        percent_of_non_dash = len([ref[i] for ref in ref_seqs if ref[i] != "-"]) / len(
-            ref_seqs,
-        )
-        if percent_of_non_dash <= col_cull_percent:
-            rejected_indices.add(i)
-    # find number of unique reference variants in file, use for refs_in_file
-    if ref_check:
-        refs_in_file = len(ref_check)
-    else:
-        refs_in_file = len(ref_seqs)
-    regulars = []
+        printv(f"Doing: {filename}", self.verbose, 2)
 
-    for ref in reference_records:
-        regulars.append(ref.id)
-        regulars.append(ref.raw)
+        threshold = self.threshold
+        aa_output = path.join(self.output, "aa")
+        aa_output = path.join(aa_output, filename.rstrip(".gz"))
+        reference_records, candidate_records, ref_check = split_sequences(file_input)
+        
+        original_order = [candidate.id for candidate in candidate_records]
 
-    raw_regulars, passing, failing = compare_means(
-        reference_records,
-        regulars,
-        candidates_dict,
-        threshold,
-        refs_in_file,
-        rejected_indices,
-        index_group_min_bp,
-        ref_gap_percent,
-        ref_min_percent,
-        top_refs,
-        filename,
-        debug,
-    )
-    logs = []
-    # if passing:
-    #     if assembly:
-    #         # save any failed subseqs if the original seq had a passing segment
-    #         any_passed = get_passing_headers(passing)
-    #         to_save, failing = save_partial_fails(failing, any_passed)
-    #         passing.extend(to_save)
-    #         passing, header_to_indices = remake_introns(passing)
+        candidates_dict = find_index_groups(candidate_records)
+        # if not assembly:
+        #     candidates_dict = find_index_groups(candidate_records)
+        # else:
+        #     candidates_dict = find_asm_index_groups(candidate_records)
 
-    ids = []
-    cluster_out = None
-    saved_fails = set()
-    save_data_cols = {}
-    if is_genome: # Rescue
-        passed = {candidate.id for candidate in passing}
-        ref_coords = set()
-        # get_id = lambda header: header.split("|")[3].replace("NODE_","")
-        get_id = lambda header: int(header.split("|")[3].split("&&")[0].split("_")[1])
+        # calculate indices that have valid data columns
+        rejected_indices = set()
+        # ref_seqs = reference_sequences[1::2]
+        ref_seqs = [ref.raw for ref in reference_records]
+        for i in range(len(ref_seqs[0])):
+            percent_of_non_dash = len([ref[i] for ref in ref_seqs if ref[i] != "-"]) / len(
+                ref_seqs,
+            )
+            if percent_of_non_dash <= self.col_cull_percent:
+                rejected_indices.add(i)
+        # find number of unique reference variants in file, use for refs_in_file
+        if ref_check:
+            refs_in_file = len(ref_check)
+        else:
+            refs_in_file = len(ref_seqs)
+        regulars = []
+
         for ref in reference_records:
-            start, end = find_index_pair(ref.raw, "-")
-            for i, let in enumerate(ref.raw[start:end], start):
-                if let != "-":
-                    ref_coords.add(i)
-        candidate_flex_consensus = defaultdict(set)
-        for candidate in candidate_records:
-            data_cols = set()  
-            for i, let in enumerate(candidate.raw[candidate.start:candidate.end], candidate.start):
-                if let != "-":
-                    if candidate.id in passed:
-                        candidate_flex_consensus[i].add(let)
-                    data_cols.add(i)
-                    
-            save_data_cols[candidate.id] = data_cols
-            ids.append((get_id(candidate.id), data_cols, candidate.id in passed))
+            regulars.append(ref.id)
+            regulars.append(ref.raw)
 
-        clusters = []
-        cluster_sets = set()
-        if ids:
-            clusters = do_cluster(ids, ref_coords, true_cluster_threshold)
-            cluster_sets = [set(range(start, end+1)) for start, end, _, perc_passed in clusters if perc_passed > passing_rescue_percent]
-            if cluster_sets:
-                flattened_set = set.union(*cluster_sets)
+        raw_regulars, passing, failing = compare_means(
+            reference_records,
+            regulars,
+            candidates_dict,
+            threshold,
+            refs_in_file,
+            rejected_indices,
+            self.index_group_min_bp,
+            self.ref_gap_percent,
+            self.ref_min_percent,
+            self.top_refs,
+            filename,
+            self.debug,
+    )
+        logs = []
+        # if passing:
+        #     if assembly:
+        #         # save any failed subseqs if the original seq had a passing segment
+        #         any_passed = get_passing_headers(passing)
+        #         to_save, failing = save_partial_fails(failing, any_passed)
+        #         passing.extend(to_save)
+        #         passing, header_to_indices = remake_introns(passing)
 
-        if cluster_sets:
-            for i, candidate in enumerate(failing):
-                if get_id(candidate.id) in flattened_set:
-                    
-                    matches = 0
-                    for x, let in enumerate(candidate.raw[candidate.start:candidate.end], candidate.start):
-                        if not candidate_flex_consensus[x] or let in candidate_flex_consensus[x]:
-                            matches += 1
-                            
-                    if matches / (candidate.end - candidate.start) < rescue_consensus_percent:
-                        continue
-                    
-                    candidate.grade = "Saved By Cluster / " + candidate.grade
-                    passing.append(candidate)
-                    saved_fails.add(i)
-
-    passing = original_order_sort(original_order, passing)
-    for candidate in passing:
-        raw_regulars.extend([candidate.id, candidate.raw])
-
-    # logging
-    if debug:
-        logs = [candidate.get_result() for candidate in failing]
-
-    if saved_fails:
-        failing = [candidate for i, candidate in enumerate(failing) if i not in saved_fails]
-
-    #update cluster
-    if is_genome:
         ids = []
+        cluster_out = None
+        saved_fails = set()
+        save_data_cols = {}
+        if self.is_genome: # Rescue
+            passed = {candidate.id for candidate in passing}
+            ref_coords = set()
+            # get_id = lambda header: header.split("|")[3].replace("NODE_","")
+            get_id = lambda header: int(header.split("|")[3].split("&&")[0].split("_")[1])
+            for ref in reference_records:
+                start, end = find_index_pair(ref.raw, "-")
+                for i, let in enumerate(ref.raw[start:end], start):
+                    if let != "-":
+                        ref_coords.add(i)
+            candidate_flex_consensus = defaultdict(set)
+            for candidate in candidate_records:
+                data_cols = set()  
+                for i, let in enumerate(candidate.raw[candidate.start:candidate.end], candidate.start):
+                    if let != "-":
+                        if candidate.id in passed:
+                            candidate_flex_consensus[i].add(let)
+                        data_cols.add(i)
+                        
+                save_data_cols[candidate.id] = data_cols
+                ids.append((get_id(candidate.id), data_cols, candidate.id in passed))
+
+            clusters = []
+            cluster_sets = set()
+            if ids:
+                clusters = do_cluster(ids, ref_coords, self.true_cluster_threshold)
+                cluster_sets = [set(range(start, end+1)) for start, end, _, perc_passed in clusters if perc_passed > self.passing_rescue_percent]
+                if cluster_sets:
+                    flattened_set = set.union(*cluster_sets)
+
+            if cluster_sets:
+                for i, candidate in enumerate(failing):
+                    if get_id(candidate.id) in flattened_set:
+                        
+                        matches = 0
+                        for x, let in enumerate(candidate.raw[candidate.start:candidate.end], candidate.start):
+                            if not candidate_flex_consensus[x] or let in candidate_flex_consensus[x]:
+                                matches += 1
+                                
+                        if matches / (candidate.end - candidate.start) < self.rescue_consensus_percent:
+                            continue
+                        
+                        candidate.grade = "Saved By Cluster / " + candidate.grade
+                        passing.append(candidate)
+                        saved_fails.add(i)
+
+        passing = original_order_sort(original_order, passing)
         for candidate in passing:
-            data_cols = save_data_cols[candidate.id]
-            # data_cols = {i for i, let in enumerate(candidate.raw[candidate.start:candidate.end], candidate.start) if let != "-"}
-            ids.append((get_id(candidate.id), data_cols, candidate.id in passed))
-            
-        clusters = do_cluster(ids, ref_coords, true_cluster_threshold)
+            raw_regulars.extend([candidate.id, candidate.raw])
 
-        cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])         
-        gene = filename.split(".")[0]
-        cluster_out = (gene, f"{gene},{len(ids)},{len(clusters)},{cluster_string}")
+        # logging
+        if self.debug:
+            logs = [candidate.get_result() for candidate in failing]
 
-    # regulars, allowed_columns = delete_empty_columns(raw_regulars, verbose)
-    # regulars, allowed_columns = delete_empty_columns(raw_regulars)
-    # if assembly:
-    #     to_be_excluded = make_asm_exclusions(passing, failing)
-    # else:
+        if saved_fails:
+            failing = [candidate for i, candidate in enumerate(failing) if i not in saved_fails]
 
-    to_be_excluded = {candidate.id for candidate in failing}
+        #update cluster
+        if self.is_genome:
+            ids = []
+            for candidate in passing:
+                data_cols = save_data_cols[candidate.id]
+                # data_cols = {i for i, let in enumerate(candidate.raw[candidate.start:candidate.end], candidate.start) if let != "-"}
+                ids.append((get_id(candidate.id), data_cols, candidate.id in passed))
+                
+            clusters = do_cluster(ids, ref_coords, self.true_cluster_threshold)
 
-    if passing:  # If candidate added to fasta
-        write2Line2Fasta(aa_output, regulars, compress)
+            cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])         
+            gene = filename.split(".")[0]
+            cluster_out = (gene, f"{gene},{len(ids)},{len(clusters)},{cluster_string}")
 
-        nt_file = filename.replace(".aa.", ".nt.")
-        nt_input_path = path.join(nt_input, nt_file)
-        if not path.exists(nt_output_path):
-            mkdir(nt_output_path)
-        nt_output_path = path.join(nt_output_path, nt_file.rstrip(".gz"))
-        lines = []
-        for header, sequence in parseFasta(nt_input_path):
-            lines.append(">" + header)
-            lines.append(sequence)
-
-        non_empty_lines = remove_excluded_sequences(lines, to_be_excluded)
+        # regulars, allowed_columns = delete_empty_columns(raw_regulars, self.verbose)
+        # regulars, allowed_columns = delete_empty_columns(raw_regulars)
         # if assembly:
-        #     non_empty_lines = align_intron_removal(non_empty_lines, header_to_indices)
-        # non_empty_lines = align_col_removal(non_empty_lines, allowed_columns)
+        #     to_be_excluded = make_asm_exclusions(passing, failing)
+        # else:
 
-        write2Line2Fasta(nt_output_path, non_empty_lines, compress)
+        to_be_excluded = {candidate.id for candidate in failing}
 
-    
-    
-    return logs, cluster_out
+        if passing:  # If candidate added to fasta
+            write2Line2Fasta(aa_output, regulars, self.compress)
+
+            nt_file = filename.replace(".aa.", ".nt.")
+            nt_input_path = path.join(self.nt_input, nt_file)
+            if not path.exists(self.nt_output_folder):
+                mkdir(self.nt_output_folder)
+            nt_output_path = path.join(self.nt_output_folder, nt_file.rstrip(".gz"))
+            lines = []
+            for header, sequence in parseFasta(nt_input_path):
+                lines.append(">" + header)
+                lines.append(sequence)
+
+            non_empty_lines = remove_excluded_sequences(lines, to_be_excluded)
+            # if assembly:
+            #     non_empty_lines = align_intron_removal(non_empty_lines, header_to_indices)
+            # non_empty_lines = align_col_removal(non_empty_lines, allowed_columns)
+
+            write2Line2Fasta(nt_output_path, non_empty_lines, self.compress)
+
+        
+        
+        return logs, cluster_out
 
 
 def do_folder(folder, args, is_genome, gene_source):
@@ -870,63 +889,46 @@ def do_folder(folder, args, is_genome, gene_source):
             raise ValueError(
                 "Cannot convert ref min percent to a percent. Use a decimal or a whole number between 0 and 100"
             )
+            
+    blosum = Blosum(
+        nt_input,
+        output_path,
+        args.threshold,
+        nt_output_path,
+        args.debug,
+        args.verbose,
+        args.compress,
+        args.true_cluster_threshold,
+        args.col_cull_percent,
+        args.index_group_min_bp,
+        args.ref_gap_percent,
+        args.ref_min_percent,
+        is_genome,
+        top_refs,
+        args.rescue_passing_cluster,
+        args.rescue_consensus_percent,
+    )
 
     file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)
     if args.processes > 1:
-        arguments = []
+        manager = Manager()
+        jobs_queue = manager.Queue()
+        results_queue = manager.Queue()
+        blosum.jobs_queue = jobs_queue
+        blosum.results_queue = results_queue
         for gene in file_inputs:
-            arguments.append(
-                (
-                    gene,
-                    nt_input,
-                    output_path,
-                    args.threshold,
-                    nt_output_path,
-                    args.debug,
-                    args.verbose,
-                    args.compress,
-                    args.true_cluster_threshold,
-                    args.col_cull_percent,
-                    args.index_group_min_bp,
-                    args.ref_gap_percent,
-                    args.ref_min_percent,
-                    # args.internal_consensus_threshold,
-                    # args.internal_kick_threshold,
-                    is_genome,
-                    top_refs,
-                    args.rescue_passing_cluster,
-                    args.rescue_consensus_percent,
-                ),
-            )
-
+            jobs_queue.put(gene)
+        for _ in range(args.processes):
+            jobs_queue.put(None)
         with Pool(args.processes) as pool:
-            process_data = pool.starmap(main_process, arguments, chunksize=1)
+            pool.starmap(blosum.process_threaded, [(i,) for i in range(args.processes)])
+        process_data = iter_queue(results_queue)
     else:
         process_data = []
         for gene in file_inputs:
             process_data.append(
-                main_process(
-                    gene,
-                    nt_input,
-                    output_path,
-                    args.threshold,
-                    nt_output_path,
-                    args.debug,
-                    args.verbose,
-                    args.compress,
-                    args.true_cluster_threshold,
-                    args.col_cull_percent,
-                    args.index_group_min_bp,
-                    args.ref_gap_percent,
-                    args.ref_min_percent,
-                    # args.internal_consensus_threshold,
-                    # args.internal_kick_threshold,
-                    is_genome,
-                    top_refs,
-                    args.rescue_passing_cluster,
-                    args.rescue_consensus_percent,
-                ),
-            )
+                blosum.main_process(gene)
+                )
     if args.debug:
         log_folder_path = path.join(output_path, "logs")
         global_csv_path = path.join(log_folder_path, "outliers_global.csv")

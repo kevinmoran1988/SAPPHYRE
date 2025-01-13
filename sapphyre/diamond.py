@@ -1325,6 +1325,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
         passes = 0
         encoder = json.Encoder()
         present_genes = []
+        gene_to_hit_count = {}
         for result in output:
             if is_assembly_or_genome:
                 hits, gene = result.hits, result.gene
@@ -1366,7 +1367,10 @@ def run_process(args: Namespace, input_path: str) -> bool:
             present_genes.append((gene, len(out)))
 
             passes += len(out)
+            gene_to_hit_count[gene] = len(out)
             db.put_bytes(f"gethits:{gene}", encoder.encode(out))
+            
+        db.put_bytes("getall:gene_counts", json_encoder.encode(gene_to_hit_count))
         if post_threads > 1:
             pool.close()
             pool.terminate()

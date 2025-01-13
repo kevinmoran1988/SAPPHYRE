@@ -8,6 +8,10 @@ from isal import igzip as isal_gzip
 import sapphyre_tools
 from needletail import parse_fastx_file
 
+def iter_queue(queue):
+    while not queue.empty():
+        result = queue.get()
+        yield result
 
 class ConcurrentLogger(Thread):
     def __init__(self, inq: Queue) -> None:
