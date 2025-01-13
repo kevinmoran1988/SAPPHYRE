@@ -81,7 +81,7 @@ def prepare_args(par):
         "-ol",
         "--overlap_length",
         type=int,
-        default=250,
+        default=222,
         help="Overlap between chomped segments. Genome only! {DEFAULT: 250}",
     )
     par.add_argument(
