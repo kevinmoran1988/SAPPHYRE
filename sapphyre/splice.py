@@ -982,7 +982,7 @@ def find_alternate_sites(aa_nodes, cluster_sets, kicked_headers, req_overlap_per
 
 
 def process_node(node, kmer, formed_seqs, introns_removals, original_coords, 
-                 head_to_seq, node_to_ids, intron_coords):
+                 head_to_seq, node_to_ids, intron_coords, overlap_length):
     """
     Processes a single node:
     - Builds its full sequence from children.
@@ -1000,9 +1000,9 @@ def process_node(node, kmer, formed_seqs, introns_removals, original_coords,
     children = sorted(set(node_to_ids(node.id)))
     # First child's full sequence
     full_seq = head_to_seq[children[0]].decode()
-    # Append subsequences (skipping first 250bp) from other children
+    # Append subsequences (skipping first bp) from other children
     for child in children[1:]:
-        full_seq += head_to_seq[child][250:].decode()
+        full_seq += head_to_seq[child][overlap_length:].decode()
 
     # Reverse complement if frame < 0
     if node.frame < 0:
@@ -1166,6 +1166,7 @@ def log_excised_consensus(
     original_coords,
     introns_removals,
     cluster_max_distance,
+    overlap_length,
     true_cluster_threshold = 24,
 ):
     """
@@ -1748,9 +1749,11 @@ def log_excised_consensus(
                     
                     # Example usage of the helper function for prev_node and node
                     prev_og = process_node(prev_node, prev_kmer, formed_seqs, introns_removals, 
-                                        original_coords, head_to_seq, node_to_ids, intron_coords)
+                                        original_coords, head_to_seq, node_to_ids, intron_coords,
+                                        overlap_length)
                     node_og = process_node(node, kmer, formed_seqs, introns_removals, 
-                                        original_coords, head_to_seq, node_to_ids, intron_coords)
+                                        original_coords, head_to_seq, node_to_ids, intron_coords,
+                                        overlap_length)
                         
                     prev_start_index = prev_og.find(prev_kmer)
                         
@@ -2004,6 +2007,7 @@ def get_args(args, genes, head_to_seq, gene_introns, aa_input_path, nt_input_pat
             this_original_coords,
             this_gene_introns,
             cluster_max_distance,
+            args.overlap_length,
         )
     
 def get_head_to_seq(nt_db):

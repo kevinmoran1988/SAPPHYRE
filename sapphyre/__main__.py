@@ -78,13 +78,6 @@ def prepare_args(par):
         help="Force tag dataset as assembly.",
     )
     par.add_argument(
-        "-ol",
-        "--overlap_length",
-        type=int,
-        default=222,
-        help="Overlap between chomped segments. Genome only! {DEFAULT: 250}",
-    )
-    par.add_argument(
         "-nr",
         "--no_rename",
         action="store_true",
@@ -1388,6 +1381,13 @@ def main():
         type=int,
         default=100,
         help="Max id distance for merging cluster in directional clustering. {DEFAULT: 100}",
+    )
+    parser.add_argument(
+        "-ol",
+        "--overlap_length",
+        type=int,
+        default=249,
+        help="Overlap between chomped segments. Genome only! {DEFAULT: 249}",
     )
 
     subparsers = parser.add_subparsers()
