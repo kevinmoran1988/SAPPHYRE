@@ -419,7 +419,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
 
 
 class hmm_search:
-    def __init__(self, source_seqs, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, overwrite, debug, verbose, evalue_threshold, cluster_max_distance, edge_margin):
+    def __init__(self, source_seqs, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, overwrite, debug, verbose, evalue_threshold, cluster_max_distance, edge_margin, force):
         self.source_seqs = source_seqs
         self.is_full = is_full
         self.is_genome = is_genome
@@ -432,6 +432,7 @@ class hmm_search:
         self.evalue_threshold = evalue_threshold
         self.cluster_max_distance = cluster_max_distance
         self.edge_margin = edge_margin
+        self.force = force
         self.job_queue = None
         self.results_queue = None
         
@@ -608,11 +609,11 @@ class hmm_search:
         diamond_kicks = []
         for hit in diamond_hits:
             if not query_template.format(hit.node, hit.frame) in parents_done:
-                if self.is_genome and (self.gfm == "exonfinder" or (hit.evalue > 0 and math.floor(math.log10(abs(hit.evalue))) <= -self.evalue_threshold)):
+                if self.is_genome and (self.force or (hit.evalue > 0 and math.floor(math.log10(abs(hit.evalue))) <= -self.evalue_threshold)):
                     this_id = hit.node
                     has_neighbour = False
                     neighbour = None
-                    if self.gfm == "exonfinder":
+                    if self.force:
                         has_neighbour = True
                         neighbour = "Exonfinder"
                     else:
@@ -828,7 +829,7 @@ def do_folder(input_folder, args):
 
     all_hits = []
     if args.processes <= 1:
-        hmmsearch_wrapper = hmm_search(seq_source, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, args.overwrite, args.debug, args.verbose, args.evalue_threshold, args.cluster_max_distance, args.edge_margin)
+        hmmsearch_wrapper = hmm_search(seq_source, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, args.overwrite, args.debug, args.verbose, args.evalue_threshold, args.cluster_max_distance, args.edge_margin, args.force_rescue)
 
         for gene, transcripts in transcripts_mapped_to:
             all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
@@ -837,7 +838,7 @@ def do_folder(input_folder, args):
         job_queue = manager.Queue()
         results_queue = manager.Queue()
         
-        hmmsearch_wrapper = hmm_search(seq_source, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, args.overwrite, args.debug, args.verbose, args.evalue_threshold, args.cluster_max_distance, args.edge_margin)
+        hmmsearch_wrapper = hmm_search(seq_source, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, args.overwrite, args.debug, args.verbose, args.evalue_threshold, args.cluster_max_distance, args.edge_margin, args.force_rescue)
 
         hmmsearch_wrapper.job_queue = job_queue
         hmmsearch_wrapper.results_queue = results_queue
@@ -1006,7 +1007,7 @@ def do_folder(input_folder, args):
                 if hit.uid in cluster_kicks:
                     continue
                 if hit.hmm_start is None:
-                    if gfm == "exonfinder":
+                    if args.force_rescue:
                         new_out.append(hit)
                         continue
                     passed = False

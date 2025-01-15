@@ -266,6 +266,12 @@ def hmmsearch_args(par):
         help="Pass the full parent sequence to hmmsearch.",
     )
     par.add_argument(
+        "-fr",
+        "--force_rescue",
+        action="store_true",
+        help="Force rescue all diamond hits with no passing hmmer hits.",
+    )
+    par.add_argument(
         "-et",
         "--evalue_threshold",
         type=int,
