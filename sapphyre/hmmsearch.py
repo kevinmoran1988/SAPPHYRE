@@ -608,15 +608,19 @@ class hmm_search:
         diamond_kicks = []
         for hit in diamond_hits:
             if not query_template.format(hit.node, hit.frame) in parents_done:
-                if self.is_genome and hit.evalue > 0 and math.floor(math.log10(abs(hit.evalue))) <= -self.evalue_threshold:
+                if self.is_genome and (self.gfm == "exonfinder" or (hit.evalue > 0 and math.floor(math.log10(abs(hit.evalue))) <= -self.evalue_threshold)):
                     this_id = hit.node
                     has_neighbour = False
                     neighbour = None
-                    for id in passed_ids:
-                        if abs(this_id - id) <= self.cluster_max_distance:
-                            neighbour = str(id)
-                            has_neighbour = True
-                            break
+                    if self.gfm == "exonfinder":
+                        has_neighbour = True
+                        neighbour = "Exonfinder"
+                    else:
+                        for id in passed_ids:
+                            if abs(this_id - id) <= self.cluster_max_distance:
+                                neighbour = str(id)
+                                has_neighbour = True
+                                break
 
                     if has_neighbour:
                         printv(f"Rescued {hit.node}", self.verbose, 2)
@@ -1002,6 +1006,9 @@ def do_folder(input_folder, args):
                 if hit.uid in cluster_kicks:
                     continue
                 if hit.hmm_start is None:
+                    if gfm == "exonfinder":
+                        new_out.append(hit)
+                        continue
                     passed = False
                     for start, end, gene in viable_ranges:
                         if start-100 <= hit.node <= end+100 and hit.gene == gene:
