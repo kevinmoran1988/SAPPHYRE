@@ -780,6 +780,10 @@ class Reporter:
             this_hits = check_minimum_bp(this_hits, self.minimum_bp)
             this_hits, merge_log = merge_hits(this_hits)
             for hit in this_hits:
+                if hit.frame > 0:
+                    hit.frame = ((hit.chomp_start - 1) % 3) + 1
+                else:
+                    hit.frame = -3 + ((hit.chomp_start - 1) % 3)
                 hit.header = header_template.format(hit.gene, hit.query, self.taxa_id, get_merge_header(hit), hit.frame)
 
             # Refresh translation
