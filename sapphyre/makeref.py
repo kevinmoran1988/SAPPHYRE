@@ -373,6 +373,11 @@ def generate_raw(
     Generates the .fa files for each gene in the set.
     """
     sequences = set.get_gene_dict(True)
+    
+    if overwrite:
+        rmtree(raw_path, ignore_errors=True)
+        if raw_nt_path:
+            rmtree(raw_nt_path, ignore_errors=True)
 
     arguments = []
     for gene, fasta in sequences.items():
@@ -391,14 +396,14 @@ def raw_function(gene, sequences, raw_path, raw_nt_path, overwrite, verbosity):
     Writes the sequences to a .fa file.
     """
     raw_fa_file = raw_path.joinpath(gene + ".fa")
-    if not raw_fa_file.exists() or overwrite:
+    if not raw_fa_file.exists():
         printv(f"Generating: {gene}", verbosity, 2)
         with raw_fa_file.open(mode="w") as fp:
             fp.write("".join([i.seq_with_regen_data() for i in sequences]))
     if not raw_nt_path:
         return
     raw_nt_fa_file = raw_nt_path.joinpath(gene + ".nt.fa")
-    if not raw_nt_fa_file.exists() or overwrite:
+    if not raw_nt_fa_file.exists():
         with raw_nt_fa_file.open(mode="w") as fp:
             fp.write("".join([i.seq_with_regen_data(nt=True) for i in sequences]))
 
@@ -457,6 +462,9 @@ def generate_aln(
 
     aln_path = set_path.joinpath("aln")
     aln_path.mkdir(exist_ok=True)
+    
+    if overwrite:
+        rmtree(aln_path, ignore_errors=True)
 
     trimmed_path = set_path.joinpath("trimmed")
     if os.path.exists(trimmed_path):
@@ -951,7 +959,7 @@ def aln_function(
         trimmed_header_to_full[header[:127]] = header
 
     aligned_seqs = None
-    if not aln_file.exists() or this_args.overwrite:
+    if not aln_file.exists():
         printv(f"Generating: {this_args.gene}", this_args.verbosity, 2)
 
         if not raw_fa_file.exists():
