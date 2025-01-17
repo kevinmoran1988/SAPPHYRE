@@ -1,5 +1,6 @@
 import csv
 from math import ceil
+import time
 import openpyxl
 import requests
 import json
@@ -106,6 +107,7 @@ def scrape(organisms, verbose):
     return json.dumps(this_values), fails
 
 def main(args):
+    start = time.time()
     input = args.INPUT
     processes = args.processes
     output_fails = args.output_fails
@@ -127,6 +129,7 @@ def main(args):
             csv_reader = csv.reader(f, delimiter=',', quotechar='"')
             for i,row in enumerate(csv_reader):
                 if i == 0:
+                    order = row
                     target_col = get_target_col(row, column_name, verbose)
                 else:
                     rows.append(row)
@@ -138,6 +141,7 @@ def main(args):
         sheet = wb[wb.sheetnames[0]]
         for i,row in enumerate(sheet.rows):
             if i == 0:
+                order = [x.value for x in row]
                 target_col = get_target_col(row, column_name, verbose, True)
             else:
                 rows.append(row)
@@ -171,10 +175,6 @@ def main(args):
                     f.write(fail + "\n")        
 
     for i, row in enumerate(rows):
-        if i == 0:
-            order = row
-            continue
-            
         if input_type == "csv":
             if len(order) != len(row):
                 row += [""] * (len(order) - len(row)
@@ -216,5 +216,7 @@ def main(args):
                 for j, val in enumerate(row):
                     sheet.cell(row=i+2, column=j+1, value=val)
         wb.save(out)
+
+    printv("Done. Took {:.2f} seconds".format(time.time() - start), verbose)
 
     return True
