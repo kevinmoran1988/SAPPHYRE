@@ -75,6 +75,7 @@ class aligned_record:
         s_start, s_end = find_index_pair(self.seq[self.half:self.end], '-')
         self.second_start, self.second_end = s_start + self.half, s_end + self.half
 
+VALID_CHARACTERS = {'S', 'T', 'J', 'G', 'N', 'W', 'M', 'E', 'R', 'F', 'V', 'P', 'Y', 'B', 'K', 'I', 'Q', 'C', 'Z', 'L', 'O', '.', 'D', 'H', 'X', '*', 'A'}
 class Sequence:
     __slots__ = (
         "raw_head",
@@ -92,6 +93,9 @@ class Sequence:
         self.header = header
         self.aa_sequence = aa_sequence.replace("-","").upper()
         self.nt_sequence = nt_sequence if nt_sequence is None else nt_sequence.replace("-","").upper()
+        invalid_characters = set(self.aa_sequence) - VALID_CHARACTERS
+        if invalid_characters:
+            raise ValueError(f"Invalid characters in sequence {self.header}, {invalid_characters}")
         self.taxon = taxon
         self.gene = gene
 
