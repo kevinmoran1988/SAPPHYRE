@@ -695,7 +695,7 @@ def filter_deviation(
         rec_medians = []
         for i, rec1 in enumerate(records):
             rd = [rec2 for j, rec2 in enumerate(records) if j != i and min(rec1.end, rec2.end) > max(rec1.start, rec2.start)]
-            rd = [blosum62_distance(rec1.seq[rec1.start: rec1.end], rec2.seq[rec2.start: rec2.end]) for rec2 in rd]
+            rd = [blosum62_distance(rec1.seq[max(rec1.start, rec2.start): min(rec1.end, rec2.end)], rec2.seq[max(rec1.start, rec2.start): min(rec1.end, rec2.end)]) for rec2 in rd]
             rec_medians.append = median(rd)
         if not rec_medians:
             break
