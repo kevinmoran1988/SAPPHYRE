@@ -577,23 +577,11 @@ def cull_ref_columns(refs: list[str], gap_consensus_threshold: float, min_gap_le
 def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg, method):
     out = []
     gene_path = path.join(ortho_path, gene + suffix) 
-    source = parseFasta(gene_path, True)
+    source = list(parseFasta(gene_path, True))
     top_chosen = []
     header_set = set()
     ref_to_seq = defaultdict(list)
-    if gfm != "normal" and gfm != "exonfinder":
-        out = []
-        for header, seq in source:
-            header = header.split(" ", 1)[0]
-            taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
-            if not taxon:
-                continue
-            if not skip_realign:
-                seq = seq.replace("-", "")
-            header_set.add(header)
-            top_chosen.append(taxon)
-            out.append((header, seq))
-    else:
+    if gfm == "normal" or gfm == "exonfinder":
         for header, seq in source:
             header = header.split(" ", 1)[0]
             key = f"{gene}|{header}"
@@ -622,6 +610,20 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_
 
             if current_count == top_ref_arg:
                 break
+            
+    if (gfm != "normal" and gfm != "exonfinder") or (gfm == "exonfinder" and len(out) < top_ref_arg):
+        out = []
+        for header, seq in source:
+            header = header.split(" ", 1)[0]
+            taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
+            if not taxon:
+                continue
+            if not skip_realign:
+                seq = seq.replace("-", "")
+            header_set.add(header)
+            top_chosen.append(taxon)
+            out.append((header, seq))
+            
     if len(out) == 0:
         return gene, top_chosen
         
