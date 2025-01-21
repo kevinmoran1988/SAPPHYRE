@@ -1083,7 +1083,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
         df = df[df["evalue"] <= precise_hit_threshold]
     else:
         df = df[df["evalue"] <= precise_diamond_threshold]
-    df = df[df["ref_taxa"].isin(raw_top_ref)] # Quickly filter out hits that are not in the top refs
+    df = df[df["ref_taxa"].isin(quick_top_ref)] # Quickly filter out hits that are not in the top refs
     headers = df["header"].unique()
     
     if len(headers) > 0:
