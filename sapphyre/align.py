@@ -1193,29 +1193,10 @@ class Aligner:
                             if let != "-":
                                 ref_coords.add(i)
                         continue
-                if self.is_genome:
-                    reordered = []
-                    group = defaultdict(list)
-                    for header, seq in to_write:
-                        group[int(header.split("|")[3].split("&&")[0].split("_")[1])].append((header, seq))
-                        
-                    for key in sorted(group.keys()):
-                        seqs = group[key]
-                        
-                        if len(seqs) == 1:
-                            reordered.append(seqs[0])
-                        else:
-                            strand = int(seqs[0][0].split("|")[4])
-                            if strand < 0:
-                                seqs.reverse()
-                            
-                            reordered.extend(seqs)
-                        
-                    to_write = reordered
-                else:
-                    to_write.sort(key=lambda x: find_index_pair(x[1], "-")[0])
-                writeFasta(result_file, references + to_write, compress=self.compress)
-                
+                    start, end = find_index_pair(seq, "-")
+                    data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
+                    ids.append((get_id(header), data_cols, start, end))
+                    
         has_passing_cluster = False
         if ids:
             cluster_string = ""
