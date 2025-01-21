@@ -581,7 +581,7 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_
     top_chosen = []
     header_set = set()
     ref_to_seq = defaultdict(list)
-    if gfm != "normal":
+    if gfm != "normal" and gfm != "exonfinder":
         out = []
         for header, seq in source:
             header = header.split(" ", 1)[0]
@@ -608,7 +608,6 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_
 
             ref_to_seq[taxon].append((header, seq))
 
-        
         current_count = 0
         for taxon, _ in most_common_taxon:
             this_seqs = ref_to_seq[taxon]
@@ -623,7 +622,6 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_
 
             if current_count == top_ref_arg:
                 break
-        
     if len(out) == 0:
         return gene, top_chosen
         
@@ -820,7 +818,8 @@ def run_process(args: Namespace, input_path: str) -> bool:
     if gfm != "normal":
         print("Gene finding mode is enabled. Skipping top reference filters.")
         args.genome_score_filter = 0.0
-        args.top_ref = -1
+        if gfm != "exonfinder":
+            args.top_ref = -1
         
     json_encoder = json.Encoder()
 
