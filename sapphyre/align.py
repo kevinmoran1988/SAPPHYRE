@@ -5,7 +5,7 @@ from multiprocessing import Manager
 import subprocess
 from math import ceil
 from multiprocessing.pool import Pool
-from os import listdir, mkdir, path, stat, system
+from os import listdir, makedirs, mkdir, path, stat, system
 from shutil import rmtree
 from statistics import median
 from subprocess import Popen, run
@@ -873,7 +873,7 @@ def read_and_convert_fasta_files(
 
 
 class Aligner:
-    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table):
+    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path):
         self.string = string
         self.verbose = verbose
         self.compress = compress
@@ -886,6 +886,11 @@ class Aligner:
         self.is_genome = is_genome
         self.nt_path = nt_path
         self.table = table
+        self.aa_pass_path = aa_pass_path
+        self.nt_pass_path = nt_pass_path
+        self.aa_fail_path = aa_fail_path
+        self.nt_fail_path = nt_fail_path
+        
         self.jobs_queue = None
         self.results_queue = None
         
@@ -926,7 +931,6 @@ class Aligner:
         elif path.exists(result_file + ".gz"):
             if stat(result_file + ".gz").st_size > 0:
                 result_path = result_file + ".gz"
-
         if result_path is None:
             this_intermediates = path.join("intermediates", gene)
             if debug and not path.exists(this_intermediates):
@@ -1167,7 +1171,7 @@ class Aligner:
                 result_path += ".gz"
             
             ids = []
-            if debug:
+            if debug or self.aa_pass_path is not None:
                 for header, seq in to_write:
                     start, end = find_index_pair(seq, "-")
                     data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
@@ -1212,47 +1216,32 @@ class Aligner:
                     to_write.sort(key=lambda x: find_index_pair(x[1], "-")[0])
                 writeFasta(result_file, references + to_write, compress=self.compress)
                 
-                ids = []
-                if debug:
-                    for header, seq in to_write:
-                        start, end = find_index_pair(seq, "-")
-                        data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
-                        ids.append((get_id(header), data_cols, start, end))
-                    ref_coords = set()
-                    for _, seq in references:
-                        start, end = find_index_pair(seq, "-")
-                        for i, let in enumerate(seq[start:end], start):
-                            if let != "-":
-                                ref_coords.add(i)
-            else:
-                ids = []
-                if debug:
-                    ref_coords = set()
-                    for header, seq in parseFasta(result_file):
-                        if header.endswith("."):
-                            start, end = find_index_pair(seq, "-")
-                            for i, let in enumerate(seq[start:end], start):
-                                if let != "-":
-                                    ref_coords.add(i)
-                            continue
-
-                        start, end = find_index_pair(seq, "-")
-                        data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
-                        ids.append((get_id(header), data_cols, start, end))
-
-            if ids:
-                cluster_string = ""
-                if self.is_genome:
-                    clusters = do_cluster(ids, ref_coords, self.cluster_max_distance)
-                    cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])         
-                    
-                printv(f"Done. Took {keeper.differential():.2f}", self.verbose, 3)  # Debug
+        has_passing_cluster = False
+        if ids:
+            cluster_string = ""
+            if self.is_genome:
+                clusters = do_cluster(ids, ref_coords, self.cluster_max_distance)
+                cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])    
+                for cluster in clusters:
+                    if cluster[2] > 0.5:     
+                        has_passing_cluster = True
+                        break
+            printv(f"Done. Took {keeper.differential():.2f}", self.verbose, 3)  # Debug
 
         nt_path = result_path.replace(".aa.", ".nt.").replace("/align/", "/nt/")
         if not path.exists(nt_path) and ".gz" in nt_path:
             nt_path = nt_path.replace(".gz", "")
         nt_out = path.join(self.nt_path, path.basename(nt_path))
         align_nt(result_path, nt_path, nt_out, self.table, self.verbose, self.compress)
+        
+        if self.aa_pass_path is not None: # If one path is not None then all should not be None
+            if has_passing_cluster:
+                writeFasta(path.join(self.aa_pass_path, path.basename(result_path)), parseFasta(result_path), self.compress)
+                writeFasta(path.join(self.nt_pass_path, path.basename(nt_out)), parseFasta(nt_out), self.compress)
+            else:
+                writeFasta(path.join(self.aa_fail_path, path.basename(result_path)), parseFasta(result_path), self.compress)
+                writeFasta(path.join(self.nt_fail_path, path.basename(nt_out)), parseFasta(nt_out), self.compress)
+            
 
         if not self.is_genome:
             return
@@ -1260,6 +1249,13 @@ class Aligner:
 
 
 def do_folder(folder, args):
+    
+    #exonfinder folders
+    AA_PASS_FOLDER = "coverage/pass/aa"
+    NT_PSA_FOLDER = "coverage/pass/nt"
+    AA_FAIL_FOLDER = "coverage/fail/aa"
+    NT_FAIL_FOLDER = "coverage/fail/nt"
+    
     NT_ALIGN_FOLDER = "nt_aligned"
     ALIGN_FOLDER = "align"
     AA_FOLDER = "aa"
@@ -1282,6 +1278,27 @@ def do_folder(folder, args):
         mkdir(align_path)
     if not path.exists(nt_aligned_path):
         mkdir(nt_aligned_path)
+        
+    aa_pass_path = path.join(folder, AA_PASS_FOLDER)
+    nt_pass_path = path.join(folder, NT_PSA_FOLDER)
+    aa_fail_path = path.join(folder, AA_FAIL_FOLDER)
+    nt_fail_path = path.join(folder, NT_FAIL_FOLDER)
+    
+    rmtree(aa_pass_path, ignore_errors=True)
+    rmtree(nt_pass_path, ignore_errors=True)
+    rmtree(aa_fail_path, ignore_errors=True)
+    rmtree(nt_fail_path, ignore_errors=True)
+    
+    if args.gene_finding_mode == "exonfinder":
+        makedirs(aa_pass_path)
+        makedirs(nt_pass_path)
+        makedirs(aa_fail_path)
+        makedirs(nt_fail_path)
+    else:
+        aa_pass_path = None
+        nt_pass_path = None
+        aa_fail_path = None
+        nt_fail_path = None
         
     genes = [
         (gene, stat(path.join(aa_path, gene)).st_size)
@@ -1352,6 +1369,10 @@ def do_folder(folder, args):
                 is_genome,
                 nt_aligned_path,
                 args.table,
+                aa_pass_path,
+                nt_pass_path,
+                aa_fail_path,
+                nt_fail_path,
             )
             
             aligner.jobs_queue = jobs_queue
@@ -1374,6 +1395,12 @@ def do_folder(folder, args):
             top_folder,
             args.cluster_max_distance,
             is_genome,
+            nt_aligned_path,
+            args.table,
+            aa_pass_path,
+            nt_pass_path,
+            aa_fail_path,
+            nt_fail_path,
         )
         cluster_logs = []
         for file, _ in genes:
