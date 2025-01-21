@@ -535,7 +535,9 @@ def count_taxa(df, gfm, genome_score_filter, is_assembly_or_genome):
 
     # 5. Get the most common taxa
     most_common = combined_count.most_common()
-    return most_common
+    ref_count = len(most_common)
+
+    return most_common, ref_count
 
 def delete_empty_columns(records):
     """Delete empty columns from an alignment.
@@ -1013,7 +1015,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     print("Average score: ", df["score"].mean())
     # Average evalue
     print("Average evalue: ", df["evalue"].mean())
-    most_common = count_taxa(df, gfm, genome_score_filter, is_assembly_or_genome)
+    most_common, ref_count = count_taxa(df, gfm, genome_score_filter, is_assembly_or_genome)
     
     with open(path.join(input_path, "diamond_top_ref.csv"), "w") as fp:
         fp.write("Global count\n")
@@ -1061,8 +1063,9 @@ def run_process(args: Namespace, input_path: str) -> bool:
         
     arguments = []
     for gene in present_genes:
+        top_ref_gfm = gfm if ref_count > args.top_ref else "force"
         arguments.append(
-            (gfm, ortho_path, suffix, most_common, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.skip_realign, args.top_ref, args.align_method)
+            (top_ref_gfm, ortho_path, suffix, most_common, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.skip_realign, args.top_ref, args.align_method)
         )
     if post_threads > 1:
         top_ref_result = pool.starmap(top_reference_realign, arguments)
