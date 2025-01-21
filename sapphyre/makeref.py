@@ -383,9 +383,13 @@ def generate_raw(
         if raw_nt_path:
             rmtree(raw_nt_path, ignore_errors=True)
 
+    raw_path.mkdir(exist_ok=True)
+    if raw_nt_path:
+        raw_nt_path.mkdir(exist_ok=True)
+
     arguments = []
     for gene, fasta in sequences.items():
-        arguments.append((gene, fasta, raw_path, raw_nt_path, overwrite, verbosity))
+        arguments.append((gene, fasta, raw_path, raw_nt_path, verbosity))
 
     if processes > 1:
         with Pool(processes) as pool:
@@ -395,7 +399,7 @@ def generate_raw(
             raw_function(*argument)
 
 
-def raw_function(gene, sequences, raw_path, raw_nt_path, overwrite, verbosity):
+def raw_function(gene, sequences, raw_path, raw_nt_path, verbosity):
     """
     Writes the sequences to a .fa file.
     """
@@ -1518,13 +1522,10 @@ def main(args):
     taxon_set = this_set.get_taxon_present()
 
     raw_path = set_path.joinpath("raw")
-    raw_path.mkdir(exist_ok=True)
-
     raw_nt_path = None
 
     if this_set.has_nt:
         raw_nt_path = set_path.joinpath("raw_nt")
-        raw_nt_path.mkdir(exist_ok=True)
 
     printv("Generating raw", verbosity)
     generate_raw(
