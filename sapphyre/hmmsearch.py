@@ -733,8 +733,11 @@ def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
 
 
 def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f):
-    hits = sorted(cluster.hits, key=lambda hit: hit.score, reverse=True)
-    most_common_query = hits[0].gene
+    hits = cluster.hits
+    genes_present = {hit.gene: 0 for hit in hits}
+    for hit in hits:
+        genes_present[hit.gene] += hit.score
+    most_common_query = max(genes_present, key=genes_present.get)
     common_count = len([1 for hit in hits if hit.gene == most_common_query])
     most_common_ref = None
     kicks = []
