@@ -2038,6 +2038,7 @@ def main(args, sub_dir):
 
     folder = args.INPUT
     if sub_dir == "align":
+        input_folder = Path(folder, "align")
         aa_input_path = Path(folder, "align")
         nt_input_path = Path(folder, "nt_aligned")
     else:

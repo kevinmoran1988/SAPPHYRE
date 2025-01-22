@@ -58,12 +58,12 @@ def main(argsobj):
         else:
             printv(f"Processing: {folder}", argsobj.verbose)
             rmtree(os.path.join(folder, "outlier"), ignore_errors=True)
-            if argsobj.gene_finding_mode == "map":
+            if argsobj.gene_finding_mode == "map" or argsobj.gene_finding_mode == "multi":
                 from_folder = "align"
             else:
                 from_folder = "trimmed"
 
-            if not argsobj.skip_blosum:
+            if not argsobj.skip_blosum and not argsobj.gene_finding_mode == "multi":
                 printv("Blosum62 Outlier Removal.", argsobj.verbose)
                 blosum_passed = blosum.main(this_args, is_genome, from_folder)
                 if not blosum_passed:

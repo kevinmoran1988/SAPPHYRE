@@ -74,9 +74,11 @@ def main(args):
     for script in scripts:
         if gfm == "map" and (script == "merge" or script == "flexcull"):
             continue
-        if gfm == "mapreads" and script == "hmmsearch":
+        elif gfm == "multi" and script == "flexcull":
             continue
-        if gfm == "exonfinder" and script == "flexcull":
+        elif gfm == "mapreads" and script == "hmmsearch":
+            continue
+        elif gfm == "exonfinder" and script == "flexcull":
             break
         sargs = config.get(script, {})
         if script != "motif":
