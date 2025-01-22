@@ -966,8 +966,14 @@ def run_process(args: Namespace, input_path: str) -> bool:
             time_keeper.lap()  # Reset timer
             if sensitivity in {"more", "very", "mid", "ultra"}:
                 sensitivity += "-sensitive"
+                
+            if args.gene_finding_mode != "normal":
+                top_arg = " "
+            else:
+                top_arg = f" --top {top_amount} "
+
             system(
-                f"diamond blastx -d {diamond_db_path} -q {input_file.name} -o {out_path} --{sensitivity} --masking 0 -e {precise_diamond_threshold} --compress 1 --outfmt 6 qseqid sseqid qframe evalue bitscore qstart qend sstart send {quiet} --top {top_amount} --min-orf 15 --max-hsps 0 -p {num_threads}",
+                f"diamond blastx -d {diamond_db_path} -q {input_file.name} -o {out_path} --{sensitivity} --masking 0 -e {precise_diamond_threshold} --compress 1 --outfmt 6 qseqid sseqid qframe evalue bitscore qstart qend sstart send {quiet}{top_arg}--min-orf 15 --max-hsps 0 -p {num_threads}",
             )
             if not path.exists(path.join(out_path)) and path.exists(path.join(out_path+".gz")):
                 out_path += ".gz"
