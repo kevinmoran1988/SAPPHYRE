@@ -348,8 +348,9 @@ def insert_gaps(input_string, positions, offset):
 
 def get_combo_results(gt_positions, ag_positions, prev_node, node, FRANKENSTEIN_PENALTY, DELETION_PENALTY, GC_PENALTY, DNA_CODONS, ref_gaps, minimum_bp_for_splice = 15):
     this_results = []
+    bonus_motif = 50
                 
-    for (gt_size, act_gt_index, gt_index, this_prev_extensions, is_gc), (ag_size, act_ag_index_rev, ag_index_rev, this_node_extensions) in product(gt_positions, ag_positions):
+    for (gt_size, act_gt_index, gt_index, this_prev_extensions, is_gc, gt_motif), (ag_size, act_ag_index_rev, ag_index_rev, this_node_extensions, ag_motif) in product(gt_positions, ag_positions):
         prev_deletions = []
         node_deletions = []
 
@@ -529,6 +530,20 @@ def get_combo_results(gt_positions, ag_positions, prev_node, node, FRANKENSTEIN_
         
         if len(node_nt_seq) - node_nt_seq.count("-") < minimum_bp_for_splice:
             continue
+        
+        for x, let in enumerate("AAGT"):
+            if x >= len(gt_motif):
+                distance += 1
+                continue
+            
+            if gt_motif[x] != let:
+                
+                distance += 1
+        if distance <= 2:
+            this_score += bonus_motif
+        if len(ag_motif) == 6:
+            if ag_motif[2] in {"C", "T"} and ag_motif[3] in {"C", "T"} and ag_motif[5] in {"C", "T"}:
+                this_score += bonus_motif
 
         this_results.append((is_gc, this_score, gt_size, act_gt_index, gt_index, ag_size, act_ag_index_rev, ag_index_rev, prev_deletions, node_deletions, prev_gap_insertions, node_gap_insertions, this_prev_extensions, this_node_extensions, left_last_codon, right_end_codon, orphan_codon))
 
@@ -590,13 +605,15 @@ def find_gt_ag(prev_node, node, prev_start_index, prev_end_index, node_start_ind
                 if i + scan_index >= len(prev_og):
                     break
                 
-                if prev_og[i + scan_index] == "T" or prev_og[i + scan_index] == "C":
+                scan_i = i + scan_index
+                if prev_og[scan_i] == "T" or prev_og[scan_i] == "C":
                     act_gt_index = prev_act_coord
                     gt_index = i + 1
                     gt_size = scan_index + 1
-                    gt_positions.append((gt_size, act_gt_index, gt_index, copy.deepcopy(prev_extensions), prev_og[i + scan_index] == "C"))
+                    gt_kmer = prev_og[scan_i + 1: scan_i + 5]
+                    gt_positions.append((gt_size, act_gt_index, gt_index, copy.deepcopy(prev_extensions), prev_og[scan_i] == "C", gt_kmer))
 
-                if prev_og[i + scan_index] != "-":
+                if prev_og[scan_i] != "-":
                     break
 
                 if (prev_act_coord + scan_index)//3 not in ref_gaps:
@@ -649,7 +666,9 @@ def find_gt_ag(prev_node, node, prev_start_index, prev_end_index, node_start_ind
                     act_ag_index_rev = node_act_coord
                     ag_index_rev = i
                     ag_size = scan_index + 1
-                    ag_positions.append((ag_size, act_ag_index_rev, ag_index_rev, copy.deepcopy(node_extensions)))
+                    ag_kmer = node_og[i - 6: i]
+
+                    ag_positions.append((ag_size, act_ag_index_rev, ag_index_rev, copy.deepcopy(node_extensions), ag_kmer))
                 if node_og[i + scan_index] != "-":
                     break
 
