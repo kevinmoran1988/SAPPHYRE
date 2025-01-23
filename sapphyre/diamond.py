@@ -574,14 +574,15 @@ def cull_ref_columns(refs: list[str], gap_consensus_threshold: float, min_gap_le
     return output
 
 
-def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg, method):
+def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg_min, top_ref_arg_max, method):
     out = []
     gene_path = path.join(ortho_path, gene + suffix) 
     source = list(parseFasta(gene_path, True))
     top_chosen = []
     header_set = set()
     ref_to_seq = defaultdict(list)
-    if gfm == "normal" or gfm == "exonfinder":
+    special_logic_for = {"normal", "exonfinder", "multi"}
+    if gfm in special_logic_for:
         for header, seq in source:
             header = header.split(" ", 1)[0]
             key = f"{gene}|{header}"
@@ -608,10 +609,10 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_
                 out.append((header, seq))
             current_count += 1
 
-            if current_count == top_ref_arg:
+            if current_count == top_ref_arg_max:
                 break
             
-    if (gfm != "normal" and gfm != "exonfinder") or (gfm == "exonfinder" and len(out) < top_ref_arg):
+    if not gfm in special_logic_for or (gfm in special_logic_for and len(out) < top_ref_arg_min):
         out = []
         for header, seq in source:
             header = header.split(" ", 1)[0]
@@ -820,8 +821,9 @@ def run_process(args: Namespace, input_path: str) -> bool:
     if gfm != "normal":
         print("Gene finding mode is enabled. Skipping top reference filters.")
         args.genome_score_filter = 0.0
-        if gfm != "exonfinder":
-            args.top_ref = -1
+        if gfm != "exonfinder" and gfm != "multi":
+            args.top_ref_max = -1
+            args.top_ref_min = -1
         
     json_encoder = json.Encoder()
 
@@ -1027,10 +1029,10 @@ def run_process(args: Namespace, input_path: str) -> bool:
         for k, v in most_common:
             fp.write(f"{k},{v}\n")
             
-    if args.top_ref == -1:
+    if args.top_ref_max == -1:
         raw_top_ref = {k for k, _ in sorted(most_common, reverse=True, key=lambda x: x[1])}
     else:
-        raw_top_ref = {k for k, _ in sorted(most_common, reverse=True, key=lambda x: x[1])[:args.top_ref]}
+        raw_top_ref = {k for k, _ in sorted(most_common, reverse=True, key=lambda x: x[1])[:args.top_ref_max]}
 
     
     # DOING VARIANT FILTER
@@ -1069,7 +1071,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     arguments = []
     for gene in present_genes:
         arguments.append(
-            (gfm, ortho_path, suffix, most_common, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.skip_realign, args.top_ref, args.align_method)
+            (gfm, ortho_path, suffix, most_common, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.skip_realign, args.top_ref_min, args.top_ref_max, args.align_method)
         )
     if post_threads > 1:
         top_ref_result = pool.starmap(top_reference_realign, arguments)

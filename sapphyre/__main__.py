@@ -179,8 +179,15 @@ def diamond_args(par):
         help="Diamond will record hits within the set percentage of the top hit for a sequence. {DEFAULT: 20}",
     )
     par.add_argument(
-        "-tr",
-        "--top-ref",
+        "-tmax",
+        "--top-ref-max",
+        type=int,
+        default=10,
+        help="How many references are retained. We recommend lowering this number if you have a broadly sampled reference set with few closely related species. {DEFAULT: 10}",
+    )
+    par.add_argument(
+        "-tmin",
+        "--top-ref-min",
         type=int,
         default=10,
         help="How many references are retained. We recommend lowering this number if you have a broadly sampled reference set with few closely related species. {DEFAULT: 10}",
