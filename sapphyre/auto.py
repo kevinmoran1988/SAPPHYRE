@@ -79,7 +79,7 @@ def main(args):
         elif gfm == "mapreads" and script == "hmmsearch":
             continue
         elif gfm == "exonfinder" and script == "flexcull":
-            break
+            continue
         sargs = config.get(script, {})
         if script != "motif":
             print(f"\nExecuting: {script.title()}")

@@ -767,14 +767,20 @@ def align_nt(
         if path.exists(aa_file + ".gz"):
             aa_file += ".gz"
         else:
-            printv(f"ERROR CAUGHT in {gene}: AA file does not exist", verbose, 0)
-            return False
+            if path.exists(aa_file.replace(".gz", "")):
+                aa_file = aa_file.replace(".gz", "")
+            else:
+                printv(f"ERROR CAUGHT in {gene}: AA file does not exist", verbose, 0)
+                return False
     if not path.exists(nt_file):
         if path.exists(nt_file + ".gz"):
             nt_file += ".gz"
         else:
-            printv(f"ERROR CAUGHT in {gene}: NT file does not exist", verbose, 0)
-            return False
+            if path.exists(nt_file.replace(".gz", "")):
+                nt_file = nt_file.replace(".gz", "")
+            else:
+                printv(f"ERROR CAUGHT in {gene}: NT file does not exist", verbose, 0)
+                return False
     seqs, order = read_and_convert_fasta_files(gene, aa_file, nt_file, verbose)
 
     if seqs is False:
@@ -1185,18 +1191,17 @@ class Aligner:
                             ref_coords.add(i)
         else:
             ids = []
-            if self.debug:
-                ref_coords = set()
-                for header, seq in parseFasta(result_path):
-                    if header.endswith("."):
-                        start, end = find_index_pair(seq, "-")
-                        for i, let in enumerate(seq[start:end], start):
-                            if let != "-":
-                                ref_coords.add(i)
-                        continue
+            ref_coords = set()
+            for header, seq in parseFasta(result_path):
+                if header.endswith("."):
                     start, end = find_index_pair(seq, "-")
-                    data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
-                    ids.append((get_id(header), data_cols, start, end))
+                    for i, let in enumerate(seq[start:end], start):
+                        if let != "-":
+                            ref_coords.add(i)
+                    continue
+                start, end = find_index_pair(seq, "-")
+                data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
+                ids.append((get_id(header), data_cols, start, end))
                     
         has_passing_cluster = False
         if ids:
@@ -1211,18 +1216,22 @@ class Aligner:
             printv(f"Done. Took {keeper.differential():.2f}", self.verbose, 3)  # Debug
 
         nt_path = result_path.replace(".aa.", ".nt.").replace("/align/", "/nt/")
-        if not path.exists(nt_path) and ".gz" in nt_path:
-            nt_path = nt_path.replace(".gz", "")
         nt_out = path.join(self.nt_path, path.basename(nt_path))
         align_nt(result_path, nt_path, nt_out, self.table, self.verbose, self.compress)
+
+        if not path.exists(nt_out):
+            if ".gz" in nt_out:
+                nt_out = nt_out.replace(".gz", "")
+            else:
+                nt_out = nt_out + ".gz"
         
         if self.aa_pass_path is not None: # If one path is not None then all should not be None
             if has_passing_cluster:
                 writeFasta(path.join(self.aa_pass_path, path.basename(result_path)), parseFasta(result_path), self.compress)
-                writeFasta(path.join(self.nt_pass_path, path.basename(nt_out)), parseFasta(nt_out), self.compress)
+                writeFasta(path.join(self.nt_pass_path, path.basename(nt_path)), parseFasta(nt_out), self.compress)
             else:
                 writeFasta(path.join(self.aa_fail_path, path.basename(result_path)), parseFasta(result_path), self.compress)
-                writeFasta(path.join(self.nt_fail_path, path.basename(nt_out)), parseFasta(nt_out), self.compress)
+                writeFasta(path.join(self.nt_fail_path, path.basename(nt_path)), parseFasta(nt_out), self.compress)
             
 
         if not self.is_genome:

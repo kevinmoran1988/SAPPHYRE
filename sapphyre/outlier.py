@@ -58,12 +58,14 @@ def main(argsobj):
         else:
             printv(f"Processing: {folder}", argsobj.verbose)
             rmtree(os.path.join(folder, "outlier"), ignore_errors=True)
-            if argsobj.gene_finding_mode == "map" or argsobj.gene_finding_mode == "multi":
+            if argsobj.gene_finding_mode == "exonfinder":
+                from_folder = "coverage/pass"
+            elif argsobj.gene_finding_mode in {"map" or "multi"}:
                 from_folder = "align"
             else:
                 from_folder = "trimmed"
 
-            if not argsobj.skip_blosum and not argsobj.gene_finding_mode == "multi":
+            if not argsobj.skip_blosum and not argsobj.gene_finding_mode in {"exonfinder" or "multi"}:
                 printv("Blosum62 Outlier Removal.", argsobj.verbose)
                 blosum_passed = blosum.main(this_args, is_genome, from_folder)
                 if not blosum_passed:
@@ -84,7 +86,7 @@ def main(argsobj):
                 from_folder = "hmmfilter"    
 
             elif is_genome:
-                if argsobj.gene_finding_mode != "multi":
+                if not argsobj.gene_finding_mode in {"exonfinder", "multi"}:
                     printv("Filtering Clusters.", argsobj.verbose)
                     if not cluster_consensus.main(this_args, from_folder):
                         print()

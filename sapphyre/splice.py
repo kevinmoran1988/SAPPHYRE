@@ -1383,7 +1383,6 @@ def log_excised_consensus(
                 
         if recursion_max <= 0:
             break
-        
     do_trim(aa_nodes, cluster_sets, x_positions, ref_consensus, kicked_headers, no_dupes, excise_trim_consensus)
     for node in aa_nodes:
         if node.header in kicked_headers:
@@ -2061,7 +2060,7 @@ def main(args, sub_dir):
         aa_input_path = Path(folder, "align")
         nt_input_path = Path(folder, "nt_aligned")
     else:
-        if sub_dir == "trimmed":
+        if sub_dir == "trimmed" or sub_dir == "coverage/pass":
             input_folder = Path(folder, sub_dir)
         else:
             input_folder = Path(folder, "outlier", sub_dir)
