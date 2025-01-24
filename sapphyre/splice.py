@@ -1272,7 +1272,7 @@ def log_excised_consensus(
         cluster_indices = [set(range(i[1][0],i[1][1]+1)) for i in clusters]
     
     edge_check(aa_nodes, cluster_sets, kicked_headers, log_output)
-    alternate_possible_sites = find_alternate_sites(aa_nodes, cluster_sets, kicked_headers)
+    alternate_possible_sites = {}#find_alternate_sites(aa_nodes, cluster_sets, kicked_headers)
 
     head_to_node = {}
     for node in aa_nodes:
