@@ -873,13 +873,13 @@ def read_and_convert_fasta_files(
 
 
 class Aligner:
-    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path):
+    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, gfm):
         self.string = string
         self.verbose = verbose
         self.compress = compress
         self.aln_path = aln_path
         self.debug = debug
-        self.align_method = align_method
+        self.align_method = "frags" if gfm in {"multi", "exonfinder"} else align_method
         self.second_run = second_run
         self.top_folder = top_folder
         self.cluster_max_distance = cluster_max_distance
@@ -890,6 +890,7 @@ class Aligner:
         self.nt_pass_path = nt_pass_path
         self.aa_fail_path = aa_fail_path
         self.nt_fail_path = nt_fail_path
+        self.gfm = gfm
         
         self.jobs_queue = None
         self.results_queue = None
@@ -1322,6 +1323,26 @@ def do_folder(folder, args):
         is_genome = is_genome == "True"
         del rocksdb_db
         
+    aligner = Aligner(
+        command,
+        args.verbose,
+        args.compress,
+        aln_path,
+        args.debug,
+        args.align_method.lower(),
+        args.second_run,
+        top_folder,
+        args.cluster_max_distance,
+        is_genome,
+        nt_aligned_path,
+        args.table,
+        aa_pass_path,
+        nt_pass_path,
+        aa_fail_path,
+        nt_fail_path,
+        args.gene_finding_mode
+    )
+        
     if args.processes:
         with Manager() as manager:
             jobs_queue = manager.Queue()
@@ -1336,25 +1357,6 @@ def do_folder(folder, args):
                 
             for _ in range(args.processes + 1):
                 jobs_queue.put(None)
-
-            aligner = Aligner(
-                command,
-                args.verbose,
-                args.compress,
-                aln_path,
-                args.debug,
-                args.align_method.lower(),
-                args.second_run,
-                top_folder,
-                args.cluster_max_distance,
-                is_genome,
-                nt_aligned_path,
-                args.table,
-                aa_pass_path,
-                nt_pass_path,
-                aa_fail_path,
-                nt_fail_path,
-            )
             
             aligner.jobs_queue = jobs_queue
             aligner.results_queue = results_queue
@@ -1365,24 +1367,6 @@ def do_folder(folder, args):
             
             cluster_logs = iter_queue(results_queue)
     else:
-        aligner = Aligner(
-            command,
-            args.verbose,
-            args.compress,
-            aln_path,
-            args.debug,
-            args.align_method.lower(),
-            args.second_run,
-            top_folder,
-            args.cluster_max_distance,
-            is_genome,
-            nt_aligned_path,
-            args.table,
-            aa_pass_path,
-            nt_pass_path,
-            aa_fail_path,
-            nt_fail_path,
-        )
         cluster_logs = []
         for file, _ in genes:
             gene = file.split(".")[0]
