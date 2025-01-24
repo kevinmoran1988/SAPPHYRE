@@ -538,7 +538,7 @@ class Consensus_merge:
         return raw_gene, move_log, cluster_coords
 
 def do_folder(input_folder, args):
-    alternative_gene_finding_mode = args.gene_finding_mode == "map"
+    alternative_gene_finding_mode = not args.gene_finding_mode in {"normal", "map"}
     print("Processing:", input_folder)
     for p_folder in ["internal", "excise", "clusters", "hmmfilter", "blosum"]:
         p_path = path.join(input_folder, "outlier", p_folder)
