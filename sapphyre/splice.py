@@ -348,7 +348,7 @@ def insert_gaps(input_string, positions, offset):
 
 def get_combo_results(gt_positions, ag_positions, prev_node, node, FRANKENSTEIN_PENALTY, DELETION_PENALTY, GC_PENALTY, DNA_CODONS, ref_gaps, minimum_bp_for_splice = 15):
     this_results = []
-    bonus_motif = 50
+    bonus_motif = 150
                 
     for (gt_size, act_gt_index, gt_index, this_prev_extensions, is_gc, gt_motif), (ag_size, act_ag_index_rev, ag_index_rev, this_node_extensions, ag_motif) in product(gt_positions, ag_positions):
         prev_deletions = []
@@ -539,10 +539,19 @@ def get_combo_results(gt_positions, ag_positions, prev_node, node, FRANKENSTEIN_
             if gt_motif[x] != let:
                 
                 distance += 1
-        if distance <= 2:
-            this_score += bonus_motif
+        gt_hit = distance <= 2
+        ag_hit = False
         if len(ag_motif) == 6:
-            if ag_motif[2] in {"C", "T"} and ag_motif[3] in {"C", "T"} and ag_motif[5] in {"C", "T"}:
+            if ag_motif[2] in {"C", "T"} and ag_motif[4] in {"C", "T"}:
+                ag_hit = True
+                
+        if is_gc:
+            if not gt_hit or not ag_hit:
+                continue
+        else:
+            if gt_hit:
+                this_score += bonus_motif
+            if ag_hit:
                 this_score += bonus_motif
 
         this_results.append((is_gc, this_score, gt_size, act_gt_index, gt_index, ag_size, act_ag_index_rev, ag_index_rev, prev_deletions, node_deletions, prev_gap_insertions, node_gap_insertions, this_prev_extensions, this_node_extensions, left_last_codon, right_end_codon, orphan_codon))
@@ -666,7 +675,7 @@ def find_gt_ag(prev_node, node, prev_start_index, prev_end_index, node_start_ind
                     act_ag_index_rev = node_act_coord
                     ag_index_rev = i
                     ag_size = scan_index + 1
-                    ag_kmer = node_og[i - 6: i]
+                    ag_kmer = node_og[i - 5: i]
 
                     ag_positions.append((ag_size, act_ag_index_rev, ag_index_rev, copy.deepcopy(node_extensions), ag_kmer))
                 if node_og[i + scan_index] != "-":
