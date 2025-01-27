@@ -469,15 +469,14 @@ def generate_aln(
     sequences = set.get_gene_dict(True)
 
     aln_path = set_path.joinpath("aln")
-    aln_path.mkdir(exist_ok=True)
     
     if overwrite:
         rmtree(aln_path, ignore_errors=True)
+    aln_path.mkdir(exist_ok=True)
 
     trimmed_path = set_path.joinpath("trimmed")
     if os.path.exists(trimmed_path):
         rmtree(trimmed_path)
-
     trimmed_path.mkdir(exist_ok=True)
 
     nt_trimmed_path = set_path.joinpath("trimmed_nt")
@@ -494,11 +493,13 @@ def generate_aln(
         rmtree(cleaned_first)
     if os.path.exists(cleaned_second):
         rmtree(cleaned_second)
+    cleaned_path.mkdir(exist_ok=True)    
+    cleaned_first.mkdir(exist_ok=True)
+    cleaned_second.mkdir(exist_ok=True)
     cleaned_nt_path = set_path.joinpath("cleaned_nt")
     if os.path.exists(cleaned_nt_path):
         rmtree(cleaned_nt_path)
             
-    cleaned_path.mkdir(exist_ok=True)    
     clean_log = set_path.joinpath("cleaned.log")
     splice_log_path = set_path.joinpath("splice.log")
     violation_log_path = set_path.joinpath("violations.log")
@@ -700,7 +701,7 @@ def filter_deviation(
         for i, rec1 in enumerate(records):
             rd = [rec2 for j, rec2 in enumerate(records) if j != i and min(rec1.end, rec2.end) > max(rec1.start, rec2.start)]
             rd = [blosum62_distance(rec1.seq[max(rec1.start, rec2.start): min(rec1.end, rec2.end)], rec2.seq[max(rec1.start, rec2.start): min(rec1.end, rec2.end)]) for rec2 in rd]
-            rec_medians.append = median(rd)
+            rec_medians.append(median(rd))
         if not rec_medians:
             break
         q3,  med, q1 = np.percentile(rec_medians, [75, 50, 25])
