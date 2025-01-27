@@ -430,11 +430,12 @@ def mine_aln(subset, genes, aligned_sequence_dict, dupes_in_genes, taxon_set, ki
             subset.kick_dupes(dupe_headers)
         
         aligned_headers = {seq.header for seq in sequences}
-        raw_seqs_in_gene = [seq for seq in raw_seqs.get(gene, []) if seq.header in aligned_headers]
-        raw_taxon_set = {seq.taxon for seq in raw_seqs_in_gene}
-        if len(raw_taxon_set) / len(taxon_set) < kick_genes_percent:
-            genes_to_kick.append(gene)
-            continue
+        # raw_seqs_in_gene = [seq for seq in raw_seqs.get(gene, []) if seq.header in aligned_headers]
+        # raw_taxon_set = {seq.taxon for seq in raw_seqs_in_gene}
+        # print(len(raw_taxon_set) / len(taxon_set) < kick_genes_percent,len(raw_taxon_set), len(taxon_set) , kick_genes_percent)
+        # if len(raw_taxon_set) / len(taxon_set) < kick_genes_percent:
+        #     genes_to_kick.append(gene)
+        #     continue
         
         
         subset.aligned_sequences[gene] = sequences
@@ -1096,7 +1097,6 @@ def aln_function(
         for fail in failed:
             fail.fail = "full"
         to_keep = delete_empty_columns(passed)
-        
     if this_args.realign:
         if len(passed) == 1:
             realigned_sequences = {rec.header: rec.seq for rec in passed}
