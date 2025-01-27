@@ -7,6 +7,7 @@ from glob import glob
 from math import ceil
 from multiprocessing.pool import Pool
 from pathlib import Path
+import re
 from shutil import rmtree
 from sapphyre_tools import find_index_pair
 
@@ -468,6 +469,18 @@ def generate_stats(counter_dict, codon_dict, kick_dict, taxons_present):
     this_stats = [["Organism name"] + list(genes_present) + ["Total", "Stops", "Kicks"]]
     taxon_totals = Counter()
     gene_totals = Counter()
+    
+    # Custom sorting function
+    def custom_sort_key(column_name):
+        match = re.match(r"([A-Za-z]+)(\d*)(_\d+)?", column_name)
+        if match:
+            letters = match.group(1)
+            number = int(match.group(2)) if match.group(2) else 0
+            subset = int(match.group(3)[1:]) if match.group(3) else -1  # Parent comes before subsets
+            return (letters, number, subset)
+        return (column_name, float('inf'), -1)
+    
+    genes_present = sorted(genes_present, key=custom_sort_key)
     
     for taxon in taxons_present:
         this_line = [taxon]
