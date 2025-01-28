@@ -314,6 +314,7 @@ def log_excised_consensus(
         "---": "-",
     }
     gene_name = gene.split(".")[0]
+    print(gene_name)
     
     OVERLAP_PENALTY = 25
     DISTANCE_PENALTY = 25
@@ -456,7 +457,7 @@ def log_excised_consensus(
                             system(f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {top_ref_path} > {aln_file.name}")
                             aligned_seqs = list(parseFasta(aln_file.name, True))
                         
-                        writeFasta("debug.fa", aligned_seqs)
+                        # writeFasta("debug.fa", aligned_seqs)
                         
                         fail =  False
                         this_score = 0
@@ -537,8 +538,7 @@ def log_excised_consensus(
         aligned_seqs = list(parseFasta(aln_file.name, True))
         
     writeFasta(aa_out, aligned_seqs)
-        
-    input("Done!")                
+              
                     
 def get_args(args, top_path, genes, head_to_seq, gene_introns, aa_input_path, nt_input_path, output_folder, compress, no_dupes, original_coords, cluster_max_distance):
     for gene in genes:
