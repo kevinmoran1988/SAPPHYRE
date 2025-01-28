@@ -2,10 +2,11 @@ from collections import defaultdict
 from itertools import combinations, product
 from math import ceil, floor
 from multiprocessing import Pool
-from os import listdir, makedirs, path
+from os import listdir, makedirs, path, system
 from pathlib import Path
 from shutil import move
 import copy
+from tempfile import NamedTemporaryFile
 from msgspec import Struct, json
 from sapphyre_tools import (
     convert_consensus,
@@ -18,81 +19,13 @@ from sapphyre_tools import (
     join_with_exclusions,
     join_triplets_with_exclusions,
 )
+from Bio.Seq import Seq
 from wrap_rocks import RocksDB
 from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
 from .directional_cluster import cluster_ids, node_to_ids, quick_rec, within_distance
 
 from .timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv, writeFasta
-
-
-def min_aa_check(sequence: list, minimum: int) -> bool:
-    """
-    Checks if the given sequence has at least the minimum amount of data characters.
-    '-' and 'X' are not counted as data. All other characters are counted as data.
-    Given sequence must be ascii characters.
-    Returns the answer as a boolean.
-    If enough data is found, returns True. Otherwise, returns False.
-    """
-    valid_count = len(sequence) - sequence.count("-") - sequence.count("X")
-    return valid_count >= minimum
-
-
-def check_covered_bad_regions(nodes, consensus, min_ambiguous, ambig_char='X', max_distance=30):
-    x_indices = []
-    current_group = []
-    regions = []
-
-    start, stop = find_index_pair(consensus, "X")
-
-    for i, base in enumerate(consensus[start:stop], start):
-        if base == ambig_char:
-            x_indices.append(i)
-
-    for num in x_indices:
-        if not current_group:
-            current_group.append(num)
-        elif num - current_group[-1] <= max_distance:
-            current_group.append(num)
-        else:
-            if len(current_group) >= min_ambiguous:
-                regions.append((current_group[0], current_group[-1] + 1))
-            current_group = [num]
-
-    if current_group:
-        if len(current_group) >= min_ambiguous:
-            regions.append((current_group[0], current_group[-1] + 1))
-
-    # MERGE
-    merge_occured = True
-    while merge_occured:
-        merge_occured = False
-        for (i, region_a), (j, region_b) in combinations(enumerate(regions), 2):
-            #gap_between = region_a[1], region_b[0]
-            aa_gap_region = floor(region_a[1] / 3), ceil(region_b[0] / 3)
-            seqs_in_gap = [(node.start, node.end) for node in nodes if get_overlap(node.start, node.end, aa_gap_region[0], aa_gap_region[1], 1)]
-            if seqs_in_gap:
-                all_overlap = True
-                cr_start, cr_end = seqs_in_gap[0]
-                for start, end in seqs_in_gap[1:]:
-                    if get_overlap(cr_start, cr_end, start, end, 1) is None:       
-                        all_overlap = False
-                        break
-                    else:
-                        cr_start, cr_end = min(cr_start, start), max(cr_end, end)
-                    
-                if all_overlap:
-                    regions[i] = (region_a[0], region_b[1])
-                    regions[j] = None
-                    merge_occured = True
-
-        regions = [i for i in regions if i]
-        
-    if regions:
-        return regions
-
-    return None, None
-
+from .utils import gettempdir, parseFasta, printv, writeFasta
 
 def make_duped_consensus(
     raw_sequences: list, threshold: float
@@ -114,229 +47,6 @@ class NODE(Struct):
     def clone(self):
         return NODE(self.header, self.id, self.frame, self.sequence, self.nt_sequence, self.start, self.end, self.children)
     
-def identity(reads_in_region, best_contig, allowed_mismatches):
-    # best_contig = contigs_in_region[best_index]
-    #best_length = len(best_node.sequence) - best_node.sequence.count("-")
-    extend_region = set()
-    for i, read in enumerate(reads_in_region):
-        
-        overlap_coords = get_overlap(best_contig.start * 3, best_contig.end * 3, read.start * 3, read.end * 3, 1)
-        if overlap_coords is None:
-            extend_region.add(i)
-            continue
-        kmer_node = read.nt_sequence[overlap_coords[0]:overlap_coords[1]]
-        kmer_best = best_contig.nt_sequence[overlap_coords[0]:overlap_coords[1]]
-        distance = constrained_distance(kmer_node, kmer_best)
-        # node_length = len(node.sequence) - node.sequence.count("-")
-
-        # if node_length < best_length * (1 - length_percentage):
-        #     continue
-
-        if distance < allowed_mismatches:
-            extend_region.add(i)
-
-    return extend_region
-
-
-def indices_that_resolve(nodes, sequences_out_of_region, merge_percent):
-    """
-    This function is used to find the longest sequence in the list of sequences_out_of_region
-    that can be merged into the list of nodes. If a sequence is found that can be merged,
-    it is removed from the list of sequences_out_of_region and added to the list of nodes.
-    """
-    indices = []
-    for i, node in enumerate(nodes):
-        this_seq_out = copy.deepcopy(sequences_out_of_region)
-        has_unambig_overlap = False
-        for node_b in this_seq_out:
-            overlap_coords = get_overlap(node.start, node.end, node_b.start, node_b.end, 1)
-            
-            if overlap_coords:
-                overlap_amount = overlap_coords[1] - overlap_coords[0]
-                overlap_percent = overlap_amount / (node.end - node.start)
-                
-                if overlap_percent > merge_percent:
-                    has_unambig_overlap = True
-                    break
-
-        if has_unambig_overlap:
-            indices.append(i)
-
-    return indices
-        
-
-def del_cols(sequence, columns, nt=False):
-    if nt:
-        return join_triplets_with_exclusions(sequence, set(), columns)
-
-    return join_with_exclusions(sequence, columns)
-
-
-def get_coverage(aa_seqs, ref_avg_len):
-    data_cols = 0
-    for i in range(len(aa_seqs[0])):
-        for seq in aa_seqs:
-            if seq[i] != "-":
-                data_cols += 1
-                break
-
-    return data_cols / ref_avg_len
-
-
-def cluster(cluster_raw, cluster_threshold):
-    clusters = []
-
-    current_cluster = []
-    for child_index, child_full in cluster_raw:
-        if not current_cluster:
-            current_cluster.append(child_full)
-            current_index = child_index
-        else:
-            if child_index - current_index <= cluster_threshold:
-                current_cluster.append(child_full)
-                current_index = child_index
-            else:
-                clusters.append(current_cluster)
-                current_cluster = [child_full]
-                current_index = child_index
-    
-    if current_cluster:
-        clusters.append(current_cluster)
-
-    return clusters
-
-
-def calculate_split(node_a: str, node_b: str, overlapping_coords: tuple, ref_consensus: dict) -> int:
-    """Iterates over each position in the overlap range of sequence A and sequence B and
-    creates a frankenstein sequence of sequence A + Sequence B joined at each
-    position in the overlap.
-
-    Final split position = pos in overlap with the highest score.
-
-    Score is determined by the amount of characters that are the same between each
-    position in the frankenstein sequence and the comparison sequence.
-    """
-    overlap_start, overlap_end = overlapping_coords
-
-    highest_score = -1
-    highest_scoring_pos = overlap_start
-
-    for i in range(overlap_start, overlap_end + 1):
-        prev_kmer = node_a.sequence[overlap_start:i]
-        next_kmer = node_b.sequence[i:overlap_end]
-
-        window = prev_kmer + next_kmer
-
-        this_window_score = 0
-        for x, let in enumerate(window, overlap_start):
-            if let in ref_consensus[x]:
-                this_window_score += ref_consensus[x].count(let)
-            else:
-                this_window_score -= 1
-            if let == "-":
-                this_window_score -= 1
-                
-        if this_window_score >= highest_score:
-            highest_score = this_window_score
-            highest_scoring_pos = i
-
-    return highest_scoring_pos
-
-
-def do_trim(aa_nodes, cluster_sets, x_positions, ref_consensus, kicked_headers, no_dupes, excise_trim_consensus):
-    for cluster_set in cluster_sets:
-        
-        sub_aa_nodes = [node for node in aa_nodes if node.header not in kicked_headers and (cluster_set is None or node.id in cluster_set)]
-        sub_x_positions = defaultdict(set)
-        aa_sequences = [node.sequence for node in sub_aa_nodes]
-        if aa_sequences:
-            if no_dupes:
-                consensus_seq = dumb_consensus(aa_sequences, excise_trim_consensus, 0)
-            else:
-                current_raw_aa = [(node.header, node.sequence) for node in sub_aa_nodes]
-                consensus_seq = make_duped_consensus(
-                    current_raw_aa, excise_trim_consensus
-                )
-
-            cstart, cend = find_index_pair(consensus_seq, "X")
-
-            for i, maj_bp in enumerate(consensus_seq[cstart:cend], cstart):
-                if maj_bp != "X":
-                    continue
-
-                in_region = []
-                out_of_region = False
-                for x, node in enumerate(sub_aa_nodes):
-                    # within 3 bp
-                    if node.start <= i <= node.start + 3:
-                        in_region.append((x, node.sequence[i], False))
-                    elif node.end - 3 <= i <= node.end:
-                        in_region.append((x, node.sequence[i], True))
-                    elif i >= node.start and i <= node.end:
-                        out_of_region = True
-                        
-                if not out_of_region and not in_region:
-                    continue
-
-                if not out_of_region and in_region:
-                    for node_index, bp, on_end in in_region:
-                        if bp in ref_consensus[i]:
-                            continue
-                        
-                        if on_end:
-                            for x in range(i, sub_aa_nodes[node_index].end):
-                                sub_x_positions[sub_aa_nodes[node_index].header].add(x * 3)
-                        else:
-                            for x in range(sub_aa_nodes[node_index].start, i + 1):
-                                sub_x_positions[sub_aa_nodes[node_index].header].add(x * 3)
-
-                if out_of_region and in_region:
-                    for node_index, bp, on_end in in_region:
-                        if on_end:
-                            for x in range(i, sub_aa_nodes[node_index].end):
-                                sub_x_positions[sub_aa_nodes[node_index].header].add(x * 3)
-                        else:
-                            for x in range(sub_aa_nodes[node_index].start, i + 1):
-                                sub_x_positions[sub_aa_nodes[node_index].header].add(x * 3)
-
-
-            # #refresh aa
-            # if sub_x_positions:
-            #     for node in sub_aa_nodes:
-            #         node.sequence = del_cols(node.sequence, sub_x_positions[node.header])
-            #         node.start, node.end = find_index_pair(node.sequence, "-")
-            #         x_positions[node.header].update(sub_x_positions[node.header])
-
-            # if no_dupes:
-            #     aa_sequences = [x.sequence for x in sub_aa_nodes if x.header not in kicked_headers]
-            #     consensus_seq = dumb_consensus(aa_sequences, excise_trim_consensus, 0)
-            # else:
-            #     current_raw_aa = [(node.header, node.sequence) for node in sub_aa_nodes if node.header not in kicked_headers]
-            #     consensus_seq = make_duped_consensus(
-            #         current_raw_aa, excise_trim_consensus
-            #     )
-  
-
-            # for node in sub_aa_nodes:
-            #     i = None
-            #     for poss_i in range(node.start, node.start + 3):
-            #         if node.sequence[poss_i] != consensus_seq[poss_i]:
-            #             i = poss_i
-
-            #     if not i is None:
-            #         for x in range(node.start , i + 1):
-            #             x_positions[node.header].add(x * 3)
-
-            #     i = None
-            #     for poss_i in range(node.end -1, node.end - 4, -1):
-            #         if node.sequence[poss_i] != consensus_seq[poss_i]:
-            #             i = poss_i
-
-            #     if not i is None:
-            #         for x in range(i, node.end):
-            #             x_positions[node.header].add(x * 3)
-
-
 def insert_gaps(input_string, positions, offset):
     input_string = list(input_string)
     
@@ -346,671 +56,7 @@ def insert_gaps(input_string, positions, offset):
     return "".join(input_string)
 
 
-def get_combo_results(gt_positions, ag_positions, prev_node, node, FRANKENSTEIN_PENALTY, DELETION_PENALTY, GC_PENALTY, DNA_CODONS, ref_gaps, minimum_bp_for_splice = 15):
-    this_results = []
-    bonus_motif = 150
-                
-    for (gt_size, act_gt_index, gt_index, this_prev_extensions, is_gc, gt_motif), (ag_size, act_ag_index_rev, ag_index_rev, this_node_extensions, ag_motif) in product(gt_positions, ag_positions):
-        prev_deletions = []
-        node_deletions = []
-
-        prev_nt_seq = list(prev_node.nt_sequence)
-        node_nt_seq = list(node.nt_sequence)
-        
-        for i, let in this_prev_extensions.items():
-            prev_nt_seq[i] = let
-        for i, let in this_node_extensions.items():
-            node_nt_seq[i] = let
-        
-        for i in range(act_gt_index, act_gt_index + gt_size):
-            prev_nt_seq[i] = "-"
-            # prev_nt_seq[i] = prev_nt_seq[i].lower()
-            
-        for i in range(act_ag_index_rev, act_ag_index_rev + ag_size):
-            node_nt_seq[i] = "-"
-            # node_nt_seq[i] = node_nt_seq[i].lower()
-
-        if prev_node.end * 3 > act_gt_index:
-            for x in range(act_gt_index + gt_size, prev_node.end * 3):
-                if x in this_prev_extensions:
-                    continue
-                prev_nt_seq[x] = "-"
-                prev_deletions.append(x)
-        
-        if node.start * 3 < act_ag_index_rev:
-            for x in range(node.start * 3, act_ag_index_rev):
-                if x in this_node_extensions:
-                    continue
-                node_nt_seq[x] = "-"
-                node_deletions.append(x)
-                
-        
-        prev_nt_seq = [x for x in prev_nt_seq if x != ""]
-        node_nt_seq = [x for x in node_nt_seq if x != ""]
-                
-        node_nt_start, node_nt_end = find_index_pair("".join(node_nt_seq), "-")
-        length = node_nt_end - node_nt_start
-        right_end_codon = node_nt_start - (3 - (length % 3))
-        
-        prev_nt_start, prev_nt_end = find_index_pair("".join(prev_nt_seq), "-")
-        length = prev_nt_end - prev_nt_start
-        left_last_codon = prev_nt_start + length - (length % 3)
-        
-        prev_gap_insertions = []
-        node_gap_insertions = []
-        
-        if ag_size > 2 and left_last_codon in range(act_ag_index_rev, act_ag_index_rev + ag_size):
-            for i in range(act_ag_index_rev + 1, act_ag_index_rev + ag_size - 1):
-                if prev_nt_seq[i] != "-":
-                    prev_gap_insertions.append(i)
-                    prev_nt_seq.insert(i, "-")
-                    prev_nt_seq.pop(-1)
-
-        if gt_size > 2 and right_end_codon in range(act_gt_index, act_gt_index + gt_size):
-            for i in range(act_gt_index + gt_size - 1, act_gt_index + 1, -1):
-                if node_nt_seq[i - 1] != "-":
-                    node_gap_insertions.append(i)
-                    node_nt_seq.insert(i, "-")
-                    node_nt_seq.pop(0)
-                    
-        node_nt_start, node_nt_end = find_index_pair("".join(node_nt_seq), "-")
-        length = node_nt_end - node_nt_start
-        right_end_codon = node_nt_start - (3 - (length % 3))
-        
-        prev_nt_start, prev_nt_end = find_index_pair("".join(prev_nt_seq), "-")
-        length = prev_nt_end - prev_nt_start
-        left_last_codon = prev_nt_start + length - (length % 3)
-        
-        this_score = 0
-        
-        if is_gc:
-            this_score += GC_PENALTY
-        
-        right_codon = node_nt_seq[right_end_codon: right_end_codon + 3]
-        left_codon = prev_nt_seq[left_last_codon: left_last_codon + 3]
-
-        if right_end_codon == left_last_codon:
-            orphan_codon = []
-            for i in range(3):
-                if left_codon[i] == "-":
-                    orphan_codon.append(right_codon[i])
-                else:
-                    orphan_codon.append(left_codon[i])
-                    
-            if "-" in orphan_codon:
-                continue
-
-            joined = "".join(orphan_codon)
-            if joined not in DNA_CODONS:
-                this_score += FRANKENSTEIN_PENALTY
-            elif DNA_CODONS[joined] == "*":
-                continue
-        
-        else:
-            orphan_codon = None
-            right_incomplete = "-" in right_codon and right_codon.count("-") != 3
-            right_has_ref_gap = right_end_codon // 3 in ref_gaps
-                    
-            left_incomplete = "-" in left_codon and left_codon.count("-") != 3
-            left_has_ref_gap = left_last_codon // 3 in ref_gaps
-            
-            deletion_possible = 3 - left_codon.count("-") == right_codon.count("-")
-            
-            # Has incomplete and either right or left is in the ref gap but not both
-            if (right_incomplete or left_incomplete) and (((right_has_ref_gap or left_has_ref_gap) and (right_has_ref_gap != left_has_ref_gap)) or deletion_possible):
-                if right_has_ref_gap:
-                    while right_end_codon // 3 in ref_gaps:
-                        for i in range(right_end_codon + 3,right_end_codon, -1):
-                            node_gap_insertions.append((i))
-                            node_nt_seq.insert(i, "-")
-                            node_nt_seq.pop(0)
-                        right_end_codon -= 3
-                elif left_has_ref_gap:
-                    # Extend left by ref gap and see if it meets the right
-                    while left_last_codon // 3 in ref_gaps:
-                        for i in range(left_last_codon, left_last_codon + 3):
-                            prev_gap_insertions.append((i))
-                            prev_nt_seq.insert(i, "-")
-                            prev_nt_seq.pop(-1)
-                        left_last_codon += 3
-                elif deletion_possible:
-                    if (right_end_codon - 3 - left_last_codon) % 3 == 0:
-                        for i in range(0, right_end_codon - left_last_codon):
-                            if prev_nt_seq[left_last_codon + i] != "-":
-                                prev_gap_insertions.append((left_last_codon + i))
-                                prev_nt_seq.insert(left_last_codon + i, "-")
-                                prev_nt_seq.pop(-1)
-                                this_score += DELETION_PENALTY
-                            
-                node_nt_start, node_nt_end = find_index_pair("".join(node_nt_seq), "-")
-                length = node_nt_end - node_nt_start
-                right_end_codon = node_nt_start - (3 - (length % 3))
-                
-                prev_nt_start, prev_nt_end = find_index_pair("".join(prev_nt_seq), "-")
-                length = prev_nt_end - prev_nt_start
-                left_last_codon = prev_nt_start + length - (length % 3)
-                
-                right_codon = node_nt_seq[right_end_codon: right_end_codon + 3]
-                left_codon = prev_nt_seq[left_last_codon: left_last_codon + 3]
-                
-                if right_end_codon == left_last_codon:
-                    orphan_codon = []
-                    for i in range(3):
-                        if left_codon[i] == "-":
-                            orphan_codon.append(right_codon[i])
-                        else:
-                            orphan_codon.append(left_codon[i])
-                    if "-" in orphan_codon:
-                        continue
-                    joined = "".join(orphan_codon)
-                    if joined not in DNA_CODONS:
-                        this_score += FRANKENSTEIN_PENALTY
-                    elif DNA_CODONS[joined] == "*":
-                        continue
-                else:
-                    continue
-                
-            elif right_incomplete or left_incomplete:
-                continue
-                
-
-        distance = node_nt_start - prev_nt_end
-        if not (0 <= distance <= 2):
-            if prev_nt_end > node_nt_start:
-                this_range = range(node_nt_start, prev_nt_end)
-            else:
-                this_range = range(prev_nt_end, node_nt_start)
-            for i in this_range:
-                if node_nt_seq[i] == "-" and prev_nt_seq[i] == "-" and i // 3 in ref_gaps:
-                    continue
-                this_score -= 1
-                
-        if len(prev_nt_seq) - prev_nt_seq.count("-") < minimum_bp_for_splice:
-            continue
-        
-        if len(node_nt_seq) - node_nt_seq.count("-") < minimum_bp_for_splice:
-            continue
-        
-        for x, let in enumerate("AAGT"):
-            if x >= len(gt_motif):
-                distance += 1
-                continue
-            
-            if gt_motif[x] != let:
-                
-                distance += 1
-        gt_hit = distance <= 2
-        ag_hit = False
-        if len(ag_motif) == 6:
-            if ag_motif[2] in {"C", "T"} and ag_motif[4] in {"C", "T"}:
-                ag_hit = True
-                
-        if is_gc:
-            if not gt_hit or not ag_hit:
-                continue
-        else:
-            if gt_hit:
-                this_score += bonus_motif
-            if ag_hit:
-                this_score += bonus_motif
-
-        this_results.append((is_gc, this_score, gt_size, act_gt_index, gt_index, ag_size, act_ag_index_rev, ag_index_rev, prev_deletions, node_deletions, prev_gap_insertions, node_gap_insertions, this_prev_extensions, this_node_extensions, left_last_codon, right_end_codon, orphan_codon))
-
-    return this_results
-
-def find_gt_ag(prev_node, node, prev_start_index, prev_end_index, node_start_index, node_end_index, DNA_CODONS, prev_og, node_og, prev_nt_seq, node_nt_seq, ref_gaps):
-    act_gt_index = None
-    gt_index = None
-    act_ag_index_rev = None
-    ag_index_rev = None
-    prev_extensions = {}
-    node_extensions = {}
-    gt_positions = []
-    ag_positions = []
-    
-    EXTEND_WINDOW = 45
-    
-    overlapping_region = get_overlap(prev_node.start * 3, prev_node.end * 3, node.start * 3, node.end * 3, 1)
-    overlap_amount = 0
-    if overlapping_region:
-        overlap_amount = overlapping_region[1] - overlapping_region[0]
-        
-    x = -1
-    act_offset = (prev_node.end * 3) - overlap_amount - EXTEND_WINDOW
-    prev_start_scan = prev_end_index - overlap_amount - EXTEND_WINDOW
-    if prev_start_scan < prev_start_index:
-        act_offset = (prev_node.start * 3) + 3
-        prev_start_scan = prev_start_index + 3
-    
-    for i in range(prev_start_scan, len(prev_og) - 1):
-        x += 1
-        prev_act_coord = act_offset + x
-            
-        # Get last codon
-        if prev_act_coord <= 0 or prev_act_coord >= len(prev_nt_seq) - 1 or i >= len(prev_og) - 1:
-            continue
-
-        if prev_nt_seq[prev_act_coord + 1] == "-" and prev_og[i + 1] != "-":
-            prev_extensions[prev_act_coord + 1] = prev_og[i + 1]
-        
-        if x > 0 and i >= 3 and i < len(prev_og) - 3 and x % 3 == 0 and i > prev_end_index:
-            last_codon = prev_og[i - 3: i]
-            
-            if last_codon not in DNA_CODONS:
-                #Bandaid TODO
-                continue
-                
-            
-            if DNA_CODONS[last_codon] == "*":
-                break
-
-        if i + 1 >= len(prev_og) or prev_act_coord >= len(prev_nt_seq) - 1:
-            break
-
-        scan_index = 0
-        if prev_og[i] == "G":
-            while True:
-                scan_index += 1
-                if i + scan_index >= len(prev_og):
-                    break
-                
-                scan_i = i + scan_index
-                if prev_og[scan_i] == "T" or prev_og[scan_i] == "C":
-                    act_gt_index = prev_act_coord
-                    gt_index = i + 1
-                    gt_size = scan_index + 1
-                    gt_kmer = prev_og[scan_i + 1: scan_i + 5]
-                    gt_positions.append((gt_size, act_gt_index, gt_index, copy.deepcopy(prev_extensions), prev_og[scan_i] == "C", gt_kmer))
-
-                if prev_og[scan_i] != "-":
-                    break
-
-                if (prev_act_coord + scan_index)//3 not in ref_gaps:
-                    break            
-    # Iterate in reverse from the start of the kmer to the start of the original sequence
-    x = -1
-    
-    offset_distance = 0
-    if node.start < prev_node.start:
-        offset_distance = (prev_node.start - node.start) * 3
-    
-    start_scan = node_start_index + overlap_amount + EXTEND_WINDOW + offset_distance
-    act_offset = (node.start * 3) + overlap_amount + EXTEND_WINDOW + offset_distance
-    if start_scan > node_end_index:
-        start_scan = node_end_index
-        act_offset = (node.end * 3)
-        
-    for i in range(start_scan - 1, -1, -1):
-        x += 1
-        node_act_coord = act_offset - 1 - x
-        # Get last codon
-        
-        if node_act_coord >= len(node_nt_seq) - 1 or i >= len(node_og) - 1:
-            continue
-        
-        if node_nt_seq[node_act_coord] == "-" and node_og[i] != "-":
-            node_extensions[node_act_coord] = node_og[i]
-        
-        if node_act_coord < 0 or node_act_coord < (prev_node.start * 3):
-            break
-        
-        if x > 0 and i < len(node_og) - 3 and x % 3 == 0 and i < node_start_index:
-            last_codon = node_og[i + 1: i + 4]
-            if last_codon not in DNA_CODONS:
-                #Bandaid TODO
-                continue
-            if DNA_CODONS[last_codon] == "*":
-                break
-        
-        # Check if the next nucleotide (i + 1) is "A" and the current is "G"
-        scan_index = 0
-        if node_og[i] == "A":
-            while True:
-                scan_index += 1
-
-                if i + scan_index >= len(node_og):
-                    break
-                
-                if node_og[i + scan_index] == "G":
-                    act_ag_index_rev = node_act_coord
-                    ag_index_rev = i
-                    ag_size = scan_index + 1
-                    ag_kmer = node_og[i - 5: i]
-
-                    ag_positions.append((ag_size, act_ag_index_rev, ag_index_rev, copy.deepcopy(node_extensions), ag_kmer))
-                if node_og[i + scan_index] != "-":
-                    break
-
-                if (node_act_coord + scan_index)//3 not in ref_gaps:
-                    break
-
-    return gt_positions, ag_positions
-
-
-def splice_combo(add_results,
-                 print_extra,
-                 formed_seqs,
-                 this_result,
-                 prev_node,
-                 node,
-                 prev_og,
-                 node_og,
-                 DNA_CODONS,
-                 scan_log,
-                 combo_log,
-                 prev_start_index,
-                 node_start_index,
-                 kmer,
-                 kmer_internal_gaps,
-                 prev_internal_gaps,
-                 gff_coords
-                 ):
-    # if "223372" not in node.header:
-    #     return
-    
-    prev_nt_seq = list(prev_node.nt_sequence)
-    node_nt_seq = list(node.nt_sequence)
-    
-    prev_seq = list(prev_node.sequence)
-    node_seq = list(node.sequence)
-    
-    is_gc, this_score, gt_size, act_gt_index, gt_index, ag_size, act_ag_index_rev, ag_index_rev, prev_deletions, node_deletions, final_prev_insertions, final_node_insertions, final_prev_extensions, final_node_extensions, left_last_codon, right_end_codon, orphan_codon = this_result
-    for i, let in final_prev_extensions.items():
-        prev_nt_seq[i] = let
-    for i, let in final_node_extensions.items():
-        node_nt_seq[i] = let
-    for i in range(act_gt_index, act_gt_index + gt_size):
-        if add_results:
-            prev_seq[i//3] = "-"
-        prev_nt_seq[i] = "-"
-    for i in range(act_ag_index_rev, act_ag_index_rev + ag_size):
-        if add_results:
-            node_seq[i//3] = "-"
-        node_nt_seq[i] = "-"
-    for x in prev_deletions:
-        if x in final_prev_extensions:
-            continue
-        if add_results:
-            prev_seq[x//3] = "-"
-        prev_nt_seq[x] = "-"
-    for x in node_deletions:
-        if x in final_node_extensions:
-            continue
-        if add_results:
-            node_seq[x//3] = "-"
-        node_nt_seq[x] = "-"
-        
-    prev_insertions = 0
-    node_insertions = 0
-        
-    for i in final_prev_insertions:
-        # if add_results:
-            # if i % 3 == 0:
-            #     gap_insertions_aa[prev_node.header].append((i//3, -1))
-        prev_nt_seq.insert(i, "-")
-        prev_nt_seq.pop(-1)
-        prev_insertions += 1
-    
-    for i in final_node_insertions:
-        # if add_results:
-            # if i % 3 == 0:
-            #     gap_insertions_aa[node.header].append((i//3, 0))
-        node_nt_seq.insert(i, "-")
-        node_nt_seq.pop(0)
-        node_insertions += 1
-        
-    node_hit = node_og[ag_index_rev: (node_start_index + len(kmer) + len(kmer_internal_gaps))]
-    prev_hit = prev_og[prev_start_index: gt_index + gt_size - 1]
-        
-    if orphan_codon:
-        joined = "".join(orphan_codon)
-        if joined not in DNA_CODONS:
-            return None, None
-        
-        orphan_aa = DNA_CODONS[joined]
-        if add_results:
-            prev_seq[left_last_codon//3] = orphan_aa
-            node_seq[right_end_codon//3] = orphan_aa
-
-        prev_og = list(prev_og)
-        node_og = list(node_og)
-
-        for i, x in enumerate(range(left_last_codon, left_last_codon + 3)):
-            prev_nt_seq[x] = orphan_codon[i]
-            if add_results:
-                prev_og[prev_start_index + x - (prev_node.start * 3) - prev_insertions] = orphan_codon[i]
-
-        for i, x in enumerate(range(right_end_codon, right_end_codon + 3)):
-            node_nt_seq[x] = orphan_codon[i]
-            if add_results:
-                node_og[node_start_index + x - (node.start * 3) + node_insertions] = orphan_codon[i]
-
-        prev_og = "".join(prev_og)
-        node_og = "".join(node_og)
-        if add_results:
-            formed_seqs[prev_node.header] = prev_og.replace("-", "")
-            formed_seqs[node.header] = node_og.replace("-", "")
-            
-    node_nt_seq = "".join(node_nt_seq)
-    prev_nt_seq = "".join(prev_nt_seq)
-
-    node_start, node_end = find_index_pair(node_nt_seq, "-")
-    prev_start, prev_end = find_index_pair(prev_nt_seq, "-")
-    
-    
-    if node_start % 3 != 0:
-        node_start -= node_start % 3
-    
-    if prev_end % 3 != 0:
-        prev_end += 3 - (prev_end % 3)
-    
-    if add_results:
-        for i in range((prev_node.end * 3) - 3, prev_end, 3):
-            codon = prev_nt_seq[i:i+3]
-            if codon in DNA_CODONS:
-                prev_seq[i//3] = DNA_CODONS[codon]
-            elif set(codon) != {"-", "A", "C", "T", "G"}: # IUPAC codon
-                prev_seq[i//3] = "X"
-            
-        for i in range(node_start, node.start * 3, 3):
-            codon = node_nt_seq[i:i+3]
-            if codon in DNA_CODONS:
-                node_seq[i//3] = DNA_CODONS[codon]
-            elif set(codon) != {"-", "A", "C", "T", "G"}: # IUPAC codon
-                prev_seq[i//3] = "X"
-
-    # Extend one codon to the left and right for debug to show end of sequence
-    if prev_start >= 3:
-        prev_start -= 3
-    if node_end + 3 <= len(node_nt_seq):
-        node_end += 3
-        
-    node_region = node.nt_sequence[prev_start: node_end]
-    node_region_start, _ = find_index_pair(node_region, "-")
-    
-    final_prev_start, final_prev_end = find_index_pair(prev_nt_seq, "-")
-    final_node_start, final_node_end = find_index_pair(node_nt_seq, "-")
-    
-    smallest_change = min(abs(final_prev_start - (prev_node.start*3)) + abs(final_prev_end - (prev_node.end*3)), abs(final_node_start - (node.start*3)) + abs(final_node_end - (node.end*3)))
-    if print_extra: 
-        scan_log.append(f">{prev_node.header}_orf")
-
-        scan_log.append(prev_og[prev_start_index - 3 :][:node_end])  
-        scan_log.append(f">{node.header}_orf")  
-        scan_log.append(node_og[node_start_index - node_region_start :][:node_end])  
-        scan_log.append(f">{prev_node.header}_excise_output")
-        scan_log.append(prev_node.nt_sequence[prev_start: node_end])
-        scan_log.append(f">{node.header}_excise_output")
-        scan_log.append(node_region)
-        scan_log.append("")
-                
-    scan_log.append(f">{prev_node.header}_spliced_s{this_score}_c{smallest_change}")
-    scan_log.append(prev_nt_seq[prev_start: node_end])
-    scan_log.append(f">{node.header}_spliced_s{this_score}_c{smallest_change}")
-    scan_log.append(node_nt_seq[prev_start: node_end])
-    scan_log.append("")    
-    
-    
-    # lowercase
-    prev_hit = prev_hit[:-gt_size] + prev_hit[-gt_size:].lower()
-    node_hit = node_hit[:ag_size].lower() + node_hit[ag_size:]
-
-    scan_log.append(f">{prev_node.header}_orf_scan")
-    scan_log.append((("-" * (prev_node.start * 3)) + prev_hit)[prev_start: node_end])
-    scan_log.append(f">{node.header}_orf_scan")
-    scan_log.append((("-" * ((node.end * 3) - len(node_hit))) + node_hit)[prev_start: node_end] )
-    scan_log.append("") 
-    
-    if add_results:
-        combo_log.append(f"{prev_node.header} vs {node.header}: {this_score} " + ("GC-AG" if is_gc else "GT-AG"))
-        
-        prev_kmer = prev_hit.replace("-", "")
-        gff_coord_prev = (
-            prev_start_index + 1,
-            prev_start_index + len(prev_kmer) - 2
-        )
-
-        gff_coord_node = (
-            ag_index_rev + 3,
-            node_start_index + len(kmer)
-        )
-        
-        if prev_node.header in gff_coords:
-            existing_gff = gff_coords[prev_node.header]
-            gff_coord_prev = (existing_gff[0], gff_coord_prev[1])
-            gff_coords[prev_node.header] = gff_coord_prev
-        else:
-            gff_coords[prev_node.header] = gff_coord_prev
-            
-        if node.header in gff_coords:
-            existing_gff = gff_coords[node.header]
-            gff_coord_node = (gff_coord_node[0], existing_gff[1])
-            gff_coords[node.header] = gff_coord_node
-        else:
-            gff_coords[node.header] = gff_coord_node
-        
-        if prev_node.frame < 0:
-            og_length = len(prev_og) - len(prev_internal_gaps) + 1
-            gff_coord_prev = (
-                og_length - gff_coord_prev[1],
-                og_length - gff_coord_prev[0]
-            )
-            
-        if node.frame < 0:
-            og_length = len(node_og) - len(kmer_internal_gaps) + 1
-            gff_coord_node = (
-                og_length - gff_coord_node[1],
-                og_length - gff_coord_node[0]
-            )
-            
-        prev_node.nt_sequence = prev_nt_seq
-        node.nt_sequence = node_nt_seq
-        
-        node.sequence = "".join(node_seq)
-        prev_node.sequence = "".join(prev_seq)
-        
-        prev_node.start, prev_node.end = final_prev_start//3, final_prev_end//3
-        node.start, node.end = final_node_start//3, final_node_end//3
-        
-        return (gff_coord_prev, gff_coord_node), smallest_change
-    return None, smallest_change
-
-
-def edge_check(aa_nodes, cluster_sets, kicked_headers, log_output, min_overlap_amount = 0.85, min_matching_percent = 0.66):
-    for cluster_set in cluster_sets:
-        aa_subset = [node for node in aa_nodes if (cluster_set is None or node.id in cluster_set)]
-        if aa_subset[0].frame < 0:
-            aa_subset.sort(key=lambda x: x.start, reverse=True)
-        else:
-            aa_subset.sort(key=lambda x: x.start)
-            
-        if len(aa_subset) < 2:
-            continue
-        
-        left_most = aa_subset[0]
-        left_next = aa_subset[1]
-       
-        left_overlap = get_overlap(left_most.start, left_most.end, left_next.start, left_next.end, 1)
-        if left_overlap:
-            left_overlap_amt = left_overlap[1] - left_overlap[0]
-            left_overlap_percent = left_overlap_amt / (left_most.end - left_most.start)
-            if left_overlap_percent >= min_overlap_amount:
-                left_most_kmer = left_most.sequence[left_overlap[0]: left_overlap[1]]
-                left_next_kmer = left_next.sequence[left_overlap[0]: left_overlap[1]]
-                
-                distance = constrained_distance(left_most_kmer, left_next_kmer)
-                matching_percent = 1 - (distance / len(left_most_kmer))
-                
-                if matching_percent <= min_matching_percent:
-                    if left_next.start == left_most.start and len(left_next.sequence) < len(left_most.sequence):
-                        aa_subset.pop(1)
-                        kicked_headers.add(left_next.header)
-                        log_output.append(f"Kicked {left_next.header} as it greatly overlapped on the edge vs {left_most.header} - {matching_percent}")
-                    else:
-                        aa_subset.pop(0)
-                        kicked_headers.add(left_most.header)
-                        log_output.append(f"Kicked {left_most.header} as it greatly overlapped on the edge vs {left_next.header} - {matching_percent}")
-        
-        if len(aa_subset) < 2:
-            continue
-        
-        right_most = aa_subset[-1]
-        right_next = aa_subset[-2]
-        
-        right_overlap = get_overlap(right_most.start, right_most.end, right_next.start, right_next.end, 1)
-        if right_overlap:
-            right_overlap_amt = right_overlap[1] - right_overlap[0]
-            right_overlap_percent = right_overlap_amt / (right_most.end - right_most.start)
-            if right_overlap_percent >= min_overlap_amount:
-                right_most_kmer = right_most.sequence[right_overlap[0]: right_overlap[1]]
-                right_next_kmer = right_next.sequence[right_overlap[0]: right_overlap[1]]
-                
-                distance = constrained_distance(right_most_kmer, right_next_kmer)
-                matching_percent = 1 - (distance / len(right_most_kmer))
-                
-                if matching_percent <= min_matching_percent:
-                    if right_next.end == right_most.end and len(right_next.sequence) < len(right_most.sequence):
-                        kicked_headers.add(right_next.header)
-                        log_output.append(f"Kicked {right_next.header} as it greatly overlapped on the edge vs {right_most.header} - {matching_percent}")
-                    else:
-                        kicked_headers.add(right_most.header)
-                        log_output.append(f"Kicked {right_most.header} as it greatly overlapped on the edge vs {right_next.header} - {matching_percent}")
-
-
-def find_alternate_sites(aa_nodes, cluster_sets, kicked_headers, req_overlap_percent = 0.9):
-    alternate_possible_sites = {}
-    for cluster_set in cluster_sets:
-        aa_subset = [node for node in aa_nodes if (cluster_set is None or node.id in cluster_set) if node.header not in kicked_headers]
-        if len(aa_subset) < 2:
-            continue
-        
-        if aa_subset[0].frame < 0:
-            aa_subset.sort(key=lambda x: x.start, reverse=True)
-        else:
-            aa_subset.sort(key=lambda x: x.start)
-            
-        if len(aa_subset) < 2:
-            continue
-        
-        for i in range(1, len(aa_subset)):
-            node_a = aa_subset[i - 1]
-            node_b = aa_subset[i]
-            
-            overlap = get_overlap(node_a.start, node_a.end, node_b.start, node_b.end, 1)
-            
-            if overlap:
-                overlap_amt = overlap[1] - overlap[0]
-                overlap_percent = overlap_amt / (node_a.end - node_a.start)
-                if overlap_percent < req_overlap_percent:
-                    continue
-                if node_a.header not in alternate_possible_sites and node_b.header not in alternate_possible_sites:
-                    alternate_possible_sites[node_a.header] = node_b.header
-                    alternate_possible_sites[node_b.header] = node_a.header
-    return alternate_possible_sites
-
-
-def process_node(node, kmer, formed_seqs, introns_removals, original_coords, 
-                 head_to_seq, node_to_ids, intron_coords, overlap_length):
+def process_node(node, formed_seqs, head_to_seq, node_to_ids, overlap_length):
     """
     Processes a single node:
     - Builds its full sequence from children.
@@ -1031,152 +77,14 @@ def process_node(node, kmer, formed_seqs, introns_removals, original_coords,
     # Append subsequences (skipping first bp) from other children
     for child in children[1:]:
         full_seq += head_to_seq[child][overlap_length:].decode()
-
+    
     # Reverse complement if frame < 0
     if node.frame < 0:
         full_seq = bio_revcomp(full_seq)
-
-    # Attempt to remove introns if applicable
-    node_header_wt = "|".join(node.header.split("|")[:-1])  # header without tag
-    if node_header_wt in introns_removals:
-        start_reporter, end_reporter, removed_coords = introns_removals[node_header_wt]
-        # Adjust coordinates based on parent
-        parent_start = original_coords.get(str(children[0]), (None, 0))[1]
-        start_reporter -= parent_start
-        end_reporter -= parent_start
-
-        seq_len = len(full_seq)
-        if node.frame < 0:
-            # Adjust coordinates if reversed
-            rev_start = seq_len - end_reporter
-            rev_end = seq_len - start_reporter
-            start_reporter, end_reporter = rev_start, rev_end
         
-        # Extract intron-removed portion to find kmer
-        intron_removed_sub = "".join(
-            let for i, let in enumerate(full_seq[start_reporter:end_reporter])
-            if i not in removed_coords
-        )
-        
-        # Locate kmer
-        start_offset = intron_removed_sub.find(kmer)
-        if start_offset == -1:
-            # kmer not found, sequence can't be processed correctly
-            # Return as is or handle error as needed
-            return full_seq
-
-        # Determine which indices to remove from the original sequence
-        remove_on_og = {i + start_reporter for i in removed_coords}
-
-        # Identify consecutive groups to determine exon coords
-        # Sort the removed indices
-        sorted_removed = sorted(remove_on_og)
-        # Group consecutive indices
-        exon_groups = []
-        prev_index = None
-        group = []
-        for idx in sorted_removed:
-            if prev_index is None or idx == prev_index + 1:
-                group.append(idx)
-            else:
-                exon_groups.append(group)
-                group = [idx]
-            prev_index = idx
-        if group:
-            exon_groups.append(group)
-
-        if node.frame < 0:
-            # Reverse the coordinates if reversed
-            intron_coords[node.id] = [(seq_len - group[-1], seq_len - group[0]) for group in exon_groups]
-        else:
-            intron_coords[node.id] = [(group[0] + 1, group[-1] + 1) for group in exon_groups]
-
-        # Remove introns from full_seq
-        full_seq = "".join(let for i, let in enumerate(full_seq) if i not in remove_on_og)
-
     # Cache the processed sequence
     formed_seqs[node.header] = full_seq
     return full_seq
-
-
-def adjust_exon_with_introns(exon_start, exon_end, introns):
-    # Sort introns by their start coordinate
-    introns_sorted = sorted(introns, key=lambda x: x[0])
-
-    segments = []
-    current_position = exon_start
-    adjustment = 0
-
-    for intron_start, intron_end in introns_sorted:
-        # Add the segment before this intron if it exists
-        if current_position <= intron_start - 1:
-            segments.append((current_position, (intron_start - 1) + adjustment))
-
-        # Update adjustment based on the intron's length
-        adjustment += (intron_end - intron_start)
-
-        # Move past this intron
-        current_position = intron_end + 1
-
-    # Add the remaining segment after the last intron
-    if current_position <= exon_end:
-        segments.append((current_position, exon_end + adjustment))
-
-    return segments
-
-
-def get_gff_coords(node, gff_out, original_coords, intron_coords, ends, splice_gff):
-    node_id = node.id
-    tup = original_coords.get(node_id.split("&&")[0].replace("NODE_", "").split("_")[0], None)
-    
-    if tup:
-        parent, chomp_start, chomp_end, input_len, _ = tup     
-
-        # Initialize structures if needed
-        if parent not in gff_out:
-            gff_out[parent] = {}
-        if parent not in ends:
-            ends[parent] = input_len
-
-        strand = "+" if node.frame > 0 else "-"
-
-        # Check if there are exon coordinates for this node
-        if node_id in intron_coords:
-            # Process each exon
-            exon_coords = adjust_exon_with_introns(splice_gff[0], splice_gff[1], intron_coords[node_id])
-            
-            gff_out[parent][node_id] = []
-            for i, coords in enumerate(exon_coords):
-                col_letter = get_column_letter(i + 1)
-                exon_start = chomp_start + coords[0]
-                exon_end = chomp_start + coords[1]
-                
-                if i == len(exon_coords) - 1:
-                    exon_end += 1
-                
-                gff_out[parent][node_id].append(
-                        (
-                            exon_start, 
-                            node_id, 
-                            f"{parent}\tSapphyre\texon\t{exon_start}\t{exon_end}\t.\t{strand}\t.\tAlias={node_id} Exon {col_letter};Parent={node_id};Note={node.frame};"
-                        )
-                    )
-        else:
-            # If no exon coords, just create a single exon entry
-            exon_start = splice_gff[0] + chomp_start
-            exon_end = splice_gff[1] + chomp_start
-            gff_out[parent][node_id] = [
-                (
-                    exon_start, 
-                    node_id, 
-                    f"{parent}\tSapphyre\texon\t{exon_start}\t{exon_end}\t.\t{strand}\t.\tParent={node_id};Note={node.frame};"
-                )
-            ]
-            
-
-    return gff_out
-
-
 
 def log_excised_consensus(
     verbose: int,
@@ -1195,6 +103,7 @@ def log_excised_consensus(
     introns_removals,
     cluster_max_distance,
     overlap_length,
+    top_path,
     true_cluster_threshold = 24,
 ):
     """
@@ -1280,21 +189,11 @@ def log_excised_consensus(
         cluster_sets = [i[0] for i in clusters]
         cluster_indices = [set(range(i[1][0],i[1][1]+1)) for i in clusters]
     
-    edge_check(aa_nodes, cluster_sets, kicked_headers, log_output)
     alternate_possible_sites = {}#find_alternate_sites(aa_nodes, cluster_sets, kicked_headers)
 
     head_to_node = {}
     for node in aa_nodes:
-
-        node.sequence = del_cols(node.sequence, x_positions[node.header])
-        node.start, node.end = find_index_pair(node.sequence, "-")
-
         head_to_node[node.header] = node
-        node_kmer = node.sequence[node.start:node.end]
-        data_bp = bp_count(node_kmer) * 3
-        if data_bp < 15:
-            log_output.append(f"Kicking {node.header} due to < 15 bp after trimming")
-            kicked_headers.add(node.header)
          
     MAX_SCORE = 10   
     if cluster_sets[0] is not None:
@@ -1334,228 +233,10 @@ def log_excised_consensus(
         
     aa_nodes = [node for node in aa_nodes if node.header not in kicked_headers]
 
-    raw_sequences = {header: del_cols(seq, x_positions[header], True) for header, seq in parseFasta(str(nt_in)) if header not in kicked_headers}
+    raw_sequences = {header: seq for header, seq in parseFasta(str(nt_in)) if header not in kicked_headers}
     for node in aa_nodes:
         nt_seq = raw_sequences[node.header]
         node.nt_sequence = nt_seq
-    
-    true_cluster_raw = []
-
-    for header in raw_sequences:
-        true_cluster_raw.append((int(header.split("|")[3].split("&&")[0].split("_")[1]), header))
-
-    true_cluster_raw.sort(key = lambda x: x[0])
-    before_true_clusters = cluster(true_cluster_raw, true_cluster_threshold)
-
-    # Search for slices of the consensus seq with a high ratio of 'X' to total characters
-    has_region = True
-    had_region = False
-    recursion_max = 5
-    last_region = {}
-    consensus_seq = ""
-    while has_region:
-        has_region = False
-        
-        for cluster_i, cluster_set in enumerate(cluster_sets):
-
-            aa_subset = [node for node in aa_nodes if node.header not in kicked_headers and (cluster_set is None or node.id in cluster_set)]
-
-            sequences = [node.nt_sequence for node in aa_subset]
-            if not sequences:
-                break
-
-            if no_dupes:
-                consensus_seq = dumb_consensus(sequences, excise_consensus, 0)
-            else:
-                nt_sequences = [(node.header, node.nt_sequence) for node in aa_subset]
-                consensus_seq = make_duped_consensus(
-                    nt_sequences, excise_consensus
-                )    
-
-            consensus_seq = convert_consensus(sequences, consensus_seq)
-            regions = check_covered_bad_regions(aa_subset, consensus_seq, excise_minimum_ambig)
-            if regions[0] is None:
-                continue
-            for ri, (region_start, region_end) in enumerate(regions):
-                if ri == 0:
-                    if region_start == last_region.get(cluster_i, -1):
-                        recursion_max -= 1
-                        if recursion_max <= 0:
-                            region_start = None
-                            continue
-                    last_region[cluster_i] = region_start
-
-                if region_start:
-                    has_region = True
-                    had_region = True
-                    break
-                
-        if recursion_max <= 0:
-            break
-    do_trim(aa_nodes, cluster_sets, x_positions, ref_consensus, kicked_headers, no_dupes, excise_trim_consensus)
-    for node in aa_nodes:
-        if node.header in kicked_headers:
-            continue
-        
-        node.sequence = del_cols(node.sequence, x_positions[node.header])
-        node.nt_sequence = del_cols(node.nt_sequence, x_positions[node.header], True)
-        node.start, node.end = find_index_pair(node.sequence, "-")
-
-    move_dict = defaultdict(list)
-    debug_out = []
-    merged = []
-
-    # Detect ref gap regoins
-    integers = list(ref_gaps)
-    if integers:
-        integers.sort()
-        start = integers[0]
-        end = integers[0]
-
-        for num in integers[1:]:
-            if num == end + 1:
-                end = num
-            else:
-                merged.append((start, end + 1))
-                start = num
-                end = num
-
-        merged.append((start, end + 1))
-        
-    for cluster_i, cluster_set in enumerate(cluster_sets):
-        aa_subset = [node for node in aa_nodes if node.header not in kicked_headers and (cluster_set is None or node.id in cluster_set)]
-        
-        for start, end in merged:
-            gap_size = end - start
-            if gap_size == 1:
-                continue
-            
-            for node in aa_nodes:
-                overlap = get_overlap(start, end, node.start, node.end, 1)
-
-                if overlap is None:
-                    continue
-                
-                amount = overlap[1] - overlap[0]
-
-                gap_region = node.sequence[start: end]
-                gaps_in_region = gap_region.count("-")
-                if gaps_in_region == len(gap_region) or gaps_in_region == 0:
-                    continue
-                
-                gap_region_on_seq = node.sequence[overlap[0]: overlap[1]]
-                internal_gap_offset = find_index_pair(gap_region_on_seq, "-")
-                data_in_gap = gap_region_on_seq[internal_gap_offset[0]:internal_gap_offset[1]]
-                # right side or left side of the gap
-                
-                this_seq = list(node.sequence)
-                this_nt_seq = list(node.nt_sequence)
-                change_made = False
-
-                if overlap[0] == start and internal_gap_offset[0] == 0: # Left side
-                    match = True
-                    for i, let in enumerate(data_in_gap, overlap[0]+gap_size):
-                        if node.sequence[i] != "-":
-                            match = False
-                            break
-                        if not let in ref_consensus[i]:
-                            match = False
-                            break
-
-                    if match:
-                        for new_i, original_i in enumerate(range(overlap[0], overlap[0]+len(data_in_gap)), overlap[0] + gap_size):
-                            this_seq[new_i] = this_seq[original_i]
-                            this_seq[original_i] = "-"
-                            this_nt_seq[(new_i*3):(new_i*3)+3] = this_nt_seq[(original_i*3):(original_i*3)+3]
-                            this_nt_seq[(original_i*3):(original_i*3)+3] = ["-","-","-"]
-                            
-                            move_dict[node.header].append((original_i, new_i))   
-                            change_made = True       
-                else: # Right side
-                    match = True
-                    for i, let in enumerate(data_in_gap, start-len(data_in_gap)):
-                        if node.sequence[i] != "-":
-                            match = False
-                            break
-                        
-                        if not let in ref_consensus[i]:
-                            match = False
-                            break
-                    
-                    if match:
-                        for new_i, original_i in enumerate(range(overlap[0] + internal_gap_offset[0], overlap[0] + internal_gap_offset[1]), start - len(data_in_gap)):
-                            this_seq[new_i] = this_seq[original_i]
-                            this_seq[original_i] = "-"
-
-                            this_nt_seq[(new_i*3):(new_i*3)+3] = this_nt_seq[(original_i*3):(original_i*3)+3]
-                            this_nt_seq[(original_i*3):(original_i*3)+3] = ["-","-","-"]
-                            
-                            move_dict[node.header].append((original_i, new_i))
-                            change_made = True
-
-                if change_made:
-                    node.sequence = "".join(this_seq)
-                    node.nt_sequence = "".join(this_nt_seq)
-                    node.start, node.end = find_index_pair(node.sequence, "-")
-
-    if had_region:
-        after_data = []
-        for node in aa_nodes:
-            if node.header in kicked_headers:
-                continue
-            after_data.append((node.header.split("|")[3].split("&&")[0].split("_")[1], node.header))
-
-        after_data.sort(key = lambda x: x[0])
-        after_true_clusters = []
-
-        current_cluster = []
-        for child_index, child_full in true_cluster_raw:
-            if not current_cluster:
-                current_cluster.append(child_full)
-                current_index = child_index
-            else:
-                if child_index - current_index <= true_cluster_threshold:
-                    current_cluster.append(child_full)
-                    current_index = child_index
-                else:
-                    after_true_clusters.append(current_cluster)
-                    current_cluster = [child_full]
-                    current_index = child_index
-        
-        if current_cluster:
-            after_true_clusters.append(current_cluster)
-
-        after_true_cluster = set(max(after_true_clusters, key=len))
-        matches = []
-        for i, before_cluster in enumerate(before_true_clusters):
-            matches.append((len(after_true_cluster.intersection(set(before_cluster))) / len(before_cluster), i))
-        matches.sort(key=lambda x: x[0], reverse= True)
-        
-        best_match = max(matches, key=lambda x: x[0])[1]
-        this_rescues = [f"Rescued in gene: {gene}"]
-        for header in before_true_clusters[best_match]:
-            if header in kicked_headers:
-
-                node = head_to_node[header]
-                
-                if not node.nt_sequence:
-                    continue
-                
-                if len(node.nt_sequence) - node.nt_sequence.count("-") < 15:
-                    continue
-                
-                this_sequence = node.sequence
-                start, end = find_index_pair(this_sequence, "-")
-                matching_char = 0
-                for i, let in enumerate(this_sequence[start: end], start):
-                    if let in ref_consensus[i]:
-                        matching_char += 1
-
-                if matching_char / (end - start) < excise_rescue_match:
-                    continue
-
-                kicked_headers.remove(header)
-                this_rescues.append(header)
                     
     aa_nodes = [node for node in aa_nodes if node.header not in kicked_headers]
     ends = {}
@@ -1633,378 +314,233 @@ def log_excised_consensus(
         "---": "-",
     }
     gene_name = gene.split(".")[0]
-    FRANKENSTEIN_PENALTY = -20
-    GC_PENALTY = -20
+    
+    OVERLAP_PENALTY = 25
+    DISTANCE_PENALTY = 25
+    MOTIF_BONUS = 100
+    EXTEND_WINDOW = 45
+    MAX_ADD_SCORE = 10
     SIMILARITY_SKIP = 0.95
-    DELETION_PENALTY = 0
     
     alternate_site_sides = defaultdict(list)
     side_pairs = {}
     
+    overlapping_combinations = []
+
     this_combinations = True
     already_spliced = set()
-    while this_combinations:
-        for cluster_i, cluster_set in enumerate(cluster_sets):
-            aa_subset = [(i, node) for i, node in enumerate(aa_nodes) if node.header not in kicked_headers and (cluster_set is None or node.id in cluster_set)]
-            aa_subset.sort(key = lambda x: x[1].start)
-            this_combinations = [((prev_i, prev_node), (node_i, node)) for (prev_i, prev_node), (node_i, node) in combinations(aa_subset, 2) if not (prev_node.header, node.header) in already_spliced]
-            for (prev_i, prev_node), (node_i, node) in this_combinations:
-                already_spliced.add((prev_node.header, node.header))
-                overlapping_coords = get_overlap(node.start, node.end, prev_node.start, prev_node.end, -30)
-                if overlapping_coords:
-                    amount = overlapping_coords[1] - overlapping_coords[0]
+    
+    for cluster_i, cluster_set in enumerate(cluster_sets):
+        # print(cluster_i)
+        aa_subset = [(i, node) for i, node in enumerate(aa_nodes) if node.header not in kicked_headers and (cluster_set is None or node.id in cluster_set)]
+        aa_subset.sort(key = lambda x: x[1].start)
+        
+        best_overlapping_combaintions = []
+        for (prev_i, prev_node), (node_i, node) in combinations(aa_subset, 2):
+            overlapping_coords = get_overlap(node.start, node.end, prev_node.start, prev_node.end, -45)
+            if overlapping_coords:
+                amount = overlapping_coords[1] - overlapping_coords[0]
+                
+                if amount > 1:
+                    early_start = min(prev_node.start, node.start) * 3
+                    late_end = max(prev_node.end, node.end) * 3
                     
-                    if prev_node.header in alternate_possible_sites and alternate_possible_sites[prev_node.header] == node.header:
+                    distance = constrained_distance(prev_node.nt_sequence[early_start : late_end], node.nt_sequence[early_start : late_end])
+                    percent_matching = 1 - (distance / (late_end - early_start))
+                    if percent_matching >= SIMILARITY_SKIP:
                         continue
                     
-                    if node.header in alternate_possible_sites and alternate_possible_sites[node.header] == prev_node.header:
-                        continue
-                    
-                    if prev_node.header in alternate_possible_sites:
-                        if node.header not in side_pairs:
-                            # Dupe the side of the alternate site and and use
-                            # alternate_site_sides to tell what alternate seq uses what alternate side
-                            # and use side_pairs to skip alternate sides from touching each other
-                            node_a = node
-                            node_b = node.clone()
-                            
-                            before = node_a.header
-                            
-                            node_a_fields = node_a.header.split("|")
-                            node_a_fields[3] = node_a_fields[3]+"_A"
-                            node_a.header = "|".join(node_a_fields)
-                            
-                            node_b_fields = node_b.header.split("|")
-                            node_b_fields[3] = node_b_fields[3]+"_B"
-                            node_b.header = "|".join(node_b_fields)
-
-                            alternate_site_sides[prev_node.header].append(node_a.header)
-                            alternate_site_sides[alternate_possible_sites[prev_node.header]].append(node_b.header)
-                            
-                            side_pairs[node_a.header] = node_b.header
-                            side_pairs[node_b.header] = node_a.header
-                            
-                            # TODO do these two better
-                            if before in formed_seqs:
-                                formed_seqs[node_a.header] = formed_seqs[before]
-                                formed_seqs[node_b.header] = formed_seqs[before]
-                                
-                            before_wt = "|".join(before.split("|")[:-1]) #without tag
-                            if before_wt in introns_removals:
-                                introns_removals["|".join(node_a.header.split("|")[:-1])] = introns_removals[before_wt]
-                                introns_removals["|".join(node_b.header.split("|")[:-1])] = introns_removals[before_wt]
-                            
-                            aa_nodes.append(node_b)
-                            aa_nodes[node_i] = node_a
-                        else:
-                            if node.header not in alternate_site_sides[prev_node.header]:
-                                continue
-                    
-                    if node.header in alternate_possible_sites:
-                        if prev_node.header not in side_pairs:
-                            node_a = prev_node
-                            node_b = prev_node.clone()
-                            
-                            before = node_a.header
-                            
-                            node_a_fields = node_a.header.split("|")
-                            node_a_fields[3] = node_a_fields[3]+"_A"
-                            node_a.header = "|".join(node_a_fields)
-                            
-                            node_b_fields = node_b.header.split("|")
-                            node_b_fields[3] = node_b_fields[3]+"_B"
-                            node_b.header = "|".join(node_b_fields)
-                            
-                            alternate_site_sides[node.header].append(node_a.header)
-                            alternate_site_sides[alternate_possible_sites[node.header]].append(node_b.header)
-                            
-                            side_pairs[node_a.header] = node_b.header
-                            side_pairs[node_b.header] = node_a.header
-                            
-                            if before in formed_seqs:
-                                formed_seqs[node_a.header] = formed_seqs[before]
-                                formed_seqs[node_b.header] = formed_seqs[before]
-                            
-                            before_wt = "|".join(before.split("|")[:-1]) #without tag
-                            if before_wt in introns_removals:
-                                introns_removals["|".join(node_a.header.split("|")[:-1])] = introns_removals[before_wt]
-                                introns_removals["|".join(node_b.header.split("|")[:-1])] = introns_removals[before_wt]
-                            
-                            aa_nodes.append(node_b)
-                            aa_nodes[prev_i] = node_a
-                        else:
-                            if prev_node.header not in alternate_site_sides[node.header]:
-                                continue
-                            
-                    if prev_node.header in side_pairs and node.header in side_pairs and side_pairs[prev_node.header] == node.header:
-                        continue
-                    
-                    this_flipped = ""
-                    if amount > 1:
-                        early_start = min(prev_node.start, node.start) * 3
-                        late_end = max(prev_node.end, node.end) * 3
+                    if amount == (node.end - node.start) or amount == (prev_node.end - prev_node.start):
+                        #Containment
                         
-                        distance = constrained_distance(prev_node.nt_sequence[early_start : late_end], node.nt_sequence[early_start : late_end])
-                        percent_matching = 1 - (distance / (late_end - early_start))
-                        if percent_matching >= SIMILARITY_SKIP:
+                        node_bp_indices = [i for i,let in enumerate(node.nt_sequence) if let != "-"]
+                        node_avg_bp_index = sum(node_bp_indices) / len(node_bp_indices)
+                        
+                        prev_bp_indices = [i for i,let in enumerate(prev_node.nt_sequence) if let != "-"]
+                        prev_avg_bp_index = sum(prev_bp_indices) / len(prev_bp_indices)
+                        
+                        if node_avg_bp_index < prev_avg_bp_index:
+                            prev_node, node = node, prev_node
+                best_overlapping_combaintions.append((prev_i, node_i))
+
+        
+        this_combinations = [((prev_i, aa_nodes[prev_i]), (node_i, aa_nodes[node_i])) for prev_i, node_i in best_overlapping_combaintions if not (prev_i, node_i) in already_spliced]
+        while this_combinations:
+            for (prev_i, prev_node), (node_i, node) in this_combinations:
+                already_spliced.add((prev_i, node_i))                                
+                scan_log.append("")
+                scan_log.append("")
+                # print(f"Comparing {prev_node.header} vs {node.header}")
+                scan_log.append(f"Comparing {prev_node.header} vs {node.header}")
+
+                prev_kmer = prev_node.nt_sequence[prev_node.start * 3 : prev_node.end * 3]
+                prev_kmer = prev_kmer.replace("-","")
+                
+                kmer = node.nt_sequence[node.start * 3 : node.end * 3]
+                kmer = kmer.replace("-","")
+                
+                # Example usage of the helper function for prev_node and node
+                prev_og = process_node(prev_node, formed_seqs, head_to_seq, node_to_ids, overlap_length)
+                node_og = process_node(node, formed_seqs, head_to_seq, node_to_ids, overlap_length)
+                    
+                prev_start_index = prev_og.find(prev_kmer)
+                    
+                if prev_start_index == -1:
+                    print("Error at part 3")
+                    print(prev_node.header)
+                    continue
+                
+                prev_end_index = prev_start_index + len(prev_kmer)
+                
+                node_start_index = node_og.find(kmer)
+                if node_start_index == -1:
+                    print("Error at part 4", node.header)
+                    continue
+                
+                node_end_index = node_start_index + len(kmer)
+                top_ref_path = path.join(top_path, gene_name + ".aln.fa")
+                
+                # print(prev_node.nt_sequence)
+                gt_positions = []
+                # G index, phase, motif
+                for x, i in enumerate(range(prev_end_index - EXTEND_WINDOW, len(prev_og)-2)):
+                    if x % 3 == 0:
+                        if prev_og[i:i+3] in {"TAA", "TAG", "TGA"}:
+                            break
+                        
+                    if prev_og[i:i+2] == "GT": #in {"GT", "GC"}:
+                        # is_gc = prev_og[i:i+2] == "GC"
+                        prev_kmer = prev_og[prev_start_index: i]
+                        prev_leftover = (len(prev_kmer) % 3)
+                        
+                        gt_positions.append((i, prev_leftover, prev_og[i: i + 6])) # Calc orphan better
+
+                ag_positions = []
+                # AG Index, phase, motif
+                for x,i in enumerate(range(node_start_index + EXTEND_WINDOW, -1, -1)):
+                    if x % 3 == 0:
+                        if node_og[i: i+3] in {"TAA", "TAG", "TGA"}:
+                            break
+                    if node_og[i:i+2] == "AG":
+                        kmer = node_og[i + 2: node_end_index]
+                        kmer_leftover = (len(kmer) % 3)
+                        
+                        ag_positions.append((i, kmer_leftover, node_og[i - 3: i+2])) # Calc orphan better
+                
+                # if "NODE_464756" in prev_node.header and "NODE_464764&&464765_1" in node.header:
+                #     print(gt_positions, ag_positions)
+                
+                ranked_hits = []
+                for gt_pos, gt_orphans, gt_motif in gt_positions:
+                    correct_orphans = []
+                    
+                    #TODO DO Some proper maths here
+                    for ag_pos, ag_orphans, ag_motif in ag_positions:
+                        if gt_orphans + ag_orphans == 3 or gt_orphans + ag_orphans == 0:
+                            correct_orphans.append((ag_pos, ag_orphans, ag_motif))
+                            
+                    
+                    for ag_pos, ag_orphans, ag_motif in correct_orphans:
+                        gt_orphan_bp = prev_og[gt_pos - gt_orphans: gt_pos]
+                        ag_orphan_bp = node_og[ag_pos + 2: ag_pos + 2 + ag_orphans]
+                        
+                        prev_kmer = prev_og[prev_start_index: gt_pos] + ag_orphan_bp
+                        node_kmer = gt_orphan_bp + node_og[ag_pos + 2: node_end_index]
+                        
+                        #Save the bp and positions they would go of the ag orphans on the prev og so we can add them later
+                        prev_orphan_changes = [(gt_pos + i, let) for i, let in enumerate(ag_orphan_bp)]
+                        node_orphan_changes = [(ag_pos + 2 - i, let) for i, let in enumerate(gt_orphan_bp)]
+
+                        with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
+                            writeFasta(tmp_seqs.name, [("Prev", str(Seq(prev_kmer).translate())), ("Node", str(Seq(node_kmer).translate()))])
+                            system(f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {top_ref_path} > {aln_file.name}")
+                            aligned_seqs = list(parseFasta(aln_file.name, True))
+                        
+                        writeFasta("debug.fa", aligned_seqs)
+                        
+                        fail =  False
+                        this_score = 0
+                        this_ref_consensus = defaultdict(list)
+                        candidates = []
+                        candidate_coords = []#do this better TODO
+                        for header, seq in aligned_seqs:
+                            if header not in {"Prev", "Node"}:
+                                for i, let in enumerate(seq):
+                                    this_ref_consensus[i].append(let)
+                            else:
+                                start, end = find_index_pair(seq, "-")
+                                if "*" in seq:
+                                    fail = True
+                                candidates.append((set(range(start, end + 1)), header, seq))
+                                candidate_coords.append((start, end))
+                        if fail:
                             continue
                         
-                        if amount == (node.end - node.start) or amount == (prev_node.end - prev_node.start):
-                            #Containment
+                        seq_overlap = get_overlap(candidate_coords[0][0], candidate_coords[0][1], candidate_coords[1][0], candidate_coords[1][1], -30)
+                        seq_overlap_amount = seq_overlap[1] - seq_overlap[0] if seq_overlap else -30
+                        
+                        #Bandaid, handle boundaries
+                        if seq_overlap_amount > 30:
+                            continue
+                        
+                        if seq_overlap_amount < 0:
+                            this_score += seq_overlap_amount * DISTANCE_PENALTY
+                        elif seq_overlap_amount > 1:
+                            this_score -= seq_overlap_amount * OVERLAP_PENALTY
+                        
+                        for i in range(len(this_ref_consensus)):
+                            if i in candidates[0][0] and i in candidates[1][0]:
+                                continue
+                            elif i in candidates[0][0]:
+                                this_score += max(this_ref_consensus[i].count(candidates[0][2][i]), MAX_ADD_SCORE)
+                            elif i in candidates[1][0]:
+                                this_score += max(this_ref_consensus[i].count(candidates[1][2][i]), MAX_ADD_SCORE)
+
+                        if len(ag_motif) == 5:
+                            if ag_motif[0] in {"C", "T"} and ag_motif[2] in {"C", "T"}:
+                                this_score += MOTIF_BONUS
                             
-                            node_bp_indices = [i for i,let in enumerate(node.nt_sequence) if let != "-"]
-                            node_avg_bp_index = sum(node_bp_indices) / len(node_bp_indices)
-                            
-                            prev_bp_indices = [i for i,let in enumerate(prev_node.nt_sequence) if let != "-"]
-                            prev_avg_bp_index = sum(prev_bp_indices) / len(prev_bp_indices)
-                            
-                            if node_avg_bp_index < prev_avg_bp_index:
-                                prev_node, node = node, prev_node
-                                this_flipped = " (flipped)"
-                                
-                    scan_log.append("")
-                    scan_log.append("")
-                    scan_log.append(f"Comparing {prev_node.header} vs {node.header}" + this_flipped)
-
-                    prev_kmer = prev_node.nt_sequence[prev_node.start * 3 : prev_node.end * 3]
-                    prev_internal_gaps = [i for i, let in enumerate(prev_kmer) if let == "-"]
-                    prev_kmer = prev_kmer.replace("-","")
+                        if len(gt_motif) == 6:
+                            if constrained_distance("GTAAGT", gt_motif) <= 2:
+                                this_score += MOTIF_BONUS
+                        # if "NODE_464756" in prev_node.header and "NODE_464764&&464765_1" in node.header:
+                        #     input(this_score)
+                        ranked_hits.append((this_score, candidates, prev_kmer, node_kmer, prev_orphan_changes, node_orphan_changes))     
+                        
+                if ranked_hits:      
+                    best_winner = max(ranked_hits, key = lambda x: x[0])
+                    prev_node.nt_sequence = best_winner[2]
+                    node.nt_sequence = best_winner[3]
                     
-                    kmer = node.nt_sequence[node.start * 3 : node.end * 3]
-                    kmer_internal_gaps = [i for i, let in enumerate(kmer) if let == "-"]
-                    kmer = kmer.replace("-","")
+                    # Abstract this out to a function TODO
+                    prev_og = list(prev_og)
+                    for i, let in best_winner[4]:
+                        prev_og[i] = let
+                    prev_og = "".join(prev_og)
                     
-                    # Example usage of the helper function for prev_node and node
-                    prev_og = process_node(prev_node, prev_kmer, formed_seqs, introns_removals, 
-                                        original_coords, head_to_seq, node_to_ids, intron_coords,
-                                        overlap_length)
-                    node_og = process_node(node, kmer, formed_seqs, introns_removals, 
-                                        original_coords, head_to_seq, node_to_ids, intron_coords,
-                                        overlap_length)
-                        
-                    prev_start_index = prev_og.find(prev_kmer)
-                        
-                    if prev_start_index == -1:
-                        print("Error at part 3")
-                        print(prev_node.header)
-                        continue
-
-                    prev_og = insert_gaps(prev_og, prev_internal_gaps, prev_start_index)
-                    prev_end_index = prev_start_index + len(prev_kmer) + len(prev_internal_gaps)
-
+                    formed_seqs[prev_node.header] = prev_og
                     
-                    node_start_index = node_og.find(kmer)
-                    if node_start_index == -1:
-                        print("Error at part 4", node.header)
-                        continue
-
+                    node_og = list(node_og)
+                    for i, let in best_winner[5]:
+                        node_og[i] = let
+                    node_og = "".join(node_og)
                     
-                    node_og = insert_gaps(node_og, kmer_internal_gaps, node_start_index)
-                    node_end_index = node_start_index + len(kmer) + len(kmer_internal_gaps)
-
-                    prev_nt_seq = list(prev_node.nt_sequence)
-                    node_nt_seq = list(node.nt_sequence)
-                    
-                    gt_positions, ag_positions = find_gt_ag(
-                        prev_node, 
-                        node, 
-                        prev_start_index, 
-                        prev_end_index, 
-                        node_start_index, 
-                        node_end_index, 
-                        DNA_CODONS, 
-                        prev_og, 
-                        node_og, 
-                        prev_nt_seq, 
-                        node_nt_seq, 
-                        ref_gaps
-                        )
-
-                    # if "2A|AglaOr12CTE|splice_fix|NODE_343534&&343535|-3|1" not in prev_node.header:
-                    #     continue
-
-                    this_results = get_combo_results(gt_positions, ag_positions, prev_node, node, FRANKENSTEIN_PENALTY, GC_PENALTY, DELETION_PENALTY, DNA_CODONS, ref_gaps)
-                    splice_found = False
-                    this_best_splice = None
-                    if this_results:
-                        this_best_score = max(i[1] for i in this_results)
-                        highest_results = [i for i in this_results if i[1] == this_best_score]
-                        if len(highest_results) > 1:
-                            best_change = None
-                            for i, result in enumerate(highest_results):
-                                _, smallest_coords_change = splice_combo(False, i == 0, formed_seqs, result, prev_node, node, prev_og, node_og, DNA_CODONS, multi_log, [], prev_start_index, node_start_index, kmer, kmer_internal_gaps, prev_internal_gaps, gff_coords)
-                                # print(smallest_coords_change)
-                                if smallest_coords_change is not None and (best_change is None or smallest_coords_change < best_change):
-                                    best_change = smallest_coords_change
-                                    this_best_splice = result
-                        else:
-                            this_best_splice = highest_results[0]
-                        
-                        if this_best_splice is not None:
-                            if "Right" in has_exisiting_result[prev_node.header]:
-                                if has_exisiting_result[prev_node.header]["Right"] >= this_best_splice[1]:
-                                    continue
-                            if "Left" in has_exisiting_result[node.header]:
-                                if has_exisiting_result[node.header]["Left"] >= this_best_splice[1]:
-                                    continue
-                            
-                            gff, _ = splice_combo(True, True, formed_seqs, this_best_splice, prev_node, node, prev_og, node_og, DNA_CODONS, scan_log, combo_log, prev_start_index, node_start_index, kmer, kmer_internal_gaps, prev_internal_gaps, gff_coords)
-                            if gff:
-                                has_exisiting_result[prev_node.header]["Right"] = this_best_splice[1]
-                                has_exisiting_result[node.header]["Left"] = this_best_splice[1]
-                                
-                               
-                                splice_found = True
-                                prev_gff, node_gff = gff
-                                
-                                get_gff_coords(prev_node, gff_out, original_coords, intron_coords, ends, prev_gff)
-                                get_gff_coords(node, gff_out, original_coords, intron_coords, ends, node_gff)
-                                
-                    if True and not splice_found:    
-                        scan_log.append(f">{prev_node.header}_orf")
-                        # print(prev_start_index, node_end_index)
-                        # input()
-                        node_start, node_end = find_index_pair("".join(node_nt_seq), "-")
-                        prev_start, prev_end = find_index_pair("".join(prev_nt_seq), "-")
-                        prev_start -= 3
-                        add_gaps = 0
-                        if prev_start < 0:
-                            prev_start = 0
-                            add_gaps = 3
-                        node_end += 3
-                        node_region = node.nt_sequence[prev_start: node_end]
-                        node_region_start, _ = find_index_pair(node_region, "-")
-                        
-                        
-                        this_prev = prev_og[prev_start_index - 3 :][:node_end]
-                        
-                        
-                        if node_start_index > prev_start_index:
-                            this_node = node_og[prev_start_index - 3 :][:node_end]
-                            gaps_needed = node_region_start - (node_start_index - prev_start_index) - 3
-                        else:
-                            gaps_needed = 0
-                            this_node = node_og[node_start_index - node_region_start :][:node_end]
-                        
-                        scan_log.append(this_prev)  
-                        scan_log.append(f">{node.header}_orf")  
-                        scan_log.append(('-' * gaps_needed) + this_node)  
-                        scan_log.append(f">{prev_node.header}_excise_output")
-                        # scan_log.append("".join(prev_nt_seq))
-                        # scan_log.append(prev_node.nt_sequence)
-                        scan_log.append(("-" * add_gaps) + prev_node.nt_sequence[prev_start: node_end])
-                        scan_log.append(f">{node.header}_excise_output")
-                        scan_log.append(node_region)
-                        scan_log.append("")
-                        scan_log.append("No result found.")
-                        scan_log.append("")
-                        
-                    
-    aa_output = [(header, seq) for header, seq in parseFasta(str(aa_in)) if header.endswith(".")]
+                    formed_seqs[node.header] = node_og
+            this_combinations = [((prev_i, aa_nodes[prev_i]), (node_i, aa_nodes[node_i])) for prev_i, node_i in best_overlapping_combaintions if not (prev_i, node_i) in already_spliced]
+    to_align = []
     for node in aa_nodes:
-        if node.header in kicked_headers:
-            continue
-        header = node.header
-        seq = node.sequence
-        
-        this_id = node.id
-        tup = original_coords.get(this_id.split("&&")[0].split("_")[0], None)
-        if tup:
-            parent, _, _, input_len, _ = tup
-            if parent not in ends:
-                ends[parent] = input_len
-                
-            if this_id not in gff_out[parent]:
-                gff_out[parent][this_id] = None
-                
-        aa_output.append((header, seq))
+        to_align.append((node.header, str(Seq(node.nt_sequence.replace("-","")).translate())))
     
-    internal_headers = {}
-    if merged:
-        ref_gaps_over_ten = [group for group in merged if group[1] - group[0] >= 10]
-        for header, seq in aa_output:
-            if header.endswith("."):
-                continue
+    with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
+        writeFasta(tmp_seqs.name, to_align)
+        system(f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {top_ref_path} > {aln_file.name}")
+        aligned_seqs = list(parseFasta(aln_file.name, True))
         
-            start, end = find_index_pair(seq, "-")
-            for region in ref_gaps_over_ten:
-                this_overlap = get_overlap(start, end, region[0], region[1], 1)
-                if this_overlap:
-                    amt_non_gap = 0
-                    kmer = seq[start:end]
-                    for i, let in enumerate(kmer, start):
-                        if let != "-":
-                            amt_non_gap += 1
-                            
-                    if amt_non_gap / (end - start) >= 0.9:
-                        internal_headers[header] = region[0], region[1]
-                        break
-    rescue_jank_log = [f"{gene} - {header}" for header in rescue_jank_log]
-    aa_has_candidate = False
-    
-    for header, _ in aa_output:
-        if not header.endswith("."):
-            aa_has_candidate = True
-            break
+    writeFasta(aa_out, aligned_seqs)
         
-    sequences_with_alternate_logic = set(alternate_site_sides.keys()).union(set(i for sites in alternate_site_sides.values() for i in sites)) 
-
-    if aa_has_candidate:
-        gene_coverage = 1
-        req_coverage = 0.4
-        if gene_coverage < req_coverage:
-            log_output.append(f">{gene}_kicked_coverage_{gene_coverage}_of_{req_coverage}\n")
-            return log_output, False, False, gene, False, len(aa_nodes), this_rescues, scan_log, multi_log, ends, gff_out, debug_out, rescue_jank_log, gene_name, cluster_indices, sequences_with_alternate_logic, alternate_site_sides, alternate_possible_sites
-        
-        writeFasta(aa_out, aa_output, compress_intermediates)
-        EXTEND_WINDOW = 45
-        final_nt_out = []
-        
-        nt_output = [(node.header, node.nt_sequence) for node in aa_nodes if node.header not in kicked_headers]
-            
-        for header, seq in nt_output:
-            if header in internal_headers:
-                region_start, region_end = internal_headers[header]
-                gt_positions = []
-                ag_positions = []
-                for i in range(max(0, (region_start * 3) - EXTEND_WINDOW), min(len(seq), (region_end * 3) + EXTEND_WINDOW), 2):
-                    if seq[i:i+2] == "GT":
-                        gt_positions.append(i)
+    input("Done!")                
                     
-                    if seq[i:i+2] == "AG":
-                        ag_positions.append(i)
-                
-                for gt_i, ag_i in product(gt_positions, ag_positions):
-                    if gt_i > ag_i:
-                        continue
-                    
-                    gt_ag_kmer = seq[gt_i:ag_i+2]
-                    difference = len(gt_ag_kmer) - ((region_end - region_start) * 3)
-                    debug_out.append(">"+header+f" - {region_start}:{region_end} - {difference}")
-                    debug_out.append(gt_ag_kmer)
-            if (len(seq) - seq.count("-")) % 3 != 0:
-                print(header)
-            final_nt_out.append((header, seq))
-        writeFasta(nt_out, final_nt_out, compress_intermediates)
-
-        return log_output, had_region, False, False, gene, len(kicked_headers), this_rescues, scan_log, combo_log, multi_log, ends, gff_out, debug_out, rescue_jank_log, gene_name, cluster_indices, sequences_with_alternate_logic, alternate_site_sides, alternate_possible_sites
-    return log_output, had_region, gene, False, None, len(kicked_headers), this_rescues, scan_log, combo_log, multi_log, ends, gff_out, debug_out, rescue_jank_log, gene_name, cluster_indices, sequences_with_alternate_logic, alternate_site_sides, alternate_possible_sites
-
-### USED BY __main__
-def do_move(from_, to_):
-    move(from_, to_)
-
-
-def move_flagged(to_move, processes):
-    if processes <= 1:
-        for from_, to_ in to_move:
-            move(from_, to_)
-    else:
-        with Pool(processes) as pool:
-            pool.starmap(do_move, to_move)
-
-
-def get_args(args, genes, head_to_seq, gene_introns, aa_input_path, nt_input_path, output_folder, compress, no_dupes, original_coords, cluster_max_distance):
+def get_args(args, top_path, genes, head_to_seq, gene_introns, aa_input_path, nt_input_path, output_folder, compress, no_dupes, original_coords, cluster_max_distance):
     for gene in genes:
         this_headers = []
         for header, _ in parseFasta(str(Path(aa_input_path, gene))):
@@ -2035,6 +571,7 @@ def get_args(args, genes, head_to_seq, gene_introns, aa_input_path, nt_input_pat
             this_gene_introns,
             cluster_max_distance,
             args.overlap_length,
+            top_path,
         )
     
 def get_head_to_seq(nt_db):
@@ -2113,7 +650,8 @@ def main(args, sub_dir):
     gene_log_path = Path(output_folder, "excise_genes.txt")
     new_rescue_path = Path(output_folder, "new_rescues.txt")
     coords_path = Path(folder, "coords")
-    arguments = get_args(args, genes, head_to_seq, introns, aa_input_path, nt_input_path, output_folder, args.compress, args.no_dupes, original_coords, args.cluster_max_distance)
+    top_path = Path(folder, "top")
+    arguments = get_args(args, top_path, genes, head_to_seq, introns, aa_input_path, nt_input_path, output_folder, args.compress, args.no_dupes, original_coords, args.cluster_max_distance)
     if args.processes > 1:
         with Pool(args.processes) as pool:
             results = pool.starmap(log_excised_consensus, arguments)
