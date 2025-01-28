@@ -1087,22 +1087,31 @@ class Aligner:
             
             ids = []
             if debug or self.aa_pass_path is not None:
-                for header, seq in to_write:
+                for i, (header, seq) in enumerate(to_write):
+                    if i == 0:
+                        max_gap_size = round(len(seq) * 3)
                     frame = int(header.split("|")[4])
                     start, end = find_index_pair(seq, "-")
                     ids.append(quick_rec(header, frame, seq, start, end))
+                    
                 ref_coords = set()
+                ref_lengths = []
                 for _, seq in references:
                     start, end = find_index_pair(seq, "-")
+                    ref_lengths.append(end - start)
                     for i, let in enumerate(seq[start:end], start):
                         if let != "-":
                             reference_cluster_data.add(i)
         elif debug or self.aa_pass_path is not None:
             ids = []
+            ref_lengths = []
             reference_cluster_data = set()
-            for header, seq in parseFasta(result_path):
+            for i, (header, seq) in enumerate(parseFasta(result_path)):
+                if i == 0:
+                    max_gap_size = round(len(seq) * 0.3)
                 start, end = find_index_pair(seq, "-")
                 if header.endswith("."):
+                    ref_lengths.append(end - start)
                     for i, let in enumerate(seq[start:end], start):
                         if let != "-":
                             reference_cluster_data.add(i)
@@ -1114,13 +1123,11 @@ class Aligner:
         has_passing_cluster = False
         cluster_string = ""
         if ids:
-            max_gap_size = round((ids[0].end - ids[0].start) * 0.3)
-            clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data)
-
+            clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data, median(ref_lengths))
             if clusters:
                 cluster_string = ", ".join([f"{cluster[1][0]}-{cluster[1][1]} {(cluster[2]*100):.2f}%" for cluster in clusters])    
                 for cluster in clusters:
-                    if cluster[2] > 0.5:     
+                    if cluster[2] > 0.5:   
                         has_passing_cluster = True
                         break
         printv(f"Done. Took {keeper.differential():.2f}", self.verbose, 3)  # Debug
