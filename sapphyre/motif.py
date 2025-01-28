@@ -592,7 +592,7 @@ def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, com
     raw_aa = []
     raw_nt = []
     ref_count = 0
-    
+    ref_lengths = []
     for header, seq in parseFasta(path.join(input_aa, gene)):
         raw_aa.append((header, seq))
         if header.endswith('.'):
@@ -600,7 +600,7 @@ def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, com
             start, end = find_index_pair(seq, "-")
             ref_starts.append(start)
             ref_ends.append(end)
-                
+            ref_lengths.append(end - start)
             for i, bp in enumerate(seq):
                 if i >= start and i <= end:
                     if bp != "-":
@@ -634,7 +634,7 @@ def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, com
 
     max_gap_bp_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 
-    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_bp_size, reference_cluster_data, req_seq_coverage=0)
+    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_bp_size, reference_cluster_data, median(ref_lengths), req_seq_coverage=0)
     
     if clusters:
         cluster_sets = [i[0] for i in clusters]

@@ -855,6 +855,8 @@ def run_process(args: Namespace, input_path: str) -> bool:
         "diamond",
         orthoset + ".dmnd",
     )
+    print(orthoset_db_path)
+    print(not path.exists(orthoset_db_path), not path.exists(diamond_db_path))
     # Legacy db check
     if not path.exists(orthoset_db_path) or not path.exists(diamond_db_path):
         gen = False

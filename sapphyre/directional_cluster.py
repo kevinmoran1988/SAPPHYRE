@@ -75,18 +75,18 @@ def within_distance(a: set, b: set, distance: int) -> bool:
     return False
 
 
-def finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage):
+def finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length):
 
     if len(current_cluster) >= 2:
         cluster_data_cols = set()
         for rec in current_cluster:
             cluster_data_cols.update(rec.seq_data_coords)
             
-        cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / len(ref_coords)
+        cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / median_ref_length
         clusters.append(({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage))
     elif len(current_cluster) == 1:
         cluster_rec = current_cluster[0]
-        cluster_coverage = len(cluster_rec.seq_data_coords.intersection(ref_coords)) / len(ref_coords)
+        cluster_coverage = len(cluster_rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
         
         if cluster_coverage > req_seq_coverage:
             clusters.append(({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage))
@@ -94,7 +94,7 @@ def finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kic
             kicks.add(cluster_rec.node)
 
 
-def cluster_ids(ids, max_id_distance, max_gap, ref_coords, req_seq_coverage = 0.5, forced_pairs = {}):
+def cluster_ids(ids, max_id_distance, max_gap, ref_coords, median_ref_length, req_seq_coverage = 0.5, forced_pairs = {}):
     clusters = []
     kicks = set()
     negative_ids = sorted([id for id in ids if id.strand == "-"], key=lambda x: (x.get_first_id(), -x.start))
@@ -145,13 +145,13 @@ def cluster_ids(ids, max_id_distance, max_gap, ref_coords, req_seq_coverage = 0.
                     if passed_direction != "bi":
                         current_direction = passed_direction
                 else:
-                    finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage)
+                    finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length)
                     current_cluster = [rec]
                     current_indices = set(rec.get_ids)
                     current_direction = "reverse" if rec.strand == "-" else "forward"
         
         if current_cluster:
-            finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage)
+            finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length)
                 
     return clusters, kicks
 

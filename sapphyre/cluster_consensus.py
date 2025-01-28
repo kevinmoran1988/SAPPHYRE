@@ -2,6 +2,7 @@ from collections import defaultdict
 from itertools import combinations
 from multiprocessing import Pool
 from os import listdir, makedirs, path
+from statistics import median
 from msgspec import Struct
 from sapphyre_tools import (
     find_index_pair,
@@ -59,10 +60,12 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
 
     ref_consensus = defaultdict(set)
     sequences = []
+    ref_lengths = []
 
     for header, seq in parseFasta(path.join(aa_gene_input_path, gene)):
+        start, end = find_index_pair(seq, "-")
         if header.endswith("."):
-            start, end = find_index_pair(seq, "-")
+            ref_lengths.append(end - start)
             for i,let in enumerate(seq[start:end], start):
                 if let != "-":
                     ref_consensus[i].add(let)
@@ -70,15 +73,13 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
                     
             continue
 
-        start, end = find_index_pair(seq, "-")
-
         frame = int(header.split("|")[4])
         ids.append(quick_rec(header, frame, seq, start, end))
         sequences.append((header, seq))
         msa_length = len(seq)
 
     max_gap_size = round(msa_length * 0.3)
-    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_size, reference_data_cols, req_seq_coverage=0)
+    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_size, reference_data_cols, median(ref_lengths), req_seq_coverage=0)
 
     final_clusters = []
     for cluster_set, cluster_range, cluster_coverage in clusters:

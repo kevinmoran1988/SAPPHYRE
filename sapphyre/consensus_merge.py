@@ -10,6 +10,7 @@ from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import mkdir, path, listdir
 from shutil import rmtree
+from statistics import median
 from typing import Any
 
 from msgspec import Struct, json
@@ -277,9 +278,11 @@ class Consensus_merge:
         aa_out = []
         aa_candidates = []
         reference_cluster_data = set()
+        ref_lengths = []
         for header, seq in aa_seqs:
             if header.endswith("."):
                 start, end = find_index_pair(seq, "-")
+                ref_lengths.append(end - start)
                 for i, bp in enumerate(seq[start:end], start):
                     if bp != "-":
                         reference_cluster_data.add(i)
@@ -306,7 +309,7 @@ class Consensus_merge:
             ids = [quick_rec(node.header, int(node.header.split("|")[4]), node.sequence, node.start, node.end) for node in aa_candidates]
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
     
-            clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data, req_seq_coverage = 0, forced_pairs = alternate_pairs)
+            clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data, median(ref_lengths), req_seq_coverage = 0, forced_pairs = alternate_pairs)
             cluster_coords = [i[1] for i in clusters]
             clusters = [cluster for cluster in clusters if cluster[2] > self.req_seq_coverage]
             
