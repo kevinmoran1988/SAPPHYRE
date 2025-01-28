@@ -43,6 +43,7 @@ alnArgs = namedtuple(
         "has_nt",
         "no_halves",
         "skip_deviation_filter",
+        "skip_violation_filter",
         "realign",
         "debug_halves",
         "skip_splice",
@@ -458,6 +459,7 @@ def generate_aln(
     has_nt,
     no_halves,
     skip_deviation_filter,
+    skip_violation_filter,
     realign,
     taxon_set,
     kick_genes_percent,
@@ -530,6 +532,7 @@ def generate_aln(
                 has_nt,
                 no_halves,
                 skip_deviation_filter,
+                skip_violation_filter,
                 realign,
                 debug_halves,
                 skip_splice,
@@ -1040,7 +1043,9 @@ def aln_function(
     if this_args.do_cull:
         cull_result, aligned_result = cull(aligned_result, this_args.cull_percent, this_args.has_nt)
 
-    aligned_result, violation_log = severe_violation(aligned_result)
+    violation_log = []
+    if not this_args.skip_violation_filter:
+        aligned_result, violation_log = severe_violation(aligned_result)
     
     internal_result = {}
     if this_args.do_internal:
@@ -1394,6 +1399,7 @@ def main(args):
     do_diamond = args.diamond or args.all
     no_halves = args.no_halves
     skip_deviation_filter = args.skip_deviation_filter
+    skip_violation_filter = args.skip_violation_filter
     realign = args.realign
     cull_percent = args.cull_percent
     if cull_percent > 1:
@@ -1555,6 +1561,7 @@ def main(args):
             this_set.has_nt,
             no_halves,
             skip_deviation_filter,
+            skip_violation_filter,
             realign,
             taxon_set,
             args.kick_genes,

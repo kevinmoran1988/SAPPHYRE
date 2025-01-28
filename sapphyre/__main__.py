@@ -998,6 +998,13 @@ def subcmd_makeref(sp):
         help="Skip reference deviation filter. (Also skips half checks).",
     )
     par.add_argument(
+        "-sv",
+        "--skip_violation_filter",
+        default=False,
+        action="store_true",
+        help="Skip reference violation filter.",
+    )
+    par.add_argument(
         "-nt",
         "--nt_input",
         type=str,
