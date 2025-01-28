@@ -19,6 +19,7 @@ from wrap_rocks import RocksDB
 from pr2codon import pn2codon
 from .timekeeper import KeeperMode, TimeKeeper
 from .utils import gettempdir, parseFasta, printv, writeFasta, iter_queue
+from .directional_cluster import cluster_ids, node_to_ids, quick_rec, within_distance
 
 def get_aln_path(orthoset_dir: str) -> str:
     """
@@ -636,99 +637,6 @@ def insert_sequences(
     return out_seqs
 
 
-def do_cluster(ids, ref_coords, id_chomp_distance=100):
-    clusters = []
-    ids.sort(key = lambda x: x[0])
-    grouped_ids = defaultdict(list)
-    for i, (child_index, seq_coords, start, end) in enumerate(ids):
-        id = int(child_index.split("_")[0])
-        grouped_ids[id].append((i, child_index, seq_coords, start, end))
-        
-    ids_ascending = sorted(grouped_ids.keys())
-    
-
-    req_seq_coverage = 0.5
-
-    current_cluster = []
-    
-    for id in ids_ascending:
-        seq_list = grouped_ids[id]
-        if not current_cluster:
-            current_cluster = [(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i) for i, _, seq_coords, _, _ in seq_list]
-            current_index = id
-            current_seqs = seq_list
-            current_direction = "bi"
-        else:
-            passed = False
-            passing_direction = None
-            if abs(id - current_index) <= id_chomp_distance:
-                for i, child_index, seq_coords, start, end in seq_list:
-                    for _, _, _, current_start, current_end in current_seqs:
-                        this_direction = None
-                        if start == current_start and end == current_end:
-                            this_direction = "bi"
-                        else:
-                            if start == current_start:
-                                if end >= current_end:
-                                    this_direction = "forward"
-                                else:
-                                    this_direction = "reverse"
-                            else:
-                                if start >= current_start:
-                                    this_direction = "forward"
-                                else:
-                                    this_direction = "reverse"
-
-                     
-                        if current_direction == "bi" or this_direction == "bi" or this_direction == current_direction:
-                            passed = True
-                            passing_direction = this_direction
-                            break
-                    if passed:
-                        break
-                
-            if passed:
-                current_cluster.extend([(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i) for i, _, seq_coords, _, _ in seq_list])
-                current_index = id
-                current_seqs = seq_list
-                if passing_direction != "bi":
-                    current_direction = passing_direction
-                
-            else:
-                if len(current_cluster) >= 2:
-                    cluster_data_cols = set()
-                    for _, _, index in current_cluster:
-                        cluster_data_cols.update(ids[index][1])
-                        
-                    cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / len(ref_coords)
-
-                    clusters.append((current_cluster[0][0], current_cluster[-1][0], cluster_coverage))
-                elif len(current_cluster) == 1:
-                    if current_cluster[0][1] > req_seq_coverage:
-                        cluster_coverage = current_cluster[0][1]
-                        clusters.append((current_cluster[0][0], current_cluster[0][0], cluster_coverage))
-                        
-                current_cluster = [(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i) for i, _, seq_coords, _, _ in seq_list]
-                current_index = id
-                current_seqs = seq_list
-                current_direction = "bi"
-    
-    if current_cluster:
-        if len(current_cluster) >= 2:
-            cluster_data_cols = set()
-            for _, _, index in current_cluster:
-                cluster_data_cols.update(ids[index][1])
-                
-            cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / len(ref_coords)
-
-            clusters.append((current_cluster[0][0], current_cluster[-1][0], cluster_coverage))
-        elif len(current_cluster) == 1:
-            if current_cluster[0][1] > req_seq_coverage:
-                cluster_coverage = current_cluster[0][1]
-                clusters.append((current_cluster[0][0], current_cluster[0][0], cluster_coverage))
-                
-    return clusters
-
 def original_order_sort(order: list, sequences: list) -> list:
     """Accepts a list of headers and a list of Records. Returns a list of
     Records in the order of the original list.
@@ -1180,40 +1088,42 @@ class Aligner:
             ids = []
             if debug or self.aa_pass_path is not None:
                 for header, seq in to_write:
+                    frame = int(header.split("|")[4])
                     start, end = find_index_pair(seq, "-")
-                    data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
-                    ids.append((get_id(header), data_cols, start, end))
+                    ids.append(quick_rec(header, frame, seq, start, end))
                 ref_coords = set()
                 for _, seq in references:
                     start, end = find_index_pair(seq, "-")
                     for i, let in enumerate(seq[start:end], start):
                         if let != "-":
-                            ref_coords.add(i)
-        else:
+                            reference_cluster_data.add(i)
+        elif debug or self.aa_pass_path is not None:
             ids = []
-            ref_coords = set()
+            reference_cluster_data = set()
             for header, seq in parseFasta(result_path):
+                start, end = find_index_pair(seq, "-")
                 if header.endswith("."):
-                    start, end = find_index_pair(seq, "-")
                     for i, let in enumerate(seq[start:end], start):
                         if let != "-":
-                            ref_coords.add(i)
+                            reference_cluster_data.add(i)
                     continue
-                start, end = find_index_pair(seq, "-")
-                data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
-                ids.append((get_id(header), data_cols, start, end))
+                frame = int(header.split("|")[4])
+                ids.append(quick_rec(header, frame, seq, start, end))
+            
                     
         has_passing_cluster = False
+        cluster_string = ""
         if ids:
-            cluster_string = ""
-            if self.is_genome:
-                clusters = do_cluster(ids, ref_coords, self.cluster_max_distance)
-                cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])    
+            max_gap_size = round((ids[0].end - ids[0].start) * 0.3)
+            clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data)
+
+            if clusters:
+                cluster_string = ", ".join([f"{cluster[1][0]}-{cluster[1][1]} {(cluster[2]*100):.2f}%" for cluster in clusters])    
                 for cluster in clusters:
                     if cluster[2] > 0.5:     
                         has_passing_cluster = True
                         break
-            printv(f"Done. Took {keeper.differential():.2f}", self.verbose, 3)  # Debug
+        printv(f"Done. Took {keeper.differential():.2f}", self.verbose, 3)  # Debug
 
         nt_path = result_path.replace(".aa.", ".nt.").replace("/align/", "/nt/")
         nt_out = path.join(self.nt_path, path.basename(nt_path))
@@ -1352,7 +1262,7 @@ def do_folder(folder, args):
         args.gene_finding_mode
     )
         
-    if args.processes:
+    if args.processes > 1:
         with Manager() as manager:
             jobs_queue = manager.Queue()
             results_queue = manager.Queue()
