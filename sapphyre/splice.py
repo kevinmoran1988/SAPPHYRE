@@ -6,6 +6,7 @@ from os import listdir, makedirs, path, system
 from pathlib import Path
 from shutil import move
 import copy
+from statistics import median
 from tempfile import NamedTemporaryFile
 from msgspec import Struct, json
 from sapphyre_tools import (
@@ -146,7 +147,7 @@ def log_excised_consensus(
 
     bp_count = lambda x: len(x) - x.count("-")
 
-    ref_lens = []
+    ref_lengths = []
     aa_nodes = []
     reference_cluster_data = set()
     ref_consensus = defaultdict(list)
@@ -157,7 +158,7 @@ def log_excised_consensus(
             for i, bp in enumerate(seq[start:end], start):
                 ref_consensus[i].append(bp)
                 
-            ref_lens.append(bp_count(seq))
+            ref_lengths.append(end - start)
             continue
 
         frame = int(header.split("|")[4])
@@ -183,7 +184,7 @@ def log_excised_consensus(
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 
-    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_size, reference_cluster_data)
+    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_size, reference_cluster_data, median(ref_lengths))
 
     if clusters:
         cluster_sets = [i[0] for i in clusters]
