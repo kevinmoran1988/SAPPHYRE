@@ -318,7 +318,7 @@ def log_excised_consensus(
     print(gene_name)
     
     OVERLAP_PENALTY = 25
-    DISTANCE_PENALTY = 25
+    DISTANCE_PENALTY = 20
     MOTIF_BONUS = 100
     EXTEND_WINDOW = 45
     MAX_ADD_SCORE = 10
@@ -330,6 +330,7 @@ def log_excised_consensus(
     overlapping_combinations = []
 
     this_combinations = True
+    top_ref_path = path.join(top_path, gene_name + ".aln.fa")
     already_spliced = set()
     
     for cluster_i, cluster_set in enumerate(cluster_sets):
@@ -340,6 +341,7 @@ def log_excised_consensus(
         best_overlapping_combaintions = []
         for (prev_i, prev_node), (node_i, node) in combinations(aa_subset, 2):
             overlapping_coords = get_overlap(node.start, node.end, prev_node.start, prev_node.end, -45)
+            fail = False
             if overlapping_coords:
                 amount = overlapping_coords[1] - overlapping_coords[0]
                 
@@ -362,23 +364,39 @@ def log_excised_consensus(
                         prev_avg_bp_index = sum(prev_bp_indices) / len(prev_bp_indices)
                         
                         if node_avg_bp_index < prev_avg_bp_index:
-                            prev_node, node = node, prev_node
-                best_overlapping_combaintions.append((prev_i, node_i))
+                            prev_i, node_i = node_i, prev_i
+                else:
+                    # Detect if seq occurs inbetween the two current nodes
+                    gap_start = prev_node.end
+                    gap_end = node.start
+                    for other_node_i, other_node in enumerate(aa_nodes):
+                        if other_node_i == prev_i or other_node_i == node_i:
+                            continue
+                        overlap = get_overlap(gap_start, gap_end, other_node.start, other_node.end, 1)
+                        if not overlap:
+                            continue
+                        overlap_percent = (overlap[1] - overlap[0]) / (gap_end - gap_start)
+                        if overlap_percent > 0.75:
+                            fail = True
+                            break
+                if not fail:
+                    overlap_extend = max(0, amount) * 3
+                    best_overlapping_combaintions.append((prev_i, node_i, overlap_extend))
 
         
-        this_combinations = [((prev_i, aa_nodes[prev_i]), (node_i, aa_nodes[node_i])) for prev_i, node_i in best_overlapping_combaintions if not (prev_i, node_i) in already_spliced]
+        this_combinations = [((prev_i, aa_nodes[prev_i]), (node_i, aa_nodes[node_i]), overlap_amount) for prev_i, node_i, overlap_amount in best_overlapping_combaintions if not (prev_i, node_i) in already_spliced]
         while this_combinations:
-            for (prev_i, prev_node), (node_i, node) in this_combinations:
+            for (prev_i, prev_node), (node_i, node), overlap_amount in this_combinations:
                 already_spliced.add((prev_i, node_i))                                
                 scan_log.append("")
                 scan_log.append("")
                 # print(f"Comparing {prev_node.header} vs {node.header}")
                 scan_log.append(f"Comparing {prev_node.header} vs {node.header}")
 
-                prev_kmer = prev_node.nt_sequence[prev_node.start * 3 : prev_node.end * 3]
+                prev_kmer = prev_node.nt_sequence
                 prev_kmer = prev_kmer.replace("-","")
                 
-                kmer = node.nt_sequence[node.start * 3 : node.end * 3]
+                kmer = node.nt_sequence
                 kmer = kmer.replace("-","")
                 
                 # Example usage of the helper function for prev_node and node
@@ -388,7 +406,7 @@ def log_excised_consensus(
                 prev_start_index = prev_og.find(prev_kmer)
                     
                 if prev_start_index == -1:
-                    print("Error at part 3")
+                    input("Error at part 3")
                     print(prev_node.header)
                     continue
                 
@@ -396,16 +414,15 @@ def log_excised_consensus(
                 
                 node_start_index = node_og.find(kmer)
                 if node_start_index == -1:
-                    print("Error at part 4", node.header)
+                    input("Error at part 4", node.header)
                     continue
                 
                 node_end_index = node_start_index + len(kmer)
-                top_ref_path = path.join(top_path, gene_name + ".aln.fa")
                 
                 # print(prev_node.nt_sequence)
                 gt_positions = []
                 # G index, phase, motif
-                for x, i in enumerate(range(prev_end_index - EXTEND_WINDOW, len(prev_og)-2)):
+                for x, i in enumerate(range(prev_end_index - EXTEND_WINDOW - overlap_amount, len(prev_og)-2)):
                     if x % 3 == 0:
                         if prev_og[i:i+3] in {"TAA", "TAG", "TGA"}:
                             break
@@ -419,18 +436,14 @@ def log_excised_consensus(
 
                 ag_positions = []
                 # AG Index, phase, motif
-                for x,i in enumerate(range(node_start_index + EXTEND_WINDOW, -1, -1)):
+                for x,i in enumerate(range(node_start_index + EXTEND_WINDOW + overlap_amount, -1, -1)):
                     if x % 3 == 0:
                         if node_og[i: i+3] in {"TAA", "TAG", "TGA"}:
                             break
                     if node_og[i:i+2] == "AG":
                         kmer = node_og[i + 2: node_end_index]
                         kmer_leftover = (len(kmer) % 3)
-                        
                         ag_positions.append((i, kmer_leftover, node_og[i - 3: i+2])) # Calc orphan better
-                
-                # if "NODE_464756" in prev_node.header and "NODE_464764&&464765_1" in node.header:
-                #     print(gt_positions, ag_positions)
                 
                 ranked_hits = []
                 for gt_pos, gt_orphans, gt_motif in gt_positions:
@@ -439,22 +452,26 @@ def log_excised_consensus(
                     #TODO DO Some proper maths here
                     for ag_pos, ag_orphans, ag_motif in ag_positions:
                         if gt_orphans + ag_orphans == 3 or gt_orphans + ag_orphans == 0:
-                            correct_orphans.append((ag_pos, ag_orphans, ag_motif))
-                            
+                            correct_orphans.append((ag_pos, ag_orphans, ag_motif))    
                     
                     for ag_pos, ag_orphans, ag_motif in correct_orphans:
                         gt_orphan_bp = prev_og[gt_pos - gt_orphans: gt_pos]
                         ag_orphan_bp = node_og[ag_pos + 2: ag_pos + 2 + ag_orphans]
                         
-                        prev_kmer = prev_og[prev_start_index: gt_pos] + ag_orphan_bp
-                        node_kmer = gt_orphan_bp + node_og[ag_pos + 2: node_end_index]
+                        orphaned_prev_kmer = prev_og[prev_start_index: gt_pos] + ag_orphan_bp
+                        orphaned_node_kmer = gt_orphan_bp + node_og[ag_pos + 2: node_end_index]
+                        
+                        if len(orphaned_prev_kmer) < 30 or len(orphaned_node_kmer) < 30:
+                            continue
                         
                         #Save the bp and positions they would go of the ag orphans on the prev og so we can add them later
                         prev_orphan_changes = [(gt_pos + i, let) for i, let in enumerate(ag_orphan_bp)]
-                        node_orphan_changes = [(ag_pos + 2 - i, let) for i, let in enumerate(gt_orphan_bp)]
-
+                        node_orphan_changes = [
+                            ((ag_pos + 2) - len(gt_orphan_bp) + i, let) 
+                            for i, let in enumerate(gt_orphan_bp)
+                        ]
                         with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
-                            writeFasta(tmp_seqs.name, [("Prev", str(Seq(prev_kmer).translate())), ("Node", str(Seq(node_kmer).translate()))])
+                            writeFasta(tmp_seqs.name, [("Prev", str(Seq(orphaned_prev_kmer).translate())), ("Node", str(Seq(orphaned_node_kmer).translate()))])
                             system(f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {top_ref_path} > {aln_file.name}")
                             aligned_seqs = list(parseFasta(aln_file.name, True))
                         
@@ -475,6 +492,7 @@ def log_excised_consensus(
                                     fail = True
                                 candidates.append((set(range(start, end + 1)), header, seq))
                                 candidate_coords.append((start, end))
+                                
                         if fail:
                             continue
                         
@@ -505,9 +523,7 @@ def log_excised_consensus(
                         if len(gt_motif) == 6:
                             if constrained_distance("GTAAGT", gt_motif) <= 2:
                                 this_score += MOTIF_BONUS
-                        # if "NODE_464756" in prev_node.header and "NODE_464764&&464765_1" in node.header:
-                        #     input(this_score)
-                        ranked_hits.append((this_score, candidates, prev_kmer, node_kmer, prev_orphan_changes, node_orphan_changes))     
+                        ranked_hits.append((this_score, candidates, orphaned_prev_kmer, orphaned_node_kmer, prev_orphan_changes, node_orphan_changes))     
                         
                 if ranked_hits:      
                     best_winner = max(ranked_hits, key = lambda x: x[0])
@@ -519,16 +535,17 @@ def log_excised_consensus(
                     for i, let in best_winner[4]:
                         prev_og[i] = let
                     prev_og = "".join(prev_og)
-                    
                     formed_seqs[prev_node.header] = prev_og
-                    
+                
                     node_og = list(node_og)
                     for i, let in best_winner[5]:
-                        node_og[i] = let
+                        node_og[i] = let                        
+                        
                     node_og = "".join(node_og)
+
                     
                     formed_seqs[node.header] = node_og
-            this_combinations = [((prev_i, aa_nodes[prev_i]), (node_i, aa_nodes[node_i])) for prev_i, node_i in best_overlapping_combaintions if not (prev_i, node_i) in already_spliced]
+            this_combinations = [((prev_i, aa_nodes[prev_i]), (node_i, aa_nodes[node_i]), overlap_amount) for prev_i, node_i, overlap_amount in best_overlapping_combaintions if not (prev_i, node_i) in already_spliced]
     to_align = []
     for node in aa_nodes:
         to_align.append((node.header, str(Seq(node.nt_sequence.replace("-","")).translate())))
@@ -539,6 +556,7 @@ def log_excised_consensus(
         aligned_seqs = list(parseFasta(aln_file.name, True))
         
     writeFasta(aa_out, aligned_seqs)
+    # input("Done!")
               
                     
 def get_args(args, top_path, genes, head_to_seq, gene_introns, aa_input_path, nt_input_path, output_folder, compress, no_dupes, original_coords, cluster_max_distance):
