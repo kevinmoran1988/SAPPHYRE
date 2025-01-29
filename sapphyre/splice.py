@@ -57,7 +57,7 @@ def insert_gaps(input_string, positions, offset):
     return "".join(input_string)
 
 
-def process_node(node, formed_seqs, head_to_seq, node_to_ids, overlap_length):
+def process_node(node, formed_seqs, head_to_seq, overlap_length):
     """
     Processes a single node:
     - Builds its full sequence from children.
@@ -68,11 +68,12 @@ def process_node(node, formed_seqs, head_to_seq, node_to_ids, overlap_length):
     Returns the processed sequence.
     """
     # If this node's sequence was already formed, just return it
+    children = sorted(set(node_to_ids(node.id)))
     if node.header in formed_seqs:
-        return formed_seqs[node.header]
+        return formed_seqs[node.header], children[0]
 
     # Gather children and build the full sequence
-    children = sorted(set(node_to_ids(node.id)))
+    
     # First child's full sequence
     full_seq = head_to_seq[children[0]].decode()
     # Append subsequences (skipping first bp) from other children
@@ -85,7 +86,7 @@ def process_node(node, formed_seqs, head_to_seq, node_to_ids, overlap_length):
         
     # Cache the processed sequence
     formed_seqs[node.header] = full_seq
-    return full_seq
+    return full_seq, children[0]
 
 def log_excised_consensus(
     verbose: int,
@@ -400,8 +401,11 @@ def log_excised_consensus(
                 kmer = kmer.replace("-","")
                 
                 # Example usage of the helper function for prev_node and node
-                prev_og = process_node(prev_node, formed_seqs, head_to_seq, node_to_ids, overlap_length)
-                node_og = process_node(node, formed_seqs, head_to_seq, node_to_ids, overlap_length)
+                prev_og, prev_start_id = process_node(prev_node, formed_seqs, head_to_seq, overlap_length)
+                node_og, node_start_id = process_node(node, formed_seqs, head_to_seq, overlap_length)
+                    
+                prev_og_parent_start = original_coords[prev_start_id][1]
+                node_og_parent_start = original_coords[node_start_id][1]
                     
                 prev_start_index = prev_og.find(prev_kmer)
                     
@@ -451,9 +455,14 @@ def log_excised_consensus(
                     
                     #TODO DO Some proper maths here
                     for ag_pos, ag_orphans, ag_motif in ag_positions:
+                        gt_position_on_node = node_og_parent_start + gt_pos
+                        ag_position_on_prev = prev_og_parent_start + ag_pos + 2
+                        if gt_position_on_node < ag_position_on_prev:
+                            continue
+                        
                         if gt_orphans + ag_orphans == 3 or gt_orphans + ag_orphans == 0:
                             correct_orphans.append((ag_pos, ag_orphans, ag_motif))    
-                    
+
                     for ag_pos, ag_orphans, ag_motif in correct_orphans:
                         gt_orphan_bp = prev_og[gt_pos - gt_orphans: gt_pos]
                         ag_orphan_bp = node_og[ag_pos + 2: ag_pos + 2 + ag_orphans]
@@ -570,7 +579,7 @@ def get_args(args, top_path, genes, head_to_seq, gene_introns, aa_input_path, nt
             )
 
             this_seqs = {i: head_to_seq[i] for i in set(this_headers)}
-            this_original_coords = {str(i): original_coords[str(i)] for i in set(this_headers)}
+            this_original_coords = {i: original_coords[str(i)] for i in set(this_headers)}
             
         this_gene_introns = gene_introns.get(gene.split(".")[0], {})
         yield (
