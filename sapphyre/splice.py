@@ -8,6 +8,7 @@ from shutil import move
 import copy
 from statistics import median
 from tempfile import NamedTemporaryFile
+from time import time
 from msgspec import Struct, json
 from sapphyre_tools import (
     convert_consensus,
@@ -151,10 +152,12 @@ def log_excised_consensus(
     ref_lengths = []
     aa_nodes = []
     reference_cluster_data = set()
+    references = []
     ref_consensus = defaultdict(list)
     ref_gaps = set()
     for header, seq in parseFasta(str(aa_in)):
         if header.endswith('.'):
+            references.append((header,seq))
             start, end = find_index_pair(seq, "-")
             for i, bp in enumerate(seq[start:end], start):
                 ref_consensus[i].append(bp)
@@ -316,14 +319,17 @@ def log_excised_consensus(
         "---": "-",
     }
     gene_name = gene.split(".")[0]
-    print(gene_name)
+    alignment_times = []
     
-    OVERLAP_PENALTY = 25
-    DISTANCE_PENALTY = 20
+    OVERLAP_PENALTY = 50
+    DISTANCE_PENALTY = 0
     MOTIF_BONUS = 100
-    EXTEND_WINDOW = 45
+    EXTENSION_PENALTY = 5
+    ORPHAN_BONUS = 250
+    EXTEND_WINDOW = 15
     MAX_ADD_SCORE = 10
     SIMILARITY_SKIP = 0.95
+    MAX_SCAN = 60
     
     alternate_site_sides = defaultdict(list)
     side_pairs = {}
@@ -333,7 +339,7 @@ def log_excised_consensus(
     this_combinations = True
     top_ref_path = path.join(top_path, gene_name + ".aln.fa")
     already_spliced = set()
-    
+    gene_start = time()
     for cluster_i, cluster_set in enumerate(cluster_sets):
         # print(cluster_i)
         aa_subset = [(i, node) for i, node in enumerate(aa_nodes) if node.header not in kicked_headers and (cluster_set is None or node.id in cluster_set)]
@@ -426,7 +432,9 @@ def log_excised_consensus(
                 # print(prev_node.nt_sequence)
                 gt_positions = []
                 # G index, phase, motif
-                for x, i in enumerate(range(prev_end_index - EXTEND_WINDOW - overlap_amount, len(prev_og)-2)):
+                scan_start = prev_end_index - EXTEND_WINDOW - overlap_amount
+                scan_end = min(len(prev_og) - 2, prev_end_index + MAX_SCAN)
+                for x, i in enumerate(range(scan_start, scan_end)):
                     if x % 3 == 0:
                         if prev_og[i:i+3] in {"TAA", "TAG", "TGA"}:
                             break
@@ -439,8 +447,10 @@ def log_excised_consensus(
                         gt_positions.append((i, prev_leftover, prev_og[i: i + 6])) # Calc orphan better
 
                 ag_positions = []
+                scan_start = node_start_index + EXTEND_WINDOW + overlap_amount
+                scan_end = max(-1, scan_start - MAX_SCAN)
                 # AG Index, phase, motif
-                for x,i in enumerate(range(node_start_index + EXTEND_WINDOW + overlap_amount, -1, -1)):
+                for x,i in enumerate(range(scan_start, scan_end, -1)):
                     if x % 3 == 0:
                         if node_og[i: i+3] in {"TAA", "TAG", "TGA"}:
                             break
@@ -449,21 +459,36 @@ def log_excised_consensus(
                         kmer_leftover = (len(kmer) % 3)
                         ag_positions.append((i, kmer_leftover, node_og[i - 3: i+2])) # Calc orphan better
                 
+                this_debug = False
+                # if "AA1|AAN17506.1|GCA_026230145|NODE_745471&&745472|1|1" == prev_node.header and node.header == "AA1|AAX84206.1|GCA_026230145|NODE_745472_1&&745473|1|1":
+                #     print(len(gt_positions), len(ag_positions))
+                #     with open("debug.txt", "w") as debug_file:
+                #         debug_file.write("")
+                #     this_debug = True
+                
                 ranked_hits = []
                 for gt_pos, gt_orphans, gt_motif in gt_positions:
                     correct_orphans = []
                     
                     #TODO DO Some proper maths here
                     for ag_pos, ag_orphans, ag_motif in ag_positions:
-                        gt_position_on_node = node_og_parent_start + gt_pos
-                        ag_position_on_prev = prev_og_parent_start + ag_pos + 2
-                        if gt_position_on_node < ag_position_on_prev:
+                        gt_position_on_prev = prev_og_parent_start + gt_pos
+                        ag_position_on_node = node_og_parent_start + ag_pos + 2
+                        if gt_position_on_prev > ag_position_on_node:
                             continue
                         
-                        if gt_orphans + ag_orphans == 3 or gt_orphans + ag_orphans == 0:
-                            correct_orphans.append((ag_pos, ag_orphans, ag_motif))    
+                        node_end_on_og = node_og_parent_start + node_end_index
+                        prev_start_on_og = prev_og_parent_start + prev_start_index
+                        
+                        overlap = get_overlap(gt_position_on_prev, prev_start_on_og, ag_position_on_node, node_end_on_og, 1)
+                        if overlap:
+                            continue
+                        
+                        total_orphans = gt_orphans + ag_orphans
+                        if total_orphans == 3 or total_orphans == 0:
+                            correct_orphans.append((ag_pos, ag_orphans, ag_motif, total_orphans))    
 
-                    for ag_pos, ag_orphans, ag_motif in correct_orphans:
+                    for ag_pos, ag_orphans, ag_motif, total_orphan_bp in correct_orphans:
                         gt_orphan_bp = prev_og[gt_pos - gt_orphans: gt_pos]
                         ag_orphan_bp = node_og[ag_pos + 2: ag_pos + 2 + ag_orphans]
                         
@@ -479,17 +504,40 @@ def log_excised_consensus(
                             ((ag_pos + 2) - len(gt_orphan_bp) + i, let) 
                             for i, let in enumerate(gt_orphan_bp)
                         ]
-                        with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
-                            writeFasta(tmp_seqs.name, [("Prev", str(Seq(orphaned_prev_kmer).translate())), ("Node", str(Seq(orphaned_node_kmer).translate()))])
-                            system(f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {top_ref_path} > {aln_file.name}")
-                            aligned_seqs = list(parseFasta(aln_file.name, True))
+                        translated_sequences = {"Prev": str(Seq(orphaned_prev_kmer).translate()), "Node": str(Seq(orphaned_node_kmer).translate())}
+                        if overlap_amount > 0:
+                            aligned_seqs = references.copy()
+                            prev_gaps_start = prev_node.start
+                            prev_aligned_seq = "-" * prev_gaps_start + translated_sequences["Prev"]
+                            prev_aligned_seq = prev_aligned_seq + "-" * (len(aligned_seqs[0][1]) - len(prev_aligned_seq))
+                            
+                            aligned_seqs.append(("Prev", prev_aligned_seq))
+                            
+                            node_aligned_seq = translated_sequences["Node"] + "-" * (len(aligned_seqs[0][1]) - node.end)
+                            node_aligned_seq = "-" * (len(aligned_seqs[0][1]) - len(node_aligned_seq)) + node_aligned_seq
+                            
+                            aligned_seqs.append(("Node", node_aligned_seq))
+                        else:
+                            with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
+                                writeFasta(tmp_seqs.name, translated_sequences.items())
+                                align_start = time()
+                                system(f"mafft --anysymbol --quiet --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {top_ref_path} > {aln_file.name}")
+                                alignment_times.append(time() - align_start)
+                                aligned_seqs = list(parseFasta(aln_file.name, True))
+                                if this_debug:
+                                    with open("debug.txt", "a") as debug_file:
+                                        debug_file.write(f"\n{gt_pos}, {ag_pos}\n")
+                                        for header, seq in aligned_seqs:
+                                            debug_file.write(f">{header}\n{seq}\n")
+                                        debug_file.write("\n")
                         
                         # writeFasta("debug.fa", aligned_seqs)
                         
                         fail =  False
                         this_score = 0
+                        
                         this_ref_consensus = defaultdict(list)
-                        candidates = []
+                        candidates = {}
                         candidate_coords = []#do this better TODO
                         for header, seq in aligned_seqs:
                             if header not in {"Prev", "Node"}:
@@ -499,12 +547,14 @@ def log_excised_consensus(
                                 start, end = find_index_pair(seq, "-")
                                 if "*" in seq:
                                     fail = True
-                                candidates.append((set(range(start, end + 1)), header, seq))
+                                candidates[header] = set(range(start, end + 1)), header, seq
                                 candidate_coords.append((start, end))
                                 
                         if fail:
                             continue
                         
+                        # data_columns = len(set(candidates["Prev"][0]).union(set(candidates["Node"][0])))
+                        # print(data_columns)
                         seq_overlap = get_overlap(candidate_coords[0][0], candidate_coords[0][1], candidate_coords[1][0], candidate_coords[1][1], -30)
                         seq_overlap_amount = seq_overlap[1] - seq_overlap[0] if seq_overlap else -30
                         
@@ -516,14 +566,26 @@ def log_excised_consensus(
                             this_score += seq_overlap_amount * DISTANCE_PENALTY
                         elif seq_overlap_amount > 1:
                             this_score -= seq_overlap_amount * OVERLAP_PENALTY
+                            
+                        # from_consensus = []
                         
                         for i in range(len(this_ref_consensus)):
-                            if i in candidates[0][0] and i in candidates[1][0]:
+                            if i in candidates["Prev"][0] and i in candidates["Node"][0]:
                                 continue
-                            elif i in candidates[0][0]:
-                                this_score += max(this_ref_consensus[i].count(candidates[0][2][i]), MAX_ADD_SCORE)
-                            elif i in candidates[1][0]:
-                                this_score += max(this_ref_consensus[i].count(candidates[1][2][i]), MAX_ADD_SCORE)
+                            elif i in candidates["Prev"][0]:
+                                this_score += min(this_ref_consensus[i].count(candidates["Prev"][2][i]), MAX_ADD_SCORE)
+                                # from_consensus.append(min(this_ref_consensus[i].count(candidates["Prev"][2][i]), MAX_ADD_SCORE))
+                            elif i in candidates["Node"][0]:
+                                this_score += min(this_ref_consensus[i].count(candidates["Node"][2][i]), MAX_ADD_SCORE)
+                                # from_consensus.append(min(this_ref_consensus[i].count(candidates["Node"][2][i]), MAX_ADD_SCORE))
+
+                        prev_extensions = gt_pos - prev_end_index
+                        node_extensions = node_start_index - ag_pos
+                        
+                        if prev_extensions > 0:
+                            this_score -= prev_extensions * EXTENSION_PENALTY
+                        if node_extensions > 0:
+                            this_score -= node_extensions * EXTENSION_PENALTY
 
                         if len(ag_motif) == 5:
                             if ag_motif[0] in {"C", "T"} and ag_motif[2] in {"C", "T"}:
@@ -532,6 +594,19 @@ def log_excised_consensus(
                         if len(gt_motif) == 6:
                             if constrained_distance("GTAAGT", gt_motif) <= 2:
                                 this_score += MOTIF_BONUS
+                                
+                        if total_orphan_bp == 3 and translated_sequences["Prev"][-1] == translated_sequences["Node"][0]: # Strip gaps better as in take from prior to alignment
+                            this_score += ORPHAN_BONUS
+                            
+                        # average_score_per_column = sum(from_consensus) / data_columns
+                            
+                        # if "NODE_464753" in prev_node.header and node.header == "AA1|AHA15412.1|GCA_026230145|NODE_464756|3|1":
+                        #     print(total_orphan_bp, candidates["Prev"][2].replace("-","")[-1], candidates["Node"][2].replace("-","")[0], candidates["Prev"][2].replace("-","")[-1] == candidates["Node"][2].replace("-","")[0])
+                        #     writeFasta("debug.fa", aligned_seqs)
+                        #     print(prev_extensions, node_extensions)
+                        #     print(this_score, prev_node.header, node.header)
+                        #     input()
+                                
                         ranked_hits.append((this_score, candidates, orphaned_prev_kmer, orphaned_node_kmer, prev_orphan_changes, node_orphan_changes))     
                         
                 if ranked_hits:      
@@ -565,7 +640,13 @@ def log_excised_consensus(
         aligned_seqs = list(parseFasta(aln_file.name, True))
         
     writeFasta(aa_out, aligned_seqs)
-    # input("Done!")
+    # print("Done! took {:.2f} seconds".format(time() - gene_start))
+    # print("Alignment time: {:.2f}".format(sum(alignment_times)))
+    # print("Average alignment time: {:.2f}".format(sum(alignment_times) / len(alignment_times)))
+    # print("Total alignments: {}".format(len(alignment_times)))
+    # input()
+    avg = sum(alignment_times) / len(alignment_times) if alignment_times else 0
+    print(gene_name, f"Done! took {time() - gene_start:.2f} seconds", f"Alignment time: {sum(alignment_times):.2f}", f"Average alignment time: {avg:.2f}", f"Total alignments: {len(alignment_times)}")
               
                     
 def get_args(args, top_path, genes, head_to_seq, gene_introns, aa_input_path, nt_input_path, output_folder, compress, no_dupes, original_coords, cluster_max_distance):
@@ -718,6 +799,8 @@ def main(args, sub_dir):
     clusters_to_gene = []
     cluster_index = 1
     has_none_clusters = True
+    printv(f"Done! Took {timer.differential():.2f} seconds", args.verbose)
+    exit(1)
     for (glog,
         ghas_ambig,
         ghas_no_resolution,
