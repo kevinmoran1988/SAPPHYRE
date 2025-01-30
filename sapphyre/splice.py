@@ -574,6 +574,7 @@ def log_excised_consensus(
 
                             prev_added_aa = changes_made.get(prev_node.header, 0)
                             if prev_added_aa > 0:
+                                columns_skipped = -prev_added_aa
                                 prev_gap_columns = [col + prev_added_aa for (col, is_gap) in prev_gaps if is_gap]
                             else:
                                 columns_skipped = 0
