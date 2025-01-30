@@ -89,6 +89,32 @@ def process_node(node, formed_seqs, head_to_seq, overlap_length):
     formed_seqs[node.header] = full_seq
     return full_seq, children[0]
 
+def delete_empty_columns(records):
+    """Delete empty columns from an alignment.
+
+    Args:
+    ----
+        records (list[tuple[str, str]]): A list of headers and sequences.
+    Returns:
+    -------
+        list[tuple[str, str]]: A list of headers and sequences with empty columns removed.
+    """
+    # Get the length of the first sequence
+    length = len(records[0][1])
+
+    # Create a set of indices to keep
+    keep_indices = set()
+
+    # Iterate over the columns
+    for i in range(length):
+        # If any sequence has a letter in the column, add it to the set
+        if any(seq[i] != "-" for _, seq in records):
+            keep_indices.add(i)
+
+    # Create a list of the filtered sequences
+    return [(header, "".join([seq[i] for i in keep_indices])) for header, seq in records]
+
+
 def log_excised_consensus(
     verbose: int,
     gene: str,
@@ -329,7 +355,7 @@ def log_excised_consensus(
     EXTEND_WINDOW = 15
     MAX_ADD_SCORE = 10
     SIMILARITY_SKIP = 0.95
-    MAX_SCAN = 60
+    MAX_SCAN = 120
     
     alternate_site_sides = defaultdict(list)
     side_pairs = {}
@@ -387,13 +413,25 @@ def log_excised_consensus(
                             fail = True
                             break
                 if not fail:
+                    
+                    # Scan prev seq internal gaps from og AA start
+                    prev_gaps = []
+                    # print(prev_node.sequence)
+                    for i, let in enumerate(prev_node.sequence[prev_node.start: prev_node.end], prev_node.start):
+                        prev_gaps.append((i - prev_node.start, let == "-"))
+                            
+                    node_gaps = []
+                    for i, let in enumerate(node.sequence[node.start: node.end], node.start):
+                        node_gaps.append((i - node.start, let == "-"))
+                    
                     overlap_extend = max(0, amount) * 3
-                    best_overlapping_combaintions.append((prev_i, node_i, overlap_extend))
+                    best_overlapping_combaintions.append((prev_i, node_i, overlap_extend, sorted(prev_gaps), sorted(node_gaps)))
 
+        changes_made = {}
         
-        this_combinations = [((prev_i, aa_nodes[prev_i]), (node_i, aa_nodes[node_i]), overlap_amount) for prev_i, node_i, overlap_amount in best_overlapping_combaintions if not (prev_i, node_i) in already_spliced]
+        this_combinations = [((prev_i, aa_nodes[prev_i], prev_gaps), (node_i, aa_nodes[node_i], node_gaps), overlap_amount) for prev_i, node_i, overlap_amount, prev_gaps, node_gaps in best_overlapping_combaintions if not (prev_i, node_i) in already_spliced]
         while this_combinations:
-            for (prev_i, prev_node), (node_i, node), overlap_amount in this_combinations:
+            for (prev_i, prev_node, prev_gaps), (node_i, node, node_gaps), overlap_amount in this_combinations:
                 already_spliced.add((prev_i, node_i))                                
                 scan_log.append("")
                 scan_log.append("")
@@ -505,17 +543,55 @@ def log_excised_consensus(
                             for i, let in enumerate(gt_orphan_bp)
                         ]
                         translated_sequences = {"Prev": str(Seq(orphaned_prev_kmer).translate()), "Node": str(Seq(orphaned_node_kmer).translate())}
+                        # if False:
+                        old_offset = changes_made.get(node.header, 0)
+                        new_change = ((ag_pos + 2 - gt_orphans) - node_start_index)
+                        if new_change % 3 != 0:
+                            input("Error at part 5")
+                        new_change = -(new_change // 3)
+                        added_aa_node = old_offset + new_change
+                        
                         if overlap_amount > 0:
                             aligned_seqs = references.copy()
-                            prev_gaps_start = prev_node.start
-                            prev_aligned_seq = "-" * prev_gaps_start + translated_sequences["Prev"]
-                            prev_aligned_seq = prev_aligned_seq + "-" * (len(aligned_seqs[0][1]) - len(prev_aligned_seq))
-                            
+
+                            prev_added_aa = changes_made.get(prev_node.header, 0)
+                            if prev_added_aa > 0:
+                                prev_gap_columns = [col + prev_added_aa for (col, is_gap) in prev_gaps if is_gap]
+                            else:
+                                columns_skipped = 0
+                                bp_skipped = 0
+                                gap_pos = -1
+                                prev_gap_columns = []
+                                for col, is_gap in prev_gaps:
+                                    if bp_skipped == abs(prev_added_aa):
+                                        gap_pos += 1
+                                        if is_gap:
+                                            prev_gap_columns.append(gap_pos)
+                                    else:
+                                        columns_skipped += 1
+                                        if not is_gap:
+                                            bp_skipped += 1
+                            prev_aa = insert_gaps(translated_sequences["Prev"], prev_gap_columns, 0)
+                            prev_aligned_seq = "-" * (prev_node.start + columns_skipped) + prev_aa
+                            prev_aligned_seq += "-" * (len(aligned_seqs[0][1]) - len(prev_aligned_seq))
                             aligned_seqs.append(("Prev", prev_aligned_seq))
-                            
-                            node_aligned_seq = translated_sequences["Node"] + "-" * (len(aligned_seqs[0][1]) - node.end)
+
+                            if added_aa_node > 0:
+                                node_gap_columns = [col + added_aa_node for (col, is_gap) in node_gaps if is_gap]
+                            else:
+                                bp_skipped = 0
+                                gap_pos = -1
+                                node_gap_columns = []
+                                for col, is_gap in node_gaps:
+                                    if bp_skipped == abs(added_aa_node):
+                                        gap_pos += 1
+                                        if is_gap:
+                                            node_gap_columns.append(gap_pos)
+                                    elif not is_gap:
+                                        bp_skipped += 1
+                            nt_aa = insert_gaps(translated_sequences["Node"], node_gap_columns, 0)
+                            node_aligned_seq = nt_aa + "-" * (len(aligned_seqs[0][1]) - node.end)
                             node_aligned_seq = "-" * (len(aligned_seqs[0][1]) - len(node_aligned_seq)) + node_aligned_seq
-                            
                             aligned_seqs.append(("Node", node_aligned_seq))
                         else:
                             with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
@@ -600,17 +676,22 @@ def log_excised_consensus(
                             
                         # average_score_per_column = sum(from_consensus) / data_columns
                             
-                        # if "NODE_464753" in prev_node.header and node.header == "AA1|AHA15412.1|GCA_026230145|NODE_464756|3|1":
-                        #     print(total_orphan_bp, candidates["Prev"][2].replace("-","")[-1], candidates["Node"][2].replace("-","")[0], candidates["Prev"][2].replace("-","")[-1] == candidates["Node"][2].replace("-","")[0])
+                        # if node.header == "AA3_2|AGW52172.1|GCA_964656825|NODE_235458_1&&235459&&235460&&235461|1|1" or prev_node.header == "AA3_2|AGW52172.1|GCA_964656825|NODE_235458_1&&235459&&235460&&235461|1|1":
+                            # print(total_orphan_bp, candidates["Prev"][2].replace("-","")[-1], candidates["Node"][2].replace("-","")[0], candidates["Prev"][2].replace("-","")[-1] == candidates["Node"][2].replace("-","")[0])
+                        # if changes_made.get(prev_node.header, 0):
+                        #     print(changes_made.get(prev_node.header, 0))
                         #     writeFasta("debug.fa", aligned_seqs)
                         #     print(prev_extensions, node_extensions)
                         #     print(this_score, prev_node.header, node.header)
                         #     input()
                                 
-                        ranked_hits.append((this_score, candidates, orphaned_prev_kmer, orphaned_node_kmer, prev_orphan_changes, node_orphan_changes))     
+                        ranked_hits.append((this_score, candidates, orphaned_prev_kmer, orphaned_node_kmer, prev_orphan_changes, node_orphan_changes, added_aa_node))     
                         
                 if ranked_hits:      
                     best_winner = max(ranked_hits, key = lambda x: x[0])
+                    
+                    changes_made[node.header] = best_winner[6]
+                    
                     prev_node.nt_sequence = best_winner[2]
                     node.nt_sequence = best_winner[3]
                     
@@ -629,7 +710,7 @@ def log_excised_consensus(
 
                     
                     formed_seqs[node.header] = node_og
-            this_combinations = [((prev_i, aa_nodes[prev_i]), (node_i, aa_nodes[node_i]), overlap_amount) for prev_i, node_i, overlap_amount in best_overlapping_combaintions if not (prev_i, node_i) in already_spliced]
+            this_combinations = [((prev_i, aa_nodes[prev_i], prev_gaps), (node_i, aa_nodes[node_i], node_gaps), overlap_amount) for prev_i, node_i, overlap_amount, prev_gaps, node_gaps in best_overlapping_combaintions if not (prev_i, node_i) in already_spliced]
     to_align = []
     for node in aa_nodes:
         to_align.append((node.header, str(Seq(node.nt_sequence.replace("-","")).translate())))
@@ -750,7 +831,7 @@ def main(args, sub_dir):
 
     head_to_seq = get_head_to_seq(nt_db)
 
-    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta]
+    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta and fasta.split(".")[0] == "AA3_2"]
     log_path = Path(output_folder, "excise_regions.txt")
     scan_log_path = Path(output_folder, "gt_ag_scan.txt")
     combo_log_path = Path(output_folder, "combo_log.txt")
