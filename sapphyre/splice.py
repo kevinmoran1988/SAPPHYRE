@@ -448,8 +448,8 @@ def log_excised_consensus(
                 prev_og, prev_start_id = process_node(prev_node, formed_seqs, head_to_seq, overlap_length)
                 node_og, node_start_id = process_node(node, formed_seqs, head_to_seq, overlap_length)
                     
-                prev_og_parent_start = original_coords[prev_start_id][1]
-                node_og_parent_start = original_coords[node_start_id][1]
+                _, prev_og_parent_start, _, prev_input_length, _ = original_coords[prev_start_id]
+                _, node_og_parent_start, _, node_input_length, _ = original_coords[node_start_id]
                     
                 prev_start_index = prev_og.find(prev_kmer)
                     
@@ -497,36 +497,52 @@ def log_excised_consensus(
                         kmer_leftover = (len(kmer) % 3)
                         ag_positions.append((i, kmer_leftover, node_og[i - 3: i+2])) # Calc orphan better
                 
-                this_debug = False
-                # if "AA1|AAN17506.1|GCA_026230145|NODE_745471&&745472|1|1" == prev_node.header and node.header == "AA1|AAX84206.1|GCA_026230145|NODE_745472_1&&745473|1|1":
-                #     print(len(gt_positions), len(ag_positions))
-                #     with open("debug.txt", "w") as debug_file:
-                #         debug_file.write("")
-                #     this_debug = True
-                
                 ranked_hits = []
                 for gt_pos, gt_orphans, gt_motif in gt_positions:
                     correct_orphans = []
                     
                     #TODO DO Some proper maths here
                     for ag_pos, ag_orphans, ag_motif in ag_positions:
-                        gt_position_on_prev = prev_og_parent_start + gt_pos
-                        ag_position_on_node = node_og_parent_start + ag_pos + 2
+                        if node.frame > 0:
+                            gt_position_on_prev = prev_og_parent_start + gt_pos
+                            ag_position_on_node = node_og_parent_start + ag_pos + 2
+                        else:
+                            gt_position_on_prev = node_input_length - (prev_og_parent_start + (len(prev_og) - gt_pos - 1))
+                            ag_position_on_node = prev_input_length - (node_og_parent_start + (len(node_og) - ag_pos - 1))
+                        
+                        # if "AA3_2|BAV12991.1|GCA_964656825|NODE_63467|-3|1" == prev_node.header and node.header == "AA3_2|ALC48838.1|GCA_964656825|NODE_63463&&63464&&63465&&63466|-2|1":
+                        #     print(original_coords[prev_start_id])
+                        #     print(prev_node.nt_sequence.replace("-",""))
+                        #     print(gt_pos)
+                        #     print(prev_node.header)
+                        #     print(prev_og)
+                        #     print(len(prev_og))
+                        #     print(gt_position_on_prev)
+                        #     print(ag_position_on_node)
+                        #     print(gt_position_on_prev > ag_position_on_node)
+                        #     input()
                         if gt_position_on_prev > ag_position_on_node:
+                            # print("GT > AG")
                             continue
                         
-                        node_end_on_og = node_og_parent_start + node_end_index
-                        prev_start_on_og = prev_og_parent_start + prev_start_index
+                        if node.frame > 0:
+                            node_end_on_og = node_og_parent_start + node_end_index
+                            prev_start_on_og = prev_og_parent_start + prev_start_index
+                        else:
+                            node_end_on_og = node_input_length - (node_og_parent_start + (len(node_og) - node_end_index - 1))
+                            prev_start_on_og = prev_input_length - (prev_og_parent_start + (len(prev_og) - prev_start_index - 1))
                         
                         overlap = get_overlap(gt_position_on_prev, prev_start_on_og, ag_position_on_node, node_end_on_og, 1)
                         if overlap:
+                            # print("OVERLAP")
                             continue
                         
                         total_orphans = gt_orphans + ag_orphans
                         if total_orphans == 3 or total_orphans == 0:
                             correct_orphans.append((ag_pos, ag_orphans, ag_motif, total_orphans))    
-
+                            
                     for ag_pos, ag_orphans, ag_motif, total_orphan_bp in correct_orphans:
+                        # print(f"Found a match at {gt_pos}, {ag_pos}")
                         gt_orphan_bp = prev_og[gt_pos - gt_orphans: gt_pos]
                         ag_orphan_bp = node_og[ag_pos + 2: ag_pos + 2 + ag_orphans]
                         
@@ -534,6 +550,7 @@ def log_excised_consensus(
                         orphaned_node_kmer = gt_orphan_bp + node_og[ag_pos + 2: node_end_index]
                         
                         if len(orphaned_prev_kmer) < 30 or len(orphaned_node_kmer) < 30:
+                            # print("Skipped due to 30 bp")
                             continue
                         
                         #Save the bp and positions they would go of the ag orphans on the prev og so we can add them later
@@ -553,6 +570,7 @@ def log_excised_consensus(
                         
                         if overlap_amount > 0:
                             aligned_seqs = references.copy()
+                            # aligned_seqs.append()
 
                             prev_added_aa = changes_made.get(prev_node.header, 0)
                             if prev_added_aa > 0:
@@ -571,6 +589,7 @@ def log_excised_consensus(
                                         columns_skipped += 1
                                         if not is_gap:
                                             bp_skipped += 1
+
                             prev_aa = insert_gaps(translated_sequences["Prev"], prev_gap_columns, 0)
                             prev_aligned_seq = "-" * (prev_node.start + columns_skipped) + prev_aa
                             prev_aligned_seq += "-" * (len(aligned_seqs[0][1]) - len(prev_aligned_seq))
@@ -600,13 +619,7 @@ def log_excised_consensus(
                                 system(f"mafft --anysymbol --quiet --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {top_ref_path} > {aln_file.name}")
                                 alignment_times.append(time() - align_start)
                                 aligned_seqs = list(parseFasta(aln_file.name, True))
-                                if this_debug:
-                                    with open("debug.txt", "a") as debug_file:
-                                        debug_file.write(f"\n{gt_pos}, {ag_pos}\n")
-                                        for header, seq in aligned_seqs:
-                                            debug_file.write(f">{header}\n{seq}\n")
-                                        debug_file.write("\n")
-                        
+
                         # writeFasta("debug.fa", aligned_seqs)
                         
                         fail =  False
@@ -627,6 +640,7 @@ def log_excised_consensus(
                                 candidate_coords.append((start, end))
                                 
                         if fail:
+                            # print("* in sequence")
                             continue
                         
                         # data_columns = len(set(candidates["Prev"][0]).union(set(candidates["Node"][0])))
@@ -636,6 +650,7 @@ def log_excised_consensus(
                         
                         #Bandaid, handle boundaries
                         if seq_overlap_amount > 30:
+                            # print("Skipped due to overlap")
                             continue
                         
                         if seq_overlap_amount < 0:
@@ -676,9 +691,8 @@ def log_excised_consensus(
                             
                         # average_score_per_column = sum(from_consensus) / data_columns
                             
-                        # if node.header == "AA3_2|AGW52172.1|GCA_964656825|NODE_235458_1&&235459&&235460&&235461|1|1" or prev_node.header == "AA3_2|AGW52172.1|GCA_964656825|NODE_235458_1&&235459&&235460&&235461|1|1":
-                            # print(total_orphan_bp, candidates["Prev"][2].replace("-","")[-1], candidates["Node"][2].replace("-","")[0], candidates["Prev"][2].replace("-","")[-1] == candidates["Node"][2].replace("-","")[0])
-                        # if changes_made.get(prev_node.header, 0):
+                        # if "AA3_2|BAV12991.1|GCA_964656825|NODE_63467|-3|1" == prev_node.header and node.header == "AA3_2|ALC48838.1|GCA_964656825|NODE_63463&&63464&&63465&&63466|-2|1":
+                        #     # print(total_orphan_bp, candidates["Prev"][2].replace("-","")[-1], candidates["Node"][2].replace("-","")[0], candidates["Prev"][2].replace("-","")[-1] == candidates["Node"][2].replace("-","")[0])
                         #     print(changes_made.get(prev_node.header, 0))
                         #     writeFasta("debug.fa", aligned_seqs)
                         #     print(prev_extensions, node_extensions)
