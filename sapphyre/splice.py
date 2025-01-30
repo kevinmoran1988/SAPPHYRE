@@ -831,7 +831,7 @@ def main(args, sub_dir):
 
     head_to_seq = get_head_to_seq(nt_db)
 
-    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta and fasta.split(".")[0] == "AA3_2"]
+    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta]# and fasta.split(".")[0] == "AA3_2"]
     log_path = Path(output_folder, "excise_regions.txt")
     scan_log_path = Path(output_folder, "gt_ag_scan.txt")
     combo_log_path = Path(output_folder, "combo_log.txt")
