@@ -113,6 +113,7 @@ class SeqDeduplicator:
         assembly_mode,
     ) -> None:
         self.original_coords = {}
+        self.input_tags = {}
         self.original_inputs = []
         self.lines = []
         self.prepared_output = prepared_output
@@ -165,11 +166,23 @@ class SeqDeduplicator:
 
         requires = False
         for line_index, (raw_header, parent_seq) in for_loop:
+            
+            this_chromosone = False
+            this_plasmid = False
+            this_mitochondria = False
+            if "chromosome:" in raw_header:
+                this_chromosone = True
+            if "organelle: mitochondrion" in raw_header:
+                this_mitochondria = True
+            if "organelle: plasmid" in raw_header:
+                this_plasmid = True
+            
             if '|' in raw_header:
                 delimiter = '|'
             else:
                 delimiter = ' '
             raw_header = raw_header.replace("\t"," ").split(delimiter)[0]
+            self.input_tags[raw_header] = (this_chromosone, this_mitochondria, this_plasmid)
             if line_index == 0 or self.is_genome:
                 requires = any(l.islower() for l in parent_seq) or requires
             if len(parent_seq) < self.minimum_sequence_length:
@@ -351,6 +364,7 @@ def map_taxa_runs(
     this_is_genome = deduper.is_genome
     original_coords = deduper.original_coords
     original_inputs = deduper.original_inputs
+    input_tags = deduper.input_tags
     del deduper
     run_entropy = not skip_entropy and not this_is_genome
     if run_entropy:
@@ -405,6 +419,7 @@ def map_taxa_runs(
     if this_is_genome:
         nt_db.put_bytes("getall:original_inputs", json.encode(original_inputs))
         nt_db.put_bytes("getall:original_coords", json.encode(original_coords))
+        nt_db.put_bytes("getall:input_tags", json.encode(input_tags))
 
     # Store the count of dupes in the database
     nt_db.put_bytes("getall:dupes", json.encode(duplicates))

@@ -1010,12 +1010,15 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     global_repeats_log = []
     
     original_coords = {}
+    input_tags = {}
     if is_genome:
         raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
+        raw_tags = rocky.get_rock("rocks_nt_db").get("getall:input_tags")
         
         if raw_data:
             original_coords = json.decode(raw_data, type = dict[str, tuple[str, int, int, int, int]])
-        
+        if raw_tags:
+            input_tags = json.decode(raw_tags, type = dict[str, tuple[bool, bool, bool]])
     
     for gene, remove_introns, amount, scores, nodes, gff, merge_log, gene_intron_coordinates, gene_repeats in recovered:
         this_gene_based_intron_removals[gene] = gene_intron_coordinates
@@ -1029,18 +1032,29 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
                 tup = original_coords.get(str(node), None)
                 if tup:
                     parent, chomp_start, chomp_end, input_len, chomp_len = tup
+                    input_tags
                     if parent not in end_bp:
                         end_bp[parent] = input_len
                     out_data[parent].append((node, chomp_start, chomp_end))
                 
             for parent, node, coords, strand, frame in gff:
+                tags = input_tags.get(parent, [None, None, None])
+                note = [str(frame)]
+                if any(tags):
+                    if tags[0]:
+                        note.append("Chromosome")
+                    if tags[1]:
+                        note.append("Mitochondrial")
+                    if tags[2]:
+                        note.append("Plasmid")
+                note = ",".join(note)
                 if len(coords) > 1:
                     for i, (act_start, act_end) in enumerate(coords, 1):
                         let = get_column_letter(i)
-                        parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node} Exon {let};Parent={gene};Note={frame};"))
+                        parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node} Exon {let};Parent={gene};Note={note};"))
                 else:
                     act_start, act_end = coords[0]
-                    parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node};Parent={gene};Note={frame};"))
+                    parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node};Parent={gene};Note={note};"))
                     
         
             if out_data:
