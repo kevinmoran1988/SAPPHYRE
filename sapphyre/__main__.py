@@ -576,6 +576,12 @@ def align_args(par, second_run_default=False, align_method_default="clustal"):
         help="Alignment method to use. {DEFAULT: clustal}",
     )
     par.add_argument(
+        "-purge",
+        "--purge",
+        action="store_true",
+        help="Purge chromosomes from coverage files.",
+    )
+    par.add_argument(
         "-ovw",
         "--overwrite",
         action="store_true",

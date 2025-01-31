@@ -787,7 +787,7 @@ def read_and_convert_fasta_files(
 
 
 class Aligner:
-    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, gfm):
+    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, gfm, purge):
         self.string = string
         self.verbose = verbose
         self.compress = compress
@@ -805,6 +805,7 @@ class Aligner:
         self.aa_fail_path = aa_fail_path
         self.nt_fail_path = nt_fail_path
         self.gfm = gfm
+        self.purge = purge
         
         self.jobs_queue = None
         self.results_queue = None
@@ -1142,12 +1143,27 @@ class Aligner:
                 nt_out = nt_out + ".gz"
         
         if self.aa_pass_path is not None: # If one path is not None then all should not be None
-            if has_passing_cluster:
-                writeFasta(path.join(self.aa_pass_path, path.basename(result_path)), parseFasta(result_path), self.compress)
-                writeFasta(path.join(self.nt_pass_path, path.basename(nt_path)), parseFasta(nt_out), self.compress)
-            else:
-                writeFasta(path.join(self.aa_fail_path, path.basename(result_path)), parseFasta(result_path), self.compress)
-                writeFasta(path.join(self.nt_fail_path, path.basename(nt_path)), parseFasta(nt_out), self.compress)
+            aa_seqs = []
+            for header, seq in parseFasta(result_path):
+                if header.endswith("."):
+                    aa_seqs.append((header, seq))
+                    continue
+                if header.split("|")[3].replace("NODE_", "") in self.purge:
+                    continue
+                aa_seqs.append((header, seq))
+            
+            nt_seqs = []
+            for header, seq in parseFasta(nt_path):
+                if header.split("|")[3].replace("NODE_", "") in self.purge:
+                    continue
+                nt_seqs.append((header, seq))
+            if nt_seqs:
+                if has_passing_cluster:
+                    writeFasta(path.join(self.aa_pass_path, path.basename(result_path)), aa_seqs, self.compress)
+                    writeFasta(path.join(self.nt_pass_path, path.basename(nt_out)), nt_seqs, self.compress)
+                else:
+                    writeFasta(path.join(self.aa_fail_path, path.basename(result_path)), aa_seqs, self.compress)
+                    writeFasta(path.join(self.nt_fail_path, path.basename(nt_out)), nt_seqs, self.compress)
             
 
         if not self.is_genome:
@@ -1248,6 +1264,25 @@ def do_folder(folder, args):
         is_genome = is_genome == "True"
         del rocksdb_db
         
+    purge_blacklist = set()
+    if args.purge:
+        coordsgff = path.join(folder, "coords", "coords.gff")
+        with open(coordsgff) as f:
+            for line in f:
+                if line.startswith("#"):
+                    continue
+                line = line.strip().split("\t")
+                letters = 0
+                for letter in line[0]:
+                    if letter.isalpha():
+                        letters += 1
+                        if letters > 2:
+                            break
+                    else:
+                        break
+                if letters == 2:
+                    purge_blacklist.add(line[8].split("Name=")[1].split(";")[0])
+
     aligner = Aligner(
         command,
         args.verbose,
@@ -1265,7 +1300,8 @@ def do_folder(folder, args):
         nt_pass_path,
         aa_fail_path,
         nt_fail_path,
-        args.gene_finding_mode
+        args.gene_finding_mode,
+        purge_blacklist,
     )
         
     if args.processes > 1:
