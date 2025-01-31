@@ -846,6 +846,7 @@ class Aligner:
         elif path.exists(result_file + ".gz"):
             if stat(result_file + ".gz").st_size > 0:
                 result_path = result_file + ".gz"
+        ids = []
         if result_path is None:
             this_intermediates = path.join("intermediates", gene)
             if debug and not path.exists(this_intermediates):
@@ -1085,7 +1086,6 @@ class Aligner:
             if self.compress:
                 result_path += ".gz"
             
-            ids = []
             if debug or self.aa_pass_path is not None:
                 for i, (header, seq) in enumerate(to_write):
                     if i == 0:
@@ -1103,7 +1103,6 @@ class Aligner:
                         if let != "-":
                             reference_cluster_data.add(i)
         elif debug or self.aa_pass_path is not None:
-            ids = []
             ref_lengths = []
             reference_cluster_data = set()
             for i, (header, seq) in enumerate(parseFasta(result_path)):
