@@ -348,7 +348,7 @@ def log_excised_consensus(
     alignment_times = []
     
     OVERLAP_PENALTY = 50
-    DISTANCE_PENALTY = 0
+    DISTANCE_PENALTY = 10
     MOTIF_BONUS = 100
     EXTENSION_PENALTY = 5
     ORPHAN_BONUS = 250
@@ -621,7 +621,7 @@ def log_excised_consensus(
                                 alignment_times.append(time() - align_start)
                                 aligned_seqs = list(parseFasta(aln_file.name, True))
 
-                        # writeFasta("debug.fa", aligned_seqs)
+                        
                         
                         fail =  False
                         this_score = 0
@@ -691,7 +691,9 @@ def log_excised_consensus(
                             this_score += ORPHAN_BONUS
                             
                         # average_score_per_column = sum(from_consensus) / data_columns
-                            
+                        if "NODE_201436&&201437" in prev_node.header and "NODE_201437_1" in node.header:
+                            writeFasta("debug.fa", aligned_seqs)
+                            input(this_score)
                         # if "AA3_2|BAV12991.1|GCA_964656825|NODE_63467|-3|1" == prev_node.header and node.header == "AA3_2|ALC48838.1|GCA_964656825|NODE_63463&&63464&&63465&&63466|-2|1":
                         #     # print(total_orphan_bp, candidates["Prev"][2].replace("-","")[-1], candidates["Node"][2].replace("-","")[0], candidates["Prev"][2].replace("-","")[-1] == candidates["Node"][2].replace("-","")[0])
                         #     print(changes_made.get(prev_node.header, 0))
@@ -846,7 +848,7 @@ def main(args, sub_dir):
 
     head_to_seq = get_head_to_seq(nt_db)
 
-    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta]# and fasta.split(".")[0] == "AA3_2"]
+    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta and fasta.split(".")[0] == "PL31"]
     log_path = Path(output_folder, "excise_regions.txt")
     scan_log_path = Path(output_folder, "gt_ag_scan.txt")
     combo_log_path = Path(output_folder, "combo_log.txt")
