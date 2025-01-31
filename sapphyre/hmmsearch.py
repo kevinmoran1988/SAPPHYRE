@@ -1,3 +1,4 @@
+from decimal import Decimal
 from time import time
 from isal import igzip
 from itertools import combinations
@@ -732,7 +733,7 @@ def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
     return [hit.uid for i, hit in enumerate(hits) if i in kicked_indices], genes_present, len(list(kicked_indices)), log, edge_log
 
 
-def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f):
+def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f, node_to_hit_evalues):
     hits = cluster.hits
     genes_present = {hit.gene: 0 for hit in hits}
     for hit in hits:
@@ -769,11 +770,15 @@ def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f):
     for hit in hits:
         viable_targets[f"{hit.node}|{hit.frame}"] = idx, most_common_query, most_common_ref
 
+    keep_threshold = Decimal("0.1") ** Decimal(30)
     if f:
-        discrepancies = [
-            (f"{hit.node}|{hit.frame}", hit.gene) for hit in hits
-            if hit.gene != most_common_query and most_common_query is not None
-        ]
+        discrepancies = []
+        
+        for hit in hits:
+            if hit.gene != most_common_query and most_common_query is not None:
+                if hit.evalue > keep_threshold or any(evalue > keep_threshold for evalue in node_to_hit_evalues[f"{hit.node}|{hit.frame}"]):
+                    discrepancies.append((f"{hit.node}|{hit.frame}", hit.gene))
+        
         if discrepancies:
             f.write("Discrepancies:\n")
             for name, query in discrepancies:
@@ -919,10 +924,12 @@ def do_folder(input_folder, args):
     cluster_corrections = 0
     if is_genome:        
         target_clusters = []
+        node_to_hit_evalues = defaultdict(list)
         for hits in header_based_results.values():
             hits.sort(key=lambda hit: hit.score, reverse=True)
             best_hits = {}
             for hit in hits:
+                node_to_hit_evalues[f"{hit.node}|{hit.frame}"].append(hit.evalue)
                 if hit.hmm_start is not None:
                     if hit.frame in best_hits:
                         if hit.score > best_hits[hit.frame].score:
@@ -978,7 +985,7 @@ def do_folder(input_folder, args):
             else:
                 # Finalize the current cluster and start a new one
                 cluster_id += 1
-                cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f))
+                cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f, node_to_hit_evalues))
                 current_cluster = Cluster(
                     hits=[hit],
                     direction='reverse' if sign == -1 else 'forward',
@@ -991,7 +998,7 @@ def do_folder(input_folder, args):
         # Finalize the last cluster if it exists
         if current_cluster:
             cluster_id += 1
-            cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f))
+            cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f, node_to_hit_evalues))
 
         if f:
             f.close()
