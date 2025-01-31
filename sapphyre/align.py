@@ -1094,7 +1094,7 @@ class Aligner:
                     start, end = find_index_pair(seq, "-")
                     ids.append(quick_rec(header, frame, seq, start, end))
                     
-                ref_coords = set()
+                reference_cluster_data = set()
                 ref_lengths = []
                 for _, seq in references:
                     start, end = find_index_pair(seq, "-")
