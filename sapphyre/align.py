@@ -1153,7 +1153,7 @@ class Aligner:
                 aa_seqs.append((header, seq))
             
             nt_seqs = []
-            for header, seq in parseFasta(nt_path):
+            for header, seq in parseFasta(nt_out):
                 if header.split("|")[3].replace("NODE_", "") in self.purge:
                     continue
                 nt_seqs.append((header, seq))
