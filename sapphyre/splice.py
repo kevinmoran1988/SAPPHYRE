@@ -898,7 +898,7 @@ def main(args, sub_dir):
     cluster_index = 1
     has_none_clusters = True
     printv(f"Done! Took {timer.differential():.2f} seconds", args.verbose)
-    exit(1)
+    return True
     for (glog,
         ghas_ambig,
         ghas_no_resolution,
