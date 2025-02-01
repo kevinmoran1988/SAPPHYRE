@@ -691,9 +691,9 @@ def log_excised_consensus(
                             this_score += ORPHAN_BONUS
                             
                         # average_score_per_column = sum(from_consensus) / data_columns
-                        if "NODE_201436&&201437" in prev_node.header and "NODE_201437_1" in node.header:
-                            writeFasta("debug.fa", aligned_seqs)
-                            input(this_score)
+                        # if "NODE_201436&&201437" in prev_node.header and "NODE_201437_1" in node.header:
+                        #     writeFasta("debug.fa", aligned_seqs)
+                        #     input(this_score)
                         # if "AA3_2|BAV12991.1|GCA_964656825|NODE_63467|-3|1" == prev_node.header and node.header == "AA3_2|ALC48838.1|GCA_964656825|NODE_63463&&63464&&63465&&63466|-2|1":
                         #     # print(total_orphan_bp, candidates["Prev"][2].replace("-","")[-1], candidates["Node"][2].replace("-","")[0], candidates["Prev"][2].replace("-","")[-1] == candidates["Node"][2].replace("-","")[0])
                         #     print(changes_made.get(prev_node.header, 0))
