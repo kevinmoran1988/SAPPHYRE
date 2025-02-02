@@ -1280,7 +1280,7 @@ def do_folder(folder, args):
                             break
                     else:
                         break
-                if letters != 2:
+                if letters != 2 and "Mitochondrial" not in line[8]:
                     purge_blacklist.add(line[8].split("Name=")[1].split(";")[0])
 
     aligner = Aligner(
