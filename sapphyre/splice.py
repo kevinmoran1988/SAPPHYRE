@@ -512,20 +512,8 @@ def log_excised_consensus(
                         else:
                             gt_position_on_prev = node_input_length - (prev_og_parent_start + (len(prev_og) - gt_pos - 1))
                             ag_position_on_node = prev_input_length - (node_og_parent_start + (len(node_og) - ag_pos - 1))
-                        
-                        # if "AA3_2|BAV12991.1|GCA_964656825|NODE_63467|-3|1" == prev_node.header and node.header == "AA3_2|ALC48838.1|GCA_964656825|NODE_63463&&63464&&63465&&63466|-2|1":
-                        #     print(original_coords[prev_start_id])
-                        #     print(prev_node.nt_sequence.replace("-",""))
-                        #     print(gt_pos)
-                        #     print(prev_node.header)
-                        #     print(prev_og)
-                        #     print(len(prev_og))
-                        #     print(gt_position_on_prev)
-                        #     print(ag_position_on_node)
-                        #     print(gt_position_on_prev > ag_position_on_node)
-                        #     input()
+
                         if gt_position_on_prev > ag_position_on_node:
-                            # print("GT > AG")
                             continue
                         
                         if node.frame > 0:
@@ -537,7 +525,6 @@ def log_excised_consensus(
                         
                         overlap = get_overlap(gt_position_on_prev, prev_start_on_og, ag_position_on_node, node_end_on_og, 1)
                         if overlap:
-                            # print("OVERLAP")
                             continue
                         
                         total_orphans = gt_orphans + ag_orphans
@@ -692,18 +679,6 @@ def log_excised_consensus(
                                 
                         if total_orphan_bp == 3 and translated_sequences["Prev"][-1] == translated_sequences["Node"][0]: # Strip gaps better as in take from prior to alignment
                             this_score += ORPHAN_BONUS
-                            
-                        # average_score_per_column = sum(from_consensus) / data_columns
-                        # if "NODE_201436&&201437" in prev_node.header and "NODE_201437_1" in node.header:
-                        #     writeFasta("debug.fa", aligned_seqs)
-                        #     input(this_score)
-                        # if "AA3_2|BAV12991.1|GCA_964656825|NODE_63467|-3|1" == prev_node.header and node.header == "AA3_2|ALC48838.1|GCA_964656825|NODE_63463&&63464&&63465&&63466|-2|1":
-                        #     # print(total_orphan_bp, candidates["Prev"][2].replace("-","")[-1], candidates["Node"][2].replace("-","")[0], candidates["Prev"][2].replace("-","")[-1] == candidates["Node"][2].replace("-","")[0])
-                        #     print(changes_made.get(prev_node.header, 0))
-                        #     writeFasta("debug.fa", aligned_seqs)
-                        #     print(prev_extensions, node_extensions)
-                        #     print(this_score, prev_node.header, node.header)
-                        #     input()
                                 
                         ranked_hits.append((this_score, candidates, orphaned_prev_kmer, orphaned_node_kmer, prev_orphan_changes, node_orphan_changes, added_aa_node))     
                         
@@ -748,11 +723,6 @@ def log_excised_consensus(
         writeFasta(raw_nt.name, nt_seqs)
         align_nt(str(aa_out), raw_nt.name, nt_out, 1, verbose, compress)
     
-    # print("Done! took {:.2f} seconds".format(time() - gene_start))
-    # print("Alignment time: {:.2f}".format(sum(alignment_times)))
-    # print("Average alignment time: {:.2f}".format(sum(alignment_times) / len(alignment_times)))
-    # print("Total alignments: {}".format(len(alignment_times)))
-    # input()
     avg = sum(alignment_times) / len(alignment_times) if alignment_times else 0
     print(gene_name, f"Done! took {time() - gene_start:.2f} seconds", f"Alignment time: {sum(alignment_times):.2f}", f"Average alignment time: {avg:.2f}", f"Total alignments: {len(alignment_times)}")
               
