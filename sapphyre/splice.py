@@ -10,6 +10,7 @@ from statistics import median
 from tempfile import NamedTemporaryFile
 from time import time
 from msgspec import Struct, json
+from .align import align_nt
 from sapphyre_tools import (
     convert_consensus,
     dumb_consensus,
@@ -121,7 +122,7 @@ def log_excised_consensus(
     aa_input_path: Path,
     nt_input_path: Path,
     output_path: Path,
-    compress_intermediates: bool,
+    compress: bool,
     excise_consensus,
     excise_minimum_ambig,
     excise_rescue_match,
@@ -181,8 +182,10 @@ def log_excised_consensus(
     references = []
     ref_consensus = defaultdict(list)
     ref_gaps = set()
+    original_headers = {}
     for header, seq in parseFasta(str(aa_in)):
         if header.endswith('.'):
+            original_headers[header.split("|")[2]] = header
             references.append((header,seq))
             start, end = find_index_pair(seq, "-")
             for i, bp in enumerate(seq[start:end], start):
@@ -728,16 +731,23 @@ def log_excised_consensus(
                     
                     formed_seqs[node.header] = node_og
             this_combinations = [((prev_i, aa_nodes[prev_i], prev_gaps), (node_i, aa_nodes[node_i], node_gaps), overlap_amount) for prev_i, node_i, overlap_amount, prev_gaps, node_gaps in best_overlapping_combaintions if not (prev_i, node_i) in already_spliced]
+    nt_seqs = []
     to_align = []
     for node in aa_nodes:
+        nt_seqs.append((node.header, node.nt_sequence))
         to_align.append((node.header, str(Seq(node.nt_sequence.replace("-","")).translate())))
     
     with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
         writeFasta(tmp_seqs.name, to_align)
         system(f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {top_ref_path} > {aln_file.name}")
-        aligned_seqs = list(parseFasta(aln_file.name, True))
+        aligned_seqs = [(original_headers.get(header, header), seq) for header, seq in parseFasta(aln_file.name, True)]
         
-    writeFasta(aa_out, aligned_seqs)
+    writeFasta(aa_out, aligned_seqs, compress)
+    
+    with NamedTemporaryFile(dir=gettempdir()) as raw_nt:
+        writeFasta(raw_nt.name, nt_seqs)
+        align_nt(str(aa_out), raw_nt.name, nt_out, 1, verbose, compress)
+    
     # print("Done! took {:.2f} seconds".format(time() - gene_start))
     # print("Alignment time: {:.2f}".format(sum(alignment_times)))
     # print("Average alignment time: {:.2f}".format(sum(alignment_times) / len(alignment_times)))
@@ -848,7 +858,7 @@ def main(args, sub_dir):
 
     head_to_seq = get_head_to_seq(nt_db)
 
-    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta and fasta.split(".")[0] == "PL31"]
+    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta]
     log_path = Path(output_folder, "excise_regions.txt")
     scan_log_path = Path(output_folder, "gt_ag_scan.txt")
     combo_log_path = Path(output_folder, "combo_log.txt")
