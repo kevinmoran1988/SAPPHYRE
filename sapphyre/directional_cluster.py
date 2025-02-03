@@ -94,7 +94,7 @@ def finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kic
             kicks.add(cluster_rec.node)
 
 
-def cluster_ids(ids, max_id_distance, max_gap, ref_coords, median_ref_length, req_seq_coverage = 0.5, forced_pairs = {}):
+def cluster_ids(ids, max_id_distance, max_gap, ref_coords, median_ref_length, req_seq_coverage = 0.5, forced_pairs = {}, high_coverage_seq = 0.66, high_overlap = 0.9):
     clusters = []
     kicks = set()
     negative_ids = sorted([id for id in ids if id.strand == "-"], key=lambda x: (x.get_first_id(), -x.start))
@@ -111,7 +111,21 @@ def cluster_ids(ids, max_id_distance, max_gap, ref_coords, median_ref_length, re
                 cluster_distance = get_min_distance(current_indices, rec.get_ids)
                 current_rec = current_cluster[-1]
                 if rec.strand == current_cluster[-1].strand:
-                    if cluster_distance <= max_id_distance:
+                    
+                    seq_coverage = len(rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
+                    # print(current_rec.header)
+                    # input(seq_coverage)
+                    if seq_coverage >= high_coverage_seq:
+                        cluster_coords = set()
+                        for rec in current_cluster:
+                            cluster_coords.update(rec.seq_data_coords)
+                            
+                        seq_cluster_overlap = len(cluster_coords.intersection(rec.seq_data_coords)) / max(len(cluster_coords), len(rec.seq_data_coords))
+                        if seq_cluster_overlap > high_overlap:
+                            passed = False
+                    
+                    
+                    elif cluster_distance <= max_id_distance:
                         cluster_overlap = get_overlap(rec.start, rec.end, current_rec.start, current_rec.end, -(max_gap)+1)
 
                         if rec.start == current_rec.start and rec.end == current_rec.end:
