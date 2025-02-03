@@ -46,9 +46,10 @@ class NODE(Struct):
     start: int
     end: int
     children: list
+    is_long_exon: bool
     
     def clone(self):
-        return NODE(self.header, self.id, self.frame, self.sequence, self.nt_sequence, self.start, self.end, self.children)
+        return NODE(self.header, self.id, self.frame, self.sequence, self.nt_sequence, self.start, self.end, self.children, self.is_long_exon)
     
 def insert_gaps(input_string, positions, offset):
     input_string = list(input_string)
@@ -195,7 +196,7 @@ def log_excised_consensus(
             continue
 
         frame = int(header.split("|")[4])
-        aa_nodes.append(NODE(header, header.split("|")[3], frame, seq, None, *find_index_pair(seq, "-"), []))
+        aa_nodes.append(NODE(header, header.split("|")[3], frame, seq, None, *find_index_pair(seq, "-"), [], False))
 
     ref_gap_percent = 0.7
     gap_set = {"-"}
@@ -207,17 +208,20 @@ def log_excised_consensus(
             ref_gaps.add(i)
 
     kicked_headers = set()
+    median_ref_length = median(ref_lengths)
+
 
     cluster_sets = [None]
     cluster_indices = [None]
     ids = []
     for node in aa_nodes:
+        if (node.end - node.start) >= median_ref_length * 0.66:
+            node.is_long_exon = True
         start, end = find_index_pair(node.sequence, "-")
         ids.append(quick_rec(node.header, node.frame, node.sequence, start, end))
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
-
-    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_size, reference_cluster_data, median(ref_lengths))
+    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_size, reference_cluster_data, median_ref_length)
 
     if clusters:
         cluster_sets = [i[0] for i in clusters]
@@ -230,8 +234,10 @@ def log_excised_consensus(
         head_to_node[node.header] = node
          
     MAX_SCORE = 10   
+    exon_overlaps = defaultdict(list)
     if cluster_sets[0] is not None:
         for cluster_i, cluster_set in enumerate(cluster_sets):
+            # print(cluster_i)
             aa_subset = [node for node in aa_nodes if node.header not in kicked_headers and node.id in cluster_set]
             for node_a, node_b in combinations(aa_subset, 2):
                 # overlap by 90%
@@ -240,7 +246,16 @@ def log_excised_consensus(
                     continue
                 
                 amount = overlap[1] - overlap[0]
-                if amount / min((node_a.end - node_a.start), (node_b.end - node_b.start)) < 0.9:
+                percent = amount / min((node_a.end - node_a.start), (node_b.end - node_b.start))
+                
+                if (node_a.is_long_exon or node_b.is_long_exon) and node_a.is_long_exon != node_b.is_long_exon:
+                    if percent > 0.8:
+                        exon = node_a if node_a.is_long_exon else node_b
+                        non_exon = node_b if node_a.is_long_exon else node_a
+                        exon_overlaps[exon.header].append(non_exon.header)
+                    continue
+                
+                if percent < 0.9:
                     continue
                     
                 node_a_motif_score = 0
@@ -259,9 +274,11 @@ def log_excised_consensus(
                     
                 if node_a_motif_score > node_b_motif_score:
                     kicked_headers.add(node_b.header)
+                    print(f"Kicking {node_b.header} due to lower motif score ({node_b_motif_score}) than {node_a.header} ({node_b_motif_score})")
                     log_output.append(f"Kicking {node_b.header} due to lower motif score ({node_b_motif_score}) than {node_a.header} ({node_b_motif_score})")
                 else:
                     kicked_headers.add(node_a.header)
+                    print(f"Kicking {node_a.header} due to lower motif score ({node_a_motif_score}) than {node_b.header} ({node_a_motif_score})")
                     log_output.append(f"Kicking {node_a.header} due to lower motif score ({node_a_motif_score}) than {node_b.header} ({node_a_motif_score})")
 
         
@@ -828,7 +845,7 @@ def main(args, sub_dir):
 
     head_to_seq = get_head_to_seq(nt_db)
 
-    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta]
+    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta and "AA3_2" in fasta]
     log_path = Path(output_folder, "excise_regions.txt")
     scan_log_path = Path(output_folder, "gt_ag_scan.txt")
     combo_log_path = Path(output_folder, "combo_log.txt")
