@@ -113,19 +113,17 @@ def cluster_ids(ids, max_id_distance, max_gap, ref_coords, median_ref_length, re
                 if rec.strand == current_cluster[-1].strand:
                     
                     seq_coverage = len(rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
-                    # print(current_rec.header)
-                    # input(seq_coverage)
+                    fail_coverage = False
                     if seq_coverage >= high_coverage_seq:
                         cluster_coords = set()
-                        for rec in current_cluster:
-                            cluster_coords.update(rec.seq_data_coords)
+                        for outer_rec in current_cluster:
+                            cluster_coords.update(outer_rec.seq_data_coords)
                             
                         seq_cluster_overlap = len(cluster_coords.intersection(rec.seq_data_coords)) / max(len(cluster_coords), len(rec.seq_data_coords))
                         if seq_cluster_overlap > high_overlap:
-                            passed = False
+                            fail_coverage = True
                     
-                    
-                    elif cluster_distance <= max_id_distance:
+                    if not fail_coverage and cluster_distance <= max_id_distance:
                         cluster_overlap = get_overlap(rec.start, rec.end, current_rec.start, current_rec.end, -(max_gap)+1)
 
                         if rec.start == current_rec.start and rec.end == current_rec.end:
@@ -152,7 +150,7 @@ def cluster_ids(ids, max_id_distance, max_gap, ref_coords, median_ref_length, re
                     rec.header in forced_pairs and current_rec.header == forced_pairs[rec.header]):
                     passed = True
                     passed_direction = current_direction
-                        
+
                 if passed:
                     current_cluster.append(rec)
                     current_indices.update(rec.get_ids)
