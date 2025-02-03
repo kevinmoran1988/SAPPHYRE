@@ -274,11 +274,11 @@ def log_excised_consensus(
                     
                 if node_a_motif_score > node_b_motif_score:
                     kicked_headers.add(node_b.header)
-                    print(f"Kicking {node_b.header} due to lower motif score ({node_b_motif_score}) than {node_a.header} ({node_b_motif_score})")
+                    # print(f"Kicking {node_b.header} due to lower motif score ({node_b_motif_score}) than {node_a.header} ({node_b_motif_score})")
                     log_output.append(f"Kicking {node_b.header} due to lower motif score ({node_b_motif_score}) than {node_a.header} ({node_b_motif_score})")
                 else:
                     kicked_headers.add(node_a.header)
-                    print(f"Kicking {node_a.header} due to lower motif score ({node_a_motif_score}) than {node_b.header} ({node_a_motif_score})")
+                    # print(f"Kicking {node_a.header} due to lower motif score ({node_a_motif_score}) than {node_b.header} ({node_a_motif_score})")
                     log_output.append(f"Kicking {node_a.header} due to lower motif score ({node_a_motif_score}) than {node_b.header} ({node_a_motif_score})")
 
         
@@ -845,7 +845,7 @@ def main(args, sub_dir):
 
     head_to_seq = get_head_to_seq(nt_db)
 
-    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta and "AA3_2" in fasta]
+    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta]
     log_path = Path(output_folder, "excise_regions.txt")
     scan_log_path = Path(output_folder, "gt_ag_scan.txt")
     combo_log_path = Path(output_folder, "combo_log.txt")
