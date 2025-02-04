@@ -1,11 +1,12 @@
 from argparse import Namespace
 from collections import Counter, defaultdict
 from decimal import Decimal
+import shutil
 from isal import igzip as isal_gzip
 from itertools import combinations, count
 from math import ceil
 from multiprocessing.pool import Pool
-from os import makedirs, path, stat, system
+from os import makedirs, path, sep, stat, system
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from msgspec import Struct, json
@@ -796,6 +797,24 @@ def get_valid_variants(df, gfm, target_to_taxon):
     # Return the valid variants and present genes
     return valid_variants, present_genes
 
+def empty_file(db, nt_db, input_folder, move_dir):
+    
+    if db:
+        db.put("getall:presentgenes", "")
+        db.flush()
+    nt_db.flush()
+    del db
+    del nt_db
+    
+    if move_dir:
+        to = path.normpath(input_folder).split(sep)
+        to.insert(1, move_dir)
+        to = sep.join(to)
+        shutil.move(input_folder, to)
+
+    return True
+
+
 def run_process(args: Namespace, input_path: str) -> bool:
     """Run the main process on the input path.
 
@@ -817,6 +836,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     # Minimum amount of hits to delegate to a process
     MINIMUM_CHUNKSIZE = 5000
     
+    move_dir = args.move_duds
     gfm = args.gene_finding_mode
     if gfm != "normal":
         print("Gene finding mode is enabled. Skipping top reference filters.")
@@ -855,8 +875,6 @@ def run_process(args: Namespace, input_path: str) -> bool:
         "diamond",
         orthoset + ".dmnd",
     )
-    print(orthoset_db_path)
-    print(not path.exists(orthoset_db_path), not path.exists(diamond_db_path))
     # Legacy db check
     if not path.exists(orthoset_db_path) or not path.exists(diamond_db_path):
         gen = False
@@ -991,13 +1009,13 @@ def run_process(args: Namespace, input_path: str) -> bool:
 
         if stat(out_path).st_size == 0:
             printv("Diamond returned zero hits.", args.verbose, 0)
-            return True
+            return empty_file(None, nt_db, input_path, move_dir)
         
         df = parse_csv(out_path)
         
         if df is None:
             printv("Diamond returned zero hits.", args.verbose, 0)
-            return True
+            return empty_file(None, nt_db, input_path, move_dir)
     else:
         printv(
             f"Found existing Diamond output. Elapsed time {time_keeper.differential():.2f}s. Calculating targets.",
@@ -1425,6 +1443,8 @@ def run_process(args: Namespace, input_path: str) -> bool:
     else:
         printv("No hits in output.", args.verbose, 0)
         db.put("getall:presentgenes", "")
+        # Move folder to dud
+        return empty_file(db, nt_db, input_path, move_dir)
     
     db.flush()
     nt_db.flush()
