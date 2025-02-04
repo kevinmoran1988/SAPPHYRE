@@ -465,11 +465,6 @@ def scrape_taxa(taxas):
 
 def generate_stats(counter_dict, codon_dict, kick_dict, taxons_present):
     taxons_present = sorted(list(taxons_present))
-    # genes_present = sorted(list(counter_dict.keys()))
-    genes_present = sorted(list(counter_dict.keys()), key=custom_sort_key)
-    this_stats = [["Organism name"] + list(genes_present) + ["Total", "Stops", "Kicks"]]
-    taxon_totals = Counter()
-    gene_totals = Counter()
     
     # Custom sorting function
     def custom_sort_key(column_name):
@@ -480,6 +475,12 @@ def generate_stats(counter_dict, codon_dict, kick_dict, taxons_present):
             subset = int(match.group(3)[1:]) if match.group(3) else -1  # Parent comes before subsets
             return (letters, number, subset)
         return (column_name, float('inf'), -1)
+    
+    # genes_present = sorted(list(counter_dict.keys()))
+    genes_present = sorted(list(counter_dict.keys()), key=custom_sort_key)
+    this_stats = [["Organism name"] + list(genes_present) + ["Total", "Stops", "Kicks"]]
+    taxon_totals = Counter()
+    gene_totals = Counter()
     
     for taxon in taxons_present:
         this_line = [taxon]
