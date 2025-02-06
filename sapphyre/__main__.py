@@ -132,6 +132,13 @@ def diamond_args(par):
         help="Alignment method. {DEFAULT: famsa}",
     )
     par.add_argument(
+        "-md",
+        "--move_duds",
+        type=str,
+        default="duds",
+        help="Move duds to a specified folder. Leave blank to disable move",
+    )
+    par.add_argument(
         "-ot",
         "--regen_top",
         action="store_true",
@@ -831,6 +838,7 @@ def subcmd_finalize(subparsers):
         help="Adjustable value for kick columns. Integer value of minimum base pairs {DEFAULT: 30}",
     )
     par.add_argument(
+        "-nr",
         "-no-ref",
         "--no-references",
         action="store_true",

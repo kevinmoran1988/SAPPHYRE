@@ -192,8 +192,6 @@ def rename_taxon(aa_content: list, nt_content: list, taxa_to_taxon: dict, ids_fo
                 )
 
             taxon = taxa_to_taxon[taxa]
-            # print(taxon)
-            
             if ids_for_gfm is not None:
                 id, isoform = ids_for_gfm.get(aa_header, ('ERROR', False))
                 add_isoform = f"_Isoform{isoform}" if isoform else ""
@@ -624,6 +622,7 @@ def process_folder(args, input_path):
             args.gene_finding_mode == "multi",
             args.max_ambiguities if args.max_ambiguities <= 1 else args.max_ambiguities / 100,
         )
+        
         arguments.append((this_config,))
 
     if args.processes > 1:
