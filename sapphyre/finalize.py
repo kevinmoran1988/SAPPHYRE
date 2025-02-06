@@ -45,6 +45,8 @@ class GeneConfig:
     id_for_rename: dict
     is_gfm: bool
     max_ambig: float
+    prefix: str
+    suffix: str
 
 
 def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm) -> list:
@@ -161,7 +163,7 @@ def stopcodon(aa_content: list, nt_content: list, is_gfm: bool) -> tuple:
     return aa_out, nt_out
 
 
-def rename_taxon(aa_content: list, nt_content: list, taxa_to_taxon: dict, ids_for_gfm: dict, root_taxa: str) -> tuple:
+def rename_taxon(aa_content: list, nt_content: list, taxa_to_taxon: dict, ids_for_gfm: dict, root_taxa: str, prefix: str, suffix: str) -> tuple:
     new_aa_content = []
     new_nt_content = []
     aa_candidates = []
@@ -195,7 +197,9 @@ def rename_taxon(aa_content: list, nt_content: list, taxa_to_taxon: dict, ids_fo
             if ids_for_gfm is not None:
                 id, isoform = ids_for_gfm.get(aa_header, ('ERROR', False))
                 add_isoform = f"_Isoform{isoform}" if isoform else ""
-                taxon = f"{taxon}_OR{id}{add_isoform}_{gene}"
+                taxon = f"{taxon}_{prefix}{id}{add_isoform}_{gene}"
+                if suffix:
+                    taxon = f"{taxon}_{suffix}"
             
             aa_components[1] = taxon
             nt_components[1] = taxon
@@ -282,6 +286,8 @@ def clean_gene(gene_config: GeneConfig):
             gene_config.taxa_to_taxon,
             gene_config.id_for_rename,
             gene_config.root_taxa,
+            gene_config.prefix,
+            gene_config.suffix,
         )
 
     if gene_config.to_kick:
@@ -621,6 +627,8 @@ def process_folder(args, input_path):
             id_generation[gene] if id_generation is not None else None,
             args.gene_finding_mode == "multi",
             args.max_ambiguities if args.max_ambiguities <= 1 else args.max_ambiguities / 100,
+            args.prefix,
+            args.suffix,
         )
         
         arguments.append((this_config,))
