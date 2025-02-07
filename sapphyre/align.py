@@ -1347,28 +1347,28 @@ def do_folder(folder, args):
     )
         
     if args.processes > 1:
-        with Manager() as manager:
-            jobs_queue = manager.Queue()
-            results_queue = manager.Queue()
+        manager = Manager()
+        jobs_queue = manager.Queue()
+        results_queue = manager.Queue()
+        
+        for file, _ in genes:
+            gene = file.split(".")[0]
+            gene_file = path.join(aa_path, file)
+            compress_result_file = path.join(align_path, file)
+            result_file = compress_result_file.rstrip(".gz")
+            jobs_queue.put((gene_file, result_file, gene,))
             
-            for file, _ in genes:
-                gene = file.split(".")[0]
-                gene_file = path.join(aa_path, file)
-                compress_result_file = path.join(align_path, file)
-                result_file = compress_result_file.rstrip(".gz")
-                jobs_queue.put((gene_file, result_file, gene,))
-                
-            for _ in range(args.processes + 1):
-                jobs_queue.put(None)
-            
-            aligner.jobs_queue = jobs_queue
-            aligner.results_queue = results_queue
-            
-            process_indices = list(range(args.processes))
-            with Pool(args.processes) as pool:
-                pool.map(aligner.align_jobs, process_indices)
-            
-            cluster_logs = iter_queue(results_queue)
+        for _ in range(args.processes + 1):
+            jobs_queue.put(None)
+        
+        aligner.jobs_queue = jobs_queue
+        aligner.results_queue = results_queue
+        
+        process_indices = list(range(args.processes))
+        with Pool(args.processes) as pool:
+            pool.map(aligner.align_jobs, process_indices)
+        
+        cluster_logs = iter_queue(results_queue)
     else:
         cluster_logs = []
         for file, _ in genes:
