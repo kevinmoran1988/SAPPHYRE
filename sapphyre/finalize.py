@@ -10,6 +10,9 @@ from pathlib import Path
 import re
 from shutil import rmtree
 from sapphyre_tools import find_index_pair
+import pandas as pd
+from openpyxl import Workbook
+from openpyxl.styles import PatternFill
 
 import requests
 from bs4 import BeautifulSoup
@@ -467,7 +470,7 @@ def scrape_taxa(taxas):
     return json.dumps(result)
 
 
-def generate_stats(counter_dict, codon_dict, kick_dict, taxons_present):
+def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_present):
     taxons_present = sorted(list(taxons_present))
     
     # Custom sorting function
@@ -482,19 +485,19 @@ def generate_stats(counter_dict, codon_dict, kick_dict, taxons_present):
     
     # genes_present = sorted(list(counter_dict.keys()))
     genes_present = sorted(list(counter_dict.keys()), key=custom_sort_key)
-    this_stats = [["Organism name"] + list(genes_present) + ["Total", "Stops", "Kicks"]]
+    this_stats = [["Taxa Id", "Organism name"] + list(genes_present) + ["Total", "Stops", "Kicks"]]
     taxon_totals = Counter()
     gene_totals = Counter()
     
     for taxon in taxons_present:
-        this_line = [taxon]
+        this_line = [taxon_to_taxa.get(taxon,""), taxon]
         for gene in genes_present:
             this_line.append(str(counter_dict[gene][taxon]))
             taxon_totals[taxon] += counter_dict[gene][taxon]
             gene_totals[gene] += counter_dict[gene][taxon]
         this_stats.append(this_line + [str(taxon_totals[taxon]), str(codon_dict[taxon]), str(kick_dict[taxon])])
         
-    this_stats.append(["Total"] + [str(gene_totals[gene]) for gene in genes_present] + [str(sum(gene_totals.values())), str(sum(codon_dict.values())), str(sum(kick_dict.values()))])
+    this_stats.append(["", "Total"] + [str(gene_totals[gene]) for gene in genes_present] + [str(sum(gene_totals.values())), str(sum(codon_dict.values())), str(sum(kick_dict.values()))])
 
     return this_stats
 
@@ -552,6 +555,7 @@ def process_folder(args, input_path):
                 target.add(line.strip())
 
     taxa_to_taxon = {}
+    taxon_to_taxa = {}
     generate_names = False
     if args.rename or args.count:
         if args.names_csv and os.path.exists(taxa_folder.joinpath(args.names_csv)):
@@ -569,6 +573,7 @@ def process_folder(args, input_path):
                         name = parse[1]
 
                         taxa_to_taxon[id] = name
+                        taxon_to_taxa[name] = id
         else:
             printv(
                 "No Names.csv file provided. Will continue and generate blank names.csv\nWARNING: Rename and Taxa Count will not run.",
@@ -853,11 +858,54 @@ def process_folder(args, input_path):
 
                 fp.write("end;\n")
 
-    ors_stats = generate_stats(gene_recovered, gene_cluster_with_codons, gene_kicks, taxons_present)
-    
-    with open(str(processed_folder.joinpath("OrsStats.csv")), "w") as fwcsv:
-        for line in ors_stats:
-            fwcsv.write(",".join(line) + "\n") 
+    ors_stats = generate_stats(taxon_to_taxa, gene_recovered, gene_cluster_with_codons, gene_kicks, taxons_present)
+
+    # Define the file path
+    excel_path = str(processed_folder.joinpath("OrsStats.xlsx"))
+
+    # Create a new workbook and worksheet
+    wb = Workbook()
+    ws = wb.active
+
+    # Define color fills
+    colors = {
+        "red": PatternFill(start_color="F22E2E", end_color="F22E2E", fill_type="solid"),
+        "yellow": PatternFill(start_color="F2DC18", end_color="F2DC18", fill_type="solid"),
+        "green": PatternFill(start_color="51FF6B", end_color="51FF6B", fill_type="solid"),
+        "purple": PatternFill(start_color="AD30D6", end_color="AD30D6", fill_type="solid"),
+        "blue": PatternFill(start_color="2E84E6", end_color="2E84E6", fill_type="solid"),
+    }
+
+    # Write ors_stats data to the worksheet and apply formatting
+    num_rows = len(ors_stats)
+    num_cols = len(ors_stats[0]) if ors_stats else 0  # Get number of columns
+
+    for row_idx, row in enumerate(ors_stats, start=1):
+        for col_idx, value in enumerate(row, start=1):
+            cell = ws.cell(row=row_idx, column=col_idx, value=value)
+
+            # Apply conditional formatting (excluding first/last row and first two columns)
+            if 2 <= row_idx < num_rows and col_idx > 2:
+                try:
+                    value = float(value)  # Convert to float if possible
+                    if value >= 50:
+                        cell.fill = colors["red"]
+                    elif value >= 16:
+                        cell.fill = colors["yellow"]
+                    elif value >= 6:
+                        cell.fill = colors["green"]
+                    elif value >= 2:
+                        cell.fill = colors["purple"]
+                    elif value >= 1:
+                        cell.fill = colors["blue"]
+                except (ValueError, TypeError):
+                    pass  # Skip if not a number
+
+    # Save the workbook
+    wb.save(excel_path)
+    wb.close()
+
+
     
     column_stats_res.sort(key=lambda x: x[0], reverse=True)
     column_stats_res = [
