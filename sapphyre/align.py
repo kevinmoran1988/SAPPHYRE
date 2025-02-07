@@ -1145,6 +1145,7 @@ class Aligner:
             else:
                 nt_out = nt_out + ".gz"
         
+        isolate_result = []
         if self.aa_pass_path is not None: # If one path is not None then all should not be None
             aa_seqs = []
             aa_isolate = []
@@ -1181,13 +1182,16 @@ class Aligner:
                     writeFasta(path.join(self.aa_fail_path, path.basename(result_path)), aa_seqs, self.compress)
                     writeFasta(path.join(self.nt_fail_path, path.basename(nt_out)), nt_seqs, self.compress)
             if nt_isolate:
+                isolate_result = [
+                    f"{gene},{header.split('|')[2]}" for header, _ in nt_isolate
+                ]
                 writeFasta(path.join(self.isolate_aa_path, path.basename(result_path)), aa_isolate, self.compress)
                 writeFasta(path.join(self.isolate_nt_path, path.basename(nt_out)), nt_isolate, self.compress)
             
 
         if not self.is_genome:
             return
-        return (gene, f"{gene},{len(ids)},{len(clusters)},{cluster_string}")
+        return (gene, f"{gene},{len(ids)},{len(clusters)},{cluster_string}", isolate_result)
 
 
 def do_folder(folder, args):
@@ -1199,6 +1203,8 @@ def do_folder(folder, args):
     NT_FAIL_FOLDER = "coverage/fail/nt"
     AA_ISOLATE_FOLDER = "coverage/isolate/aa"
     NT_ISOLATE_FOLDER = "coverage/isolate/nt"
+    
+    ISOLATE_LOG = "coverage/isolate/isolate.csv"
     
     NT_ALIGN_FOLDER = "nt_aligned"
     ALIGN_FOLDER = "align"
@@ -1374,11 +1380,19 @@ def do_folder(folder, args):
     if args.debug:
         if any(cluster_logs):
             cluster_logs.sort(key=lambda x: x[0])
+            
+            isolate_logs = [x[2] for x in cluster_logs if x[2]]
+            
             cluster_logs = [x[1] for x in cluster_logs]
                 
             with open(path.join(folder, "align_clusters.csv"), "w") as f:
                 f.write("Gene,Seq count,Cluster count,Cluster ranges\n")
                 f.write("\n".join(cluster_logs))
+                
+            if isolate_logs:
+                with open(path.join(folder, ISOLATE_LOG), "w") as f:
+                    f.write("Gene,Taxa\n")
+                    f.write("\n".join([x for sublist in isolate_logs for x in sublist]))
 
     printv(f"Done! Took {time_keeper.differential():.2f}s overall", args.verbose, 0)
     return True
