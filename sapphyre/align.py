@@ -5,7 +5,7 @@ from multiprocessing import Manager
 import subprocess
 from math import ceil
 from multiprocessing.pool import Pool
-from os import listdir, makedirs, mkdir, path, stat, system
+from os import listdir, makedirs, mkdir, path, remove, stat, system
 from shutil import rmtree
 from statistics import median
 from subprocess import Popen, run
@@ -1204,7 +1204,8 @@ def do_folder(folder, args):
     AA_ISOLATE_FOLDER = "coverage/isolate/aa"
     NT_ISOLATE_FOLDER = "coverage/isolate/nt"
     
-    ISOLATE_LOG = "coverage/isolate/isolate.csv"
+    
+    ISOLATE_LOG = path.join(path.dirname(folder), "isolate.csv")
     
     NT_ALIGN_FOLDER = "nt_aligned"
     ALIGN_FOLDER = "align"
@@ -1390,9 +1391,13 @@ def do_folder(folder, args):
                 f.write("\n".join(cluster_logs))
                 
             if isolate_logs:
-                with open(path.join(folder, ISOLATE_LOG), "w") as f:
-                    f.write("Gene,Taxa\n")
-                    f.write("\n".join([x for sublist in isolate_logs for x in sublist]))
+                if not path.exists(ISOLATE_LOG):
+                    with open(ISOLATE_LOG, "w") as f:
+                        f.write("Gene,Taxa\n")
+                        f.write("\n".join([x for sublist in isolate_logs for x in sublist]) + "\n")
+                else:
+                    with open(ISOLATE_LOG, "a") as f:
+                        f.write("\n".join([x for sublist in isolate_logs for x in sublist]) + "\n")
 
     printv(f"Done! Took {time_keeper.differential():.2f}s overall", args.verbose, 0)
     return True
@@ -1408,7 +1413,8 @@ def main(args):
         rmtree("intermediates")
     if args.debug:
         mkdir("intermediates")
-
+    
+    remove(path.join(path.dirname(args.INPUT[0]), "isolate.csv"))
     for folder in args.INPUT:
         success = do_folder(folder, args)
         if not success:
