@@ -1378,26 +1378,27 @@ def do_folder(folder, args):
             result_file = compress_result_file.rstrip(".gz")
             cluster_logs.append(aligner.align(gene_file, result_file, gene))
 
-    if args.debug:
-        if any(cluster_logs):
-            cluster_logs.sort(key=lambda x: x[0])
-            
-            isolate_logs = [x[2] for x in cluster_logs if x[2]]
-            
+    
+    if any(cluster_logs):
+        cluster_logs.sort(key=lambda x: x[0])
+        
+        isolate_logs = [x[2] for x in cluster_logs if x[2]]
+        
+        if args.debug:
             cluster_logs = [x[1] for x in cluster_logs]
                 
             with open(path.join(folder, "align_clusters.csv"), "w") as f:
                 f.write("Gene,Seq count,Cluster count,Cluster ranges\n")
                 f.write("\n".join(cluster_logs))
-                
-            if isolate_logs:
-                if not path.exists(ISOLATE_LOG):
-                    with open(ISOLATE_LOG, "w") as f:
-                        f.write("Gene,Taxa\n")
-                        f.write("\n".join([x for sublist in isolate_logs for x in sublist]) + "\n")
-                else:
-                    with open(ISOLATE_LOG, "a") as f:
-                        f.write("\n".join([x for sublist in isolate_logs for x in sublist]) + "\n")
+            
+        if isolate_logs:
+            if not path.exists(ISOLATE_LOG):
+                with open(ISOLATE_LOG, "w") as f:
+                    f.write("Gene,Taxa\n")
+                    f.write("\n".join([x for sublist in isolate_logs for x in sublist]) + "\n")
+            else:
+                with open(ISOLATE_LOG, "a") as f:
+                    f.write("\n".join([x for sublist in isolate_logs for x in sublist]) + "\n")
 
     printv(f"Done! Took {time_keeper.differential():.2f}s overall", args.verbose, 0)
     return True
