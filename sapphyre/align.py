@@ -787,7 +787,7 @@ def read_and_convert_fasta_files(
 
 
 class Aligner:
-    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, gfm, purge):
+    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, isolate_aa_path, isolate_nt_path, gfm, non_chromosome_kick, mito_kick):
         self.string = string
         self.verbose = verbose
         self.compress = compress
@@ -804,8 +804,11 @@ class Aligner:
         self.nt_pass_path = nt_pass_path
         self.aa_fail_path = aa_fail_path
         self.nt_fail_path = nt_fail_path
+        self.isolate_aa_path = isolate_aa_path
+        self.isolate_nt_path = isolate_nt_path
         self.gfm = gfm
-        self.purge = purge
+        self.non_chromosome_kick = non_chromosome_kick
+        self.mito_kick = mito_kick
         
         self.jobs_queue = None
         self.results_queue = None
@@ -1144,17 +1147,30 @@ class Aligner:
         
         if self.aa_pass_path is not None: # If one path is not None then all should not be None
             aa_seqs = []
+            aa_isolate = []
             for header, seq in parseFasta(result_path):
                 if header.endswith("."):
                     aa_seqs.append((header, seq))
+                    aa_isolate.append((header, seq))
                     continue
-                if header.split("|")[3].replace("NODE_", "") in self.purge:
+                if header.split("|")[3].replace("NODE_", "") in self.non_chromosome_kick:
+                    aa_isolate.append((header, seq))
+                    continue
+                elif header.split("|")[3].replace("NODE_", "") in self.mito_kick:
                     continue
                 aa_seqs.append((header, seq))
             
             nt_seqs = []
+            nt_isolate = []
             for header, seq in parseFasta(nt_out):
-                if header.split("|")[3].replace("NODE_", "") in self.purge:
+                if header.endswith("."):
+                    nt_seqs.append((header, seq))
+                    nt_isolate.append((header, seq))
+                    continue
+                if header.split("|")[3].replace("NODE_", "") in self.non_chromosome_kick:
+                    nt_isolate.append((header, seq))
+                    continue
+                elif header.split("|")[3].replace("NODE_", "") in self.mito_kick:
                     continue
                 nt_seqs.append((header, seq))
             if nt_seqs:
@@ -1164,6 +1180,9 @@ class Aligner:
                 else:
                     writeFasta(path.join(self.aa_fail_path, path.basename(result_path)), aa_seqs, self.compress)
                     writeFasta(path.join(self.nt_fail_path, path.basename(nt_out)), nt_seqs, self.compress)
+            if nt_isolate:
+                writeFasta(path.join(self.isolate_aa_path, path.basename(result_path)), aa_isolate, self.compress)
+                writeFasta(path.join(self.isolate_nt_path, path.basename(nt_out)), nt_isolate, self.compress)
             
 
         if not self.is_genome:
@@ -1178,6 +1197,8 @@ def do_folder(folder, args):
     NT_PSA_FOLDER = "coverage/pass/nt"
     AA_FAIL_FOLDER = "coverage/fail/aa"
     NT_FAIL_FOLDER = "coverage/fail/nt"
+    AA_ISOLATE_FOLDER = "coverage/isolate/aa"
+    NT_ISOLATE_FOLDER = "coverage/isolate/nt"
     
     NT_ALIGN_FOLDER = "nt_aligned"
     ALIGN_FOLDER = "align"
@@ -1206,22 +1227,30 @@ def do_folder(folder, args):
     nt_pass_path = path.join(folder, NT_PSA_FOLDER)
     aa_fail_path = path.join(folder, AA_FAIL_FOLDER)
     nt_fail_path = path.join(folder, NT_FAIL_FOLDER)
+    isolate_aa_path = path.join(folder, AA_ISOLATE_FOLDER)
+    isolate_nt_path = path.join(folder, NT_ISOLATE_FOLDER)
     
     rmtree(aa_pass_path, ignore_errors=True)
     rmtree(nt_pass_path, ignore_errors=True)
     rmtree(aa_fail_path, ignore_errors=True)
     rmtree(nt_fail_path, ignore_errors=True)
+    rmtree(isolate_aa_path, ignore_errors=True)
+    rmtree(isolate_nt_path, ignore_errors=True)
     
     if args.gene_finding_mode == "exonfinder":
         makedirs(aa_pass_path)
         makedirs(nt_pass_path)
         makedirs(aa_fail_path)
         makedirs(nt_fail_path)
+        makedirs(isolate_aa_path)
+        makedirs(isolate_nt_path)
     else:
         aa_pass_path = None
         nt_pass_path = None
         aa_fail_path = None
         nt_fail_path = None
+        isolate_aa_path = None
+        isolate_nt_path = None
         
     genes = [
         (gene, stat(path.join(aa_path, gene)).st_size)
@@ -1264,7 +1293,8 @@ def do_folder(folder, args):
         is_genome = is_genome == "True"
         del rocksdb_db
         
-    purge_blacklist = set()
+    non_chromosome_blacklist = set()
+    mitochondria_blacklist = set()
     if args.purge:
         coordsgff = path.join(folder, "coords", "coords.gff")
         with open(coordsgff) as f:
@@ -1280,8 +1310,10 @@ def do_folder(folder, args):
                             break
                     else:
                         break
-                if letters != 2 and "Mitochondrial" not in line[8]:
-                    purge_blacklist.add(line[8].split("Name=")[1].split(";")[0])
+                if letters != 2:
+                    non_chromosome_blacklist.add(line[8].split("Name=")[1].split(";")[0])
+                if "Mitochondrial" in line[8]:
+                    mitochondria_blacklist.add(line[8].split("Name=")[1].split(";")[0])
 
     aligner = Aligner(
         command,
@@ -1300,8 +1332,11 @@ def do_folder(folder, args):
         nt_pass_path,
         aa_fail_path,
         nt_fail_path,
+        isolate_aa_path,
+        isolate_nt_path,
         args.gene_finding_mode,
-        purge_blacklist,
+        non_chromosome_blacklist,
+        mitochondria_blacklist,
     )
         
     if args.processes > 1:
