@@ -555,7 +555,7 @@ def process_folder(args, input_path):
                 target.add(line.strip())
 
     taxa_to_taxon = {}
-    taxon_to_taxa = {}
+    names_taxon_to_taxa = {}
     generate_names = False
     if args.rename or args.count:
         if args.names_csv and os.path.exists(taxa_folder.joinpath(args.names_csv)):
@@ -573,7 +573,7 @@ def process_folder(args, input_path):
                         name = parse[1]
 
                         taxa_to_taxon[id] = name
-                        taxon_to_taxa[name] = id
+                        names_taxon_to_taxa[name] = id
         else:
             printv(
                 "No Names.csv file provided. Will continue and generate blank names.csv\nWARNING: Rename and Taxa Count will not run.",
@@ -858,7 +858,7 @@ def process_folder(args, input_path):
 
                 fp.write("end;\n")
 
-    ors_stats = generate_stats(taxon_to_taxa, gene_recovered, gene_cluster_with_codons, gene_kicks, taxons_present)
+    ors_stats = generate_stats(names_taxon_to_taxa, gene_recovered, gene_cluster_with_codons, gene_kicks, taxons_present)
 
     # Define the file path
     excel_path = str(processed_folder.joinpath("OrsStats.xlsx"))
@@ -885,7 +885,7 @@ def process_folder(args, input_path):
             cell = ws.cell(row=row_idx, column=col_idx, value=value)
 
             # Apply conditional formatting (excluding first/last row and first two columns)
-            if 2 <= row_idx < num_rows and col_idx > 2:
+            if 2 <= row_idx < num_rows and 2 <= col_idx < num_cols - 3:
                 try:
                     value = float(value)  # Convert to float if possible
                     if value >= 50:
