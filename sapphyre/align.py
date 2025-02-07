@@ -1368,7 +1368,7 @@ def do_folder(folder, args):
         with Pool(args.processes) as pool:
             pool.map(aligner.align_jobs, process_indices)
         
-        cluster_logs = iter_queue(results_queue)
+        cluster_logs = list(iter_queue(results_queue))
     else:
         cluster_logs = []
         for file, _ in genes:
