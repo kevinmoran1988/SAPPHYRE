@@ -6,7 +6,7 @@ from isal import igzip as isal_gzip
 from itertools import combinations, count
 from math import ceil
 from multiprocessing.pool import Pool
-from os import makedirs, path, sep, stat, system
+from os import makedirs, path, remove, sep, stat, system
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from msgspec import Struct, json
@@ -583,6 +583,7 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_
     header_set = set()
     ref_to_seq = defaultdict(list)
     special_logic_for = {"normal", "exonfinder", "multi"}
+    out_path = path.join(top_path, gene+".aln.fa")
     if gfm in special_logic_for:
         for header, seq in source:
             header = header.split(" ", 1)[0]
@@ -627,12 +628,13 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_
             out.append((header, seq))
             
             if len(out) >= top_ref_arg_limit:
+                if path.exists(out_path):
+                    remove(out_path)
                 return gene, []
             
     if len(out) == 0:
         return gene, top_chosen
         
-    out_path = path.join(top_path, gene+".aln.fa")
     if skip_realign:
         if len(out) > 0:
             out = delete_empty_columns(out)
