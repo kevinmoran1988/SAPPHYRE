@@ -1,7 +1,8 @@
 from collections import defaultdict
-from itertools import combinations, product
+from itertools import combinations, groupby, product
 from math import ceil, floor
 from multiprocessing import Pool
+from operator import itemgetter
 from os import listdir, makedirs, path, system
 from pathlib import Path
 from shutil import move
@@ -115,6 +116,127 @@ def delete_empty_columns(records):
 
     # Create a list of the filtered sequences
     return [(header, "".join([seq[i] for i in keep_indices])) for header, seq in records]
+
+
+def remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overlap_length, EXTEND_INTRON):
+    gaps = []
+    for i, bp in enumerate(node.sequence[node.start:node.end], node.start):
+        if (bp != "-" and not i in reference_cluster_data) or bp == "*":
+            gaps.append(i)
+            
+    groups = [(id, list(map(int,map(itemgetter(1),g)))) for id, g in groupby(enumerate(gaps),lambda x:x[0]-x[1])]
+    merge_occured = True
+    while merge_occured:
+        
+        merge_occured = False
+        for i in range(len(groups)-1):
+            if groups[i] is None or groups[i+1] is None:
+                continue
+            
+            key_a, group_a = groups[i]
+            group_b = groups[i+1][1]
+            if min(group_b) - max(group_a) > 10:
+                continue
+            
+            groups[i] = (key_a, list(range(min(group_a), max(group_b))))
+            groups[i+1] = None
+            merge_occured = True
+            break
+            
+        groups = [i for i in groups if i is not None]
+        
+    nt_kmer = node.nt_sequence.replace("-","")
+    aa_kmer = node.sequence.replace("-", "")
+    groups_to_remove_on_hit = [group for _, group in groups if len(group) >= 10]
+    if groups_to_remove_on_hit:
+        og, _ = process_node(node, formed_seqs, head_to_seq, overlap_length)
+        lower_bound = og.find(nt_kmer)
+        
+        if lower_bound == -1:
+            input("Error at part 0")
+            return
+        
+        upper_bound = lower_bound + len(nt_kmer)
+        points = []
+        for group in groups_to_remove_on_hit:
+            group_unaligned = []
+            current_unaligned = 0
+            for i, aa in enumerate(node.sequence):
+                if aa != "-":
+                    current_unaligned += 1
+                if i in group:
+                    group_unaligned.append(current_unaligned)
+
+            half_len = len(group_unaligned) // 2
+            extend_intron = (half_len) + EXTEND_INTRON
+            stops_left = []
+            stops_right = []
+            middle_point = group_unaligned[half_len]
+            for i in range(max(0, middle_point - extend_intron), middle_point):
+                if aa_kmer[i] == "*":
+                    stops_left.append(i)
+                    
+            
+            for i in range(middle_point, min(middle_point + extend_intron, len(aa_kmer))):
+                if aa_kmer[i] == "*":
+                    stops_right.append(i)
+            
+            left = (min(stops_left) * 3) + lower_bound if stops_left else (middle_point * 3) + lower_bound
+            right =(max(stops_right) * 3) + lower_bound if stops_right else (middle_point * 3) + lower_bound
+            
+            points.append((left, right)) 
+
+        to_remove_final = set()
+        for min_point, max_point in points:
+            gt_positions = []
+            ag_positions = []
+            
+            for i in range(lower_bound, min_point):
+                if og[i: i + 2] == "GT":
+                    gt_positions.append(i)
+            
+            for i in range(max_point, upper_bound):
+                if og[i: i + 2] == "AG":
+                    ag_positions.append(i)
+                    
+            gt_positions.reverse()
+                
+            for gt_coord, ag_coord in product(gt_positions, ag_positions):
+                intron = og[gt_coord:ag_coord]
+                if gt_coord >= ag_coord:
+                    continue
+                
+                if (ag_coord - gt_coord) % 3 != 0:
+                    continue
+                
+                if ag_coord - gt_coord < 30:
+                    continue
+
+                this_to_remove = set(range(gt_coord-lower_bound, ag_coord-lower_bound))
+                if this_to_remove.intersection(to_remove_final):
+                    continue
+                
+                phase = (gt_coord % 3) + 1
+                # Debug here
+                # print(f"{node.header}\n{nt_kmer}\nPhase {phase} ({intron})")
+                to_remove_final.update(this_to_remove)
+                break
+            
+        if to_remove_final:
+            nt_seq = list(nt_kmer)
+            nt_seq = [let for i, let in enumerate(nt_seq) if i not in to_remove_final]
+            nt_seq = "".join(nt_seq)
+            
+            node.nt_sequence = nt_seq
+            node.sequence = str(Seq(nt_seq).translate())
+            
+            #TODO Save this to a set and apply it later and also handle it in gff this is just bandaid
+            to_remove_on_og = {i + lower_bound for i in to_remove_final}
+            og = formed_seqs[node.header]
+            og = list(og)
+            og = [let for i, let in enumerate(og) if i not in to_remove_on_og]
+            og = "".join(og)
+            formed_seqs[node.header] = og
 
 
 def log_excised_consensus(
@@ -284,7 +406,10 @@ def log_excised_consensus(
         
     aa_nodes = [node for node in aa_nodes if node.header not in kicked_headers]
 
+
+    EXTEND_INTRON = 10
     raw_sequences = {header: seq for header, seq in parseFasta(str(nt_in)) if header not in kicked_headers}
+    formed_seqs = {}
     for node in aa_nodes:
         nt_seq = raw_sequences[node.header]
         node.nt_sequence = nt_seq
@@ -293,7 +418,6 @@ def log_excised_consensus(
     ends = {}
     gff_out = defaultdict(dict)
     gff_coords = {}
-    formed_seqs = {}
     intron_coords = defaultdict(list)
     has_exisiting_result = defaultdict(dict)
 
@@ -446,6 +570,11 @@ def log_excised_consensus(
                     
                     overlap_extend = max(0, amount) * 3
                     best_overlapping_combaintions.append((prev_i, node_i, overlap_extend, sorted(prev_gaps), sorted(node_gaps)))
+
+        #INTRON
+        
+        for _, node in aa_subset:
+            remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overlap_length, EXTEND_INTRON)
 
         changes_made = {}
         
@@ -845,7 +974,7 @@ def main(args, sub_dir):
 
     head_to_seq = get_head_to_seq(nt_db)
 
-    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta]
+    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta]# and "GH30" in fasta]
     log_path = Path(output_folder, "excise_regions.txt")
     scan_log_path = Path(output_folder, "gt_ag_scan.txt")
     combo_log_path = Path(output_folder, "combo_log.txt")
