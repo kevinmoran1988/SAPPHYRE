@@ -575,7 +575,7 @@ def cull_ref_columns(refs: list[str], gap_consensus_threshold: float, min_gap_le
     return output
 
 
-def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg_min, top_ref_arg_max, method):
+def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg_min, top_ref_arg_max, top_ref_arg_limit, method):
     out = []
     gene_path = path.join(ortho_path, gene + suffix) 
     source = list(parseFasta(gene_path, True))
@@ -625,6 +625,9 @@ def top_reference_realign(gfm, ortho_path, suffix, most_common_taxon, target_to_
             header_set.add(header)
             top_chosen.append(taxon)
             out.append((header, seq))
+            
+            if len(out) >= top_ref_arg_limit:
+                return gene, []
             
     if len(out) == 0:
         return gene, top_chosen
@@ -1091,7 +1094,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     arguments = []
     for gene in present_genes:
         arguments.append(
-            (gfm, ortho_path, suffix, most_common, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.skip_realign, args.top_ref_min, args.top_ref_max, args.align_method)
+            (gfm, ortho_path, suffix, most_common, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.skip_realign, args.top_ref_min, args.top_ref_max, args.top_ref_limit, args.align_method)
         )
     if post_threads > 1:
         top_ref_result = pool.starmap(top_reference_realign, arguments)

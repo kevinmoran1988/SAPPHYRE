@@ -193,6 +193,13 @@ def diamond_args(par):
         help="How many references are retained. We recommend lowering this number if you have a broadly sampled reference set with few closely related species. {DEFAULT: 10}",
     )
     par.add_argument(
+        "-tlimit",
+        "--top-ref-limit",
+        type=int,
+        default=500,
+        help="Kick genes which fail to reach ref minimum but have this many references. TODO {DEFAULT: 500}",
+    )
+    par.add_argument(
         "-tmin",
         "--top-ref-min",
         type=int,
