@@ -733,18 +733,18 @@ def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
     return [hit.uid for i, hit in enumerate(hits) if i in kicked_indices], genes_present, len(list(kicked_indices)), log, edge_log
 
 
-def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f):
+def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f, hit_to_genes):
     hits = cluster.hits
     genes_present = {hit.gene: 0 for hit in hits}
     for hit in hits:
         genes_present[hit.gene] += hit.score
-    most_common_query = max(genes_present, key=genes_present.get)
-    common_count = len([1 for hit in hits if hit.gene == most_common_query])
-    most_common_ref = None
+    most_common_gene = max(genes_present, key=genes_present.get)
+    common_count = len([1 for hit in hits if hit.gene == most_common_gene])
+    most_common_query = None
     kicks = []
     kicked_uids = []
     if common_count < 2:
-        most_common_query = None
+        most_common_gene = None
         for hit_a, hit_b in combinations(hits, 2):
             if hit_a.gene == hit_b.gene:
                 continue
@@ -753,7 +753,7 @@ def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f):
                 kicks.append((f"{hit_b.node}|{hit_b.frame}", hit_b.gene))
                 kicked_uids.append(hit_b.uid)
     else:
-        most_common_ref = Counter([hit.query for hit in hits if hit.gene == most_common_query]).most_common(1)[0][0]
+        most_common_query = Counter([hit.query for hit in hits if hit.gene == most_common_gene]).most_common(1)[0][0]
     if f:
         f.write(f"Cluster {idx}:\n")
         f.write("Targets, Queries, Scores, and Coordinates:\n")
@@ -765,24 +765,31 @@ def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f):
     rstart = min(cluster_ids)
     rend = max(cluster_ids) + 1
 
-    viable_ranges.append((rstart, rend, most_common_query))
-            
+    viable_ranges.append((rstart, rend, most_common_gene))
+         
+    keep_set = set()   
+    keep_threshold = Decimal("0.1") ** Decimal(10)
     for hit in hits:
-        viable_targets[f"{hit.node}|{hit.frame}"] = idx, most_common_query, most_common_ref
+        if hit.evalue <= keep_threshold and most_common_gene not in hit_to_genes[f"{hit.node}|{hit.frame}"]:
+            keep_set.add(hit.uid)
+            viable_targets[f"{hit.node}|{hit.frame}"] = idx, hit.gene, hit.query
+        else:
+            viable_targets[f"{hit.node}|{hit.frame}"] = idx, most_common_gene, most_common_query
 
-    keep_threshold = Decimal("0.1") ** Decimal(30)
+    
     if f:
         discrepancies = []
         
         for hit in hits:
-            if hit.gene != most_common_query and most_common_query is not None:
-                if hit.evalue > keep_threshold:
-                    discrepancies.append((f"{hit.node}|{hit.frame}", hit.gene))
+            if hit.gene != most_common_gene and most_common_gene is not None:
+                if hit.uid in keep_set:
+                    continue
+                discrepancies.append((f"{hit.node}|{hit.frame}", hit.gene, hit.evalue))
         
         if discrepancies:
             f.write("Discrepancies:\n")
-            for name, query in discrepancies:
-                f.write(f"  - Target Name: {name}, Query Name: {query}, Expected Query Name: {most_common_query}\n")
+            for name, query, evalue in discrepancies:
+                f.write(f"  - Target Name: {name}, Query Name: {query}, Expected Query Name: {most_common_gene}, Evalue: {evalue}\n")
         if kicks:
             f.write("Kicked Hits:\n")
             for name, query in kicks:
@@ -924,10 +931,12 @@ def do_folder(input_folder, args):
     cluster_corrections = 0
     if is_genome:        
         target_clusters = []
+        hit_to_genes = defaultdict(set)
         for hits in header_based_results.values():
             hits.sort(key=lambda hit: hit.score, reverse=True)
             best_hits = {}
             for hit in hits:
+                hit_to_genes[f"{hit.node}|{hit.frame}"].add(hit.gene)
                 if hit.hmm_start is not None:
                     if hit.frame in best_hits:
                         if hit.score > best_hits[hit.frame].score:
@@ -983,7 +992,7 @@ def do_folder(input_folder, args):
             else:
                 # Finalize the current cluster and start a new one
                 cluster_id += 1
-                cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f))
+                cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f, hit_to_genes))
                 current_cluster = Cluster(
                     hits=[hit],
                     direction='reverse' if sign == -1 else 'forward',
@@ -996,7 +1005,7 @@ def do_folder(input_folder, args):
         # Finalize the last cluster if it exists
         if current_cluster:
             cluster_id += 1
-            cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f))
+            cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f, hit_to_genes))
 
         if f:
             f.close()
