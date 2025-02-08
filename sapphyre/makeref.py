@@ -1260,7 +1260,7 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
         for seq_record in SeqIO.parse(file, "fasta"):
             if gfm: 
                 seq = str(seq_record.seq)
-                taxon = seq_record.description.replace(" ","_").replace("|","-")
+                taxon = seq_record.description.split("|")[0].replace(" ","_")
                 gene = os.path.basename(file).split(".")[0]
                 if taxon.startswith(f"{gene}_"):
                     header = taxon
