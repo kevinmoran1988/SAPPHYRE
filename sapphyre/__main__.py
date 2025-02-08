@@ -1110,6 +1110,13 @@ def subcmd_makeref(sp):
         help="What alignment method to use. {DEFAULT: famsa}",
     )
     par.add_argument(
+        "-at",
+        "--align_threads",
+        type=int,
+        default=1,
+        help="Number of threads to use for alignment. {DEFAULT: 1}",
+    )
+    par.add_argument(
         "-s",
         "--set",
         type=str,

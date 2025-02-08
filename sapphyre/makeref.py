@@ -3,7 +3,7 @@ import os
 import sqlite3
 from collections import Counter, defaultdict, namedtuple
 from itertools import combinations, count
-from math import ceil
+from math import ceil, floor
 from multiprocessing.pool import Pool
 from pathlib import Path
 from shutil import copyfileobj, rmtree
@@ -34,6 +34,7 @@ alnArgs = namedtuple(
         "cleaned_path",
         "cleaned_nt_path",
         "align_method",
+        "align_threads",
         "overwrite",
         "verbosity",
         "do_cull",
@@ -447,6 +448,7 @@ def mine_aln(subset, genes, aligned_sequence_dict, dupes_in_genes, taxon_set, ki
 def generate_aln(
     set: Sequence_Set,
     align_method,
+    align_threads,
     overwrite,
     processes,
     verbosity,
@@ -512,6 +514,7 @@ def generate_aln(
         nt_trimmed_path.mkdir(exist_ok=True)
 
     arguments = []
+    aligner_caller_threads = floor(processes / align_threads)
     for gene, fasta in sequences.items():
         arguments.append(
             (alnArgs(
@@ -523,6 +526,7 @@ def generate_aln(
                 cleaned_path,
                 cleaned_nt_path,
                 align_method,
+                align_threads,
                 overwrite,
                 verbosity,
                 do_cull,
@@ -540,8 +544,8 @@ def generate_aln(
              fasta)
         )
 
-    if processes > 1:
-        with Pool(processes) as pool:
+    if aligner_caller_threads > 1:
+        with Pool(aligner_caller_threads) as pool:
             aligned_sequences_components = pool.starmap(aln_function, arguments)
     else:
         aligned_sequences_components = []
@@ -978,18 +982,17 @@ def aln_function(
         if not raw_fa_file.exists():
             msg = f"Raw file {raw_fa_file} does not exist"
             raise FileNotFoundError(msg)
-
         if len(list(raw_seqs)) == 1:
             writeFasta(aln_file, raw_seqs)
         elif this_args.align_method == "clustal":
             os.system(
-                f"clustalo -i '{raw_fa_file}' -o '{aln_file}' --threads=1 --force",
+                f"clustalo -i '{raw_fa_file}' -o '{aln_file}' --threads={this_args.align_threads} --force",
             )
         elif this_args.align_method == "mafft":
-            os.system(f"mafft --quiet --anysymbol --legacygappenalty --thread 1 '{raw_fa_file}' > '{aln_file}'")
+            os.system(f"mafft --quiet --anysymbol --legacygappenalty --thread {this_args.align_threads} '{raw_fa_file}' > '{aln_file}'")
         if this_args.align_method == "famsa":  
             famsa_sequences = [pyfamsa.Sequence(header.encode(),  seq.encode()) for header, seq in raw_seqs]
-            aligner = pyfamsa.Aligner(threads=1)
+            aligner = pyfamsa.Aligner(threads=this_args.align_threads)
             msa = aligner.align(famsa_sequences)
             aligned_seqs = [(sequence.id.decode(), sequence.sequence.decode()) for sequence in msa]
 
@@ -1391,6 +1394,7 @@ def main(args):
         printv("Fatal: Input file not defined or does not exist (-i)", verbosity, 0)
         return False
     align_method = args.align_method  # "clustal"
+    align_threads = args.align_threads  # 1
     nt_input = args.nt_input
     processes = args.processes  # 2
     overwrite = args.overwrite  # False
@@ -1549,6 +1553,7 @@ def main(args):
         this_set = generate_aln(
             this_set,
             align_method,
+            align_threads,
             overwrite,
             processes,
             verbosity,
