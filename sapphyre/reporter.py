@@ -797,8 +797,8 @@ class Reporter:
             else:
                 debug_fp = None
                 
-            if self.gene_finding_mode == "normal":
-                removed_introns, intron_coordinates = pairwise_sequences(this_hits, debug_fp, core_sequences)
+            # if self.gene_finding_mode == "normal":
+            #     removed_introns, intron_coordinates = pairwise_sequences(this_hits, debug_fp, core_sequences)
             
             translate_sequences(this_hits, table)
             merge_result = [(hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame) for hit in this_hits]
