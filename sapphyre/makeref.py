@@ -1053,8 +1053,13 @@ def aln_function(
     internal_result = {}
     if this_args.do_internal:
         internal_result, aligned_result = internal_cull(aligned_result, this_args.cull_internal, this_args.has_nt)
+        
+    fails = set()
+    for i, record in enumerate(aligned_result):
+        if len(record.seq) - record.seq.count("-") < 10:
+            fails.add(i)
 
-    aligned_dict = {rec.header: rec.seq for rec in aligned_result}
+    aligned_dict = {rec.header: rec.seq for i, rec in enumerate(aligned_result) if i not in fails}
 
     output = []
     nt_result = []
