@@ -120,9 +120,11 @@ def delete_empty_columns(records):
 
 def remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overlap_length, EXTEND_INTRON):
     gaps = []
+    stop_points = set()
     for i, bp in enumerate(node.sequence[node.start:node.end], node.start):
         if (bp != "-" and not i in reference_cluster_data) or bp == "*":
             gaps.append(i)
+            stop_points.add(i)
             
     groups = [(id, list(map(int,map(itemgetter(1),g)))) for id, g in groupby(enumerate(gaps),lambda x:x[0]-x[1])]
     merge_occured = True
@@ -147,7 +149,7 @@ def remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overla
         
     nt_kmer = node.nt_sequence.replace("-","")
     aa_kmer = node.sequence.replace("-", "")
-    groups_to_remove_on_hit = [group for _, group in groups if len(group) >= 10]
+    groups_to_remove_on_hit = [group for _, group in groups if len(group) >= 10 or set(group).intersection(stop_points)]
     if groups_to_remove_on_hit:
         og, _ = process_node(node, formed_seqs, head_to_seq, overlap_length)
         lower_bound = og.find(nt_kmer)
