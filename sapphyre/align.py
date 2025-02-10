@@ -1064,7 +1064,7 @@ class Aligner:
                         to_write.append((insertion_header, sequence))
                 to_write.append((header, sequence))
 
-            if self.is_genome:
+            if not self.second_run and self.is_genome:
                 reordered = []
                 group = defaultdict(list)
                 for header, seq in to_write:
@@ -1090,7 +1090,7 @@ class Aligner:
             if self.compress:
                 result_path += ".gz"
             
-            if debug or self.aa_pass_path is not None:
+            if not self.second_run and (debug or self.aa_pass_path is not None):
                 for i, (header, seq) in enumerate(to_write):
                     if i == 0:
                         max_gap_size = round(len(seq) * 3)
@@ -1106,7 +1106,7 @@ class Aligner:
                     for i, let in enumerate(seq[start:end], start):
                         if let != "-":
                             reference_cluster_data.add(i)
-        elif debug or self.aa_pass_path is not None:
+        elif not self.second_run and (debug or self.aa_pass_path is not None):
             ref_lengths = []
             reference_cluster_data = set()
             for i, (header, seq) in enumerate(parseFasta(result_path)):
@@ -1242,7 +1242,7 @@ def do_folder(folder, args):
     rmtree(isolate_aa_path, ignore_errors=True)
     rmtree(isolate_nt_path, ignore_errors=True)
     
-    if args.gene_finding_mode == "exonfinder":
+    if not args.second_run and args.gene_finding_mode == "exonfinder":
         makedirs(aa_pass_path)
         makedirs(nt_pass_path)
         makedirs(aa_fail_path)
