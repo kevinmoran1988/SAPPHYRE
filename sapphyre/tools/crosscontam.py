@@ -83,12 +83,12 @@ def filter_gene(gene_file, debug_path, full_data, nt_raw_input, nt_input, aa_inp
                         continue
 
                 if len(sequences[id_a]) > len(sequences[id_b]):
-                    kick_stats[taxa_a][taxa_b] += 1
+                    kick_stats[taxa_b][taxa_a] += 1
                     to_kick.add(header_b)
                     taxa_kicks[taxa_b] += 1
                     filtered_results.append(f"{header_a}\n{sequences[id_a]}\nKicked ({identity}% Identity between ({start_a}, {end_a}) and ({start_b}, {end_b}))\n{header_b}\n{sequences[id_b]}\n\n")
                 else:
-                    kick_stats[taxa_b][taxa_a] += 1
+                    kick_stats[taxa_a][taxa_b] += 1
                     to_kick.add(header_a)
                     taxa_kicks[taxa_a] += 1
                     filtered_results.append(f"{header_b}\n{sequences[id_b]}\nKicked ({identity}% Identity between ({start_b}, {end_b}) and ({start_a}, {end_a}))\n{header_a}\n{sequences[id_a]}\n\n")
@@ -164,15 +164,15 @@ def main(args):
                 all_taxa_kicks[taxa] += count
                 
             
-            for kicking_taxa, kicked_counter in kick_stats.items():
-                for kicked_taxa, count in kicked_counter.items():
-                    total_kick_stats[kicking_taxa][kicked_taxa] += count
+            for kicked_taxa, kicked_counter in kick_stats.items():
+                for kicking_taxa, count in kicked_counter.items():
+                    total_kick_stats[kicked_taxa][kicking_taxa] += count
                 
             if filtered_results:
                 outfile.write("".join(filtered_results))
              
     with open(os.path.join(input_folder, f"kick_stats.csv"), 'w') as outfile2:
-        outfile2.write("Kicking Taxa,Most Kicked Taxa,Most Kicked Count,Total Kicked Count\n")
+        outfile2.write("Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n")
         for kicking_taxa, kicked_counter in total_kick_stats.items():
             most_frequently_kicked = kicked_counter.most_common(1)[0]
             total = sum(kicked_counter.values())
