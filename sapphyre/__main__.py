@@ -1265,9 +1265,9 @@ def subcmd_cross_contam(subparser):
     parser.set_defaults(func=cross_contam, formathelp=parser.format_help)
 
 def cross_contam(args):
-    from .tools import cross_contam
+    from .tools import crosscontam
 
-    if not cross_contam.main(args):
+    if not crosscontam.main(args):
         print()
         print(args.formathelp())
         
@@ -1345,6 +1345,7 @@ def subcmd_toolset(subparser):
     subcmd_download(sub_sub_parser)
     subcmd_isoform(sub_sub_parser)
     subcmd_archive(sub_sub_parser)
+    subcmd_cross_contam(sub_sub_parser)
 
 def main():
     # Check mafft exists

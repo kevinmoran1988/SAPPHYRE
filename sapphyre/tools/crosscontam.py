@@ -1,3 +1,4 @@
+from collections import defaultdict
 from multiprocessing import Pool
 import os
 from shutil import rmtree
@@ -14,6 +15,7 @@ def filter_gene(gene_file, debug_path, full_data, nt_raw_input, nt_input, aa_inp
     filtered_results = []
     print(f"Processing {gene_file}")
     gene_path = os.path.join(nt_raw_input, gene_file)
+    kick_stats = defaultdict(Counter)
 
     with TemporaryDirectory(prefix="blastdb_") as temp_dir:
         db_path = os.path.join(temp_dir, "current_db")
@@ -33,7 +35,7 @@ def filter_gene(gene_file, debug_path, full_data, nt_raw_input, nt_input, aa_inp
             original_seq_names[str(i)] = header
 
         # Write temporary sequences
-        writeFasta(temp_seqs, sequences)
+        writeFasta(temp_seqs, sequences.items())
 
         # Run makeblastdb and blastn commands
         makeblastdb_command = [
@@ -81,10 +83,12 @@ def filter_gene(gene_file, debug_path, full_data, nt_raw_input, nt_input, aa_inp
                         continue
 
                 if len(sequences[id_a]) > len(sequences[id_b]):
+                    kick_stats[taxa_a][taxa_b] += 1
                     to_kick.add(header_b)
                     taxa_kicks[taxa_b] += 1
                     filtered_results.append(f"{header_a}\n{sequences[id_a]}\nKicked ({identity}% Identity between ({start_a}, {end_a}) and ({start_b}, {end_b}))\n{header_b}\n{sequences[id_b]}\n\n")
                 else:
+                    kick_stats[taxa_b][taxa_a] += 1
                     to_kick.add(header_a)
                     taxa_kicks[taxa_a] += 1
                     filtered_results.append(f"{header_b}\n{sequences[id_b]}\nKicked ({identity}% Identity between ({start_b}, {end_b}) and ({start_a}, {end_a}))\n{header_a}\n{sequences[id_a]}\n\n")
@@ -99,18 +103,26 @@ def filter_gene(gene_file, debug_path, full_data, nt_raw_input, nt_input, aa_inp
     aa_in_path = os.path.join(aa_input, aa_gene_file)
     writeFasta(aa_out_path, [(header, seq) for header, seq in parseFasta(aa_in_path) if header not in to_kick], compress)
 
-    return filtered_results, taxa_kicks
+    return filtered_results, taxa_kicks, kick_stats
 
 def main(args):
-    wb_full = load_workbook(args.names)
+    names_file = args.names
+    if names_file.endswith(".csv"):
+        taxonomy_data = {}
+        with open(names_file, 'r') as infile:
+            for line in infile:
+                cols = line.strip().split(",")
+                taxonomy_data[cols[0]] = cols[1]
+    else:
+        wb_full = load_workbook()
 
-    ws_full = wb_full.active
+        ws_full = wb_full.active
 
-    taxonomy_data = {}
-    for row in ws_full.iter_rows(min_row=2, values_only=True):
-        id = row[0]
-        family = row[1]
-        taxonomy_data[id] = family
+        taxonomy_data = {}
+        for row in ws_full.iter_rows(min_row=2, values_only=True):
+            id = row[0]
+            family = row[1]
+            taxonomy_data[id] = family
 
     # Define the input folder
     input_folder = args.INPUT
@@ -135,21 +147,39 @@ def main(args):
     
     if args.debug:
         debug_path = os.path.join(input_folder, "blast_debug")
-        os.makedirs(debug_path)
+        if os.path.exists(debug_path):
+            rmtree(debug_path)
+        os.makedirs(debug_path, True)
     else:
         debug_path = None
     
     with Pool(args.processes) as pool:
-        thread_results = pool.starmap(filter_gene, [(gene, debug_path, taxonomy_data, nt_raw_input, nt_input, aa_input, nt_output, aa_output) for gene in genes])
+        thread_results = pool.starmap(filter_gene, [(gene, debug_path, taxonomy_data, nt_raw_input, nt_input, aa_input, nt_output, aa_output, args.compress) for gene in genes])
 
     all_taxa_kicks = Counter()
+    total_kick_stats = defaultdict(Counter)
     with open(os.path.join(input_folder, f"99perc_similarity.txt"), 'w') as outfile:
-        for filtered_results, kick_counts in thread_results:
+        for filtered_results, kick_counts, kick_stats in thread_results:
             for taxa, count in kick_counts.items():
                 all_taxa_kicks[taxa] += count
+                
+            
+            for kicking_taxa, kicked_counter in kick_stats.items():
+                for kicked_taxa, count in kicked_counter.items():
+                    total_kick_stats[kicking_taxa][kicked_taxa] += count
+                
             if filtered_results:
                 outfile.write("".join(filtered_results))
+             
+    with open(os.path.join(input_folder, f"kick_stats.csv"), 'w') as outfile2:
+        outfile2.write("Kicking Taxa,Most Kicked Taxa,Most Kicked Count,Total Kicked Count\n")
+        for kicking_taxa, kicked_counter in total_kick_stats.items():
+            most_frequently_kicked = kicked_counter.most_common(1)[0]
+            total = sum(kicked_counter.values())
+            outfile2.write(f"{kicking_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n")
               
     with open(os.path.join(input_folder, f"99perc_kicks.txt"), 'w') as outfile:
         for taxa, count in all_taxa_kicks.most_common():
             outfile.write(f"{taxa},{count}\n")
+            
+    return True
