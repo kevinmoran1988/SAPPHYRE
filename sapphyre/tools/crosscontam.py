@@ -114,7 +114,7 @@ def main(args):
                 cols = line.strip().split(",")
                 taxonomy_data[cols[0]] = cols[1]
     else:
-        wb_full = load_workbook()
+        wb_full = load_workbook(names_file)
 
         ws_full = wb_full.active
 
