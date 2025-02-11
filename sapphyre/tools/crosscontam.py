@@ -3,28 +3,24 @@ from multiprocessing import Pool
 import os
 from shutil import rmtree
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Counter
 from openpyxl import load_workbook
 from ..utils import parseFasta, writeFasta
 
 
-def filter_gene(gene_file, debug_path, full_data, nt_raw_input, nt_input, aa_input, nt_output, aa_output, compress):
+def filter_gene(gene_file, blast_db_path, full_data, nt_raw_input, nt_input, aa_input, nt_output, aa_output, compress):
     to_kick = set()
     taxa_kicks = Counter()
     filtered_results = []
     print(f"Processing {gene_file}")
     gene_path = os.path.join(nt_raw_input, gene_file)
+    gene_db_path = os.path.join(blast_db_path, gene_file)
     kick_stats = defaultdict(Counter)
 
-    with TemporaryDirectory(prefix="blastdb_") as temp_dir:
-        db_path = os.path.join(temp_dir, "current_db")
-        if debug_path:
-            blast_path = os.path.join(temp_dir, f"{gene_file}_blast_results.txt")
-            temp_seqs = os.path.join(temp_dir, f"{gene_file}_current_seqs.fa")
-        else:
-            blast_path = os.path.join(temp_dir, f"{gene_file}_blast_results.txt")
-            temp_seqs = os.path.join(temp_dir, "current_seqs.fa")
+    with NamedTemporaryFile() as tmp_seqs:
+        db_path = os.path.join(gene_db_path, "current_db")
+        blast_path = os.path.join(gene_db_path, f"{gene_file}_blast_results.txt")
 
         sequences = {}
         original_seq_names = {}
@@ -34,28 +30,29 @@ def filter_gene(gene_file, debug_path, full_data, nt_raw_input, nt_input, aa_inp
             sequences[str(i)] = seq
             original_seq_names[str(i)] = header
 
-        # Write temporary sequences
-        writeFasta(temp_seqs, sequences.items())
+        if not os.path.exists(blast_path) or os.path.getsize(blast_path) == 0:
+            # Write temporary sequences
+            writeFasta(tmp_seqs.name, sequences.items())
 
-        # Run makeblastdb and blastn commands
-        makeblastdb_command = [
-            'makeblastdb',
-            '-in', temp_seqs,
-            '-dbtype', 'nucl',
-            '-out', db_path
-        ]
-        subprocess.run(makeblastdb_command, check=True, stdout=subprocess.DEVNULL)
+            # Run makeblastdb and blastn commands
+            makeblastdb_command = [
+                'makeblastdb',
+                '-in', tmp_seqs.name,
+                '-dbtype', 'nucl',
+                '-out', db_path
+            ]
+            subprocess.run(makeblastdb_command, check=True, stdout=subprocess.DEVNULL)
 
-        blastp_command = [
-            'blastn',
-            '-query', temp_seqs,
-            '-db', db_path,
-            '-out', blast_path,
-            '-outfmt', '6 qseqid sseqid pident qstart qend sstart send',
-            '-perc_identity', '99',
-            '-num_threads', '1'
-        ]
-        subprocess.run(blastp_command, check=True, stdout=subprocess.DEVNULL)
+            blastp_command = [
+                'blastn',
+                '-query', tmp_seqs.name,
+                '-db', db_path,
+                '-out', blast_path,
+                '-outfmt', '6 qseqid sseqid pident qstart qend sstart send',
+                '-perc_identity', '99',
+                '-num_threads', '1'
+            ]
+            subprocess.run(blastp_command, check=True, stdout=subprocess.DEVNULL)
 
         # Parse BLAST results
         with open(blast_path, 'r') as infile:
@@ -145,16 +142,10 @@ def main(args):
 
     genes = [i for i in os.listdir(nt_input) if i.endswith(".fa") or i.endswith(".fa.gz")]
     
-    if args.debug:
-        debug_path = os.path.join(input_folder, "blast_debug")
-        if os.path.exists(debug_path):
-            rmtree(debug_path)
-        os.makedirs(debug_path, True)
-    else:
-        debug_path = None
+    blast_db_path = os.path.join(input_folder, "blast_dbs")
     
     with Pool(args.processes) as pool:
-        thread_results = pool.starmap(filter_gene, [(gene, debug_path, taxonomy_data, nt_raw_input, nt_input, aa_input, nt_output, aa_output, args.compress) for gene in genes])
+        thread_results = pool.starmap(filter_gene, [(gene, blast_db_path, taxonomy_data, nt_raw_input, nt_input, aa_input, nt_output, aa_output, args.compress) for gene in genes])
 
     all_taxa_kicks = Counter()
     total_kick_stats = defaultdict(Counter)
