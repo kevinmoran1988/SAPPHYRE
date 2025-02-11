@@ -1438,7 +1438,20 @@ def run_process(args: Namespace, input_path: str) -> bool:
         db.put("getall:presentgenes", ",".join(present_genes))
         
         
-        nt_db.put_bytes("getall:nodetoseq", json_encoder.encode(head_to_seq))
+        if len(head_to_seq) > 500000:
+            #Batch
+            # Splitting into 500000s
+            head_to_seq = list(head_to_seq.items())
+            head_to_seq = [dict(head_to_seq[i:i + 500000]) for i in range(0, len(head_to_seq), 500000)]
+            batches = []
+            for i, batch in enumerate(head_to_seq):
+                batches.append(str(i))
+                nt_db.put_bytes(f"getall:nodetoseq:{i}", json_encoder.encode(batch))
+            nt_db.put(f"getall:filtered_batches", ",".join(batches))
+        else:
+            nt_db.put(f"getall:filtered_batches", "1")
+            nt_db.put_bytes("getall:nodetoseq:1", json_encoder.encode(head_to_seq))
+        
         del head_to_seq
 
         key = "getall:gene_dupes"

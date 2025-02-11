@@ -17,7 +17,7 @@ from msgspec import Struct, json
 from sapphyre_tools import bio_revcomp, get_overlap
 from Bio import BiopythonWarning
 from Bio.Seq import Seq
-from .utils import parseFasta, printv, gettempdir, writeFasta, iter_queue
+from .utils import parseFasta, printv, gettempdir, writeFasta, iter_queue, get_node_to_seq
 from .directional_cluster import determine_direction
 from .diamond import ReporterHit as Hit
 from .timekeeper import TimeKeeper, KeeperMode
@@ -648,22 +648,7 @@ class hmm_search:
         cluster_to_genes_recovered = {k: list(v)[0] for k, v in cluster_to_genes_recovered.items() if len(v) == 1} 
                 
         return gene, output, cluster_to_genes_recovered, new_outs, hmm_log, diamond_kicks, best_score
-
-def get_head_to_seq(nt_db):
-    """Get a dictionary of headers to sequences.
-
-    Args:
-    ----
-        nt_db (RocksDB): The NT rocksdb database.
-    Returns:
-    -------
-        dict[int, bytes]: A dictionary of headers to sequences.
-    """
-
-    head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes])
-
-    return head_to_seq
-
+    
 
 def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
     hits.sort(key=lambda hit: hit.score, reverse=True)
@@ -821,7 +806,7 @@ def do_folder(input_folder, args):
     is_full = is_genome or args.full
     gfm = args.gene_finding_mode
     if is_full:
-        seq_source = get_head_to_seq(seq_db)
+        seq_source = get_node_to_seq(seq_db)
 
     hmm_output_folder = path.join(input_folder, "hmmsearch")
     

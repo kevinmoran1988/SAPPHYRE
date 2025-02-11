@@ -4,7 +4,7 @@ from collections.abc import Generator
 from queue import Queue
 from threading import Thread
 from isal import igzip as isal_gzip
-
+from msgspec import json
 import sapphyre_tools
 from needletail import parse_fastx_file
 
@@ -123,3 +123,27 @@ def cull_columns(sequences: list[str], consensus_threshold: 0.6, min_length=6) -
     for seq in sequences:
         output.append("".join(seq[i] for i in range(len(unmasked)) if i not in mask))
     return output
+
+def get_node_to_seq(nt_db):
+    """Get a dictionary of headers to sequences.
+
+    Args:
+    ----
+        nt_db (RocksDB): The NT rocksdb database.
+    Returns:
+    -------
+        dict[int, bytes]: A dictionary of headers to sequences.
+    """
+
+    batches = nt_db.get("getall:filtered_batches")
+    if batches is None:
+        head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes])
+    else:
+        if batches == "1":
+            head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes])
+        else:
+            head_to_seq = {}
+            for batch in batches.split(","):
+                head_to_seq.update(json.decode(nt_db.get_bytes(f"getall:nodetoseq:{batch}"), type=dict[int, bytes]))
+
+    return head_to_seq

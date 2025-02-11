@@ -25,11 +25,10 @@ from sapphyre_tools import (
 )
 from Bio.Seq import Seq
 from wrap_rocks import RocksDB
-from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
 from .directional_cluster import cluster_ids, node_to_ids, quick_rec, within_distance
 
 from .timekeeper import KeeperMode, TimeKeeper
-from .utils import gettempdir, parseFasta, printv, writeFasta
+from .utils import gettempdir, parseFasta, printv, writeFasta, get_node_to_seq
 
 def make_duped_consensus(
     raw_sequences: list, threshold: float
@@ -909,21 +908,6 @@ def get_args(args, top_path, genes, head_to_seq, gene_introns, aa_input_path, nt
             top_path,
         )
     
-def get_head_to_seq(nt_db):
-    """Get a dictionary of headers to sequences.
-
-    Args:
-    ----
-        nt_db (RocksDB): The NT rocksdb database.
-    Returns:
-    -------
-        dict[int, bytes]: A dictionary of headers to sequences.
-    """
-
-    head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes])
-
-    return head_to_seq
-
 
 def main(args, sub_dir):
     timer = TimeKeeper(KeeperMode.DIRECT)
@@ -974,7 +958,7 @@ def main(args, sub_dir):
     if raw_introns:
         introns = json.decode(raw_introns, type = dict[str, dict[str, tuple[int, int, list[int]]]])
 
-    head_to_seq = get_head_to_seq(nt_db)
+    head_to_seq = get_node_to_seq(nt_db)
 
     genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta]# and "GH30" in fasta]
     log_path = Path(output_folder, "excise_regions.txt")
