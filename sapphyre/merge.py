@@ -707,8 +707,11 @@ def do_folder(folder: Path, args):
         ref_stats = []
 
     if args.second_run:
-        aa_input = Path(str(folder), "align")
-        nt_input = Path(str(folder), "nt_aligned")
+        aa_input = Path(str(folder), "aa_blasted")
+        nt_input = Path(str(folder), "nt_blasted")
+        if not aa_input.exists() or not nt_input.exists():
+            aa_input = Path(str(folder), "align")
+            nt_input = Path(str(folder), "nt_aligned")
     else:
         input_path = None
         for subfolder in ["internal", "excise", "clusters", "hmmfilter", "blosum"]:
