@@ -793,7 +793,7 @@ class Aligner:
         self.compress = compress
         self.aln_path = aln_path
         self.debug = debug
-        self.align_method = "frags" if gfm in {"multi", "exonfinder"} else align_method
+        self.align_method = "famsa" if gfm in {"multi", "exonfinder"} else align_method
         self.second_run = second_run
         self.top_folder = top_folder
         self.cluster_max_distance = cluster_max_distance
