@@ -9,7 +9,7 @@ from openpyxl import load_workbook
 from ..utils import parseFasta, writeFasta
 
 
-def filter_gene(gene_file, blast_db_path, full_data, nt_raw_input, nt_input, aa_input, nt_output, aa_output, compress):
+def filter_gene(gene_file, blast_db_path, full_data, nt_raw_input, nt_input, aa_input, aa_align_input, nt_align_input, nt_output, aa_output, compress):
     to_kick = set()
     taxa_kicks = Counter()
     filtered_results = []
@@ -90,14 +90,16 @@ def filter_gene(gene_file, blast_db_path, full_data, nt_raw_input, nt_input, aa_
                     taxa_kicks[taxa_a] += 1
                     filtered_results.append(f"{header_b}\n{sequences[id_b]}\nKicked ({identity}% Identity between ({start_b}, {end_b}) and ({start_a}, {end_a}))\n{header_a}\n{sequences[id_a]}\n\n")
 
+
     # Write filtered NT output
     nt_out_path = os.path.join(nt_output, gene_file)
-    writeFasta(nt_out_path, [(header, seq) for header, seq in parseFasta(gene_path) if header not in to_kick], compress)
+    nt_final_path = os.path.join(nt_align_input, gene_file) if os.path.exists(os.path.join(nt_align_input, gene_file)) else os.path.join(nt_input, gene_file)
+    writeFasta(nt_out_path, [(header, seq) for header, seq in parseFasta(nt_final_path) if header not in to_kick], compress)
 
     # Write filtered AA output
     aa_gene_file = gene_file.replace(".nt.", ".aa.")
     aa_out_path = os.path.join(aa_output, aa_gene_file)
-    aa_in_path = os.path.join(aa_input, aa_gene_file)
+    aa_in_path = os.path.join(aa_align_input, aa_gene_file) if os.path.exists(os.path.join(aa_align_input, aa_gene_file)) else os.path.join(aa_input, aa_gene_file)
     writeFasta(aa_out_path, [(header, seq) for header, seq in parseFasta(aa_in_path) if header not in to_kick], compress)
 
     return filtered_results, taxa_kicks, kick_stats
@@ -127,6 +129,9 @@ def main(args):
     nt_raw_input = os.path.join(input_folder, "nt")
     aa_input = os.path.join(input_folder, "aa")
     nt_input = os.path.join(input_folder, "nt")
+    
+    align_input = os.path.join(input_folder, "align")
+    nt_align_input = os.path.join(input_folder, "nt_aligned")
 
     nt_output = os.path.join(input_folder, "nt_blasted")
     aa_output = os.path.join(input_folder, "aa_blasted")
@@ -145,7 +150,7 @@ def main(args):
     blast_db_path = os.path.join(input_folder, "blast_dbs")
     
     with Pool(args.processes) as pool:
-        thread_results = pool.starmap(filter_gene, [(gene, blast_db_path, taxonomy_data, nt_raw_input, nt_input, aa_input, nt_output, aa_output, args.compress) for gene in genes])
+        thread_results = pool.starmap(filter_gene, [(gene, blast_db_path, taxonomy_data, nt_raw_input, nt_input, aa_input, align_input, nt_align_input, nt_output, aa_output, args.compress) for gene in genes])
 
     all_taxa_kicks = Counter()
     total_kick_stats = defaultdict(Counter)
