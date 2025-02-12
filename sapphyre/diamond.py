@@ -463,7 +463,7 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
     return log_result, multi_kicks, output
 
 
-def get_head_to_seq(nt_db, recipe, nodes_in_gene):
+def get_head_to_seq(nt_db, recipe, nodes_present):
     """Get a dictionary of headers to sequences.
 
     Args:
@@ -496,7 +496,7 @@ def get_head_to_seq(nt_db, recipe, nodes_in_gene):
             if end == -1:
                 break
             
-            if header in nodes_in_gene:
+            if header in nodes_present:
                 head_to_seq[header] = lines[start:end]
 
             start = end + 1  # Move to the next header
@@ -1232,14 +1232,14 @@ def run_process(args: Namespace, input_path: str) -> bool:
         
         requires_internal = defaultdict(dict)
         internal_order = []
-        nodes_in_gene = set()
+        nodes_present = set()
         for gene, hits in output.items():
             this_counter = Counter([i.node for i in hits]).most_common()
             if is_assembly_or_genome:
                 for hit in hits:
-                    nodes_in_gene.update(range(hit.node-args.cluster_max_distance, hit.node+args.cluster_max_distance+1))
+                    nodes_present.update(range(hit.node-args.cluster_max_distance, hit.node+args.cluster_max_distance+1))
             else:
-                nodes_in_gene.update(i.node for i in hits)
+                nodes_present.update(i.node for i in hits)
             if this_counter[0][1] > 1:
                 this_hits = sum(i[1] for i in this_counter if i[1] > 1)
                 this_common = {i[0] for i in this_counter if i[1] > 1}
@@ -1247,7 +1247,6 @@ def run_process(args: Namespace, input_path: str) -> bool:
                     requires_internal[gene].setdefault(hit.node, []).append(hit)
 
                 internal_order.append((gene, this_hits))
-
         internal_order.sort(key=lambda x: x[1], reverse=True)
         if post_threads > 1:
             # with Pool(post_threads) as pool:
@@ -1298,7 +1297,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
         )
         del valid_variants
 
-        head_to_seq = get_head_to_seq(nt_db, recipe, nodes_in_gene)
+        head_to_seq = get_head_to_seq(nt_db, recipe, nodes_present)
 
         cluster_out = []
         for gene, hits in output:
@@ -1436,17 +1435,26 @@ def run_process(args: Namespace, input_path: str) -> bool:
         present_genes.sort(key=lambda x: x[1], reverse=True)
         present_genes = [i[0] for i in present_genes]
         db.put("getall:presentgenes", ",".join(present_genes))
-        
-        
+
         if len(head_to_seq) > 500000:
             #Batch
             # Splitting into 500000s
             head_to_seq = list(head_to_seq.items())
-            head_to_seq = [dict(head_to_seq[i:i + 500000]) for i in range(0, len(head_to_seq), 500000)]
             batches = []
-            for i, batch in enumerate(head_to_seq):
-                batches.append(str(i))
-                nt_db.put_bytes(f"getall:nodetoseq:{i}", json_encoder.encode(batch))
+            current_count = 0
+            current_head = {}
+            for head, seq in head_to_seq:
+                current_count += 1
+                current_head[head] = seq
+                if current_count >= 500000:
+                    nt_db.put_bytes(f"getall:nodetoseq:{len(batches)}", json_encoder.encode(current_head))
+                    batches.append(str(len(batches)))
+                    current_count = 0
+                    current_head = {}
+            if current_head:
+                nt_db.put_bytes(f"getall:nodetoseq:{len(batches)}", json_encoder.encode(current_head))
+                batches.append(str(len(batches)))
+                    
             nt_db.put(f"getall:filtered_batches", ",".join(batches))
         else:
             nt_db.put(f"getall:filtered_batches", "1")

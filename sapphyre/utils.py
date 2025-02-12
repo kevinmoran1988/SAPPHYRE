@@ -140,7 +140,7 @@ def get_node_to_seq(nt_db):
         head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes])
     else:
         if batches == "1":
-            head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes])
+            head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq:1"), type=dict[int, bytes])
         else:
             head_to_seq = {}
             for batch in batches.split(","):
