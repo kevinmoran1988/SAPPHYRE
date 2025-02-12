@@ -148,7 +148,8 @@ def remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overla
         
     nt_kmer = node.nt_sequence.replace("-","")
     aa_kmer = node.sequence.replace("-", "")
-    groups_to_remove_on_hit = [group for _, group in groups if len(group) >= 10 or set(group).intersection(stop_points)]
+    groups_to_remove_on_hit = [group for _, group in groups if len(group) >= 10 or (set(group).intersection(stop_points) and len(group) >= 5)]
+
     if groups_to_remove_on_hit:
         og, _ = process_node(node, formed_seqs, head_to_seq, overlap_length)
         lower_bound = og.find(nt_kmer)
@@ -960,7 +961,7 @@ def main(args, sub_dir):
 
     head_to_seq = get_node_to_seq(nt_db)
 
-    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta]# and "GH30" in fasta]
+    genes = [fasta for fasta in listdir(aa_input_path) if ".fa" in fasta]# and "GH18" in fasta]
     log_path = Path(output_folder, "excise_regions.txt")
     scan_log_path = Path(output_folder, "gt_ag_scan.txt")
     combo_log_path = Path(output_folder, "combo_log.txt")
