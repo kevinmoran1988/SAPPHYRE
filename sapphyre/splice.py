@@ -755,9 +755,10 @@ def log_excised_consensus(
                             with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
                                 writeFasta(tmp_seqs.name, translated_sequences.items())
                                 align_start = time()
+                                trimmed_header = {header[:128]: header for header in translated_sequences.keys()}
                                 system(f"mafft --anysymbol --quiet --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {top_ref_path} > {aln_file.name}")
                                 alignment_times.append(time() - align_start)
-                                aligned_seqs = list(parseFasta(aln_file.name, True))
+                                aligned_seqs = [(trimmed_header.get(header[:128], header), seq) for header, seq in parseFasta(aln_file.name, True)]
 
                         
                         
@@ -862,8 +863,15 @@ def log_excised_consensus(
     
     with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
         writeFasta(tmp_seqs.name, to_align)
+        trimmed_header = {header[:128]: header for header, _ in to_align}
         system(f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {top_ref_path} > {aln_file.name}")
-        aligned_seqs = [(original_headers.get(header, header), seq) for header, seq in parseFasta(aln_file.name, True)]
+        raw_aligned = [(original_headers.get(header, header), seq) for header, seq in parseFasta(aln_file.name, True)]
+        aligned_seqs = []
+        for header, seq in raw_aligned:
+            if header[:128] in trimmed_header:
+                header = trimmed_header[header[:128]]
+            aligned_seqs.append((header, seq))
+            
         
     writeFasta(aa_out, aligned_seqs, compress)
     
