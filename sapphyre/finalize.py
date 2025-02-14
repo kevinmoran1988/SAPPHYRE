@@ -58,7 +58,7 @@ def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, prefix) -> list
         taxon = header.split("|")[1].lower()
         taxa = header.split("|")[2].lower()
         if is_gfm:
-            taxon = taxon.split(f"_{prefix.lower()}")[0]
+            taxon = taxon.split(prefix.lower())[0]
         if taxon not in to_kick and taxa not in to_kick:
             out.append((header, sequence))
     return out
@@ -200,7 +200,7 @@ def rename_taxon(aa_content: list, nt_content: list, taxa_to_taxon: dict, ids_fo
             if ids_for_gfm is not None:
                 id, isoform = ids_for_gfm.get(aa_header, ('ERROR', False))
                 add_isoform = f"_Isoform{isoform}" if isoform else ""
-                taxon = f"{taxon}_{prefix}{id}{add_isoform}_{gene}"
+                taxon = f"{taxon}{prefix}{id}{add_isoform}_{gene}"
                 if suffix:
                     taxon = f"{taxon}_{suffix}"
             
@@ -602,6 +602,10 @@ def process_folder(args, input_path):
                     id_counter[id] += 1
                 id_generation[gene][header] = id_counter[id], isoform_id
 
+    prefix = ""
+    if args.prefix:
+        prefix = "_" + args.prefix
+        
     arguments = []
     for aa_file in aa_folder.glob("*.fa*"):
         gene = aa_file.name.split(".")[0]
@@ -632,7 +636,7 @@ def process_folder(args, input_path):
             id_generation[gene] if id_generation is not None else None,
             args.gene_finding_mode == "multi",
             args.max_ambiguities if args.max_ambiguities <= 1 else args.max_ambiguities / 100,
-            args.prefix,
+            prefix,
             args.suffix,
         )
         
@@ -731,14 +735,14 @@ def process_folder(args, input_path):
             
         for (header, seq) in aa_content:
             taxon = header.split("|")[1]
-            taxon = taxon.split("_OR")[0]
+            taxon = taxon.split(prefix)[0] #TODO HANDLE THIS BETTER?
             taxons_present.add(taxon)
             gene_recovered[gene][taxon] += 1
             if "*" in seq:
                 gene_cluster_with_codons[taxon] += 1
                 
         for header in coverage_kicks:
-            taxon = header.split("|")[1].split("_OR")[0]
+            taxon = header.split("|")[1].split(prefix)[0] #TODO HANDLE THIS BETTER?
             gene_kicks[taxon] += 1
             
         this_lax = 0
