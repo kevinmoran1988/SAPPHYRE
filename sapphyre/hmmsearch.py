@@ -538,6 +538,8 @@ class hmm_search:
         shift_targets(self.is_full, query_template, nodes_in_gene, diamond_hits, cluster_full, fallback, hits_have_frames_already, unaligned_sequences, nt_sequences, parents, children, required_frames, self.source_seqs, bio_revcomp)
         del hits_have_frames_already
         aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa")
+        if not path.exists(aln_file):
+            aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa.gz")
         output = []
         new_outs = []
         parents_done = set()

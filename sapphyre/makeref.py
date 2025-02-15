@@ -48,6 +48,7 @@ alnArgs = namedtuple(
         "realign",
         "debug_halves",
         "skip_splice",
+        "compress",
     ],
 )
 
@@ -467,6 +468,7 @@ def generate_aln(
     kick_genes_percent,
     debug_halves,
     skip_splice,
+    compress,
 ):
     """
     Generates the .aln.fa files for each gene in the set.
@@ -540,6 +542,7 @@ def generate_aln(
                 realign,
                 debug_halves,
                 skip_splice,
+                compress,
             ),
              fasta)
         )
@@ -983,7 +986,7 @@ def aln_function(
             msg = f"Raw file {raw_fa_file} does not exist"
             raise FileNotFoundError(msg)
         if len(list(raw_seqs)) == 1:
-            writeFasta(aln_file, raw_seqs)
+            writeFasta(aln_file, raw_seqs, this_args.compress)
         elif this_args.align_method == "clustal":
             os.system(
                 f"clustalo -i '{raw_fa_file}' -o '{aln_file}' --threads={this_args.align_threads} --force",
@@ -1002,7 +1005,7 @@ def aln_function(
         header = trimmed_header_to_full[header[:127]]
         aligned_result.append((header, seq.upper()))
 
-    writeFasta(aln_file, aligned_result, False)
+    writeFasta(aln_file, aligned_result, this_args.compress)
 
     aligned_result = [aligned_record(header.split(" ")[0], seq, this_args.gene) for header, seq in aligned_result]
 
@@ -1085,9 +1088,9 @@ def aln_function(
             output.append(seq)
 
     trimmed_output = [(rec.header, rec.seq) for rec in aligned_result]
-    writeFasta(trimmed_path, trimmed_output, False)
+    writeFasta(trimmed_path, trimmed_output, this_args.compress)
     if nt_result:
-        writeFasta(nt_trimmed_path, nt_result, False)
+        writeFasta(nt_trimmed_path, nt_result, this_args.compress)
 
     FULLSEQ_DISTANCE_EXPONENT = 2.0
     HALFSEQ_DISTANCE_EXPONENT = 2.0
@@ -1173,9 +1176,9 @@ def aln_function(
     clean_file = this_args.cleaned_path.joinpath(this_args.gene + ".aln.fa")
     clean_nt_file = this_args.cleaned_nt_path.joinpath(this_args.gene + ".nt.aln.fa")
 
-    writeFasta(clean_file, [(rec.header, rec.seq) for rec in passed], False)
+    writeFasta(clean_file, [(rec.header, rec.seq) for rec in passed], this_args.compress)
     if nt_result:
-        writeFasta(clean_nt_file, nt_result, False)
+        writeFasta(clean_nt_file, nt_result, this_args.compress)
 
     log = [f"{r.header.split()[0]},{r.end-r.start},{r.fail},{r.mean},{r.all_mean},{r.gene}\n" for r in failed]
 
@@ -1577,6 +1580,7 @@ def main(args):
             args.kick_genes,
             args.debug,
             args.skip_splice,
+            args.compress,
         )
     if do_diamond:
         printv("Making Diamond DB", verbosity)

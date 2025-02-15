@@ -242,12 +242,20 @@ def remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overla
             formed_seqs[node.header] = og
 
 def profile_align(raw_seqs, ref_profile_path, method):
+    
+    ref_profile_tmp = None
+    if ref_profile_path.endswith(".gz") and method != "famsa":
+        ref_seqs = list(parseFasta(ref_profile_path, True))
+        ref_profile_tmp = NamedTemporaryFile(dir=gettempdir())
+        ref_profile_path = ref_profile_tmp.name
+        writeFasta(ref_profile_path, ref_seqs)
+    
     if method == "mafft":
         with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
             writeFasta(tmp_seqs.name, raw_seqs)
             trimmed_header = {header[:128]: header for header, _ in raw_seqs}
             system(f"mafft --anysymbol --quiet --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {ref_profile_path} > {aln_file.name}")
-            return [(trimmed_header.get(header[:128], header), seq) for header, seq in parseFasta(aln_file.name, True)]
+            out_seqs = [(trimmed_header.get(header[:128], header), seq) for header, seq in parseFasta(aln_file.name, True)]
     elif method == "clustal":
         with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_raw_seqs, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
             
@@ -260,14 +268,19 @@ def profile_align(raw_seqs, ref_profile_path, method):
                 is_profile = ""
 
             system(f"clustalo --p1 {ref_profile_path} --p2 {tmp_seqs.name} -o {aln_file.name} --threads=1 --full {is_profile} --force")
-            return list(parseFasta(aln_file.name, True))
+            out_seqs = list(parseFasta(aln_file.name, True))
     else:
         aligner = Aligner(threads=1)
         raw_seqs = [Sequence(header.encode(), seq.encode()) for header, seq in raw_seqs]
         raw_profile = aligner.align(raw_seqs)
         ref_profile = Alignment([GappedSequence(header.encode(), seq.encode()) for header, seq in parseFasta(ref_profile_path)])
         ref_alignment = aligner.align_profiles(ref_profile, raw_profile)
-        return [(aln.id.decode(), aln.sequence.decode()) for aln in ref_alignment]
+        out_seqs = [(aln.id.decode(), aln.sequence.decode()) for aln in ref_alignment]
+        del aligner
+        
+    if ref_profile_tmp:
+        del ref_profile_tmp
+    return out_seqs
 
 
 def log_excised_consensus(
@@ -540,6 +553,8 @@ def log_excised_consensus(
 
     this_combinations = True
     top_ref_path = path.join(top_path, gene_name + ".aln.fa")
+    if not path.exists(top_ref_path):
+        top_ref_path = path.join(top_path, gene_name + ".aln.fa.gz")
     already_spliced = set()
     gene_start = time()
     for cluster_i, cluster_set in enumerate(cluster_sets):
