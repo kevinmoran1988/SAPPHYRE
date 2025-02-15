@@ -395,6 +395,8 @@ def outlier_args(par):
 
     # Excise-specific arguments
     excise_args = par.add_argument_group("Excise-specific arguments")
+    excise_args.add_argument("-alm", "--align_method", choices=["clustal", "mafft", "famsa"], default="mafft",
+                             help="Alignment method for excise. {DEFAULT: mafft}")
     excise_args.add_argument("-ec", "--excise-consensus", type=float, default=0.75,
                               help="Consensus threshold for assembly and excise. {DEFAULT: 0.75}")
     excise_args.add_argument("-ead", "--excise-allowed-distance", type=int, default=0,

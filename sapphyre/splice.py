@@ -11,6 +11,7 @@ from statistics import median
 from tempfile import NamedTemporaryFile
 from time import time
 from msgspec import Struct, json
+from pyfamsa import Aligner, Alignment, GappedSequence, Sequence
 from .align import align_nt
 from sapphyre_tools import (
     convert_consensus,
@@ -240,6 +241,34 @@ def remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overla
             og = "".join(og)
             formed_seqs[node.header] = og
 
+def profile_align(raw_seqs, ref_profile_path, method):
+    if method == "mafft":
+        with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
+            writeFasta(tmp_seqs.name, raw_seqs)
+            trimmed_header = {header[:128]: header for header, _ in raw_seqs}
+            system(f"mafft --anysymbol --quiet --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {ref_profile_path} > {aln_file.name}")
+            return [(trimmed_header.get(header[:128], header), seq) for header, seq in parseFasta(aln_file.name, True)]
+    elif method == "clustal":
+        with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_raw_seqs, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
+            
+            if len(raw_seqs) > 1:
+                writeFasta(tmp_raw_seqs.name, raw_seqs)
+                system(f"clustalo -i {tmp_raw_seqs.name} -o {tmp_seqs.name} --threads=1 --force")
+                is_profile = "--is-profile"
+            else:
+                writeFasta(tmp_seqs.name, raw_seqs)
+                is_profile = ""
+
+            system(f"clustalo --p1 {ref_profile_path} --p2 {tmp_seqs.name} -o {aln_file.name} --threads=1 --full {is_profile} --force")
+            return list(parseFasta(aln_file.name, True))
+    else:
+        aligner = Aligner(threads=1)
+        raw_seqs = [Sequence(header.encode(), seq.encode()) for header, seq in raw_seqs]
+        raw_profile = aligner.align(raw_seqs)
+        ref_profile = Alignment([GappedSequence(header.encode(), seq.encode()) for header, seq in parseFasta(ref_profile_path)])
+        ref_alignment = aligner.align_profiles(ref_profile, raw_profile)
+        return [(aln.id.decode(), aln.sequence.decode()) for aln in ref_alignment]
+
 
 def log_excised_consensus(
     verbose: int,
@@ -259,6 +288,7 @@ def log_excised_consensus(
     cluster_max_distance,
     overlap_length,
     top_path,
+    align_method,
     true_cluster_threshold = 24,
 ):
     """
@@ -752,13 +782,9 @@ def log_excised_consensus(
                             node_aligned_seq = "-" * (len(aligned_seqs[0][1]) - len(node_aligned_seq)) + node_aligned_seq
                             aligned_seqs.append(("Node", node_aligned_seq))
                         else:
-                            with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
-                                writeFasta(tmp_seqs.name, translated_sequences.items())
-                                align_start = time()
-                                trimmed_header = {header[:128]: header for header in translated_sequences.keys()}
-                                system(f"mafft --anysymbol --quiet --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {top_ref_path} > {aln_file.name}")
-                                alignment_times.append(time() - align_start)
-                                aligned_seqs = [(trimmed_header.get(header[:128], header), seq) for header, seq in parseFasta(aln_file.name, True)]
+                            align_start = time()
+                            aligned_seqs = profile_align(translated_sequences.items(), top_ref_path, align_method)
+                            alignment_times.append(time() - align_start)
 
                         
                         
@@ -861,17 +887,11 @@ def log_excised_consensus(
         nt_seqs.append((node.header, node.nt_sequence))
         to_align.append((node.header, str(Seq(node.nt_sequence.replace("-","")).translate())))
     
-    with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
-        writeFasta(tmp_seqs.name, to_align)
-        trimmed_header = {header[:128]: header for header, _ in to_align}
-        system(f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {top_ref_path} > {aln_file.name}")
-        raw_aligned = [(original_headers.get(header, header), seq) for header, seq in parseFasta(aln_file.name, True)]
-        aligned_seqs = []
-        for header, seq in raw_aligned:
-            if header[:128] in trimmed_header:
-                header = trimmed_header[header[:128]]
-            aligned_seqs.append((header, seq))
-            
+    aligned_seqs = profile_align(to_align, top_ref_path, align_method)
+    aligned_seqs = [
+        (original_headers.get(header, header), seq)
+        for header, seq in aligned_seqs
+    ]
         
     writeFasta(aa_out, aligned_seqs, compress)
     
@@ -915,6 +935,7 @@ def get_args(args, top_path, genes, head_to_seq, gene_introns, aa_input_path, nt
             cluster_max_distance,
             args.overlap_length,
             top_path,
+            args.align_method,
         )
     
 
