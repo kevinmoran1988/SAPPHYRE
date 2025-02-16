@@ -110,7 +110,7 @@ class SeqDeduplicator:
         overlap_length,
         rename,
         prepared_output,
-        assembly_mode,
+        map_mode,
     ) -> None:
         self.original_coords = {}
         self.input_tags = {}
@@ -120,12 +120,11 @@ class SeqDeduplicator:
         self.file_index = 0
         self.minimum_sequence_length = minimum_sequence_length
         self.verbose = verbose
-        self.this_assembly = False
         self.is_genome = False
         self.overlap_length = overlap_length
         self.rename = rename
         self.transcript_mapped_to = defaultdict(dict)
-        self.assembly_mode = assembly_mode
+        self.map_mode = map_mode
 
     def __call__(
         self,
@@ -140,22 +139,15 @@ class SeqDeduplicator:
 
         self.original_inputs.append(str(fa_file_path))
 
-        if  self.assembly_mode:
-            self.this_assembly = True
-            self.is_genome = False
-            
-        elif not self.assembly_mode and not self.is_genome:
+        if not self.is_genome:
             try:
                 for _, seq in parseFasta(fa_file_path, True):
                     if len(seq) > CHOMP_BEGIN:
                         self.is_genome = True
-                        self.this_assembly = False
                         break
             except NeedletailError as e:
                 printv("Failed to parse {} with error:\n\t{}\n".format(fa_file_path, e), self.verbose, 0)
-                return
-
-                    
+                return       
 
         for_loop = enumerate(parseFasta(fa_file_path, True))
         if self.verbose > 1:
@@ -226,7 +218,7 @@ class SeqDeduplicator:
                 else:
                     header = raw_header.split(" ")[0]
 
-                if not self.is_genome:
+                if self.map_mode or not self.is_genome:
                     seq_hash = xxhash.xxh3_64(seq).hexdigest()
 
                     this_hash_subset = self.transcript_mapped_to[seq_len]
@@ -296,7 +288,7 @@ def map_taxa_runs(
     components,
     keep_prepared,
     skip_entropy,
-    assembly_mode,
+    map_mode,
 ):
     """
     Removes duplicate sequences, renames them and inserts them into the taxa database.
@@ -345,7 +337,7 @@ def map_taxa_runs(
         overlap_length,
         rename,
         prepared_file,
-        assembly_mode,
+        map_mode,
     )
     for fa_file_path in components:
         deduper(
@@ -360,7 +352,6 @@ def map_taxa_runs(
         prepared_file.close()
 
     fa_file_out = deduper.lines
-    this_is_assembly = deduper.this_assembly
     this_is_genome = deduper.is_genome
     original_coords = deduper.original_coords
     original_inputs = deduper.original_inputs
@@ -407,7 +398,6 @@ def map_taxa_runs(
     recipe_data = ",".join(recipe)
     nt_db.put("getall:batches", recipe_data)
 
-    nt_db.put("get:isassembly", str(this_is_assembly))
     nt_db.put("get:isgenome", str(this_is_genome))
 
     printv(
@@ -467,7 +457,7 @@ def main(args):
             components,
             args.keep_prepared,
             args.skip_entropy,
-            args.assembly or args.gene_finding_mode == 2,
+            args.gene_finding_mode == "Map",
         )
 
     printv(

@@ -66,11 +66,10 @@ FlexcullArgs = namedtuple(
         "mismatches",
         "column_cull_percent",
         "filtered_mat",
-        "is_assembly_or_genome",
+        "is_genome",
         "is_ncg",  # non coding gene
         "keep_codons",
         "blosum_max_percent",
-        "genome",
     ],
 )
 
@@ -1143,7 +1142,7 @@ def cull_reference_outliers(reference_records: list, debug: int) -> list:
 
 class Flexcull:
     def __init__(self, aa_path, nt_path, output_path, amt_matches, debug, bp, verbose, compress, gap_threshold, mismatches,
-                 column_cull_percent, filtered_mat, is_assembly_or_genome, keep_codons, blosum_max_percent, genome) -> None:
+                 column_cull_percent, filtered_mat, is_genome, keep_codons, blosum_max_percent) -> None:
         self.aa_input = aa_path
         self.nt_input = nt_path
         self.output = output_path
@@ -1156,10 +1155,9 @@ class Flexcull:
         self.mismatches = mismatches
         self.column_cull_percent = column_cull_percent
         self.filtered_mat = filtered_mat
-        self.is_assembly_or_genome = is_assembly_or_genome
+        self.is_genome = is_genome
         self.keep_codons = keep_codons
         self.blosum_max_percent = blosum_max_percent
-        self.genome = genome
         
         self.jobs_queue = None
         self.results_queue = None
@@ -1219,7 +1217,7 @@ class Flexcull:
         get_id = lambda header: header.split("|")[3].replace("NODE_","")
 
         flattened_set = set()
-        if self.genome:
+        if self.is_genome:
             ids = []
             for header, raw_sequence in candidates:
                 start, end = find_index_pair(raw_sequence, "-")
@@ -1272,7 +1270,7 @@ class Flexcull:
 
                 # If gene is not NCG and we don't want to keep codons, cull codons
                 positions_to_trim = set()
-                if not self.genome and not is_ncg and not self.keep_codons:
+                if not self.is_genome and not is_ncg and not self.keep_codons:
                     out_line, positions_to_trim, kick = cull_codons(
                         out_line,
                         cull_start,
@@ -1471,9 +1469,7 @@ def do_folder(folder, args: MainArgs, non_coding_gene: set):
 
     nt_db_path = path.join(folder, "rocksdb", "sequences", "nt")
     nt_db = RocksDB(nt_db_path)
-    dbis_assembly = nt_db.get("get:isassembly") == "True"
     dbis_genome = nt_db.get("get:isgenome") == "True"
-    is_assembly_or_genome = dbis_assembly or dbis_genome
 
     folder_check(output_path)
     file_inputs = [
@@ -1516,10 +1512,9 @@ def do_folder(folder, args: MainArgs, non_coding_gene: set):
                     args.mismatches,
                     args.column_cull,
                     filtered_mat,
-                    is_assembly_or_genome,
+                    dbis_genome,
                     args.keep_codons,
-                    args.blosum_max_percent,
-                    dbis_genome)
+                    args.blosum_max_percent)
 
     manager = None
     if args.processes > 1:

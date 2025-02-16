@@ -144,7 +144,6 @@ def get_toprefs(rocks_nt_db: RocksDB, verbose) -> list[str]:
     
     return (
         json.decode(ref_data, type=dict[str, list]),
-        rocks_nt_db.get("get:isassembly") == "True",
         rocks_nt_db.get("get:isgenome") == "True",
     )
 
@@ -225,7 +224,7 @@ def print_core_sequences(
 
 def print_unmerged_sequences(
     hits: list,
-    is_assembly_or_genome: bool,
+    is_map_reads: bool,
 ) -> tuple[dict[str, list], list[tuple[str, str]], list[tuple[str, str]]]:
     
     aa_result = []
@@ -236,7 +235,7 @@ def print_unmerged_sequences(
         aa_result.append((hit.header, hit.aa_sequence))
         nt_result.append((hit.header, hit.seq))
 
-        if is_assembly_or_genome:
+        if is_map_reads:
             header_to_score[hit.node] = max(header_to_score.get(hit.node, 0), hit.score)  
 
     return aa_result, nt_result, header_to_score
@@ -258,7 +257,6 @@ OutputArgs = namedtuple(
         "top_refs",
         "minimum_bp",
         "debug",
-        "is_assembly_or_genome",
         "is_genome",
         "table",
         "gene_finding_mode",
@@ -394,7 +392,7 @@ def check_minimum_bp(hits, minimum_bp):
     return out_hits
 
 
-def do_dupe_check(hits, header_template, is_assembly_or_genome, taxa_id):
+def do_dupe_check(hits, header_template, is_genome, taxa_id):
     base_header_template = "{}_{}"
     header_mapped_x_times = Counter()
     base_header_mapped_already = {}
@@ -406,7 +404,7 @@ def do_dupe_check(hits, header_template, is_assembly_or_genome, taxa_id):
         base_header = str(hit.node)
         hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame)
         unique_hit = None
-        if not is_assembly_or_genome:
+        if not is_genome:
             # Hash the NT sequence and the AA sequence + base header
             unique_hit = xxh3_64(base_header + hit.aa_sequence).hexdigest()
             nt_seq_hash = xxh3_64(hit.seq).hexdigest()
@@ -419,15 +417,15 @@ def do_dupe_check(hits, header_template, is_assembly_or_genome, taxa_id):
             seq_mapped_already[nt_seq_hash] = base_header
 
         # If the sequence is unique
-        if is_assembly_or_genome or unique_hit not in exact_hit_mapped_already:
+        if is_genome or unique_hit not in exact_hit_mapped_already:
             # Remove subsequence dupes from same read
             if base_header in base_header_mapped_already:
                 (
                     already_mapped_index,
                     already_mapped_hit,
                 ) = base_header_mapped_already[base_header]
-                # Dont kick if assembly
-                if not is_assembly_or_genome:
+                # Dont kick if is_genome
+                if not is_genome:
                     already_mapped_sequence = already_mapped_hit.aa_sequence
                     if len(hit.aa_sequence) > len(already_mapped_sequence):
                         if already_mapped_sequence in hit.aa_sequence:
@@ -715,7 +713,7 @@ def detect_repeat_nucleotides(hits: list[Hit], debug, verbose) -> list[Hit]:
     return hits, repeats_removed
 
 class Reporter:
-    def __init__(self, aa_out_path, debug_path, taxa_id, nt_out_path, verbose, compress, minimum_bp, debug, is_assembly_or_genome, is_genome, table, gene_finding_mode):
+    def __init__(self, aa_out_path, debug_path, taxa_id, nt_out_path, verbose, compress, minimum_bp, debug, is_genome, table, gene_finding_mode):
         self.aa_out_path = aa_out_path
         self.debug_path = debug_path
         self.taxa_id = taxa_id
@@ -724,7 +722,6 @@ class Reporter:
         self.compress = compress
         self.minimum_bp = minimum_bp
         self.debug = debug
-        self.is_assembly_or_genome = is_assembly_or_genome
         self.is_genome = is_genome
         self.table = table
         self.gene_finding_mode = gene_finding_mode
@@ -767,7 +764,7 @@ class Reporter:
         
         this_hits = check_minimum_bp(this_hits, self.minimum_bp)
             
-        this_hits, this_gene_dupes = do_dupe_check(this_hits, header_template, self.is_assembly_or_genome, self.taxa_id)
+        this_hits, this_gene_dupes = do_dupe_check(this_hits, header_template, self.is_genome, self.taxa_id)
         before_merge_count = len(this_hits)
             
         merge_log = []
@@ -806,7 +803,7 @@ class Reporter:
         # Trim and save the sequences
         aa_output, nt_output, header_to_score = print_unmerged_sequences(
             this_hits,
-            self.is_assembly_or_genome,
+            self.gene_finding_mode == "mapreads",
         )
 
         aa_output = tag(aa_output, prepare_dupes, this_gene_dupes)
@@ -895,7 +892,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         args.verbose,
     )
     
-    top_refs, is_assembly, is_genome = get_toprefs(rocky.get_rock("rocks_nt_db"), args.verbose)
+    top_refs, is_genome = get_toprefs(rocky.get_rock("rocks_nt_db"), args.verbose)
 
     mapreads = args.gene_finding_mode == "mapreads"
     transcripts_mapped_to = get_hmmresults(
@@ -943,7 +940,6 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         args.compress,
         args.minimum_bp,
         args.debug,
-        is_assembly or is_genome,
         is_genome,
         args.table,
         args.gene_finding_mode,

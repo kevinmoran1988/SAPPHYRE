@@ -72,12 +72,6 @@ def prepare_args(par):
         help="Outputs a fasta file containing unique sequences into the output taxa directory.",
     )
     par.add_argument(
-        "-asm",
-        "--assembly",
-        action="store_true",
-        help="Force tag dataset as assembly.",
-    )
-    par.add_argument(
         "-nr",
         "--no_rename",
         action="store_true",
@@ -1241,12 +1235,6 @@ def subcmd_auto(subparsers):
         type=str,
         default=None,
         help="Config file to use. If not specified, will use default configuration.",
-    )
-    par.add_argument(
-        "-asm",
-        "--assembly",
-        action="store_true",
-        help="Force prepare to tag datasets as assembly.",
     )
     par.set_defaults(func=auto, formathelp=par.format_help)
 

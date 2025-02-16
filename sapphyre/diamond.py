@@ -54,7 +54,6 @@ class ProcessingArgs(Struct, frozen=True):
     target_to_taxon: dict[str, tuple[str, str, int]]
     gene_taxons: dict[str, set[str]]
     debug: bool
-    is_assembly_or_genome: bool
     is_genome: bool
     
 class InternalArgs(Struct, frozen=True):
@@ -504,7 +503,7 @@ def get_head_to_seq(nt_db, recipe, nodes_present):
     return head_to_seq
 
 
-def count_taxa(df, gfm, genome_score_filter, is_assembly_or_genome):
+def count_taxa(df, gfm, genome_score_filter, is_genome):
     # Initialize structures
     combined_count = Counter()
     
@@ -515,7 +514,7 @@ def count_taxa(df, gfm, genome_score_filter, is_assembly_or_genome):
     # Apply score filters
     if gfm != "normal":
         filtered_df = df
-    elif is_assembly_or_genome and genome_score_filter:
+    elif is_genome and genome_score_filter:
         filtered_df = df[df["score"] > genome_score_filter]
     else:
         top_25_percent_count = int(len(df) * 0.25)
@@ -932,10 +931,8 @@ def run_process(args: Namespace, input_path: str) -> bool:
 
     nt_db = RocksDB(nt_db_path)
 
-    # Check if sequence is assembly
-    dbis_assembly = nt_db.get("get:isassembly") == "True"
+    # Check if genome
     dbis_genome = nt_db.get("get:isgenome") == "True"
-    is_assembly_or_genome = dbis_assembly or dbis_genome
 
     precise_hit_threshold = Decimal("0.1") ** Decimal(
         args.hit_evalue,
@@ -1047,7 +1044,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     print("Average score: ", df["score"].mean())
     # Average evalue
     print("Average evalue: ", df["evalue"].mean())
-    most_common = count_taxa(df, gfm, genome_score_filter, is_assembly_or_genome)
+    most_common = count_taxa(df, gfm, genome_score_filter, dbis_genome)
     
     with open(path.join(input_path, "diamond_top_ref.csv"), "w") as fp:
         fp.write("Global count\n")
@@ -1113,7 +1110,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
         f"Wrote top refs. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Processing data.",
         args.verbose,
     )
-    if not is_assembly_or_genome or not gfm == "multi":
+    if not dbis_genome or not gfm == "multi":
         df = df[df["evalue"] <= precise_hit_threshold]
     else:
         df = df[df["evalue"] <= precise_diamond_threshold]
@@ -1191,7 +1188,6 @@ def run_process(args: Namespace, input_path: str) -> bool:
                 target_to_taxon,
                 top_ref_picked,
                 args.debug,
-                is_assembly_or_genome,
                 dbis_genome,
             )
             for i, index in enumerate(indices)
@@ -1235,7 +1231,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
         nodes_present = set()
         for gene, hits in output.items():
             this_counter = Counter([i.node for i in hits]).most_common()
-            if is_assembly_or_genome:
+            if dbis_genome:
                 for hit in hits:
                     nodes_present.update(range(hit.node-args.cluster_max_distance, hit.node+args.cluster_max_distance+1))
             else:
@@ -1336,7 +1332,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
                     fp.write(line[1] + "\n")
 
 
-        if is_assembly_or_genome:
+        if dbis_genome:
             arguments = []
             for gene, hits in output:
                 arguments.append(
@@ -1360,14 +1356,14 @@ def run_process(args: Namespace, input_path: str) -> bool:
         present_genes = []
         gene_to_hit_count = {}
         for result in output:
-            if is_assembly_or_genome:
+            if dbis_genome:
                 hits, gene = result.hits, result.gene
             else:
                 gene, hits = result
 
             out = []
             for hit in hits:
-                if not is_assembly_or_genome:
+                if not dbis_genome:
                     hit = ReporterHit(
                         hit.node,
                         hit.frame,

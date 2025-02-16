@@ -8,15 +8,13 @@ from .timekeeper import KeeperMode, TimeKeeper
 from .utils import printv
 
 
-def get_genome_assembly(folder):
+def get_genome(folder):
     rocks_db_path = os.path.join(folder, "rocksdb", "sequences", "nt")
     rocksdb_db = RocksDB(str(rocks_db_path))
-    is_assembly = rocksdb_db.get("get:isassembly")
-    is_assembly = is_assembly == "True"
     is_genome = rocksdb_db.get("get:isgenome")
     is_genome = is_genome == "True"
     del rocksdb_db
-    return is_genome, is_assembly
+    return is_genome
 
 def main(argsobj):
     timer = TimeKeeper(KeeperMode.DIRECT)
@@ -34,7 +32,7 @@ def main(argsobj):
         this_args["INPUT"] = folder
         this_args = argparse.Namespace(**this_args)
         
-        is_genome, is_assembly = get_genome_assembly(folder)
+        is_genome = get_genome(folder)
         
         if argsobj.solo:
             script_name = argsobj.solo.lower()
@@ -77,7 +75,7 @@ def main(argsobj):
             if argsobj.gene_finding_mode == "map":
                 continue
 
-            if is_assembly:
+            if argsobj.gene_finding_mode == "mapreads":
                 printv("Filtering Using Hmmsearch Scores.", argsobj.verbose)
                 if not hmmfilter.main(this_args, from_folder):
                     print()
