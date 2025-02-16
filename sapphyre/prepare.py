@@ -252,6 +252,8 @@ class SeqDeduplicator:
                         this_header = append_index_template.format(header, individual_index)
                         next(individual_index)
 
+                    this_child_len = len(seq)
+                    self.original_coords[this_header] = (raw_header, start, end-1, parent_len, this_child_len - 1)
                     self.lines.append(sequence_template.format(this_header, seq))
                     if self.prepared_output is not None:
                         self.prepared_output.write(sequence_template.format(this_header, seq))
