@@ -72,7 +72,7 @@ def get_hmmresults(
     rocks_hits_db: RocksDB,
     list_of_wanted_genes: list,
     verbose,
-    is_mapreads,
+    is_mapmulti,
 ) -> dict[str, list[Hit]]:
     """Returns a dictionary of gene to corresponding hits.
 
@@ -92,7 +92,7 @@ def get_hmmresults(
 
     gene_based_results = []
     for gene in genes_to_process:
-        if is_mapreads:
+        if is_mapmulti:
             gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")
         else:
             gene_result = rocks_hits_db.get_bytes(f"gethmmhits:{gene}")
@@ -224,7 +224,7 @@ def print_core_sequences(
 
 def print_unmerged_sequences(
     hits: list,
-    # is_map_reads: bool,
+    mapmulti: bool,
 ) -> tuple[dict[str, list], list[tuple[str, str]], list[tuple[str, str]]]:
     
     aa_result = []
@@ -235,8 +235,8 @@ def print_unmerged_sequences(
         aa_result.append((hit.header, hit.aa_sequence))
         nt_result.append((hit.header, hit.seq))
 
-        # if is_map_reads:
-        #     header_to_score[hit.node] = max(header_to_score.get(hit.node, 0), hit.score)  
+        if mapmulti:
+            header_to_score[hit.node] = max(header_to_score.get(hit.node, 0), hit.score)  
 
     return aa_result, nt_result, header_to_score
 
@@ -392,7 +392,7 @@ def check_minimum_bp(hits, minimum_bp):
     return out_hits
 
 
-def do_dupe_check(hits, header_template, is_genome, taxa_id):
+def do_dupe_check(hits, header_template, is_genome, taxa_id, mapmodes):
     base_header_template = "{}_{}"
     header_mapped_x_times = Counter()
     base_header_mapped_already = {}
@@ -404,7 +404,7 @@ def do_dupe_check(hits, header_template, is_genome, taxa_id):
         base_header = str(hit.node)
         hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame)
         unique_hit = None
-        if not is_genome:
+        if not is_genome and not mapmodes:
             # Hash the NT sequence and the AA sequence + base header
             unique_hit = xxh3_64(base_header + hit.aa_sequence).hexdigest()
             nt_seq_hash = xxh3_64(hit.seq).hexdigest()
@@ -417,7 +417,7 @@ def do_dupe_check(hits, header_template, is_genome, taxa_id):
             seq_mapped_already[nt_seq_hash] = base_header
 
         # If the sequence is unique
-        if is_genome or unique_hit not in exact_hit_mapped_already:
+        if (is_genome or mapmodes) or unique_hit not in exact_hit_mapped_already:
             # Remove subsequence dupes from same read
             if base_header in base_header_mapped_already:
                 (
@@ -425,7 +425,7 @@ def do_dupe_check(hits, header_template, is_genome, taxa_id):
                     already_mapped_hit,
                 ) = base_header_mapped_already[base_header]
                 # Dont kick if is_genome
-                if not is_genome:
+                if not is_genome and not mapmodes:
                     already_mapped_sequence = already_mapped_hit.aa_sequence
                     if len(hit.aa_sequence) > len(already_mapped_sequence):
                         if already_mapped_sequence in hit.aa_sequence:
@@ -764,7 +764,7 @@ class Reporter:
         
         this_hits = check_minimum_bp(this_hits, self.minimum_bp)
             
-        this_hits, this_gene_dupes = do_dupe_check(this_hits, header_template, self.is_genome, self.taxa_id)
+        this_hits, this_gene_dupes = do_dupe_check(this_hits, header_template, self.is_genome, self.taxa_id, self.gene_finding_mode in {"map", "mapmulti"})
         before_merge_count = len(this_hits)
             
         merge_log = []
@@ -803,7 +803,7 @@ class Reporter:
         # Trim and save the sequences
         aa_output, nt_output, header_to_score = print_unmerged_sequences(
             this_hits,
-            # self.gene_finding_mode == "mapreads",
+            self.gene_finding_mode == "mapmulti",
         )
 
         aa_output = tag(aa_output, prepare_dupes, this_gene_dupes)
@@ -894,12 +894,11 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     
     top_refs, is_genome = get_toprefs(rocky.get_rock("rocks_nt_db"), args.verbose)
 
-    mapreads = args.gene_finding_mode == "mapreads"
     transcripts_mapped_to = get_hmmresults(
         rocky.get_rock("rocks_hits_db"),
         list_of_wanted_genes,
         args.verbose,
-        mapreads,
+        args.gene_finding_mode == "mapmulti",
     )
 
     printv(

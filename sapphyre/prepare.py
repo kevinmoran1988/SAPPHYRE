@@ -457,7 +457,7 @@ def main(args):
             components,
             args.keep_prepared,
             args.skip_entropy,
-            args.gene_finding_mode == "Map",
+            args.gene_finding_mode in {"map", "mapmulti"},
         )
 
     printv(

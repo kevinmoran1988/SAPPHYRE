@@ -72,7 +72,7 @@ def main(args):
 
     time = TimeKeeper(KeeperMode.DIRECT)
     for script in scripts:
-        if gfm == "map" and (script == "merge" or script == "flexcull"):
+        if gfm in {"map", "mapmulti"} and (script == "merge" or script == "flexcull"):
             continue
         elif gfm == "multi" and script == "flexcull":
             continue

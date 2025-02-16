@@ -65,7 +65,7 @@ def main(args):
                 continue
             if not taxa.is_dir():
                 continue
-            if args.gene_finding_mode == "map":
+            if args.gene_finding_mode in {"map", "mapmulti"}:
                 aa_path = Path(taxa, "outlier", "blosum", "aa")
                 nt_path = Path(taxa, "outlier", "blosum", "nt")
             else:

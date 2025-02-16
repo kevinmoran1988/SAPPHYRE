@@ -392,7 +392,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
             start = start * 3
             end = end * 3
 
-            if gfm == "map":
+            if gfm in {"map", "mapmulti"}:
                 sequence = nt_sequences[query]
                 if len(sequence) % 3 != 0:
                     sequence += ("N" * (3 - len(sequence) % 3))
