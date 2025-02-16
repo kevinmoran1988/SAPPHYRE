@@ -224,7 +224,7 @@ def print_core_sequences(
 
 def print_unmerged_sequences(
     hits: list,
-    is_map_reads: bool,
+    # is_map_reads: bool,
 ) -> tuple[dict[str, list], list[tuple[str, str]], list[tuple[str, str]]]:
     
     aa_result = []
@@ -235,8 +235,8 @@ def print_unmerged_sequences(
         aa_result.append((hit.header, hit.aa_sequence))
         nt_result.append((hit.header, hit.seq))
 
-        if is_map_reads:
-            header_to_score[hit.node] = max(header_to_score.get(hit.node, 0), hit.score)  
+        # if is_map_reads:
+        #     header_to_score[hit.node] = max(header_to_score.get(hit.node, 0), hit.score)  
 
     return aa_result, nt_result, header_to_score
 
@@ -803,7 +803,7 @@ class Reporter:
         # Trim and save the sequences
         aa_output, nt_output, header_to_score = print_unmerged_sequences(
             this_hits,
-            self.gene_finding_mode == "mapreads",
+            # self.gene_finding_mode == "mapreads",
         )
 
         aa_output = tag(aa_output, prepare_dupes, this_gene_dupes)

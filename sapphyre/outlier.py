@@ -75,13 +75,13 @@ def main(argsobj):
             if argsobj.gene_finding_mode == "map":
                 continue
 
-            if argsobj.gene_finding_mode == "mapreads":
-                printv("Filtering Using Hmmsearch Scores.", argsobj.verbose)
-                if not hmmfilter.main(this_args, from_folder):
-                    print()
-                    print(argsobj.formathelp())
-                    return
-                from_folder = "hmmfilter"    
+            # if argsobj.gene_finding_mode == "mapreads":
+            #     printv("Filtering Using Hmmsearch Scores.", argsobj.verbose)
+            #     if not hmmfilter.main(this_args, from_folder):
+            #         print()
+            #         print(argsobj.formathelp())
+            #         return
+            #     from_folder = "hmmfilter"    
 
             elif is_genome:
                 if not argsobj.gene_finding_mode in {"exonfinder", "multi"}:
