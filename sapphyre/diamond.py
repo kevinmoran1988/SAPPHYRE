@@ -929,9 +929,13 @@ def run_process(args: Namespace, input_path: str) -> bool:
 
     # Check if genome
     dbis_genome = nt_db.get("get:isgenome") == "True"
+    
+    hit_evalue_threshold = args.hit_evalue
+    if args.gene_finding_mode in {"map", "mapmulti"}:
+        hit_evalue_threshold = 40
 
     precise_hit_threshold = Decimal("0.1") ** Decimal(
-        args.hit_evalue,
+        hit_evalue_threshold,
     )
     precise_diamond_threshold = Decimal("0.1") ** Decimal(
         args.diamond_evalue,
