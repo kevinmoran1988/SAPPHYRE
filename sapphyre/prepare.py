@@ -139,7 +139,7 @@ class SeqDeduplicator:
 
         self.original_inputs.append(str(fa_file_path))
 
-        if not self.is_genome:
+        if not self.is_genome and not self.map_mode:
             try:
                 for _, seq in parseFasta(fa_file_path, True):
                     if len(seq) > CHOMP_BEGIN:
@@ -188,7 +188,7 @@ class SeqDeduplicator:
 
             current_position = 0
             n_sequences = []
-            if "N" not in parent_seq:
+            if self.map_mode or "N" not in parent_seq:
                 n_sequences.append((0, len(parent_seq)))
             else:
                 # Split the parent sequence by 'N' and process each chunk
