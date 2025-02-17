@@ -6,7 +6,7 @@ from isal import igzip as isal_gzip
 from itertools import combinations, count
 from math import ceil
 from multiprocessing.pool import Pool
-from os import makedirs, path, remove, sep, stat, system
+from os import listdir, makedirs, path, remove, sep, stat, system
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from msgspec import Struct, json
@@ -577,7 +577,11 @@ def cull_ref_columns(refs: list[str], gap_consensus_threshold: float, min_gap_le
 def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg_min, top_ref_arg_max, top_ref_arg_limit, method):
     out = []
     gene_path = path.join(ortho_path, gene + suffix) 
+    if not path.exists(gene_path):
+        gene_path = gene_path + ".gz"
+        
     source = list(parseFasta(gene_path, True))
+    
     top_chosen = []
     header_set = set()
     ref_to_seq = defaultdict(list)
@@ -605,7 +609,6 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
                 continue
             
             for header, seq in this_seqs:
-                header_set.add(header)
                 top_chosen.append(taxon)
                 out.append((header, seq))
             current_count += 1
@@ -622,7 +625,6 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
                 continue
             if not skip_realign:
                 seq = seq.replace("-", "")
-            header_set.add(header)
             top_chosen.append(taxon)
             out.append((header, seq))
             
@@ -630,7 +632,9 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
                 if path.exists(out_path):
                     remove(out_path)
                 return gene, []
-            
+          
+    header_set = set(header for header, _ in out)
+          
     if len(out) == 0:
         return gene, top_chosen
         
@@ -640,13 +644,22 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
             
             writeFasta(out_path, out, compress)
         return gene, top_chosen
+    
     if len(out) == 1:
         writeFasta(out_path, out, compress)
         return gene, top_chosen
     
     if path.exists(out_path):
         if header_set == set(header for header, _ in parseFasta(out_path, True)):
+            if compress:
+                writeFasta(out_path, out, compress)
             return gene, top_chosen
+    else:
+        compressed_path = out_path + ".gz"
+        if path.exists(compressed_path):
+            if header_set == set(header for header, _ in parseFasta(compressed_path, True)):
+                return gene, top_chosen
+            
     if method == "famsa":
         sequences = [Sequence(header.encode(),  seq.encode()) for header, seq in out]
         aligner = Aligner(threads=1)
@@ -1095,6 +1108,12 @@ def run_process(args: Namespace, input_path: str) -> bool:
         arguments.append(
             (args.compress, gfm, ortho_path, suffix, most_common, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.skip_realign, args.top_ref_min, args.top_ref_max, args.top_ref_limit, args.align_method)
         )
+      
+    # Delete any existing files that are not in the present genes  
+    for item in listdir(top_path):
+        if item.split(".", 1)[0] not in present_genes and ".aln.fa" in item:
+            remove(path.join(top_path, item))
+        
     if post_threads > 1:
         top_ref_result = pool.starmap(top_reference_realign, arguments)
     else:
