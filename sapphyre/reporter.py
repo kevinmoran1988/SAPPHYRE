@@ -72,7 +72,7 @@ def get_hmmresults(
     rocks_hits_db: RocksDB,
     list_of_wanted_genes: list,
     verbose,
-    is_mapmulti,
+    is_mapmulti_or_reads,
 ) -> dict[str, list[Hit]]:
     """Returns a dictionary of gene to corresponding hits.
 
@@ -92,7 +92,7 @@ def get_hmmresults(
 
     gene_based_results = []
     for gene in genes_to_process:
-        if is_mapmulti:
+        if is_mapmulti_or_reads:
             gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")
         else:
             gene_result = rocks_hits_db.get_bytes(f"gethmmhits:{gene}")
@@ -742,7 +742,7 @@ class Reporter:
         printv(f"Doing output for: {gene}", self.verbose, 2)
 
         # Unpack the hits
-        if self.gene_finding_mode == "mapreads":
+        if self.gene_finding_mode in {"mapreads","mapmulti"}:
             this_hits = json.decode(list_of_hits, type=list[MapHit])
         else:
             this_hits = json.decode(list_of_hits, type=list[Hit])
@@ -803,7 +803,7 @@ class Reporter:
         # Trim and save the sequences
         aa_output, nt_output, header_to_score = print_unmerged_sequences(
             this_hits,
-            self.gene_finding_mode == "mapmulti",
+            self.gene_finding_mode == "map",
         )
 
         aa_output = tag(aa_output, prepare_dupes, this_gene_dupes)
@@ -898,7 +898,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         rocky.get_rock("rocks_hits_db"),
         list_of_wanted_genes,
         args.verbose,
-        args.gene_finding_mode == "mapmulti",
+        args.gene_finding_mode in {"mapmulti","mapreads"},
     )
 
     printv(
