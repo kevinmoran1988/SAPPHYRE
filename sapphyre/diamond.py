@@ -581,7 +581,7 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
     top_chosen = []
     header_set = set()
     ref_to_seq = defaultdict(list)
-    special_logic_for = {"normal", "exonfinder", "multi"}
+    special_logic_for = {"normal", "exonfinder", "multi", "mapmulti", "mapreads"}
     out_path = path.join(top_path, gene+".aln.fa")
     if gfm in special_logic_for:
         for header, seq in source:
@@ -842,12 +842,8 @@ def run_process(args: Namespace, input_path: str) -> bool:
     
     move_dir = args.move_duds
     gfm = args.gene_finding_mode
-    if gfm != "normal":
+    if gfm not in {"normal", "map"}:
         print("Gene finding mode is enabled. Skipping top reference filters.")
-        args.genome_score_filter = 0.0
-        if gfm != "exonfinder" and gfm != "multi":
-            args.top_ref_max = -1
-            args.top_ref_min = -1
         
     json_encoder = json.Encoder()
 
