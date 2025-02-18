@@ -1048,7 +1048,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     if args.gene_finding_mode in map_modes:
         if "coverage" in df.columns:
             pre = len(df)
-            df = df[df["coverage"] >= 50]
+            df = df[df["coverage"] >= args.coverage_column_filter]
             coverage_kicks = pre - len(df)
 
     db = RocksDB(path.join(input_path, "rocksdb", "hits"))
