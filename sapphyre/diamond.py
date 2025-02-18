@@ -932,6 +932,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     )
 
     del orthoset_db
+    map_modes = {"map", "mapmulti"}
 
     printv(
         f"Got reference data. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Grabbing NT sequences",
@@ -950,7 +951,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     dbis_genome = nt_db.get("get:isgenome") == "True"
     
     hit_evalue_threshold = args.hit_evalue
-    if args.gene_finding_mode in {"map", "mapmulti"}:
+    if args.gene_finding_mode in map_modes:
         hit_evalue_threshold = 15
 
     precise_hit_threshold = Decimal("0.1") ** Decimal(
@@ -1042,6 +1043,13 @@ def run_process(args: Namespace, input_path: str) -> bool:
             f"Found existing Diamond output. Elapsed time {time_keeper.differential():.2f}s. Calculating targets.",
             args.verbose,
         )
+
+    coverage_kicks = 0
+    if args.gene_finding_mode in map_modes:
+        if "coverage" in df.columns:
+            pre = len(df)
+            df = df[df["coverage"] >= 50]
+            coverage_kicks = pre - len(df)
 
     db = RocksDB(path.join(input_path, "rocksdb", "hits"))
     output = defaultdict(list)
@@ -1433,6 +1441,11 @@ def run_process(args: Namespace, input_path: str) -> bool:
         if global_log:
             with open(path.join(input_path, "multi.log"), "w") as fp:
                 fp.write("\n".join(global_log))
+        if coverage_kicks:
+            printv(
+                f"{coverage_kicks} coverage kicks",
+                args.verbose,
+            )
         printv(
             f"{multi_kicks} multi kicks",
             args.verbose,
