@@ -173,8 +173,8 @@ class SeqDeduplicator:
                 delimiter = '|'
             else:
                 delimiter = ' '
-            raw_header = raw_header.replace("\t"," ").split(delimiter)[0]
-            self.input_tags[raw_header] = (this_chromosone, this_mitochondria, this_plasmid)
+            trimmed_header = raw_header.replace("\t"," ").split(delimiter)[0]
+            self.input_tags[trimmed_header] = (this_chromosone, this_mitochondria, this_plasmid)
             if line_index == 0 or self.is_genome:
                 requires = any(l.islower() for l in parent_seq) or requires
             if len(parent_seq) < self.minimum_sequence_length:
@@ -216,7 +216,7 @@ class SeqDeduplicator:
                 if self.rename:
                     header = this_index.x
                 else:
-                    header = raw_header.split(" ")[0]
+                    header = trimmed_header.split(" ")[0]
 
                 if self.map_mode or not self.is_genome:
                     seq_hash = xxhash.xxh3_64(seq).hexdigest()
@@ -272,7 +272,7 @@ class SeqDeduplicator:
                             continue
                         
                         this_child_len = len(this_chomp_seq)
-                        self.original_coords[this_header] = (raw_header, start+i, start+i+CHOMP_LEN-1, parent_len, this_child_len - 1)
+                        self.original_coords[this_header] = (trimmed_header, start+i, start+i+CHOMP_LEN-1, parent_len, this_child_len - 1)
                         self.lines.append(sequence_template.format(this_header, this_chomp_seq))
                         if self.prepared_output is not None:
                             self.prepared_output.write(sequence_template.format(this_header, this_chomp_seq))
@@ -408,7 +408,7 @@ def map_taxa_runs(
     )
 
     # Store the original positions
-    if this_is_genome:
+    if original_coords:
         nt_db.put_bytes("getall:original_inputs", json.encode(original_inputs))
         nt_db.put_bytes("getall:original_coords", json.encode(original_coords))
         nt_db.put_bytes("getall:input_tags", json.encode(input_tags))

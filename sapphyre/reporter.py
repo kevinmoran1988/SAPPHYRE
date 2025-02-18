@@ -713,7 +713,7 @@ def detect_repeat_nucleotides(hits: list[Hit], debug, verbose) -> list[Hit]:
     return hits, repeats_removed
 
 class Reporter:
-    def __init__(self, aa_out_path, debug_path, taxa_id, nt_out_path, verbose, compress, minimum_bp, debug, is_genome, table, gene_finding_mode):
+    def __init__(self, aa_out_path, debug_path, taxa_id, nt_out_path, verbose, compress, minimum_bp, debug, is_genome, table, gene_finding_mode, map_modes):
         self.aa_out_path = aa_out_path
         self.debug_path = debug_path
         self.taxa_id = taxa_id
@@ -725,6 +725,7 @@ class Reporter:
         self.is_genome = is_genome
         self.table = table
         self.gene_finding_mode = gene_finding_mode
+        self.map_modes = map_modes
         self.jobs_queue = None
         self.results_queue = None
         
@@ -764,14 +765,14 @@ class Reporter:
         
         this_hits = check_minimum_bp(this_hits, self.minimum_bp)
             
-        this_hits, this_gene_dupes = do_dupe_check(this_hits, header_template, self.is_genome, self.taxa_id, self.gene_finding_mode in {"map", "mapmulti"})
+        this_hits, this_gene_dupes = do_dupe_check(this_hits, header_template, self.is_genome, self.taxa_id, self.gene_finding_mode in self.map_modes)
         before_merge_count = len(this_hits)
             
         merge_log = []
         removed_introns = []
         repeats_removed = []
         intron_coordinates = {}
-        merge_result = []
+        gff_merge_result = []
         if self.is_genome or False: # Set False to disable
             this_hits, repeats_removed = detect_repeat_nucleotides(this_hits, self.debug, self.verbose)
             this_hits = check_minimum_bp(this_hits, self.minimum_bp)
@@ -798,7 +799,7 @@ class Reporter:
             #     removed_introns, intron_coordinates = pairwise_sequences(this_hits, debug_fp, core_sequences)
             
             translate_sequences(this_hits, table)
-            merge_result = [(hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame) for hit in this_hits]
+            gff_merge_result = [(hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame) for hit in this_hits]
             
         # Trim and save the sequences
         aa_output, nt_output, header_to_score = print_unmerged_sequences(
@@ -835,7 +836,7 @@ class Reporter:
                 before_merge_count,
                 header_to_score,
                 gene_nodes,
-                merge_result,
+                gff_merge_result,
                 merge_log,
                 intron_coordinates,
                 repeats_removed
@@ -864,6 +865,8 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     time_keeper = TimeKeeper(KeeperMode.DIRECT)
 
     num_threads = args.processes
+    
+    map_modes = {"map", "mapmulti"}
 
     # Grab gene list file if present
     if args.gene_list_file:
@@ -898,7 +901,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         rocky.get_rock("rocks_hits_db"),
         list_of_wanted_genes,
         args.verbose,
-        args.gene_finding_mode in {"mapmulti","mapreads"},
+        args.gene_finding_mode in map_modes,
     )
 
     printv(
@@ -942,6 +945,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         is_genome,
         args.table,
         args.gene_finding_mode,
+        map_modes,
     )
     
     manager = None
@@ -1005,8 +1009,9 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     global_repeats_log = []
     
     original_coords = {}
+    original_parents = []
     input_tags = {}
-    if is_genome:
+    if is_genome or args.gene_finding_mode in map_modes:
         raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
         raw_tags = rocky.get_rock("rocks_nt_db").get("getall:input_tags")
         
@@ -1027,6 +1032,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
                 tup = original_coords.get(str(node), None)
                 if tup:
                     parent, chomp_start, chomp_end, input_len, chomp_len = tup
+                    original_parents.append(f"{gene},{node},{parent}")
                     input_tags
                     if parent not in end_bp:
                         end_bp[parent] = input_len
@@ -1084,9 +1090,12 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         if gff_output:
             with open(path.join(coords_path, "coords.gff"), "w") as fp:
                 fp.write("\n".join(gff_output))
-        if args.debug:
-            with open(path.join(taxa_path, "coords.txt"), "w") as fp:
-                fp.write("\n".join(global_out))
+    if args.debug and global_out:
+        with open(path.join(taxa_path, "coords.txt"), "w") as fp:
+            fp.write("\n".join(global_out))
+    if args.gene_finding_mode in map_modes:
+        with open("original_parents.txt", "w") as fp:
+            fp.write("\n".join(original_parents))
 
     key = "getall:hmm_gene_scores"
     data = json.encode(this_gene_based_scores)
