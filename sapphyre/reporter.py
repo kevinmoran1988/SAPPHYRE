@@ -1094,7 +1094,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         with open(path.join(taxa_path, "coords.txt"), "w") as fp:
             fp.write("\n".join(global_out))
     if args.gene_finding_mode in map_modes:
-        with open("original_parents.txt", "w") as fp:
+        with open(path.join(taxa_path, "original_parents.txt"), "w") as fp:
             fp.write("\n".join(original_parents))
 
     key = "getall:hmm_gene_scores"
