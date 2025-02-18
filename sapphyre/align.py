@@ -787,7 +787,7 @@ def read_and_convert_fasta_files(
 
 
 class Aligner:
-    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, isolate_aa_path, isolate_nt_path, gfm, non_chromosome_kick, mito_kick):
+    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, isolate_aa_path, isolate_nt_path, gfm, non_chromosome_kick, mito_kick, map_mode, map_coverage):
         self.string = string
         self.verbose = verbose
         self.compress = compress
@@ -809,6 +809,8 @@ class Aligner:
         self.gfm = gfm
         self.non_chromosome_kick = non_chromosome_kick
         self.mito_kick = mito_kick
+        self.map_mode = map_mode
+        self.map_coverage = map_coverage
         
         self.jobs_queue = None
         self.results_queue = None
@@ -1125,14 +1127,24 @@ class Aligner:
                     
         has_passing_cluster = False
         cluster_string = ""
+        map_kicks = set()
         if ids:
-            clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data, median(ref_lengths))
-            if clusters:
-                cluster_string = ", ".join([f"{cluster[1][0]}-{cluster[1][1]} {(cluster[2]*100):.2f}%" for cluster in clusters])    
-                for cluster in clusters:
-                    if cluster[2] > 0.5:   
+            median_ref_length = median(ref_lengths)
+            if not self.map_mode:
+                clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data)
+                if clusters:
+                    cluster_string = ", ".join([f"{cluster[1][0]}-{cluster[1][1]} {(cluster[2]*100):.2f}%" for cluster in clusters])    
+                    for cluster in clusters:
+                        if cluster[2] > 0.5:   
+                            has_passing_cluster = True
+                            break
+            else:
+                for rec in ids:
+                    rec_coverage = len(rec.seq_data_coords.intersection(reference_cluster_data)) / median_ref_length
+                    if rec_coverage < self.map_coverage:
+                        map_kicks.add(rec.header)
+                    else:
                         has_passing_cluster = True
-                        break
         printv(f"Done. Took {keeper.differential():.2f}", self.verbose, 3)  # Debug
 
         nt_path = result_path.replace(".aa.", ".nt.").replace("/align/", "/nt/")
@@ -1154,6 +1166,9 @@ class Aligner:
                     aa_seqs.append((header, seq))
                     aa_isolate.append((header, seq))
                     continue
+                if header in map_kicks:
+                    aa_isolate.append((header, seq))
+                    continue
                 if header.split("|")[3].replace("NODE_", "") in self.non_chromosome_kick:
                     aa_isolate.append((header, seq))
                     continue
@@ -1166,6 +1181,9 @@ class Aligner:
             for header, seq in parseFasta(nt_out):
                 if header.endswith("."):
                     nt_seqs.append((header, seq))
+                    nt_isolate.append((header, seq))
+                    continue
+                if header in map_kicks:
                     nt_isolate.append((header, seq))
                     continue
                 if header.split("|")[3].replace("NODE_", "") in self.non_chromosome_kick:
@@ -1242,7 +1260,7 @@ def do_folder(folder, args):
     rmtree(isolate_aa_path, ignore_errors=True)
     rmtree(isolate_nt_path, ignore_errors=True)
     
-    if not args.second_run and args.gene_finding_mode == "exonfinder":
+    if not args.second_run and args.gene_finding_mode in {"exonfinder", "map", "mapmulti"}:
         makedirs(aa_pass_path)
         makedirs(nt_pass_path)
         makedirs(aa_fail_path)
@@ -1342,6 +1360,8 @@ def do_folder(folder, args):
         args.gene_finding_mode,
         non_chromosome_blacklist,
         mitochondria_blacklist,
+        args.gene_finding_mode in {"map", "mapmulti"},
+        args.map_coverage,
     )
         
     if args.processes > 1:

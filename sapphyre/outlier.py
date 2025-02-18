@@ -56,7 +56,7 @@ def main(argsobj):
         else:
             printv(f"Processing: {folder}", argsobj.verbose)
             rmtree(os.path.join(folder, "outlier"), ignore_errors=True)
-            if argsobj.gene_finding_mode == "exonfinder":
+            if argsobj.gene_finding_mode in {"exonfinder", "map"}:
                 from_folder = "coverage/pass"
             elif argsobj.gene_finding_mode in {"map" or "multi"}:
                 from_folder = "align"
@@ -72,7 +72,7 @@ def main(argsobj):
                     return
                 from_folder = "blosum"
             
-            if argsobj.gene_finding_mode == "map":
+            if argsobj.gene_finding_mode in {"mapreads", "mapmulti"}:
                 continue
 
             if argsobj.gene_finding_mode == "map":

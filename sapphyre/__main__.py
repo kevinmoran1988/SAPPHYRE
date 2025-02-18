@@ -593,6 +593,13 @@ def align_args(par, second_run_default=False, align_method_default="clustal"):
         help="Alignment method to use. {DEFAULT: clustal}",
     )
     par.add_argument(
+        "-mcf",
+        "--map_coverage",
+        type=float,
+        default=0.8,
+        help="Minimum coverage required for a sequence in map mode. {DEFAULT: 0.8}",
+    )
+    par.add_argument(
         "-purge",
         "--purge",
         action="store_true",
@@ -645,20 +652,6 @@ def flexcull_args(par):
         default=0.4,
         help="Maximum percentage of blosum matches allowed in a matching window. {DEFAULT: 0.4}",
     )
-    par.add_argument(
-        "-aa",
-        "--amino-acid",
-        type=str,
-        default="align",
-        help="AA Folder Name.",
-    )
-    par.add_argument(
-        "-nt",
-        "--nucleotide",
-        type=str,
-        default="nt_aligned",
-        help="NT Folder Name.",
-    )  #
     par.add_argument(
         "-bs",
         "--blosum_strictness",
@@ -749,8 +742,6 @@ def flexcull(args):
         args.debug,
         args.INPUT,
         args.output,
-        args.amino_acid,
-        args.nucleotide,
         args.matches,
         args.base_pair,
         args.compress,
@@ -762,6 +753,7 @@ def flexcull(args):
         args.orthoset_input,
         args.keep_codons,
         args.blosum_max_percent,
+        args.gene_finding_mode,
     )
     if not flexcull.main(flexargs):
         print()

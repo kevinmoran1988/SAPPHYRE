@@ -34,8 +34,6 @@ MainArgs = namedtuple(
         "debug",
         "INPUT",
         "output",
-        "amino_acid",
-        "nucleotide",
         "matches",
         "base_pair",
         "compress",
@@ -47,6 +45,7 @@ MainArgs = namedtuple(
         "orthoset_input",
         "keep_codons",
         "blosum_max_percent",
+        "gene_finding_mode",
     ],
 )
 
@@ -1457,8 +1456,13 @@ class Flexcull:
 def do_folder(folder, args: MainArgs, non_coding_gene: set):
     folder_time = TimeKeeper(KeeperMode.DIRECT)
     printv(f"Processing: {folder}", args.verbose, 0)
-    aa_path = path.join(folder, args.amino_acid)
-    nt_path = path.join(folder, args.nucleotide)
+    if args.gene_finding_mode in {"map", "mapmulti"}:
+        aa_path = path.join(folder, "coverage", "pass", "aa")
+        nt_path = path.join(folder, "coverage", "pass", "nt")
+    else:
+        aa_path = path.join(folder, "align")
+        nt_path = path.join(folder, "nt_aligned")
+    
     output_path = path.join(folder, args.output)
     if not path.exists(aa_path) or not path.exists(nt_path):
         printv(
