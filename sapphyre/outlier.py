@@ -75,7 +75,7 @@ def main(argsobj):
             if argsobj.gene_finding_mode == "map":
                 continue
 
-            if argsobj.gene_finding_mode == "mapmulti":
+            if argsobj.gene_finding_mode == "map":
                 printv("Filtering Using Hmmsearch Scores.", argsobj.verbose)
                 if not hmmfilter.main(this_args, from_folder):
                     print()
