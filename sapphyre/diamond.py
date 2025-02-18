@@ -34,6 +34,7 @@ class Hit(Struct, frozen=True):
     gene: str
     uid: str|int
     ref: str
+    match: float|None
 
 class ReporterHit(Struct):
     node: int
@@ -375,6 +376,7 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
             qstart = row[5]
             qend = row[6]
             ref_taxa = row[9]
+            match = None if len(row) < 11 else row[10]
             if i == 0:
                 has_gene_key = "|" in key
 
@@ -406,6 +408,7 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
                 gene,
                 uid_template.format(row[0], target, qstart),
                 ref,
+                match,
             )
             
 
@@ -503,7 +506,7 @@ def get_head_to_seq(nt_db, recipe, nodes_present):
     return head_to_seq
 
 
-def count_taxa(df, gfm, genome_score_filter, is_genome):
+def count_taxa(df, gfm, genome_score_filter, is_genome, evalue_thresh):
     # Initialize structures
     combined_count = Counter()
     
@@ -513,7 +516,10 @@ def count_taxa(df, gfm, genome_score_filter, is_genome):
 
     # Apply score filters
     if gfm != "normal":
-        filtered_df = df
+        if gfm in {"mapmulti", "map"}:
+            filtered_df = df[df["evalue"] <= evalue_thresh]
+        else:
+            filtered_df = df
     elif is_genome and genome_score_filter:
         filtered_df = df[df["score"] > genome_score_filter]
     else:
@@ -945,7 +951,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     
     hit_evalue_threshold = args.hit_evalue
     if args.gene_finding_mode in {"map", "mapmulti"}:
-        hit_evalue_threshold = 40
+        hit_evalue_threshold = 15
 
     precise_hit_threshold = Decimal("0.1") ** Decimal(
         hit_evalue_threshold,
@@ -1010,7 +1016,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
                 top_arg = f" --top {top_amount} "
 
             system(
-                f"diamond blastx -d {diamond_db_path} -q {input_file.name} -o {out_path} --{sensitivity} --masking 0 -e {precise_diamond_threshold} --compress 1 --outfmt 6 qseqid sseqid qframe evalue bitscore qstart qend sstart send {quiet}{top_arg}--min-orf 15 --max-hsps 0 -p {num_threads}",
+                f"diamond blastx -d {diamond_db_path} -q {input_file.name} -o {out_path} --{sensitivity} --masking 0 -e {precise_diamond_threshold} --compress 1 --outfmt 6 qseqid sseqid qframe evalue bitscore qstart qend sstart send scovhsp {quiet}{top_arg}--min-orf 15 --max-hsps 0 -p {num_threads}",
             )
             if not path.exists(path.join(out_path)) and path.exists(path.join(out_path+".gz")):
                 out_path += ".gz"
@@ -1057,7 +1063,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     print("Average score: ", df["score"].mean())
     # Average evalue
     print("Average evalue: ", df["evalue"].mean())
-    most_common = count_taxa(df, gfm, genome_score_filter, dbis_genome)
+    most_common = count_taxa(df, gfm, genome_score_filter, dbis_genome, precise_hit_threshold)
     
     with open(path.join(input_path, "diamond_top_ref.csv"), "w") as fp:
         fp.write("Global count\n")
