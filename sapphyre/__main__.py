@@ -1428,6 +1428,12 @@ def main():
         help="Current Orthoset to be used.",
     )
     parser.add_argument(
+        "-mfs",
+        "--map_full_sequence",
+        action="store_true",
+        help="Map full sequence.",
+    )
+    parser.add_argument(
         "-cd",
         "--cluster_max_distance",
         type=int,

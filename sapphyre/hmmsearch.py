@@ -344,7 +344,7 @@ def get_results(hmm_output):
     return data.items(), best_score
 
 
-def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster_to_genes_recovered, cluster_full, cluster_queries, source_clusters, nt_sequences, parents, children, parents_done, passed_ids, output, hmm_log, hmm_log_template, debug):
+def add_new_result(new_uid_template, map_full_sequence, gene, query, results, is_full, cluster_to_genes_recovered, cluster_full, cluster_queries, source_clusters, nt_sequences, parents, children, parents_done, passed_ids, output, hmm_log, hmm_log_template, debug):
     node, frame = query.split("|")
     id = int(node)
     if id in cluster_full:
@@ -392,7 +392,7 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
             start = start * 3
             end = end * 3
 
-            if gfm in {"map", "mapmulti"}:
+            if map_full_sequence:
                 sequence = nt_sequences[query]
                 if len(sequence) % 3 != 0:
                     sequence += ("N" * (3 - len(sequence) % 3))
@@ -420,11 +420,11 @@ def add_new_result(new_uid_template, gfm, gene, query, results, is_full, cluster
 
 
 class hmm_search:
-    def __init__(self, source_seqs, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, overwrite, debug, verbose, evalue_threshold, cluster_max_distance, edge_margin, force):
+    def __init__(self, source_seqs, is_full, is_genome, map_full_sequence, hmm_output_folder, aln_ref_location, overwrite, debug, verbose, evalue_threshold, cluster_max_distance, edge_margin, force):
         self.source_seqs = source_seqs
         self.is_full = is_full
         self.is_genome = is_genome
-        self.gfm = gfm
+        self.map_full_sequence = map_full_sequence
         self.hmm_output_folder = hmm_output_folder
         self.aln_ref_location = aln_ref_location
         self.overwrite = overwrite
@@ -607,7 +607,7 @@ class hmm_search:
         cluster_to_genes_recovered = defaultdict(set)
         
         for query, results in queries:
-            add_new_result(new_uid_template, self.gfm, gene, query, results, self.is_full, cluster_to_genes_recovered, cluster_full, cluster_queries, source_clusters, nt_sequences, parents, children, parents_done, passed_ids, output, hmm_log, hmm_log_template, self.debug)
+            add_new_result(new_uid_template, self.map_full_sequence, gene, query, results, self.is_full, cluster_to_genes_recovered, cluster_full, cluster_queries, source_clusters, nt_sequences, parents, children, parents_done, passed_ids, output, hmm_log, hmm_log_template, self.debug)
 
         diamond_kicks = []
         for hit in diamond_hits:
@@ -806,7 +806,7 @@ def do_folder(input_folder, args):
     is_genome = seq_db.get("get:isgenome")
     is_genome = is_genome == "True"
     is_full = is_genome or args.full
-    gfm = args.gene_finding_mode
+    map_full_sequence = args.map_full_sequence
     if is_full:
         seq_source = get_node_to_seq(seq_db)
 
@@ -828,11 +828,10 @@ def do_folder(input_folder, args):
     if aln_ref_location is None:
         printv("ERROR: Could not find alignment reference", args.verbose, 0)
         return False
+    hmmsearch_wrapper = hmm_search(seq_source, is_full, is_genome, map_full_sequence, hmm_output_folder, aln_ref_location, args.overwrite, args.debug, args.verbose, args.evalue_threshold, args.cluster_max_distance, args.edge_margin, args.force_rescue)
 
     all_hits = []
     if args.processes <= 1:
-        hmmsearch_wrapper = hmm_search(seq_source, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, args.overwrite, args.debug, args.verbose, args.evalue_threshold, args.cluster_max_distance, args.edge_margin, args.force_rescue)
-
         for gene, transcripts in transcripts_mapped_to:
             all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
     else:
@@ -840,8 +839,6 @@ def do_folder(input_folder, args):
         job_queue = manager.Queue()
         results_queue = manager.Queue()
         
-        hmmsearch_wrapper = hmm_search(seq_source, is_full, is_genome, gfm, hmm_output_folder, aln_ref_location, args.overwrite, args.debug, args.verbose, args.evalue_threshold, args.cluster_max_distance, args.edge_margin, args.force_rescue)
-
         hmmsearch_wrapper.job_queue = job_queue
         hmmsearch_wrapper.results_queue = results_queue
         

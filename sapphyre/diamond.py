@@ -1412,7 +1412,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
                 
                 this_seq = head_to_seq[hit.node]
                 
-                if gfm in {"mapmulti", "mapreads"}:
+                if args.map_full_sequence:
                     this_seq = this_seq.decode()
                     if hit.frame < 0:
                         this_seq = bio_revcomp(this_seq)
