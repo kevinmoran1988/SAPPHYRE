@@ -375,8 +375,8 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
             frame = row[2]
             qstart = row[5]
             qend = row[6]
-            ref_taxa = row[9]
-            match = None if len(row) < 11 else row[10]
+            ref_taxa = row[10]
+            match = None if len(row) < 11 else row[9]
             if i == 0:
                 has_gene_key = "|" in key
 
