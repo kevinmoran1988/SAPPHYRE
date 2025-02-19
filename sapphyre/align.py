@@ -1140,7 +1140,7 @@ class Aligner:
                             break
             else:
                 for rec in ids:
-                    rec_coverage = len(rec.seq_data_coords.intersection(reference_cluster_data)) / median_ref_length
+                    rec_coverage = (max(rec.seq_data_coords) - min(rec.seq_data_coords)) / median_ref_length
                     if rec_coverage < self.map_coverage:
                         map_kicks.add(rec.header)
                     else:
