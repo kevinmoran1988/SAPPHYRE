@@ -1131,7 +1131,7 @@ class Aligner:
         if ids:
             median_ref_length = median(ref_lengths)
             if not self.map_mode:
-                clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data)
+                clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data, median_ref_length)
                 if clusters:
                     cluster_string = ", ".join([f"{cluster[1][0]}-{cluster[1][1]} {(cluster[2]*100):.2f}%" for cluster in clusters])    
                     for cluster in clusters:
