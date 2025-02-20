@@ -593,36 +593,35 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
     ref_to_seq = defaultdict(list)
     special_logic_for = {"normal", "exonfinder", "multi", "mapmulti", "mapreads"}
     out_path = path.join(top_path, gene+".aln.fa")
-    if gfm in special_logic_for:
-        for header, seq in source:
-            header = header.split(" ", 1)[0]
-            key = f"{gene}|{header}"
-            taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
-            if not key in valid_variants and not header in valid_variants:
-                continue
-            if not taxon:
-                continue
+    for header, seq in source:
+        header = header.split(" ", 1)[0]
+        key = f"{gene}|{header}"
+        taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
+        if not key in valid_variants and not header in valid_variants:
+            continue
+        if not taxon:
+            continue
+    
+        if not skip_realign:
+            seq = seq.replace("-", "")
+
+        ref_to_seq[taxon].append((header, seq))
+
+    current_count = 0
+    for taxon, _ in most_common_taxon:
+        this_seqs = ref_to_seq[taxon]
+        if not this_seqs:
+            continue
         
-            if not skip_realign:
-                seq = seq.replace("-", "")
+        for header, seq in this_seqs:
+            top_chosen.append(taxon)
+            out.append((header, seq))
+        current_count += 1
 
-            ref_to_seq[taxon].append((header, seq))
-
-        current_count = 0
-        for taxon, _ in most_common_taxon:
-            this_seqs = ref_to_seq[taxon]
-            if not this_seqs:
-                continue
+        if current_count == top_ref_arg_max:
+            break
             
-            for header, seq in this_seqs:
-                top_chosen.append(taxon)
-                out.append((header, seq))
-            current_count += 1
-
-            if current_count == top_ref_arg_max:
-                break
-            
-    if not gfm in special_logic_for or (gfm in special_logic_for and len(out) < top_ref_arg_min):
+    if gfm in special_logic_for and len(out) < top_ref_arg_min:
         out = []
         for header, seq in source:
             header = header.split(" ", 1)[0]
@@ -861,8 +860,6 @@ def run_process(args: Namespace, input_path: str) -> bool:
     
     move_dir = args.move_duds
     gfm = args.gene_finding_mode
-    if gfm not in {"normal", "map"}:
-        print("Gene finding mode is enabled. Skipping top reference filters.")
         
     json_encoder = json.Encoder()
 
