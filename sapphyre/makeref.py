@@ -1519,7 +1519,7 @@ def main(args):
                     file_paths[i : i + per_thread],
                     kick,
                     args.skip_multi_headers,
-                    args.gene_finding_mode,
+                    gfm,
                     nt_input,
                 )
                 for i in range(0, len(file_paths), per_thread)
