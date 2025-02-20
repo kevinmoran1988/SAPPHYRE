@@ -858,6 +858,8 @@ class Aligner:
             if debug and not path.exists(this_intermediates):
                 mkdir(this_intermediates)
             aln_file = path.join(self.aln_path, gene + ".fa" if "raw" in self.aln_path else gene + ".aln.fa")
+            if not path.exists(aln_file):
+                aln_file += ".gz"
 
             with TemporaryDirectory(dir=temp_dir) as parent_tmpdir, TemporaryDirectory(
                 dir=parent_tmpdir,
