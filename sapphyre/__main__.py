@@ -1175,7 +1175,7 @@ def wrap_final(argsobj):
         print()
         print(argsobj.formathelp())
 
-    if argsobj.gene_finding_mode == "Normal":
+    if argsobj.gene_finding_mode == "normal":
         print("Triggering Merge.")
         if not merge.main(next_args):
             print()
