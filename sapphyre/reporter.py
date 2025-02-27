@@ -7,6 +7,7 @@ from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from operator import itemgetter
 from os import makedirs, path, system
+import re
 from shutil import rmtree
 import subprocess
 from tempfile import NamedTemporaryFile
@@ -1011,6 +1012,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     original_coords = {}
     original_parents = []
     input_tags = {}
+    n_data = {}
     if is_genome or args.gene_finding_mode in map_modes:
         raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
         raw_n_data = rocky.get_rock("rocks_nt_db").get("getall:n_coords")
@@ -1121,6 +1123,13 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     return True
 
 
+def clean_taxa(taxa: str) -> str:
+    match = re.search(r"(\d\.\d\_).*", taxa)
+    if match:
+        return taxa[:match.start()+3].replace(".fa", "")
+    else:
+        return taxa.replace(".fa", "")
+
 def main(args):
     global_time = TimeKeeper(KeeperMode.DIRECT)
     if not all(path.exists(i) for i in args.INPUT):
@@ -1142,7 +1151,7 @@ def main(args):
         result.append(
             do_taxa(
                 input_path,
-                path.basename(input_path).split(".")[0],
+                clean_taxa(path.basename(input_path)),
                 args,
             ),
         )
