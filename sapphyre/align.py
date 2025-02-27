@@ -787,7 +787,7 @@ def read_and_convert_fasta_files(
 
 
 class Aligner:
-    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, isolate_aa_path, isolate_nt_path, gfm, non_chromosome_kick, mito_kick, map_mode, map_coverage):
+    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, isolate_aa_path, isolate_nt_path, gfm, non_chromosome_kick, mito_kick, flag_scaffold, map_mode, map_coverage):
         self.string = string
         self.verbose = verbose
         self.compress = compress
@@ -809,6 +809,7 @@ class Aligner:
         self.gfm = gfm
         self.non_chromosome_kick = non_chromosome_kick
         self.mito_kick = mito_kick
+        self.flag_scaffold = flag_scaffold
         self.map_mode = map_mode
         self.map_coverage = map_coverage
         
@@ -1176,6 +1177,12 @@ class Aligner:
                     continue
                 elif header.split("|")[3].replace("NODE_", "") in self.mito_kick:
                     continue
+                
+                if header.split("|")[3].replace("NODE_", "") in self.flag_scaffold:
+                    fields = header.split("|")
+                    fields[0] = "Flagged_" + fields[0]
+                    header = "|".join(fields)
+
                 aa_seqs.append((header, seq))
             
             nt_seqs = []
@@ -1193,6 +1200,12 @@ class Aligner:
                     continue
                 elif header.split("|")[3].replace("NODE_", "") in self.mito_kick:
                     continue
+                
+                if header.split("|")[3].replace("NODE_", "") in self.flag_scaffold:
+                    fields = header.split("|")
+                    fields[0] = "Flagged_" + fields[0]
+                    header = "|".join(fields)
+                    
                 nt_seqs.append((header, seq))
             if nt_seqs:
                 if has_passing_cluster:
@@ -1320,11 +1333,14 @@ def do_folder(folder, args):
         
     non_chromosome_blacklist = set()
     mitochondria_blacklist = set()
+    flag_scaffold = set()
     if args.purge:
         coordsgff = path.join(folder, "coords", "coords.gff")
         with open(coordsgff) as f:
             for line in f:
                 if line.startswith("#"):
+                    if "sequence-region" in line:
+                        current_parent_length = int(line.split("\t")[-1])
                     continue
                 line = line.strip().split("\t")
                 letters = 0
@@ -1336,7 +1352,11 @@ def do_folder(folder, args):
                     else:
                         break
                 if letters != 2:
-                    non_chromosome_blacklist.add(line[8].split("Name=")[1].split(";")[0])
+                    if current_parent_length < 200000:
+                        non_chromosome_blacklist.add(line[8].split("Name=")[1].split(";")[0])
+                    if current_parent_length >= 200000 and current_parent_length < 1000000000:
+                        flag_scaffold.add(line[8].split("Name=")[1].split(";")[0])
+                        
                 if "Mitochondrial" in line[8]:
                     mitochondria_blacklist.add(line[8].split("Name=")[1].split(";")[0])
 
@@ -1362,6 +1382,7 @@ def do_folder(folder, args):
         args.gene_finding_mode,
         non_chromosome_blacklist,
         mitochondria_blacklist,
+        flag_scaffold,
         args.gene_finding_mode in {"map", "mapmulti"},
         args.map_coverage,
     )
