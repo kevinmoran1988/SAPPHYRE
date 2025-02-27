@@ -135,7 +135,7 @@ class SeqDeduplicator:
         dupes: count,
         this_index: IndexIter,
     ):
-        CHOMP_LEN = 749
+        CHOMP_LEN = 747
         CHOMP_BEGIN = 50000
 
         self.original_inputs.append(str(fa_file_path))
