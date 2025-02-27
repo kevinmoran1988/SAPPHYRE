@@ -20,7 +20,7 @@ from sapphyre_tools import (
 )
 from Bio.Seq import Seq
 from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
-
+from .directional_cluster import node_to_ids
 from . import rocky
 from .hmmsearch import HmmHit
 from .diamond import ReporterHit
@@ -1013,12 +1013,15 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     input_tags = {}
     if is_genome or args.gene_finding_mode in map_modes:
         raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
+        raw_n_data = rocky.get_rock("rocks_nt_db").get("getall:n_coords")
         raw_tags = rocky.get_rock("rocks_nt_db").get("getall:input_tags")
         
         if raw_data:
             original_coords = json.decode(raw_data, type = dict[str, tuple[str, int, int, int, int]])
         if raw_tags:
             input_tags = json.decode(raw_tags, type = dict[str, tuple[bool, bool, bool]])
+        if raw_n_data:
+            n_data = json.decode(raw_n_data, type = dict[str, tuple[int, int]])
     
     for gene, remove_introns, amount, scores, nodes, gff, merge_log, gene_intron_coordinates, gene_repeats in recovered:
         this_gene_based_intron_removals[gene] = gene_intron_coordinates
@@ -1039,6 +1042,10 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
                     out_data[parent].append((node, chomp_start, chomp_end))
                 
             for parent, node, coords, strand, frame in gff:
+                nlen = 0
+                for nid in node_to_ids(node):
+                    n_start, n_end = n_data.get(str(nid), (0,0))
+                    nlen = max(nlen, n_end - n_start)
                 tags = input_tags.get(parent, [None, None, None])
                 note = [str(frame)]
                 if any(tags):
@@ -1052,10 +1059,10 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
                 if len(coords) > 1:
                     for i, (act_start, act_end) in enumerate(coords, 1):
                         let = get_column_letter(i)
-                        parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node} Exon {let};Parent={gene};Note={note};"))
+                        parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node} Exon {let};Parent={gene};Note={note};LargsetNlen={nlen};"))
                 else:
                     act_start, act_end = coords[0]
-                    parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node};Parent={gene};Note={note};"))
+                    parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node};Parent={gene};Note={note};LargsetNlen={nlen};"))
                     
         
             if out_data:

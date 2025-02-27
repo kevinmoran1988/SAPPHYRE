@@ -113,6 +113,7 @@ class SeqDeduplicator:
         map_mode,
     ) -> None:
         self.original_coords = {}
+        self.n_coords = {}
         self.input_tags = {}
         self.original_inputs = []
         self.lines = []
@@ -254,6 +255,7 @@ class SeqDeduplicator:
 
                     this_child_len = len(seq)
                     self.original_coords[this_header] = (raw_header, start, end-1, parent_len, this_child_len - 1)
+                    self.n_coords[this_header] = start, end
                     self.lines.append(sequence_template.format(this_header, seq))
                     if self.prepared_output is not None:
                         self.prepared_output.write(sequence_template.format(this_header, seq))
@@ -273,6 +275,7 @@ class SeqDeduplicator:
                         
                         this_child_len = len(this_chomp_seq)
                         self.original_coords[this_header] = (trimmed_header, start+i, start+i+CHOMP_LEN-1, parent_len, this_child_len - 1)
+                        self.n_coords[this_header] = start, end
                         self.lines.append(sequence_template.format(this_header, this_chomp_seq))
                         if self.prepared_output is not None:
                             self.prepared_output.write(sequence_template.format(this_header, this_chomp_seq))
@@ -357,6 +360,7 @@ def map_taxa_runs(
     this_is_genome = deduper.is_genome
     original_coords = deduper.original_coords
     original_inputs = deduper.original_inputs
+    n_coords = deduper.n_coords
     input_tags = deduper.input_tags
     del deduper
     run_entropy = not skip_entropy and not this_is_genome
@@ -412,6 +416,7 @@ def map_taxa_runs(
         nt_db.put_bytes("getall:original_inputs", json.encode(original_inputs))
         nt_db.put_bytes("getall:original_coords", json.encode(original_coords))
         nt_db.put_bytes("getall:input_tags", json.encode(input_tags))
+        nt_db.put_bytes("getall:n_coords", json.encode(n_coords))
 
     # Store the count of dupes in the database
     nt_db.put_bytes("getall:dupes", json.encode(duplicates))
