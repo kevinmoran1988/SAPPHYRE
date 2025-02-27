@@ -1238,7 +1238,6 @@ class Flexcull:
         for header, raw_sequence in candidates:
             sequence = list(raw_sequence)
 
-            gene = header.split("|")[0]
 
             kick = False
             data_removed = 0
@@ -1310,7 +1309,7 @@ class Flexcull:
                         removed_section = sequence[:cull_start] + sequence[cull_end:]
                         data_removed = len(removed_section) - removed_section.count("-")
                         log.append(
-                            gene
+                            this_gene
                             + ","
                             + header + rescued
                             + ","
@@ -1327,7 +1326,7 @@ class Flexcull:
                     follow_through[header] = True, 0, 0, []
                     if self.debug:
                         log.append(
-                            gene
+                            this_gene
                             + ","
                             + header
                             + ",Kicked,Minimum BP Not Met,"
@@ -1338,7 +1337,7 @@ class Flexcull:
                 follow_through[header] = True, 0, 0, []
 
                 if self.debug:
-                    log.append(gene + "," + header + ",Kicked,Zero Data After Cull,0,\n")
+                    log.append(this_gene + "," + header + ",Kicked,Zero Data After Cull,0,\n")
 
         # If sequences still present after cull
         if this_seqs:
@@ -1404,7 +1403,6 @@ class Flexcull:
                 nt_out_path = path.join(self.output, "nt", nt_file_name.rstrip(".gz"))
                 nt_out = references.copy()
                 for header, sequence in candidates:
-                    gene = header.split("|")[0]
                     kick, cull_start, cull_end, positions_to_trim = follow_through[header]
 
                     if not kick:
