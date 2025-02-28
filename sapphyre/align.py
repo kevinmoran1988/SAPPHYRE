@@ -1173,15 +1173,13 @@ class Aligner:
                     aa_isolate.append((header, seq))
                     continue
                 if header.split("|")[3].replace("NODE_", "") in self.non_chromosome_kick:
-                    aa_isolate.append((header, seq))
                     continue
                 elif header.split("|")[3].replace("NODE_", "") in self.mito_kick:
                     continue
                 
                 if header.split("|")[3].replace("NODE_", "") in self.flag_scaffold:
-                    fields = header.split("|")
-                    fields[0] = "Flagged_" + fields[0]
-                    header = "|".join(fields)
+                    aa_isolate.append((header, seq))
+                    continue
 
                 aa_seqs.append((header, seq))
             
@@ -1196,15 +1194,13 @@ class Aligner:
                     nt_isolate.append((header, seq))
                     continue
                 if header.split("|")[3].replace("NODE_", "") in self.non_chromosome_kick:
-                    nt_isolate.append((header, seq))
                     continue
                 elif header.split("|")[3].replace("NODE_", "") in self.mito_kick:
                     continue
                 
                 if header.split("|")[3].replace("NODE_", "") in self.flag_scaffold:
-                    fields = header.split("|")
-                    fields[0] = "Flagged_" + fields[0]
-                    header = "|".join(fields)
+                    aa_isolate.append((header, seq))
+                    continue
                     
                 nt_seqs.append((header, seq))
             if nt_seqs:
