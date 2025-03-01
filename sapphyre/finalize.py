@@ -28,6 +28,7 @@ NT_REPLACE = "N"
 class GeneConfig:
     gene: str
     kick_columns: float
+    kick_ambiguities: float
     coverage: float
     minimum_bp: int
     stopcodon: bool
@@ -266,6 +267,20 @@ def convert_gaps(aa_content, nt_content, internal_char, max_ambig):
     
     return out_aa, out_nt
 
+def kick_ambigs(aa_content, nt_content, kick_ambiguities):
+    aa_out = []
+    nt_out = []
+    log = []
+    
+    for (aa_header, aa_line), (nt_header, nt_line) in zip(aa_content, nt_content):
+        if aa_line.count("X") / len(aa_line) >= kick_ambiguities:
+            log.append(f"{aa_header},{aa_line.count('X') / len(aa_line)}")
+            continue
+        aa_out.append((aa_header, aa_line))
+        nt_out.append((nt_header, nt_line))
+        
+    return aa_out, nt_out, log
+
 def clean_gene(gene_config: GeneConfig):
     printv(f"Doing: {gene_config.gene}", gene_config.verbose, 2)
     if not gene_config.no_references:
@@ -309,6 +324,10 @@ def clean_gene(gene_config: GeneConfig):
     if gene_config.coverage:
         aa_content, coverage_kicks = coverage_kick(aa_content, gene_config.coverage)
         nt_content, _ = coverage_kick(aa_content, gene_config.coverage)
+        
+    ambig_log = []
+    if gene_config.kick_ambiguities:
+        aa_content, nt_content, ambig_log = kick_ambigs(aa_content, nt_content, gene_config.kick_ambiguities)
 
     aa_content, nt_content = convert_gaps(aa_content, nt_content, gene_config.internal_char, gene_config.max_ambig)
 
@@ -404,6 +423,7 @@ def clean_gene(gene_config: GeneConfig):
         candidate_count,
         gene_taxa_present,
         coverage_kicks,
+        ambig_log,
     )
 
 
@@ -621,6 +641,7 @@ def process_folder(args, input_path):
         this_config = GeneConfig(
             gene,
             args.kick_columns if args.kick_columns <= 1 else args.kick_columns / 100,
+            args.kick_ambiguities if args.kick_ambiguities <= 1 else args.kick_ambiguities / 100,
             coverage,
             args.minimum_bp,
             args.stopcodon,
@@ -656,7 +677,7 @@ def process_folder(args, input_path):
     taxa_global = set()
     to_scrape = set()
     max_candidate_count = 0
-    for _, taxa_local, _, _, _, _, _, _, candidate_count, taxa_present, _ in to_write:
+    for _, taxa_local, _, _, _, _, _, _, candidate_count, taxa_present, _, _ in to_write:
         taxa_global.update(taxa_local)
         if generate_names:
             to_scrape.update(taxa_present)
@@ -713,6 +734,8 @@ def process_folder(args, input_path):
     gene_recovered = defaultdict(Counter)
     gene_cluster_with_codons = Counter()
     taxons_present = set()
+    
+    ambig_global = []
 
     for (
         gene,
@@ -726,7 +749,9 @@ def process_folder(args, input_path):
         _,
         _,
         coverage_kicks,
+        ambig_kicks,
     ) in to_write:
+        ambig_global.extend(ambig_kicks)
         if args.gene_kick:
             if kick_gene(taxa_local, gene_kick, taxa_global):
                 aa_path, nt_path = path_to
@@ -927,6 +952,10 @@ def process_folder(args, input_path):
 
     with open(str(processed_folder.joinpath("ColumnStats.csv")), "w") as fwcsv:
         fwcsv.write("\n".join(column_stats_res))
+        
+    if ambig_global:
+        with open(str(processed_folder.joinpath("Ambiguities.csv")), "w") as fwcsv:
+            fwcsv.write("\n".join(ambig_global))
 
     if args.count:
         out = ["ID,Organism name,Present,Total AA"]
