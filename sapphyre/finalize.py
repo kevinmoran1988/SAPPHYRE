@@ -48,7 +48,6 @@ class GeneConfig:
     root_taxa: str
     id_for_rename: dict
     is_gfm: bool
-    max_ambig: float
     prefix: str
     suffix: str
 
@@ -241,26 +240,19 @@ def kick_gene(present_taxa, minimum_percentage, global_total_taxon):
     return (len(present_taxa) / len(global_total_taxon)) <= minimum_percentage
 
 
-def convert_gaps(aa_content, nt_content, internal_char, max_ambig):
+def convert_gaps(aa_content, nt_content, internal_char):
     out_aa = []
     out_nt = []
     coords = {}
     
     kicks = set()
     for header, sequence in aa_content:
-        
-        if sequence.count("X") / len(sequence) >= max_ambig:
-            kicks.add(header)
-            continue
-        
         start, end = find_index_pair(sequence, "-")
         coords[header] = start * 3, end * 3
         sequence = sequence[:start] + sequence[start:end].replace("-", internal_char) + sequence[end:]
         out_aa.append((header, sequence))
     
     for header, sequence in nt_content:
-        if header in kicks:
-            continue
         start, end = coords[header]
         sequence = sequence[:start] + sequence[start:end].replace("-", internal_char) + sequence[end:]
         out_nt.append((header, sequence))
@@ -273,8 +265,9 @@ def kick_ambigs(aa_content, nt_content, kick_ambiguities):
     log = []
     
     for (aa_header, aa_line), (nt_header, nt_line) in zip(aa_content, nt_content):
-        if aa_line.count("X") / len(aa_line) >= kick_ambiguities:
-            log.append(f"{aa_header},{aa_line.count('X') / len(aa_line)}")
+        ambig = aa_line.count("X") / (len(aa_line) - aa_line.count("-"))
+        if ambig >= kick_ambiguities:
+            log.append(f"{aa_header},{ambig}")
             continue
         aa_out.append((aa_header, aa_line))
         nt_out.append((nt_header, nt_line))
@@ -329,7 +322,7 @@ def clean_gene(gene_config: GeneConfig):
     if gene_config.kick_ambiguities:
         aa_content, nt_content, ambig_log = kick_ambigs(aa_content, nt_content, gene_config.kick_ambiguities)
 
-    aa_content, nt_content = convert_gaps(aa_content, nt_content, gene_config.internal_char, gene_config.max_ambig)
+    aa_content, nt_content = convert_gaps(aa_content, nt_content, gene_config.internal_char)
 
     processed_folder = gene_config.taxa_folder.joinpath("Processed")
 
@@ -661,7 +654,6 @@ def process_folder(args, input_path):
             args.root,
             id_generation[gene] if id_generation is not None else None,
             args.gene_finding_mode == "multi",
-            args.max_ambiguities if args.max_ambiguities <= 1 else args.max_ambiguities / 100,
             prefix,
             args.suffix,
         )
@@ -955,6 +947,7 @@ def process_folder(args, input_path):
         
     if ambig_global:
         with open(str(processed_folder.joinpath("Ambiguities.csv")), "w") as fwcsv:
+            fwcsv.write("Kicked Header,Ambiguity Percentage\n")
             fwcsv.write("\n".join(ambig_global))
 
     if args.count:
