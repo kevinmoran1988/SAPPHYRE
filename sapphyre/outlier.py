@@ -38,7 +38,7 @@ def main(argsobj):
             script_name = argsobj.solo.lower()
             printv(f"Processing: {folder}\nRunning {argsobj.solo} in isolation.", argsobj.verbose)
             default_path = {
-                "blosum": ("align" if argsobj.gene_finding_mode == "map" else "trimmed", blosum.main),
+                "blosum": ("align" if argsobj.gene_finding_mode in {"map", "multi", "exonfinder"} else "trimmed", blosum.main),
                 "hmmfilter": ("blosum", hmmfilter.main),
                 "clusters": ("blosum", cluster_consensus.main),
                 "splice": ("blosum" if argsobj.gene_finding_mode == "multi" else "clusters", splice.main),
