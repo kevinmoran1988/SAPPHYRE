@@ -261,17 +261,21 @@ def convert_gaps(aa_content, nt_content, internal_char):
 
 def kick_ambigs(aa_content, nt_content, kick_ambiguities):
     aa_out = []
-    nt_out = []
     log = []
-    
-    for (aa_header, aa_line), (nt_header, nt_line) in zip(aa_content, nt_content):
+    kicks = set()
+    for aa_header, aa_line in aa_content:
+        if aa_header.endswith("."):
+            aa_out.append((aa_header, aa_line))
+            continue
         ambig = aa_line.count("X") / (len(aa_line) - aa_line.count("-"))
         if ambig >= kick_ambiguities:
             log.append(f"{aa_header},{ambig}")
+            kicks.add(aa_header)
             continue
         aa_out.append((aa_header, aa_line))
-        nt_out.append((nt_header, nt_line))
-        
+
+    nt_out = [(nt_header, nt_line) for nt_header, nt_line in nt_content if not nt_header.endswith(".") and nt_header not in kicks]
+
     return aa_out, nt_out, log
 
 def clean_gene(gene_config: GeneConfig):
