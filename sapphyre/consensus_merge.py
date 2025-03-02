@@ -342,13 +342,11 @@ class Consensus_merge:
             
             lowest_start = None
             highest_end = None
-            for node in aa_subset:
-                lowest_start = min(node.start, lowest_start) if lowest_start is not None else node.start
-                highest_end = max(node.end, highest_end) if highest_end is not None else node.end
+            alignment_length = len(aa_subset[0].sequence)
                 
             for node in aa_subset:
                 this_length = node.end - node.start
-                covers = this_length / (highest_end - lowest_start)
+                covers = this_length / alignment_length
                 
                 if covers > 0.8:
                     high_coverage_seqs.add(node.header)
