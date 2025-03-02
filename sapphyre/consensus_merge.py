@@ -347,8 +347,7 @@ class Consensus_merge:
             for node in aa_subset:
                 this_length = node.end - node.start
                 covers = this_length / alignment_length
-                
-                if covers > 0.8:
+                if covers > 0.75:
                     high_coverage_seqs.add(node.header)
                     
             if self.is_gfm:
