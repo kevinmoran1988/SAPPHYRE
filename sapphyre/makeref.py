@@ -1269,7 +1269,7 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
             if gfm: 
                 seq = str(seq_record.seq)
                 taxon = seq_record.description.split("|")[0].replace(" ","_")
-                gene = os.path.basename(file).split(".")[0]
+                gene = os.path.basename(file).split(".")[0].replace(" ", "_")
                 if taxon.startswith(f"{gene}_"):
                     header = taxon
                     taxon = taxon[len(gene)+1:]
@@ -1297,7 +1297,7 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                 if seq_record.description.endswith("."):
                     continue
 
-                gene, taxon, header = seq_record.description.split("|")[:3]
+                gene, taxon, header = seq_record.description.replace(" ", "_").split("|")[:3]
                 if header in multiheaders:
                     this_counter[header] += 1
                     header = f"{header}_{this_counter[header]}"
@@ -1317,7 +1317,9 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                     )
                 )
             else:
-                header, data = seq_record.description.split(" ", 1)
+                header, data = seq_record.description.split(" {", 1)
+                header = header.replace(" ", "_")
+                data = "{" + data
                 if header in multiheaders:
                     this_counter[header] += 1
                     header = f"{header}_{this_counter[header]}"
@@ -1331,7 +1333,7 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                     or data["organism_name"].lower().strip() in taxon_to_kick
                 ):
                     continue
-                gene = data["pub_og_id"]
+                gene = data["pub_og_id"].replace(" ", "_")
 
                 subset.add_sequence(
                     Sequence(
