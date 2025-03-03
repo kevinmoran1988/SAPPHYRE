@@ -104,27 +104,6 @@ def get_header_parts(headers):
     return node_part, ref_part, headers[0].split("|")[2]
 
 
-def break_merge(nodes, high_coverage_seqs):
-    high_coverage_nodes = []
-    other_nodes = []
-    
-    for node in nodes:
-        if node.header in high_coverage_seqs:
-            high_coverage_nodes.append(node)
-        else:
-            other_nodes.append(node)
-            
-    if other_nodes:
-        out = [other_nodes]
-    else:
-        out = []
-    
-    if high_coverage_nodes:
-        for node in high_coverage_nodes:
-            out.append([node])
-    
-    return out
-
 def do_consensus(nodes, threshold):
     if not nodes:
         return ""
@@ -336,22 +315,15 @@ class Consensus_merge:
         if clusters is None:
             return raw_gene, [], cluster_coords
         for cluster_set, _, _ in clusters:
-            high_coverage_seqs = set()
             aa_subset = [node for node in aa_candidates if (cluster_set is None or node.header.split("|")[3] in cluster_set)]
             aa_subset.sort(key=lambda x: x.start)
             
             lowest_start = None
             highest_end = None
             alignment_length = len(aa_subset[0].sequence)
-                
-            for node in aa_subset:
-                this_length = node.end - node.start
-                covers = this_length / alignment_length
-                if covers > 0.75:
-                    high_coverage_seqs.add(node.header)
-                    
+
             if self.is_gfm:
-                aa_overlap_groups = break_merge(aa_subset, high_coverage_seqs)
+                aa_overlap_groups = [aa_subset]
             else:
                 aa_overlap_groups = disperse_into_overlap_groups(aa_subset)
 
@@ -450,7 +422,7 @@ class Consensus_merge:
             candidates_subset.sort(key=lambda x: x.start)
 
             if self.is_gfm:
-                nt_overlap_groups = break_merge(candidates_subset, high_coverage_seqs)
+                nt_overlap_groups = [candidates_subset]
             else:
                 nt_overlap_groups = disperse_into_overlap_groups(candidates_subset)
 
