@@ -840,7 +840,11 @@ def empty_file(db, nt_db, input_folder, move_dir):
     
     if move_dir:
         to = path.normpath(input_folder).split(sep)
-        to.insert(1, move_dir)
+        if len(to) < 3:
+            to.insert(1, move_dir)
+        else:
+            to.insert(2, move_dir)
+        
         to = sep.join(to)
         shutil.move(input_folder, to)
 
