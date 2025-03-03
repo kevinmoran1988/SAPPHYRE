@@ -478,9 +478,42 @@ class Consensus_merge:
                         final_nt_overlap_groups.append((group, f"_Isoform{i+1}"))
                     else:
                         final_nt_overlap_groups.append((group, ""))
+                     
+            ambig_fails = set() 
+            AMBIG_PERC = 0.33  
+            for group, tag in final_aa_overlap_groups:
+                new_node, new_ref, old_taxa = get_header_parts([i.header for i in group])
+                if self.is_genome:
+                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}"
+                else:
+                    total = sum(node.count for node in group)
+
+                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{total}"
+
+                new_seq = []
+
+                cand_seq = do_consensus(group, self.threshold)
+                ambig_percent = cand_seq.count("X") / (len(cand_seq) - cand_seq.count("-"))
+                if ambig_percent > AMBIG_PERC:
+                    ambig_fails.add(new_node)
+                    for i in group:
+                        aa_out.append((i.header, i.sequence))
+                    continue
+
+                aa_out.append((new_header, cand_seq))
+
+                if self.debug > 1:
+                    for node in group:
+                        aa_out.append((node.header.split("|")[3], node.sequence))
                         
             for group, tag in final_nt_overlap_groups:
                 new_node, new_ref, old_taxa = get_header_parts([i.header for i in group])
+                
+                if new_node in ambig_fails:
+                    for i in group:
+                        nt_out.append((i.header, i.sequence))
+                    continue
+                
                 if self.is_genome:
                     new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}"
                 else:
@@ -544,26 +577,6 @@ class Consensus_merge:
                 if self.debug > 1:
                     for node in group:
                         nt_out.append((node.header.split("|")[3], node.sequence))
-                        
-            for group, tag in final_aa_overlap_groups:
-                new_node, new_ref, old_taxa = get_header_parts([i.header for i in group])
-                if self.is_genome:
-                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}"
-                else:
-                    total = sum(node.count for node in group)
-
-                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{total}"
-
-                new_seq = []
-                
-
-                cand_seq = do_consensus(group, self.threshold)
-
-                aa_out.append((new_header, cand_seq))
-
-                if self.debug > 1:
-                    for node in group:
-                        aa_out.append((node.header.split("|")[3], node.sequence))
 
         if nt_out:
             writeFasta(path.join(self.nt_gene_output, nt_gene), nt_out, self.compress)
