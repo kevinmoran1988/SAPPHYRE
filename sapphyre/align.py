@@ -1200,7 +1200,7 @@ class Aligner:
                     continue
                 
                 if header.split("|")[3].replace("NODE_", "") in self.flag_scaffold:
-                    aa_isolate.append((header, seq))
+                    nt_isolate.append((header, seq))
                     continue
                     
                 nt_seqs.append((header, seq))
@@ -1337,7 +1337,7 @@ def do_folder(folder, args):
             for line in f:
                 if line.startswith("#"):
                     if "sequence-region" in line:
-                        current_parent_length = int(line.split("\t")[-1])
+                        current_parent_length = int(line.split("\t")[-1]) - 1
                     continue
                 line = line.strip().split("\t")
                 letters = 0
@@ -1351,7 +1351,7 @@ def do_folder(folder, args):
                 if letters != 2:
                     if current_parent_length < 200000:
                         non_chromosome_blacklist.add(line[8].split("Name=")[1].split(";")[0])
-                    if current_parent_length >= 200000 and current_parent_length < 1000000000:
+                    elif current_parent_length >= 200000 and current_parent_length < 1000000:
                         flag_scaffold.add(line[8].split("Name=")[1].split(";")[0])
                         
                 if "Mitochondrial" in line[8]:
