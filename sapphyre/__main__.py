@@ -600,6 +600,13 @@ def align_args(par, second_run_default=False, align_method_default="clustal"):
         help="Minimum coverage required for a sequence in map mode. {DEFAULT: 0.8}",
     )
     par.add_argument(
+        "-rcp",
+        "--required_coverage_percent",
+        type=float,
+        default=0.5,
+        help="Minimum coverage required to pass sequences in coverage output. {DEFAULT: 0.5}",
+    )
+    par.add_argument(
         "-purge",
         "--purge",
         action="store_true",

@@ -787,7 +787,7 @@ def read_and_convert_fasta_files(
 
 
 class Aligner:
-    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, isolate_aa_path, isolate_nt_path, gfm, non_chromosome_kick, mito_kick, flag_scaffold, map_mode, map_coverage):
+    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, isolate_aa_path, isolate_nt_path, gfm, non_chromosome_kick, mito_kick, flag_scaffold, map_mode, map_coverage, coverage_pass):
         self.string = string
         self.verbose = verbose
         self.compress = compress
@@ -812,6 +812,7 @@ class Aligner:
         self.flag_scaffold = flag_scaffold
         self.map_mode = map_mode
         self.map_coverage = map_coverage
+        self.coverage_pass = coverage_pass
         
         self.jobs_queue = None
         self.results_queue = None
@@ -1138,7 +1139,7 @@ class Aligner:
                 if clusters:
                     cluster_string = ", ".join([f"{cluster[1][0]}-{cluster[1][1]} {(cluster[2]*100):.2f}%" for cluster in clusters])    
                     for cluster in clusters:
-                        if cluster[2] > 0.5:   
+                        if cluster[2] > self.coverage_pass:   
                             has_passing_cluster = True
                             break
             else:
@@ -1381,6 +1382,7 @@ def do_folder(folder, args):
         flag_scaffold,
         args.gene_finding_mode in {"map", "mapmulti"},
         args.map_coverage,
+        args.required_coverage_percent,
     )
         
     if args.processes > 1:
