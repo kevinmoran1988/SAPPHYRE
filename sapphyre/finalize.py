@@ -488,7 +488,7 @@ def scrape_taxa(taxas):
 
 
 def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_present):
-    taxons_present = sorted(list(taxons_present))
+    taxons_present = sorted(list(taxons_present), key = lambda x: taxon_to_taxa.get(x, x))
     
     # Custom sorting function
     def custom_sort_key(column_name):
@@ -915,7 +915,7 @@ def process_folder(args, input_path):
             cell = ws.cell(row=row_idx, column=col_idx, value=value)
 
             # Apply conditional formatting (excluding first/last row and first two columns)
-            if 2 <= row_idx < num_rows and 2 <= col_idx < num_cols - 3:
+            if 2 <= row_idx < num_rows and 2 <= col_idx < num_cols - 2:
                 try:
                     value = float(value)  # Convert to float if possible
                     if value >= 50:
