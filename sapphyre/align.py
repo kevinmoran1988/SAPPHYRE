@@ -1225,6 +1225,7 @@ class Aligner:
 def do_folder(folder, args):
     
     #exonfinder folders
+    COVERAGE = "coverage"
     AA_PASS_FOLDER = "coverage/pass/aa"
     NT_PSA_FOLDER = "coverage/pass/nt"
     AA_FAIL_FOLDER = "coverage/fail/aa"
@@ -1257,35 +1258,6 @@ def do_folder(folder, args):
         mkdir(align_path)
     if not path.exists(nt_aligned_path):
         mkdir(nt_aligned_path)
-        
-    aa_pass_path = path.join(folder, AA_PASS_FOLDER)
-    nt_pass_path = path.join(folder, NT_PSA_FOLDER)
-    aa_fail_path = path.join(folder, AA_FAIL_FOLDER)
-    nt_fail_path = path.join(folder, NT_FAIL_FOLDER)
-    isolate_aa_path = path.join(folder, AA_ISOLATE_FOLDER)
-    isolate_nt_path = path.join(folder, NT_ISOLATE_FOLDER)
-    
-    rmtree(aa_pass_path, ignore_errors=True)
-    rmtree(nt_pass_path, ignore_errors=True)
-    rmtree(aa_fail_path, ignore_errors=True)
-    rmtree(nt_fail_path, ignore_errors=True)
-    rmtree(isolate_aa_path, ignore_errors=True)
-    rmtree(isolate_nt_path, ignore_errors=True)
-    
-    if not args.second_run and args.gene_finding_mode in {"exonfinder", "map", "mapmulti"}:
-        makedirs(aa_pass_path)
-        makedirs(nt_pass_path)
-        makedirs(aa_fail_path)
-        makedirs(nt_fail_path)
-        makedirs(isolate_aa_path)
-        makedirs(isolate_nt_path)
-    else:
-        aa_pass_path = None
-        nt_pass_path = None
-        aa_fail_path = None
-        nt_fail_path = None
-        isolate_aa_path = None
-        isolate_nt_path = None
         
     genes = [
         (gene, stat(path.join(aa_path, gene)).st_size)
@@ -1331,7 +1303,22 @@ def do_folder(folder, args):
     non_chromosome_blacklist = set()
     mitochondria_blacklist = set()
     flag_scaffold = set()
+    aa_pass_path = path.join(folder, AA_PASS_FOLDER)
+    nt_pass_path = path.join(folder, NT_PSA_FOLDER)
+    aa_fail_path = path.join(folder, AA_FAIL_FOLDER)
+    nt_fail_path = path.join(folder, NT_FAIL_FOLDER)
+    isolate_aa_path = path.join(folder, AA_ISOLATE_FOLDER)
+    isolate_nt_path = path.join(folder, NT_ISOLATE_FOLDER)
+    
+    rmtree(path.join(folder, COVERAGE), ignore_errors=True)
+    
     if args.purge:
+        makedirs(aa_pass_path)
+        makedirs(nt_pass_path)
+        makedirs(aa_fail_path)
+        makedirs(nt_fail_path)
+        makedirs(isolate_aa_path)
+        makedirs(isolate_nt_path)
         coordsgff = path.join(folder, "coords", args.orthoset+"_coords.gff")
         with open(coordsgff) as f:
             for line in f:
@@ -1356,7 +1343,14 @@ def do_folder(folder, args):
                         
                 if "Mitochondrial" in line[8]:
                     mitochondria_blacklist.add(line[8].split("Name=")[1].split(";")[0])
-
+    else:
+        aa_pass_path = None
+        nt_pass_path = None
+        aa_fail_path = None
+        nt_fail_path = None
+        isolate_aa_path = None
+        isolate_nt_path = None
+        
     aligner = Aligner(
         command,
         args.verbose,
