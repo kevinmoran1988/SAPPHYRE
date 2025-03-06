@@ -559,16 +559,27 @@ class Consensus_merge:
 def do_folder(input_folder, args):
     alternative_gene_finding_mode = not args.gene_finding_mode in {"normal", "map"}
     print("Processing:", input_folder)
-    for p_folder in ["internal", "excise", "clusters", "hmmfilter", "blosum"]:
-        p_path = path.join(input_folder, "outlier", p_folder)
-        if not path.exists(p_path):
-            p_path = None
-        else:
-            break
     
-    if p_path is None:
-        printv("ERROR: Outlier folder not found.", args.verbose, 0)
-        return False
+    if args.gene_finding_mode == "prokka":
+        aa_gene_input = path.join(input_folder, "coverage", "pass", "aa")
+        nt_gene_input = path.join(input_folder, "coverage", "pass", "nt")
+        if not path.exists(aa_gene_input):
+            aa_gene_input = path.join(input_folder, "align")
+            nt_gene_input = path.join(input_folder, "nt_aligned")
+    else:
+        for p_folder in ["internal", "excise", "clusters", "hmmfilter", "blosum"]:
+            p_path = path.join(input_folder, "outlier", p_folder)
+            if not path.exists(p_path):
+                p_path = None
+            else:
+                break
+        
+        if p_path is None:
+            printv("ERROR: Outlier folder not found.", args.verbose, 0)
+            return False
+        
+        aa_gene_input = path.join(p_path, "aa")
+        nt_gene_input = path.join(p_path, "nt")
     
     rocks_db_path = path.join(input_folder, "rocksdb", "sequences", "nt")
     rocksdb_db = RocksDB(str(rocks_db_path))
@@ -589,9 +600,6 @@ def do_folder(input_folder, args):
             alternate_pairs = json.decode(rocksdb_db.get_bytes("get:alternate_pairs"), type=dict[str, dict[str, str]]) 
     
     del rocksdb_db
-
-    aa_gene_input = path.join(p_path, "aa")
-    nt_gene_input = path.join(p_path, "nt")
 
     aa_gene_output = path.join(input_folder, "aa_merged")
     nt_gene_output = path.join(input_folder, "nt_merged")

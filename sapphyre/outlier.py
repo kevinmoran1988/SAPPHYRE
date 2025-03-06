@@ -34,6 +34,9 @@ def main(argsobj):
         
         is_genome = get_genome(folder)
         
+        if argsobj.gene_finding_mode == "prokka":
+            return True
+        
         if argsobj.solo:
             script_name = argsobj.solo.lower()
             printv(f"Processing: {folder}\nRunning {argsobj.solo} in isolation.", argsobj.verbose)

@@ -604,7 +604,7 @@ def process_folder(args, input_path):
             generate_names = True
 
     id_generation = None    
-    if args.gene_finding_mode in {"multi", "exonfinder"}:
+    if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
         id_generation = defaultdict(dict)
         id_counter = defaultdict(dict)
         for aa_file in aa_folder.glob("*.fa*"):

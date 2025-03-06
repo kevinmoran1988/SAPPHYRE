@@ -595,7 +595,7 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
     top_chosen = []
     header_set = set()
     ref_to_seq = defaultdict(list)
-    special_logic_for = {"normal", "exonfinder", "multi", "mapmulti", "mapreads"}
+    special_logic_for = {"normal", "exonfinder", "prokka", "multi", "mapmulti", "mapreads"}
     out_path = path.join(top_path, gene+".aln.fa")
     for header, seq in source:
         header = header.split(" ", 1)[0]
@@ -652,13 +652,6 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
         return gene, []
           
     header_set = set(header for header, _ in out)
-        
-    if skip_realign:
-        if len(out) > 0:
-            out = delete_empty_columns(out)
-            
-            writeFasta(out_path, out, compress)
-        return gene, top_chosen
     
     if len(out) == 1:
         writeFasta(out_path, out, compress)
@@ -674,6 +667,14 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
         if path.exists(compressed_path):
             if header_set == set(header for header, _ in parseFasta(compressed_path, True)):
                 return gene, top_chosen
+    
+    print("Rgeen")    
+    if skip_realign:
+        if len(out) > 0:
+            out = delete_empty_columns(out)
+            
+            writeFasta(out_path, out, compress)
+        return gene, top_chosen
             
     if method == "famsa":
         sequences = [Sequence(header.encode(),  seq.encode()) for header, seq in out]

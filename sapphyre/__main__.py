@@ -1395,7 +1395,7 @@ def main():
         "--gene_finding_mode",
         type=str,
         default="normal",
-        choices=["normal", "multi", "map", "mapmulti", "exonfinder", "mapreads"],
+        choices=["normal", "multi", "map", "mapmulti", "exonfinder", "prokka", "mapreads"],
         help="Alternative logic for gene finding mode",
     )
     parser.add_argument(
