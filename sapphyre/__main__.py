@@ -1208,6 +1208,12 @@ def subcmd_auto(subparsers):
         help="Input folder. {DEFAULT: datasets}",
     )
     par.add_argument(
+        "-purge",
+        "--purge",
+        action="store_true",
+        help="Purge chromosomes from coverage files.",
+    )
+    par.add_argument(
         "-ml",
         "--merge_log",
         type=str,

@@ -88,6 +88,10 @@ def main(args):
             if 'overwrite' in this_args:
                 this_args['overwrite'] = True
                 
+        if args.purge:
+            if 'purge' in this_args:
+                this_args['purge'] = True
+                
         if args.merge_log:
             if 'cluster_log_output' in this_args:
                 this_args['cluster_log_output'] = args.merge_log
