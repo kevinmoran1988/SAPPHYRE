@@ -1214,6 +1214,13 @@ def subcmd_auto(subparsers):
         help="Purge chromosomes from coverage files.",
     )
     par.add_argument(
+        "-rcp",
+        "--required_coverage_percent",
+        type=float,
+        default=0.5,
+        help="Minimum coverage required to pass sequences in coverage output. {DEFAULT: 0.5}",
+    )
+    par.add_argument(
         "-ml",
         "--merge_log",
         type=str,

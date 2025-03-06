@@ -94,6 +94,10 @@ def main(args):
             if 'purge' in this_args:
                 this_args['purge'] = True
                 
+        if args.required_coverage_percent:
+            if 'required_coverage_percent' in this_args:
+                this_args['required_coverage_percent'] = args.required_coverage_percent
+                
         if args.merge_log:
             if 'cluster_log_output' in this_args:
                 this_args['cluster_log_output'] = args.merge_log
