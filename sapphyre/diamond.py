@@ -668,7 +668,6 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
             if header_set == set(header for header, _ in parseFasta(compressed_path, True)):
                 return gene, top_chosen
     
-    print("Rgeen")    
     if skip_realign:
         if len(out) > 0:
             out = delete_empty_columns(out)
