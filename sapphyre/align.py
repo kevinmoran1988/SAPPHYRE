@@ -1332,7 +1332,7 @@ def do_folder(folder, args):
     mitochondria_blacklist = set()
     flag_scaffold = set()
     if args.purge:
-        coordsgff = path.join(folder, "coords", "coords.gff")
+        coordsgff = path.join(folder, "coords", args.orthoset+"_coords.gff")
         with open(coordsgff) as f:
             for line in f:
                 if line.startswith("#"):

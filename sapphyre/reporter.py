@@ -1097,7 +1097,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
             gff_output.extend(i[1] for i in rows)
         
         if gff_output:
-            with open(path.join(coords_path, "coords.gff"), "w") as fp:
+            with open(path.join(coords_path, args.orthoset+"_coords.gff"), "w") as fp:
                 fp.write("\n".join(gff_output))
     if args.debug and global_out:
         with open(path.join(taxa_path, "coords.txt"), "w") as fp:
