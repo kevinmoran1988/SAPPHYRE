@@ -58,6 +58,8 @@ def main(argsobj):
             rmtree(os.path.join(folder, "outlier"), ignore_errors=True)
             if argsobj.gene_finding_mode in {"exonfinder", "map"}:
                 from_folder = "coverage/pass"
+                if not os.path.exists(os.path.join(folder, from_folder)):
+                    from_folder = "align"
             elif argsobj.gene_finding_mode in {"map" or "multi"}:
                 from_folder = "align"
             else:
