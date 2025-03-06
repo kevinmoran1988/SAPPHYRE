@@ -65,7 +65,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
     for header, seq in parseFasta(path.join(aa_gene_input_path, gene)):
         start, end = find_index_pair(seq, "-")
         if header.endswith("."):
-            ref_lengths.append(end - start)
+            ref_lengths.append(len(seq) - seq.count("-"))
             for i,let in enumerate(seq[start:end], start):
                 if let != "-":
                     ref_consensus[i].add(let)

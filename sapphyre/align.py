@@ -1108,7 +1108,7 @@ class Aligner:
                 ref_lengths = []
                 for _, seq in references:
                     start, end = find_index_pair(seq, "-")
-                    ref_lengths.append(end - start)
+                    ref_lengths.append(len(seq) - seq.count("-"))
                     for i, let in enumerate(seq[start:end], start):
                         if let != "-":
                             reference_cluster_data.add(i)
@@ -1120,7 +1120,7 @@ class Aligner:
                     max_gap_size = round(len(seq) * 0.3)
                 start, end = find_index_pair(seq, "-")
                 if header.endswith("."):
-                    ref_lengths.append(end - start)
+                    ref_lengths.append(len(seq) - seq.count("-"))
                     for i, let in enumerate(seq[start:end], start):
                         if let != "-":
                             reference_cluster_data.add(i)

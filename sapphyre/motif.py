@@ -600,7 +600,7 @@ def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, com
             start, end = find_index_pair(seq, "-")
             ref_starts.append(start)
             ref_ends.append(end)
-            ref_lengths.append(end - start)
+            ref_lengths.append(len(seq) - seq.count("-"))
             for i, bp in enumerate(seq):
                 if i >= start and i <= end:
                     if bp != "-":

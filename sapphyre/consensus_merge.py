@@ -281,7 +281,7 @@ class Consensus_merge:
         for header, seq in aa_seqs:
             if header.endswith("."):
                 start, end = find_index_pair(seq, "-")
-                ref_lengths.append(end - start)
+                ref_lengths.append(len(seq) - seq.count("-"))
                 for i, bp in enumerate(seq[start:end], start):
                     if bp != "-":
                         reference_cluster_data.add(i)
