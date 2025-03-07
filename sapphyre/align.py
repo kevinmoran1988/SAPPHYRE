@@ -787,7 +787,7 @@ def read_and_convert_fasta_files(
 
 
 class Aligner:
-    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, isolate_aa_path, isolate_nt_path, gfm, non_chromosome_kick, mito_kick, flag_scaffold, map_mode, map_coverage, coverage_pass):
+    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, isolate_aa_path, isolate_nt_path, gfm, parent_length_kick, mito_kick, flag_scaffold, map_mode, map_coverage, coverage_pass):
         self.string = string
         self.verbose = verbose
         self.compress = compress
@@ -807,7 +807,7 @@ class Aligner:
         self.isolate_aa_path = isolate_aa_path
         self.isolate_nt_path = isolate_nt_path
         self.gfm = gfm
-        self.non_chromosome_kick = non_chromosome_kick
+        self.parent_length_kick = parent_length_kick
         self.mito_kick = mito_kick
         self.flag_scaffold = flag_scaffold
         self.map_mode = map_mode
@@ -1173,7 +1173,7 @@ class Aligner:
                 if header in map_kicks:
                     aa_isolate.append((header, seq))
                     continue
-                if header.split("|")[3].replace("NODE_", "") in self.non_chromosome_kick:
+                if header.split("|")[3].replace("NODE_", "") in self.parent_length_kick:
                     continue
                 elif header.split("|")[3].replace("NODE_", "") in self.mito_kick:
                     continue
@@ -1194,7 +1194,7 @@ class Aligner:
                 if header in map_kicks:
                     nt_isolate.append((header, seq))
                     continue
-                if header.split("|")[3].replace("NODE_", "") in self.non_chromosome_kick:
+                if header.split("|")[3].replace("NODE_", "") in self.parent_length_kick:
                     continue
                 elif header.split("|")[3].replace("NODE_", "") in self.mito_kick:
                     continue
@@ -1300,7 +1300,7 @@ def do_folder(folder, args):
         is_genome = is_genome == "True"
         del rocksdb_db
         
-    non_chromosome_blacklist = set()
+    length_blacklist = set()
     mitochondria_blacklist = set()
     flag_scaffold = set()
     aa_pass_path = path.join(folder, AA_PASS_FOLDER)
@@ -1335,11 +1335,10 @@ def do_folder(folder, args):
                             break
                     else:
                         break
-                if letters != 2:
-                    if current_parent_length < 200000:
-                        non_chromosome_blacklist.add(line[8].split("Name=")[1].split(";")[0])
-                    elif current_parent_length >= 200000 and current_parent_length < 1000000:
-                        flag_scaffold.add(line[8].split("Name=")[1].split(";")[0])
+                if current_parent_length < 200000:
+                    length_blacklist.add(line[8].split("Name=")[1].split(";")[0])
+                elif current_parent_length >= 200000 and current_parent_length < 1000000:
+                    flag_scaffold.add(line[8].split("Name=")[1].split(";")[0])
                         
                 if "Mitochondrial" in line[8]:
                     mitochondria_blacklist.add(line[8].split("Name=")[1].split(";")[0])
@@ -1371,7 +1370,7 @@ def do_folder(folder, args):
         isolate_aa_path,
         isolate_nt_path,
         args.gene_finding_mode,
-        non_chromosome_blacklist,
+        length_blacklist,
         mitochondria_blacklist,
         flag_scaffold,
         args.gene_finding_mode in {"map", "mapmulti"},
