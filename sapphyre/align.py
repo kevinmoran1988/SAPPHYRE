@@ -808,10 +808,8 @@ class Aligner:
         self.debug = debug
         
         actual_method = align_method
-        if gfm == "prokka" or second_run:
+        if gfm in {"multi", "exonfinder", "prokka"} or second_run:
             actual_method = "famsa"
-        elif gfm in {"multi", "exonfinder"}:
-            actual_method = "frags"
 
         self.align_method = actual_method
         
