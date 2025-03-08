@@ -4,7 +4,7 @@ import os
 import re
 from itertools import count
 from pathlib import Path
-from shutil import rmtree
+from shutil import move, rmtree
 from typing import Any
 from isal import igzip as isal_gzip
 from tqdm import tqdm
@@ -111,6 +111,7 @@ class SeqDeduplicator:
         rename,
         prepared_output,
         map_mode,
+        purge,
     ) -> None:
         self.original_coords = {}
         self.n_coords = {}
@@ -120,6 +121,7 @@ class SeqDeduplicator:
         self.prepared_output = prepared_output
         self.file_index = 0
         self.minimum_sequence_length = minimum_sequence_length
+        self.purge = purge
         self.verbose = verbose
         self.is_genome = False
         self.overlap_length = overlap_length
@@ -134,21 +136,33 @@ class SeqDeduplicator:
         rev_comp_save: dict[str, int],
         dupes: count,
         this_index: IndexIter,
+        fa_dud_path: Path,
     ):
         CHOMP_LEN = 747
         CHOMP_BEGIN = 50000
+        KICK_LEN = 1000000
 
         self.original_inputs.append(str(fa_file_path))
+
+        largest_length = 0
 
         if not self.is_genome and not self.map_mode:
             try:
                 for _, seq in parseFasta(fa_file_path, True):
-                    if len(seq) > CHOMP_BEGIN:
+                    this_length = len(seq)
+                    if this_length > largest_length:
+                        largest_length = this_length
+                    if this_length > CHOMP_BEGIN:
                         self.is_genome = True
                         break
             except NeedletailError as e:
                 printv("Failed to parse {} with error:\n\t{}\n".format(fa_file_path, e), self.verbose, 0)
-                return       
+                return    
+            
+        if largest_length < KICK_LEN:
+            os.makedirs(fa_dud_path.parent, exist_ok=True)
+            move(fa_file_path, fa_dud_path)
+            return   
 
         for_loop = enumerate(parseFasta(fa_file_path, True))
         if self.verbose > 1:
@@ -294,6 +308,8 @@ def map_taxa_runs(
     keep_prepared,
     skip_entropy,
     map_mode,
+    purge,
+    move_duds,
 ):
     """
     Removes duplicate sequences, renames them and inserts them into the taxa database.
@@ -343,14 +359,18 @@ def map_taxa_runs(
         rename,
         prepared_file,
         map_mode,
+        purge,
     )
     for fa_file_path in components:
+        dud_path = Path(fa_file_path.parent, move_duds, fa_file_path.name)
+        
         deduper(
             fa_file_path,
             duplicates,
             rev_comp_save,
             dupes,
             this_index,
+            dud_path,
         )
         
     if keep_prepared:
@@ -465,6 +485,8 @@ def main(args):
             args.keep_prepared,
             args.skip_entropy,
             args.gene_finding_mode in {"map", "mapmulti"},
+            args.purge,
+            args.move_duds,
         )
 
     printv(

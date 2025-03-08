@@ -58,6 +58,20 @@ def prepare_args(par):
         default=False,
         action="store_true",
     )
+    #purge and moveduds
+    par.add_argument(
+        "-purge",
+        "--purge",
+        action="store_true",
+        help="Purge taxa with parents less than 1mbp.",
+    )
+    par.add_argument(
+        "-md",
+        "--move_duds",
+        type=str,
+        default="duds",
+        help="Move duds to a specified folder. Leave blank to disable move",
+    )
     par.add_argument(
         "-ml",
         "--minimum_sequence_length",
