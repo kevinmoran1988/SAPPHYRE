@@ -1469,9 +1469,10 @@ def main(args):
     if args.debug:
         mkdir("intermediates")
     
-    isolate_log = path.join(path.dirname(args.INPUT[0]), "isolate.csv")
-    if path.exists(isolate_log):
-        remove(isolate_log)
+    if args.INPUT:
+        isolate_log = path.join(path.dirname(args.INPUT[0]), "isolate.csv")
+        if path.exists(isolate_log):
+            remove(isolate_log)
     for folder in args.INPUT:
         success = do_folder(folder, args)
         if not success:
