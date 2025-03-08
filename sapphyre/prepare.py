@@ -140,7 +140,7 @@ class SeqDeduplicator:
     ):
         CHOMP_LEN = 747
         CHOMP_BEGIN = 50000
-        KICK_LEN = 1000000938
+        KICK_LEN = 1000000
 
         self.original_inputs.append(str(fa_file_path))
 
