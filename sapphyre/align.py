@@ -13,6 +13,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import time
 from numpy import percentile
 from psutil import Process
+import pyfamsa
 from sapphyre_tools import blosum62_distance, find_index_pair, sigclust, delete_empty_columns
 from xxhash import xxh3_64
 from wrap_rocks import RocksDB
@@ -274,6 +275,10 @@ def generate_tmp_aln(
             if header.split(" ")[0] in targets:
                 if len(sequence) != sequence.count("-"):
                     sequences.append((targets[header.split(" ")[0]], sequence))
+                    
+        if align_method == "famsa":
+            writeFasta(dest.name, sequences)
+            return
 
         if align_method == "base":
             empty_columns = None
@@ -496,6 +501,14 @@ def create_subalignment(
     -------
         list[tuple[str, str]]: The sequences in the subalignment
     """
+    if align_method == "famsa":
+        raw_seqs = list(parseFasta(file, True)) + [(header, seq.replace("-","")) for header, seq in parseFasta(tmp_aln, True)]
+        out_file = path.join(parent_tmpdir, "aligned.fa")
+        famsa_sequences = [pyfamsa.Sequence(header.encode(),  seq.encode()) for header, seq in raw_seqs]
+        aligner = pyfamsa.Aligner(threads=1)
+        msa = aligner.align(famsa_sequences)
+        return [(sequence.id.decode(), sequence.sequence.decode()) for sequence in msa]
+    
     if align_method == "frags":
         out_file = path.join(parent_tmpdir, "aligned.fa")
         command = f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {file} --thread 1 {tmp_aln} > {out_file}"
@@ -793,7 +806,14 @@ class Aligner:
         self.compress = compress
         self.aln_path = aln_path
         self.debug = debug
-        self.align_method = "frags" if gfm in {"multi", "exonfinder", "prokka"} else align_method
+        
+        actual_method = align_method
+        if gfm in {"multi", "exonfinder"}:
+            actual_method = "frags"
+        elif gfm == "prokka":
+            actual_method = "famsa"
+        self.align_method = actual_method
+        
         self.second_run = second_run
         self.top_folder = top_folder
         self.cluster_max_distance = cluster_max_distance
@@ -900,7 +920,7 @@ class Aligner:
                         writeFasta(unaligned_path, sequences)
                     aligned_ingredients.append((aligned_file, len(sequences), 0))
                 # Otherwise if align method is frags
-                elif self.align_method == "frags":
+                elif self.align_method in {"frags", "famsa"}:
                     aligned_file = path.join(aligned_files_tmp, f"{gene}_sequences")
 
                     sequences = list(data.items())
@@ -974,7 +994,7 @@ class Aligner:
                             )
                         )
 
-
+    
                 if aligned_ingredients:
                     # Merge subalignments in order by seq count
                     aligned_ingredients.sort(key=lambda x: x[1])
@@ -989,6 +1009,7 @@ class Aligner:
                     realign_rec = self.second_run or not path.exists(top_aln_path)
 
                     tmp_aln = NamedTemporaryFile(dir=parent_tmpdir, mode="w+", prefix="References_")
+
                     if realign_rec:
                         generate_tmp_aln(
                             aln_file,
@@ -1025,7 +1046,7 @@ class Aligner:
                         )
 
                     # Otherwise we want to do insertion logic
-                    if self.align_method != "frags":
+                    if self.align_method not in {"frags", "famsa"}:
                         candidates = set(trimmed_header_to_full.keys())
                         # Grab insertions in each subalignment
                         alignment_insertion_coords, subalignments, refs = get_insertions(
