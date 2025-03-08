@@ -28,12 +28,14 @@ def archive_worker(folder_to_archive, verbosity, keep_original) -> None:
                 os.remove(folder_to_archive)
 
 
-def unarchive_worker(file_to_unarchive, verbosity, _) -> None:
+def unarchive_worker(file_to_unarchive, verbosity, keep_original) -> None:
     if os.path.exists(file_to_unarchive):
         printv(f"Unarchiving {file_to_unarchive}", verbosity, 1)
         with tarfile.open(file_to_unarchive) as tf:
             tf.extractall(os.path.split(file_to_unarchive)[0])
 
+        if not keep_original:
+            os.remove(file_to_unarchive)
 
 def process_folder(args, superfolder_path):
     if not args.specific_directories:
