@@ -140,7 +140,7 @@ class SeqDeduplicator:
     ):
         CHOMP_LEN = 747
         CHOMP_BEGIN = 50000
-        KICK_LEN = 1000000
+        KICK_LEN = 1000000938
 
         self.original_inputs.append(str(fa_file_path))
 
@@ -157,12 +157,13 @@ class SeqDeduplicator:
                         break
             except NeedletailError as e:
                 printv("Failed to parse {} with error:\n\t{}\n".format(fa_file_path, e), self.verbose, 0)
-                return    
+                return False
             
-        if largest_length < KICK_LEN:
-            os.makedirs(fa_dud_path.parent, exist_ok=True)
-            move(fa_file_path, fa_dud_path)
-            return   
+        if self.purge:
+            if largest_length < KICK_LEN:
+                os.makedirs(fa_dud_path.parent, exist_ok=True)
+                move(fa_file_path, fa_dud_path)
+                return False 
 
         for_loop = enumerate(parseFasta(fa_file_path, True))
         if self.verbose > 1:
@@ -361,10 +362,12 @@ def map_taxa_runs(
         map_mode,
         purge,
     )
+    
+    fail = False
     for fa_file_path in components:
         dud_path = Path(fa_file_path.parent, move_duds, fa_file_path.name)
         
-        deduper(
+        run = deduper(
             fa_file_path,
             duplicates,
             rev_comp_save,
@@ -372,6 +375,14 @@ def map_taxa_runs(
             this_index,
             dud_path,
         )
+        if run is False:
+            fail = True
+            break
+        
+    if fail:
+        if os.path.exists(taxa_destination_directory):
+            rmtree(taxa_destination_directory)
+        return
         
     if keep_prepared:
         prepared_file.close()
