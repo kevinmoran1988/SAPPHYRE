@@ -122,7 +122,7 @@ class Sequence:
         sequence = self.nt_sequence if nt else self.aa_sequence
 
         if self.raw_head:
-            return f">{self.raw_head}\n{sequence}\n"
+            return self.raw_head, sequence
 
         return (
             f">{self.header}"
@@ -130,8 +130,8 @@ class Sequence:
             + self.taxon
             + '", "pub_og_id": "'
             + self.gene
-            + '"}'
-            + f"\n{sequence}\n"
+            + '"}',
+            sequence
         )
 
     def __str__(self) -> str:
@@ -375,6 +375,7 @@ def generate_raw(
     verbosity,
     raw_path,
     raw_nt_path,
+    compress,
 ):
     """
     Generates the .fa files for each gene in the set.
@@ -392,7 +393,7 @@ def generate_raw(
 
     arguments = []
     for gene, fasta in sequences.items():
-        arguments.append((gene, fasta, raw_path, raw_nt_path, verbosity))
+        arguments.append((gene, fasta, raw_path, raw_nt_path, verbosity, compress))
 
     if processes > 1:
         with Pool(processes) as pool:
@@ -402,22 +403,19 @@ def generate_raw(
             raw_function(*argument)
 
 
-def raw_function(gene, sequences, raw_path, raw_nt_path, verbosity):
+def raw_function(gene, sequences, raw_path, raw_nt_path, verbosity, compress):
     """
     Writes the sequences to a .fa file.
     """
     raw_fa_file = raw_path.joinpath(gene + ".fa")
     if not raw_fa_file.exists():
         printv(f"Generating: {gene}", verbosity, 2)
-        with raw_fa_file.open(mode="w") as fp:
-            fp.write("".join([i.seq_with_regen_data() for i in sequences]))
+        writeFasta(raw_fa_file, [i.seq_with_regen_data() for i in sequences], compress)
     if not raw_nt_path:
         return
     raw_nt_fa_file = raw_nt_path.joinpath(gene + ".nt.fa")
     if not raw_nt_fa_file.exists():
-        with raw_nt_fa_file.open(mode="w") as fp:
-            fp.write("".join([i.seq_with_regen_data(nt=True) for i in sequences]))
-
+        writeFasta(raw_nt_fa_file, [i.seq_with_regen_data(True) for i in sequences], compress)
 
 def mine_aln(subset, genes, aligned_sequence_dict, dupes_in_genes, taxon_set, kick_genes_percent):
     """
@@ -1431,24 +1429,25 @@ def main(args):
 
     #special case for reconcile inputs
     inputs = None
-    if os.path.exists(os.path.join(input_file, "aa_merged")):
-        nt_input = os.path.join(input_file, "nt_merged")
-        input_file = os.path.join(input_file, "aa_merged")
-    elif os.path.exists(os.path.join(input_file, "align")):
-        nt_input = os.path.join(input_file, "nt_aligned")
-        input_file = os.path.join(input_file, "align")
-    else:
-        #detect super dir
-        if any(os.path.exists(os.path.join(input_file, i, "aa_merged")) for i in os.listdir(input_file)):
-            inputs = [(os.path.join(
-                            input_file, i, "aa_merged"
-                        ), os.path.join(
-                            input_file, i, "nt_merged"
-                        )) 
-                        for i in os.listdir(input_file) 
-                        if os.path.exists(
-                            os.path.join(input_file, i, "aa_merged")
-                        )]
+    if os.path.isdir(input_file):
+        if os.path.exists(os.path.join(input_file, "aa_merged")):
+            nt_input = os.path.join(input_file, "nt_merged")
+            input_file = os.path.join(input_file, "aa_merged")
+        elif os.path.exists(os.path.join(input_file, "align")):
+            nt_input = os.path.join(input_file, "nt_aligned")
+            input_file = os.path.join(input_file, "align")
+        else:
+            #detect super dir
+            if any(os.path.exists(os.path.join(input_file, i, "aa_merged")) for i in os.listdir(input_file)):
+                inputs = [(os.path.join(
+                                input_file, i, "aa_merged"
+                            ), os.path.join(
+                                input_file, i, "nt_merged"
+                            )) 
+                            for i in os.listdir(input_file) 
+                            if os.path.exists(
+                                os.path.join(input_file, i, "aa_merged")
+                            )]
 
     if not inputs:
         inputs = [(input_file, nt_input)]
@@ -1556,6 +1555,7 @@ def main(args):
         verbosity,
         raw_path,
         raw_nt_path,
+        args.compress,
     )
 
     if do_align or do_cull:
