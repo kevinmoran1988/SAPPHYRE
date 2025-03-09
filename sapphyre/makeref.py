@@ -967,7 +967,11 @@ def aln_function(
     Calls the alignment program, runs some additional logic on the result and returns the aligned sequences
     """
     raw_fa_file = this_args.raw_path.joinpath(this_args.gene + ".fa")
+    if not raw_fa_file.exists():
+        raw_fa_file = this_args.raw_path.joinpath(this_args.gene + ".fa.gz")
     aln_file = this_args.aln_path.joinpath(this_args.gene + ".aln.fa")
+    if not aln_file.exists():
+        aln_file = this_args.aln_path.joinpath(this_args.gene + ".aln.fa.gz")
     trimmed_path = this_args.trimmed_path.joinpath(this_args.gene + ".aln.fa")
     nt_trimmed_path = this_args.nt_trimmed_path.joinpath(this_args.gene + ".nt.aln.fa")
 
