@@ -45,6 +45,7 @@ class GeneConfig:
     no_references: bool
     compress: bool
     internal_char: str
+    runcolumn_stats: bool
     root_taxa: str
     id_for_rename: dict
     is_gfm: bool
@@ -326,7 +327,8 @@ def clean_gene(gene_config: GeneConfig):
     if gene_config.kick_ambiguities:
         aa_content, nt_content, ambig_log = kick_ambigs(aa_content, nt_content, gene_config.kick_ambiguities)
 
-    aa_content, nt_content = convert_gaps(aa_content, nt_content, gene_config.internal_char)
+    if gene_config.internal_char is not None:
+        aa_content, nt_content = convert_gaps(aa_content, nt_content, gene_config.internal_char)
 
     processed_folder = gene_config.taxa_folder.joinpath("Processed")
 
@@ -353,38 +355,39 @@ def clean_gene(gene_config: GeneConfig):
                 aa_content
             )
 
-        col_dict = defaultdict(list)
-        has_ambig = {}
-        for header, sequence in nt_content:
-            if not header.endswith("."):
-                candidate_count += 1
+        if gene_config.runcolumn_stats:
+            col_dict = defaultdict(list)
+            has_ambig = {}
+            for header, sequence in nt_content:
+                if not header.endswith("."):
+                    candidate_count += 1
 
-            for i, char in enumerate(sequence):
-                col_dict[i].append(char.replace("X", "-").replace("?","-"))
-                if not has_ambig.get(i) and not char in {"?", "-", "A", "T", "C", "G"}:
-                    has_ambig[i] = True
+                for i, char in enumerate(sequence):
+                    col_dict[i].append(char.replace("X", "-").replace("?","-"))
+                    if not has_ambig.get(i) and not char in {"?", "-", "A", "T", "C", "G"}:
+                        has_ambig[i] = True
 
-        for col, chars in col_dict.items():
-            this_most_common = Counter(chars).most_common()
-            most_common_inclusive = this_most_common[0][1]
-            if len(this_most_common) == 1:
-                if this_most_common[0][0] == "-":
-                    most_common_AA_count = 0
+            for col, chars in col_dict.items():
+                this_most_common = Counter(chars).most_common()
+                most_common_inclusive = this_most_common[0][1]
+                if len(this_most_common) == 1:
+                    if this_most_common[0][0] == "-":
+                        most_common_AA_count = 0
+                    else:
+                        most_common_AA_count = this_most_common[0][1]
                 else:
-                    most_common_AA_count = this_most_common[0][1]
-            else:
-                most_common_AA_count = (
-                    this_most_common[1][1]
-                    if this_most_common[0][0] == "-"
-                    else this_most_common[0][1]
+                    most_common_AA_count = (
+                        this_most_common[1][1]
+                        if this_most_common[0][0] == "-"
+                        else this_most_common[0][1]
+                    )
+                column_stats[col] = (
+                    len(chars),
+                    len(chars) - chars.count("-"),
+                    most_common_inclusive,
+                    most_common_AA_count,
+                    has_ambig.get(col, False),
                 )
-            column_stats[col] = (
-                len(chars),
-                len(chars) - chars.count("-"),
-                most_common_inclusive,
-                most_common_AA_count,
-                has_ambig.get(col, False),
-            )
 
         aa_target_content.extend(aa_content)
         nt_target_content.extend(nt_content)
@@ -653,6 +656,7 @@ def process_folder(args, input_path):
             args.no_references,
             args.compress,
             args.replace_internals,
+            args.column_stats,
             args.root,
             id_generation[gene] if id_generation is not None else None,
             args.gene_finding_mode == "multi",
@@ -805,12 +809,13 @@ def process_folder(args, input_path):
         total_ambiguous_inform += this_ambiguous_inform
         total_ambiguous_lax += this_ambiguous_lax
 
-        column_stats_res.append(
-            (
-                gene,
-                f"{gene},{str(this_lax)},{str(this_strict)},{str(this_inform)},{str(this_inform_lax)},{str(this_ambiguous_inform)},{str(this_ambiguous_lax)}",
+        if column_stats:
+            column_stats_res.append(
+                (
+                    gene,
+                    f"{gene},{str(this_lax)},{str(this_strict)},{str(this_inform)},{str(this_inform_lax)},{str(this_ambiguous_inform)},{str(this_ambiguous_lax)}",
+                )
             )
-        )
 
         if args.count:
             taxon_to_taxa.update(gene_taxon_to_taxa)
@@ -933,19 +938,18 @@ def process_folder(args, input_path):
     wb.save(excel_path)
     wb.close()
 
+    if column_stats_res:
+        column_stats_res.sort(key=lambda x: x[0], reverse=True)
+        column_stats_res = [
+            "Gene,Lax,Strict,Informative,Lax Informative,Ambiguous Informative,Ambiguous Lax Informative"
+        ] + [i[1] for i in column_stats_res]
 
-    
-    column_stats_res.sort(key=lambda x: x[0], reverse=True)
-    column_stats_res = [
-        "Gene,Lax,Strict,Informative,Lax Informative,Ambiguous Informative,Ambiguous Lax Informative"
-    ] + [i[1] for i in column_stats_res]
+        column_stats_res.append(
+            f"Total,{str(total_lax)},{str(total_strict)},{str(total_inform)},{str(total_inform_lax)},{str(total_ambiguous_inform)},{str(total_ambiguous_lax)}"
+        )
 
-    column_stats_res.append(
-        f"Total,{str(total_lax)},{str(total_strict)},{str(total_inform)},{str(total_inform_lax)},{str(total_ambiguous_inform)},{str(total_ambiguous_lax)}"
-    )
-
-    with open(str(processed_folder.joinpath("ColumnStats.csv")), "w") as fwcsv:
-        fwcsv.write("\n".join(column_stats_res))
+        with open(str(processed_folder.joinpath("ColumnStats.csv")), "w") as fwcsv:
+            fwcsv.write("\n".join(column_stats_res))
         
     if ambig_global:
         with open(str(processed_folder.joinpath("Ambiguities.csv")), "w") as fwcsv:

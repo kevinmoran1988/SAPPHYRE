@@ -828,8 +828,14 @@ def subcmd_finalize(subparsers):
         "-ri",
         "--replace_internals",
         type=str,
-        default="?",
-        help="Replace internal gaps with supplied character. {DEFAULT: ?}",
+        default=None,
+        help="Replace internal gaps with supplied character. {DEFAULT: OFF}",
+    )
+    par.add_argument(
+        "-cs",
+        "--column_stats",
+        action="store_true",
+        help="Run column stats",
     )
     par.add_argument(
         "-t",
