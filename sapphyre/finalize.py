@@ -700,12 +700,9 @@ def process_folder(args, input_path):
 
         with open(taxa_folder.joinpath("names.csv"), "w", newline="") as fp:
             writer = csv.writer(fp)
-            rows = []
             for taxa in to_scrape:
                 organism_name = scrape.get(taxa, "").replace(" ", "_")
-                rows.append([taxa, organism_name])
-            rows.sort(key=lambda x: x[1])
-            writer.writerows(rows)
+                writer.writerow([taxa, organism_name])
 
     gene_kick = args.gene_kick if args.gene_kick <= 1 else (args.gene_kick / 100)
 
