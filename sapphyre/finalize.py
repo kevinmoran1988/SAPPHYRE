@@ -456,11 +456,15 @@ def scrape_taxa(taxas):
         got_res = False
         
         try:
-            json_req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/api/publications/genome/{taxa}")
-            taxa_id = json_req.json()["genbank"]["taxid"]
-            req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/taxonomy/{taxa_id}")
+            # json_req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/api/publications/genome/{taxa}")
+            # taxa_id = json_req.json()["genbank"]["taxid"]
+            # req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/taxonomy/{taxa_id}")
+            # soup = BeautifulSoup(req.content, "html.parser")
+            # taxon = soup.title.text.split(" - ")[0]
+            req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/genome/{taxa}")
             soup = BeautifulSoup(req.content, "html.parser")
-            taxon = soup.title.text.split(" - ")[0]
+            taxon = soup.title.text.split(" genome")[0]
+            
             result[taxa] = taxon
         except:
             pass
