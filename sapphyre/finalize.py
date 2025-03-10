@@ -454,32 +454,26 @@ def scrape_taxa(taxas):
     result = {}
     for taxa in taxas:
         got_res = False
+        
+        try:
+            json_req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/api/publications/genome/{taxa}")
+            taxa_id = json_req.json()["genbank"]["taxid"]
+            req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/taxonomy/{taxa_id}")
+            soup = BeautifulSoup(req.content, "html.parser")
+            taxon = soup.title.text.split(" - ")[0]
+            result[taxa] = taxon
+        except:
+            pass
+        
+        if got_res:
+            continue
+        
         try:
             req = requests.get(f"https://www.ncbi.nlm.nih.gov/sra/{taxa}[accn]")
             soup = BeautifulSoup(req.content, "html.parser")
             for anchor in soup.find("div", {"id": "maincontent"}).find_all("a"):
                 if anchor.get("href", "").startswith("/Taxonomy/Browser/wwwtax.cgi?"):
                     result[taxa] = anchor.contents[0]
-                    got_res = True
-                    break
-        except:
-            pass
-
-        if got_res:
-            continue
-
-        try:
-            req = requests.get(
-                f"https://www.ncbi.nlm.nih.gov/Traces/wgs/?page=1&view=all&search={taxa}"
-            )
-            soup = BeautifulSoup(req.content, "html.parser")
-            for anchor in soup.find("table", {"class": "geo_zebra"}).find_all("a"):
-                if anchor.get("href", "").lower() == taxa.lower():
-                    for anchor_2 in anchor.parent.parent.find_all("a"):
-                        if anchor_2.get("href", "").startswith(
-                            "https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?"
-                        ):
-                            result[taxa] = anchor_2.contents[0]
                     break
         except:
             pass
