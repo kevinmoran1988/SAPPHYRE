@@ -1356,7 +1356,7 @@ def do_folder(folder, args):
                     else:
                         break
                 if current_parent_length < 200000:
-                    length_blacklist.add(line[8].split("Name=")[1].split(";")[0])
+                    flag_scaffold.add(line[8].split("Name=")[1].split(";")[0])
                 elif current_parent_length >= 200000 and current_parent_length < 1000000:
                     flag_scaffold.add(line[8].split("Name=")[1].split(";")[0])
                         
