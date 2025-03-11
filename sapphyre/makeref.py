@@ -125,7 +125,7 @@ class Sequence:
             return self.raw_head, sequence
 
         return (
-            f">{self.header}"
+            f"{self.header}"
             + ' {"organism_name": "'
             + self.taxon
             + '", "pub_og_id": "'
@@ -245,7 +245,6 @@ class Sequence_Set:
         diamond_data = []
         target_to_taxon = {}
         taxon_to_sequences = {}
-
         from_sequence_list = (
             [item for sublist in self.aligned_sequences.values() for item in sublist]
             if self.has_aligned
