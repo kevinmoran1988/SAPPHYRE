@@ -466,7 +466,12 @@ def scrape_taxa(taxas):
             # taxon = soup.title.text.split(" - ")[0]
             req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/genome/{taxa}")
             soup = BeautifulSoup(req.content, "html.parser")
-            taxon = soup.title.text.split(" genome")[0]
+            title = soup.title.text
+            
+            if "genome" not in title:
+                continue
+            
+            taxon = title.split(" genome")[0]
             
             result[taxa] = taxon
         except:
