@@ -152,9 +152,10 @@ class SeqDeduplicator:
                     this_length = len(seq)
                     if this_length > largest_length:
                         largest_length = this_length
-                    if this_length > CHOMP_BEGIN:
+                    if not self.is_genome and this_length > CHOMP_BEGIN:
                         self.is_genome = True
-                        break
+                        if not self.purge:
+                            break
             except NeedletailError as e:
                 printv("Failed to parse {} with error:\n\t{}\n".format(fa_file_path, e), self.verbose, 0)
                 return False
