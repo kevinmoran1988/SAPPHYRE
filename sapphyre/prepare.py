@@ -270,8 +270,9 @@ class SeqDeduplicator:
                         next(individual_index)
 
                     this_child_len = len(seq)
-                    self.original_coords[this_header] = (raw_header, start, end-1, parent_len, this_child_len - 1)
-                    self.n_coords[this_header] = start, end
+                    if self.gfm != "normal":
+                        self.original_coords[this_header] = (raw_header, start, end-1, parent_len, this_child_len - 1)
+                        self.n_coords[this_header] = start, end
                     self.lines.append(sequence_template.format(this_header, seq))
                     if self.prepared_output is not None:
                         self.prepared_output.write(sequence_template.format(this_header, seq))
@@ -290,8 +291,9 @@ class SeqDeduplicator:
                             continue
                         
                         this_child_len = len(this_chomp_seq)
-                        self.original_coords[this_header] = (trimmed_header, start+i, start+i+CHOMP_LEN-1, parent_len, this_child_len - 1)
-                        self.n_coords[this_header] = start, end
+                        if self.gfm != "normal":
+                            self.original_coords[this_header] = (trimmed_header, start+i, start+i+CHOMP_LEN-1, parent_len, this_child_len - 1)
+                            self.n_coords[this_header] = start, end
                         self.lines.append(sequence_template.format(this_header, this_chomp_seq))
                         if self.prepared_output is not None:
                             self.prepared_output.write(sequence_template.format(this_header, this_chomp_seq))
