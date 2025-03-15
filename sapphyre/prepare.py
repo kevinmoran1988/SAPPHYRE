@@ -112,6 +112,7 @@ class SeqDeduplicator:
         prepared_output,
         map_mode,
         purge,
+        gfm,
     ) -> None:
         self.original_coords = {}
         self.n_coords = {}
@@ -128,6 +129,7 @@ class SeqDeduplicator:
         self.rename = rename
         self.transcript_mapped_to = defaultdict(dict)
         self.map_mode = map_mode
+        self.gfm = gfm
 
     def __call__(
         self,
@@ -314,6 +316,7 @@ def map_taxa_runs(
     map_mode,
     purge,
     move_duds,
+    gene_finding_mode,
 ):
     """
     Removes duplicate sequences, renames them and inserts them into the taxa database.
@@ -364,6 +367,7 @@ def map_taxa_runs(
         prepared_file,
         map_mode,
         purge,
+        gene_finding_mode,
     )
     
     fail = False
@@ -501,6 +505,7 @@ def main(args):
             args.gene_finding_mode in {"map", "mapmulti"},
             args.purge,
             args.move_duds,
+            args.gene_finding_mode,
         )
 
     printv(
