@@ -23,19 +23,19 @@ def determine_direction(start, end, current_start, current_end, current_directio
     this_direction = None
     overlap = get_overlap(start, end, current_start, current_end, 1)
     amount = overlap[1] - overlap[0] if overlap else 0
-    if amount == min(end - start, current_end - current_start):
-        this_direction =  current_direction
+    # if amount == min(end - start, current_end - current_start):
+    #     this_direction =  current_direction
+    # else:
+    middle = (start + end) / 2
+    current_middle = (current_start + current_end) / 2
+    
+    if abs(middle - current_middle) < 3:
+        return current_direction
+    
+    if middle >= current_middle:
+        this_direction = "forward"
     else:
-        middle = (start + end) / 2
-        current_middle = (current_start + current_end) / 2
-        
-        if abs(middle - current_middle) < 3:
-            return current_direction
-        
-        if middle >= current_middle:
-            this_direction = "forward"
-        else:
-            this_direction = "reverse"
+        this_direction = "reverse"
 
     if current_direction == "bi" or this_direction == "bi" or this_direction == current_direction:
         return this_direction
