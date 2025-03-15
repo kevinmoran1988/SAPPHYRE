@@ -590,7 +590,7 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
     if not path.exists(gene_path):
         gene_path = gene_path + ".gz"
         
-    source = list(parseFasta(gene_path, True))
+    source = sorted(parseFasta(gene_path, True))
     present_target = False
     top_chosen = []
     header_set = set()
