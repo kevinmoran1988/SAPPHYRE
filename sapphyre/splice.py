@@ -13,6 +13,8 @@ from time import time
 from msgspec import Struct, json
 from pyfamsa import Aligner, Alignment, GappedSequence, Sequence
 from .align import align_nt
+from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
+
 from sapphyre_tools import (
     convert_consensus,
     dumb_consensus,
@@ -120,6 +122,9 @@ def delete_empty_columns(records):
 
 def remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overlap_length, EXTEND_INTRON):
     gaps = []
+    to_remove_on_og = set()
+    intron_coords = []
+    
     stop_points = set()
     for i, bp in enumerate(node.sequence[node.start:node.end], node.start):
         if (bp != "-" and not i in reference_cluster_data) or bp == "*":
@@ -159,7 +164,7 @@ def remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overla
             input("Error at part 0")
             return
         
-        upper_bound = lower_bound + len(nt_kmer)
+        upper_bound = lower_bound + len(nt_kmer) - 1
         points = []
         for group in groups_to_remove_on_hit:
             group_unaligned = []
@@ -200,12 +205,14 @@ def remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overla
             
             for i in range(max_point, upper_bound):
                 if og[i: i + 2] == "AG":
-                    ag_positions.append(i)
+                    ag_positions.append(i + 2)
                     
             gt_positions.reverse()
                 
             for gt_coord, ag_coord in product(gt_positions, ag_positions):
                 intron = og[gt_coord:ag_coord]
+                
+                
                 if gt_coord >= ag_coord:
                     continue
                 
@@ -219,10 +226,10 @@ def remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overla
                 if this_to_remove.intersection(to_remove_final):
                     continue
                 
-                phase = (gt_coord % 3) + 1
                 # Debug here
                 # print(f"{node.header}\n{nt_kmer}\nPhase {phase} ({intron})")
                 to_remove_final.update(this_to_remove)
+                intron_coords.append((len(this_to_remove), min(this_to_remove), {i + lower_bound for i in this_to_remove}))
                 break
             
         if to_remove_final:
@@ -233,13 +240,17 @@ def remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overla
             node.nt_sequence = nt_seq
             node.sequence = str(Seq(nt_seq).translate())
             
-            #TODO Save this to a set and apply it later and also handle it in gff this is just bandaid
             to_remove_on_og = {i + lower_bound for i in to_remove_final}
+            
             og = formed_seqs[node.header]
+                
             og = list(og)
             og = [let for i, let in enumerate(og) if i not in to_remove_on_og]
             og = "".join(og)
+
             formed_seqs[node.header] = og
+    intron_coords.sort(key = lambda x: x[1])
+    return intron_coords
 
 def profile_align(raw_seqs, ref_profile_path, method):
     
@@ -282,6 +293,39 @@ def profile_align(raw_seqs, ref_profile_path, method):
         del ref_profile_tmp
     return out_seqs
 
+def get_consecutive_excluding(indices, start, end, header):
+    indices = sorted(set(indices))  # Ensure uniqueness and sorting
+    result = []
+    
+    # Handle the case where the start point is not in the indices set
+    if start not in indices:
+        prev = start
+    else:
+        non_flagged_indices = [i for i in range(start, end + 1) if i not in indices]
+        # if not non_flagged_indices:
+        #     print(header) TODO DEBUG HERE
+        prev = min(non_flagged_indices)
+    
+    for i in range(start, end + 1):
+        if i in indices:
+            if prev is not None and prev < i:
+                if result:
+                    result.append((prev + 1, i))
+                else: #Todo this goes to the right of the end of the last one need to do this better
+                    result.append((start, i))
+            prev = None  # Reset
+        else:
+            if prev is None:
+                prev = i  # Start new range
+    
+    # Handle the final range
+    if prev is not None and prev < end:
+        if result:
+            result.append((prev + 1, end))
+        else:#Todo this goes to the right of the end of the last one need to do this better
+            result.append((start, end))
+     
+    return result
 
 def log_excised_consensus(
     verbose: int,
@@ -326,7 +370,7 @@ def log_excised_consensus(
     The second field in the log file is the cut-index in regular slice notation. It starts at the index of the
     first removed character, inclusive. The end is the length of the string, which is exclusive.
     """
-    printv(f"Processing {gene}", verbose, 2)
+    # printv(f"Processing {gene}", verbose, 2)
     log_output = []
     scan_log = []
     combo_log = []
@@ -359,7 +403,7 @@ def log_excised_consensus(
             for i, bp in enumerate(seq[start:end], start):
                 ref_consensus[i].append(bp)
                 
-            ref_lengths.append(end - start)
+            ref_lengths.append(len(seq) - seq.count("-"))
             continue
 
         frame = int(header.split("|")[4])
@@ -463,7 +507,11 @@ def log_excised_consensus(
     ends = {}
     gff_out = defaultdict(dict)
     gff_coords = {}
-    intron_coords = defaultdict(list)
+    left_orphan_skip = {}
+    right_orphan_skip = {}
+    existing_ends = {}
+    existing_starts = {}
+    intron_coords = defaultdict(set)
     has_exisiting_result = defaultdict(dict)
 
     DNA_CODONS = {
@@ -621,7 +669,7 @@ def log_excised_consensus(
         #INTRON
         
         for _, node in aa_subset:
-            remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overlap_length, EXTEND_INTRON)
+            intron_coords[node.header] = remove_intron(node, reference_cluster_data, formed_seqs, head_to_seq, overlap_length, EXTEND_INTRON)
 
         changes_made = {}
         
@@ -631,7 +679,6 @@ def log_excised_consensus(
                 already_spliced.add((prev_i, node_i))                                
                 scan_log.append("")
                 scan_log.append("")
-                # print(f"Comparing {prev_node.header} vs {node.header}")
                 scan_log.append(f"Comparing {prev_node.header} vs {node.header}")
 
                 prev_kmer = prev_node.nt_sequence
@@ -643,9 +690,12 @@ def log_excised_consensus(
                 # Example usage of the helper function for prev_node and node
                 prev_og, prev_start_id = process_node(prev_node, formed_seqs, head_to_seq, overlap_length)
                 node_og, node_start_id = process_node(node, formed_seqs, head_to_seq, overlap_length)
+                
+                prev_og_length = len(prev_og)
+                node_og_length = len(node_og)
                     
-                _, prev_og_parent_start, _, prev_input_length, _ = original_coords[prev_start_id]
-                _, node_og_parent_start, _, node_input_length, _ = original_coords[node_start_id]
+                prev_parent, prev_og_parent_start, _, _, _ = original_coords[prev_start_id]
+                node_parent, node_og_parent_start, _, _, _ = original_coords[node_start_id]
                     
                 prev_start_index = prev_og.find(prev_kmer)
                     
@@ -662,7 +712,7 @@ def log_excised_consensus(
                     continue
                 
                 node_end_index = node_start_index + len(kmer)
-                
+
                 # print(prev_node.nt_sequence)
                 gt_positions = []
                 # G index, phase, motif
@@ -699,27 +749,6 @@ def log_excised_consensus(
                     
                     #TODO DO Some proper maths here
                     for ag_pos, ag_orphans, ag_motif in ag_positions:
-                        if node.frame > 0:
-                            gt_position_on_prev = prev_og_parent_start + gt_pos
-                            ag_position_on_node = node_og_parent_start + ag_pos + 2
-                        else:
-                            gt_position_on_prev = node_input_length - (prev_og_parent_start + (len(prev_og) - gt_pos - 1))
-                            ag_position_on_node = prev_input_length - (node_og_parent_start + (len(node_og) - ag_pos - 1))
-
-                        if gt_position_on_prev > ag_position_on_node:
-                            continue
-                        
-                        if node.frame > 0:
-                            node_end_on_og = node_og_parent_start + node_end_index
-                            prev_start_on_og = prev_og_parent_start + prev_start_index
-                        else:
-                            node_end_on_og = node_input_length - (node_og_parent_start + (len(node_og) - node_end_index - 1))
-                            prev_start_on_og = prev_input_length - (prev_og_parent_start + (len(prev_og) - prev_start_index - 1))
-                        
-                        overlap = get_overlap(gt_position_on_prev, prev_start_on_og, ag_position_on_node, node_end_on_og, 1)
-                        if overlap:
-                            continue
-                        
                         total_orphans = gt_orphans + ag_orphans
                         if total_orphans == 3 or total_orphans == 0:
                             correct_orphans.append((ag_pos, ag_orphans, ag_motif, total_orphans))    
@@ -729,8 +758,11 @@ def log_excised_consensus(
                         gt_orphan_bp = prev_og[gt_pos - gt_orphans: gt_pos]
                         ag_orphan_bp = node_og[ag_pos + 2: ag_pos + 2 + ag_orphans]
                         
-                        orphaned_prev_kmer = prev_og[prev_start_index: gt_pos] + ag_orphan_bp
-                        orphaned_node_kmer = gt_orphan_bp + node_og[ag_pos + 2: node_end_index]
+                        spliced_prev_kmer = prev_og[prev_start_index: gt_pos]
+                        orphaned_prev_kmer = spliced_prev_kmer + ag_orphan_bp
+                        
+                        spliced_node_kmer = node_og[ag_pos + 2: node_end_index]
+                        orphaned_node_kmer = gt_orphan_bp + spliced_node_kmer
                         
                         if len(orphaned_prev_kmer) < 30 or len(orphaned_node_kmer) < 30:
                             # print("Skipped due to 30 bp")
@@ -870,30 +902,139 @@ def log_excised_consensus(
                         if total_orphan_bp == 3 and translated_sequences["Prev"][-1] == translated_sequences["Node"][0]: # Strip gaps better as in take from prior to alignment
                             this_score += ORPHAN_BONUS
                                 
-                        ranked_hits.append((this_score, candidates, orphaned_prev_kmer, orphaned_node_kmer, prev_orphan_changes, node_orphan_changes, added_aa_node))     
+                        ranked_hits.append((this_score, 
+                                            candidates, 
+                                            orphaned_prev_kmer, 
+                                            orphaned_node_kmer, 
+                                            spliced_prev_kmer,
+                                            spliced_node_kmer,
+                                            prev_orphan_changes, 
+                                            node_orphan_changes, 
+                                            added_aa_node, 
+                                            gt_orphans, 
+                                            ag_orphans,))     
                         
                 if ranked_hits:      
                     best_winner = max(ranked_hits, key = lambda x: x[0])
+                    (best_score, 
+                     best_candidates, 
+                     best_prev, 
+                     best_node, 
+                     spliced_prev,
+                     spliced_node,
+                     prev_orphan_changes, 
+                     node_orphan_changes, 
+                     added_aa_node, 
+                     prev_orphans, 
+                     node_orphans,) = best_winner
                     
-                    changes_made[node.header] = best_winner[6]
+                    prev_node.nt_sequence = best_prev
+                    node.nt_sequence = best_node
                     
-                    prev_node.nt_sequence = best_winner[2]
-                    node.nt_sequence = best_winner[3]
+                    changes_made[node.header] = added_aa_node
+                    
+                    add_gaps = "-" * (node_start_index - prev_start_index)
+                    
+                    existing_prev_orhpans = left_orphan_skip.get(prev_node.header, 0)
+                    existing_node_orphans = right_orphan_skip.get(node.header, 0)
+                    
+                    # 
+                    
+                    if existing_prev_orhpans:
+                        prev_orphan_from_other = 3 - existing_prev_orhpans
+                        
+                        donated_orphan = spliced_prev[:prev_orphan_from_other]
+                        orphans = spliced_prev[prev_orphan_from_other:prev_orphan_from_other+existing_prev_orhpans].lower()
+                        log_spliced_prev = donated_orphan + orphans + spliced_prev[3:]
+                        
+                    else:
+                        log_spliced_prev = spliced_prev
+                    
+                    if existing_node_orphans:
+                        node_from_other = 3 - existing_node_orphans
+                        donated_orphan = spliced_node[-node_from_other:]
+                        orphans = spliced_node[-(existing_node_orphans+node_from_other):-node_from_other].lower()
+                        log_spliced_node = spliced_node[:-3] + orphans + donated_orphan
+                    else:
+                        log_spliced_node = spliced_node
+                        
+                    if node_orphans:
+                        log_spliced_node = log_spliced_node[:node_orphans].lower() + log_spliced_node[node_orphans:]
+                    if prev_orphans:
+                        log_spliced_prev = log_spliced_prev[:-prev_orphans] + log_spliced_prev[-prev_orphans:].lower()
+                    
+                    scan_log.append(f"Raw:\n>{prev_node.header}\n{spliced_prev}\n>{node.header}\n{spliced_node}")
+                    scan_log.append(f"Spliced:\n>{prev_node.header}\n{log_spliced_prev}\n>{node.header}\n{add_gaps}{log_spliced_node}")
+                    scan_log.append(f"Resulting sequences:\n>{prev_node.header}\n{best_prev}\n>{node.header}\n{best_node}")
+                    scan_log.append(f"Existing Prev Orphans: {existing_prev_orhpans}, Existing Node Orphans: {existing_node_orphans}")
+                    scan_log.append(f"Prev Orphans: {prev_orphans}, Node Orphans: {node_orphans}")
+                    scan_log.append(f"Prev OG Start: {prev_og_parent_start}, Node OG Start: {node_og_parent_start}")
+                    scan_log.append(prev_og)
+                    scan_log.append(f"prev start on chomp: {prev_og.find(spliced_prev)}, node start on chomp: {node_og.find(spliced_node)}")
                     
                     # Abstract this out to a function TODO
                     prev_og = list(prev_og)
-                    for i, let in best_winner[4]:
+                    for i, let in prev_orphan_changes:
                         prev_og[i] = let
                     prev_og = "".join(prev_og)
                     formed_seqs[prev_node.header] = prev_og
                 
                     node_og = list(node_og)
-                    for i, let in best_winner[5]:
+                    for i, let in node_orphan_changes:
                         node_og[i] = let                        
                         
                     node_og = "".join(node_og)
-
                     
+                    if node.frame > 0:
+                        prev_offset = (3 - existing_prev_orhpans) if existing_prev_orhpans else 0
+                        prev_start_on_og = prev_og_parent_start + prev_og.find(spliced_prev) + 1 + prev_offset
+                        prev_end_on_og = prev_start_on_og + len(spliced_prev) - 1 - prev_offset
+                        
+                        node_offset = (3 - existing_node_orphans) if existing_node_orphans else 0
+                        node_start_on_og = node_og_parent_start + node_og.find(spliced_node) + 1
+                        node_end_on_og = node_start_on_og + len(spliced_node) - 1 - node_offset
+                        
+                        prev_intron_coords = set()
+                        for _, _, group in intron_coords.get(prev_node.header, []):
+                            for i in group:
+                                prev_intron_coords.add(prev_og_parent_start + i)
+                        
+                        node_intron_coords = set()
+                        for _, _, group in intron_coords.get(node.header, []):
+                            for i in group:
+                                node_intron_coords.add(node_og_parent_start + i)
+                    else:
+                        prev_offset = (3 - existing_prev_orhpans) if existing_prev_orhpans else 0
+                        prev_end_on_og = prev_og_parent_start + (prev_og_length - prev_og.find(spliced_prev)) - prev_offset
+                        prev_start_on_og = prev_end_on_og - len(spliced_prev) + 1 + prev_offset
+                        
+                        node_offset = (3 - existing_node_orphans) if existing_node_orphans else 0
+                        node_end_on_og = node_og_parent_start + (node_og_length - node_og.find(spliced_node)) - node_offset
+                        node_start_on_og = node_end_on_og - len(spliced_node) + 1 + node_offset
+                        
+                        prev_intron_coords = set()
+                        for intron_size, _, group in intron_coords.get(prev_node.header, []):
+                            for i in group:
+                                prev_intron_coords.add(prev_og_parent_start + (prev_og_length - i) + intron_size)
+                        
+                        node_intron_coords = set()
+                        for intron_size, _, group in intron_coords.get(node.header, []):
+                            for i in group:
+                                node_intron_coords.add(node_og_parent_start + (node_og_length - i) + intron_size)
+                
+                    right_orphan_skip[prev_node.header] = prev_orphans
+                    left_orphan_skip[node.header] = node_orphans
+                    
+                    # prev_coords = get_consecutive_excluding(prev_intron_coords, prev_start_on_og, prev_end_on_og, prev_node.header)
+                    # node_coords = get_consecutive_excluding(node_intron_coords, node_start_on_og, node_end_on_og, node.header)
+                    
+                    #TODO Fix negative thingos
+                    prev_coords = [(prev_start_on_og, prev_end_on_og)]
+                    node_coords = [(node_start_on_og, node_end_on_og)]
+                    
+                    gff_coords[prev_node.header] = prev_parent, gene_name, cluster_i, prev_coords
+                    gff_coords[node.header] = node_parent, gene_name, cluster_i, node_coords
+
                     formed_seqs[node.header] = node_og
             this_combinations = [((prev_i, aa_nodes[prev_i], prev_gaps), (node_i, aa_nodes[node_i], node_gaps), overlap_amount) for prev_i, node_i, overlap_amount, prev_gaps, node_gaps in best_overlapping_combaintions if not (prev_i, node_i) in already_spliced]
     nt_seqs = []
@@ -912,11 +1053,12 @@ def log_excised_consensus(
     
     with NamedTemporaryFile(dir=gettempdir()) as raw_nt:
         writeFasta(raw_nt.name, nt_seqs)
-        align_nt(str(aa_out), raw_nt.name, nt_out, 1, verbose, compress)
+        align_nt(str(aa_out), raw_nt.name, nt_out, 1, 0, compress)
     
     avg = sum(alignment_times) / len(alignment_times) if alignment_times else 0
-    print(gene_name, f"Done! took {time() - gene_start:.2f} seconds", f"Alignment time: {sum(alignment_times):.2f}", f"Average alignment time: {avg:.2f}", f"Total alignments: {len(alignment_times)}")
-              
+    # print(gene_name, f"Done! took {time() - gene_start:.2f} seconds", f"Alignment time: {sum(alignment_times):.2f}", f"Average alignment time: {avg:.2f}", f"Total alignments: {len(alignment_times)}")
+           
+    return gff_coords, scan_log 
                     
 def get_args(args, top_path, genes, head_to_seq, gene_introns, aa_input_path, nt_input_path, output_folder, compress, no_dupes, original_coords, cluster_max_distance):
     for gene in genes:
@@ -1048,13 +1190,74 @@ def main(args, sub_dir):
     gene_to_alternate_key = defaultdict(dict)
     gene_alternate_pairs = defaultdict(dict)
 
-    parent_gff_output = defaultdict(lambda: defaultdict(list))
+    parent_gff_output = defaultdict(list)
     end_bp = {}
+    raw_tags = nt_db.get("getall:input_tags")
+    input_tags = {}
+    if raw_tags:
+        input_tags = json.decode(raw_tags, type = dict[str, tuple[bool, bool, bool]])
 
     clusters_to_gene = []
     cluster_index = 1
     has_none_clusters = True
     printv(f"Done! Took {timer.differential():.2f} seconds", args.verbose)
+    end_bp = {}
+    for parent, chomp_start, chomp_end, input_len, chomp_len in original_coords.values():
+        if parent not in end_bp:
+            end_bp[parent] = input_len
+       
+    global_index = {} 
+    global_i = 1
+    for gff_result, slog in results:
+        log_output.extend(slog)
+        for header, (parent, gene, internal_index, coords) in gff_result.items():
+            this_node = header.split("|")[3].replace("NODE_", "")
+            key = f"{gene}{internal_index}"
+            if not key in global_index:
+                global_index[key] = global_i
+                global_i += 1
+            this_id = f"{gene}_{global_index[key]}"
+            
+            frame = int(header.split("|")[4])
+            strand = "+"
+            if frame < 0:
+                strand = "-"
+            # out_data[parent].append((this_node, chomp_start, chomp_end))
+
+    # for parent, node, coords, strand, frame in gff:
+            tags = input_tags.get(parent, [None, None, None])
+            note = [str(frame)]
+            if any(tags):
+                if tags[0]:
+                    note.append("Chromosome")
+                if tags[1]:
+                    note.append("Mitochondrial")
+                if tags[2]:
+                    note.append("Plasmid")
+            note = ",".join(note)
+            if len(coords) > 1:
+                for i, (act_start, act_end) in enumerate(coords, 1):
+                    let = get_column_letter(i)
+                    parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tID={this_id};Name={this_id};Node={this_node} Exon {let};Parent={gene};Note={note};"))
+            else:
+                act_start, act_end = coords[0]
+                parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tID={this_id};Name={this_id};Node={this_node};Parent={gene};Note={note};"))
+         
+    gff_output = []       
+    for parent, rows in parent_gff_output.items():
+        end = end_bp[parent]
+        gff_output.append(f"##sequence-region\t{parent}\t{1}\t{end}")
+        rows.sort(key = lambda x: (x[0]))
+        gff_output.extend(i[1] for i in rows)
+    
+    if gff_output:
+        with open(path.join(coords_path, args.orthoset+"_splice.gff"), "w") as fp:
+            fp.write("\n".join(gff_output))
+            
+    if log_output:
+        with open(scan_log_path, "w") as fp:
+            fp.write("\n".join(log_output))
+            
     return True
     for (glog,
         ghas_ambig,
@@ -1118,7 +1321,7 @@ def main(args, sub_dir):
             else:
                 no_ambig.append(g_has_resolution)
 
-    reporter_coords_path = coords_path.joinpath("coords.gff")
+    reporter_coords_path = coords_path.joinpath(args.orthoset+"_coords.gff")
     reporter_fill_in = defaultdict(lambda: defaultdict(list))
     if reporter_coords_path.exists():
         with open(reporter_coords_path, "r") as fp:
