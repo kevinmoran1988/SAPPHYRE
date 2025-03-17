@@ -38,30 +38,23 @@ def get_target_col(row, column_name, verbose, is_xlsx=False):
         
     return target_col
 
-def do_scrape(organism, verbose):
-    url = 'https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?name={}'.format(organism.split(" ")[0])
+def do_scrape(query, verbose):
+    url = 'https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?name={}'.format(query)
 
     req = requests.get(url)
     printv(req.url, verbose, 2)
     soup = BeautifulSoup(req.content, "html.parser")
 
+    worked = True
     for strong in soup.find_all("strong"):
         strong_content = strong.contents[0]
-        if (" <subgenus>" in strong_content or 
-            "<flies>" in strong_content or 
-            "<flies,subgenus>" in strong_content or
-            "bees>" in strong_content or 
-            "bees,genus>" in strong_content or 
-            "<butterflies>" in strong_content or
-            "<beetle" in strong_content or
-            "<ants>" in strong_content or 
-            ("thrips" in organism.lower() and "<Thrips>" in strong_content)
-            ):
-
-            req = requests.get(f"https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/{strong.parent['href']}")
-            soup = BeautifulSoup(req.content, "html.parser")
+        if "<" in strong_content and ">" in strong_content:
+            worked = False
             break
-
+        
+    if not worked:
+        return {}, worked
+        
     this_out = {}
     done = []
 
@@ -81,41 +74,29 @@ def do_scrape(organism, verbose):
 def scrape(organisms, verbose):
     printv(f"Thread started: Scraping {len(organisms)}", verbose)
     this_values = {}
-    fails = set()
     for organism in organisms:
-        if organism in this_values:
-            continue
         try:
-            search_organism = organism.replace(" sp.","").replace(" spp.","").replace("nr.","").replace("_"," ").strip()
-
-            this_out, worked = do_scrape(search_organism, verbose)    
+            this_out, worked = do_scrape(organism, verbose)   
+            
             if not worked:
-                genus = search_organism.split(" ")[0]
-                if genus in this_values:
-                    this_out = this_values[genus]
-                    worked = True
-                else:
-                    this_out, worked = do_scrape(genus, verbose)
-                    this_values[genus] = this_out
-
-            if not worked:
-                fails.add(organism)
+                continue
 
             this_values[organism] = this_out
         except:
-            fails.add(organism)
-    return json.dumps(this_values), fails
+            continue
+        
+    return this_values
 
 def main(args):
     start = time.time()
-    input = args.INPUT
+    file_input = args.INPUT
     processes = args.processes
     output_fails = args.output_fails
     verbose = args.verbose
     column_name = args.organism_col
 
     # Added Filled_ to input file name
-    out = os.path.join(os.path.dirname(input), "Filled_" + os.path.basename(input))
+    out = os.path.join(os.path.dirname(file_input), "Filled_" + os.path.basename(file_input))
 
     output_type = out.split('.')[-1]
 
@@ -123,10 +104,10 @@ def main(args):
     to_scrape = []
 
     wb = None
-    if input.split('.')[-1] == "csv":
-        input_type = "csv"
-        with open(input, "r") as f:
-            csv_reader = csv.reader(f, delimiter=',', quotechar='"')
+    if file_input.split('.')[-1] in {"csv", "tsv"}:
+        input_type = file_input.split('.')[-1]
+        with open(file_input, "r") as f:
+            csv_reader = csv.reader(f, delimiter=',' if input_type == "csv" else "\t", quotechar='"')
             for i,row in enumerate(csv_reader):
                 if i == 0:
                     rows.append(row)
@@ -138,7 +119,7 @@ def main(args):
                     to_scrape.append(organism_name)
     else:
         input_type = "xlsx"
-        wb = openpyxl.load_workbook(input)
+        wb = openpyxl.load_workbook(file_input)
         sheet = wb[wb.sheetnames[0]]
         for i,row in enumerate(sheet.rows):
             if i == 0:
@@ -151,9 +132,16 @@ def main(args):
                 to_scrape.append(organism_name)
 
     to_scrape = list(set(to_scrape))
+    
+    genus_scrape = set()
+    for organism in to_scrape:
+        genus = organism.replace("_"," ").replace("PROKKA_","").split(" ")[0]
+        genus_scrape.add(genus)
+        
+    genus_scrape = list(genus_scrape)
 
-    x = ceil(len(to_scrape) / processes)
-    arguments = [(to_scrape[i: i+x], verbose) for i in range(0, len(to_scrape), x)]
+    x = ceil(len(genus_scrape) / processes)
+    arguments = [(genus_scrape[i: i+x], verbose) for i in range(0, len(genus_scrape), x)]
 
     if processes == 1:
         results = [scrape(*i) for i in arguments]
@@ -161,12 +149,37 @@ def main(args):
         with Pool(processes) as p:
             results = p.starmap(scrape, arguments)
 
+    genus_dict = {}
+    for result in results:
+        genus_dict.update(result)
+        
     final_dict = {}
-    all_fails = set()
-    for result, fails in results:
-        all_fails.update(fails)
-        final_dict.update(json.loads(result))
-
+    
+    organism_to_scrape = []
+    original_names = {}
+    for organism in to_scrape:
+        genus = organism.replace("_"," ").split(" ")[0]
+        if genus in genus_dict:
+            final_dict[organism] = genus_dict[genus]
+        else:
+            formatted_name = organism.replace("PROKKA_","").replace("_"," ").replace(" sp.","").replace(" spp.","").replace("nr.","").strip()
+            original_names[formatted_name] = organism
+            organism_to_scrape.append(formatted_name)
+            
+    x = ceil(len(organism_to_scrape) / processes)
+    arguments = [(organism_to_scrape[i: i+x], verbose) for i in range(0, len(organism_to_scrape), x)]
+    
+    if processes == 1:
+        results = [scrape(*i) for i in arguments]
+    else:
+        with Pool(processes) as p:
+            results = p.starmap(scrape, arguments)
+        
+    for result in results:
+        for key, values in result.items():
+            final_dict[original_names[key]] = values
+    
+    all_fails = set(to_scrape) - set(final_dict.keys())
     if all_fails:
         if not output_fails:
             printv(f"Failed to scrape {len(all_fails)} organisms, use -of to output them", verbose)
@@ -179,7 +192,7 @@ def main(args):
     for i, row in enumerate(rows):
         if i == 0:
             continue
-        if input_type == "csv":
+        if input_type in {"csv", "tsv"}:
             if len(order) != len(row):
                 row += [""] * (len(order) - len(row)
                 )
@@ -193,7 +206,7 @@ def main(args):
             col = str(col).lower()
             if col in this_out:
                 val = this_out[col]
-                if input_type == "csv":
+                if input_type in {"csv", "tsv"}:
                     if x >= len(row):
                         row.append(val)
                         continue
@@ -203,13 +216,13 @@ def main(args):
 
                 row[x].value = val
 
-    if output_type == "csv":
+    if output_type in {"csv", "tsv"}:
         with open(out, "w") as f:
-            csv_writer = csv.writer(f, delimiter=',', quotechar='"')
+            csv_writer = csv.writer(f, delimiter=',' if input_type == "csv" else "\t", quotechar='"')
             for row in rows:
                 csv_writer.writerow(row)
     else:
-        if input_type == "csv" and output_type == "xlsx":
+        if input_type in {"csv", "tsv"} and output_type == "xlsx":
             wb = openpyxl.Workbook()
             sheet = wb.active
 
