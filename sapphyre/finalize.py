@@ -896,52 +896,53 @@ def process_folder(args, input_path):
 
                 fp.write("end;\n")
 
-    ors_stats = generate_stats(names_taxon_to_taxa, gene_recovered, gene_cluster_with_codons, gene_kicks, taxons_present)
+    if args.rename and id_generation is not None and not generate_names:
+        ors_stats = generate_stats(names_taxon_to_taxa, gene_recovered, gene_cluster_with_codons, gene_kicks, taxons_present)
 
-    # Define the file path
-    excel_path = str(processed_folder.joinpath("OrsStats.xlsx"))
+        # Define the file path
+        excel_path = str(processed_folder.joinpath("OrsStats.xlsx"))
 
-    # Create a new workbook and worksheet
-    wb = Workbook()
-    ws = wb.active
+        # Create a new workbook and worksheet
+        wb = Workbook()
+        ws = wb.active
 
-    # Define color fills
-    colors = {
-        "red": PatternFill(start_color="F22E2E", end_color="F22E2E", fill_type="solid"),
-        "yellow": PatternFill(start_color="F2DC18", end_color="F2DC18", fill_type="solid"),
-        "green": PatternFill(start_color="51FF6B", end_color="51FF6B", fill_type="solid"),
-        "purple": PatternFill(start_color="AD30D6", end_color="AD30D6", fill_type="solid"),
-        "blue": PatternFill(start_color="2E84E6", end_color="2E84E6", fill_type="solid"),
-    }
+        # Define color fills
+        colors = {
+            "red": PatternFill(start_color="F22E2E", end_color="F22E2E", fill_type="solid"),
+            "yellow": PatternFill(start_color="F2DC18", end_color="F2DC18", fill_type="solid"),
+            "green": PatternFill(start_color="51FF6B", end_color="51FF6B", fill_type="solid"),
+            "purple": PatternFill(start_color="AD30D6", end_color="AD30D6", fill_type="solid"),
+            "blue": PatternFill(start_color="2E84E6", end_color="2E84E6", fill_type="solid"),
+        }
 
-    # Write ors_stats data to the worksheet and apply formatting
-    num_rows = len(ors_stats)
-    num_cols = len(ors_stats[0]) if ors_stats else 0  # Get number of columns
+        # Write ors_stats data to the worksheet and apply formatting
+        num_rows = len(ors_stats)
+        num_cols = len(ors_stats[0]) if ors_stats else 0  # Get number of columns
 
-    for row_idx, row in enumerate(ors_stats, start=1):
-        for col_idx, value in enumerate(row, start=1):
-            cell = ws.cell(row=row_idx, column=col_idx, value=value)
+        for row_idx, row in enumerate(ors_stats, start=1):
+            for col_idx, value in enumerate(row, start=1):
+                cell = ws.cell(row=row_idx, column=col_idx, value=value)
 
-            # Apply conditional formatting (excluding first/last row and first two columns)
-            if 2 <= row_idx < num_rows and 2 <= col_idx < num_cols - 2:
-                try:
-                    value = float(value)  # Convert to float if possible
-                    if value >= 50:
-                        cell.fill = colors["red"]
-                    elif value >= 16:
-                        cell.fill = colors["yellow"]
-                    elif value >= 6:
-                        cell.fill = colors["green"]
-                    elif value >= 2:
-                        cell.fill = colors["purple"]
-                    elif value >= 1:
-                        cell.fill = colors["blue"]
-                except (ValueError, TypeError):
-                    pass  # Skip if not a number
+                # Apply conditional formatting (excluding first/last row and first two columns)
+                if 2 <= row_idx < num_rows and 2 <= col_idx < num_cols - 2:
+                    try:
+                        value = float(value)  # Convert to float if possible
+                        if value >= 50:
+                            cell.fill = colors["red"]
+                        elif value >= 16:
+                            cell.fill = colors["yellow"]
+                        elif value >= 6:
+                            cell.fill = colors["green"]
+                        elif value >= 2:
+                            cell.fill = colors["purple"]
+                        elif value >= 1:
+                            cell.fill = colors["blue"]
+                    except (ValueError, TypeError):
+                        pass  # Skip if not a number
 
-    # Save the workbook
-    wb.save(excel_path)
-    wb.close()
+        # Save the workbook
+        wb.save(excel_path)
+        wb.close()
 
     if column_stats_res:
         column_stats_res.sort(key=lambda x: x[0], reverse=True)
