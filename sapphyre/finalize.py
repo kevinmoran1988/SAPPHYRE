@@ -609,6 +609,10 @@ def process_folder(args, input_path):
             )
             generate_names = True
 
+    prefix = ""
+    if args.prefix:
+        prefix = "_" + args.prefix
+
     id_generation = None    
     if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
         id_generation = defaultdict(dict)
@@ -635,10 +639,6 @@ def process_folder(args, input_path):
                     id_counter[id] += 1
                 id_generation[gene][header] = id_counter[id], isoform_id
 
-    prefix = ""
-    if args.prefix:
-        prefix = "_" + args.prefix
-        
     arguments = []
     for aa_file in aa_folder.glob("*.fa*"):
         gene = aa_file.name.split(".")[0]
