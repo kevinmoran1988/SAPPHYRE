@@ -607,6 +607,13 @@ def align_args(par, second_run_default=False, align_method_default="clustal"):
         help="Alignment method to use. {DEFAULT: clustal}",
     )
     par.add_argument(
+        "-at",
+        "--aligner_threads",
+        type=int,
+        default=1,
+        help="Number of threads to use for alignment. {DEFAULT: 1}",
+    )
+    par.add_argument(
         "-mcf",
         "--map_coverage",
         type=float,

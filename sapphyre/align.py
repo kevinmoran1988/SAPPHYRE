@@ -1,7 +1,7 @@
 from __future__ import annotations
 from collections import Counter, defaultdict, namedtuple
 import itertools
-from multiprocessing import Manager
+from multiprocessing import Manager, cpu_count
 import subprocess
 from math import ceil
 from multiprocessing.pool import Pool
@@ -252,6 +252,7 @@ def generate_tmp_aln(
     this_intermediates: str,
     align_method: str,
     second_run: bool,
+    aligner_threads: int,
     gene,
 ) -> None:
     """Grabs target reference sequences. If the current align method is equal to base, then delete empty columns.
@@ -322,14 +323,14 @@ def generate_tmp_aln(
 
             if align_method == "clustal":
                 
-                cmd = ["clustalo", "-i", tmp_prealign.name, "-o", dest.name, "--thread=1", "--full", "--force"]
+                cmd = ["clustalo", "-i", tmp_prealign.name, "-o", dest.name, f"--thread={aligner_threads}", "--full", "--force"]
                 subprocess.run(cmd, stdout=subprocess.DEVNULL)
                 #system(
                     #f"clustalo -i '{tmp_prealign.name}' -o '{dest.name}' --thread=1 --full --force"
                 #)
             else:
                 system(
-                    f"mafft --localpair --quiet --thread 1 --anysymbol '{tmp_prealign.name}' > '{dest.name}'"
+                    f"mafft --localpair --quiet --thread {aligner_threads} --anysymbol '{tmp_prealign.name}' > '{dest.name}'"
                 )
 
             references = list(parseFasta(dest.name, True))
@@ -405,8 +406,8 @@ def align_cluster(
     aligned_files_tmp,
     debug,
     this_intermediates,
-    command_string,
     trimmed_header_to_full,
+    aligner_threads,
 ):
     """
     Performs a pairwise alignment on a cluster of sequences.
@@ -420,7 +421,6 @@ def align_cluster(
         aligned_files_tmp (str): The path to the aligned files temporary directory
         debug (bool): Whether to write debug files
         this_intermediates (str): The path to the intermediates debug folder
-        command_string (str): The command to run for alignment
     Returns:
     -------
         tuple[str, int, int]: The path to the aligned file, the number of sequences in the cluster and the cluster index
@@ -453,16 +453,12 @@ def align_cluster(
             [(trimmed_header_to_full[header], seq) for header, seq in cluster_seqs],
         )
 
-    command = command_string.format(
-        in_file=raw_cluster,
-        out_file=aligned_cluster,
-    )
-    system(command)
+    system(f"clustalo -i {raw_cluster} -o {aligned_cluster} --threads={aligner_threads} --full")
 
     aligned_sequences = list(parseFasta(aligned_cluster, True))
 
     if debug:
-        print(command)
+        print(f"clustalo -i {raw_cluster} -o {aligned_cluster} --threads={aligner_threads} --full")
         writeFasta(
             path.join(
                 this_intermediates,
@@ -483,6 +479,7 @@ def create_subalignment(
     seq_count: int,
     debug: bool,
     this_intermediates: str,
+    aligner_threads,
 ) -> list[tuple[str, str]]:
     """
     Creates a subalignment by aligning an aligned cluster with the reference alignment.
@@ -505,13 +502,13 @@ def create_subalignment(
         raw_seqs = list(parseFasta(file, True)) + [(header, seq.replace("-","")) for header, seq in parseFasta(tmp_aln, True)]
         out_file = path.join(parent_tmpdir, "aligned.fa")
         famsa_sequences = [pyfamsa.Sequence(header.encode(),  seq.encode()) for header, seq in raw_seqs]
-        aligner = pyfamsa.Aligner(threads=1)
+        aligner = pyfamsa.Aligner(threads=aligner_threads)
         msa = aligner.align(famsa_sequences)
         return [(sequence.id.decode(), sequence.sequence.decode()) for sequence in msa]
     
     if align_method == "frags":
         out_file = path.join(parent_tmpdir, "aligned.fa")
-        command = f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {file} --thread 1 {tmp_aln} > {out_file}"
+        command = f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {file} --thread {aligner_threads} {tmp_aln} > {out_file}"
 
         system(command)
 
@@ -524,7 +521,7 @@ def create_subalignment(
     else:
         is_profile = ""
 
-    cmd = ["clustalo", "--p1", tmp_aln, "--p2", file, "-o", out_file, "--threads=1", "--full", is_profile, "--force"]
+    cmd = ["clustalo", "--p1", tmp_aln, "--p2", file, "-o", out_file, f"--threads={aligner_threads}", "--full", is_profile, "--force"]
     subprocess.run(cmd)
     #system(
         #f"clustalo --p1 {tmp_aln} --p2 {file} -o {out_file} --threads=1 --full {is_profile} --force",
@@ -532,7 +529,7 @@ def create_subalignment(
 
     if debug:
         print(
-            f"clustalo --p1 {tmp_aln} --p2 {file} -o {out_file} --threads=1 --full {is_profile} --force"
+            f"clustalo --p1 {tmp_aln} --p2 {file} -o {out_file} --threads={aligner_threads} --full {is_profile} --force"
         )
         writeFasta(
             path.join(
@@ -800,10 +797,10 @@ def read_and_convert_fasta_files(
 
 
 class Aligner:
-    def __init__(self, string, verbose, compress, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, isolate_aa_path, isolate_nt_path, gfm, parent_length_kick, mito_kick, flag_scaffold, map_mode, map_coverage, coverage_pass):
-        self.string = string
+    def __init__(self, verbose, compress, aligner_threads, aln_path, debug, align_method, second_run, top_folder, cluster_max_distance, is_genome, nt_path, table, aa_pass_path, nt_pass_path, aa_fail_path, nt_fail_path, isolate_aa_path, isolate_nt_path, gfm, parent_length_kick, mito_kick, flag_scaffold, map_mode, map_coverage, coverage_pass):
         self.verbose = verbose
         self.compress = compress
+        self.aligner_threads = aligner_threads
         self.aln_path = aln_path
         self.debug = debug
         
@@ -988,8 +985,8 @@ class Aligner:
                                 aligned_files_tmp,
                                 debug,
                                 this_intermediates,
-                                self.string,
                                 trimmed_header_to_full,
+                                self.aligner_threads,
                             )
                         )
 
@@ -1019,6 +1016,7 @@ class Aligner:
                             this_intermediates,
                             self.align_method,
                             self.second_run,
+                            self.aligner_threads,
                             gene,
                         )
                     else:
@@ -1042,6 +1040,7 @@ class Aligner:
                             seq_count,
                             debug,
                             this_intermediates,
+                            self.aligner_threads,
                         )
 
                     # Otherwise we want to do insertion logic
@@ -1294,8 +1293,6 @@ def do_folder(folder, args):
         printv("ERROR: Aln folder not found.", args.verbose, 0)
         return False
 
-    command = "clustalo -i {in_file} -o {out_file} --threads=1 --full"
-
     top_folder = path.join(folder, "top")
 
     intermediates = "intermediates"
@@ -1370,10 +1367,19 @@ def do_folder(folder, args):
         isolate_aa_path = None
         isolate_nt_path = None
         
+    available_processes = args.processes
+    aligner_threads = args.aligner_threads
+    if aligner_threads > 1:
+        triggering_processes = available_processes // aligner_threads
+        if triggering_processes < 1:
+            printv("WARNING: Aligner threads are set higher than available processes. Setting aligner threads to 1.", args.verbose, 0)
+        processes = max(1, available_processes // aligner_threads)
+        printv(f"Aligning using {aligner_threads} threads in {processes} processes (Total: {processes*aligner_threads})", args.verbose, 0)
+        
     aligner = Aligner(
-        command,
         args.verbose,
         args.compress,
+        aligner_threads,
         aln_path,
         args.debug,
         args.align_method.lower(),
@@ -1398,7 +1404,7 @@ def do_folder(folder, args):
         args.required_coverage_percent,
     )
         
-    if args.processes > 1:
+    if processes > 1:
         manager = Manager()
         jobs_queue = manager.Queue()
         results_queue = manager.Queue()
@@ -1410,14 +1416,14 @@ def do_folder(folder, args):
             result_file = compress_result_file.rstrip(".gz")
             jobs_queue.put((gene_file, result_file, gene,))
             
-        for _ in range(args.processes + 1):
+        for _ in range(processes + 1):
             jobs_queue.put(None)
         
         aligner.jobs_queue = jobs_queue
         aligner.results_queue = results_queue
         
-        process_indices = list(range(args.processes))
-        with Pool(args.processes) as pool:
+        process_indices = list(range(processes))
+        with Pool(processes) as pool:
             pool.map(aligner.align_jobs, process_indices)
         
         cluster_logs = list(iter_queue(results_queue))
