@@ -1375,7 +1375,8 @@ def do_folder(folder, args):
             printv("WARNING: Aligner threads are set higher than available processes. Setting aligner threads to 1.", args.verbose, 0)
         processes = max(1, available_processes // aligner_threads)
         printv(f"Aligning using {aligner_threads} threads in {processes} processes (Total: {processes*aligner_threads})", args.verbose, 0)
-        
+    else:
+        processes = available_processes
     aligner = Aligner(
         args.verbose,
         args.compress,
