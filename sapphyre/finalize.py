@@ -616,6 +616,11 @@ def process_folder(args, input_path):
         for aa_file in aa_folder.glob("*.fa*"):
             gene = aa_file.name.split(".")[0]
             for header, _ in parseFasta(str(aa_file)):
+                if prefix:
+                    id = header.split("|")[2]+"_"+gene # Include gene
+                else:
+                    id = header.split("|")[2]
+                    
                 id = header.split("|")[2]
                 node = header.split("|")[3]
                 if id not in id_counter:
