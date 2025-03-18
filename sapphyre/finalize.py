@@ -578,7 +578,6 @@ def process_folder(args, input_path):
                 target.add(line.strip())
 
     taxa_to_taxon = {}
-    existing_taxa = {}
     names_taxon_to_taxa = {}
     generate_names = False
     if args.rename or args.count:
@@ -600,14 +599,7 @@ def process_folder(args, input_path):
                             printv(
                                 f"Error: No name for {id}. Please provide a name for all taxa in the csv.", args.verbose, 0
                             )
-                            if args.scrape:
-                                printv("Enabling name generation to fill in the rest of the names.", args.verbose, 0)
-                                taxa_to_taxon = {}
-                                names_taxon_to_taxa = {}
-                                generate_names = True
-                                break
 
-                        existing_taxa[id] = name
                         taxa_to_taxon[id] = name
                         names_taxon_to_taxa[name] = id
         else:
@@ -701,14 +693,14 @@ def process_folder(args, input_path):
         max_candidate_count = max(max_candidate_count, candidate_count)
 
     if generate_names:
-        scrape_needed = list(set(to_scrape) - set(existing_taxa.keys()))
+        to_scrape = list(to_scrape)
         scrape = {}
         if args.scrape:
             printv("Attempting to scrape names.csv", args.verbose)
             
-            per_thread = ceil(len(scrape_needed) / args.processes)
+            per_thread = ceil(len(to_scrape) / args.processes)
             scrape_args = [
-                scrape_needed[i : i + per_thread] for i in range(0, len(scrape_needed), per_thread)
+                to_scrape[i : i + per_thread] for i in range(0, len(to_scrape), per_thread)
             ]
 
             if args.processes > 1:
@@ -723,7 +715,7 @@ def process_folder(args, input_path):
         with open(taxa_folder.joinpath("names.csv"), "w") as fp:
             writer = csv.writer(fp)
             for taxa in to_scrape:
-                organism_name = scrape.get(taxa, "").replace(" ", "_").replace("\t", "_") or existing_taxa.get(taxa, "")
+                organism_name = scrape.get(taxa, "").replace(" ", "_").replace("\t", "_")
                 writer.writerow([taxa, organism_name])
 
     gene_kick = args.gene_kick if args.gene_kick <= 1 else (args.gene_kick / 100)
