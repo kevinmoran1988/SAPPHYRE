@@ -625,7 +625,6 @@ def process_folder(args, input_path):
                 else:
                     id = header.split("|")[2]
                     
-                id = header.split("|")[2]
                 node = header.split("|")[3]
                 if id not in id_counter:
                     id_counter[id] = 0
