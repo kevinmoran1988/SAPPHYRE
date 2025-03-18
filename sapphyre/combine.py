@@ -60,9 +60,15 @@ def main(args):
     for item in inputs:
         printv(f"Merging directory: {item}", args.verbose, 0)
         for taxa in item.iterdir():
-            if taxa.name.lower().replace(".fa","") in blacklist:
+            taxa_name_trimmed = taxa.name.lower().replace(".fa", "")
+            if taxa_name_trimmed in blacklist:
                 printv(f"Skipping {taxa.name} due to blacklist.", args.verbose, 0)
                 continue
+            elif taxa_name_trimmed.startswith(("gca_", "gcf_")):
+                trimmed_id = "_".join(taxa_name_trimmed.split("_")[:2])  # Extract ID before the second '_'
+                if trimmed_id in blacklist:
+                    printv(f"Skipping {taxa.name} due to blacklist (matched ID: {trimmed_id}).", args.verbose, 0)
+                    continue
             if not taxa.is_dir():
                 continue
             if args.gene_finding_mode in {"map", "mapmulti"}:
