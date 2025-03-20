@@ -1296,14 +1296,30 @@ def subcmd_cross_contam(subparser):
     parser = subparser.add_parser(
         "cross_contam", help="TODO Cross Contamination filtering script."
     )
-    parser.add_argument("INPUT", help="Input csv or excel file", type=str)
+    
+    parser.add_argument(
+        "INPUT",
+        help="Path to input directory",
+        action="extend",
+        nargs="+",
+    )
+    merge_args(parser, True, True, False)
     parser.add_argument('-n', '--names', required=True, help="Path to the Excel file containing the subfamily names")
+    parser.add_argument("-smr", "--skip_merge_rerun", action="store_true", help="Skip rerunning merge")
     parser.set_defaults(func=cross_contam, formathelp=parser.format_help)
 
 def cross_contam(args):
     from .tools import crosscontam
 
     if not crosscontam.main(args):
+        print()
+        print(args.formathelp())
+        
+    if args.skip_merge_rerun:
+        return
+    print("Triggering Merge.")
+    from . import merge
+    if not merge.main(args):
         print()
         print(args.formathelp())
         

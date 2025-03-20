@@ -124,58 +124,57 @@ def main(args):
             taxonomy_data[id] = family
 
     # Define the input folder
-    input_folder = args.INPUT
-
-    nt_raw_input = os.path.join(input_folder, "nt")
-    aa_input = os.path.join(input_folder, "aa")
-    nt_input = os.path.join(input_folder, "nt")
-    
-    align_input = os.path.join(input_folder, "align")
-    nt_align_input = os.path.join(input_folder, "nt_aligned")
-
-    nt_output = os.path.join(input_folder, "nt_blasted")
-    aa_output = os.path.join(input_folder, "aa_blasted")
-
-    if os.path.exists(nt_output):
-        rmtree(nt_output)
+    for input_folder in args.INPUT:
+        nt_raw_input = os.path.join(input_folder, "nt")
+        aa_input = os.path.join(input_folder, "aa")
+        nt_input = os.path.join(input_folder, "nt")
         
-    if os.path.exists(aa_output):
-        rmtree(aa_output)
+        align_input = os.path.join(input_folder, "align")
+        nt_align_input = os.path.join(input_folder, "nt_aligned")
+
+        nt_output = os.path.join(input_folder, "nt_blasted")
+        aa_output = os.path.join(input_folder, "aa_blasted")
+
+        if os.path.exists(nt_output):
+            rmtree(nt_output)
+            
+        if os.path.exists(aa_output):
+            rmtree(aa_output)
+            
+        os.makedirs(nt_output)
+        os.makedirs(aa_output)
+
+        genes = [i for i in os.listdir(nt_input) if i.endswith(".fa") or i.endswith(".fa.gz")]
         
-    os.makedirs(nt_output)
-    os.makedirs(aa_output)
+        blast_db_path = os.path.join(input_folder, "blast_dbs")
+        
+        with Pool(args.processes) as pool:
+            thread_results = pool.starmap(filter_gene, [(gene, blast_db_path, taxonomy_data, nt_raw_input, nt_input, aa_input, align_input, nt_align_input, nt_output, aa_output, args.compress) for gene in genes])
 
-    genes = [i for i in os.listdir(nt_input) if i.endswith(".fa") or i.endswith(".fa.gz")]
-    
-    blast_db_path = os.path.join(input_folder, "blast_dbs")
-    
-    with Pool(args.processes) as pool:
-        thread_results = pool.starmap(filter_gene, [(gene, blast_db_path, taxonomy_data, nt_raw_input, nt_input, aa_input, align_input, nt_align_input, nt_output, aa_output, args.compress) for gene in genes])
-
-    all_taxa_kicks = Counter()
-    total_kick_stats = defaultdict(Counter)
-    with open(os.path.join(input_folder, f"99perc_similarity.txt"), 'w') as outfile:
-        for filtered_results, kick_counts, kick_stats in thread_results:
-            for taxa, count in kick_counts.items():
-                all_taxa_kicks[taxa] += count
+        all_taxa_kicks = Counter()
+        total_kick_stats = defaultdict(Counter)
+        with open(os.path.join(input_folder, f"99perc_similarity.txt"), 'w') as outfile:
+            for filtered_results, kick_counts, kick_stats in thread_results:
+                for taxa, count in kick_counts.items():
+                    all_taxa_kicks[taxa] += count
+                    
                 
-            
-            for kicked_taxa, kicked_counter in kick_stats.items():
-                for kicking_taxa, count in kicked_counter.items():
-                    total_kick_stats[kicked_taxa][kicking_taxa] += count
+                for kicked_taxa, kicked_counter in kick_stats.items():
+                    for kicking_taxa, count in kicked_counter.items():
+                        total_kick_stats[kicked_taxa][kicking_taxa] += count
+                    
+                if filtered_results:
+                    outfile.write("".join(filtered_results))
                 
-            if filtered_results:
-                outfile.write("".join(filtered_results))
-             
-    with open(os.path.join(input_folder, f"kick_stats.csv"), 'w') as outfile2:
-        outfile2.write("Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n")
-        for kicking_taxa, kicked_counter in total_kick_stats.items():
-            most_frequently_kicked = kicked_counter.most_common(1)[0]
-            total = sum(kicked_counter.values())
-            outfile2.write(f"{kicking_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n")
-              
-    with open(os.path.join(input_folder, f"99perc_kicks.txt"), 'w') as outfile:
-        for taxa, count in all_taxa_kicks.most_common():
-            outfile.write(f"{taxa},{count}\n")
-            
+        with open(os.path.join(input_folder, f"kick_stats.csv"), 'w') as outfile2:
+            outfile2.write("Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n")
+            for kicking_taxa, kicked_counter in total_kick_stats.items():
+                most_frequently_kicked = kicked_counter.most_common(1)[0]
+                total = sum(kicked_counter.values())
+                outfile2.write(f"{kicking_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n")
+                
+        with open(os.path.join(input_folder, f"99perc_kicks.txt"), 'w') as outfile:
+            for taxa, count in all_taxa_kicks.most_common():
+                outfile.write(f"{taxa},{count}\n")
+                
     return True
