@@ -77,6 +77,8 @@ def main(args):
         elif gfm == "prokka" and (script == "outlier" or script == "flexcull"):
             continue
         elif gfm in {"multi", "exonfinder"} and script == "flexcull":
+            if gfm == "exonfinder":
+                break
             continue
         elif gfm in {"mapmulti", "mapreads"} and script == "hmmsearch":
             continue
