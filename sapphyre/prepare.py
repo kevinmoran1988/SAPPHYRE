@@ -156,8 +156,12 @@ class SeqDeduplicator:
                         largest_length = this_length
                     if not self.is_genome and this_length > CHOMP_BEGIN:
                         self.is_genome = True
-                        if not self.purge:
+                        if self.purge:
+                            if largest_length >= KICK_LEN:
+                                break
+                        else:
                             break
+                            
             except NeedletailError as e:
                 printv("Failed to parse {} with error:\n\t{}\n".format(fa_file_path, e), self.verbose, 0)
                 return False
@@ -169,11 +173,11 @@ class SeqDeduplicator:
                 return False 
 
         for_loop = enumerate(parseFasta(fa_file_path, True))
+        
         if self.verbose > 1:
-            for_loop = list(for_loop)
-
-        if self.verbose>1:
             for_loop = tqdm(for_loop)
+        else:
+            for_loop = list(for_loop)
 
         requires = False
         for line_index, (raw_header, parent_seq) in for_loop:
