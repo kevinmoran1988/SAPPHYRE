@@ -10,7 +10,6 @@ from shutil import copyfileobj, rmtree
 from statistics import median
 from tempfile import NamedTemporaryFile
 
-from tqdm import tqdm
 from isal import igzip as isal_gzip
 
 import wrap_rocks
@@ -1225,7 +1224,7 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
     Grabs alls sequences in a fasta file and inserts them into a subset.
     """
     subset = Sequence_Set("subset")
-    for raw_file in tqdm(file_paths):
+    for raw_file in file_paths:
         nt_seqs = {}
         if nt_input:
             gene_as_nt = os.path.join(nt_input, os.path.basename(raw_file).replace(".aa.",".nt."))
@@ -1439,13 +1438,14 @@ def main(args):
             input_file = os.path.join(input_file, "align")
         else:
             #detect super dir
-            if any(os.path.exists(os.path.join(input_file, i, "aa_merged")) for i in os.listdir(input_file)):
+            subdirs = os.listdir(input_file)
+            if os.path.exists(os.path.join(input_file, subdirs[0], "aa_merged")):
                 inputs = [(os.path.join(
                                 input_file, i, "aa_merged"
                             ), os.path.join(
                                 input_file, i, "nt_merged"
                             )) 
-                            for i in os.listdir(input_file) 
+                            for i in subdirs
                             if os.path.exists(
                                 os.path.join(input_file, i, "aa_merged")
                             )]
