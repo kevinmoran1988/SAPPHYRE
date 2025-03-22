@@ -1512,7 +1512,8 @@ def main(args):
             printv("Input Detected: Folder containing Fasta", verbosity)
             file_paths = []
             for file in os.listdir(input_file):
-                if file.endswith(".fa") or file.endswith(".fasta") or file.endswith(".fa.gz") or file.endswith(".fasta.gz"):
+                raw_file = file.lower()
+                if raw_file.endswith(".fa") or raw_file.endswith(".fasta") or raw_file.endswith(".fa.gz") or raw_file.endswith(".fasta.gz"):
                     file_paths.append(os.path.join(input_file, file))
 
             per_thread = ceil(len(file_paths) / processes)
