@@ -9,6 +9,8 @@ from pathlib import Path
 from shutil import copyfileobj, rmtree
 from statistics import median
 from tempfile import NamedTemporaryFile
+
+from tqdm import tqdm
 from isal import igzip as isal_gzip
 
 import wrap_rocks
@@ -244,7 +246,6 @@ class Sequence_Set:
         """Returns the data required to generate a diamond database."""
         diamond_data = []
         target_to_taxon = {}
-        taxon_to_sequences = {}
         from_sequence_list = (
             [item for sublist in self.aligned_sequences.values() for item in sublist]
             if self.has_aligned
@@ -256,9 +257,7 @@ class Sequence_Set:
             diamond_data.append(f">{key}\n{aaseq}\n")
             target_to_taxon[key] = seq.gene, seq.taxon, len(aaseq)
 
-            taxon_to_sequences.setdefault(seq.gene, {})[seq.taxon] = aaseq
-
-        return "".join(diamond_data), target_to_taxon, taxon_to_sequences
+        return "".join(diamond_data), target_to_taxon
 
     def __str__(self) -> str:
         return "".join(map(str, self.sequences))
@@ -1205,7 +1204,7 @@ def make_diamonddb(set: Sequence_Set, processes):
 
     db_file = diamond_dir.joinpath(set.name + ".dmnd")
 
-    diamond_db_data, target_to_taxon, taxon_to_sequences = set.get_diamond_data()
+    diamond_db_data, target_to_taxon = set.get_diamond_data()
 
     with NamedTemporaryFile(mode="w") as fp:
         fp.write(diamond_db_data)
@@ -1215,7 +1214,7 @@ def make_diamonddb(set: Sequence_Set, processes):
             f"diamond makedb --in '{fp.name}' --db '{db_file}' --threads {processes}",
         )
 
-    return target_to_taxon, taxon_to_sequences
+    return target_to_taxon
 
 
 SETS_DIR = None
@@ -1226,8 +1225,7 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
     Grabs alls sequences in a fasta file and inserts them into a subset.
     """
     subset = Sequence_Set("subset")
-    for raw_file in file_paths:
-
+    for raw_file in tqdm(file_paths):
         nt_seqs = {}
         if nt_input:
             gene_as_nt = os.path.join(nt_input, os.path.basename(raw_file).replace(".aa.",".nt."))
@@ -1589,7 +1587,7 @@ def main(args):
         )
     if do_diamond:
         printv("Making Diamond DB", verbosity)
-        target_to_taxon, taxon_to_sequences = make_diamonddb(
+        target_to_taxon = make_diamonddb(
             this_set, processes
         )
     if do_count:
@@ -1612,7 +1610,6 @@ def main(args):
     rocksdb_db.put_bytes("getall:nc_genes", ",".join(list(nc_genes)).encode())
 
     if do_diamond:
-        rocksdb_db.put_bytes("getall:refseqs", encoder.encode(taxon_to_sequences))
         rocksdb_db.put_bytes("getall:targetreference", encoder.encode(target_to_taxon))
 
     for gene, data in this_set.get_core_sequences().items():
