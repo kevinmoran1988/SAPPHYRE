@@ -584,11 +584,15 @@ def cull_ref_columns(refs: list[str], gap_consensus_threshold: float, min_gap_le
     return output
 
 
-def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg_min, top_ref_arg_max, top_ref_arg_limit, method, quick_targets_present):
+def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg_min, top_ref_arg_max, top_ref_arg_limit, method):
     out = []
     gene_path = path.join(ortho_path, gene + suffix) 
     if not path.exists(gene_path):
         gene_path = gene_path + ".gz"
+        
+    if not path.exists(gene_path):
+        print("ERROR: Could not find gene path for", gene)
+        return gene, []
         
     source = sorted(parseFasta(gene_path, True))
     present_target = False
@@ -597,11 +601,10 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
     ref_to_seq = defaultdict(list)
     special_logic_for = {"normal", "exonfinder", "prokka", "multi", "mapmulti", "mapreads"}
     out_path = path.join(top_path, gene+".aln.fa")
+    
     for header, seq in source:
         header = header.split(" ", 1)[0]
         key = f"{gene}|{header}"
-        if not present_target and (header in quick_targets_present or key in quick_targets_present):
-            present_target = True
         taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
         if not key in valid_variants and not header in valid_variants:
             continue
@@ -612,13 +615,11 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
             seq = seq.replace("-", "")
 
         ref_to_seq[taxon].append((header, seq))
+        
+    this_ref_seqs = sorted(ref_to_seq.items(), key=lambda x: most_common_taxon.get(x[0], 0), reverse=True)
 
     current_count = 0
-    for taxon, _ in most_common_taxon:
-        this_seqs = ref_to_seq[taxon]
-        if not this_seqs:
-            continue
-        
+    for taxon, this_seqs in this_ref_seqs:
         for header, seq in this_seqs:
             top_chosen.append(taxon)
             out.append((header, seq))
@@ -648,9 +649,7 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
     if len(out) == 0:
         return gene, top_chosen
     
-    if not present_target:
-        return gene, []
-          
+
     header_set = set(header for header, _ in out)
     
     if len(out) == 1:
@@ -777,18 +776,16 @@ def parse_csv(out_path: str) -> DataFrame:
             )
 
 
-def get_valid_variants(df, gfm, target_to_taxon):
+def get_valid_variants(df, gfm, target_to_taxon, present_genes):
     target_has_hit = set(df["target"].unique())
     gene_targets = defaultdict(list)
     valid_variants = defaultdict(list)
 
-    present_genes = set()
     genes_to_check_variants = set()
     gene_to_taxons = defaultdict(set)
 
     # Collect genes and their associated taxa/targets
     for target, (gene, taxon, _) in target_to_taxon.items():
-        present_genes.add(gene)
         if taxon not in gene_to_taxons[gene]:
             gene_to_taxons[gene].add(taxon)
         else:
@@ -827,7 +824,7 @@ def get_valid_variants(df, gfm, target_to_taxon):
         valid_variants[gene] = [target for _, target in gene_targets[gene]]
 
     # Return the valid variants and present genes
-    return valid_variants, present_genes
+    return valid_variants
 
 def empty_file(db, nt_db, input_folder, move_dir):
     
@@ -1096,7 +1093,8 @@ def run_process(args: Namespace, input_path: str) -> bool:
 
     
     # DOING VARIANT FILTER
-    valid_variants, present_genes = get_valid_variants(df, gfm, target_to_taxon)
+    present_genes = {target_to_taxon[target][0] for target in df["target"].unique()}
+    valid_variants = get_valid_variants(df, gfm, target_to_taxon, present_genes)
 
     printv(
         f"Got Targets. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Writing top reference alignment.",
@@ -1127,13 +1125,12 @@ def run_process(args: Namespace, input_path: str) -> bool:
             ortho_path = possible_path
             suffix = ".aln.fa"
             break
-        
-    quick_targets_present = df["target"].unique()
-        
+
     arguments = []
+    most_common_lookup = dict(most_common)
     for gene in present_genes:
         arguments.append(
-            (args.compress, gfm, ortho_path, suffix, most_common, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.skip_realign, args.top_ref_min, args.top_ref_max, args.top_ref_limit, args.align_method, quick_targets_present)
+            (args.compress, gfm, ortho_path, suffix, most_common_lookup, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.skip_realign, args.top_ref_min, args.top_ref_max, args.top_ref_limit, args.align_method)
         )
       
     # Delete any existing files that are not in the present genes  
