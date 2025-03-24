@@ -103,6 +103,10 @@ def main(args):
         if args.merge_log:
             if 'cluster_log_output' in this_args:
                 this_args['cluster_log_output'] = args.merge_log
+                
+        if args.aligner_threads:
+            if 'aligner_threads' in this_args:
+                this_args['aligner_threads'] = args.aligner_threads
 
         this_args = argparse.Namespace(**this_args)
         for input_path in this_args.INPUT:

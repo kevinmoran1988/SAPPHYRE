@@ -1248,6 +1248,13 @@ def subcmd_auto(subparsers):
         help="Minimum coverage required to pass sequences in coverage output. {DEFAULT: 0.5}",
     )
     par.add_argument(
+        "-at",
+        "--aligner_threads",
+        type=int,
+        default=1,
+        help="Number of threads to use for alignment. {DEFAULT: 1}",
+    )
+    par.add_argument(
         "-ml",
         "--merge_log",
         type=str,
