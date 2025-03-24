@@ -290,94 +290,89 @@ def tag(sequences: list[tuple[str, str]], prepare_dupes: dict[str, dict[str, int
 def merge_hits(hits: list[Hit], minimum_bp_overlap = 30) -> tuple[list[Hit], list[str]]:
     if not hits:
         return [], []
-    log = ["Merges for: "+hits[0].gene]
+    
+    groups = defaultdict(lambda: defaultdict(list))
+    for i, hit in enumerate(hits):
+        groups[hit.parent][hit.strand].append(i)
+        
+    groups_sorted = defaultdict(dict)
+    for parent, strands in groups.items():
+        for strand, indices in strands.items():
+            groups_sorted[parent][strand] = sorted(indices, key = lambda x: (hits[x].raw_node, hits[x].chomp_start if strand == "+" else -hits[x].chomp_start))
     
     merge_occured = True
     max_recursion = 15
     while merge_occured and max_recursion:
         max_recursion -= 1
         merge_occured = False
-        
-        groups = defaultdict(list)
-        for i, hit in enumerate(hits):
-            if hit is not None:
-                groups[hit.strand].append(i)
-            
-        for strand, indices in groups.items():
-            indices.sort(key = lambda x: (hits[x].raw_node, hits[x].chomp_start if strand == "+" else -hits[x].chomp_start))
-            for i, j in combinations(indices, 2):
-                hit_a = hits[i]
-                hit_b = hits[j]
-                if hit_a is None or hit_b is None:
-                    continue
+        for parent, strands in groups.items():
+            for strand, indices in strands.items():
                 
-                if get_overlap(hit_a.chomp_start, hit_a.chomp_end, hit_b.chomp_start, hit_b.chomp_end, minimum_bp_overlap) is None:
-                    continue
-                
-                if not any(b - a <= 1 for a, b in product([hit_a.raw_node] + hit_a.raw_children, [hit_b.raw_node] + hit_b.raw_children)):
-                    continue
-                
-                if abs(hit_a.chomp_start - hit_b.chomp_start) % 3 != 0:
-                    continue # different frame same seq
-                
-                if hit_a.strand == "-":
-                    gaps_a_start = max(hit_b.chomp_end - hit_a.chomp_end, 0)
-                    gaps_b_start = max(hit_a.chomp_end - hit_b.chomp_end, 0)
-                else:
-                    gaps_a_start = max(hit_a.chomp_start - hit_b.chomp_start, 0)
-                    gaps_b_start = max(hit_b.chomp_start - hit_a.chomp_start, 0)
+                for i, j in combinations(indices, 2):
+                    hit_a = hits[i]
+                    hit_b = hits[j]
+                    if hit_a is None or hit_b is None:
+                        continue
+                    
+                    if get_overlap(hit_a.chomp_start, hit_a.chomp_end, hit_b.chomp_start, hit_b.chomp_end, minimum_bp_overlap) is None:
+                        continue
+                    
+                    if not any(b - a <= 1 for a, b in product([hit_a.raw_node] + hit_a.raw_children, [hit_b.raw_node] + hit_b.raw_children)):
+                        continue
+                    
+                    if abs(hit_a.chomp_start - hit_b.chomp_start) % 3 != 0:
+                        continue # different frame same seq
+                    
+                    if hit_a.strand == "-":
+                        gaps_a_start = max(hit_b.chomp_end - hit_a.chomp_end, 0)
+                        gaps_b_start = max(hit_a.chomp_end - hit_b.chomp_end, 0)
+                    else:
+                        gaps_a_start = max(hit_a.chomp_start - hit_b.chomp_start, 0)
+                        gaps_b_start = max(hit_b.chomp_start - hit_a.chomp_start, 0)
 
-                a_align_seq = ("-" * gaps_a_start) + hit_a.seq
-                b_align_seq = "-" * gaps_b_start + hit_b.seq
+                    # TODO, do we need to merge?
+                    a_align_seq = ("-" * gaps_a_start) + hit_a.seq
+                    b_align_seq = "-" * gaps_b_start + hit_b.seq
 
-                alignment_length = max(len(b_align_seq),len(a_align_seq))
-                a_align_seq += "-" * (alignment_length - len(a_align_seq))
-                b_align_seq += "-" * (alignment_length - len(b_align_seq))
-                
-                a_align_start, a_align_end = find_index_pair(a_align_seq, "-")
-                b_align_start, b_align_end = find_index_pair(b_align_seq, "-")
-                
-                overlap = get_overlap(a_align_start, a_align_end, b_align_start, b_align_end, 1)
-                if overlap is None:
-                    continue
-                
-                a_kmer = a_align_seq[overlap[0]:overlap[1]]
-                b_kmer = b_align_seq[overlap[0]:overlap[1]]
-                
-                if translate_cdna(a_kmer, 1) != translate_cdna(b_kmer, 1):
-                    continue
-                
-                merged_seq = "".join([a_align_seq[i] if a_align_seq[i] != "-" else b_align_seq[i] for i in range(len(a_align_seq))])
+                    alignment_length = max(len(b_align_seq),len(a_align_seq))
+                    a_align_seq += "-" * (alignment_length - len(a_align_seq))
+                    b_align_seq += "-" * (alignment_length - len(b_align_seq))
+                    
+                    
+                    merged_seq = "".join([a_align_seq[i] if a_align_seq[i] != "-" else b_align_seq[i] for i in range(len(a_align_seq))])
 
-                if hit_a.raw_node == hit_b.raw_node:
-                    log.append("WARNING: {} and {} same base node merge".format(hit_a.node, hit_b.node))
-                
-                if hit_a.evalue != 0 and hit_b.evalue != 0:
-                    hit_a.evalue = min(hit_a.evalue, hit_b.evalue)
-                    hit_a.query = min((hit_a.query, hit_a.evalue), (hit_b.query, hit_b.evalue), key = lambda x: x[1])[0]
-                elif hit_a.evalue == 0:
-                    hit_a.evalue = hit_b.evalue
-                    hit_a.query = hit_b.query
-                
-                hit_a.children.append(hit_b.node)
-                hit_a.raw_children.append(hit_b.raw_node)
-                
-                hit_a.children.extend(hit_b.children)
-                hit_a.raw_children.extend(hit_b.raw_children)
-                
-                hit_a.seq = merged_seq
-                
-                # Update coords
-                hit_a.chomp_start = min(hit_a.chomp_start, hit_b.chomp_start)
-                hit_a.chomp_end = max(hit_a.chomp_end, hit_b.chomp_end)
-                
-                hits[j] = None
-                merge_occured = True
+                    # if hit_a.raw_node == hit_b.raw_node: TODO Investigate this as
+                    #     log.append("WARNING: {} and {} same base node merge".format(hit_a.node, hit_b.node))
+                    
+                    if hit_a.evalue != 0 and hit_b.evalue != 0:
+                        hit_a.evalue = min(hit_a.evalue, hit_b.evalue)
+                        hit_a.query = min((hit_a.query, hit_a.evalue), (hit_b.query, hit_b.evalue), key = lambda x: x[1])[0]
+                    elif hit_a.evalue == 0:
+                        hit_a.evalue = hit_b.evalue
+                        hit_a.query = hit_b.query
+                    
+                    hit_a.children.append(hit_b.node)
+                    hit_a.raw_children.append(hit_b.raw_node)
+                    
+                    hit_a.children.extend(hit_b.children)
+                    hit_a.raw_children.extend(hit_b.raw_children)
+                    
+                    hit_a.seq = merged_seq
+                    
+                    # Update coords
+                    hit_a.chomp_start = min(hit_a.chomp_start, hit_b.chomp_start)
+                    hit_a.chomp_end = max(hit_a.chomp_end, hit_b.chomp_end)
+                    
+                    hits[j] = None
+                    merge_occured = True
+                    indices.remove(j)
+                groups_sorted[parent][strand] = indices
 
-    for hit in hits:
-        if hit is not None and hit.children:
-            log.append(get_merge_header(hit))
-    return [i for i in hits if i is not None], log
+    hits = [i for i in hits if i is not None]
+    log = ["Merges for: "+hits[0].gene] + [get_merge_header(hit) for hit in hits if hit.children]
+    
+    return hits, log
+
 
 def translate_sequences(hits, table):
     for hit in hits:
