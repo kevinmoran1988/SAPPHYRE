@@ -696,9 +696,9 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
             
             recs = list(parseFasta(tmp_result.name, True))
         
-    out = cull_ref_columns(recs, GAP_PERCENT, MIN_GAP_LENGTH)
+    # out = cull_ref_columns(recs, GAP_PERCENT, MIN_GAP_LENGTH)
     
-    writeFasta(out_path, out, compress)
+    writeFasta(out_path, recs, compress)
 
     return gene, top_chosen
 
