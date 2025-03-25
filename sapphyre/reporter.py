@@ -317,7 +317,7 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap = 30) -> tuple[list[Hit], lis
                     if get_overlap(hit_a.chomp_start, hit_a.chomp_end, hit_b.chomp_start, hit_b.chomp_end, minimum_bp_overlap) is None:
                         continue
                     
-                    if not any(b - a <= 1 for a, b in product([hit_a.raw_node] + hit_a.raw_children, [hit_b.raw_node] + hit_b.raw_children)):
+                    if not any(abs(b - a) <= 1 for a, b in product([hit_a.raw_node] + hit_a.raw_children, [hit_b.raw_node] + hit_b.raw_children)):
                         continue
                     
                     if abs(hit_a.chomp_start - hit_b.chomp_start) % 3 != 0:
