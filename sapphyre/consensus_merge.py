@@ -452,7 +452,7 @@ class Consensus_merge:
                         final_nt_overlap_groups.append((group, ""))
                      
             ambig_fails = set() 
-            AMBIG_PERC = 0.33  
+            AMBIG_PERC = 0.15
             for group, tag in final_aa_overlap_groups:
                 new_node, new_ref, old_taxa = get_header_parts([i.header for i in group])
                 if self.is_genome:
