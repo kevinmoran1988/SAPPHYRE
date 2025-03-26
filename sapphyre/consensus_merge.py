@@ -264,7 +264,7 @@ class Consensus_merge:
             self.results_queue.put(self.do_gene(*queue_entry))
         return index
 
-    def do_gene(self, aa_gene, nt_gene, alternate_affected, alternate_sites, alternate_pairs):
+    def do_gene(self, aa_gene, nt_gene, alternate_affected, alternate_sites, alternate_pairs, consecutive_nodes):
         raw_gene = aa_gene.split('.')[0]
         # print("Doing:",raw_gene)
 
@@ -272,7 +272,7 @@ class Consensus_merge:
         nt_gene_path = path.join(self.nt_gene_input, nt_gene)
         
         nt_seqs = parseFasta(nt_gene_path)
-        aa_seqs = parseFasta(aa_gene_path)
+        aa_seqs = parseFasta(aa_gene_path)                        
 
         aa_out = []
         aa_candidates = []
@@ -309,12 +309,32 @@ class Consensus_merge:
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
     
             clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data, median(ref_lengths), req_seq_coverage = 0, forced_pairs = alternate_pairs)
-            cluster_coords = [i[1] for i in clusters]
-            clusters = [cluster for cluster in clusters if cluster[2] > self.req_seq_coverage]
-            
+            if clusters:
+                cluster_coords = [i[1] for i in clusters]
+                clusters = [cluster[0] for cluster in clusters if cluster[2] > self.req_seq_coverage]
+                final_clusters = []
+                for cluster in clusters:
+                    sub_cluster = set()
+                    previous_number = None
+                    
+                    for node in cluster:
+                        stripped_node = node.replace("NODE_","")
+                        
+                        if stripped_node in consecutive_nodes:
+                            current_number = consecutive_nodes[stripped_node]
+                            if previous_number is not None and current_number != previous_number:
+                                final_clusters.append(sub_cluster)
+                                sub_cluster = set()
+                            previous_number = current_number
+                        
+                        sub_cluster.add(node)
+                    
+                    if sub_cluster:
+                        final_clusters.append(sub_cluster)
+
         if clusters is None:
             return raw_gene, [], cluster_coords
-        for cluster_set, _, _ in clusters:
+        for cluster_set in final_clusters:
             aa_subset = [node for node in aa_candidates if (cluster_set is None or node.header.split("|")[3] in cluster_set)]
             aa_subset.sort(key=lambda x: x.start)
             
@@ -612,6 +632,32 @@ def do_folder(input_folder, args):
     mkdir(aa_gene_output)
     mkdir(nt_gene_output)
 
+    gff_consecutive_genes = defaultdict(dict)
+    expected_gff_path = path.join(input_folder, "coords", args.orthoset+"_coords.gff")
+    if alternative_gene_finding_mode:
+        current_group_index = 0
+        current_gene = ""
+        if alternative_gene_finding_mode:
+            with open(expected_gff_path) as fp:
+                for line in fp:
+                    if line.startswith("#"):
+                        continue
+                    fields = line.strip().split("\t")
+                    if len(fields) < 9:
+                        continue
+                    attributes = fields[8]
+                    
+                    # Extract Name (group ID) and Parent (gene)
+                    name = attributes.split("Name=")[1].split(";")[0]
+                    gene = attributes.split("Parent=")[1].split(";")[0]
+                    
+                    # Detect gene change
+                    if gene != current_gene:
+                        current_gene = gene
+                        current_group_index += 1  # Reset group index for new gene
+                    
+                    gff_consecutive_genes[gene][name] = current_group_index
+                
     consensus_merge = Consensus_merge(aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, alternative_gene_finding_mode, args.compress, args.debug, args.consensus_threshold, args.cluster_min_coverage, args.cluster_max_distance)
 
     logs = []
@@ -628,8 +674,9 @@ def do_folder(input_folder, args):
             this_alternate_affected = alternate_affected.get(gene_name, [])
             this_alternate_sites = alternate_sites.get(gene_name, {})
             this_alternate_pairs = alternate_pairs.get(gene_name, {})
+            this_gff_consecutive_genes = gff_consecutive_genes.get(gene_name, {})
             
-            jobs_queue.put((aa_gene, nt_gene, this_alternate_affected, this_alternate_sites, this_alternate_pairs))
+            jobs_queue.put((aa_gene, nt_gene, this_alternate_affected, this_alternate_sites, this_alternate_pairs, this_gff_consecutive_genes))
             
         for _ in range(args.processes):
             jobs_queue.put(None)
@@ -650,8 +697,9 @@ def do_folder(input_folder, args):
             this_alternate_affected = alternate_affected.get(gene_name, [])
             this_alternate_sites = alternate_sites.get(gene_name, {})
             this_alternate_pairs = alternate_pairs.get(gene_name, {})
+            this_gff_consecutive_genes = gff_consecutive_genes.get(gene_name, {})
             
-            logs.append(consensus_merge.do_gene(aa_gene, nt_gene, this_alternate_affected, this_alternate_sites, this_alternate_pairs))
+            logs.append(consensus_merge.do_gene(aa_gene, nt_gene, this_alternate_affected, this_alternate_sites, this_alternate_pairs, this_gff_consecutive_genes))
             
     taxa = path.basename(input_folder)
     gene_to_cluster_coords = defaultdict(list)
