@@ -297,6 +297,12 @@ def hmmsearch_args(par):
         help="Overwrite existing files.",
     )
     par.add_argument(
+        "-sr",
+        "--skip_recluster",
+        action="store_true",
+        help="Skip reclustering hits.",
+    )
+    par.add_argument(
         "--full",
         action="store_true",
         help="Pass the full parent sequence to hmmsearch.",

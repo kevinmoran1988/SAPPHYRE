@@ -935,119 +935,120 @@ def do_folder(input_folder, args):
         else:
             f = None
 
-        cluster_id = 0
-        current_cluster = None
-        target_clusters.sort(key=lambda x: (x.node, x.hmm_start if x.frame > 0 else -x.hmm_start))
-        cluster_kicks = set()
-        for hit in target_clusters:
-            sign = hit.frame // abs(hit.frame)
-            target_name = f"{hit.node}|{hit.frame}"
-            seq_scores = best_scores[hit.gene][hit.node]
-            
-            if current_cluster is None:
-                current_cluster = Cluster(
-                    hits=[hit],
-                    direction='reverse' if sign == -1 else 'forward',
-                    sign=sign
-                )
-                cluster_ids = [hit.node]
-                last_cluster_from = hit.hmm_start
-                last_cluster_to = hit.hmm_end
-                continue
+        if not args.skip_recluster:
+            cluster_id = 0
+            current_cluster = None
+            target_clusters.sort(key=lambda x: (x.node, x.hmm_start if x.frame > 0 else -x.hmm_start))
+            cluster_kicks = set()
+            for hit in target_clusters:
+                sign = hit.frame // abs(hit.frame)
+                target_name = f"{hit.node}|{hit.frame}"
+                seq_scores = best_scores[hit.gene][hit.node]
+                
+                if current_cluster is None:
+                    current_cluster = Cluster(
+                        hits=[hit],
+                        direction='reverse' if sign == -1 else 'forward',
+                        sign=sign
+                    )
+                    cluster_ids = [hit.node]
+                    last_cluster_from = hit.hmm_start
+                    last_cluster_to = hit.hmm_end
+                    continue
 
-            # coord_overlap = get_overlap(hit.hmm_start, hit.hmm_end, last_cluster_from, last_cluster_to, -MAX_DISTANCE)
-            # coord_distance = (coord_overlap[1] - coord_overlap[0]) / -1 if coord_overlap else None
+                # coord_overlap = get_overlap(hit.hmm_start, hit.hmm_end, last_cluster_from, last_cluster_to, -MAX_DISTANCE)
+                # coord_distance = (coord_overlap[1] - coord_overlap[0]) / -1 if coord_overlap else None
 
-            # if current_cluster.sign != sign or coord_distance is None or coord_distance > MAX_DISTANCE:
-            if current_cluster.sign != sign:
-                direction = None
-            else:
-                direction = determine_direction(hit.hmm_start, hit.hmm_end, last_cluster_from, last_cluster_to, current_cluster.direction)
+                # if current_cluster.sign != sign or coord_distance is None or coord_distance > MAX_DISTANCE:
+                if current_cluster.sign != sign:
+                    direction = None
+                else:
+                    direction = determine_direction(hit.hmm_start, hit.hmm_end, last_cluster_from, last_cluster_to, current_cluster.direction)
 
-            # Check clustering conditions
-            if ((abs(hit.node - min(cluster_ids)) <= 100 or abs(hit.node - max(cluster_ids)) <= 100)
-                and direction is not None):
-                # Update the current cluster
-                current_cluster.hits.append(hit)
-                current_cluster.direction = direction
-                cluster_ids.append(hit.node)
-                last_cluster_from = hit.hmm_start
-                last_cluster_to = hit.hmm_end
-            else:
-                # Finalize the current cluster and start a new one
+                # Check clustering conditions
+                if ((abs(hit.node - min(cluster_ids)) <= 100 or abs(hit.node - max(cluster_ids)) <= 100)
+                    and direction is not None):
+                    # Update the current cluster
+                    current_cluster.hits.append(hit)
+                    current_cluster.direction = direction
+                    cluster_ids.append(hit.node)
+                    last_cluster_from = hit.hmm_start
+                    last_cluster_to = hit.hmm_end
+                else:
+                    # Finalize the current cluster and start a new one
+                    cluster_id += 1
+                    cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f, hit_to_genes))
+                    current_cluster = Cluster(
+                        hits=[hit],
+                        direction='reverse' if sign == -1 else 'forward',
+                        sign=sign
+                    )
+                    cluster_ids = [hit.node]
+                    last_cluster_from = hit.hmm_start
+                    last_cluster_to = hit.hmm_end
+
+            # Finalize the last cluster if it exists
+            if current_cluster:
                 cluster_id += 1
                 cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f, hit_to_genes))
-                current_cluster = Cluster(
-                    hits=[hit],
-                    direction='reverse' if sign == -1 else 'forward',
-                    sign=sign
-                )
-                cluster_ids = [hit.node]
-                last_cluster_from = hit.hmm_start
-                last_cluster_to = hit.hmm_end
 
-        # Finalize the last cluster if it exists
-        if current_cluster:
-            cluster_id += 1
-            cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f, hit_to_genes))
-
-        if f:
-            f.close()
-            
-        if args.debug:
-            assignment_debug = open(path.join(input_folder, "cluster_assignments.txt"), "w")
-        else:
-            assignment_debug = None
-            
-        for header, hits in header_based_results.items():
-            new_out = []
-            genes_present = {hit.gene for hit in hits}
-            hits.sort(key=lambda hit: hit.score, reverse=True)
-            correct_hmmhit_added = False
-            for hit in hits:
-                if hit.uid in cluster_kicks:
-                    continue
-                if hit.hmm_start is None:
-                    if args.force_rescue:
-                        new_out.append(hit)
+            if f:
+                f.close()
+                
+            if args.debug:
+                assignment_debug = open(path.join(input_folder, "cluster_assignments.txt"), "w")
+            else:
+                assignment_debug = None
+                
+            for header, hits in header_based_results.items():
+                new_out = []
+                genes_present = {hit.gene for hit in hits}
+                hits.sort(key=lambda hit: hit.score, reverse=True)
+                correct_hmmhit_added = False
+                for hit in hits:
+                    if hit.uid in cluster_kicks:
                         continue
-                    passed = False
-                    for start, end, gene in viable_ranges:
-                        if start-100 <= hit.node <= end+100 and hit.gene == gene:
+                    if hit.hmm_start is None:
+                        if args.force_rescue:
                             new_out.append(hit)
-                            passed = True
-                            break
-                    if not passed:
-                        if assignment_debug:
-                            assignment_debug.write(f"Kicked {hit.gene}|{hit.node}|{hit.frame} due to being a rescue in the incorrect gene\n")
-                        cluster_corrections += 1
-                else:
-                    correct_cluster, correct_gene, cluster_query = viable_targets.get(f"{hit.node}|{hit.frame}", (None, None, None))
-                    if correct_cluster is None:
-                        if assignment_debug:
-                            assignment_debug.write(f"Could not find query for {hit.gene}|{hit.node}|{hit.frame} kicked for now\n")
-                        cluster_corrections += 1
-                        continue
-                    
-                    if correct_gene is not None:
-                        hit.cluster = correct_cluster
-                        if correct_gene in genes_present:
-                            if correct_gene == hit.gene:
+                            continue
+                        passed = False
+                        for start, end, gene in viable_ranges:
+                            if start-100 <= hit.node <= end+100 and hit.gene == gene:
                                 new_out.append(hit)
-                            else:
-                                if assignment_debug:
-                                    assignment_debug.write(f"Removed {hit.gene}|{hit.node}|{hit.frame} in {hit.gene} as {correct_gene} is the correct gene for this cluster\n")
-                                cluster_corrections += 1
-                        elif not correct_hmmhit_added:
-                            new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, chomp_start=hit.chomp_start, chomp_end=hit.chomp_end, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=uuid.uuid4().hex, seq=hit.seq, parent=hit.parent, raw_node=hit.raw_node, strand=hit.strand)
-                            new_out.append(new_hit)
-                            correct_hmmhit_added = True
+                                passed = True
+                                break
+                        if not passed:
                             if assignment_debug:
-                                assignment_debug.write(f"Moved {hit.gene}|{hit.node}|{hit.frame} to {correct_gene} as this was the correct gene for this cluster\n")
+                                assignment_debug.write(f"Kicked {hit.gene}|{hit.node}|{hit.frame} due to being a rescue in the incorrect gene\n")
                             cluster_corrections += 1
                     else:
-                        new_out.append(hit) # Let multi deal with it
-            header_based_results[header] = new_out
+                        correct_cluster, correct_gene, cluster_query = viable_targets.get(f"{hit.node}|{hit.frame}", (None, None, None))
+                        if correct_cluster is None:
+                            if assignment_debug:
+                                assignment_debug.write(f"Could not find query for {hit.gene}|{hit.node}|{hit.frame} kicked for now\n")
+                            cluster_corrections += 1
+                            continue
+                        
+                        if correct_gene is not None:
+                            hit.cluster = correct_cluster
+                            if correct_gene in genes_present:
+                                if correct_gene == hit.gene:
+                                    new_out.append(hit)
+                                else:
+                                    if assignment_debug:
+                                        assignment_debug.write(f"Removed {hit.gene}|{hit.node}|{hit.frame} in {hit.gene} as {correct_gene} is the correct gene for this cluster\n")
+                                    cluster_corrections += 1
+                            elif not correct_hmmhit_added:
+                                new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, chomp_start=hit.chomp_start, chomp_end=hit.chomp_end, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=uuid.uuid4().hex, seq=hit.seq, parent=hit.parent, raw_node=hit.raw_node, strand=hit.strand)
+                                new_out.append(new_hit)
+                                correct_hmmhit_added = True
+                                if assignment_debug:
+                                    assignment_debug.write(f"Moved {hit.gene}|{hit.node}|{hit.frame} to {correct_gene} as this was the correct gene for this cluster\n")
+                                cluster_corrections += 1
+                        else:
+                            new_out.append(hit) # Let multi deal with it
+                header_based_results[header] = new_out
             
         gene_based_results = {gene: [] for gene in diamond_genes}
         for hits in header_based_results.values():
