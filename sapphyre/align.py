@@ -806,7 +806,7 @@ class Aligner:
         
         actual_method = align_method
         if gfm in {"prokka", "multi", "exonfinder"}:
-            actual_method = "famsa"
+            actual_method = "frags"
 
         self.align_method = actual_method
         
