@@ -652,6 +652,47 @@ class hmm_search:
         return gene, output, cluster_to_genes_recovered, new_outs, hmm_log, diamond_kicks, best_score
     
 
+def gff_overlap_filter(hits, debug):
+    hits.sort(key=lambda hit: hit.score, reverse=True)
+    
+    OVERLAP_PERCENT = 0.33
+    
+    log = []
+    kicked_indices = []
+    
+    for i, j in combinations(range(len(hits)), 2):
+        hit_a = hits[i]
+        hit_b = hits[j]
+        
+        if i in kicked_indices or j in kicked_indices:
+            continue
+        
+        if hit_a.gene == hit_b.gene:
+            continue
+        
+        if hit_a.node == hit_b.node:
+            continue
+        
+        hit_a_start = hit_a.chomp_start
+        hit_a_end = hit_a.chomp_end
+        hit_b_start = hit_b.chomp_start
+        hit_b_end = hit_b.chomp_end
+        
+        amount_of_overlap = get_overlap_amount(
+            hit_a_start,
+            hit_a_end,
+            hit_b_start,
+            hit_b_end,
+        )
+        percentage_of_overlap = amount_of_overlap / min(hit_a_end - hit_a_start, hit_b_end - hit_b_start)
+        
+        if percentage_of_overlap >= OVERLAP_PERCENT:
+            kicked_indices.append(j)
+            if debug:
+                log.append(f"{hit_b.gene},{hit_b.node},{hit_b.score},{hit_a_start},{hit_a_end},Kicked By,{hit_a.gene},{hit_a.node},{hit_a.score},{hit_b_start},{hit_b_end}")
+
+    return [kick.uid for i, kick in enumerate(hits) if i in kicked_indices], len(kicked_indices), log
+
 def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
     hits.sort(key=lambda hit: hit.score, reverse=True)
     
@@ -913,6 +954,8 @@ def do_folder(input_folder, args):
     viable_targets = {}
     viable_ranges = []
     cluster_corrections = 0
+    gff_kicks = 0
+    gff_log = ["Gene,Node,Score,Start,End,Kicked By,Gene,Node,Score,Start,End"]
     if is_genome:        
         target_clusters = []
         hit_to_genes = defaultdict(set)
@@ -1040,7 +1083,7 @@ def do_folder(input_folder, args):
                                         assignment_debug.write(f"Removed {hit.gene}|{hit.node}|{hit.frame} in {hit.gene} as {correct_gene} is the correct gene for this cluster\n")
                                     cluster_corrections += 1
                             elif not correct_hmmhit_added:
-                                new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, chomp_start=hit.chomp_start, chomp_end=hit.chomp_end, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=uuid.uuid4().hex, seq=hit.seq, parent=hit.parent, raw_node=hit.raw_node, strand=hit.strand)
+                                new_hit = HmmHit(node=hit.node, score=hit.score, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, chomp_start=hit.chomp_start, chomp_end=hit.chomp_end, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=uuid.uuid4().hex, seq=hit.seq, parent=hit.parent, raw_node=hit.raw_node, strand=hit.strand)
                                 new_out.append(new_hit)
                                 correct_hmmhit_added = True
                                 if assignment_debug:
@@ -1050,9 +1093,37 @@ def do_folder(input_folder, args):
                             new_out.append(hit) # Let multi deal with it
                 header_based_results[header] = new_out
             
+        parent_based_reuslts = defaultdict(list)
+        for hits in header_based_results.values():
+            for hit in hits:
+                parent_based_reuslts[hit.parent].append(hit)
+                
+        gff_filter_args = []
+        for parent, hits in parent_based_reuslts.items():
+            if len(hits) > 1:
+                gff_filter_args.append((hits, args.debug))
+                
+        if args.processes <= 1:
+            result = []
+            for hits, debug in gff_filter_args:
+                result.append(gff_overlap_filter(hits, debug))
+        else:
+            with Pool(args.processes) as p:
+                result = p.starmap(gff_overlap_filter, gff_filter_args)
+                
+        gff_kicked_uids = set()
+        for kicked_hits, kicked_count, this_log in result:
+            if kicked_count:
+                gff_kicks += kicked_count
+                gff_kicked_uids.update(kicked_hits)
+            if args.debug:
+                gff_log.extend(this_log)
+            
         gene_based_results = {gene: [] for gene in diamond_genes}
         for hits in header_based_results.values():
             for hit in hits:
+                if hit.uid in gff_kicked_uids:
+                    continue
                 gene_based_results[hit.gene].append(hit)
             
     seq_db.flush()
@@ -1091,9 +1162,9 @@ def do_folder(input_folder, args):
         gene_based_results[gene] = [hit for hit in gene_based_results[gene] if hit.uid not in global_kicked_uids]
 
     if args.debug and is_genome:
-        printv(f"Kicked {mkicks} hits due to multi-filter. Corrected {cluster_corrections} hits during global cluster check", args.verbose, 1)
+        printv(f"Kicked {mkicks} hits due to multi-filter. Kicked {gff_kicks} due to multi overlapping chomp coords. Corrected {cluster_corrections} hits during global cluster check", args.verbose, 1)
     else:
-        printv(f"Kicked {mkicks} hits due to multi-filter. ", args.verbose, 1)
+        printv(f"Kicked {mkicks} hits due to multi-filter. Kicked {gff_kicks} due to multi overlapping chomp coords.", args.verbose, 1)
     printv("Writing results to db", args.verbose, 1)
     encoder = json.Encoder()
     for gene, hits in gene_based_results.items():
@@ -1113,6 +1184,9 @@ def do_folder(input_folder, args):
             f.write("\n".join(mlog))
         with open(path.join(input_folder, "hmmsearch_zero_multis.log"), "w") as f:
             f.write("\n".join(multi_causing_log))
+        if gff_log:
+            with open(path.join(input_folder, "hmmsearch_chomp_kicks.log"), "w") as f:
+                f.write("\n".join(gff_log))
 
     printv(f"Done with {input_folder}. Took {tk.lap():.2f}s", args.verbose, 1)
     return True
