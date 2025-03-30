@@ -978,7 +978,7 @@ def do_folder(input_folder, args):
         else:
             f = None
 
-        if not args.skip_recluster:
+        if args.recluster:
             cluster_id = 0
             current_cluster = None
             target_clusters.sort(key=lambda x: (x.node, x.hmm_start if x.frame > 0 else -x.hmm_start))
