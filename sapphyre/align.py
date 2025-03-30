@@ -508,7 +508,7 @@ def create_subalignment(
     
     if align_method == "frags":
         out_file = path.join(parent_tmpdir, "aligned.fa")
-        command = f"mafft --anysymbol --quiet --jtt 1 --legacygappenalty --addfragments {file} --thread {aligner_threads} {tmp_aln} > {out_file}"
+        command = f"mafft --anysymbol --quiet --legacygappenalty --addfragments {file} --thread {aligner_threads} {tmp_aln} > {out_file}"
 
         system(command)
 
