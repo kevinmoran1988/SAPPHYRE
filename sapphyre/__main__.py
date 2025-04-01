@@ -183,15 +183,15 @@ def diamond_args(par):
         "-he",
         "--hit_evalue",
         type=int,
-        default=5,
-        help="Hit evalue threshold applied during hit processing. GFM allows hits that fail this threshold to pass as long as they don't fail diamond threhsold {DEFAULT: 5}",
+        default=4,
+        help="Hit evalue threshold applied during hit processing. GFM allows hits that fail this threshold to pass as long as they don't fail diamond threhsold {DEFAULT: 4}",
     )
     par.add_argument(
         "-de",
         "--diamond_evalue",
         type=int,
-        default=5,
-        help="Strict maximum evalue threshold. Applied to dataframe prior to processing. {DEFAULT: 5}",
+        default=4,
+        help="Strict maximum evalue threshold. Applied to dataframe prior to processing. {DEFAULT: 4}",
     )
     par.add_argument(
         "-t",
