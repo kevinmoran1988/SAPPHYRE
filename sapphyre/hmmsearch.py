@@ -771,17 +771,8 @@ def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f, hit_to_gene
     most_common_gene = max(genes_present, key=genes_present.get)
     common_count = len([1 for hit in hits if hit.gene == most_common_gene])
     most_common_query = None
-    kicks = []
-    kicked_uids = []
     if common_count < 2:
         most_common_gene = None
-        for hit_a, hit_b in combinations(hits, 2):
-            if hit_a.gene == hit_b.gene:
-                continue
-            overlap = get_overlap_amount(hit_a.chomp_start, hit_a.chomp_end, hit_b.chomp_start, hit_b.chomp_end)
-            if overlap > 0:
-                kicks.append((f"{hit_b.node}|{hit_b.frame}", hit_b.gene))
-                kicked_uids.append(hit_b.uid)
     else:
         most_common_query = Counter([hit.query for hit in hits if hit.gene == most_common_gene]).most_common(1)[0][0]
     if f:
@@ -820,14 +811,8 @@ def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f, hit_to_gene
             f.write("Discrepancies:\n")
             for name, query, evalue in discrepancies:
                 f.write(f"  - Target Name: {name}, Query Name: {query}, Expected Query Name: {most_common_gene}, Evalue: {evalue}\n")
-        if kicks:
-            f.write("Kicked Hits:\n")
-            for name, query in kicks:
-                f.write(f"  - Target Name: {name}, Query Name: {query}, Kicked due to overlapping coords in different genes with better scoring seq\n")
     if f:
         f.write("\n")
-        
-    return kicked_uids
 
 
 def do_folder(input_folder, args):
@@ -984,7 +969,6 @@ def do_folder(input_folder, args):
             cluster_id = 0
             current_cluster = None
             target_clusters.sort(key=lambda x: (x.node, x.hmm_start if x.frame > 0 else -x.hmm_start))
-            cluster_kicks = set()
             for hit in target_clusters:
                 sign = hit.frame // abs(hit.frame)
                 target_name = f"{hit.node}|{hit.frame}"
@@ -1022,7 +1006,7 @@ def do_folder(input_folder, args):
                 else:
                     # Finalize the current cluster and start a new one
                     cluster_id += 1
-                    cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f, hit_to_genes))
+                    finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f, hit_to_genes)
                     current_cluster = Cluster(
                         hits=[hit],
                         direction='reverse' if sign == -1 else 'forward',
@@ -1035,7 +1019,7 @@ def do_folder(input_folder, args):
             # Finalize the last cluster if it exists
             if current_cluster:
                 cluster_id += 1
-                cluster_kicks.update(finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f, hit_to_genes))
+                finalize_cluster(cluster_id, current_cluster, viable_targets, viable_ranges, f, hit_to_genes)
 
             if f:
                 f.close()
@@ -1051,8 +1035,6 @@ def do_folder(input_folder, args):
                 hits.sort(key=lambda hit: hit.score, reverse=True)
                 correct_hmmhit_added = False
                 for hit in hits:
-                    if hit.uid in cluster_kicks:
-                        continue
                     if hit.hmm_start is None:
                         if args.force_rescue:
                             new_out.append(hit)
