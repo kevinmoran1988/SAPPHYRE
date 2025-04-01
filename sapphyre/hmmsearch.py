@@ -653,44 +653,46 @@ class hmm_search:
     
 
 def gff_overlap_filter(hits, debug):
-    hits.sort(key=lambda hit: hit.score, reverse=True)
+    hits.sort(key=lambda hit: hit.chomp_start)
     
     OVERLAP_PERCENT = 0.33
     
     log = []
     kicked_indices = []
     
-    for i, j in combinations(range(len(hits)), 2):
-        hit_a = hits[i]
-        hit_b = hits[j]
-        
-        if i in kicked_indices or j in kicked_indices:
-            continue
-        
-        if hit_a.gene == hit_b.gene:
-            continue
-        
-        if hit_a.node == hit_b.node:
-            continue
-        
-        hit_a_start = hit_a.chomp_start
-        hit_a_end = hit_a.chomp_end
-        hit_b_start = hit_b.chomp_start
-        hit_b_end = hit_b.chomp_end
-        
-        amount_of_overlap = get_overlap_amount(
-            hit_a_start,
-            hit_a_end,
-            hit_b_start,
-            hit_b_end,
-        )
-        percentage_of_overlap = amount_of_overlap / min(hit_a_end - hit_a_start, hit_b_end - hit_b_start)
-        
-        if percentage_of_overlap >= OVERLAP_PERCENT:
-            kicked_indices.append(j)
-            if debug:
-                log.append(f"{hit_b.gene},{hit_b.node},{hit_b.score},{hit_a_start},{hit_a_end},Kicked By,{hit_a.gene},{hit_a.node},{hit_a.score},{hit_b_start},{hit_b_end}")
-
+    for i in range(len(hits) - 1):
+        for j in range(i + 1, len(hits)):
+            hit_a = hits[i]
+            hit_b = hits[j]
+            
+            if i in kicked_indices or j in kicked_indices:
+                continue
+            
+            if hit_a.node == hit_b.node:
+                continue
+            
+            hit_a_start = hit_a.chomp_start
+            hit_a_end = hit_a.chomp_end
+            hit_b_start = hit_b.chomp_start
+            hit_b_end = hit_b.chomp_end
+            
+            amount_of_overlap = get_overlap_amount(
+                hit_a_start,
+                hit_a_end,
+                hit_b_start,
+                hit_b_end,
+            )
+            percentage_of_overlap = amount_of_overlap / min(hit_a_end - hit_a_start, hit_b_end - hit_b_start)
+            
+            if percentage_of_overlap >= OVERLAP_PERCENT:
+                if hit_a.gene == hit_b.gene:
+                    continue
+                kicked_indices.append(j)
+                if debug:
+                    log.append(f"{hit_b.gene},{hit_b.node},{hit_b.score},{hit_a_start},{hit_a_end},Kicked By,{hit_a.gene},{hit_a.node},{hit_a.score},{hit_b_start},{hit_b_end}")
+            else:
+                break
+            
     return [kick.uid for i, kick in enumerate(hits) if i in kicked_indices], len(kicked_indices), log
 
 def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
