@@ -659,13 +659,14 @@ def gff_overlap_filter(hits, debug):
     
     log = []
     kicked_indices = []
-    
     for i in range(len(hits) - 1):
         for j in range(i + 1, len(hits)):
             hit_a = hits[i]
             hit_b = hits[j]
             
-            if i in kicked_indices or j in kicked_indices:
+            if i in kicked_indices:
+                break
+            if j in kicked_indices:
                 continue
             
             if hit_a.node == hit_b.node:
@@ -691,6 +692,7 @@ def gff_overlap_filter(hits, debug):
                 if debug:
                     log.append(f"{hit_b.gene},{hit_b.node},{hit_b.score},{hit_a_start},{hit_a_end},Kicked By,{hit_a.gene},{hit_a.node},{hit_a.score},{hit_b_start},{hit_b_end}")
             else:
+                
                 break
             
     return [kick.uid for i, kick in enumerate(hits) if i in kicked_indices], len(kicked_indices), log
@@ -1086,7 +1088,6 @@ def do_folder(input_folder, args):
         for parent, hits in parent_based_reuslts.items():
             if len(hits) > 1:
                 gff_filter_args.append((hits, args.debug))
-                
         if args.processes <= 1:
             result = []
             for hits, debug in gff_filter_args:
