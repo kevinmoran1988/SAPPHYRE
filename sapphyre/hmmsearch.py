@@ -653,24 +653,27 @@ class hmm_search:
     
 
 def gff_overlap_filter(hits, debug):
-    hits.sort(key=lambda hit: hit.chomp_start)
+    hits.sort(key=lambda hit: hit.node)
     
     OVERLAP_PERCENT = 0.33
     
     log = []
-    kicked_indices = []
+    kicked_indices = set()
+    kicked_uids = set()
     for i in range(len(hits) - 1):
+        if i in kicked_indices:
+            continue
+        hit_a = hits[i]
         for j in range(i + 1, len(hits)):
-            hit_a = hits[i]
-            hit_b = hits[j]
-            
-            if i in kicked_indices:
-                break
             if j in kicked_indices:
                 continue
-            
+            hit_b = hits[j]
             if hit_a.node == hit_b.node:
                 continue
+            
+            distance = abs(hit_a.node - hit_b.node)
+            if distance > 1:
+                break
             
             hit_a_start = hit_a.chomp_start
             hit_a_end = hit_a.chomp_end
@@ -688,14 +691,13 @@ def gff_overlap_filter(hits, debug):
             if percentage_of_overlap >= OVERLAP_PERCENT:
                 if hit_a.gene == hit_b.gene:
                     continue
-                kicked_indices.append(j)
+                kicked_indices.add(j)
+                kicked_uids.add(hit_b.uid)
                 if debug:
                     log.append(f"{hit_b.gene},{hit_b.node},{hit_b.score},{hit_a_start},{hit_a_end},Kicked By,{hit_a.gene},{hit_a.node},{hit_a.score},{hit_b_start},{hit_b_end}")
             else:
-                
                 break
-            
-    return [kick.uid for i, kick in enumerate(hits) if i in kicked_indices], len(kicked_indices), log
+    return kicked_uids, len(kicked_uids), log
 
 def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
     hits.sort(key=lambda hit: hit.score, reverse=True)
@@ -1151,6 +1153,7 @@ def do_folder(input_folder, args):
     else:
         printv(f"Kicked {mkicks} hits due to multi-filter. Kicked {gff_kicks} due to multi overlapping chomp coords.", args.verbose, 1)
     printv("Writing results to db", args.verbose, 1)
+
     encoder = json.Encoder()
     for gene, hits in gene_based_results.items():
         hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
