@@ -297,10 +297,10 @@ def hmmsearch_args(par):
         help="Overwrite existing files.",
     )
     par.add_argument(
-        "-r",
-        "--recluster",
+        "-sr",
+        "--skip_recluster",
         action="store_true",
-        help="Recluster hits after hmmsearch to ensure they map to correct genes.",
+        help="Skip reclustering hits.",
     )
     par.add_argument(
         "--full",
