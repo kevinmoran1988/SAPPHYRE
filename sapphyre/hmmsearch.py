@@ -668,12 +668,16 @@ def gff_overlap_filter(hits, debug):
             if j in kicked_indices:
                 continue
             hit_b = hits[j]
+            
             if hit_a.node == hit_b.node:
                 continue
             
             distance = abs(hit_a.node - hit_b.node)
             if distance > 1:
                 break
+            
+            if hit_a.gene == hit_b.gene:
+                continue
             
             hit_a_start = hit_a.chomp_start
             hit_a_end = hit_a.chomp_end
@@ -689,8 +693,6 @@ def gff_overlap_filter(hits, debug):
             percentage_of_overlap = amount_of_overlap / min(hit_a_end - hit_a_start, hit_b_end - hit_b_start)
             
             if percentage_of_overlap >= OVERLAP_PERCENT:
-                if hit_a.gene == hit_b.gene:
-                    continue
                 kicked_indices.add(j)
                 kicked_uids.add(hit_b.uid)
                 if debug:
@@ -1045,7 +1047,7 @@ def do_folder(input_folder, args):
                             continue
                         passed = False
                         for start, end, gene in viable_ranges:
-                            if start-100 <= hit.node <= end+100 and hit.gene == gene:
+                            if hit.gene == gene and start-100 <= hit.node <= end+100:
                                 new_out.append(hit)
                                 passed = True
                                 break
@@ -1153,7 +1155,6 @@ def do_folder(input_folder, args):
     else:
         printv(f"Kicked {mkicks} hits due to multi-filter. Kicked {gff_kicks} due to multi overlapping chomp coords.", args.verbose, 1)
     printv("Writing results to db", args.verbose, 1)
-
     encoder = json.Encoder()
     for gene, hits in gene_based_results.items():
         hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
