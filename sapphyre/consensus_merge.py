@@ -150,7 +150,6 @@ def do_consensus(nodes, threshold):
     return consensus_sequence
 
 
-
 def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
     if not nodes:
         return []
@@ -512,21 +511,23 @@ class Consensus_merge:
                     total = sum(node.count for node in group)
 
                     new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{total}"
-                nucleotide_columns = defaultdict(Counter)
                 min_start = min(node.start for node in group)
+                max_end = max(node.end for node in group)
                 msa_end = len(group[0].sequence)
 
-                # Step 1: Collect nucleotides (including gaps) for each position
-                for node in group:
-                    for i in range(node.start, node.end):
-                        nucleotide_columns[i][node.sequence[i]] += node.count
-
                 out_seq = []
+                for i in range(min_start, max_end):
+                    column_counts = {}
+                    total_count = 0
+                    for node in group:
+                        if i >= node.start and i <= node.end:
+                            total_count += 1
+                            nt = node.sequence[i]
+                            column_counts[nt] = column_counts.get(nt, 0) + node.count
 
-                # Step 2: Resolve each nucleotide column consistently, handling gaps appropriately
-                for i in sorted(nucleotide_columns.keys()):
-                    column_counts = nucleotide_columns[i]
-                    total_count = sum(column_counts.values())
+                    if not column_counts:
+                        out_seq.append("-")
+                        continue
 
                     # Determine if gaps are dominant
                     gap_count = column_counts.get("-", 0)
@@ -539,22 +540,19 @@ class Consensus_merge:
 
                     # Most common nucleotide check after filtering
                     if filtered_counts:
-                        most_common = Counter(filtered_counts).most_common(1)[0]
-                        if most_common[1] / sum(filtered_counts.values()) > self.threshold:
-                            out_seq.append(most_common[0])
+                        total_filtered = sum(filtered_counts.values())
+                        most_common_nt, most_common_count = max(filtered_counts.items(), key=lambda x: x[1])
+
+                        if most_common_count / total_filtered > self.threshold:
+                            out_seq.append(most_common_nt)
                             continue
 
-                        # Get the unique nucleotides after filtering
-                        key_set = set(filtered_counts.keys())
-
-                        # If there's only one unique nucleotide left, use it directly
+                        key_set = set(filtered_counts)
                         if len(key_set) == 1:
-                            out_seq.append(key_set.pop())
+                            out_seq.append(next(iter(key_set)))
                         else:
-                            # Use IUPAC code for the set of nucleotides
                             out_seq.append(get_IUPAC(key_set))
                     else:
-                        # If no valid nucleotides remain after filtering, use a gap
                         out_seq.append("-")
 
                 # Step 3: Construct the final consensus sequence
