@@ -40,7 +40,7 @@ def get_IUPAC(combination_set):
         "ACGT": "N",
     }
     
-    return combinations.get("".join(sorted(list(i for i in combination_set if i != "-"))), "N")
+    return combinations.get("".join(sorted(c for c in combination_set if c != "-")), "N")
 
 
 def make_nt(aa_gene):
@@ -89,19 +89,19 @@ def disperse_into_overlap_groups(taxa_pair: list) -> list[tuple]:
 
 class Node(Struct):
     header: str
+    node: str
     sequence: str
     count: int
     start: int
     end: int
     
     def clone(self):
-        return Node(self.header, self.sequence, self.count, self.start, self.end)
+        return Node(self.header, self.node, self.sequence, self.count, self.start, self.end)
 
-def get_header_parts(headers):
-    headers.sort()
-    node_part = "&&".join(header.split("|")[3] for header in headers)
-    ref_part = Counter(header.split("|")[1] for header in headers).most_common(1)[0][0]
-    return node_part, ref_part, headers[0].split("|")[2]
+def get_header_parts(nodes):
+    node_part = "&&".join(node.node for node in nodes)
+    ref_part = Counter(node.header.split("|")[1] for node in nodes).most_common(1)[0][0]
+    return node_part, ref_part, nodes[0].header.split("|")[2]
 
 
 def do_consensus(nodes, threshold):
@@ -281,13 +281,13 @@ class Consensus_merge:
             if header.endswith("."):
                 start, end = find_index_pair(seq, "-")
                 ref_lengths.append(len(seq) - seq.count("-"))
-                for i, bp in enumerate(seq[start:end], start):
-                    if bp != "-":
+                for i in range(start, end):
+                    if i not in reference_cluster_data and seq[i] != "-":
                         reference_cluster_data.add(i)
                 aa_out.append((header, seq))
             else:
                 count = int(header.split("|")[5])
-                aa_candidates.append(Node(header, seq, count, *find_index_pair(seq, "-")))
+                aa_candidates.append(Node(header, header.split("|")[3], seq, count, *find_index_pair(seq, "-")))
                 
         nt_out = []
         candidates = []
@@ -299,7 +299,7 @@ class Consensus_merge:
                 nt_out.append((header, seq))
             else:
                 count = int(header.split("|")[5])
-                candidates.append(Node(header, seq, count, *find_index_pair(seq, "-")))
+                candidates.append(Node(header, header.split("|")[3], seq, count, *find_index_pair(seq, "-")))
                 
         if not self.is_gfm:
             clusters = [(None, None, None)]
@@ -334,7 +334,7 @@ class Consensus_merge:
         if clusters is None:
             return raw_gene, [], cluster_coords
         for cluster_set in final_clusters:
-            aa_subset = [node for node in aa_candidates if (cluster_set is None or node.header.split("|")[3] in cluster_set)]
+            aa_subset = [node for node in aa_candidates if (cluster_set is None or node.node in cluster_set)]
             aa_subset.sort(key=lambda x: x.start)
             
             lowest_start = None
@@ -417,25 +417,27 @@ class Consensus_merge:
                                     node.sequence = "".join(this_sequence)
                                     node.start, node.end = find_index_pair(node.sequence, "-")
 
-            candidates_subset = [node for node in candidates if (cluster_set is None or node.header.split("|")[3] in cluster_set)]
+            candidates_subset = [node for node in candidates if (cluster_set is None or node.node in cluster_set)]
             
             for node in candidates_subset:
                 header = node.header
                 moves = move_record[header]
                 if moves:
-                    seq = node.sequence
-                    seq_as_triplets = [seq[i:i+3] for i in range(0, len(seq), 3)]
-
+                    blank = ['-', '-', '-']
+                    seq_list = list(node.sequence)
                     for i, x in moves:
-                        seq_as_triplets[i] = seq_as_triplets[x]
-                        seq_as_triplets[x] = "---"
+                        x3 = x * 3
+                        i3 = i * 3
+                        seq_list[i3:i3+3] = seq_list[x3: x3+3]
+                        seq_list[x3:x3+3] = blank
+                    node.sequence = "".join(seq_list)
+                    node.start, node.end = find_index_pair(node.sequence, "-")
 
                     if self.debug:
                         move_log.append((header+"_Before", seq))
-                        move_log.append((header+"_After", "".join(seq_as_triplets)))
+                        move_log.append((header+"_After", "".join(seq_list)))
 
-                    seq = "".join(seq_as_triplets)
-                    node.sequence = seq
+                    node.sequence = "".join(seq_list)
                     node.start, node.end = find_index_pair(seq, "-")
             
             candidates_subset.sort(key=lambda x: x.start)
@@ -473,7 +475,7 @@ class Consensus_merge:
             ambig_fails = set() 
             AMBIG_PERC = 0.15
             for group, tag in final_aa_overlap_groups:
-                new_node, new_ref, old_taxa = get_header_parts([i.header for i in group])
+                new_node, new_ref, old_taxa = get_header_parts(group)
                 if self.is_genome:
                     new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}"
                 else:
@@ -495,10 +497,10 @@ class Consensus_merge:
 
                 if self.debug > 1:
                     for node in group:
-                        aa_out.append((node.header.split("|")[3], node.sequence))
+                        aa_out.append((node.node, node.sequence))
                         
             for group, tag in final_nt_overlap_groups:
-                new_node, new_ref, old_taxa = get_header_parts([i.header for i in group])
+                new_node, new_ref, old_taxa = get_header_parts(group)
                 
                 if new_node in ambig_fails:
                     for i in group:
@@ -516,44 +518,51 @@ class Consensus_merge:
                 msa_end = len(group[0].sequence)
 
                 out_seq = []
+                append = out_seq.append
                 for i in range(min_start, max_end):
                     column_counts = {}
                     total_count = 0
                     for node in group:
-                        if i >= node.start and i <= node.end:
+                        if node.start <= i <= node.end:
                             total_count += 1
                             nt = node.sequence[i]
                             column_counts[nt] = column_counts.get(nt, 0) + node.count
 
+
                     if not column_counts:
-                        out_seq.append("-")
+                        append("-")
                         continue
 
                     # Determine if gaps are dominant
                     gap_count = column_counts.get("-", 0)
                     if gap_count / total_count > 0.5:
-                        out_seq.append("-")
+                        append("-")
                         continue
 
                     # Filter out nucleotides that are less than 10% of the total count (ignore gaps here)
-                    filtered_counts = {nt: count for nt, count in column_counts.items() if nt != "-" and count / total_count >= 0.1}
-
+                    filtered_counts = {}
+                    total_filtered = 0
+                    for nt, count in column_counts.items():
+                        if nt != "-" and count / total_count >= 0.1:
+                            continue
+                        filtered_counts[nt] = count
+                        total_filtered += count
+                        
                     # Most common nucleotide check after filtering
                     if filtered_counts:
-                        total_filtered = sum(filtered_counts.values())
                         most_common_nt, most_common_count = max(filtered_counts.items(), key=lambda x: x[1])
 
                         if most_common_count / total_filtered > self.threshold:
-                            out_seq.append(most_common_nt)
+                            append(most_common_nt)
                             continue
 
                         key_set = set(filtered_counts)
                         if len(key_set) == 1:
-                            out_seq.append(next(iter(key_set)))
+                            append(next(iter(key_set)))
                         else:
-                            out_seq.append(get_IUPAC(key_set))
+                            append(get_IUPAC(key_set))
                     else:
-                        out_seq.append("-")
+                        append("-")
 
                 # Step 3: Construct the final consensus sequence
                 new_seq = ("-" * min_start) + "".join(out_seq)
@@ -566,7 +575,7 @@ class Consensus_merge:
 
                 if self.debug > 1:
                     for node in group:
-                        nt_out.append((node.header.split("|")[3], node.sequence))
+                        nt_out.append((node.node, node.sequence))
 
         if nt_out:
             writeFasta(path.join(self.nt_gene_output, nt_gene), nt_out, self.compress)
