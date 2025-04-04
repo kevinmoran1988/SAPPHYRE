@@ -109,7 +109,7 @@ def do_consensus(nodes, threshold):
         return ""
 
     length = len(nodes[0].sequence)
-    consensus_sequence = ""
+    consensus_sequence = []
     cand_coverage = {}
 
     for i in range(length):
@@ -121,7 +121,7 @@ def do_consensus(nodes, threshold):
                 counts[node.sequence[i]] += node.count
 
         if not counts:
-            consensus_sequence += "-"
+            consensus_sequence.append("-")
             cand_coverage[i] = 0
             continue
 
@@ -131,7 +131,7 @@ def do_consensus(nodes, threshold):
         # Check if gaps are dominant
         gap_count = counts.get("-", 0)
         if gap_count / total_count > 0.5:
-            consensus_sequence += "-"
+            consensus_sequence.append("-")
             continue
 
         # Determine the most common nucleotide (excluding gaps for consensus)
@@ -139,15 +139,15 @@ def do_consensus(nodes, threshold):
         max_count_filtered = max(filtered_counts.values(), default=0)
 
         if max_count_filtered / total_count > threshold:
-            consensus_sequence += max(filtered_counts, key=filtered_counts.get)
+            consensus_sequence.append(max(filtered_counts, key=filtered_counts.get))
         else:
             key_set = set(filtered_counts.keys())
             if len(key_set) == 1:
-                consensus_sequence += key_set.pop()
+                consensus_sequence.append(key_set.pop())
             else:
-                consensus_sequence += 'X'
+                consensus_sequence.append('X')
 
-    return consensus_sequence
+    return "".join(consensus_sequence)
 
 
 def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
@@ -286,8 +286,9 @@ class Consensus_merge:
                         reference_cluster_data.add(i)
                 aa_out.append((header, seq))
             else:
-                count = int(header.split("|")[5])
-                aa_candidates.append(Node(header, header.split("|")[3], seq, count, *find_index_pair(seq, "-")))
+                fields = header.split("|")
+                count = int(fields[5])
+                aa_candidates.append(Node(header, fields[3], seq, count, *find_index_pair(seq, "-")))
                 
         nt_out = []
         candidates = []
@@ -298,8 +299,9 @@ class Consensus_merge:
             if header.endswith("."):
                 nt_out.append((header, seq))
             else:
-                count = int(header.split("|")[5])
-                candidates.append(Node(header, header.split("|")[3], seq, count, *find_index_pair(seq, "-")))
+                fields = header.split("|")
+                count = int(fields[5])
+                candidates.append(Node(header, fields[3], seq, count, *find_index_pair(seq, "-")))
                 
         if not self.is_gfm:
             clusters = [(None, None, None)]
@@ -395,7 +397,7 @@ class Consensus_merge:
                             check_again_for_right = []
                             for i, node in enumerate(isoform_group):
                                 if get_overlap(node.start, node.end, gap_region[0], gap_region[1], 0) is not None:
-                                    kmer = node.sequence[kmer_left_start:kmer_left_end + 1].replace("-", "")
+                                    kmer = ''.join(c for c in node.sequence[kmer_left_start:kmer_left_end + 1] if c != "-")
                                     if kmer:
                                         left_consensus.add(kmer)
                                     else:
@@ -543,10 +545,9 @@ class Consensus_merge:
                     filtered_counts = {}
                     total_filtered = 0
                     for nt, count in column_counts.items():
-                        if nt != "-" and count / total_count >= 0.1:
-                            continue
-                        filtered_counts[nt] = count
-                        total_filtered += count
+                        if nt == "-" or count / total_count < 0.1:
+                            filtered_counts[nt] = count
+                            total_filtered += count
                         
                     # Most common nucleotide check after filtering
                     if filtered_counts:
@@ -692,7 +693,7 @@ def do_folder(input_folder, args):
         consensus_merge.results_queue = results_queue
         
         with Pool(args.processes) as pool:
-            pool.map(consensus_merge.do_threaded, range(args.processes))
+            pool.map(consensus_merge.do_threaded, range(args.processes), chunksize=1)
         
         logs = iter_queue(results_queue)
     else:
