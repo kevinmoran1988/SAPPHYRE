@@ -296,9 +296,7 @@ def add_full_cluster_search(clusters, edge_margin, source_clusters, cluster_full
 
 def get_results(hmm_output):
     data = defaultdict(list)
-    best_score = {}
-    high_score = 0
-    
+
     is_gz = True
     file_content = None
     if path.exists(hmm_output + ".gz"):
@@ -335,15 +333,10 @@ def get_results(hmm_output):
         score = float(line[13])
         
         evalue = float(line[6])
-        
-        best_score[query] = max(score, best_score.get(query, 0))
-
-        if score > high_score:
-            high_score = score
 
         data[query].append((start, end, score, hmm_start, hmm_end, evalue))
         
-    return data.items(), best_score
+    return data.items()
 
 
 def add_new_result(map_full_sequence, gene, query, results, is_full, cluster_to_genes_recovered, cluster_full, cluster_queries, source_clusters, nt_sequences, parents, children, parents_done, passed_ids, output, hmm_log, hmm_log_template, debug):
@@ -545,7 +538,7 @@ class hmm_search:
         hmm_log_template = "{},{},{},{}"
         queries = None
         if self.debug <= 2 and not self.overwrite and (path.exists(this_hmm_output+".gz") or path.exists(this_hmm_output)):
-            queries, best_score = get_results(this_hmm_output)
+            queries = get_results(this_hmm_output)
         
         if queries is None:
             if self.is_full:
@@ -599,7 +592,7 @@ class hmm_search:
             return "", [], [], [], []
 
         if queries is None:
-            queries, best_score = get_results(this_hmm_output)
+            queries = get_results(this_hmm_output)
         
         cluster_to_genes_recovered = defaultdict(set)
         
@@ -646,7 +639,7 @@ class hmm_search:
                 
         cluster_to_genes_recovered = {k: list(v)[0] for k, v in cluster_to_genes_recovered.items() if len(v) == 1} 
                 
-        return gene, output, cluster_to_genes_recovered, new_outs, hmm_log, diamond_kicks, best_score
+        return gene, output, cluster_to_genes_recovered, new_outs, hmm_log, diamond_kicks
     
 
 def gff_overlap_filter(hits, debug):
@@ -895,7 +888,6 @@ def do_folder(input_folder, args):
     header_based_results = defaultdict(list)
     gene_based_results = {gene: [] for gene in diamond_genes}
     global_cluster_genes = {}
-    best_scores = {}
     # MAX_DISTANCE = 30
     printv("Processing results", args.verbose, 1)
     original_coords = {}
@@ -905,12 +897,7 @@ def do_folder(input_folder, args):
         if raw_data:
             original_coords = json.decode(raw_data, type = dict[str, tuple[str, int, int, int, int]])
             
-    for gene, hits, clusters_to_genes, logs, klogs, dkicks, bscores in all_hits:
-        this_best_scores = {}
-        for key, score in bscores.items():
-            node, _ = key.split("|")
-            this_best_scores[int(node)] = this_best_scores.get(node, 0) + score
-        best_scores[gene] = this_best_scores
+    for gene, hits, clusters_to_genes, logs, klogs, dkicks in all_hits:
         if not gene:
             continue
         
@@ -978,8 +965,6 @@ def do_folder(input_folder, args):
                 
             for hit in target_clusters:
                 sign = hit.frame // abs(hit.frame)
-                target_name = f"{hit.node}|{hit.frame}"
-                seq_scores = best_scores[hit.gene][hit.node]
                 
                 if current_cluster is None:
                     current_cluster = Cluster(
