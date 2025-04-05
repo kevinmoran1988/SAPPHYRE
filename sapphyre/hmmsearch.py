@@ -1020,6 +1020,14 @@ def do_folder(input_folder, args):
                 assignment_debug = open(path.join(input_folder, "cluster_assignments.txt"), "w")
             else:
                 assignment_debug = None
+                
+            viable_genes = defaultdict(set)
+            for start, end, gene in viable_ranges:
+                if gene is None:
+                    continue
+                for i in range(max(start - 100, 0), end + 101):
+                    viable_genes[i].add(gene)
+                    
             for header, hits in header_based_results.items():
                 new_out = []
                 genes_present = {hit.gene for hit in hits}
@@ -1029,13 +1037,10 @@ def do_folder(input_folder, args):
                         if args.force_rescue:
                             new_out.append(hit)
                             continue
-                        passed = False
-                        for start, end, gene in viable_ranges:
-                            if hit.gene == gene and start-100 <= hit.node <= end+100:
-                                new_out.append(hit)
-                                passed = True
-                                break
-                        if not passed:
+                        
+                        if hit.gene in viable_genes[hit.node]:
+                            new_out.append(hit)
+                        else:
                             if assignment_debug:
                                 assignment_debug.write(f"Kicked {hit.gene}|{hit.node}|{hit.frame} due to being a rescue in the incorrect gene\n")
                             cluster_corrections += 1
