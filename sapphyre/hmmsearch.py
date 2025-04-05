@@ -334,24 +334,26 @@ def get_results(hmm_output):
         end = int(line[18])
         score = float(line[13])
         
+        evalue = float(line[6])
+        
         best_score[query] = max(score, best_score.get(query, 0))
 
         if score > high_score:
             high_score = score
 
-        data[query].append((start, end, score, hmm_start, hmm_end))
+        data[query].append((start, end, score, hmm_start, hmm_end, evalue))
         
     return data.items(), best_score
 
 
-def add_new_result(new_uid_template, map_full_sequence, gene, query, results, is_full, cluster_to_genes_recovered, cluster_full, cluster_queries, source_clusters, nt_sequences, parents, children, parents_done, passed_ids, output, hmm_log, hmm_log_template, debug):
+def add_new_result(map_full_sequence, gene, query, results, is_full, cluster_to_genes_recovered, cluster_full, cluster_queries, source_clusters, nt_sequences, parents, children, parents_done, passed_ids, output, hmm_log, hmm_log_template, debug):
     node, frame = query.split("|")
     id = int(node)
     if id in cluster_full:
         if not query in parents_done:
             frame = int(frame)
             for result in results:
-                start, end, score, hmm_start, hmm_end = result
+                start, end, score, hmm_start, hmm_end, evalue = result
                 start = start * 3
                 end = end * 3
 
@@ -371,7 +373,7 @@ def add_new_result(new_uid_template, map_full_sequence, gene, query, results, is
                 where_from = "Cluster Full"
                 cquery = cluster_queries[cluster_range]
 
-                new_hit = HmmHit(node=id, score=score, frame=int(frame), evalue=0, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=gene, query=cquery, uid=uuid.uuid4().hex, seq=sequence)
+                new_hit = HmmHit(node=id, score=score, frame=int(frame), evalue=evalue, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=gene, query=cquery, uid=uuid.uuid4().hex, seq=sequence)
                 if debug:
                     hmm_log.append(hmm_log_template.format(new_hit.gene, new_hit.node, new_hit.frame, where_from))
                 output.append(new_hit)
@@ -388,7 +390,7 @@ def add_new_result(new_uid_template, map_full_sequence, gene, query, results, is
             hit = children[query]
             frame = int(query.split("|")[1])
         for result in results:
-            start, end, score, hmm_start, hmm_end = result
+            start, end, score, hmm_start, hmm_end, evalue = result
             start = start * 3
             end = end * 3
 
@@ -410,12 +412,9 @@ def add_new_result(new_uid_template, map_full_sequence, gene, query, results, is
 
             else:
                 new_qstart = hit.qstart + start
-
-            new_uid = new_uid_template.format(hit.uid,start,end)
-
             passed_ids.add(hit.node)
             parents_done.add(f"{hit.node}|{frame}")
-            new_hit = HmmHit(node=hit.node, score=score, frame=frame, evalue=hit.evalue, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=hit.gene, query=hit.query, uid=new_uid, seq=sequence)
+            new_hit = HmmHit(node=hit.node, score=score, frame=frame, evalue=evalue, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=hit.gene, query=hit.query, uid=uuid.uuid4().hex, seq=sequence)
             output.append(new_hit)
 
 
@@ -438,6 +437,7 @@ class hmm_search:
         self.results_queue = None
         
     def search_jobs(self, index):
+        warnings.filterwarnings("ignore", category=BiopythonWarning)
         start = time()
         while True:
             queue_entry = self.job_queue.get()
@@ -450,9 +450,6 @@ class hmm_search:
         return index, (end - start)
         
     def search(self, gene, raw_hits):
-        warnings.filterwarnings("ignore", category=BiopythonWarning)
-        new_uid_template = "{}_{}{}"
-
         diamond_hits = json.decode(raw_hits, type=list[Hit])
         printv(f"Processing: {gene}", self.verbose, 2)
         aligned_sequences = []
@@ -607,7 +604,7 @@ class hmm_search:
         cluster_to_genes_recovered = defaultdict(set)
         
         for query, results in queries:
-            add_new_result(new_uid_template, self.map_full_sequence, gene, query, results, self.is_full, cluster_to_genes_recovered, cluster_full, cluster_queries, source_clusters, nt_sequences, parents, children, parents_done, passed_ids, output, hmm_log, hmm_log_template, self.debug)
+            add_new_result(self.map_full_sequence, gene, query, results, self.is_full, cluster_to_genes_recovered, cluster_full, cluster_queries, source_clusters, nt_sequences, parents, children, parents_done, passed_ids, output, hmm_log, hmm_log_template, self.debug)
 
         diamond_kicks = []
         for hit in diamond_hits:
@@ -637,7 +634,7 @@ class hmm_search:
                             new_start = hit.qstart
                             new_end = new_start + len(hit.seq)
                         
-                        new_hit = HmmHit(node=hit.node, score=0, frame=hit.frame, evalue=hit.evalue, qstart=new_start, qend=new_end, hmm_start=None, hmm_end=None,  gene=hit.gene, query=hit.query, uid=uuid.uuid4().hex, seq=hit.seq)
+                        new_hit = HmmHit(node=hit.node, score=hit.score, frame=hit.frame, evalue=hit.evalue, qstart=new_start, qend=new_end, hmm_start=None, hmm_end=None,  gene=hit.gene, query=hit.query, uid=uuid.uuid4().hex, seq=hit.seq)
                         output.append(new_hit)
                         parents_done.add(query_template.format(hit.node, hit.frame))
                         if self.debug:
@@ -702,7 +699,7 @@ def gff_overlap_filter(hits, debug):
     return kicked_uids, len(kicked_uids), log
 
 def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
-    hits.sort(key=lambda hit: hit.score, reverse=True)
+    hits.sort(key=lambda hit: (-hit.score, hit.evalue, hit.hmm_start))
     
     MULTI_PERCENTAGE_OF_OVERLAP = 0.3
     MULTI_SCORE_DIFFERENCE = 1.05
@@ -961,6 +958,9 @@ def do_folder(input_folder, args):
                     if hit.frame in best_hits:
                         if hit.score > best_hits[hit.frame].score:
                             best_hits[hit.frame] = hit
+                        elif hit.score == best_hits[hit.frame].score:
+                            if hit.evalue < best_hits[hit.frame].evalue:
+                                best_hits[hit.frame] = hit
                     else:
                         best_hits[hit.frame] = hit
             target_clusters.extend(best_hits.values())
@@ -974,7 +974,8 @@ def do_folder(input_folder, args):
         if not args.skip_recluster:
             cluster_id = 0
             current_cluster = None
-            target_clusters.sort(key=lambda x: (x.node, x.hmm_start if x.frame > 0 else -x.hmm_start))
+            target_clusters.sort(key=lambda x: (x.node, x.hmm_start if x.frame > 0 else -x.hmm_start, -x.score, hit.evalue, x.frame))
+                
             for hit in target_clusters:
                 sign = hit.frame // abs(hit.frame)
                 target_name = f"{hit.node}|{hit.frame}"
@@ -1034,11 +1035,9 @@ def do_folder(input_folder, args):
                 assignment_debug = open(path.join(input_folder, "cluster_assignments.txt"), "w")
             else:
                 assignment_debug = None
-                
             for header, hits in header_based_results.items():
                 new_out = []
                 genes_present = {hit.gene for hit in hits}
-                hits.sort(key=lambda hit: hit.score, reverse=True)
                 correct_hmmhit_added = False
                 for hit in hits:
                     if hit.hmm_start is None:
