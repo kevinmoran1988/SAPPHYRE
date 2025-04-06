@@ -262,10 +262,18 @@ def reporter_args(par):
         help="Amount of bp required after trim to retain sequence. {DEFAULT: 30}",
     )
     par.add_argument(
-        "--gene_list_file",
+        "-w",
+        "--whitelist",
         type=str,
         default=None,
         help="Path to a txt file containing target genes for output. Outputs all genes if not specified.",
+    )
+    par.add_argument(
+        "-b",
+        "--blacklist",
+        type=str,
+        default=None,
+        help="Path to a txt file containing genes to blacklist.",
     )
     par.add_argument(
         "-k",
@@ -346,7 +354,8 @@ def reporter(args):
         args.orthoset,
         args.compress,
         args.minimum_bp,
-        args.gene_list_file,
+        args.whitelist,
+        args.blacklist,
         args.keep_output,
         args.table,
         args.gene_finding_mode,
@@ -1232,6 +1241,20 @@ def subcmd_auto(subparsers):
         help="Path to input directory",
         action="extend",
         nargs="+",
+    )
+    par.add_argument(
+        "-w",
+        "--whitelist",
+        type=str,
+        default=None,
+        help="Path to a txt file containing target genes for output. Outputs all genes if not specified.",
+    )
+    par.add_argument(
+        "-b",
+        "--blacklist",
+        type=str,
+        default=None,
+        help="Path to a txt file containing genes to blacklist.",
     )
     par.add_argument(
         "-in",

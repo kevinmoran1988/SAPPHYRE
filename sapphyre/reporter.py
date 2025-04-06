@@ -42,7 +42,8 @@ MainArgs = namedtuple(
         "orthoset",
         "compress",
         "minimum_bp",
-        "gene_list_file",
+        "whitelist",
+        "blacklist",
         "keep_output",
         "table",
         "gene_finding_mode",
@@ -72,6 +73,7 @@ def get_merge_header(hit):
 def get_hmmresults(
     rocks_hits_db: RocksDB,
     list_of_wanted_genes: list,
+    blacklist: set,
     verbose,
     is_mapmulti_or_reads,
 ) -> dict[str, list[Hit]]:
@@ -93,6 +95,8 @@ def get_hmmresults(
 
     gene_based_results = []
     for gene in genes_to_process:
+        if gene in blacklist:
+            continue
         if is_mapmulti_or_reads:
             gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")
         else:
@@ -865,12 +869,18 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     map_modes = {"map", "mapmulti"}
 
     # Grab gene list file if present
-    if args.gene_list_file:
-        with open(args.gene_list_file) as fp:
-            list_of_wanted_genes = fp.read().splitlines()
+    if args.whitelist:
+        with open(args.whitelist) as fp:
+            list_of_wanted_genes = fp.read().split("\n")
     else:
         list_of_wanted_genes = []
-
+        
+    if args.blacklist:
+        with open(args.blacklist) as fp:
+            blacklist = set(fp.read().split("\n"))
+    else:
+        blacklist = set()
+        
     aa_out = "aa"
     nt_out = "nt"
 
@@ -896,6 +906,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     transcripts_mapped_to = get_hmmresults(
         rocky.get_rock("rocks_hits_db"),
         list_of_wanted_genes,
+        blacklist,
         args.verbose,
         args.gene_finding_mode in map_modes,
     )

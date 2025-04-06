@@ -107,6 +107,14 @@ def main(args):
         if args.aligner_threads:
             if 'aligner_threads' in this_args:
                 this_args['aligner_threads'] = args.aligner_threads
+                
+        if args.blacklist:
+            if 'blacklist' in this_args:
+                this_args['blacklist'] = args.blacklist
+                
+        if args.whitelist:
+            if 'whitelist' in this_args:
+                this_args['whitelist'] = args.whitelist
 
         this_args = argparse.Namespace(**this_args)
         for input_path in this_args.INPUT:
