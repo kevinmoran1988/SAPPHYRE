@@ -1002,6 +1002,9 @@ class Aligner:
 
                     # Grab target reference sequences
                     top_aln_path = path.join(self.top_folder, gene + ".aln.fa")
+                    if not path.exists(top_aln_path):
+                        top_aln_path += ".gz"
+
                     realign_rec = self.second_run or not path.exists(top_aln_path)
 
                     tmp_aln = NamedTemporaryFile(dir=parent_tmpdir, mode="w+", prefix="References_")
@@ -1279,11 +1282,10 @@ def do_folder(folder, args):
         mkdir(nt_aligned_path)
         
     genes = [
-        (gene, stat(path.join(aa_path, gene)).st_size)
+        gene
         for gene in listdir(aa_path)
-        if gene.split(".")[-1] in ["fa", "gz", "fq", "fastq", "fasta"]
-    ]
-    genes.sort(key=lambda x: x[1], reverse=True)
+        if gene.rsplit(".", 1)[1] in ["fa", "gz", "fq", "fastq", "fasta"]
+    ][:640]
     orthoset_path = path.join(args.orthoset_input, args.orthoset)
     aln_path = get_aln_path(orthoset_path)
     if not path.exists(orthoset_path):
@@ -1410,7 +1412,7 @@ def do_folder(folder, args):
         jobs_queue = manager.Queue()
         results_queue = manager.Queue()
         
-        for file, _ in genes:
+        for file in genes:
             gene = file.split(".")[0]
             gene_file = path.join(aa_path, file)
             compress_result_file = path.join(align_path, file)
@@ -1430,7 +1432,7 @@ def do_folder(folder, args):
         cluster_logs = list(iter_queue(results_queue))
     else:
         cluster_logs = []
-        for file, _ in genes:
+        for file in genes:
             gene = file.split(".")[0]
             gene_file = path.join(aa_path, file)
             compress_result_file = path.join(align_path, file)
