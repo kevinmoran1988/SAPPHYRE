@@ -76,6 +76,7 @@ def get_hmmresults(
     blacklist: set,
     verbose,
     is_mapmulti_or_reads,
+    is_genome,
 ) -> dict[str, list[Hit]]:
     """Returns a dictionary of gene to corresponding hits.
 
@@ -91,12 +92,16 @@ def get_hmmresults(
         printv("ERROR: No genes found in hits database", verbose, 0)
         printv("Please make sure Hmmsearch completed successfully", verbose, 0)
         return None
-    genes_to_process = list_of_wanted_genes or present_genes.split(",")
+    genes_to_process = present_genes.split(",")
+
+    if not is_genome:
+        if list_of_wanted_genes:
+            genes_to_process = [gene for gene in genes_to_process if gene in list_of_wanted_genes]
+        if blacklist:
+            genes_to_process = [gene for gene in genes_to_process if gene not in blacklist]
 
     gene_based_results = []
     for gene in genes_to_process:
-        if gene in blacklist:
-            continue
         if is_mapmulti_or_reads:
             gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")
         else:
@@ -229,21 +234,16 @@ def print_core_sequences(
 
 def print_unmerged_sequences(
     hits: list,
-    mapmulti: bool,
-) -> tuple[dict[str, list], list[tuple[str, str]], list[tuple[str, str]]]:
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     
     aa_result = []
     nt_result = []
-    header_to_score = {}
     for hit in hits:
         # Write unique sequence
         aa_result.append((hit.header, hit.aa_sequence))
         nt_result.append((hit.header, hit.seq))
 
-        if mapmulti:
-            header_to_score[hit.node] = max(header_to_score.get(hit.node, 0), hit.score)  
-
-    return aa_result, nt_result, header_to_score
+    return aa_result, nt_result
 
 
 OutputArgs = namedtuple(
@@ -713,7 +713,7 @@ def detect_repeat_nucleotides(hits: list[Hit], debug, verbose) -> list[Hit]:
     return hits, repeats_removed
 
 class Reporter:
-    def __init__(self, aa_out_path, debug_path, taxa_id, nt_out_path, verbose, compress, minimum_bp, debug, is_genome, table, gene_finding_mode, map_modes):
+    def __init__(self, aa_out_path, debug_path, taxa_id, nt_out_path, verbose, compress, minimum_bp, debug, is_genome, table, gene_finding_mode, map_modes, list_of_wanted_genes, blacklist):
         self.aa_out_path = aa_out_path
         self.debug_path = debug_path
         self.taxa_id = taxa_id
@@ -726,6 +726,10 @@ class Reporter:
         self.table = table
         self.gene_finding_mode = gene_finding_mode
         self.map_modes = map_modes
+        
+        self.list_of_wanted_genes = list_of_wanted_genes
+        self.blacklist = blacklist
+        
         self.jobs_queue = None
         self.results_queue = None
         
@@ -801,34 +805,39 @@ class Reporter:
             translate_sequences(this_hits, table)
             gff_merge_result = [(hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame) for hit in this_hits]
             
-        # Trim and save the sequences
-        aa_output, nt_output, header_to_score = print_unmerged_sequences(
-            this_hits,
-            self.gene_finding_mode == "map",
-        )
-
-        aa_output = tag(aa_output, prepare_dupes, this_gene_dupes)
-        nt_output = tag(nt_output, prepare_dupes, this_gene_dupes)
+        header_to_score = {}
+        if self.gene_finding_mode == "map":
+            for hit in this_hits:
+                header_to_score[hit.node] = max(header_to_score.get(hit.node, 0), hit.score)  
         
-        if aa_output:
-            # If valid sequences were found, insert the present references
-            aa_core_sequences = print_core_sequences(
-                gene,
-                core_sequences,
-                target_taxon,
-                top_refs,
+        if (self.list_of_wanted_genes and gene in self.list_of_wanted_genes) or (self.blacklist and gene not in self.blacklist) or (not self.list_of_wanted_genes and not self.blacklist):
+            # Trim and save the sequences
+            aa_output, nt_output = print_unmerged_sequences(
+                this_hits,
             )
-            # Write the output
-            writeFasta(this_aa_path, aa_core_sequences + aa_output, self.compress)
 
-            this_nt_path = path.join(self.nt_out_path, gene + ".nt.fa")
-            writeFasta(this_nt_path, nt_output, self.compress)
+            aa_output = tag(aa_output, prepare_dupes, this_gene_dupes)
+            nt_output = tag(nt_output, prepare_dupes, this_gene_dupes)
+            
+            if aa_output:
+                # If valid sequences were found, insert the present references
+                aa_core_sequences = print_core_sequences(
+                    gene,
+                    core_sequences,
+                    target_taxon,
+                    top_refs,
+                )
+                # Write the output
+                writeFasta(this_aa_path, aa_core_sequences + aa_output, self.compress)
 
-        printv(
-            f"{gene} took {t_gene_start.differential():.2f}s. Had {len(aa_output)} sequences",
-            self.verbose,
-            2,
-        )
+                this_nt_path = path.join(self.nt_out_path, gene + ".nt.fa")
+                writeFasta(this_nt_path, nt_output, self.compress)
+
+            printv(
+                f"{gene} took {t_gene_start.differential():.2f}s. Had {len(aa_output)} sequences",
+                self.verbose,
+                2,
+            )
             
         return (
                 gene,
@@ -871,9 +880,9 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     # Grab gene list file if present
     if args.whitelist:
         with open(args.whitelist) as fp:
-            list_of_wanted_genes = fp.read().split("\n")
+            list_of_wanted_genes = set(fp.read().split("\n"))
     else:
-        list_of_wanted_genes = []
+        list_of_wanted_genes = set()
         
     if args.blacklist:
         with open(args.blacklist) as fp:
@@ -909,6 +918,7 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         blacklist,
         args.verbose,
         args.gene_finding_mode in map_modes,
+        is_genome,
     )
 
     printv(
@@ -953,6 +963,8 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         args.table,
         args.gene_finding_mode,
         map_modes,
+        list_of_wanted_genes,
+        blacklist,
     )
     
     manager = None
