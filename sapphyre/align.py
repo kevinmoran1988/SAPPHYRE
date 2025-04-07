@@ -1285,7 +1285,7 @@ def do_folder(folder, args):
         gene
         for gene in listdir(aa_path)
         if gene.rsplit(".", 1)[1] in ["fa", "gz", "fq", "fastq", "fasta"]
-    ][:640]
+    ]
     orthoset_path = path.join(args.orthoset_input, args.orthoset)
     aln_path = get_aln_path(orthoset_path)
     if not path.exists(orthoset_path):
