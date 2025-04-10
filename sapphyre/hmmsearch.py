@@ -692,7 +692,7 @@ def gff_overlap_filter(hits, debug):
     return kicked_uids, len(kicked_uids), log
 
 def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
-    hits.sort(key=lambda hit: (-hit.score, hit.evalue, hit.hmm_start))
+    hits.sort(key=lambda hit: (-hit.score, hit.evalue, hit.gene, hit.qstart))
     
     MULTI_PERCENTAGE_OF_OVERLAP = 0.3
     MULTI_SCORE_DIFFERENCE = 1.05
