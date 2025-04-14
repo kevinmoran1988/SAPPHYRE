@@ -515,55 +515,50 @@ class Consensus_merge:
                     total = sum(node.count for node in group)
 
                     new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{total}"
+                nucleotide_columns = defaultdict(Counter)
                 min_start = min(node.start for node in group)
-                max_end = max(node.end for node in group)
                 msa_end = len(group[0].sequence)
 
+                # Step 1: Collect nucleotides (including gaps) for each position
+                for node in group:
+                    for i in range(node.start, node.end):
+                        nucleotide_columns[i][node.sequence[i]] += node.count
+
                 out_seq = []
-                append = out_seq.append
-                for i in range(min_start, max_end):
-                    column_counts = {}
-                    total_count = 0
-                    for node in group:
-                        if node.start <= i <= node.end:
-                            total_count += 1
-                            nt = node.sequence[i]
-                            column_counts[nt] = column_counts.get(nt, 0) + node.count
 
-
-                    if not column_counts:
-                        append("-")
-                        continue
+                # Step 2: Resolve each nucleotide column consistently, handling gaps appropriately
+                for i in sorted(nucleotide_columns.keys()):
+                    column_counts = nucleotide_columns[i]
+                    total_count = sum(column_counts.values())
 
                     # Determine if gaps are dominant
                     gap_count = column_counts.get("-", 0)
                     if gap_count / total_count > 0.5:
-                        append("-")
+                        out_seq.append("-")
                         continue
 
                     # Filter out nucleotides that are less than 10% of the total count (ignore gaps here)
-                    filtered_counts = {}
-                    total_filtered = 0
-                    for nt, count in column_counts.items():
-                        if nt == "-" or count / total_count < 0.1:
-                            filtered_counts[nt] = count
-                            total_filtered += count
-                        
+                    filtered_counts = {nt: count for nt, count in column_counts.items() if nt != "-" and count / total_count >= 0.1}
+
                     # Most common nucleotide check after filtering
                     if filtered_counts:
-                        most_common_nt, most_common_count = max(filtered_counts.items(), key=lambda x: x[1])
-
-                        if most_common_count / total_filtered > self.threshold:
-                            append(most_common_nt)
+                        most_common = Counter(filtered_counts).most_common(1)[0]
+                        if most_common[1] / sum(filtered_counts.values()) > self.threshold:
+                            out_seq.append(most_common[0])
                             continue
 
-                        key_set = set(filtered_counts)
+                        # Get the unique nucleotides after filtering
+                        key_set = set(filtered_counts.keys())
+
+                        # If there's only one unique nucleotide left, use it directly
                         if len(key_set) == 1:
-                            append(next(iter(key_set)))
+                            out_seq.append(key_set.pop())
                         else:
-                            append(get_IUPAC(key_set))
+                            # Use IUPAC code for the set of nucleotides
+                            out_seq.append(get_IUPAC(key_set))
                     else:
-                        append("-")
+                        # If no valid nucleotides remain after filtering, use a gap
+                        out_seq.append("-")
 
                 # Step 3: Construct the final consensus sequence
                 new_seq = ("-" * min_start) + "".join(out_seq)
@@ -572,11 +567,6 @@ class Consensus_merge:
                 nt_out.append((new_header, new_seq))
 
 
-
-
-                if self.debug > 1:
-                    for node in group:
-                        nt_out.append((node.node, node.sequence))
 
         if nt_out:
             writeFasta(path.join(self.nt_gene_output, nt_gene), nt_out, self.compress)
