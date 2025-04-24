@@ -425,21 +425,19 @@ class Consensus_merge:
                 header = node.header
                 moves = move_record[header]
                 if moves:
-                    blank = ['-', '-', '-']
-                    seq_list = list(node.sequence)
+                    seq = node.sequence
+                    seq_as_triplets = [seq[i:i+3] for i in range(0, len(seq), 3)]
+
                     for i, x in moves:
-                        x3 = x * 3
-                        i3 = i * 3
-                        seq_list[i3:i3+3] = seq_list[x3: x3+3]
-                        seq_list[x3:x3+3] = blank
-                    node.sequence = "".join(seq_list)
-                    node.start, node.end = find_index_pair(node.sequence, "-")
+                        seq_as_triplets[i] = seq_as_triplets[x]
+                        seq_as_triplets[x] = "---"
 
                     if self.debug:
                         move_log.append((header+"_Before", seq))
-                        move_log.append((header+"_After", "".join(seq_list)))
+                        move_log.append((header+"_After", "".join(seq_as_triplets)))
 
-                    node.sequence = "".join(seq_list)
+                    seq = "".join(seq_as_triplets)
+                    node.sequence = seq
                     node.start, node.end = find_index_pair(seq, "-")
             
             candidates_subset.sort(key=lambda x: x.start)
