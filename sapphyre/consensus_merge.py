@@ -304,7 +304,7 @@ class Consensus_merge:
                 candidates.append(Node(header, fields[3], seq, count, *find_index_pair(seq, "-")))
                 
         if not self.is_gfm:
-            final_clusters = [(None, None, None)]
+            final_clusters = [None]
         else:
             ids = [quick_rec(node.header, int(node.header.split("|")[4]), node.sequence, node.start, node.end) for node in aa_candidates]
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
