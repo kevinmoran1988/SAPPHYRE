@@ -889,7 +889,7 @@ def subcmd_finalize(subparsers):
         default="",
         help="Target file for sorting output genes",
     )
-    par.add_argument("-n", "--names_csv", type=str, default="names.csv", help="Percent")
+    par.add_argument("--names", type=str, default="names.csv", help="Percent")
     par.add_argument(
         "-kc",
         "--kick_columns",
