@@ -495,7 +495,9 @@ class Consensus_merge:
                 if ambig_percent > AMBIG_PERC:
                     ambig_fails.add(new_node)
                     for i in group:
-                        aa_out.append((i.header, i.sequence))
+                        formatted_header = i.header.rsplit("|",2)
+                        formatted_header = formatted_header[0]
+                        aa_out.append((formatted_header, i.sequence))
                     continue
 
                 aa_out.append((new_header, cand_seq))
@@ -513,7 +515,9 @@ class Consensus_merge:
                 
                 if new_node in ambig_fails:
                     for i in group:
-                        nt_out.append((i.header, i.sequence))
+                        formatted_header = i.header.rsplit("|",2)
+                        formatted_header = formatted_header[0]
+                        nt_out.append((formatted_header, i.sequence))
                     continue
                 
                 if self.is_genome:
