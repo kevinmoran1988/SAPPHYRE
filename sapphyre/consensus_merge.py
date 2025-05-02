@@ -493,6 +493,8 @@ class Consensus_merge:
                 cand_seq = do_consensus(group, self.threshold)
                 ambig_percent = cand_seq.count("X") / (len(cand_seq) - cand_seq.count("-"))
                 if ambig_percent > AMBIG_PERC:
+                    if self.debug == 1:
+                        print(new_node, "failed with", ambig_percent, "ambig percent")
                     ambig_fails.add(new_node)
                     for i in group:
                         formatted_header = i.header.rsplit("|",2)
