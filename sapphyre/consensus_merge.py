@@ -475,7 +475,12 @@ class Consensus_merge:
             ambig_fails = set() 
             AMBIG_PERC = 0.15
             for group, tag in final_aa_overlap_groups:
-                new_node, new_ref, old_taxa = get_header_parts(group)
+                
+                merge_nodes = [node for node in group]
+                if not self.is_gfm:
+                    merge_nodes.sort(key=lambda x: (x.start, x.node))
+                
+                new_node, new_ref, old_taxa = get_header_parts(merge_nodes)
                 if self.is_genome:
                     new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}"
                 else:
@@ -500,7 +505,11 @@ class Consensus_merge:
                         aa_out.append((node.node, node.sequence))
                         
             for group, tag in final_nt_overlap_groups:
-                new_node, new_ref, old_taxa = get_header_parts(group)
+                merge_nodes = [node for node in group]
+                if not self.is_gfm:
+                    merge_nodes.sort(key=lambda x: (x.start, x.node))
+                    
+                new_node, new_ref, old_taxa = get_header_parts(merge_nodes)
                 
                 if new_node in ambig_fails:
                     for i in group:
