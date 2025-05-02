@@ -304,7 +304,7 @@ class Consensus_merge:
                 candidates.append(Node(header, fields[3], seq, count, *find_index_pair(seq, "-")))
                 
         if not self.is_gfm:
-            clusters = [(None, None, None)]
+            final_clusters = [(None, None, None)]
         else:
             ids = [quick_rec(node.header, int(node.header.split("|")[4]), node.sequence, node.start, node.end) for node in aa_candidates]
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
@@ -333,8 +333,8 @@ class Consensus_merge:
                     if sub_cluster:
                         final_clusters.append(sub_cluster)
 
-        if clusters is None:
-            return raw_gene, [], cluster_coords
+            if final_clusters is None:
+                return raw_gene, [], cluster_coords
         for cluster_set in final_clusters:
             aa_subset = [node for node in aa_candidates if (cluster_set is None or node.node in cluster_set)]
             aa_subset.sort(key=lambda x: x.start)
