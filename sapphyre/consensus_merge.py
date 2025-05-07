@@ -588,7 +588,7 @@ class Consensus_merge:
         return raw_gene, move_log, cluster_coords
 
 def do_folder(input_folder, args):
-    alternative_gene_finding_mode = not args.gene_finding_mode in {"normal", "map"}
+    alternative_gene_finding_mode = not args.gene_finding_mode in {"normal", "map", "mapreads"}
     print("Processing:", input_folder)
     
     if args.gene_finding_mode == "prokka":
