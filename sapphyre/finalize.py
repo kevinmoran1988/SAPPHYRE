@@ -581,13 +581,13 @@ def process_folder(args, input_path):
     names_taxon_to_taxa = {}
     generate_names = False
     if args.rename or args.count:
-        if args.names_csv and os.path.exists(taxa_folder.joinpath(args.names_csv)):
+        if args.names and os.path.exists(taxa_folder.joinpath(args.names)):
             if not args.rename:
                 printv(
                     "Names.csv file exists. No need to generate.",
                     args.verbose,
                 )
-            with open(taxa_folder.joinpath(args.names_csv), encoding="utf-8-sig") as fp:
+            with open(taxa_folder.joinpath(args.names), encoding="utf-8-sig") as fp:
                 for line in fp:
                     if line != "\n":
                         parse = line.strip().split(",")
