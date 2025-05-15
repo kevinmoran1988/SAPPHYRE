@@ -598,7 +598,7 @@ def do_folder(input_folder, args):
             aa_gene_input = path.join(input_folder, "align")
             nt_gene_input = path.join(input_folder, "nt_aligned")
     else:
-        for p_folder in ["internal", "excise", "clusters", "hmmfilter", "blosum"]:
+        for p_folder in ["recovered", "internal", "excise", "clusters", "hmmfilter", "blosum"]:
             p_path = path.join(input_folder, "outlier", p_folder)
             if not path.exists(p_path):
                 p_path = None
