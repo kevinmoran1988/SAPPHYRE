@@ -1,0 +1,232 @@
+from .core import printv
+from decimal import Decimal
+from time import time
+from isal import igzip
+from itertools import combinations
+import math
+import uuid
+import warnings
+import subprocess
+from collections import Counter, defaultdict
+from shutil import rmtree
+from tempfile import NamedTemporaryFile
+from os import path, remove, system
+from multiprocessing import Manager, Pool
+from isal import igzip
+from wrap_rocks import RocksDB
+from msgspec import Struct, json
+from sapphyre_tools import bio_revcomp, get_overlap
+
+
+class HmmHit(Struct):
+    node: int
+    score: float
+    frame: int
+    evalue: float|None
+    qstart: int
+    qend: int
+    hmm_start: int|None
+    hmm_end: int|None
+    gene: str
+    query: str
+    uid: int|str|None
+    seq: str = None
+    cluster: int|None = None
+    chomp_start: int|None = None
+    chomp_end: int|None = None
+    strand: str|None = None
+    raw_node: int|None = None
+    parent: str|None = None
+
+
+
+def get_score_difference(score_a: float, score_b: float) -> float:
+    """Get the decimal difference between two scores.
+
+    Args:
+    ----
+        score_a (float): The first score.
+        score_b (float): The second score.
+
+    Returns:
+    -------
+        float: The decimal difference between the two scores.
+    """
+    # If either score is zero return zero.
+    if score_a == 0.0 or score_b == 0.0:
+        return 0.0
+
+    # Return the decimal difference between the largest score and the smallest score.
+    return max(score_a, score_b) / min(score_a, score_b)
+
+
+def get_overlap_amount(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
+    """Get the overlap between two ranges.
+
+    Args:
+    ----
+        a_start (int): The starting position of range A.
+        a_end (int): The ending position of range A.
+        b_start (int): The starting position of range B.
+        b_end (int): The ending position of range B.
+
+    Returns:
+    -------
+        int: The amount of overlap between the two ranges.
+    """
+    overlap_coords = get_overlap(
+        a_start,
+        a_end,
+        b_start,
+        b_end,
+        1,
+    )
+    if overlap_coords is None:
+        return 0
+
+    return overlap_coords[1] - overlap_coords[0]
+
+
+def get_results(hmm_output):
+    data = defaultdict(list)
+
+    is_gz = True
+    file_content = None
+    if path.exists(hmm_output + ".gz"):
+        with igzip.open(hmm_output + ".gz", 'rt') as f:
+            file_content = f.readlines()
+    else:
+        if path.exists(hmm_output):
+            with open(hmm_output, 'r') as f:
+                file_content = f.readlines()
+            is_gz = False
+
+    if not file_content:
+        return None, None
+    
+    #Replace with gunzip
+    if not is_gz:
+        remove(hmm_output)
+        with igzip.open(hmm_output+".gz", 'wt') as f:
+            f.writelines(file_content)
+        
+    for line in file_content:
+        if line.startswith("#"):
+            continue
+
+        line = line.split()
+
+        query = line[0]
+        
+        hmm_start = int(line[15]) - 1
+        hmm_end = int(line[16])
+        
+        start = int(line[17]) - 1
+        end = int(line[18])
+        score = float(line[13])
+        
+        evalue = float(line[6])
+
+        data[query].append((start, end, score, hmm_start, hmm_end, evalue))
+        
+    return data.items()
+
+
+def get_diamondhits(
+    rocks_hits_db: RocksDB,
+) -> dict[str, list]:
+    """Returns a dictionary of gene to corresponding hits.
+
+    Args:
+    ----
+        rocks_hits_db (RocksDB): RocksDB instance
+    Returns:
+        dict[str, list[Hit]]: Dictionary of gene to corresponding hits
+    """
+    present_genes = rocks_hits_db.get("getall:presentgenes")
+    if not present_genes:
+        printv("ERROR: No genes found in hits database", 0)
+        printv("Please make sure Diamond completed successfully", 0)
+        return None, None
+    genes_to_process = present_genes.split(",")
+
+    gene_based_results = []
+    for gene in genes_to_process:
+        gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")
+        if not gene_result:
+            printv(
+                f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue",
+                0,
+            )
+            continue
+        gene_based_results.append((gene, gene_result))
+
+    return genes_to_process, gene_based_results
+
+
+def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
+    hits.sort(key=lambda hit: (-hit.score, hit.evalue, hit.gene, hit.qstart))
+    
+    MULTI_PERCENTAGE_OF_OVERLAP = 0.3
+    MULTI_SCORE_DIFFERENCE = 1.05
+
+    edge_log = []
+    log = []
+    kicked_indices = set()
+
+    # Assign the highest scoring hit as the 'master'
+    master = hits[0]
+
+    # Assign all the lower scoring hits as 'candidates'
+    candidates = hits[1:]
+
+    internal_template = "{},{},{},{},{},Kicked due to miniscule score,{},{},{},{},{}"
+    internal_template_kick = "{},{},{},{},{},Kicked due to not being in highest scoring gene: {},{},{},{},{},{}"
+
+    for i, candidate in enumerate(candidates, 1):
+        # Skip if the candidate has been kicked already or if master and candidate are internal hits:
+        if i in kicked_indices or master.gene == candidate.gene:
+            continue
+
+        # Get the distance between the master and candidate
+        distance = master.qend - master.qstart
+
+        # Get the amount and percentage overlap between the master and candidate
+        amount_of_overlap = get_overlap_amount(
+            master.qstart,
+            master.qend,
+            candidate.qstart,
+            candidate.qend,
+        )
+        percentage_of_overlap = amount_of_overlap / distance
+
+        # If the overlap is greater than 30% and the score difference is greater than 5%
+        if percentage_of_overlap >= MULTI_PERCENTAGE_OF_OVERLAP:
+            if master.score and candidate.score:
+                score_difference = get_score_difference(master.score, candidate.score)
+                if score_difference < MULTI_SCORE_DIFFERENCE:
+                    # If the score difference is not greater than 10% trigger miniscule score.
+                    # Miniscule score means hits map to loosely to multiple genes thus
+                    # we can't determine a viable hit on a single gene and must kick all.
+                    
+                    hits_with_cluster_genes = [hit for hit in hits if hit and global_cluster_genes.get(hit.node) == hit.gene]
+                    saved_hits = {hit.uid for hit in hits_with_cluster_genes}
+                    kicked_hits = [hit for hit in hits if hit and hit.uid not in saved_hits]
+                    
+                    # for hit in hits_with_cluster_genes:
+                    #     print("Rescued:",hit)
+                    
+                    if debug:
+                        log = [internal_template.format(hit.gene, hit.node, hit.score, hit.qstart, hit.qend, master.gene, master.node, master.score, master.qstart, master.qend) for hit in kicked_hits]
+
+                    return [hit.uid for hit in kicked_hits], genes_present, len(hits) - len(hits_with_cluster_genes), log, edge_log
+            else:
+                edge_log.append(f"{candidate.gene},{candidate.node},{candidate.frame},{candidate.evalue},{master.gene}")
+
+        # If the score difference is great enough
+        # kick the candidate and log the kick.
+        if debug:
+            log.append(internal_template_kick.format(candidate.gene, candidate.node, candidate.score, candidate.qstart, candidate.qend, master.gene, master.gene, master.node, master.score, master.qstart, master.qend))
+        kicked_indices.add(i)
+
+    return [hit.uid for i, hit in enumerate(hits) if i in kicked_indices], genes_present, len(list(kicked_indices)), log, edge_log
