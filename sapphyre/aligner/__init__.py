@@ -69,17 +69,18 @@ class Aligner:
             if header.endswith("."):
                 references.append((header, seq))
                 continue
+            
             if header in targets:
                 header = targets[header]
                 references.append((header, seq))
                 continue
-            
             if header in original_headers:
                 header = original_headers[header]
+                references.append((header, seq))
             else:
-                # Sequence is not in target dict or candidate dict
-                continue # Drop
-            
+                # Not a reference or original header
+                continue
+
             if header in reinsertions:
                 for insertion_header in reinsertions[header]:
                     output.append((insertion_header, seq))
@@ -108,7 +109,7 @@ class Aligner:
             output.sort(key=lambda x: find_index_pair(x[1], "-")[0])
                 
         result_path = aa_output_path.format(gene)
-        write_fasta(aa_output_path.format(gene), output, self.compress)
+        write_fasta(aa_output_path.format(gene), references + output, self.compress)
         
         nt_path = nt_source_path.format(gene)
         nt_out = nt_output_path.format(gene)
@@ -185,7 +186,7 @@ class Aligner:
                 self.aligner_threads,
                 self.tmpdir,
             )
-            
+        
         if self.candidate_align_method == "frags":
             aligned_sequences = addfrags.align(
                 reference_alignment,
@@ -193,6 +194,7 @@ class Aligner:
                 self.aligner_threads,
                 self.tmpdir,
             )
+            
         elif self.candidate_align_method == "profile":
             aligned_sequences = cluster_profile_align.align(
                 candidates,
@@ -214,13 +216,19 @@ class Aligner:
         )
 
 
-def main(args):
+def main(args, is_genome):
     input_folder = args.INPUT
     reference_align_method = args.ref_align_method
     candidate_align_method = args.candidate_align_method
     
+    if args.gene_finding_mode in {"prokka", "multi", "exonfinder"}:
+        candidate_align_method = "frags"
+    
     orthoset_input = args.orthoset_input
     chosen_orthoset = args.orthoset
+    base = path.basename(input_folder)
+    
+    printv(f"Processing: {base}", args.verbose, 0)
 
     
     orthoset_ref_sources = [("final", "{}.aln.fa"), ("cleaned", "{}.aln.fa"), ("trimmed", "{}.aln.fa"), ("aln", "{}.aln.fa"), ("raw", "{}.fa")]
@@ -291,6 +299,8 @@ def main(args):
         results_queue = manager.Queue()
         
         for gene in genes:
+            if not args.overwrite and (path.exists(aa_result_path.format(gene)) or path.exists(aa_result_path.format(gene) + ".gz")):
+                continue
             jobs_queue.put(gene)
             
         for _ in range(processes + 1):
@@ -309,6 +319,8 @@ def main(args):
             aligner.aligner = famsa.FamsaAligner(aligner_threads)
         cluster_logs = []
         for gene in genes:
+            if not args.overwrite and (path.exists(aa_result_path.format(gene)) or path.exists(aa_result_path.format(gene) + ".gz")):
+                continue
             cluster_logs.append(aligner.align(gene))
             
     return all(cluster_logs)

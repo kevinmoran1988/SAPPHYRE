@@ -180,4 +180,4 @@ def postprocess_subalignments(
     refs = insert_refs(refs, insertion_coords)
     final_seqs = insert_sequences(subalignments, insertion_coords)
     
-    return final_seqs
+    return refs + final_seqs

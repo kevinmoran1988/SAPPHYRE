@@ -687,7 +687,7 @@ def align(args):
     from .aligner import main
 
     for this_align_args, is_genome in iterate_args_per_input(args):
-        if not main(this_align_args):
+        if not main(this_align_args, is_genome):
             print(args.formathelp())
 
 
