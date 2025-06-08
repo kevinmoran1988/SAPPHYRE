@@ -1,0 +1,50 @@
+from collections.abc import Generator
+from isal import igzip as isal_gzip
+from needletail import parse_fastx_file
+
+def parse_fasta(
+    path: str,
+    has_interleave=False,
+) -> Generator[tuple[str, str], None, None]:
+    """Iterate over a Fasta file returning sequence records as string tuples.
+    Designed in order to handle .gz and .fasta files with potential interleave.
+    """
+    if has_interleave or str(path).rsplit(".", maxsplit=1)[-1] in {"fastq", "fq", "gz"}:
+        fa = parse_fastx_file(str(path))
+        for entry in fa:  # Deinterleave
+            yield entry.id, entry.seq
+    else:
+        with open(path) as fp:
+            header = None
+            for line in fp:
+                if line.startswith(">"):
+                    header = line.lstrip(">").strip()
+                else:
+                    if line.strip():
+                        yield header, line.strip()
+                        header = None
+                        
+def write_fasta(path: str, records: tuple[str, str], compress=False):
+    """Writes sequence records to a Fasta format file."""
+    func = open
+    path = str(path)
+    if compress:
+        if not path.endswith(".gz"):
+            path += ".gz"
+        func = isal_gzip.open
+    elif path.endswith(".gz"):
+        path = path.rstrip(".gz")
+
+    with func(path, "wb") as fp:
+        data = [f">{header}\n{sequence}\n" for header, sequence in records]
+        fp.write("".join(data).encode())
+        
+def write_two_line_fasta(path: str, records: list[str], compress=False):
+    func = open
+    if compress:
+        path += ".gz"
+        func = isal_gzip.open
+
+    with func(path, "wb") as fp:
+        for i in range(0, len(records), 2):
+            fp.write(f"{records[i]}\n{records[i+1]}\n".encode())

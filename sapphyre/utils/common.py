@@ -1,0 +1,90 @@
+import os
+from msgspec import json
+import sapphyre_tools
+
+
+def find_gap_regions(consensus: str, gap="-", min_length=6) -> str:
+    start = None
+    indices = []
+    for i, letter in enumerate(consensus):
+        if letter == gap:
+            if start is None:
+                start = i
+                continue
+        else:
+            if start:
+                if i - start + 1> min_length:
+                    indices.extend(range(start, i))
+                start = None
+    if start:
+        if len(consensus) - start + 1 > min_length:
+            indices.extend(range(start, len(consensus)))
+    return indices
+
+
+def cull_columns(sequences: list[str], consensus_threshold: 0.6, min_length=6) -> list[str]:
+    unmasked = sapphyre_tools.dumb_consensus(sequences, consensus_threshold, 0)
+    mask = set(find_gap_regions(unmasked, gap="-", min_length=min_length))
+    output = []
+    for seq in sequences:
+        output.append("".join(seq[i] for i in range(len(unmasked)) if i not in mask))
+    return output
+
+def get_node_to_seq(nt_db):
+    """Get a dictionary of headers to sequences.
+
+    Args:
+    ----
+        nt_db (RocksDB): The NT rocksdb database.
+    Returns:
+    -------
+        dict[int, bytes]: A dictionary of headers to sequences.
+    """
+
+    batches = nt_db.get("getall:filtered_batches")
+    if batches is None:
+        head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes])
+    else:
+        if batches == "1":
+            head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq:1"), type=dict[int, bytes])
+        else:
+            head_to_seq = {}
+            for batch in batches.split(","):
+                head_to_seq.update(json.decode(nt_db.get_bytes(f"getall:nodetoseq:{batch}"), type=dict[int, bytes]))
+
+    return head_to_seq
+
+def is_genome_by_flag(path):
+    flag_path = os.path.join(path, "rocksdb", "genomic.json")
+    if os.path.exists(flag_path):
+        with open(flag_path, "r") as f:
+            genomic = json.decode(f.read(), type=dict[str, bool])
+            return genomic.get("is_genome", False)
+    return False
+
+
+def delete_empty_columns(records):
+    """Delete empty columns from an alignment.
+
+    Args:
+    ----
+        records (list[tuple[str, str]]): A list of headers and sequences.
+    Returns:
+    -------
+        list[tuple[str, str]]: A list of headers and sequences with empty columns removed.
+    """
+    # Get the length of the first sequence
+    length = len(records[0][1])
+
+    # Create a set of indices to keep
+    keep_indices = set()
+
+    # Iterate over the columns
+    for i in range(length):
+        # If any sequence has a letter in the column, add it to the set
+        if any(seq[i] != "-" for _, seq in records):
+            keep_indices.add(i)
+
+    # Create a list of the filtered sequences
+    return [(header, "".join([seq[i] for i in keep_indices])) for header, seq in records]
+
