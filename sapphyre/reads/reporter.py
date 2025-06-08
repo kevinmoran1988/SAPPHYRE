@@ -56,7 +56,7 @@ def get_hmmresults(
     list_of_wanted_genes: list,
     blacklist: set,
     verbose,
-    is_mapmulti_or_reads,
+    is_map_or_mapreads,
 ) -> dict[str, list[Hit]]:
     """Returns a dictionary of gene to corresponding hits.
 
@@ -81,7 +81,7 @@ def get_hmmresults(
 
     gene_based_results = []
     for gene in genes_to_process:
-        if is_mapmulti_or_reads:
+        if is_map_or_mapreads:
             gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")
         else:
             gene_result = rocks_hits_db.get_bytes(f"gethmmhits:{gene}")
@@ -357,7 +357,7 @@ def main(args: Namespace):
         list_of_wanted_genes,
         blacklist,
         args.verbose,
-        args.gene_finding_mode in map_modes,
+        args.gene_finding_mode in map_modes or args.gene_finding_mode == "mapreads",
     )
 
     printv(

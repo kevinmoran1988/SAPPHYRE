@@ -725,7 +725,7 @@ def run_process(args: Namespace) -> bool:
                 
                 this_seq = head_to_seq[hit.node]
                 
-                if args.map_full_sequence:
+                if args.map_full_sequence or args.gene_finding_mode == "mapreads":
                     this_seq = this_seq.decode()
                     if hit.frame < 0:
                         this_seq = bio_revcomp(this_seq)
