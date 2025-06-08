@@ -680,11 +680,11 @@ def align_args(par, second_run_default=False, align_method_default="clustal"):
 
 
 def align(args):
-    from . import align
+    from .aligner import main
 
-    if not align.main(args):
-        print()
-        print(args.formathelp())
+    for align_args, is_genome in iterate_args_per_input(args):
+        if not main(align_args):
+            print(args.formathelp())
 
 
 def subcmd_flexcull(subparsers):
