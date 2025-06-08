@@ -184,7 +184,7 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
 
 
 
-def run_process(args: Namespace) -> bool:
+def main(args: Namespace) -> bool:
     """Run the main process on the input path.
 
     Args:
