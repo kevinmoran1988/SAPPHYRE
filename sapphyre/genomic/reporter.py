@@ -107,7 +107,7 @@ def tag(sequences: list[tuple[str, str]], prepare_dupes: dict[str, dict[str, int
     return output
 
 
-def merge_hits(hits: list[Hit], minimum_bp_overlap = 30) -> tuple[list[Hit], list[str]]:
+def merge_hits(hits: list[Hit], minimum_bp_overlap = 1) -> tuple[list[Hit], list[str]]:
     if not hits:
         return [], []
     
