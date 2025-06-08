@@ -23,7 +23,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from .timekeeper import KeeperMode, TimeKeeper
+from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils import iter_queue, parseFasta, printv, writeFasta
 
 MainArgs = namedtuple(

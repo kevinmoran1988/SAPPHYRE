@@ -20,7 +20,7 @@ from sapphyre_tools import (
 )
 from Bio import BiopythonWarning
 
-from .timekeeper import KeeperMode, TimeKeeper
+from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils import parseFasta, printv, writeFasta
 
 

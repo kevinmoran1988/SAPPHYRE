@@ -3,7 +3,7 @@ import tarfile
 from multiprocessing.pool import Pool
 from shutil import rmtree
 
-from ..timekeeper import KeeperMode, TimeKeeper
+from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils import printv
 
 

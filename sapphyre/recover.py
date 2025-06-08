@@ -10,7 +10,7 @@ from sapphyre_tools import (
     get_overlap,
     is_same_kmer,
 )
-from .timekeeper import KeeperMode, TimeKeeper
+from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils import parseFasta, printv, writeFasta
 
 

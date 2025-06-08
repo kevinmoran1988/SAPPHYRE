@@ -17,7 +17,7 @@ from numpy import uint8
 from sapphyre_tools import find_index_pair, get_overlap
 from wrap_rocks import RocksDB
 
-from .timekeeper import KeeperMode, TimeKeeper
+from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils import parseFasta, printv, writeFasta
 
 

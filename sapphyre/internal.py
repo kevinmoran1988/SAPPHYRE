@@ -9,7 +9,7 @@ from sapphyre_tools import (
     consensus_distance,
     find_index_pair,
 )
-from .timekeeper import KeeperMode, TimeKeeper
+from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils import parseFasta, printv, writeFasta
 
 ALLOWED_EXTENSIONS = (".fa", ".fas", ".fasta", ".fa", ".gz", ".fq", ".fastq")

@@ -17,7 +17,7 @@ from openpyxl.styles import PatternFill
 import requests
 from bs4 import BeautifulSoup
 
-from .timekeeper import KeeperMode, TimeKeeper
+from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils import parseFasta, printv, writeFasta
 STOPCODON = "*"
 AA_REPLACE = "X"

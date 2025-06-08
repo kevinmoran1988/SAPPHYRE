@@ -28,9 +28,9 @@ from sapphyre_tools import (
 )
 from Bio.Seq import Seq
 from wrap_rocks import RocksDB
-from .directional_cluster import cluster_ids, node_to_ids, quick_rec, within_distance
+from .utils.directional_cluster import cluster_ids, node_to_ids, quick_rec, within_distance
 
-from .timekeeper import KeeperMode, TimeKeeper
+from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils import gettempdir, parseFasta, printv, writeFasta, get_node_to_seq
 
 def make_duped_consensus(

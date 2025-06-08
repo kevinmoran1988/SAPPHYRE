@@ -4,7 +4,7 @@ from shutil import rmtree
 from wrap_rocks import RocksDB
 from sapphyre import recover
 from . import blosum, splice, hmmfilter, internal, cluster_consensus, read_assembly
-from .timekeeper import KeeperMode, TimeKeeper
+from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils import printv
 
 

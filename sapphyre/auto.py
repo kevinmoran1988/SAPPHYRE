@@ -14,7 +14,7 @@ from .__main__ import (
     reporter_args,
     hmmsearch_args
 )
-from .timekeeper import KeeperMode, TimeKeeper
+from .utils.timekeeper import KeeperMode, TimeKeeper
 
 
 def get_args(arg_function):
@@ -133,7 +133,7 @@ def main(args):
                 )
                 
             if script == "prepare":
-                from . import prepare
+                from .utils import prepare
 
                 if not prepare.main(this_args):
                     print("Error in Prepare.")

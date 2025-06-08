@@ -16,10 +16,10 @@ from typing import Any
 from msgspec import Struct, json
 from sapphyre_tools import find_index_pair, get_overlap
 from wrap_rocks import RocksDB
-from .directional_cluster import cluster_ids, quick_rec
+from .utils.directional_cluster import cluster_ids, quick_rec
 
 
-from .timekeeper import KeeperMode, TimeKeeper
+from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils import iter_queue, parseFasta, printv, writeFasta
 def get_IUPAC(combination_set):
     combinations = {

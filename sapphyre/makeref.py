@@ -20,7 +20,7 @@ from sapphyre_tools import constrained_distance, find_index_pair, get_overlap, b
 import numpy as np
 import pyfamsa
 
-from .timekeeper import KeeperMode, TimeKeeper
+from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils import gettempdir, parseFasta, printv, writeFasta
 
 

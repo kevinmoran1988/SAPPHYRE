@@ -6,7 +6,7 @@ from math import ceil
 from multiprocessing.pool import Pool
 from pathlib import Path
 
-from .timekeeper import KeeperMode, TimeKeeper
+from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils import parseFasta, printv, writeFasta
 
 
