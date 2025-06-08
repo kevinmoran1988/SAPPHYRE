@@ -3,11 +3,13 @@ import json
 import os
 from glob import glob
 import gc
+
+from . import rocky
 from .__main__ import (
+    iterate_args_per_input,
     align_args,
     diamond_args,
     flexcull_args,
-    # motif_args,
     merge_args,
     outlier_args,
     prepare_args,
@@ -139,28 +141,54 @@ def main(args):
                     print("Error in Prepare.")
                 gc.collect()
             elif script == "diamond":
-                from . import diamond
+                from .genomic import diamond as genome_diamond
+                from .reads import diamond as reads_diamond
 
-                if not diamond.main(this_args):
-                    print("Error in Diamond.")
+                for hmm_args, is_genome in iterate_args_per_input(args):
+                    if is_genome:
+                        if not genome_diamond.main(hmm_args):
+                            print(args.formathelp())
+                    else:
+                        if not reads_diamond.main(hmm_args):
+                            print(args.formathelp())
                 gc.collect()
             elif script == "hmmsearch":
-                from . import hmmsearch
+                from .genomic import hmmsearch as genome_hmmsearch
+                from .reads import hmmsearch as reads_hmmsearch
 
-                if not hmmsearch.main(this_args):
-                    print("Error in Hmmsearch.")
+                for hmm_args, is_genome in iterate_args_per_input(args):
+                    if is_genome:
+                        if not genome_hmmsearch.main(hmm_args):
+                            print(args.formathelp())
+                    else:
+                        if not reads_hmmsearch.main(hmm_args):
+                            print(args.formathelp())
                 gc.collect()
             elif script == "reporter":
-                from . import reporter
+                from .genomic import reporter as genome_reporter
+                from .reads import reporter as reads_reporter
+                
+                rocky.create_pointer(
+                    "rocks_orthoset_db",
+                    os.path.join(args.orthoset_input, args.orthoset, "rocksdb"),
+                )
 
-                if not reporter.main(this_args):
-                    print("Error in Reporter.")
+                for reporter_args, is_genome in iterate_args_per_input(args):
+                    if is_genome:
+                        if not genome_reporter.main(reporter_args):
+                            print(args.formathelp())
+                    else:
+                        if not reads_reporter.main(reporter_args):
+                            print(args.formathelp())
+
+                rocky.close_pointer("rocks_orthoset_db")
                 gc.collect()
             elif script == "align":
-                from . import align
+                from .aligner import main
 
-                if not align.main(this_args):
-                    print("Error in Align.")
+                for align_args, is_genome in iterate_args_per_input(args):
+                    if not main(align_args):
+                        print(args.formathelp())
                 gc.collect()
             elif script == "flexcull":
                 from . import flexcull
