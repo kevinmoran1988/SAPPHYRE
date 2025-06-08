@@ -14,6 +14,20 @@ Post-processing:
 """
 import argparse
 from shutil import which
+import os
+
+from . import rocky
+from .utils.core import printv
+from .utils.common import is_genome_by_flag
+
+def iterate_args_per_input(args):
+    base = {k: v for k, v in vars(args).items() if k not in {"func", "formathelp", "INPUT", "is_genome"}}
+    for path in args.INPUT:
+        if not os.path.exists(path):
+            printv(f"Path does not exist: {path}, skipping.\n", args.verbose, 0)
+        is_genome = is_genome_by_flag(path)
+            
+        yield argparse.Namespace(**{**base, "INPUT": path, "is_genome": is_genome}), is_genome
 
 
 class CaseInsensitiveArgumentParser(argparse.ArgumentParser):
@@ -343,25 +357,23 @@ def hmmsearch(args):
         print(args.formathelp())
 
 def reporter(args):
-    from . import reporter
-
-    mainargs = reporter.MainArgs(
-        args.verbose,
-        args.processes,
-        args.debug,
-        args.INPUT,
-        args.orthoset_input,
-        args.orthoset,
-        args.compress,
-        args.minimum_bp,
-        args.whitelist,
-        args.blacklist,
-        args.keep_output,
-        args.table,
-        args.gene_finding_mode,
+    from .genomic import reporter as genome_reporter
+    from .reads import reporter as reads_reporter
+    
+    rocky.create_pointer(
+        "rocks_orthoset_db",
+        os.path.join(args.orthoset_input, args.orthoset, "rocksdb"),
     )
-    if not reporter.main(mainargs):
-        print(args.formathelp())
+
+    for reporter_args, is_genome in iterate_args_per_input(args):
+        if is_genome:
+            if not genome_reporter.main(reporter_args):
+                print(args.formathelp())
+        else:
+            if not reads_reporter.main(reporter_args):
+                print(args.formathelp())
+
+    rocky.close_pointer("rocks_orthoset_db")
 
 
 def subcmd_outlier(subparsers):

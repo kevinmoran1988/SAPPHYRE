@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from argparse import Namespace
 from collections import Counter, defaultdict, namedtuple
 from itertools import combinations, groupby, product
@@ -19,37 +17,17 @@ from sapphyre_tools import (
     find_index_pair,
     get_overlap
 )
-from Bio.Seq import Seq
 from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
-from .directional_cluster import node_to_ids
-from . import rocky
-from .hmmsearch import HmmHit
-from .diamond import ReporterHit
-from .timekeeper import KeeperMode, TimeKeeper
-from .utils import gettempdir, iter_queue, parseFasta, printv, writeFasta
+from ..utils.directional_cluster import node_to_ids
+from .. import rocky
+from ..utils.hmmsearch_utils import HmmHit
+from ..utils.diamond_utils import ReporterHit
+from ..utils.timekeeper import KeeperMode, TimeKeeper
+from ..utils.core import gettempdir, iter_queue, printv
+from ..utils.reporter_utils import *
 from Bio.Seq import Seq
 from parasail import blosum62, sw_trace_scan_profile_16, profile_create_16
 from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
-
-MainArgs = namedtuple(
-    "MainArgs",
-    [
-        "verbose",
-        "processes",
-        "debug",
-        "INPUT",
-        "orthoset_input",
-        "orthoset",
-        "compress",
-        "minimum_bp",
-        "whitelist",
-        "blacklist",
-        "keep_output",
-        "table",
-        "gene_finding_mode",
-    ],
-)
-
 
 # Extend hit with new functions
 class Hit(HmmHit):#, frozen=True):
@@ -72,18 +50,14 @@ def get_merge_header(hit):
 
 def get_hmmresults(
     rocks_hits_db: RocksDB,
-    list_of_wanted_genes: list,
-    blacklist: set,
     verbose,
     is_mapmulti_or_reads,
-    is_genome,
 ) -> dict[str, list[Hit]]:
     """Returns a dictionary of gene to corresponding hits.
 
     Args:
     ----
         rocks_hits_db (RocksDB): RocksDB instance
-        list_of_wanted_genes (set): Set of genes to filter by
     Returns:
         dict[str, list[Hit]]: Dictionary of gene to corresponding hits
     """
@@ -93,12 +67,6 @@ def get_hmmresults(
         printv("Please make sure Hmmsearch completed successfully", verbose, 0)
         return None
     genes_to_process = present_genes.split(",")
-
-    if not is_genome:
-        if list_of_wanted_genes:
-            genes_to_process = [gene for gene in genes_to_process if gene in list_of_wanted_genes]
-        if blacklist:
-            genes_to_process = [gene for gene in genes_to_process if gene not in blacklist]
 
     gene_based_results = []
     for gene in genes_to_process:
@@ -117,159 +85,7 @@ def get_hmmresults(
     return gene_based_results
 
 
-def get_gene_variants(rocks_hits_db: RocksDB, verbose) -> dict[str, list[str]]:
-    """Grabs the target variants from the hits database.
-
-    Args:
-    ----
-        rocks_hits_db (RocksDB): RocksDB instance
-    Returns:
-        dict: Dictionary of gene to corresponding target variants
-    """
-    variants_data = rocks_hits_db.get("getall:target_variants")
-    if variants_data is None:
-        printv("ERROR: No target variants found in hits database", verbose, 0)
-        printv("Please make sure diamond completed successfully.", verbose, 0)
-
-    return json.decode(
-        variants_data,
-        type=dict[str, list[str]],
-    )
-
-
-def get_toprefs(rocks_nt_db: RocksDB, verbose) -> list[str]:
-    """Grabs the top references from the nt database.
-
-    Args:
-    ----
-        rocks_nt_db (RocksDB): RocksDB instance
-    Returns:
-        list: List of top references
-    """
-    
-    ref_data = rocks_nt_db.get("getall:valid_refs")
-    if ref_data is None:
-        printv("ERROR: No valid references found in nt database", verbose ,0)
-        printv("Please make sure diamond completed successfully.", verbose ,0)
-    
-    return (
-        json.decode(ref_data, type=dict[str, list]),
-        rocks_nt_db.get("get:isgenome") == "True",
-    )
-
-
-def translate_cdna(cdna_seq, translate_table, verbose = 1):
-    """Translates Nucleotide sequence to Amino Acid sequence.
-
-    Args:
-    ----
-        cdna_seq (str): Nucleotide sequence
-    Returns:
-        str: Amino Acid sequence
-    """
-    if len(cdna_seq) % 3 != 0:
-        printv("WARNING: NT Sequence length is not divisable by 3", verbose ,0)
-
-    # try:
-    #     return translate(cdna_seq)
-    # except:
-    return str(Seq(cdna_seq).translate(table=translate_table))
-
-def get_core_sequences(
-    gene: str,
-    orthoset_db: RocksDB,
-    verbose,
-) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
-    """Returns the core reference sequences for a given gene.
-
-    Args:
-    ----
-        gene (str): Gene name
-        orthoset_db (RocksDB): RocksDB instance
-    Returns:
-        tuple: Tuple of core AA and NT sequences
-    """
-    core_data = orthoset_db.get(f"getcore:{gene}")
-    if core_data is None:
-        printv(f"ERROR: No references sequences found for {gene}.", verbose, 0)
-        printv("Please make sure the orthoset database is correct.", verbose, 0)
-
-    core_seqs = json.decode(
-        core_data,
-        type=dict[str, list[tuple[str, str, str]]],
-    )
-    return core_seqs["aa"]#, core_seqs["nt"]
-
-
-def print_core_sequences(
-    gene,
-    core_sequences,
-    target_taxon,
-    top_refs,
-):
-    """Returns a filtered list of headers and sequences for the core sequences.
-
-    Args:
-    ----
-        gene (str): Gene name
-        core_sequences (list): List of core sequences
-        target_taxon (str): Target taxa
-
-    """
-    result = []
-    for taxon, taxa_id, seq in sorted(core_sequences):
-        # Filter out non-target hits and variants
-        if taxon not in top_refs:
-            continue
-        if target_taxon:
-            if f"{gene}|{taxa_id}" not in target_taxon and taxa_id not in target_taxon: #TODO: Slow to handle both 
-                continue  
-        
-
-        header = gene + "|" + taxon + "|" + taxa_id + "|."
-        result.append((header, seq))
-
-    return result
-
-
-def print_unmerged_sequences(
-    hits: list,
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    
-    aa_result = []
-    nt_result = []
-    for hit in hits:
-        # Write unique sequence
-        aa_result.append((hit.header, hit.aa_sequence))
-        nt_result.append((hit.header, hit.seq))
-
-    return aa_result, nt_result
-
-
-OutputArgs = namedtuple(
-    "OutputArgs",
-    [
-        "gene",
-        "list_of_hits",
-        "aa_out_path",
-        "debug_path",
-        "taxa_id",
-        "nt_out_path",
-        "verbose",
-        "compress",
-        "target_taxon",
-        "prepare_dupes",
-        "top_refs",
-        "minimum_bp",
-        "debug",
-        "is_genome",
-        "table",
-        "gene_finding_mode",
-    ],
-)
-
-
-def tag(sequences: list[tuple[str, str]], prepare_dupes: dict[str, dict[str, int]], reporter_dupes: dict[str, list[str]]) -> list[tuple[str, str]]:
+def tag(sequences: list[tuple[str, str]], prepare_dupes: dict[str, dict[str, int]]) -> list[tuple[str, str]]:
     """Tags the output with the prepare dupes and the dupes.
 
     Args:
@@ -284,7 +100,7 @@ def tag(sequences: list[tuple[str, str]], prepare_dupes: dict[str, dict[str, int
     for header, sequence in sequences:
         this_node = header.split("|")[3].replace("NODE_","")
         nodes = list(map(lambda x: int(x.split("_")[0]), this_node.split("&&")))
-        dupes = 1 + sum(prepare_dupes.get(node, 0) for node in nodes) + sum(prepare_dupes.get(child, 1) for child in reporter_dupes.get(this_node, []))
+        dupes = 1 + sum(prepare_dupes.get(node, 0) for node in nodes)
         header = f"{header}|{dupes}"
         output.append((header, sequence))
 
@@ -378,82 +194,33 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap = 30) -> tuple[list[Hit], lis
     return hits, log
 
 
-def translate_sequences(hits, table):
-    for hit in hits:
-        hit.aa_sequence = translate_cdna(hit.seq, table)
-
-
-def check_minimum_bp(hits, minimum_bp):
-    out_hits = []
-    for hit in hits:
-        if len(hit.seq) >= minimum_bp:
-            out_hits.append(hit)
-
-    return out_hits
-
-
-def do_dupe_check(hits, header_template, is_genome, taxa_id, mapmodes):
+def make_hits_unique(hits, header_template, taxa_id):
     base_header_template = "{}_{}"
     header_mapped_x_times = Counter()
     base_header_mapped_already = {}
-    seq_mapped_already = {}
-    exact_hit_mapped_already = set()
-    dupes = defaultdict(list)
     
     for i, hit in enumerate(hits):
         base_header = str(hit.node)
         hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame)
-        unique_hit = None
-        if not is_genome and not mapmodes:
-            # Hash the NT sequence and the AA sequence + base header
-            unique_hit = xxh3_64(base_header + hit.aa_sequence).hexdigest()
-            nt_seq_hash = xxh3_64(hit.seq).hexdigest()
-            # Filter and save NT dupes
-            if nt_seq_hash in seq_mapped_already:
-                mapped_to = seq_mapped_already[nt_seq_hash]
-                dupes.setdefault(mapped_to, []).append(base_header)
-                hits[i] = None
-                continue
-            seq_mapped_already[nt_seq_hash] = base_header
-
         # If the sequence is unique
-        if (is_genome or mapmodes) or unique_hit not in exact_hit_mapped_already:
-            # Remove subsequence dupes from same read
-            if base_header in base_header_mapped_already:
-                (
-                    already_mapped_index,
-                    already_mapped_hit,
-                ) = base_header_mapped_already[base_header]
-                # Dont kick if is_genome
-                if not is_genome and not mapmodes:
-                    already_mapped_sequence = already_mapped_hit.aa_sequence
-                    if len(hit.aa_sequence) > len(already_mapped_sequence):
-                        if already_mapped_sequence in hit.aa_sequence:
-                            hits[already_mapped_index] = None
-                            continue
-                    else:
-                        if hit.aa_sequence in already_mapped_sequence:
-                            hits[i] = None
-                            continue
+        if base_header in base_header_mapped_already:
+            if base_header in header_mapped_x_times:
+                # Make header unique
+                current_count = header_mapped_x_times[base_header]
+                header_mapped_x_times[base_header] += 1
+                modified_header = base_header_template.format(base_header, current_count)
+                hit.node = modified_header
+                hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame)
 
-                if base_header in header_mapped_x_times:
-                    # Make header unique
-                    current_count = header_mapped_x_times[base_header]
-                    header_mapped_x_times[base_header] += 1
-                    modified_header = base_header_template.format(base_header, current_count)
-                    hit.node = modified_header
-                    hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame)
-
-                    header_mapped_x_times[base_header] += 1
-            else:
-                base_header_mapped_already[base_header] = i, hit
+                header_mapped_x_times[base_header] += 1
+        else:
+            base_header_mapped_already[base_header] = i, hit
 
 
-            if base_header not in header_mapped_x_times:
-                header_mapped_x_times[base_header] = 1
-            exact_hit_mapped_already.add(unique_hit)
+        if base_header not in header_mapped_x_times:
+            header_mapped_x_times[base_header] = 1
             
-    return [i for i in hits if i is not None], dupes
+    return [i for i in hits if i is not None]
 
 
 def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
@@ -713,7 +480,7 @@ def detect_repeat_nucleotides(hits: list[Hit], debug, verbose) -> list[Hit]:
     return hits, repeats_removed
 
 class Reporter:
-    def __init__(self, aa_out_path, debug_path, taxa_id, nt_out_path, verbose, compress, minimum_bp, debug, is_genome, table, gene_finding_mode, map_modes, list_of_wanted_genes, blacklist):
+    def __init__(self, aa_out_path, debug_path, taxa_id, nt_out_path, verbose, compress, minimum_bp, debug, table, gene_finding_mode, map_modes, list_of_wanted_genes, blacklist):
         self.aa_out_path = aa_out_path
         self.debug_path = debug_path
         self.taxa_id = taxa_id
@@ -722,7 +489,6 @@ class Reporter:
         self.compress = compress
         self.minimum_bp = minimum_bp
         self.debug = debug
-        self.is_genome = is_genome
         self.table = table
         self.gene_finding_mode = gene_finding_mode
         self.map_modes = map_modes
@@ -769,7 +535,7 @@ class Reporter:
         
         this_hits = check_minimum_bp(this_hits, self.minimum_bp)
             
-        this_hits, this_gene_dupes = do_dupe_check(this_hits, header_template, self.is_genome, self.taxa_id, self.gene_finding_mode in self.map_modes)
+        this_hits = make_hits_unique(this_hits, header_template, self.taxa_id)
         before_merge_count = len(this_hits)
             
         merge_log = []
@@ -777,38 +543,24 @@ class Reporter:
         repeats_removed = []
         intron_coordinates = {}
         gff_merge_result = []
-        if self.is_genome or False: # Set False to disable
-            this_hits, repeats_removed = detect_repeat_nucleotides(this_hits, self.debug, self.verbose)
-            this_hits = check_minimum_bp(this_hits, self.minimum_bp)
-            this_hits, merge_log = merge_hits(this_hits)
-            for hit in this_hits:
-                if hit.frame > 0:
-                    hit.frame = ((hit.chomp_start - 1) % 3) + 1
-                else:
-                    hit.frame = -3 + ((hit.chomp_start - 1) % 3)
-                hit.header = header_template.format(hit.gene, hit.query, self.taxa_id, get_merge_header(hit), hit.frame)
-
-            # Refresh translation
-            translate_sequences(this_hits, table)
-            
-            for hit in this_hits:
-                hit.coords = [(hit.chomp_start, hit.chomp_end)]
-            
-            if self.debug:
-                debug_fp = open(path.join(self.debug_path, gene + ".debug"), "w")
+        this_hits, repeats_removed = detect_repeat_nucleotides(this_hits, self.debug, self.verbose)
+        this_hits = check_minimum_bp(this_hits, self.minimum_bp)
+        this_hits, merge_log = merge_hits(this_hits)
+        for hit in this_hits:
+            if hit.frame > 0:
+                hit.frame = ((hit.chomp_start - 1) % 3) + 1
             else:
-                debug_fp = None
-                
-            # if self.gene_finding_mode == "normal":
-            #     removed_introns, intron_coordinates = pairwise_sequences(this_hits, debug_fp, core_sequences)
-            
-            translate_sequences(this_hits, table)
-            gff_merge_result = [(hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame) for hit in this_hits]
-            
-        header_to_score = {}
-        if self.gene_finding_mode == "map":
-            for hit in this_hits:
-                header_to_score[hit.node] = max(header_to_score.get(hit.node, 0), hit.score)  
+                hit.frame = -3 + ((hit.chomp_start - 1) % 3)
+            hit.header = header_template.format(hit.gene, hit.query, self.taxa_id, get_merge_header(hit), hit.frame)
+
+        # Refresh translation
+        translate_sequences(this_hits, table)
+        
+        for hit in this_hits:
+            hit.coords = [(hit.chomp_start, hit.chomp_end)]
+        
+        translate_sequences(this_hits, table)
+        gff_merge_result = [(hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame) for hit in this_hits]
         
         if (self.list_of_wanted_genes and gene in self.list_of_wanted_genes) or (self.blacklist and gene not in self.blacklist) or (not self.list_of_wanted_genes and not self.blacklist):
             # Trim and save the sequences
@@ -816,8 +568,8 @@ class Reporter:
                 this_hits,
             )
 
-            aa_output = tag(aa_output, prepare_dupes, this_gene_dupes)
-            nt_output = tag(nt_output, prepare_dupes, this_gene_dupes)
+            aa_output = tag(aa_output, prepare_dupes)
+            nt_output = tag(nt_output, prepare_dupes)
             
             if aa_output:
                 # If valid sequences were found, insert the present references
@@ -843,7 +595,6 @@ class Reporter:
                 gene,
                 removed_introns,
                 before_merge_count,
-                header_to_score,
                 gene_nodes,
                 gff_merge_result,
                 merge_log,
@@ -859,17 +610,28 @@ def get_prepare_dupes(rocks_nt_db: RocksDB) -> dict[str, dict[str, int]]:
     return prepare_dupe_counts
 
 
-def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
+def main(args: Namespace):
     """Main function for processing a given taxa.
 
     Args:
     ----
-        path (str): Path to the taxa directory
-        taxa_id (str): Taxa ID
         args (Namespace): Reporter arguments
     Returns:
         bool: True if the taxa was processed successfully, False otherwise
     """
+    
+    taxa_path = args.INPUT
+    taxa_id = clean_taxa(path.basename(taxa_path))
+    
+    
+    rocks_db_path = path.join(taxa_path, "rocksdb")
+    rocky.create_pointer(
+        "rocks_nt_db",
+        path.join(rocks_db_path, "sequences", "nt"),
+    )
+
+    rocky.create_pointer("rocks_hits_db", path.join(rocks_db_path, "hits"))
+
     printv(f"Processing: {taxa_id}", args.verbose, 0)
     time_keeper = TimeKeeper(KeeperMode.DIRECT)
 
@@ -910,15 +672,14 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         args.verbose,
     )
     
-    top_refs, is_genome = get_toprefs(rocky.get_rock("rocks_nt_db"), args.verbose)
+    top_refs = get_toprefs(rocky.get_rock("rocks_nt_db"), args.verbose)
 
     transcripts_mapped_to = get_hmmresults(
         rocky.get_rock("rocks_hits_db"),
         list_of_wanted_genes,
         blacklist,
         args.verbose,
-        args.gene_finding_mode in map_modes,
-        is_genome,
+        args.gene_finding_mode in map_modes
     )
 
     printv(
@@ -929,13 +690,11 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
     gene_dupes = get_prepare_dupes(rocky.get_rock("rocks_nt_db"))
 
-    coords_path = None
-    if is_genome:
-        coords_path = path.join(taxa_path, "coords")
-        if path.exists(coords_path):
-            rmtree(coords_path)
+    coords_path = path.join(taxa_path, "coords")
+    if path.exists(coords_path):
+        rmtree(coords_path)
 
-        makedirs(coords_path, exist_ok=True)
+    makedirs(coords_path, exist_ok=True)
     
     debug_path = path.join(taxa_path, "pairwise_debug")
     if path.exists(debug_path):
@@ -959,7 +718,6 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         args.compress,
         args.minimum_bp,
         args.debug,
-        is_genome,
         args.table,
         args.gene_finding_mode,
         map_modes,
@@ -1018,7 +776,6 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     final_count = 0
     removed_total = 0
     intron_removal_log = []
-    this_gene_based_scores = {}
     this_gene_based_intron_removals = {}
     global_out = []
     parent_gff_output = defaultdict(list)
@@ -1031,19 +788,18 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
     original_parents = []
     input_tags = {}
     n_data = {}
-    if is_genome or args.gene_finding_mode in map_modes:
-        raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
-        raw_n_data = rocky.get_rock("rocks_nt_db").get("getall:n_coords")
-        raw_tags = rocky.get_rock("rocks_nt_db").get("getall:input_tags")
-        
-        if raw_data:
-            original_coords = json.decode(raw_data, type = dict[str, tuple[str, int, int, int, int]])
-        if raw_tags:
-            input_tags = json.decode(raw_tags, type = dict[str, tuple[bool, bool, bool]])
-        if raw_n_data:
-            n_data = json.decode(raw_n_data, type = dict[str, tuple[int, int]])
+    raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
+    raw_n_data = rocky.get_rock("rocks_nt_db").get("getall:n_coords")
+    raw_tags = rocky.get_rock("rocks_nt_db").get("getall:input_tags")
     
-    for gene, remove_introns, amount, scores, nodes, gff, merge_log, gene_intron_coordinates, gene_repeats in recovered:
+    if raw_data:
+        original_coords = json.decode(raw_data, type = dict[str, tuple[str, int, int, int, int]])
+    if raw_tags:
+        input_tags = json.decode(raw_tags, type = dict[str, tuple[bool, bool, bool]])
+    if raw_n_data:
+        n_data = json.decode(raw_n_data, type = dict[str, tuple[int, int]])
+    
+    for gene, remove_introns, amount, nodes, gff, merge_log, gene_intron_coordinates, gene_repeats in recovered:
         this_gene_based_intron_removals[gene] = gene_intron_coordinates
         intron_removal_log.extend(remove_introns)
         removed_total += len(remove_introns)
@@ -1093,9 +849,8 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
                     for node, start, end in data:
                         global_out.append(f"{node}\t{start}-{end}\n")
         
-        final_count += amount
-        this_gene_based_scores[gene] = scores
-    
+        final_count += amount 
+           
     if coords_path:    
         with open(path.join(coords_path,"Diamond_merges.txt"), "w") as fp:
             fp.write("\n".join(global_merge_log))
@@ -1106,81 +861,37 @@ def do_taxa(taxa_path: str, taxa_id: str, args: Namespace):
         with open(path.join(taxa_path,"Repeats_removed.txt"), "w") as fp:
             fp.write("\n".join(global_repeats_log))
         
-    if is_genome:
-        
-        for parent, rows in parent_gff_output.items():
-            end = end_bp[parent]
-            gff_output.append(f"##sequence-region\t{parent}\t{1}\t{end}")
-            rows.sort(key = lambda x: (x[0]))
-            gff_output.extend(i[1] for i in rows)
-        
-        if gff_output:
-            with open(path.join(coords_path, args.orthoset+"_coords.gff"), "w") as fp:
-                fp.write("\n".join(gff_output))
+    for parent, rows in parent_gff_output.items():
+        end = end_bp[parent]
+        gff_output.append(f"##sequence-region\t{parent}\t{1}\t{end}")
+        rows.sort(key = lambda x: (x[0]))
+        gff_output.extend(i[1] for i in rows)
+    
+    if gff_output:
+        with open(path.join(coords_path, args.orthoset+"_coords.gff"), "w") as fp:
+            fp.write("\n".join(gff_output))
+            
     if args.debug and global_out:
         with open(path.join(taxa_path, "coords.txt"), "w") as fp:
             fp.write("\n".join(global_out))
     if args.gene_finding_mode in map_modes:
         with open(path.join(taxa_path, "original_parents.txt"), "w") as fp:
             fp.write("\n".join(original_parents))
-
-    key = "getall:hmm_gene_scores"
-    data = json.encode(this_gene_based_scores)
-    rocky.get_rock("rocks_nt_db").put_bytes(key, data)
     
     key = "getall:intron_removals"
     data = json.encode(this_gene_based_intron_removals)
     rocky.get_rock("rocks_nt_db").put_bytes(key, data)
     rocky.get_rock("rocks_nt_db").flush()
-    genome_print = f" Coords took {time_keeper.lap():.2f}s. Removed {removed_total} introns." if is_genome else ""
     printv(
-        f"Done! Took {time_keeper.differential():.2f}s overall. Found {final_count} sequences."+genome_print,
+        f"Done! Took {time_keeper.differential():.2f}s overall. Found {final_count} sequences. Coords took {time_keeper.lap():.2f}s. Removed {removed_total} introns.",
         args.verbose,
     )
+    
+    rocky.close_pointer("rocks_nt_db")
+    rocky.close_pointer("rocks_hits_db")
 
     return True
-
-
-def clean_taxa(taxa: str) -> str:
-    match = re.search(r"(\d\.\d\_).*", taxa)
-    if match:
-        return taxa[:match.start()+3].replace(".fa", "")
-    else:
-        return taxa.replace(".fa", "")
-
-def main(args):
-    global_time = TimeKeeper(KeeperMode.DIRECT)
-    if not all(path.exists(i) for i in args.INPUT):
-        printv("ERROR: All folders passed as argument must exist.", args.verbose, 0)
-        return False
-    rocky.create_pointer(
-        "rocks_orthoset_db",
-        path.join(args.orthoset_input, args.orthoset, "rocksdb"),
-    )
-    result = []
-    for input_path in args.INPUT:
-        rocks_db_path = path.join(input_path, "rocksdb")
-        rocky.create_pointer(
-            "rocks_nt_db",
-            path.join(rocks_db_path, "sequences", "nt"),
-        )
-
-        rocky.create_pointer("rocks_hits_db", path.join(rocks_db_path, "hits"))
-        result.append(
-            do_taxa(
-                input_path,
-                clean_taxa(path.basename(input_path)),
-                args,
-            ),
-        )
-        rocky.close_pointer("rocks_nt_db")
-        rocky.close_pointer("rocks_hits_db")
-    rocky.close_pointer("rocks_orthoset_db")
-    if len(args.INPUT) > 1 or not args.verbose:
-        printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)
-    return all(result)
-
-
+    
 if __name__ == "__main__":
     msg = "Cannot be called directly, please use the module:\nsapphyre Reporter"
     raise Exception(
