@@ -1,52 +1,48 @@
 from argparse import Namespace
 from collections import Counter, defaultdict
 from decimal import Decimal
-import shutil
-from isal import igzip as isal_gzip
-from itertools import combinations, count
+
 from math import ceil
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path, remove, sep, stat, system
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from msgspec import Struct, json
-from numpy import float32, float64, int16, int8, uint32, where
 from pandas import DataFrame, read_csv
 from sapphyre_tools import bio_revcomp, get_overlap
+
 from wrap_rocks import RocksDB
-from pyfamsa import Aligner, Sequence
-from .timekeeper import KeeperMode, TimeKeeper
-from .utils import gettempdir, parseFasta, printv, writeFasta, cull_columns
+from ..utils.timekeeper import KeeperMode, TimeKeeper
+from ..utils.core import printv, gettempdir
+from ..utils.diamond_utils import *
 
-GAP_PERCENT = 0.75
-MIN_GAP_LENGTH = 6
 
-class Hit(Struct, frozen=True):
-    node: int
-    target: str
-    frame: int
-    evalue: float
-    score: float
-    qstart: int
-    qend: int
-    sstart: int
-    send: int
-    gene: str
-    uid: str|int
-    ref: str
-    match: float|None
+def count_taxa(df):
+    # Initialize structures
+    combined_count = Counter()
+    
+    # Average length abs(qend - qstart)
+    average_length = (df['qend'] - df['qstart']).abs().mean()
+    print("Average length: ", average_length)
 
-class ReporterHit(Struct):
-    node: int
-    frame: int
-    evalue: float
-    qstart: int
-    qend: int
-    gene: str
-    query: str
-    score: float|None
-    uid: str|int
-    seq: str | None
+    # Apply score filter
+    top_25_percent_count = int(len(df) * 0.25)
+    filtered_df = df.nlargest(top_25_percent_count, 'score')
+
+    print("Hits after filter:", len(filtered_df))
+
+    # 2. Drop duplicates to keep only unique (header, ref_taxa) pairs
+    unique_pairs = filtered_df[['header', 'ref_taxa']].drop_duplicates()
+
+    # 3. Efficiently count occurrences of each 'ref_taxa'
+    ref_taxa_counts = unique_pairs['ref_taxa'].value_counts()
+
+    # 4. Update the combined count dictionary
+    combined_count.update(ref_taxa_counts.to_dict())
+
+    # 5. Get the most common taxa
+    most_common = combined_count.most_common()
+    return most_common
 
 
 class ProcessingArgs(Struct, frozen=True):
@@ -55,288 +51,6 @@ class ProcessingArgs(Struct, frozen=True):
     target_to_taxon: dict[str, tuple[str, str, int]]
     gene_taxons: dict[str, set[str]]
     debug: bool
-    is_genome: bool
-    
-class InternalArgs(Struct, frozen=True):
-    gene: str
-    this_hits: list[Hit]
-    debug: bool
-    internal_percent: float
-
-
-class InternalReturn(Struct, frozen=True):
-    gene: str
-    kick_count: int
-    log: list[str]
-    this_kicks: set
-
-
-class MultiArgs(Struct, frozen=True):
-    hits: list[Hit]
-    debug: bool
-
-
-class MultiReturn(Struct, frozen=True):
-    kick_count: int
-    log: list[str]
-    this_kicks: set
-
-
-class ConvertArgs(Struct, frozen=True):
-    hits: list[Hit]
-    gene: str
-    clusters: list[tuple[int, int]]
-    evalue: float
-    gfm: str
-
-
-class ConvertReturn(Struct, frozen=True):
-    gene: str
-    hits: list[ReporterHit]
-
-
-def get_overlap_amount(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
-    """Get the overlap between two ranges.
-
-    Args:
-    ----
-        a_start (int): The starting position of range A.
-        a_end (int): The ending position of range A.
-        b_start (int): The starting position of range B.
-        b_end (int): The ending position of range B.
-
-    Returns:
-    -------
-        int: The amount of overlap between the two ranges.
-    """
-    overlap_coords = get_overlap(
-        a_start,
-        a_end,
-        b_start,
-        b_end,
-        1,
-    )
-    if overlap_coords is None:
-        return 0
-
-    return overlap_coords[1] - overlap_coords[0]
-
-
-def get_score_difference(score_a: float, score_b: float) -> float:
-    """Get the decimal difference between two scores.
-
-    Args:
-    ----
-        score_a (float): The first score.
-        score_b (float): The second score.
-
-    Returns:
-    -------
-        float: The decimal difference between the two scores.
-    """
-    # If either score is zero return zero.
-    if score_a == 0.0 or score_b == 0.0:
-        return 0.0
-
-    # Return the decimal difference between the largest score and the smallest score.
-    return max(score_a, score_b) / min(score_a, score_b)
-
-
-def multi_filter(this_args: MultiArgs) -> tuple[list, int, list]:
-    """Filter out hits that imprecisely map to multiple genes.
-
-    Args:
-    ----
-        this_args (MultiArgs): The arguments for the multi_filter function.
-
-    Returns:
-    -------
-        tuple[list, int, list]: A tuple containing a list of filtered hits, the number of hits filtered, and a list of debug rows.
-    """
-    # Global variables for the multi_filter function.
-    MULTI_PERCENTAGE_OF_OVERLAP = 0.3
-    MULTI_SCORE_DIFFERENCE = 1.1
-
-    log = []
-
-    # Assign the highest scoring hit as the 'master'
-    master = this_args.hits[0]
-
-    # Assign all the lower scoring hits as 'candidates'
-    candidates = this_args.hits[1:]
-    kicks = set()
-    passes = len(this_args.hits)
-
-    for i, candidate in enumerate(candidates, 1):
-        # Skip if the candidate has been kicked already or if master and candidate are internal hits:
-        if not candidate or master.gene == candidate.gene:
-            continue
-
-        # Get the distance between the master and candidate
-        distance = master.qend - master.qstart
-
-        # Get the amount and percentage overlap between the master and candidate
-        amount_of_overlap = get_overlap_amount(
-            master.qstart,
-            master.qend,
-            candidate.qstart,
-            candidate.qend,
-        )
-        percentage_of_overlap = amount_of_overlap / distance
-
-        # If the overlap is greater than 30% and the score difference is greater than 5%
-        if percentage_of_overlap >= MULTI_PERCENTAGE_OF_OVERLAP:
-            score_difference = get_score_difference(master.score, candidate.score)
-            if score_difference >= MULTI_SCORE_DIFFERENCE:
-                # Kick the candidate
-                passes -= 1
-                kicks.add(this_args.hits[i].uid)
-                kicks.add(candidates[i - 1].uid)
-                if this_args.debug:
-                    log.append(
-                        (
-                            candidate.gene,
-                            candidate.node,
-                            candidate.ref,
-                            candidate.score,
-                            candidate.qstart,
-                            candidate.qend,
-                            "Kicked out by",
-                            master.gene,
-                            master.node,
-                            master.ref,
-                            master.score,
-                            master.qstart,
-                            master.qend,
-                        ),
-                    )
-            # else:
-            #     # If the score difference is not greater than 5% trigger miniscule score.
-            #     # Miniscule score means hits map to loosely to multiple genes thus
-            #     # we can't determine a viable hit on a single gene and must kick all.
-            #     if this_args.debug:
-            #         log.extend(
-            #             [
-            #                 (
-            #                     hit.gene,
-            #                     hit.node,
-            #                     hit.ref,
-            #                     hit.score,
-            #                     hit.qstart,
-            #                     hit.qend,
-            #                     "Kicked due to miniscule score",
-            #                     master.gene,
-            #                     master.node,
-            #                     master.ref,
-            #                     master.score,
-            #                     master.qstart,
-            #                     master.qend,
-            #                 )
-            #                 for hit in this_args.hits
-            #                 if hit
-            #             ],
-            #         )
-
-            #     kicks = set(hit.uid for hit in this_args.hits)
-
-            #     return MultiReturn(len(this_args.hits), log, kicks)
-
-    return MultiReturn(len(this_args.hits) - passes, log, kicks)
-
-
-def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
-    """Filters out overlapping hits who map to the same gene.
-
-    Args:
-    ----
-        this_args (InternalArgs): The arguments for the internal filter.
-
-    Returns:
-    -------
-        tuple[set, list, int]:
-            A tuple containing the set of kicked hit headers,
-            the log of kicked hits, and the number of hits kicked.
-    """
-    log = []
-    kicks = count()
-    this_kicks = set()
-
-    for header_hits in this_args.this_hits:
-        for hit_a, hit_b in combinations(header_hits, 2):
-            if hit_a.uid in this_kicks or hit_b.uid in this_kicks:
-                continue
-
-            # Calculate overlap percent over the internal overlap's length
-            overlap_amount = get_overlap_amount(
-                hit_a.qstart,
-                hit_a.qend,
-                hit_b.qstart,
-                hit_b.qend,
-            )
-            internal_start = min(hit_a.qstart, hit_b.qstart)
-            internal_end = max(hit_a.qend, hit_b.qend)
-            internal_length = internal_end - internal_start
-            percent = overlap_amount / internal_length
-
-            # If bp overlap and the percent of overlap is greater than or equal to the internal percent arg
-            if overlap_amount > 0 and percent >= this_args.internal_percent:
-                # Iterate the kicks counter and set the kick attribute to True
-                next(kicks)
-
-                # Add the hit to the kicked set
-                this_kicks.add(hit_b.uid)
-
-                if this_args.debug:
-                    log.append(
-                        "".join(
-                            [
-                                f"{this_args.gene}, {hit_b.node}, {round(hit_b.score, 2)}, {hit_b.qstart}, ",
-                                f"{hit_b.qend} Internal kicked out by {this_args.gene}, {hit_a.node}, ",
-                                f"{round(hit_a.score, 2)}, {hit_a.qstart}, {hit_a.qend}, {round(percent, 3)}",
-                            ],
-                        )
-                    )
-
-    return InternalReturn(this_args.gene, next(kicks), log, this_kicks)
-
-
-def convert_and_cull(this_args: ConvertArgs) -> ConvertReturn:
-    """Converts a list of the larger Hit class to a smaller ReporterHit class and
-    applies an evalue filter to the hits.
-
-    Args:
-    ----
-        this_args (ConvertArgs): The arguments for the convert_and_cull function.
-    Returns:
-    -------
-        ConvertReturn: A struct containing the gene and the list of ReporterHits.
-    """
-    output = []
-    for hit in this_args.hits:
-        if this_args.gfm == "multi":
-            if hit.evalue > this_args.evalue:
-                has_cluster = False
-                for cluster in this_args.clusters:
-                    if hit.node >= cluster[0] and hit.node <= cluster[1]:
-                        has_cluster = True
-                        break
-                if not has_cluster:
-                    continue
-        output.append(
-            ReporterHit(
-                hit.node,
-                hit.frame,
-                hit.evalue,
-                hit.qstart,
-                hit.qend,
-                hit.gene,
-                hit.ref,
-                hit.score,
-                hit.uid,
-                None,
-            ),
-        )
-    return ConvertReturn(this_args.gene, output)
 
 
 def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]]:
@@ -469,386 +183,8 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
     return log_result, multi_kicks, output
 
 
-def get_head_to_seq(nt_db, recipe, nodes_present):
-    """Get a dictionary of headers to sequences.
 
-    Args:
-    ----
-        nt_db (RocksDB): The NT rocksdb database.
-        recipe (list[str]): A list of each batch index.
-    Returns:
-    -------
-        dict[str, str]: A dictionary of headers to sequences.
-    """
-
-    head_to_seq = {}
-    for i in recipe:
-        lines = nt_db.get_bytes(f"ntbatch:{i}")
-        
-        # Using memory-efficient chunk reading and processing
-        start = 0
-        while start < len(lines):
-            # Find the end of the current header line
-            end = lines.find(b'\n', start)
-            if end == -1:
-                break
-
-            header = int(lines[start + 1:end])  # Skipping the '>'
-
-            start = end + 1  # Move to the sequence line
-
-            # Find the end of the current sequence line
-            end = lines.find(b'\n', start)
-            if end == -1:
-                break
-            
-            if header in nodes_present:
-                head_to_seq[header] = lines[start:end]
-
-            start = end + 1  # Move to the next header
-
-    return head_to_seq
-
-
-def count_taxa(df, gfm, genome_score_filter, is_genome, evalue_thresh):
-    # Initialize structures
-    combined_count = Counter()
-    
-    # Average length abs(qend - qstart)
-    average_length = (df['qend'] - df['qstart']).abs().mean()
-    print("Average length: ", average_length)
-
-    # Apply score filters
-    if gfm != "normal":
-        if gfm in {"mapmulti", "map"}:
-            filtered_df = df[df["evalue"] <= evalue_thresh]
-        else:
-            filtered_df = df
-    elif is_genome and genome_score_filter:
-        filtered_df = df[df["score"] > genome_score_filter]
-    else:
-        top_25_percent_count = int(len(df) * 0.25)
-        filtered_df = df.nlargest(top_25_percent_count, 'score')
-        # threshold = df["score"].quantile(0.75)
-        # filtered_df = df[df["score"] >= threshold]
-        
-    print("Hits after filter:", len(filtered_df))
-
-    # 2. Drop duplicates to keep only unique (header, ref_taxa) pairs
-    unique_pairs = filtered_df[['header', 'ref_taxa']].drop_duplicates()
-
-    # 3. Efficiently count occurrences of each 'ref_taxa'
-    ref_taxa_counts = unique_pairs['ref_taxa'].value_counts()
-
-    # 4. Update the combined count dictionary
-    combined_count.update(ref_taxa_counts.to_dict())
-
-    # 5. Get the most common taxa
-    most_common = combined_count.most_common()
-    return most_common
-
-def delete_empty_columns(records):
-    """Delete empty columns from an alignment.
-
-    Args:
-    ----
-        records (list[tuple[str, str]]): A list of headers and sequences.
-    Returns:
-    -------
-        list[tuple[str, str]]: A list of headers and sequences with empty columns removed.
-    """
-    # Get the length of the first sequence
-    length = len(records[0][1])
-
-    # Create a set of indices to keep
-    keep_indices = set()
-
-    # Iterate over the columns
-    for i in range(length):
-        # If any sequence has a letter in the column, add it to the set
-        if any(seq[i] != "-" for _, seq in records):
-            keep_indices.add(i)
-
-    # Create a list of the filtered sequences
-    return [(header, "".join([seq[i] for i in keep_indices])) for header, seq in records]
-
-
-def cull_ref_columns(refs: list[str], gap_consensus_threshold: float, min_gap_length: int) -> list[tuple[str,str]]:
-    headers = [ref[0] for ref in refs]
-    seqs = [ref[1] for ref in refs]
-    seqs = cull_columns(seqs, gap_consensus_threshold, min_gap_length)
-    output = []
-    for i in range(len(seqs)):
-        output.append((headers[i], seqs[i]))
-
-    return output
-
-
-def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg_min, top_ref_arg_max, top_ref_arg_limit, method):
-    out = []
-    gene_path = path.join(ortho_path, gene + suffix) 
-    if not path.exists(gene_path):
-        gene_path = gene_path + ".gz"
-        
-    if not path.exists(gene_path):
-        print("ERROR: Could not find gene path for", gene)
-        return gene, []
-        
-    source = sorted(parseFasta(gene_path, True))
-    present_target = False
-    top_chosen = []
-    header_set = set()
-    ref_to_seq = defaultdict(list)
-    special_logic_for = {"normal", "exonfinder", "prokka", "multi", "mapmulti", "mapreads"}
-    out_path = path.join(top_path, gene+".aln.fa")
-    
-    for header, seq in source:
-        header = header.split(" ", 1)[0]
-        key = f"{gene}|{header}"
-        taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
-        if not key in valid_variants and not header in valid_variants:
-            continue
-        if not taxon:
-            continue
-    
-        if not skip_realign:
-            seq = seq.replace("-", "")
-
-        ref_to_seq[taxon].append((header, seq))
-        
-    this_ref_seqs = sorted(ref_to_seq.items(), key=lambda x: most_common_taxon.get(x[0], 0), reverse=True)
-
-    current_count = 0
-    for taxon, this_seqs in this_ref_seqs:
-        for header, seq in this_seqs:
-            top_chosen.append(taxon)
-            out.append((header, seq))
-        current_count += 1
-
-        if current_count == top_ref_arg_max:
-            break
-            
-    if gfm in special_logic_for and len(out) < top_ref_arg_min:
-        out = []
-        for header, seq in source:
-            header = header.split(" ", 1)[0]
-            key = f"{gene}|{header}"
-            taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
-            if not taxon:
-                continue
-            if not skip_realign:
-                seq = seq.replace("-", "")
-            top_chosen.append(taxon)
-            out.append((header, seq))
-            
-            if len(out) >= top_ref_arg_limit:
-                if path.exists(out_path):
-                    remove(out_path)
-                return gene, []
-
-    if len(out) == 0:
-        return gene, top_chosen
-    
-
-    header_set = set(header for header, _ in out)
-    
-    if len(out) == 1:
-        writeFasta(out_path, out, compress)
-        return gene, top_chosen
-    
-    if path.exists(out_path):
-        if header_set == set(header for header, _ in parseFasta(out_path, True)):
-            if compress:
-                writeFasta(out_path, out, compress)
-            return gene, top_chosen
-    else:
-        compressed_path = out_path + ".gz"
-        if path.exists(compressed_path):
-            if header_set == set(header for header, _ in parseFasta(compressed_path, True)):
-                return gene, top_chosen
-    
-    if skip_realign:
-        if len(out) > 0:
-            out = delete_empty_columns(out)
-            
-            writeFasta(out_path, out, compress)
-        return gene, top_chosen
-            
-    if method == "famsa":
-        sequences = [Sequence(header.encode(),  seq.encode()) for header, seq in out]
-        aligner = Aligner(threads=1)
-        msa = aligner.align(sequences)
-
-        recs = [(sequence.id.decode(), sequence.sequence.decode()) for sequence in msa]
-    else:
-        with NamedTemporaryFile(dir=gettempdir(), prefix=f"{gene}_") as tmp_prealign, NamedTemporaryFile(dir=gettempdir(), prefix=f"{gene}_") as tmp_result:
-            tmp_prealign.write("\n".join([f">{i}\n{j}" for i, j in out]).encode())
-            tmp_prealign.flush()
-
-            align_cmd = ""
-            if method == "clustal":
-                align_cmd = f"clustalo -i '{tmp_prealign.name}' -o '{tmp_result.name}' --threads=1 --force"
-            elif method == "mafft":
-                align_cmd = f"mafft --thread 1 --quiet --anysymbol '{tmp_prealign.name}' > '{tmp_result.name}'"
-
-            if align_cmd:
-                system(align_cmd)
-            
-            recs = list(parseFasta(tmp_result.name, True))
-        
-    # out = cull_ref_columns(recs, GAP_PERCENT, MIN_GAP_LENGTH)
-    
-    writeFasta(out_path, recs, compress)
-
-    return gene, top_chosen
-
-def parse_csv(out_path: str) -> DataFrame:
-
-    # Get amount of tabs in the first line
-    if out_path.endswith(".gz"):
-        with isal_gzip.open(out_path, 'rt') as f:
-            tabs = f.readline().count("\t") + 1
-        #with gzip.open(out_path, "rt") as f:
-            #tabs = f.readline().count("\t") + 1
-    else:
-        with open(out_path, "r") as f:
-            tabs = f.readline().count("\t") + 1
-            
-    if tabs == 1:
-        return None
-            
-    if tabs == 10:
-        names = [
-            "header",
-            "target",
-            "frame",
-            "evalue",
-            "score",
-            "qstart",
-            "qend",
-            "sstart",
-            "send",
-            "coverage",
-        ]
-        dtype = {
-            "header": uint32,
-            "target": str,
-            "frame": int8,
-            "evalue": float64,
-            "score": float32,
-            "qstart": int16,
-            "qend": int16,
-            "sstart": uint32,
-            "send": uint32,
-            "coverage": float32,
-        }
-    else:
-        names = [
-            "header",
-            "target",
-            "frame",
-            "evalue",
-            "score",
-            "qstart",
-            "qend",
-            "sstart",
-            "send",
-        ]
-        dtype = {
-            "header": uint32,
-            "target": str,
-            "frame": int8,
-            "evalue": float64,
-            "score": float32,
-            "qstart": int16,
-            "qend": int16,
-            "sstart": uint32,
-            "send": uint32,
-        }
-
-    return read_csv(
-                out_path,
-                engine="pyarrow",
-                delimiter="\t",
-                header=None,
-                names=names,
-                dtype=dtype,
-            )
-
-
-def get_valid_variants(df, gfm, target_to_taxon, present_genes):
-    target_has_hit = set(df["target"].unique())
-    gene_targets = defaultdict(list)
-    valid_variants = defaultdict(list)
-
-    genes_to_check_variants = set()
-    gene_to_taxons = defaultdict(set)
-
-    # Collect genes and their associated taxa/targets
-    for target, (gene, taxon, _) in target_to_taxon.items():
-        if taxon not in gene_to_taxons[gene]:
-            gene_to_taxons[gene].add(taxon)
-        else:
-            if gfm == "normal":
-                genes_to_check_variants.add(gene)  # Gene needs variant checking
-        gene_targets[gene].append((taxon, target))
-
-    # Ensure that all genes, including those without variants, are labeled as valid
-    for gene in present_genes:
-        if gene not in genes_to_check_variants:
-            # If the gene does not need variant checking, all its targets are valid
-            valid_variants[gene] = [target for _, target in gene_targets[gene]]
-
-    # Re-enable variant processing for genes that need variant checking
-    for gene in genes_to_check_variants:
-        taxon_to_targets = defaultdict(list)
-        
-        # Group targets by taxon
-        for taxon, target in gene_targets[gene]:
-            taxon_to_targets[taxon].append(target)
-        
-        # Process each taxon
-        for taxon, targets in taxon_to_targets.items():
-            # If only one target, skip further processing
-            if len(targets) == 1:
-                continue
-            
-            # If there are multiple targets, check if they are in target_has_hit
-            for target in targets:
-                if target in target_has_hit:
-                    continue
-                # Remove targets not found in target_has_hit
-                gene_targets[gene].remove((taxon, target))
-        
-        # Store the valid variants for this gene
-        valid_variants[gene] = [target for _, target in gene_targets[gene]]
-
-    # Return the valid variants and present genes
-    return valid_variants
-
-def empty_file(db, nt_db, input_folder, move_dir):
-    
-    if db:
-        db.put("getall:presentgenes", "")
-        db.flush()
-    nt_db.flush()
-    del db
-    del nt_db
-    
-    if move_dir:
-        to = path.normpath(input_folder).split(sep)
-        if len(to) < 3:
-            to.insert(1, move_dir)
-        else:
-            to.insert(2, move_dir)
-        
-        to = sep.join(to)
-        shutil.move(input_folder, to)
-
-    return True
-
-
-def run_process(args: Namespace, input_path: str) -> bool:
+def run_process(args: Namespace) -> bool:
     """Run the main process on the input path.
 
     Args:
@@ -868,6 +204,8 @@ def run_process(args: Namespace, input_path: str) -> bool:
     MINIMUM_HEADERS = 32000
     # Minimum amount of hits to delegate to a process
     MINIMUM_CHUNKSIZE = 5000
+    
+    input_path = args.INPUT
     
     move_dir = args.move_duds
     gfm = args.gene_finding_mode
@@ -954,10 +292,6 @@ def run_process(args: Namespace, input_path: str) -> bool:
         raise ValueError(msg)
 
     nt_db = RocksDB(nt_db_path)
-
-    # Check if genome
-    dbis_genome = nt_db.get("get:isgenome") == "True"
-    
     hit_evalue_threshold = args.hit_evalue
     if args.gene_finding_mode in map_modes:
         hit_evalue_threshold = 15
@@ -1079,7 +413,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
     print("Average score: ", df["score"].mean())
     # Average evalue
     print("Average evalue: ", df["evalue"].mean())
-    most_common = count_taxa(df, gfm, genome_score_filter, dbis_genome, precise_hit_threshold)
+    most_common = count_taxa(df)
     
     with open(path.join(input_path, "diamond_top_ref.csv"), "w") as fp:
         fp.write("Global count\n")
@@ -1153,7 +487,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
         f"Wrote top refs. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Processing data.",
         args.verbose,
     )
-    if not dbis_genome or not gfm == "multi":
+    if not gfm == "multi":
         df = df[df["evalue"] <= precise_hit_threshold]
     else:
         df = df[df["evalue"] <= precise_diamond_threshold]
@@ -1231,7 +565,6 @@ def run_process(args: Namespace, input_path: str) -> bool:
                 target_to_taxon,
                 top_ref_picked,
                 args.debug,
-                dbis_genome,
             )
             for i, index in enumerate(indices)
         )
@@ -1274,11 +607,7 @@ def run_process(args: Namespace, input_path: str) -> bool:
         nodes_present = set()
         for gene, hits in output.items():
             this_counter = Counter([i.node for i in hits]).most_common()
-            if dbis_genome:
-                for hit in hits:
-                    nodes_present.update(range(hit.node-args.cluster_max_distance, hit.node+args.cluster_max_distance+1))
-            else:
-                nodes_present.update(i.node for i in hits)
+            nodes_present.update(i.node for i in hits)
             if this_counter[0][1] > 1:
                 this_hits = sum(i[1] for i in this_counter if i[1] > 1)
                 this_common = {i[0] for i in this_counter if i[1] > 1}
@@ -1373,52 +702,26 @@ def run_process(args: Namespace, input_path: str) -> bool:
                 fp.write("Gene,Seq count,Cluster count,Cluster ranges\n")
                 for line in cluster_out:
                     fp.write(line[1] + "\n")
-
-
-        if dbis_genome:
-            arguments = []
-            for gene, hits in output:
-                arguments.append(
-                    ConvertArgs(
-                        hits,
-                        gene,
-                        clusters,
-                        precise_hit_threshold,
-                        gfm,
-                    ),
-                )
-
-            if post_threads > 1:
-                # with Pool(post_threads) as pool:
-                output = pool.map(convert_and_cull, arguments)
-            else:
-                output = [convert_and_cull(arg) for arg in arguments]
         
         passes = 0
         encoder = json.Encoder()
         present_genes = []
         gene_to_hit_count = {}
-        for result in output:
-            if dbis_genome:
-                hits, gene = result.hits, result.gene
-            else:
-                gene, hits = result
-
+        for gene, hits in output:
             out = []
             for hit in hits:
-                if not dbis_genome:
-                    hit = ReporterHit(
-                        hit.node,
-                        hit.frame,
-                        hit.evalue,
-                        hit.qstart,
-                        hit.qend,
-                        hit.gene,
-                        hit.ref,
-                        hit.score,
-                        hit.uid,
-                        None,
-                    )
+                hit = ReporterHit(
+                    hit.node,
+                    hit.frame,
+                    hit.evalue,
+                    hit.qstart,
+                    hit.qend,
+                    hit.gene,
+                    hit.ref,
+                    hit.score,
+                    hit.uid,
+                    None,
+                )
                 
                 this_seq = head_to_seq[hit.node]
                 
@@ -1524,23 +827,3 @@ def run_process(args: Namespace, input_path: str) -> bool:
     printv(f"Done! Took {time_keeper.differential():.2f}s overall.", args.verbose)
 
     return True
-
-
-def main(args):
-    global_time = TimeKeeper(KeeperMode.DIRECT)
-    if not all(path.exists(i) for i in args.INPUT):
-        printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
-        return False
-    results = []
-    for input_path in args.INPUT:
-        results.append(run_process(args, input_path))
-    if len(args.INPUT) > 1 or not args.verbose:
-        printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)
-    return all(results)
-
-
-if __name__ == "__main__":
-    msg = "Cannot be called directly, please use the module:\nsapphyre Diamond"
-    raise Exception(
-        msg,
-    )

@@ -245,11 +245,16 @@ def diamond_args(par):
 
 
 def diamond(args):
-    from . import diamond
+    from .genomic import diamond as genome_diamond
+    from .reads import diamond as reads_diamond
 
-    if not diamond.main(args):
-        print()
-        print(args.formathelp())
+    for hmm_args, is_genome in iterate_args_per_input(args):
+        if is_genome:
+            if not genome_diamond.main(hmm_args):
+                print(args.formathelp())
+        else:
+            if not reads_diamond.main(hmm_args):
+                print(args.formathelp())
 
 
 def subcmd_reporter(subparsers):
@@ -351,10 +356,16 @@ def hmmsearch_args(par):
     )
 
 def hmmsearch(args):
-    from . import hmmsearch
+    from .genomic import hmmsearch as genome_hmmsearch
+    from .reads import hmmsearch as reads_hmmsearch
 
-    if not hmmsearch.main(args):
-        print(args.formathelp())
+    for hmm_args, is_genome in iterate_args_per_input(args):
+        if is_genome:
+            if not genome_hmmsearch.main(hmm_args):
+                print(args.formathelp())
+        else:
+            if not reads_hmmsearch.main(hmm_args):
+                print(args.formathelp())
 
 def reporter(args):
     from .genomic import reporter as genome_reporter
