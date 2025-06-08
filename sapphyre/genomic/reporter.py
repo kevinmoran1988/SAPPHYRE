@@ -25,6 +25,7 @@ from ..utils.diamond_utils import ReporterHit
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import gettempdir, iter_queue, printv
 from ..utils.reporter_utils import *
+from ..utils.parsers import parse_fasta, write_fasta
 from Bio.Seq import Seq
 from parasail import blosum62, sw_trace_scan_profile_16, profile_create_16
 from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
@@ -269,7 +270,7 @@ def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
                         f"mafft --localpair --quiet --thread 1 --anysymbol '{in_file.name}' > '{out_file.name}'"
                     )
                 
-                aligned_seqs = dict(parseFasta(out_file.name, True))
+                aligned_seqs = dict(parse_fasta(out_file.name, True))
         
             ref_seq = aligned_seqs["query"]
             this_aa = aligned_seqs["hit"]
@@ -591,10 +592,10 @@ class Reporter:
                     top_refs,
                 )
                 # Write the output
-                writeFasta(this_aa_path, aa_core_sequences + aa_output, self.compress)
+                write_fasta(this_aa_path, aa_core_sequences + aa_output, self.compress)
 
                 this_nt_path = path.join(self.nt_out_path, gene + ".nt.fa")
-                writeFasta(this_nt_path, nt_output, self.compress)
+                write_fasta(this_nt_path, nt_output, self.compress)
 
             printv(
                 f"{gene} took {t_gene_start.differential():.2f}s. Had {len(aa_output)} sequences",
