@@ -21,6 +21,13 @@ from ..utils.directional_cluster import determine_direction
 from .diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
 
+class SubHit(Struct):
+    node: int
+    gene: str
+    chomp_start: int
+    chomp_end: int
+    uid: str
+    score: float
 
 class Cluster(Struct):
     hits: list[Hit]
@@ -768,7 +775,8 @@ def main(args):
     gff_filter_args = []
     for parent, hits in parent_based_reuslts.items():
         if len(hits) > 1:
-            gff_filter_args.append((hits, args.debug))
+            sub_hits = [SubHit(hit.node, hit.gene, hit.chomp_start, hit.chomp_end, hit.uid, hit.score) for hit in hits]
+            gff_filter_args.append((sub_hits, args.debug))
     if args.processes <= 1:
         result = []
         for hits, debug in gff_filter_args:
