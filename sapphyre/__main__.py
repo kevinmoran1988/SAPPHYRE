@@ -117,7 +117,7 @@ def prepare_args(par):
 
 
 def prepare(args):
-    from . import prepare
+    from .utils import prepare
 
     if not prepare.main(args):
         print()
@@ -243,7 +243,6 @@ def diamond_args(par):
         help="Percentage of overlap required to constitute an internal overlap kick. {DEFAULT: 0.3}",
     )
 
-
 def diamond(args):
     from .genomic import diamond as genome_diamond
     from .reads import diamond as reads_diamond
@@ -255,7 +254,6 @@ def diamond(args):
         else:
             if not reads_diamond.main(hmm_args):
                 print(args.formathelp())
-
 
 def subcmd_reporter(subparsers):
     par = subparsers.add_parser(
@@ -385,7 +383,6 @@ def reporter(args):
                 print(args.formathelp())
 
     rocky.close_pointer("rocks_orthoset_db")
-
 
 def subcmd_outlier(subparsers):
     par = subparsers.add_parser(
@@ -629,7 +626,7 @@ def subcmd_align(subparsers):
     par.set_defaults(func=align, formathelp=par.format_help)
 
 
-def align_args(par, second_run_default=False, align_method_default="clustal"):
+def align_args(par, second_run_default=False, align_method_default="profile"):
     par.add_argument(
         "-sr",
         "--second_run",
@@ -638,11 +635,18 @@ def align_args(par, second_run_default=False, align_method_default="clustal"):
         help="Enable second run logic",
     )
     par.add_argument(
+        "-refalm",
+        "--ref_align_method",
+        choices=["base", "mafft", "clustalo", "existing"],
+        default="existing",
+        help="Alignment method to use. {DEFAULT: existing}",
+    )
+    par.add_argument(
         "-alm",
-        "--align_method",
-        choices=["clustal", "famsa", "mafft", "base", "frags"],
+        "--candidate_align_method",
+        choices=["frags", "profile"],
         default=align_method_default,
-        help="Alignment method to use. {DEFAULT: clustal}",
+        help="Alignment method to use. {DEFAULT: profile}",
     )
     par.add_argument(
         "-at",
@@ -889,7 +893,7 @@ def subcmd_finalize(subparsers):
         default="",
         help="Target file for sorting output genes",
     )
-    par.add_argument("--names", type=str, default="names.csv", help="Percent")
+    par.add_argument("-n", "--names_csv", type=str, default="names.csv", help="Percent")
     par.add_argument(
         "-kc",
         "--kick_columns",
