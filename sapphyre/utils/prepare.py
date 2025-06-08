@@ -16,7 +16,8 @@ from msgspec import json
 from needletail import NeedletailError
 
 from .timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv
+from .parsers import parse_fasta
+from .core import printv
 
 
 class IndexIter:
@@ -150,7 +151,7 @@ class SeqDeduplicator:
 
         if not self.is_genome and not self.map_mode:
             try:
-                for _, seq in parseFasta(fa_file_path, True):
+                for _, seq in parse_fasta(fa_file_path, True):
                     this_length = len(seq)
                     if this_length > largest_length:
                         largest_length = this_length
@@ -172,7 +173,7 @@ class SeqDeduplicator:
                 move(fa_file_path, fa_dud_path)
                 return False 
 
-        for_loop = enumerate(parseFasta(fa_file_path, True))
+        for_loop = enumerate(parse_fasta(fa_file_path, True))
         
         if self.verbose > 1:
             for_loop = tqdm(for_loop)
@@ -336,6 +337,9 @@ def map_taxa_runs(
     taxa_destination_directory = secondary_directory.joinpath(formatted_taxa_out)
 
     rocksdb_path = taxa_destination_directory.joinpath(ROCKSDB_FOLDER_NAME)
+    
+    genomic_flag = rocksdb_path.joinpath("genomic.json")
+    
     sequences_folder = rocksdb_path.joinpath(SEQUENCES_FOLDER_NAME)
     nt_db_path = sequences_folder.joinpath(NT_DB_NAME)
 
@@ -446,7 +450,11 @@ def map_taxa_runs(
     recipe_data = ",".join(recipe)
     nt_db.put("getall:batches", recipe_data)
 
+
     nt_db.put("get:isgenome", str(this_is_genome))
+    if this_is_genome:
+        with open(genomic_flag, "w") as f:
+            f.write('{"is_genome": true}')
 
     printv(
         f"Inserted {this_index.x} sequences. Found {next(dupes)} duplicates. Entropy removed {this_index.x - final.x}. Took {time_keeper.lap():.2f}s.",
