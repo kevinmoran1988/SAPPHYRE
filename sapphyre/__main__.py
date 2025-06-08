@@ -247,12 +247,12 @@ def diamond(args):
     from .genomic import diamond as genome_diamond
     from .reads import diamond as reads_diamond
 
-    for hmm_args, is_genome in iterate_args_per_input(args):
+    for this_diamond_args, is_genome in iterate_args_per_input(args):
         if is_genome:
-            if not genome_diamond.main(hmm_args):
+            if not genome_diamond.main(this_diamond_args):
                 print(args.formathelp())
         else:
-            if not reads_diamond.main(hmm_args):
+            if not reads_diamond.main(this_diamond_args):
                 print(args.formathelp())
 
 def subcmd_reporter(subparsers):
@@ -357,12 +357,12 @@ def hmmsearch(args):
     from .genomic import hmmsearch as genome_hmmsearch
     from .reads import hmmsearch as reads_hmmsearch
 
-    for hmm_args, is_genome in iterate_args_per_input(args):
+    for this_hmm_args, is_genome in iterate_args_per_input(args):
         if is_genome:
-            if not genome_hmmsearch.main(hmm_args):
+            if not genome_hmmsearch.main(this_hmm_args):
                 print(args.formathelp())
         else:
-            if not reads_hmmsearch.main(hmm_args):
+            if not reads_hmmsearch.main(this_hmm_args):
                 print(args.formathelp())
 
 def reporter(args):
@@ -374,12 +374,12 @@ def reporter(args):
         os.path.join(args.orthoset_input, args.orthoset, "rocksdb"),
     )
 
-    for reporter_args, is_genome in iterate_args_per_input(args):
+    for this_reporter_args, is_genome in iterate_args_per_input(args):
         if is_genome:
-            if not genome_reporter.main(reporter_args):
+            if not genome_reporter.main(this_reporter_args):
                 print(args.formathelp())
         else:
-            if not reads_reporter.main(reporter_args):
+            if not reads_reporter.main(this_reporter_args):
                 print(args.formathelp())
 
     rocky.close_pointer("rocks_orthoset_db")
@@ -686,8 +686,8 @@ def align_args(par, second_run_default=False, align_method_default="profile"):
 def align(args):
     from .aligner import main
 
-    for align_args, is_genome in iterate_args_per_input(args):
-        if not main(align_args):
+    for this_align_args, is_genome in iterate_args_per_input(args):
+        if not main(this_align_args):
             print(args.formathelp())
 
 
