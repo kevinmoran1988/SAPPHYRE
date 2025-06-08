@@ -50,6 +50,8 @@ def get_merge_header(hit):
 
 def get_hmmresults(
     rocks_hits_db: RocksDB,
+    list_of_wanted_genes: list,
+    blacklist: set,
     verbose,
     is_map_or_mapreads,
 ) -> dict[str, list[Hit]]:
@@ -58,6 +60,10 @@ def get_hmmresults(
     Args:
     ----
         rocks_hits_db (RocksDB): RocksDB instance
+        list_of_wanted_genes (set): Set of genes to filter by
+        blacklist (set): Set of genes to exclude
+        verbose (int): Verbosity level
+        is_map_or_mapreads (bool): Whether the hits are from map or mapreads mode
     Returns:
         dict[str, list[Hit]]: Dictionary of gene to corresponding hits
     """
@@ -67,6 +73,11 @@ def get_hmmresults(
         printv("Please make sure Hmmsearch completed successfully", verbose, 0)
         return None
     genes_to_process = present_genes.split(",")
+
+    if list_of_wanted_genes:
+        genes_to_process = [gene for gene in genes_to_process if gene in list_of_wanted_genes]
+    if blacklist:
+        genes_to_process = [gene for gene in genes_to_process if gene not in blacklist]
 
     gene_based_results = []
     for gene in genes_to_process:

@@ -64,6 +64,9 @@ def get_hmmresults(
     ----
         rocks_hits_db (RocksDB): RocksDB instance
         list_of_wanted_genes (set): Set of genes to filter by
+        blacklist (set): Set of genes to exclude
+        verbose (int): Verbosity level
+        is_map_or_mapreads (bool): Whether the hits are from map or mapreads mode
     Returns:
         dict[str, list[Hit]]: Dictionary of gene to corresponding hits
     """
