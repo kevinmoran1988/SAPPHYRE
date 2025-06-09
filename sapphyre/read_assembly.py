@@ -21,8 +21,8 @@ from sapphyre_tools import (
 from Bio import BiopythonWarning
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv, writeFasta
-
+from .utils.parsers import parse_fasta, write_fasta
+from .utils.core import printv
 
 class NODE(Struct):
     header: str
@@ -481,14 +481,14 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
     cull_positions = defaultdict(set)
     aa_gene = path.join(aa_input, gene)
     nt_gene = gene.replace(".aa.", ".nt.")
-    raw_nodes = list(parseFasta(path.join(nt_input, nt_gene)))
+    raw_nodes = list(parse_fasta(path.join(nt_input, nt_gene)))
 
     # Check bad region
     
     gene_has_mismatch = get_regions(raw_nodes, None, excise_consensus, no_dupes, region_min_ambig, False)
     if not gene_has_mismatch:
-        writeFasta(path.join(aa_output, gene), parseFasta(aa_gene), compress)
-        writeFasta(path.join(nt_output, nt_gene), raw_nodes, compress)
+        write_fasta(path.join(aa_output, gene), parse_fasta(aa_gene), compress)
+        write_fasta(path.join(nt_output, nt_gene), raw_nodes, compress)
         return log_output, False, kicks, unresolved
     # Assembly
     if debug:
@@ -500,7 +500,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
     
     
     flex_consensus = defaultdict(list)
-    raw_aa = list(parseFasta(aa_gene))
+    raw_aa = list(parse_fasta(aa_gene))
     for header, sequence in raw_aa:
         if header.endswith("."):
             start, end = find_index_pair(sequence, "-")
@@ -639,8 +639,8 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
             else:
                 aa_out.append((header, seq))
     
-        writeFasta(path.join(aa_output, gene), aa_out, compress)
-        writeFasta(path.join(nt_output, nt_gene), nt_out, compress)
+        write_fasta(path.join(aa_output, gene), aa_out, compress)
+        write_fasta(path.join(nt_output, nt_gene), nt_out, compress)
             
     return log_output, had_region, kicks, unresolved
 

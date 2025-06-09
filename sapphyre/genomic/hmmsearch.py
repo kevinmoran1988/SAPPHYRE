@@ -14,7 +14,7 @@ from msgspec import Struct, json
 from sapphyre_tools import bio_revcomp
 from Bio import BiopythonWarning
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import printv, gettempdir, iter_queue
+from ..utils.core import printv, get_temp_dir, iter_queue
 from ..utils.common import get_node_to_seq
 from ..utils.hmmsearch_utils import *
 from ..utils.directional_cluster import determine_direction
@@ -417,7 +417,7 @@ class Hmmsearch:
             queries = get_results(this_hmm_output)
         
         if queries is None:
-            with NamedTemporaryFile(dir=gettempdir()) as unaligned_tmp, NamedTemporaryFile(dir=gettempdir()) as aln_tmp:
+            with NamedTemporaryFile(dir=get_temp_dir()) as unaligned_tmp, NamedTemporaryFile(dir=get_temp_dir()) as aln_tmp:
                 write_fasta(unaligned_tmp.name, unaligned_sequences)
                 ft = ["fastatranslate", unaligned_tmp.name]
                 subprocess.run(ft, stdout=aln_tmp)
@@ -433,7 +433,7 @@ class Hmmsearch:
                         query = query_template.format(node, frame)
                         aligned_sequences.append((query, seq))
                         
-            with NamedTemporaryFile(dir=gettempdir()) as hmm_temp_file:
+            with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:
                 hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
                 subprocess.run(hmmb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 #system(f"hmmbuild '{hmm_temp_file.name}' '{aln_file}' > /dev/null")
@@ -445,7 +445,7 @@ class Hmmsearch:
                     f"hmmsearch -o {this_hmm_output} --nobias --domT 10.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
                     )
                 else:
-                    with NamedTemporaryFile(dir=gettempdir()) as aligned_files:
+                    with NamedTemporaryFile(dir=get_temp_dir()) as aligned_files:
                         write_fasta(aligned_files.name, aligned_sequences)
                         aligned_files.flush()
                         hmms = ["hmmsearch", "--nobias", "--domtblout", this_hmm_output, "--domT", "10.0", hmm_temp_file.name, aligned_files.name]

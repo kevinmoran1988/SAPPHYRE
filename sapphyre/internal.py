@@ -10,8 +10,8 @@ from sapphyre_tools import (
     find_index_pair,
 )
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv, writeFasta
-
+from .utils.parsers import parse_fasta, write_fasta
+from .utils.core import printv
 ALLOWED_EXTENSIONS = (".fa", ".fas", ".fasta", ".fa", ".gz", ".fq", ".fastq")
 
 
@@ -68,9 +68,9 @@ def get_data_path(gene: Path) -> list:
     if "hmmfilter" in str(gene):
         excise_path = str(gene).replace("/hmmfilter/", "/hmmfilter/")
         if path.exists(excise_path):
-            return [Record(header, seq) for header, seq in parseFasta(excise_path)]
+            return [Record(header, seq) for header, seq in parse_fasta(excise_path)]
 
-    return [Record(header, seq) for header, seq in parseFasta(str(gene))]
+    return [Record(header, seq) for header, seq in parse_fasta(str(gene))]
 
 
 def has_candidates(records: list) -> bool:
@@ -175,7 +175,7 @@ def mirror_nt(input_path, output_path, failing, gene, compression):
     # if no candidates are left after the internal check, don't make an output file
     if not has_candidates(records):
         return
-    writeFasta(
+    write_fasta(
         str(output_path), [rec.get_pair() for rec in records], compress=compression
     )
 
@@ -249,13 +249,13 @@ def run_internal(
     nt_out = [rec.get_pair() for rec in nt_references + nt_passing]
 
     aa_output = Path(output_path, "aa", gene.name)
-    writeFasta(
+    write_fasta(
         str(aa_output),
         aa_out,
         compress=compression,
     )
     nt_output = Path(nt_output_path, gene.name.replace(".aa.", ".nt."))
-    writeFasta(
+    write_fasta(
         str(nt_output),
         nt_out,
         compress=compression,

@@ -11,7 +11,8 @@ from sapphyre_tools import (
     is_same_kmer,
 )
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv, writeFasta
+from .utils.core import printv
+from .utils.parsers import parse_fasta, write_fasta
 
 
 class NODE(Struct):
@@ -150,10 +151,10 @@ def do_gene(gene, blosum_folder, trimmed_folder, aa_input, nt_input, aa_output, 
     aa_gene = gene.replace(".nt.", ".aa.")
     no_dupes = False
 
-    internal_seqs = list(parseFasta(Path(nt_input, gene)))
-    trimmed_seqs = list(parseFasta(Path(trimmed_folder, "nt", gene)))
+    internal_seqs = list(parse_fasta(Path(nt_input, gene)))
+    trimmed_seqs = list(parse_fasta(Path(trimmed_folder, "nt", gene)))
 
-    kicked = ({header for header, _ in trimmed_seqs} - {header for header, _ in parseFasta(Path(blosum_folder, gene))}) -  {header for header, _ in internal_seqs}
+    kicked = ({header for header, _ in trimmed_seqs} - {header for header, _ in parse_fasta(Path(blosum_folder, gene))}) -  {header for header, _ in internal_seqs}
 
     kicked_sequences = [(header, sequence) for header, sequence in trimmed_seqs if header in kicked]
     recovered = []
@@ -214,14 +215,14 @@ def do_gene(gene, blosum_folder, trimmed_folder, aa_input, nt_input, aa_output, 
     
     aa_references = []
     aa_candidates = []
-    for header, sequence in parseFasta(Path(aa_input, aa_gene)):
+    for header, sequence in parse_fasta(Path(aa_input, aa_gene)):
         if header.endswith('.'):
             aa_references.append((header, sequence))
         else:
             aa_candidates.append((header, sequence))
     
     if saved_headers:
-        for header, sequence in parseFasta(Path(trimmed_folder, "aa", aa_gene)):
+        for header, sequence in parse_fasta(Path(trimmed_folder, "aa", aa_gene)):
             if header in saved_headers:
                 aa_candidates.append((header, sequence))
     
@@ -231,8 +232,8 @@ def do_gene(gene, blosum_folder, trimmed_folder, aa_input, nt_input, aa_output, 
         nt_sequences = dict(out_nt)
         out_nt = [(header, nt_sequences[header]) for header in aa_order if not header.endswith('.')]
                     
-        writeFasta(Path(nt_output, gene), out_nt, compress)
-        writeFasta(Path(aa_output, gene.replace(".nt.",".aa.")), aa_references + aa_candidates, compress)
+        write_fasta(Path(nt_output, gene), out_nt, compress)
+        write_fasta(Path(aa_output, gene.replace(".nt.",".aa.")), aa_references + aa_candidates, compress)
 
     return recovered
 

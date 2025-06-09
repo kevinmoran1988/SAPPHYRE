@@ -21,7 +21,8 @@ from sapphyre_tools import (
 from wrap_rocks import RocksDB
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import iter_queue, parseFasta, printv, write2Line2Fasta
+from .utils.core import iter_queue, printv
+from .utils.parsers import parse_fasta, write_two_line_fasta
 
 
 class Record(Struct):
@@ -83,7 +84,7 @@ def split_sequences(gene_path: str) -> tuple:
     end_of_references = False
     ref_check = set()
     try:
-        for header, sequence in parseFasta(gene_path):
+        for header, sequence in parse_fasta(gene_path):
             header = ">" + header
             start, end = find_index_pair(sequence, '-')
             if end_of_references is False:
@@ -791,7 +792,7 @@ class Blosum:
         to_be_excluded = {candidate.id for candidate in failing}
 
         if passing:  # If candidate added to fasta
-            write2Line2Fasta(aa_output, regulars, self.compress)
+            write_two_line_fasta(aa_output, regulars, self.compress)
 
             nt_file = filename.replace(".aa.", ".nt.")
             nt_input_path = path.join(self.nt_input, nt_file)
@@ -799,7 +800,7 @@ class Blosum:
                 mkdir(self.nt_output_folder)
             nt_output_path = path.join(self.nt_output_folder, nt_file.rstrip(".gz"))
             lines = []
-            for header, sequence in parseFasta(nt_input_path):
+            for header, sequence in parse_fasta(nt_input_path):
                 lines.append(">" + header)
                 lines.append(sequence)
 
@@ -808,7 +809,7 @@ class Blosum:
             #     non_empty_lines = align_intron_removal(non_empty_lines, header_to_indices)
             # non_empty_lines = align_col_removal(non_empty_lines, allowed_columns)
 
-            write2Line2Fasta(nt_output_path, non_empty_lines, self.compress)
+            write_two_line_fasta(nt_output_path, non_empty_lines, self.compress)
 
         
         

@@ -16,7 +16,7 @@ from sapphyre_tools import get_overlap
 from Bio import BiopythonWarning
 from Bio.Seq import Seq
 from ..utils.parsers import write_fasta
-from ..utils.core import printv, gettempdir, iter_queue
+from ..utils.core import printv, get_temp_dir, iter_queue
 from ..utils.hmmsearch_utils import *
 from .diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
@@ -270,7 +270,7 @@ class Hmmsearch:
                 aligned_sequences.append((header, str(Seq(seq).translate())))
                     
                         
-            with NamedTemporaryFile(dir=gettempdir()) as hmm_temp_file:
+            with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:
                 hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
                 subprocess.run(hmmb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 #system(f"hmmbuild '{hmm_temp_file.name}' '{aln_file}' > /dev/null")
@@ -282,7 +282,7 @@ class Hmmsearch:
                     f"hmmsearch -o {this_hmm_output} --nobias --domT 10.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
                     )
                 else:
-                    with NamedTemporaryFile(dir=gettempdir()) as aligned_files:
+                    with NamedTemporaryFile(dir=get_temp_dir()) as aligned_files:
                         write_fasta(aligned_files.name, aligned_sequences)
                         aligned_files.flush()
                         hmms = ["hmmsearch", "--nobias", "--domtblout", this_hmm_output, "--domT", "10.0", hmm_temp_file.name, aligned_files.name]

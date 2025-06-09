@@ -18,7 +18,7 @@ from Bio import BiopythonWarning
 from .utils.directional_cluster import cluster_ids, node_to_ids, quick_rec
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import gettempdir, parseFasta, printv, writeFasta
+from .utils import get_temp_dir, parseFasta, printv, writeFasta
 
 class NODE(Struct):
     header: str
@@ -687,7 +687,7 @@ def do_folder(folder, args):
     makedirs(out_aa_path, exist_ok=True)
     makedirs(out_nt_path, exist_ok=True)
     
-    head_to_seq_source = NamedTemporaryFile(dir=gettempdir(), prefix="seqs_")
+    head_to_seq_source = NamedTemporaryFile(dir=get_temp_dir(), prefix="seqs_")
     writeFasta(head_to_seq_source.name, head_to_seq.items())
     
     genes = [i for i in listdir(input_aa_path) if ".fa"]

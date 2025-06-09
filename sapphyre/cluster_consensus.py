@@ -9,7 +9,8 @@ from sapphyre_tools import (
 )
 from .utils.directional_cluster import cluster_ids, quick_rec
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv, writeFasta
+from .utils.parsers import parse_fasta, write_fasta
+from .utils.core import printv
 
 class cluster_obj(Struct):
     cluster_set: set
@@ -62,7 +63,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
     sequences = []
     ref_lengths = []
 
-    for header, seq in parseFasta(path.join(aa_gene_input_path, gene)):
+    for header, seq in parse_fasta(path.join(aa_gene_input_path, gene)):
         start, end = find_index_pair(seq, "-")
         if header.endswith("."):
             ref_lengths.append(len(seq) - seq.count("-"))
@@ -216,7 +217,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
     aa_out = []
     nt_out = []
 
-    for header, seq in parseFasta(path.join(aa_gene_input_path, gene)):
+    for header, seq in parse_fasta(path.join(aa_gene_input_path, gene)):
         if header.endswith("."):
             aa_out.append((header, seq))
             continue
@@ -224,7 +225,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
         if header in allowed:
             aa_out.append((header, seq))
 
-    for header, seq in parseFasta(path.join(nt_gene_input_path, gene.replace('.aa.','.nt.'))):
+    for header, seq in parse_fasta(path.join(nt_gene_input_path, gene.replace('.aa.','.nt.'))):
         if header.endswith("."):
             nt_out.append((header, seq))
             continue
@@ -232,8 +233,8 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
         if header in allowed:
             nt_out.append((header, seq))
 
-    writeFasta(path.join(aa_gene_output_path, gene), aa_out)
-    writeFasta(path.join(nt_gene_output_path, gene.replace('.aa.','.nt.')), nt_out)
+    write_fasta(path.join(aa_gene_output_path, gene), aa_out)
+    write_fasta(path.join(nt_gene_output_path, gene.replace('.aa.','.nt.')), nt_out)
 
     if logs:
         logs.insert(0, f"Log for {gene}")

@@ -20,7 +20,8 @@ from .utils.directional_cluster import cluster_ids, quick_rec
 
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import iter_queue, parseFasta, printv, writeFasta
+from .utils.core import iter_queue, printv
+from .utils.parsers import parse_fasta, write_fasta
 def get_IUPAC(combination_set):
     combinations = {
         "A":"A",
@@ -270,8 +271,8 @@ class Consensus_merge:
         aa_gene_path = path.join(self.aa_gene_input, aa_gene)
         nt_gene_path = path.join(self.nt_gene_input, nt_gene)
         
-        nt_seqs = parseFasta(nt_gene_path)
-        aa_seqs = parseFasta(aa_gene_path)                        
+        nt_seqs = parse_fasta(nt_gene_path)
+        aa_seqs = parse_fasta(aa_gene_path)                        
 
         aa_out = []
         aa_candidates = []
@@ -582,8 +583,8 @@ class Consensus_merge:
 
 
         if nt_out:
-            writeFasta(path.join(self.nt_gene_output, nt_gene), nt_out, self.compress)
-            writeFasta(path.join(self.aa_gene_output, aa_gene), aa_out, self.compress)
+            write_fasta(path.join(self.nt_gene_output, nt_gene), nt_out, self.compress)
+            write_fasta(path.join(self.aa_gene_output, aa_gene), aa_out, self.compress)
 
         return raw_gene, move_log, cluster_coords
 
@@ -721,7 +722,7 @@ def do_folder(input_folder, args):
             if log:
                 log_output.extend(log)
             gene_to_cluster_coords[gene].extend(clusters)
-        writeFasta(path.join(input_folder, "move_log.fa"), log_output)
+        write_fasta(path.join(input_folder, "move_log.fa"), log_output)
     else:
         for gene, _, clusters in logs:
             gene_to_cluster_coords[gene].extend(clusters)

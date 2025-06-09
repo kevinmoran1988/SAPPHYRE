@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from time import time
 from msgspec import Struct, json
 from pyfamsa import Aligner, Alignment, GappedSequence, Sequence
-from .align import align_nt
+from .aligner import codon_map_nt
 from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
 
 from sapphyre_tools import (
@@ -31,7 +31,9 @@ from wrap_rocks import RocksDB
 from .utils.directional_cluster import cluster_ids, node_to_ids, quick_rec, within_distance
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import gettempdir, parseFasta, printv, writeFasta, get_node_to_seq
+from .utils.core import get_temp_dir, printv
+from .utils.common import get_node_to_seq
+from .utils.parsers import parse_fasta, write_fasta
 
 def make_duped_consensus(
     raw_sequences: list, threshold: float
@@ -256,35 +258,35 @@ def profile_align(raw_seqs, ref_profile_path, method):
     
     ref_profile_tmp = None
     if ref_profile_path.endswith(".gz") and method != "famsa":
-        ref_seqs = list(parseFasta(ref_profile_path, True))
-        ref_profile_tmp = NamedTemporaryFile(dir=gettempdir())
+        ref_seqs = list(parse_fasta(ref_profile_path, True))
+        ref_profile_tmp = NamedTemporaryFile(dir=get_temp_dir())
         ref_profile_path = ref_profile_tmp.name
-        writeFasta(ref_profile_path, ref_seqs)
+        write_fasta(ref_profile_path, ref_seqs)
     
     if method == "mafft":
-        with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
-            writeFasta(tmp_seqs.name, raw_seqs)
+        with NamedTemporaryFile(dir=get_temp_dir()) as aln_file, NamedTemporaryFile(dir=get_temp_dir()) as tmp_seqs:
+            write_fasta(tmp_seqs.name, raw_seqs)
             trimmed_header = {header[:128]: header for header, _ in raw_seqs}
             system(f"mafft --anysymbol --quiet --legacygappenalty --addfragments {tmp_seqs.name} --thread 1 {ref_profile_path} > {aln_file.name}")
-            out_seqs = [(trimmed_header.get(header[:128], header), seq) for header, seq in parseFasta(aln_file.name, True)]
+            out_seqs = [(trimmed_header.get(header[:128], header), seq) for header, seq in parse_fasta(aln_file.name, True)]
     elif method == "clustal":
-        with NamedTemporaryFile(dir=gettempdir()) as aln_file, NamedTemporaryFile(dir=gettempdir()) as tmp_raw_seqs, NamedTemporaryFile(dir=gettempdir()) as tmp_seqs:
+        with NamedTemporaryFile(dir=get_temp_dir()) as aln_file, NamedTemporaryFile(dir=get_temp_dir()) as tmp_raw_seqs, NamedTemporaryFile(dir=get_temp_dir()) as tmp_seqs:
             
             if len(raw_seqs) > 1:
-                writeFasta(tmp_raw_seqs.name, raw_seqs)
+                write_fasta(tmp_raw_seqs.name, raw_seqs)
                 system(f"clustalo -i {tmp_raw_seqs.name} -o {tmp_seqs.name} --threads=1 --force")
                 is_profile = "--is-profile"
             else:
-                writeFasta(tmp_seqs.name, raw_seqs)
+                write_fasta(tmp_seqs.name, raw_seqs)
                 is_profile = ""
 
             system(f"clustalo --p1 {ref_profile_path} --p2 {tmp_seqs.name} -o {aln_file.name} --threads=1 --full {is_profile} --force")
-            out_seqs = list(parseFasta(aln_file.name, True))
+            out_seqs = list(parse_fasta(aln_file.name, True))
     else:
         aligner = Aligner(threads=1)
         raw_seqs = [Sequence(header.encode(), seq.encode()) for header, seq in raw_seqs]
         raw_profile = aligner.align(raw_seqs)
-        ref_profile = Alignment([GappedSequence(header.encode(), seq.encode()) for header, seq in parseFasta(ref_profile_path)])
+        ref_profile = Alignment([GappedSequence(header.encode(), seq.encode()) for header, seq in parse_fasta(ref_profile_path)])
         ref_alignment = aligner.align_profiles(ref_profile, raw_profile)
         out_seqs = [(aln.id.decode(), aln.sequence.decode()) for aln in ref_alignment]
         del aligner
@@ -395,7 +397,7 @@ def log_excised_consensus(
     ref_consensus = defaultdict(list)
     ref_gaps = set()
     original_headers = {}
-    for header, seq in parseFasta(str(aa_in)):
+    for header, seq in parse_fasta(str(aa_in)):
         if header.endswith('.'):
             original_headers[header.split("|")[2]] = header
             references.append((header,seq))
@@ -497,7 +499,7 @@ def log_excised_consensus(
 
 
     EXTEND_INTRON = 10
-    raw_sequences = {header: seq for header, seq in parseFasta(str(nt_in)) if header not in kicked_headers}
+    raw_sequences = {header: seq for header, seq in parse_fasta(str(nt_in)) if header not in kicked_headers}
     formed_seqs = {}
     for node in aa_nodes:
         nt_seq = raw_sequences[node.header]
@@ -1049,11 +1051,11 @@ def log_excised_consensus(
         for header, seq in aligned_seqs
     ]
         
-    writeFasta(aa_out, aligned_seqs, compress)
+    write_fasta(aa_out, aligned_seqs, compress)
     
-    with NamedTemporaryFile(dir=gettempdir()) as raw_nt:
-        writeFasta(raw_nt.name, nt_seqs)
-        align_nt(str(aa_out), raw_nt.name, nt_out, 1, 0, compress)
+    with NamedTemporaryFile(dir=get_temp_dir()) as raw_nt:
+        write_fasta(raw_nt.name, nt_seqs)
+        codon_map_nt.align_nt(str(aa_out), raw_nt.name, nt_out, 1, 0, compress)
     
     avg = sum(alignment_times) / len(alignment_times) if alignment_times else 0
     # print(gene_name, f"Done! took {time() - gene_start:.2f} seconds", f"Alignment time: {sum(alignment_times):.2f}", f"Average alignment time: {avg:.2f}", f"Total alignments: {len(alignment_times)}")
@@ -1063,7 +1065,7 @@ def log_excised_consensus(
 def get_args(args, top_path, genes, head_to_seq, gene_introns, aa_input_path, nt_input_path, output_folder, compress, no_dupes, original_coords, cluster_max_distance):
     for gene in genes:
         this_headers = []
-        for header, _ in parseFasta(str(Path(aa_input_path, gene))):
+        for header, _ in parse_fasta(str(Path(aa_input_path, gene))):
             if header.endswith("."):
                 continue
             this_headers.extend(

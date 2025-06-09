@@ -3,18 +3,11 @@ import os
 from shutil import rmtree
 from wrap_rocks import RocksDB
 from sapphyre import recover
+from .__main__ import is_genome_by_flag
 from . import blosum, splice, hmmfilter, internal, cluster_consensus, read_assembly
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import printv
+from .utils.core import printv
 
-
-def get_genome(folder):
-    rocks_db_path = os.path.join(folder, "rocksdb", "sequences", "nt")
-    rocksdb_db = RocksDB(str(rocks_db_path))
-    is_genome = rocksdb_db.get("get:isgenome")
-    is_genome = is_genome == "True"
-    del rocksdb_db
-    return is_genome
 
 def main(argsobj):
     timer = TimeKeeper(KeeperMode.DIRECT)
@@ -32,7 +25,7 @@ def main(argsobj):
         this_args["INPUT"] = folder
         this_args = argparse.Namespace(**this_args)
         
-        is_genome = get_genome(folder)
+        is_genome = is_genome_by_flag(folder)
         
         if argsobj.gene_finding_mode == "prokka":
             return True

@@ -24,7 +24,8 @@ from sapphyre_tools import (
 from wrap_rocks import RocksDB
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import iter_queue, parseFasta, printv, writeFasta
+from .utils.core import iter_queue, printv
+from .utils.parsers import parse_fasta, write_fasta
 
 MainArgs = namedtuple(
     "MainArgs",
@@ -152,7 +153,7 @@ def folder_check(output_target_path: str) -> None:
     makedirs(output_nt_path, exist_ok=True)
 
 
-def parse_fasta(fasta_path: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+def parse_fasta_file(fasta_path: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Parses fasta file into header and sequences.
 
     Args:
@@ -168,7 +169,7 @@ def parse_fasta(fasta_path: str) -> tuple[list[tuple[str, str]], list[tuple[str,
     candidates = []
     end_of_references = False
 
-    for header, sequence in parseFasta(fasta_path):
+    for header, sequence in parse_fasta(fasta_path):
         if end_of_references:
             candidates.append((header, sequence))
             continue
@@ -1177,8 +1178,7 @@ class Flexcull:
         this_gene = aa_file.split(".")[0]
 
         printv(f"Doing: {this_gene}", self.verbosity, 2)
-
-        references, candidates = parse_fasta(gene_path)
+        references, candidates = parse_fasta_file(gene_path)
 
         # references, filtered_refs, total_median, allowable, iqr = cull_reference_outliers(references, self.debug)
         culled_references = []
@@ -1392,13 +1392,13 @@ class Flexcull:
 
             # If sequences still present after column cull and gap cull, output
             if len(aa_out) != len(references):
-                writeFasta(aa_out_path, aa_out, self.compress)
+                write_fasta(aa_out_path, aa_out, self.compress)
 
                 nt_file_name = aa_file.replace(".aa.", ".nt.")
                 gene_path = path.join(self.nt_input, nt_file_name)
 
-                references, candidates = parse_fasta(gene_path)
-
+                references, candidates = parse_fasta_file(gene_path)
+                
                 # Align culls to NT
                 nt_out_path = path.join(self.output, "nt", nt_file_name.rstrip(".gz"))
                 nt_out = references.copy()
@@ -1446,7 +1446,7 @@ class Flexcull:
                 # Align order
                 out_nt = align_to_aa_order(out_nt, aa_out)
 
-                writeFasta(nt_out_path, out_nt, self.compress)
+                write_fasta(nt_out_path, out_nt, self.compress)
 
         return log, culled_references, codon_log
 
@@ -1458,8 +1458,8 @@ def do_folder(folder, args: MainArgs, non_coding_gene: set):
         aa_path = path.join(folder, "coverage", "pass", "aa")
         nt_path = path.join(folder, "coverage", "pass", "nt")
     else:
-        aa_path = path.join(folder, "align")
-        nt_path = path.join(folder, "nt_aligned")
+        aa_path = path.join(folder, "align", "aa")
+        nt_path = path.join(folder, "align", "nt")
     
     output_path = path.join(folder, args.output)
     if not path.exists(aa_path) or not path.exists(nt_path):

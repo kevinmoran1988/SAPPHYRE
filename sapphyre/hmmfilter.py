@@ -18,7 +18,8 @@ from sapphyre_tools import (
 from wrap_rocks import RocksDB
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv, writeFasta
+from .utils.parsers import parse_fasta, write_fasta
+from .utils.core import printv
 
 
 class HmmfilterArgs(Struct):
@@ -387,7 +388,7 @@ def process_batch(
         nt_in = path.join(batch_args.nt_input_path, input_gene)
         aa_in = path.join(batch_args.aa_input_path, input_gene.replace(".nt.", ".aa."))
 
-        aa_sequences = parseFasta(aa_in)
+        aa_sequences = parse_fasta(aa_in)
 
         aa_output = []
         
@@ -492,7 +493,7 @@ def process_batch(
         # Align kicks to the NT
         nt_sequences = [
             (header, sequence)
-            for header, sequence in parseFasta(nt_in)
+            for header, sequence in parse_fasta(nt_in)
             if header not in kicked_headers
         ]
 
@@ -503,8 +504,8 @@ def process_batch(
                 break
 
         if aa_has_candidate:
-            writeFasta(aa_out, aa_output, batch_args.compress)
-            writeFasta(nt_out, nt_sequences, batch_args.compress)
+            write_fasta(aa_out, aa_output, batch_args.compress)
+            write_fasta(nt_out, nt_sequences, batch_args.compress)
 
 
     return (

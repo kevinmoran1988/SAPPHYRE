@@ -21,7 +21,7 @@ import numpy as np
 import pyfamsa
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import gettempdir, parseFasta, printv, writeFasta
+from .utils import get_temp_dir, parseFasta, printv, writeFasta
 
 
 alnArgs = namedtuple(
@@ -1121,7 +1121,7 @@ def aln_function(
             msa = aligner.align(pyfamsa_sequences)
             realigned_sequences = {sequence.id.decode(): sequence.sequence.decode() for sequence in msa}
         else:
-            with NamedTemporaryFile(dir=gettempdir()) as temp, NamedTemporaryFile(dir=gettempdir()) as final_file:
+            with NamedTemporaryFile(dir=get_temp_dir()) as temp, NamedTemporaryFile(dir=get_temp_dir()) as final_file:
                 writeFasta(temp.name, [(rec.header, rec.seq.replace("-","")) for rec in passed], False)
 
                 if this_args.align_method == "clustal":
@@ -1233,7 +1233,7 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
 
         temp_file = None
         if raw_file.endswith(".gz"):
-            with NamedTemporaryFile(dir=gettempdir(), delete=False) as temp_file:
+            with NamedTemporaryFile(dir=get_temp_dir(), delete=False) as temp_file:
                 with isal_gzip.open(raw_file, 'rb') as f_in, open(temp_file.name, 'wb') as f_out:
                     copyfileobj(f_in, f_out)
                 file = temp_file.name

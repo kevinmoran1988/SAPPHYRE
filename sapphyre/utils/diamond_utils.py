@@ -13,7 +13,7 @@ from numpy import float32, float64, int16, int8, uint32, where
 from isal import igzip as isal_gzip
 
 from .common import delete_empty_columns
-from .core import gettempdir
+from .core import get_temp_dir
 from .parsers import parse_fasta, write_fasta
 
 class Hit(Struct, frozen=True):
@@ -229,7 +229,7 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
 
         recs = [(sequence.id.decode(), sequence.sequence.decode()) for sequence in msa]
     else:
-        with NamedTemporaryFile(dir=gettempdir(), prefix=f"{gene}_") as tmp_prealign, NamedTemporaryFile(dir=gettempdir(), prefix=f"{gene}_") as tmp_result:
+        with NamedTemporaryFile(dir=get_temp_dir(), prefix=f"{gene}_") as tmp_prealign, NamedTemporaryFile(dir=get_temp_dir(), prefix=f"{gene}_") as tmp_result:
             tmp_prealign.write("\n".join([f">{i}\n{j}" for i, j in out]).encode())
             tmp_prealign.flush()
 

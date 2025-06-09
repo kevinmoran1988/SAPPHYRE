@@ -23,7 +23,7 @@ from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
 from ..utils.diamond_utils import ReporterHit
 from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.core import gettempdir, iter_queue, printv
+from ..utils.core import get_temp_dir, iter_queue, printv
 from ..utils.reporter_utils import *
 from ..utils.parsers import parse_fasta, write_fasta
 from Bio.Seq import Seq
@@ -258,7 +258,7 @@ def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
         # this_aa, ref_seq = result.traceback.query, result.traceback.ref
         to_remove_final = set() 
         for alignment_method in ["clustalo", "mafft"]:
-            with NamedTemporaryFile("w", dir=gettempdir()) as in_file,  NamedTemporaryFile("w", dir=gettempdir()) as out_file:
+            with NamedTemporaryFile("w", dir=get_temp_dir()) as in_file,  NamedTemporaryFile("w", dir=get_temp_dir()) as out_file:
                 in_file.write(f">hit\n{hit.aa_sequence}\n>query\n{ref_seq}\n")
                 in_file.flush()
                 

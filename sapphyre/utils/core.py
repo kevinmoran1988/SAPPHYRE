@@ -11,7 +11,7 @@ def printv(msg, verbosity, reqverb=1) -> None:
         print(msg)
     # Future logging functionality can be added here
 
-def gettempdir():
+def get_temp_dir():
     if path.exists("/run/shm"):
         return "/run/shm"
     if path.exists("/dev/shm"):

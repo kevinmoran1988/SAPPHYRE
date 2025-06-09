@@ -5,7 +5,7 @@ from os import listdir, makedirs, path
 from shutil import rmtree
 from ..utils.common import delete_empty_columns
 from xxhash import xxh3_64
-from ..utils.core import gettempdir, iter_queue, printv
+from ..utils.core import get_temp_dir, iter_queue, printv
 from ..utils.parsers import parse_fasta, write_fasta
 from . import addfrags, clustalo, cluster_profile_align, codon_map_nt, famsa, mafft
 from sapphyre_tools import find_index_pair
@@ -281,7 +281,7 @@ def main(args, is_genome):
         nt_result_path=nt_result_path,
         reference_input=reference_input,
         aligner_threads=aligner_threads,
-        tmpdir=gettempdir(),
+        tmpdir=get_temp_dir(),
         compress=args.compress,
         verbose=args.verbose,
         table=args.table,

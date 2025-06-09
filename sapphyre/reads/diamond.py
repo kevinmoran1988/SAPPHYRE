@@ -13,7 +13,7 @@ from sapphyre_tools import bio_revcomp, get_overlap
 
 from wrap_rocks import RocksDB
 from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.core import printv, gettempdir
+from ..utils.core import printv, get_temp_dir
 from ..utils.diamond_utils import *
 
 
@@ -337,7 +337,7 @@ def main(args: Namespace) -> bool:
                 print(e)
 
     if df is None or stat(out_path).st_size == 0:
-        with TemporaryDirectory(dir=gettempdir()) as dir, NamedTemporaryFile(
+        with TemporaryDirectory(dir=get_temp_dir()) as dir, NamedTemporaryFile(
             dir=dir,
         ) as input_file:
             for i in recipe:
