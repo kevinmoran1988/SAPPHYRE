@@ -13,6 +13,7 @@ from sapphyre_tools import find_index_pair
 class Aligner:
     def __init__(
         self,
+        is_genome,
         reference_align_method,
         candidate_align_method,
         aa_path,
@@ -43,7 +44,7 @@ class Aligner:
         self.jobs_queue = None
         self.results_queue = None
         
-        self.is_genome = True
+        self.is_genome = is_genome
         
         self.compress = compress
         self.tmpdir = tmpdir
@@ -275,6 +276,7 @@ def main(args, is_genome, is_second_run):
         processes = available_processes
     
     aligner = Aligner(
+        is_genome=is_genome,
         reference_align_method=reference_align_method,
         candidate_align_method=candidate_align_method,
         aa_path=aa_path,
