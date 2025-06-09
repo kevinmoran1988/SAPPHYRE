@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from itertools import combinations
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
-from os import mkdir, path, listdir
+from os import makedirs, mkdir, path, listdir
 from shutil import rmtree
 from statistics import median
 from typing import Any
@@ -641,8 +641,8 @@ def do_folder(input_folder, args):
     if path.exists(nt_gene_output):
         rmtree(nt_gene_output)
 
-    mkdir(aa_gene_output)
-    mkdir(nt_gene_output)
+    makedirs(aa_gene_output)
+    makedirs(nt_gene_output)
 
     gff_consecutive_genes = defaultdict(dict)
     expected_gff_path = path.join(input_folder, "coords", args.orthoset+"_coords.gff")

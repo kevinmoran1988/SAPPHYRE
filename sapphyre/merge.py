@@ -149,8 +149,8 @@ def directory_check(target_output_path) -> str:
     nt_merged_path = path.join(target_output_path, "merge", "nt")
     rmtree(aa_merged_path, ignore_errors=True)
     rmtree(nt_merged_path, ignore_errors=True)
-    mkdir(aa_merged_path)
-    mkdir(nt_merged_path)
+    makedirs(aa_merged_path)
+    makedirs(nt_merged_path)
     if not tmp_path:
         tmp_path = path.join(target_output_path, "tmp")
         makedirs(tmp_path, exist_ok=True)
