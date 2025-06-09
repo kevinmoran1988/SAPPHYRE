@@ -76,7 +76,6 @@ class Aligner:
                 continue
             if header in original_headers:
                 header = original_headers[header]
-                references.append((header, seq))
             else:
                 # Not a reference or original header
                 continue
