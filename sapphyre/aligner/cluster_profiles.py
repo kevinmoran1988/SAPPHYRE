@@ -6,7 +6,7 @@ from typing import List, Dict, Tuple
 from math import ceil
 
 from psutil import Process
-from ..utils.parsers import write_fasta, parse_fasta
+from ..utils.parsers import write_fasta
 from sapphyre_tools import sigclust  # or wherever sigclust is defined
 
 
@@ -51,7 +51,6 @@ def _split_large_clusters(
 def generate_clusters(
     sequences: List[Tuple[str, str]],
     tmpdir: str,
-    debug: bool = False,
     approx_identity: float = 87.5,
     minimum_member_coverage: float = 75.0,
     subcluster_threshold: int = 1000,

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from itertools import combinations
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import mkdir, path, remove, makedirs
@@ -634,7 +633,7 @@ class Blosum:
         self.jobs_queue = None
         self.results_queue = None
 
-    def process_threaded(self, index):
+    def process_threaded(self, _):
         while True:
             queue_entry = self.jobs_queue.get()
             if queue_entry is None:

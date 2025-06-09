@@ -8,10 +8,9 @@ from collections import Counter, defaultdict
 from itertools import combinations
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
-from os import makedirs, mkdir, path, listdir
+from os import makedirs, path, listdir
 from shutil import rmtree
 from statistics import median
-from typing import Any
 
 from msgspec import Struct, json
 from sapphyre_tools import find_index_pair, get_overlap
@@ -340,10 +339,6 @@ class Consensus_merge:
             aa_subset = [node for node in aa_candidates if (cluster_set is None or node.node in cluster_set)]
             aa_subset.sort(key=lambda x: x.start)
             
-            lowest_start = None
-            highest_end = None
-            alignment_length = len(aa_subset[0].sequence)
-
             if self.is_gfm:
                 aa_overlap_groups = [aa_subset]
             else:

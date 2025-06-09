@@ -21,11 +21,6 @@ class cluster_rec:
 
 def determine_direction(start, end, current_start, current_end, current_direction):
     this_direction = None
-    overlap = get_overlap(start, end, current_start, current_end, 1)
-    amount = overlap[1] - overlap[0] if overlap else 0
-    # if amount == min(end - start, current_end - current_start):
-    #     this_direction =  current_direction
-    # else:
     middle = (start + end) / 2
     current_middle = (current_start + current_end) / 2
     
@@ -101,7 +96,7 @@ def cluster_ids(ids, max_id_distance, max_gap, ref_coords, median_ref_length, re
     positive_ids = sorted([id for id in ids if id.strand == "+"], key=lambda x: (x.get_first_id(), x.start))
     for ids in [negative_ids, positive_ids]:
         current_cluster = None
-        for x, rec in enumerate(ids):
+        for rec in ids:
             if current_cluster is None:
                 current_cluster = [rec]
                 current_indices = set(rec.get_ids)
@@ -131,12 +126,7 @@ def cluster_ids(ids, max_id_distance, max_gap, ref_coords, median_ref_length, re
                             passed_direction = current_direction
                         
                         elif cluster_overlap:
-                            cluster_pos_distance = min(
-                                abs(rec.start - current_rec.start), 
-                                abs(rec.start - current_rec.end), 
-                                abs(rec.end - current_rec.start), 
-                                abs(rec.end - current_rec.end)
-                            )
+    
                             if "_A" in rec.node or "_B" in rec.node:
                                 passed_direction = current_direction
                                 passed = True

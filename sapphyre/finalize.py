@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 from shutil import rmtree
 from sapphyre_tools import find_index_pair
-import pandas as pd
 from openpyxl import Workbook
 from openpyxl.styles import PatternFill
 
@@ -248,7 +247,6 @@ def convert_gaps(aa_content, nt_content, internal_char):
     out_nt = []
     coords = {}
     
-    kicks = set()
     for header, sequence in aa_content:
         start, end = find_index_pair(sequence, "-")
         coords[header] = start * 3, end * 3

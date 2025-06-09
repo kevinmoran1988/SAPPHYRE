@@ -1,21 +1,11 @@
 from .core import printv
-from decimal import Decimal
-from time import time
 from isal import igzip
-from itertools import combinations
-import math
-import uuid
-import warnings
-import subprocess
-from collections import Counter, defaultdict
-from shutil import rmtree
-from tempfile import NamedTemporaryFile
-from os import path, remove, system
-from multiprocessing import Manager, Pool
+from collections import defaultdict
+from os import path, remove
 from isal import igzip
 from wrap_rocks import RocksDB
-from msgspec import Struct, json
-from sapphyre_tools import bio_revcomp, get_overlap
+from msgspec import Struct
+from sapphyre_tools import get_overlap
 
 
 class HmmHit(Struct):

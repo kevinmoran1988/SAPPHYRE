@@ -9,7 +9,7 @@ from msgspec import Struct
 from pandas import DataFrame, read_csv
 from pyfamsa import Aligner, Sequence
 from sapphyre_tools import get_overlap
-from numpy import float32, float64, int16, int8, uint32, where
+from numpy import float32, float64, int16, int8, uint32
 from isal import igzip as isal_gzip
 
 from .common import delete_empty_columns
@@ -143,7 +143,6 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
         return gene, []
         
     source = sorted(parse_fasta(gene_path, True))
-    present_target = False
     top_chosen = []
     header_set = set()
     ref_to_seq = defaultdict(list)

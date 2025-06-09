@@ -1,7 +1,6 @@
 import argparse
 import os
 from shutil import rmtree
-from wrap_rocks import RocksDB
 from sapphyre import recover
 from .__main__ import is_genome_by_flag
 from . import blosum, splice, hmmfilter, internal, cluster_consensus, read_assembly

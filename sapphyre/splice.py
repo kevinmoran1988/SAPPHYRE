@@ -6,7 +6,7 @@ from pathlib import Path
 from shutil import move
 import copy
 from statistics import median
-from msgspec import Struct, json
+from msgspec import Struct
 from sapphyre_tools import (
     convert_consensus,
     dumb_consensus,
@@ -16,8 +16,7 @@ from sapphyre_tools import (
     is_same_kmer,
     constrained_distance,
 )
-from .utils.directional_cluster import cluster_ids, within_distance, node_to_ids, quick_rec
-from wrap_rocks import RocksDB
+from .utils.directional_cluster import cluster_ids, quick_rec
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
@@ -446,7 +445,7 @@ def calculate_split(node_a: str, node_b: str, overlapping_coords: tuple, ref_con
     return highest_scoring_pos
 
 
-def do_trim(aa_nodes, get_parent_id, cluster_sets, x_positions, ref_consensus, kicked_headers, excise_trim_consensus, no_dupes):
+def do_trim(aa_nodes, cluster_sets, x_positions, ref_consensus, kicked_headers, excise_trim_consensus, no_dupes):
     for cluster_set in cluster_sets:
         
         sub_aa_nodes = [node for node in aa_nodes if node.header not in kicked_headers and node.header.split("|")[3] in cluster_set]
@@ -717,8 +716,6 @@ def log_excised_consensus(
     ref_avg_len = sum(ref_lens) / len(ref_lens)
     kicked_headers = set()
 
-    get_id = lambda header: header.split("|")[3].replace("NODE_","")
-    get_parent_id = lambda header: int(header.split("|")[3].split("&&")[0].split("_")[1])
     ids = []
     for node in aa_nodes:
         if node.header not in kicked_headers:
@@ -915,7 +912,7 @@ def log_excised_consensus(
         if recursion_max <= 0:
             break
 
-    do_trim(aa_nodes, get_parent_id, cluster_sets, x_positions, ref_consensus, kicked_headers, excise_trim_consensus, no_dupes)
+    do_trim(aa_nodes, cluster_sets, x_positions, ref_consensus, kicked_headers, excise_trim_consensus, no_dupes)
 
     if had_region:
         after_data = []

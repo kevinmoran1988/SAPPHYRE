@@ -1,5 +1,3 @@
-from os import path
-
 from pyfamsa import Aligner, Sequence
 
 class FamsaAligner:

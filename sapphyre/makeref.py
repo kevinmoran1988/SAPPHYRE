@@ -2,7 +2,7 @@ import re
 import os
 import sqlite3
 from collections import Counter, defaultdict, namedtuple
-from itertools import combinations, count
+from itertools import combinations
 from math import ceil, floor
 from multiprocessing.pool import Pool
 from pathlib import Path
@@ -415,11 +415,10 @@ def raw_function(gene, sequences, raw_path, raw_nt_path, verbosity, compress):
     if not raw_nt_fa_file.exists():
         write_fasta(raw_nt_fa_file, [i.seq_with_regen_data(True) for i in sequences], compress)
 
-def mine_aln(subset, genes, aligned_sequence_dict, dupes_in_genes, taxon_set, kick_genes_percent):
+def mine_aln(subset, genes, aligned_sequence_dict, dupes_in_genes):
     """
     Attempt at speeding up aln write to memory
     """
-    raw_seqs = subset.get_gene_dict(True)
     genes_to_kick = []
     for gene in genes:
         dupe_headers = dupes_in_genes.get(gene)
@@ -427,15 +426,6 @@ def mine_aln(subset, genes, aligned_sequence_dict, dupes_in_genes, taxon_set, ki
         
         if dupe_headers:
             subset.kick_dupes(dupe_headers)
-        
-        aligned_headers = {seq.header for seq in sequences}
-        # raw_seqs_in_gene = [seq for seq in raw_seqs.get(gene, []) if seq.header in aligned_headers]
-        # raw_taxon_set = {seq.taxon for seq in raw_seqs_in_gene}
-        # print(len(raw_taxon_set) / len(taxon_set) < kick_genes_percent,len(raw_taxon_set), len(taxon_set) , kick_genes_percent)
-        # if len(raw_taxon_set) / len(taxon_set) < kick_genes_percent:
-        #     genes_to_kick.append(gene)
-        #     continue
-        
         
         subset.aligned_sequences[gene] = sequences
         
@@ -690,9 +680,7 @@ def short_seq_check(records: list, min_aa: int) -> tuple[list, list]:
 
 
 def filter_deviation(
-        records: list, repeats: int,
-        distance_exponent=2.0, iqr_coefficient=1.0,
-        floor=0.03, min_aa=0
+        records: list, repeats: int, iqr_coefficient=1.0, floor=0.03, min_aa=0
                      ) -> tuple:
     has_changed = True
     failed = []

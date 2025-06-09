@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from multiprocessing.pool import Pool
-from os import makedirs, mkdir, path, remove
+from os import makedirs, path, remove
 from pathlib import Path
 from shutil import rmtree
 from typing import Literal
@@ -149,6 +149,7 @@ def directory_check(target_output_path) -> str:
     nt_merged_path = path.join(target_output_path, "merge", "nt")
     rmtree(aa_merged_path, ignore_errors=True)
     rmtree(nt_merged_path, ignore_errors=True)
+    
     makedirs(aa_merged_path)
     makedirs(nt_merged_path)
     if not tmp_path:
