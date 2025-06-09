@@ -7,7 +7,8 @@ from multiprocessing.pool import Pool
 from pathlib import Path
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv, writeFasta
+from .utils.parsers import parse_fasta, write_fasta
+from .utils.core import printv
 
 
 def delete_all_files(path: str) -> None:
@@ -21,7 +22,7 @@ def parse_gene(path):
     this_refs = {}
     already_grabbed_references = set()
     taxon_to_target = defaultdict(list)
-    for header, sequence in parseFasta(str(path), True):
+    for header, sequence in parse_fasta(str(path), True):
         if header.endswith("."):
             fields = header.split("|")
             if fields[2] not in already_grabbed_references:
@@ -36,7 +37,7 @@ def parse_gene(path):
 def write_gene(path, gene_sequences, extension, compress):
     for gene, sequences in gene_sequences:
         gene_out = Path(path, gene + extension)
-        writeFasta(gene_out, sequences, compress)
+        write_fasta(gene_out, sequences, compress)
 
 def main(args):
     main_keeper = TimeKeeper(KeeperMode.DIRECT)

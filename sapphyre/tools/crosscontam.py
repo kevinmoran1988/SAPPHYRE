@@ -6,7 +6,7 @@ import subprocess
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Counter
 from openpyxl import load_workbook
-from ..utils import parseFasta, writeFasta
+from ..utils.parsers import parse_fasta, write_fasta
 
 
 def filter_gene(gene_file, blast_db_path, full_data, nt_raw_input, nt_input, aa_input, aa_align_input, nt_align_input, nt_output, aa_output, compress):
@@ -26,13 +26,13 @@ def filter_gene(gene_file, blast_db_path, full_data, nt_raw_input, nt_input, aa_
         original_seq_names = {}
 
         # Read gene file
-        for i, (header, seq) in enumerate(parseFasta(gene_path)):
+        for i, (header, seq) in enumerate(parse_fasta(gene_path)):
             sequences[str(i)] = seq
             original_seq_names[str(i)] = header
 
         if not os.path.exists(blast_path) or os.path.getsize(blast_path) == 0:
             # Write temporary sequences
-            writeFasta(tmp_seqs.name, sequences.items())
+            write_fasta(tmp_seqs.name, sequences.items())
 
             # Run makeblastdb and blastn commands
             makeblastdb_command = [
@@ -94,13 +94,13 @@ def filter_gene(gene_file, blast_db_path, full_data, nt_raw_input, nt_input, aa_
     # Write filtered NT output
     nt_out_path = os.path.join(nt_output, gene_file)
     nt_final_path = os.path.join(nt_align_input, gene_file) if os.path.exists(os.path.join(nt_align_input, gene_file)) else os.path.join(nt_input, gene_file)
-    writeFasta(nt_out_path, [(header, seq) for header, seq in parseFasta(nt_final_path) if header not in to_kick], compress)
+    write_fasta(nt_out_path, [(header, seq) for header, seq in parse_fasta(nt_final_path) if header not in to_kick], compress)
 
     # Write filtered AA output
     aa_gene_file = gene_file.replace(".nt.", ".aa.")
     aa_out_path = os.path.join(aa_output, aa_gene_file)
     aa_in_path = os.path.join(aa_align_input, aa_gene_file) if os.path.exists(os.path.join(aa_align_input, aa_gene_file)) else os.path.join(aa_input, aa_gene_file)
-    writeFasta(aa_out_path, [(header, seq) for header, seq in parseFasta(aa_in_path) if header not in to_kick], compress)
+    write_fasta(aa_out_path, [(header, seq) for header, seq in parse_fasta(aa_in_path) if header not in to_kick], compress)
 
     return filtered_results, taxa_kicks, kick_stats
 
@@ -129,8 +129,8 @@ def main(args):
         aa_input = os.path.join(input_folder, "aa")
         nt_input = os.path.join(input_folder, "nt")
         
-        align_input = os.path.join(input_folder, "align")
-        nt_align_input = os.path.join(input_folder, "nt_aligned")
+        align_input = os.path.join(input_folder, "align", "aa")
+        nt_align_input = os.path.join(input_folder, "align", "nt")
 
         nt_output = os.path.join(input_folder, "nt_blasted")
         aa_output = os.path.join(input_folder, "aa_blasted")

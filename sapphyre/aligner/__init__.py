@@ -215,13 +215,16 @@ class Aligner:
         )
 
 
-def main(args, is_genome):
+def main(args, is_genome, is_second_run):
     input_folder = args.INPUT
     reference_align_method = args.ref_align_method
     candidate_align_method = args.candidate_align_method
     
     if args.gene_finding_mode in {"prokka", "multi", "exonfinder"}:
         candidate_align_method = "frags"
+    
+    if is_second_run:
+        reference_align_method = "mafft"
     
     orthoset_input = args.orthoset_input
     chosen_orthoset = args.orthoset

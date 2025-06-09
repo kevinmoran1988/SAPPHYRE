@@ -18,7 +18,8 @@ from sapphyre_tools import find_index_pair, get_overlap
 from wrap_rocks import RocksDB
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv, writeFasta
+from .utils.parsers import parse_fasta, write_fasta
+from .utils.core import printv
 
 
 def make_nt_name(x):
@@ -36,13 +37,13 @@ def make_seq_dict(sequences: list) -> dict:
     return seq_dict, cursor_dict
 
 
-def parse_fasta(gene_path: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+def parse_fasta_file(gene_path: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Returns references from raw fasta text input."""
     references: list[tuple[str, str]] = []
     candidates: list[tuple[str, str]] = []
     end_of_references = False
     try:
-        for header, sequence in parseFasta(gene_path):
+        for header, sequence in parse_fasta(gene_path):
             if end_of_references is False:
                 # the reference header identifier is present in the header
                 if header[-1] == ".":
@@ -231,7 +232,7 @@ def do_protein(
     second_run,
     aa_order_feed = {},
 ):
-    references, candidates = parse_fasta(gene_path)
+    references, candidates = parse_fasta_file(gene_path)
 
     gene_out = []
 
@@ -688,8 +689,8 @@ def do_gene(
         if ignore_overlap_chunks:
             aa_data.sort(key=lambda x: x[0].split("|")[2])
             nt_data.sort(key=lambda x: x[0].split("|")[2])
-        writeFasta(aa_path, aa_data, compress)
-        writeFasta(nt_path, nt_data, compress)
+        write_fasta(aa_path, aa_data, compress)
+        write_fasta(nt_path, nt_data, compress)
 
 
 def do_folder(folder: Path, args):
@@ -710,8 +711,8 @@ def do_folder(folder: Path, args):
         aa_input = Path(str(folder), "aa_blasted")
         nt_input = Path(str(folder), "nt_blasted")
         if not aa_input.exists() or not nt_input.exists():
-            aa_input = Path(str(folder), "align")
-            nt_input = Path(str(folder), "nt_aligned")
+            aa_input = Path(str(folder), "align", "aa")
+            nt_input = Path(str(folder), "align", "nt")
     else:
         input_path = None
         for subfolder in ["internal", "excise", "clusters", "hmmfilter", "blosum"]:

@@ -18,7 +18,9 @@ import requests
 from bs4 import BeautifulSoup
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import parseFasta, printv, writeFasta
+from .utils.parsers import parse_fasta, write_fasta
+from .utils.core import printv
+
 STOPCODON = "*"
 AA_REPLACE = "X"
 NT_REPLACE = "N"
@@ -282,14 +284,14 @@ def kick_ambigs(aa_content, nt_content, kick_ambiguities):
 def clean_gene(gene_config: GeneConfig):
     printv(f"Doing: {gene_config.gene}", gene_config.verbose, 2)
     if not gene_config.no_references:
-        aa_content = parseFasta(str(gene_config.aa_file))
-        nt_content = parseFasta(str(gene_config.nt_file))
+        aa_content = parse_fasta(str(gene_config.aa_file))
+        nt_content = parse_fasta(str(gene_config.nt_file))
     else:
         aa_content = [
-            pair for pair in parseFasta(str(gene_config.aa_file)) if not pair[0].endswith(".")
+            pair for pair in parse_fasta(str(gene_config.aa_file)) if not pair[0].endswith(".")
         ]
         nt_content = [
-            pair for pair in parseFasta(str(gene_config.nt_file)) if not pair[0].endswith(".")
+            pair for pair in parse_fasta(str(gene_config.nt_file)) if not pair[0].endswith(".")
         ]
 
     if gene_config.stopcodon:
@@ -404,8 +406,8 @@ def clean_gene(gene_config: GeneConfig):
         nt_content = taxon_only(nt_content)
 
     if nt_content:
-        writeFasta(aa_path, aa_content, gene_config.compress)
-        writeFasta(nt_path, nt_content, gene_config.compress)
+        write_fasta(aa_path, aa_content, gene_config.compress)
+        write_fasta(nt_path, nt_content, gene_config.compress)
 
     path_to = (aa_path, nt_path)
 
@@ -619,7 +621,7 @@ def process_folder(args, input_path):
         id_counter = defaultdict(dict)
         for aa_file in aa_folder.glob("*.fa*"):
             gene = aa_file.name.split(".")[0]
-            for header, _ in parseFasta(str(aa_file)):
+            for header, _ in parse_fasta(str(aa_file)):
                 if prefix:
                     id = header.split("|")[2]+"_"+gene # Include gene
                 else:

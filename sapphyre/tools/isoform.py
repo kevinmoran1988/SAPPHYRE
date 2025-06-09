@@ -4,7 +4,7 @@ import json
 import os
 import subprocess
 from tempfile import NamedTemporaryFile
-from ..utils import parseFasta, writeFasta
+from ..utils.parsers import parse_fasta, write_fasta
 from Bio.Seq import Seq
 from xxhash import xxh3_64
 from multiprocessing import Pool
@@ -34,7 +34,7 @@ def worker(
     replacements = []
     insertions = []
     log = []
-    for i, (header, seq) in enumerate(parseFasta(fasta_file, True)):
+    for i, (header, seq) in enumerate(parse_fasta(fasta_file, True)):
         og_hashes[xxh3_64(seq).hexdigest()] = header
         
         description, data = header.split(" ", 1)
@@ -66,7 +66,7 @@ def worker(
             for header, _ in out_sequences+sequences:
                 short_to_full[header[:128]] = header
         
-            writeFasta(raw_fa_file.name, out_sequences+sequences)
+            write_fasta(raw_fa_file.name, out_sequences+sequences)
             if align_method == "clustal":
                 subprocess.run(
                     ["clustalo", "-i", raw_fa_file.name, "-o", aln_file.name, "--threads=1", "--force"]
@@ -76,7 +76,7 @@ def worker(
                     ["mafft", "--thread", "1", "--quiet", "--anysymbol", "--legacygappenalty", raw_fa_file.name],
                     stdout=aln_file
                 )
-            aligned_sequences = [(short_to_full[header[:128]], sequence) for header, sequence in parseFasta(aln_file.name, True)]
+            aligned_sequences = [(short_to_full[header[:128]], sequence) for header, sequence in parse_fasta(aln_file.name, True)]
 
     this_consensus = defaultdict(list)
     for header, sequence in aligned_sequences:
@@ -128,7 +128,7 @@ def worker(
     with NamedTemporaryFile(mode="w") as raw_fa_file, NamedTemporaryFile(mode="w") as aln_file:
         for header, _ in out_sequences:
             short_to_full[header[:128]] = header
-        writeFasta(raw_fa_file.name, out_sequences)
+        write_fasta(raw_fa_file.name, out_sequences)
         if align_method == "clustal":
             subprocess.run(
                 ["clustalo", "-i", raw_fa_file.name, "-o", aln_file.name, "--threads=1", "--force"]
@@ -139,9 +139,9 @@ def worker(
                 stdout=aln_file
             )
         out = []
-        for header, sequence in parseFasta(aln_file.name, True):
+        for header, sequence in parse_fasta(aln_file.name, True):
             out.append((short_to_full[header[:128]], sequence))
-        writeFasta(out_path, out)
+        write_fasta(out_path, out)
 
     return log
 

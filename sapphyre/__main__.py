@@ -1262,7 +1262,8 @@ def subcmd_wrap_final(sp):
 
 
 def wrap_final(argsobj):
-    from . import align, combine, merge
+    from . import combine, merge
+    from . import aligner
 
     print("Triggering Combine")
     if not combine.main(argsobj):
@@ -1273,10 +1274,11 @@ def wrap_final(argsobj):
     current_args["INPUT"] = [argsobj.output_directory]
     next_args = argparse.Namespace(**current_args)
 
-    print("Triggering Align.")
-    if not align.main(next_args):
-        print()
-        print(argsobj.formathelp())
+    for this_args, _ in iterate_args_per_input(next_args):
+        print("Triggering Align.")
+        if not aligner.main(this_args, False, True):
+            print()
+            print(argsobj.formathelp())
 
     if argsobj.gene_finding_mode == "normal":
         print("Triggering Merge.")

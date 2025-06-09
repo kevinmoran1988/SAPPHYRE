@@ -18,8 +18,8 @@ from Bio import BiopythonWarning
 from .utils.directional_cluster import cluster_ids, node_to_ids, quick_rec
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import get_temp_dir, parseFasta, printv, writeFasta
-
+from .utils.parsers import parse_fasta, write_fasta
+from .utils.core import printv, get_temp_dir
 class NODE(Struct):
     header: str
     frame: int
@@ -576,7 +576,7 @@ def reverse_pwm_splice(aa_nodes, cluster_sets, ref_consensus, head_to_seq, log_o
 def do_genes(genes, input_aa, input_nt, seq_source, out_aa_path, out_nt_path, verbosity, compress):
     warnings.filterwarnings("ignore", category=BiopythonWarning)
     batch_result = []
-    head_to_seq = {int(head): seq for head, seq in parseFasta(seq_source)}
+    head_to_seq = {int(head): seq for head, seq in parse_fasta(seq_source)}
     for gene in genes:
         printv(gene, verbosity, 2)
         batch_result.extend(do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, compress))
@@ -593,7 +593,7 @@ def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, com
     raw_nt = []
     ref_count = 0
     ref_lengths = []
-    for header, seq in parseFasta(path.join(input_aa, gene)):
+    for header, seq in parse_fasta(path.join(input_aa, gene)):
         raw_aa.append((header, seq))
         if header.endswith('.'):
             ref_count += 1
@@ -617,7 +617,7 @@ def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, com
     ref_median_end = ceil(median(ref_ends))
         
     nt_sequences = {}
-    for header, seq in parseFasta(path.join(input_nt, gene.replace(".aa.", ".nt."))):
+    for header, seq in parse_fasta(path.join(input_nt, gene.replace(".aa.", ".nt."))):
         nt_sequences[header] = seq
         raw_nt.append((header, seq))
         
@@ -653,8 +653,8 @@ def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, com
     
     nt_seqs = [(header, nt_sequences[header]) for header in aa_header_order]
 
-    writeFasta(path.join(out_aa_path, gene), aa_references+aa_candidates, compress)
-    writeFasta(path.join(out_nt_path, gene.replace(".aa.", ".nt.")), nt_seqs, compress)
+    write_fasta(path.join(out_aa_path, gene), aa_references+aa_candidates, compress)
+    write_fasta(path.join(out_nt_path, gene.replace(".aa.", ".nt.")), nt_seqs, compress)
                     
     return log_output    
                         
@@ -688,7 +688,7 @@ def do_folder(folder, args):
     makedirs(out_nt_path, exist_ok=True)
     
     head_to_seq_source = NamedTemporaryFile(dir=get_temp_dir(), prefix="seqs_")
-    writeFasta(head_to_seq_source.name, head_to_seq.items())
+    write_fasta(head_to_seq_source.name, head_to_seq.items())
     
     genes = [i for i in listdir(input_aa_path) if ".fa"]
     per_batch = ceil(len(genes) / args.processes)

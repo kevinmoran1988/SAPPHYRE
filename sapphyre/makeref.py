@@ -21,7 +21,8 @@ import numpy as np
 import pyfamsa
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils import get_temp_dir, parseFasta, printv, writeFasta
+from .utils.parsers import parse_fasta, write_fasta
+from .utils.core import get_temp_dir, printv
 
 
 alnArgs = namedtuple(
@@ -407,12 +408,12 @@ def raw_function(gene, sequences, raw_path, raw_nt_path, verbosity, compress):
     raw_fa_file = raw_path.joinpath(gene + ".fa")
     if not raw_fa_file.exists():
         printv(f"Generating: {gene}", verbosity, 2)
-        writeFasta(raw_fa_file, [i.seq_with_regen_data() for i in sequences], compress)
+        write_fasta(raw_fa_file, [i.seq_with_regen_data() for i in sequences], compress)
     if not raw_nt_path:
         return
     raw_nt_fa_file = raw_nt_path.joinpath(gene + ".nt.fa")
     if not raw_nt_fa_file.exists():
-        writeFasta(raw_nt_fa_file, [i.seq_with_regen_data(True) for i in sequences], compress)
+        write_fasta(raw_nt_fa_file, [i.seq_with_regen_data(True) for i in sequences], compress)
 
 def mine_aln(subset, genes, aligned_sequence_dict, dupes_in_genes, taxon_set, kick_genes_percent):
     """
@@ -973,7 +974,7 @@ def aln_function(
     nt_trimmed_path = this_args.nt_trimmed_path.joinpath(this_args.gene + ".nt.aln.fa")
 
     trimmed_header_to_full = {}
-    raw_seqs = list(parseFasta(raw_fa_file))
+    raw_seqs = list(parse_fasta(raw_fa_file))
     for header, _ in raw_seqs:
         trimmed_header_to_full[header[:127]] = header
 
@@ -985,7 +986,7 @@ def aln_function(
             msg = f"Raw file {raw_fa_file} does not exist"
             raise FileNotFoundError(msg)
         if len(list(raw_seqs)) == 1:
-            writeFasta(aln_file, raw_seqs, this_args.compress)
+            write_fasta(aln_file, raw_seqs, this_args.compress)
         elif this_args.align_method == "clustal":
             os.system(
                 f"clustalo -i '{raw_fa_file}' -o '{aln_file}' --threads={this_args.align_threads} --force",
@@ -1000,11 +1001,11 @@ def aln_function(
 
     aligned_result = []
     aligned_dict = {}
-    for header, seq in aligned_seqs if aligned_seqs is not None and this_args.align_method == "famsa" else parseFasta(aln_file, True):
+    for header, seq in aligned_seqs if aligned_seqs is not None and this_args.align_method == "famsa" else parse_fasta(aln_file, True):
         header = trimmed_header_to_full[header[:127]]
         aligned_result.append((header, seq.upper()))
 
-    writeFasta(aln_file, aligned_result, this_args.compress)
+    write_fasta(aln_file, aligned_result, this_args.compress)
 
     aligned_result = [aligned_record(header.split(" ")[0], seq, this_args.gene) for header, seq in aligned_result]
 
@@ -1087,9 +1088,9 @@ def aln_function(
             output.append(seq)
 
     trimmed_output = [(rec.header, rec.seq) for rec in aligned_result]
-    writeFasta(trimmed_path, trimmed_output, this_args.compress)
+    write_fasta(trimmed_path, trimmed_output, this_args.compress)
     if nt_result:
-        writeFasta(nt_trimmed_path, nt_result, this_args.compress)
+        write_fasta(nt_trimmed_path, nt_result, this_args.compress)
 
     FULLSEQ_DISTANCE_EXPONENT = 2.0
     HALFSEQ_DISTANCE_EXPONENT = 2.0
@@ -1122,7 +1123,7 @@ def aln_function(
             realigned_sequences = {sequence.id.decode(): sequence.sequence.decode() for sequence in msa}
         else:
             with NamedTemporaryFile(dir=get_temp_dir()) as temp, NamedTemporaryFile(dir=get_temp_dir()) as final_file:
-                writeFasta(temp.name, [(rec.header, rec.seq.replace("-","")) for rec in passed], False)
+                write_fasta(temp.name, [(rec.header, rec.seq.replace("-","")) for rec in passed], False)
 
                 if this_args.align_method == "clustal":
                     os.system(
@@ -1132,7 +1133,7 @@ def aln_function(
                     os.system(f"mafft --quiet --anysymbol --legacygappenalty --thread 1 '{temp.name}' > '{final_file.name}'")
                         
                 realigned_sequences = {}
-                for header, seq in parseFasta(final_file.name, True):
+                for header, seq in parse_fasta(final_file.name, True):
                     realigned_sequences[header] = seq
                     
         cull_result = {}
@@ -1175,9 +1176,9 @@ def aln_function(
     clean_file = this_args.cleaned_path.joinpath(this_args.gene + ".aln.fa")
     clean_nt_file = this_args.cleaned_nt_path.joinpath(this_args.gene + ".nt.aln.fa")
 
-    writeFasta(clean_file, [(rec.header, rec.seq) for rec in passed], this_args.compress)
+    write_fasta(clean_file, [(rec.header, rec.seq) for rec in passed], this_args.compress)
     if nt_result:
-        writeFasta(clean_nt_file, nt_result, this_args.compress)
+        write_fasta(clean_nt_file, nt_result, this_args.compress)
 
     log = [f"{r.header.split()[0]},{r.end-r.start},{r.fail},{r.mean},{r.all_mean},{r.gene}\n" for r in failed]
 
@@ -1229,7 +1230,7 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
         if nt_input:
             gene_as_nt = os.path.join(nt_input, os.path.basename(raw_file).replace(".aa.",".nt."))
             if os.path.exists(gene_as_nt):
-                nt_seqs = dict(parseFasta(gene_as_nt))
+                nt_seqs = dict(parse_fasta(gene_as_nt))
 
         temp_file = None
         if raw_file.endswith(".gz"):
