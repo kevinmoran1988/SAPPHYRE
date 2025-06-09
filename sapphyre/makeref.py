@@ -1431,24 +1431,24 @@ def main(args):
     #special case for reconcile inputs
     inputs = None
     if os.path.isdir(input_file):
-        if os.path.exists(os.path.join(input_file, "aa_merged")):
-            nt_input = os.path.join(input_file, "nt_merged")
-            input_file = os.path.join(input_file, "aa_merged")
+        if os.path.exists(os.path.join(input_file, "merge")):
+            nt_input = os.path.join(input_file, "merge", "nt")
+            input_file = os.path.join(input_file, "merge", "aa")
         elif os.path.exists(os.path.join(input_file, "align")):
-            nt_input = os.path.join(input_file, "nt_aligned")
-            input_file = os.path.join(input_file, "align")
+            nt_input = os.path.join(input_file, "align", "nt")
+            input_file = os.path.join(input_file, "align", "aa")
         else:
             #detect super dir
             subdirs = os.listdir(input_file)
-            if os.path.exists(os.path.join(input_file, subdirs[0], "aa_merged")):
+            if os.path.exists(os.path.join(input_file, subdirs[0], "merge", "aa")):
                 inputs = [(os.path.join(
-                                input_file, i, "aa_merged"
+                                input_file, i, "merge", "aa"
                             ), os.path.join(
-                                input_file, i, "nt_merged"
+                                input_file, i, "merge", "nt"
                             )) 
                             for i in subdirs
                             if os.path.exists(
-                                os.path.join(input_file, i, "aa_merged")
+                                os.path.join(input_file, i, "merge", "aa")
                             )]
 
     if not inputs:

@@ -145,8 +145,8 @@ def directory_check(target_output_path) -> str:
     elif path.exists("/dev/shm"):
         tmp_path = "/dev/shm"
 
-    aa_merged_path = path.join(target_output_path, "aa_merged")
-    nt_merged_path = path.join(target_output_path, "nt_merged")
+    aa_merged_path = path.join(target_output_path, "merge", "aa")
+    nt_merged_path = path.join(target_output_path, "merge", "nt")
     rmtree(aa_merged_path, ignore_errors=True)
     rmtree(nt_merged_path, ignore_errors=True)
     mkdir(aa_merged_path)

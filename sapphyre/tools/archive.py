@@ -58,6 +58,7 @@ def process_folder(args, superfolder_path):
             "trimmed",
             "aa_merged",
             "nt_merged",
+            "merge"
             "hmmsearch",
             "rocksdb",
             "motif",

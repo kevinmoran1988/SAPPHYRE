@@ -76,8 +76,8 @@ def main(args):
                 aa_path = Path(taxa, "outlier", "blosum", "aa")
                 nt_path = Path(taxa, "outlier", "blosum", "nt")
             else:
-                aa_path = Path(taxa, "aa_merged")
-                nt_path = Path(taxa, "nt_merged")
+                aa_path = Path(taxa, "merge", "aa")
+                nt_path = Path(taxa, "merge", "nt")
             if not aa_path.exists() or not nt_path.exists():
                 printv(
                     f"WARNING: Either {aa_path} or {nt_path} doesn't exist. Skipping.",

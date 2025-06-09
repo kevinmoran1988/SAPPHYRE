@@ -532,7 +532,7 @@ def process_folder(args, input_path):
     basename = os.path.basename(taxa_folder)
     no_suffix = basename.split(".")[0]
     print(f"Processing: {basename}")
-    for pos_aa, pos_nt in [("aa_merged", "nt_merged"), ("align", "nt_aligned"), ("aa", "nt")]:
+    for pos_aa, pos_nt in [(os.path.join("merge", "aa"), os.path.join("merge", "nt")), (os.path.join("align", "aa"), os.path.join("align", "nt")), ("aa", "nt")]:
         if taxa_folder.joinpath(pos_aa).exists() and taxa_folder.joinpath(pos_nt).exists():
             aa_folder = taxa_folder.joinpath(pos_aa)
             nt_folder = taxa_folder.joinpath(pos_nt)

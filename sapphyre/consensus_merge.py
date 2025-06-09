@@ -633,8 +633,8 @@ def do_folder(input_folder, args):
     
     del rocksdb_db
 
-    aa_gene_output = path.join(input_folder, "aa_merged")
-    nt_gene_output = path.join(input_folder, "nt_merged")
+    aa_gene_output = path.join(input_folder, "merge", "aa")
+    nt_gene_output = path.join(input_folder, "merge", "nt")
 
     if path.exists(aa_gene_output):
         rmtree(aa_gene_output)
