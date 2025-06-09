@@ -187,7 +187,7 @@ def main(args):
                 from .aligner import main
 
                 for this_align_args, is_genome in iterate_args_per_input(this_args):
-                    if not main(this_align_args, is_genome):
+                    if not main(this_align_args, is_genome, False):
                         print(this_args.formathelp())
                 gc.collect()
             elif script == "flexcull":
