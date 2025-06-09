@@ -34,7 +34,6 @@ def align(
         clusters = generate_clusters(
             sequences=sequences,
             tmpdir=gene_tmpdir,
-            debug=False,#debug,
             approx_identity=85.0,
             minimum_member_coverage=70.0,
             subcluster_threshold=1000,
