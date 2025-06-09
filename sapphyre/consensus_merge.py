@@ -14,6 +14,7 @@ from statistics import median
 
 from msgspec import Struct, json
 from sapphyre_tools import find_index_pair, get_overlap
+from .utils.common import is_genome_by_flag
 from wrap_rocks import RocksDB
 from .utils.directional_cluster import cluster_ids, quick_rec
 
@@ -610,8 +611,8 @@ def do_folder(input_folder, args):
     
     rocks_db_path = path.join(input_folder, "rocksdb", "sequences", "nt")
     rocksdb_db = RocksDB(str(rocks_db_path))
-    is_genome = rocksdb_db.get("get:isgenome")
-    is_genome = is_genome == "True"
+    is_genome = is_genome_by_flag(input_folder)
+
     
     alternate_affected = {}
     alternate_sites = {}

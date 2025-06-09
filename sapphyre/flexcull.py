@@ -21,6 +21,7 @@ from sapphyre_tools import (
     join_with_exclusions,
     blosum62_distance,
 )
+from .utils.common import is_genome_by_flag
 from wrap_rocks import RocksDB
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
@@ -1469,9 +1470,7 @@ def do_folder(folder, args: MainArgs, non_coding_gene: set):
         )
         return
 
-    nt_db_path = path.join(folder, "rocksdb", "sequences", "nt")
-    nt_db = RocksDB(nt_db_path)
-    dbis_genome = nt_db.get("get:isgenome") == "True"
+    is_genome = is_genome_by_flag(folder)
 
     folder_check(output_path)
     file_inputs = [
@@ -1514,7 +1513,7 @@ def do_folder(folder, args: MainArgs, non_coding_gene: set):
                     args.mismatches,
                     args.column_cull,
                     filtered_mat,
-                    dbis_genome,
+                    is_genome,
                     args.keep_codons,
                     args.blosum_max_percent)
 

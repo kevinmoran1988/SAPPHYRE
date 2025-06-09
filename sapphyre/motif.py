@@ -12,6 +12,7 @@ from sapphyre_tools import (
     get_overlap,
     bio_revcomp,
 )
+from .utils.common import is_genome_by_flag
 from wrap_rocks import RocksDB
 from Bio.Seq import Seq
 from Bio import BiopythonWarning
@@ -664,8 +665,8 @@ def do_folder(folder, args):
     rocksdb_path = path.join(folder, "rocksdb", "sequences", "nt")
     nt_db = RocksDB(rocksdb_path)
     
-    is_genome = nt_db.get("get:isgenome")
-    is_genome = is_genome == "True"
+    is_genome = is_genome_by_flag(folder)
+
     
     if not is_genome and not args.force:
         # printv("Not a genome, skipping", args.verbose, 0)

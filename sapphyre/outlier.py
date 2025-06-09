@@ -2,7 +2,7 @@ import argparse
 import os
 from shutil import rmtree
 from sapphyre import recover
-from .__main__ import is_genome_by_flag
+from .utils.common import is_genome_by_flag
 from . import blosum, splice, hmmfilter, internal, cluster_consensus, read_assembly
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.core import printv
