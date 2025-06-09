@@ -725,6 +725,7 @@ def log_excised_consensus(
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 
     clusters, _ = cluster_ids(ids, 100, max_gap_size, reference_cluster_data, median(ref_lens)) #TODO: Make distance an arg
+    cluster_sets = []
     if clusters:
         cluster_sets = [i[0] for i in clusters]
 
