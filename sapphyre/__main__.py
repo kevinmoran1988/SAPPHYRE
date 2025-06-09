@@ -457,7 +457,34 @@ def outlier_args(par):
                               help="Min percent matching characters to references for rescue. {DEFAULT: 0.75}")
     excise_args.add_argument("-etc", "--excise-trim-consensus", type=float, default=0.85,
                               help="Min percent allowable X characters in edge trim for genomic splice. {DEFAULT: 0.85}")
-
+    excise_args.add_argument(
+        "-eom",
+        "--excise_overlap_merge",
+        default=0.25,
+        type=float,
+        help="Minimum overlap percent for merging non-ambig sequences into ambig sequences",
+    )
+    excise_args.add_argument(
+        "-eoa",
+        "--excise_overlap_ambig",
+        default=0.025,
+        type=float,
+        help="Minimum overlap percent for merging ambigous sequences together",
+    )
+    excise_args.add_argument(
+        "-ero",
+        "--excise_region_overlap",
+        default=0.25,
+        type=float,
+        help="Minimum overlap percent for sequences and ambigous regions",
+    )
+    excise_args.add_argument(
+        "-emd",
+        "--excise_maximum_depth",
+        default=100000,
+        type=int,
+        help="Maximum depth for excise assembly",
+    )
     # Internal-specific arguments
     internal_args = par.add_argument_group("Internal-specific arguments - Reads only!")
     internal_args.add_argument("-md", "--minimum-depth", type=int, default=5,
