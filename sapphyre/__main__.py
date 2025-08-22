@@ -15,6 +15,7 @@ Post-processing:
 import argparse
 from shutil import which
 import os
+from wrap_rocks import RocksDB
 
 from . import rocky
 from .utils.core import printv
@@ -23,9 +24,20 @@ from .utils.common import is_genome_by_flag
 def iterate_args_per_input(args):
     base = {k: v for k, v in vars(args).items() if k not in {"func", "formathelp", "INPUT", "is_genome"}}
     for path in args.INPUT:
+        # DEBUG BANDAID
+        nt_db_path = os.path.join(path, "rocksdb", "sequences", "nt")
+        nt_db = RocksDB(nt_db_path)
+        dbis_genome = nt_db.get("get:isgenome") == "True"
+
+        
         if not os.path.exists(path):
             printv(f"Path does not exist: {path}, skipping.\n", args.verbose, 0)
         is_genome = is_genome_by_flag(path)
+        
+        if dbis_genome and not is_genome:
+            flag_path = os.path.join(path, "rocksdb", "genomic.json")
+            with open(flag_path, "w") as f:
+                f.write('{"is_genome": true}')
             
         yield argparse.Namespace(**{**base, "INPUT": path, "is_genome": is_genome}), is_genome
 
