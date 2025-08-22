@@ -28,6 +28,7 @@ def iterate_args_per_input(args):
         nt_db_path = os.path.join(path, "rocksdb", "sequences", "nt")
         nt_db = RocksDB(nt_db_path)
         dbis_genome = nt_db.get("get:isgenome") == "True"
+        del nt_db
 
         
         if not os.path.exists(path):
