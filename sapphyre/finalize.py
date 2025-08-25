@@ -52,6 +52,7 @@ class GeneConfig:
     is_gfm: bool
     prefix: str
     suffix: str
+    max_ambig: float
 
 
 def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, prefix) -> list:
@@ -242,22 +243,31 @@ def kick_gene(present_taxa, minimum_percentage, global_total_taxon):
     return (len(present_taxa) / len(global_total_taxon)) <= minimum_percentage
 
 
-def convert_gaps(aa_content, nt_content, internal_char):
+
+def convert_gaps(aa_content, nt_content, internal_char, max_ambig):
     out_aa = []
     out_nt = []
     coords = {}
-    
+
+    kicks = set()
     for header, sequence in aa_content:
+        if max_ambig is not None and max_ambig <= 1:
+            if sequence and (sequence.count("X") / max(1, len(sequence))) >= max_ambig:
+                kicks.add(header)
+                continue
+
         start, end = find_index_pair(sequence, "-")
         coords[header] = start * 3, end * 3
         sequence = sequence[:start] + sequence[start:end].replace("-", internal_char) + sequence[end:]
         out_aa.append((header, sequence))
-    
+
     for header, sequence in nt_content:
+        if header in kicks:
+            continue
         start, end = coords[header]
         sequence = sequence[:start] + sequence[start:end].replace("-", internal_char) + sequence[end:]
         out_nt.append((header, sequence))
-    
+
     return out_aa, out_nt
 
 def kick_ambigs(aa_content, nt_content, kick_ambiguities):
@@ -328,7 +338,7 @@ def clean_gene(gene_config: GeneConfig):
         aa_content, nt_content, ambig_log = kick_ambigs(aa_content, nt_content, gene_config.kick_ambiguities)
 
     if gene_config.internal_char is not None:
-        aa_content, nt_content = convert_gaps(aa_content, nt_content, gene_config.internal_char)
+        aa_content, nt_content = convert_gaps(aa_content, nt_content, gene_config.internal_char, gene_config.max_ambig)
 
     processed_folder = gene_config.taxa_folder.joinpath("Processed")
 
@@ -530,7 +540,7 @@ def process_folder(args, input_path):
     basename = os.path.basename(taxa_folder)
     no_suffix = basename.split(".")[0]
     print(f"Processing: {basename}")
-    for pos_aa, pos_nt in [(os.path.join("merge", "aa"), os.path.join("merge", "nt")), (os.path.join("align", "aa"), os.path.join("align", "nt")), ("aa", "nt")]:
+    for pos_aa, pos_nt in [(os.path.join("merge", "aa"), os.path.join("merge", "nt")), (os.path.join("align", "aa"), os.path.join("align", "nt")), ("aa", "nt"), ("aa_merged","nt_merged"), ("align","nt_aligned")]:
         if taxa_folder.joinpath(pos_aa).exists() and taxa_folder.joinpath(pos_nt).exists():
             aa_folder = taxa_folder.joinpath(pos_aa)
             nt_folder = taxa_folder.joinpath(pos_nt)
@@ -581,13 +591,13 @@ def process_folder(args, input_path):
     names_taxon_to_taxa = {}
     generate_names = False
     if args.rename or args.count:
-        if args.names and os.path.exists(taxa_folder.joinpath(args.names)):
+        if args.names_csv and os.path.exists(taxa_folder.joinpath(args.names_csv)):
             if not args.rename:
                 printv(
                     "Names.csv file exists. No need to generate.",
                     args.verbose,
                 )
-            with open(taxa_folder.joinpath(args.names), encoding="utf-8-sig") as fp:
+            with open(taxa_folder.joinpath(args.names_csv), encoding="utf-8-sig") as fp:
                 for line in fp:
                     if line != "\n":
                         parse = line.strip().split(",")
@@ -671,6 +681,7 @@ def process_folder(args, input_path):
             args.gene_finding_mode == "multi",
             prefix,
             args.suffix,
+            args.max_ambiguities,
         )
         
         arguments.append((this_config,))
