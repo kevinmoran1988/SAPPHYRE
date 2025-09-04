@@ -67,15 +67,18 @@ def align(
                 ], check=True)
 
             # Merge with current reference using Clustal Omega
-            run([
+            command = [
                 "clustalo",
                 "--p1", ref_path,
                 "--p2", cluster_aln,
                 "-o", part_output,
                 "--threads", str(aligner_threads),
                 "--full", 
-                "--is-profile" if len(cluster_seqs) > 1 else "--force",
-            ], check=True)
+                "--force",
+                "--is-profile"
+            ]
+            
+            run(command, check=True)
 
         # Step 4: Postprocess insertions
         return postprocess_subalignments(
