@@ -302,7 +302,7 @@ class Hmmsearch:
             queries = get_results(this_hmm_output)
                 
         for query, results in queries:
-            add_new_result(self.map_full_sequence, query, results, nt_sequences, parents, children, parents_done, passed_ids, output, hmm_log, hmm_log_template, self.debug)
+            add_new_result(self.map_full_sequence, query, results, nt_sequences, parents, children, parents_done, passed_ids, output)
         diamond_kicks = []
         for hit in diamond_hits:
             if not query_template.format(hit.node, hit.frame) in parents_done:
@@ -507,8 +507,6 @@ def main(args):
         klog.extend(klogs)
         kick_log.extend(dkicks)
             
-    seq_db.flush()
-    del seq_db
     mlog = ["Gene,Node,Score,Start,End,Reason,Master Gene,Header,Score,Start,End"]
     mkicks = 0
 
@@ -549,7 +547,6 @@ def main(args):
     for gene, hits in gene_based_results.items():
         hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
 
-    del temp_source_file
     hits_db.flush()
     del hits_db
     if args.debug:
