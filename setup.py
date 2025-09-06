@@ -2,7 +2,7 @@ from setuptools import find_packages, setup
 
 setup(
     name="sapphyre",
-    version="0.5.2",
+    version="0.6.1",
     description="An assembly-less solution for processing high-throughput sequencing reads for phylogenetics",
     long_description=open("README.md").read(),
     long_description_content_type="text/markdown",
@@ -11,7 +11,6 @@ setup(
     author_email="thernn8891@gmail.com",
     maintainer="Ashton Pooley",
     maintainer_email="admin@ashi.digital",
-    license="GPLv3",
     packages=find_packages(where="."),
     zip_safe=False,
     entry_points={
@@ -59,7 +58,6 @@ setup(
     classifiers=[
         "Natural Language :: English",
         "Environment :: Console",
-        "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
         "Development Status :: 2 - Pre-Alpha",
         "Intended Audience :: Science/Research",
         "Operating System :: OS Independent",
