@@ -2,6 +2,8 @@ from argparse import Namespace
 from collections import Counter, defaultdict
 from decimal import Decimal
 import shutil
+
+from numpy import where
 from isal import igzip as isal_gzip
 from math import ceil
 from multiprocessing.pool import Pool
