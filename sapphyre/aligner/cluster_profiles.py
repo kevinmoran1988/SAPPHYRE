@@ -41,7 +41,7 @@ def _split_large_clusters(
             clusters_to_create = ceil(len(group) / target_subcluster_size)
             records = [(header, sequence_data[header]) for header in group]
             subclustered = sigclust(records, 8, clusters_to_create)
-            output_clusters.extend([[header for header, _ in sub] for sub in subclustered])
+            output_clusters.extend(sub_clusters)
         else:
             output_clusters.append(group)
 
