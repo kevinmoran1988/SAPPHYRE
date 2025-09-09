@@ -7,7 +7,7 @@ import json
 import argparse
 from bs4 import BeautifulSoup
 from multiprocessing.pool import ThreadPool as Pool
-from ..utils import printv
+from ..utils.core import printv
 import os
 
 def get_target_col(row, column_name, verbose, is_xlsx=False):
