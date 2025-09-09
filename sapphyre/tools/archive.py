@@ -4,7 +4,7 @@ from multiprocessing.pool import Pool
 from shutil import rmtree
 
 from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils import printv
+from ..utils.core import printv
 
 
 def archive_worker(folder_to_archive, verbosity, keep_original) -> None:
