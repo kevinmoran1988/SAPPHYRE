@@ -558,7 +558,7 @@ def do_protein(
     #             "".join([let for i, let in enumerate(record[1]) if i in to_keep]),
     #         )
 
-    output_path = path.join(output_dir, f"{protein}_merged", gene.rstrip(".gz"))
+    output_path = path.join(output_dir, "merge", protein, gene.rstrip(".gz"))
 
     return output_path, gene_out, aa_order_feed
 
@@ -651,7 +651,7 @@ def do_gene(
         "---": "---",
     }
 
-    aa_path, aa_data, aa_order_feed = do_protein(
+    aa_out_path, aa_data, aa_order_feed = do_protein(
         "aa",
         aa_path,
         output_dir,
@@ -668,7 +668,7 @@ def do_gene(
         second_run,
     )
 
-    nt_path, nt_data, _ = do_protein(
+    nt_out_path, nt_data, _ = do_protein(
         "nt",
         nt_path,
         output_dir,
@@ -690,8 +690,8 @@ def do_gene(
         if ignore_overlap_chunks:
             aa_data.sort(key=lambda x: x[0].split("|")[2])
             nt_data.sort(key=lambda x: x[0].split("|")[2])
-        write_fasta(aa_path, aa_data, compress)
-        write_fasta(nt_path, nt_data, compress)
+        write_fasta(aa_out_path, aa_data, compress)
+        write_fasta(nt_out_path, nt_data, compress)
 
 
 def do_folder(folder: Path, args):
