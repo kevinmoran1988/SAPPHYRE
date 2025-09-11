@@ -581,34 +581,33 @@ def process_folder(args, input_path):
     taxa_to_taxon = {}
     names_taxon_to_taxa = {}
     generate_names = False
-    if args.rename or args.count:
-        if args.names_csv and os.path.exists(taxa_folder.joinpath(args.names_csv)):
-            if not args.rename:
-                printv(
-                    "Names.csv file exists. No need to generate.",
-                    args.verbose,
-                )
-            with open(taxa_folder.joinpath(args.names_csv), encoding="utf-8-sig") as fp:
-                for line in fp:
-                    if line != "\n":
-                        parse = line.strip().split(",")
-
-                        id = parse[0]
-                        name = parse[1]
-
-                        if not name and id:
-                            printv(
-                                f"Error: No name for {id}. Please provide a name for all taxa in the csv.", args.verbose, 0
-                            )
-
-                        taxa_to_taxon[id] = name
-                        names_taxon_to_taxa[name] = id
-        else:
+    if args.names_csv and os.path.exists(taxa_folder.joinpath(args.names_csv)):
+        if not args.rename:
             printv(
-                "No Names.csv file provided. Will continue and generate blank names.csv\nWARNING: Rename and Taxa Count will not run.",
-                args.verbose, 0
+                "Names.csv file exists. No need to generate.",
+                args.verbose,
             )
-            generate_names = True
+        with open(taxa_folder.joinpath(args.names_csv), encoding="utf-8-sig") as fp:
+            for line in fp:
+                if line != "\n":
+                    parse = line.strip().split(",")
+
+                    id = parse[0]
+                    name = parse[1]
+
+                    if not name and id:
+                        printv(
+                            f"Error: No name for {id}. Please provide a name for all taxa in the csv.", args.verbose, 0
+                        )
+
+                    taxa_to_taxon[id] = name
+                    names_taxon_to_taxa[name] = id
+    else:
+        printv(
+            "No Names.csv file provided. Will continue and generate blank names.csv\nWARNING: Rename and Taxa Count will not run.",
+            args.verbose, 0
+        )
+        generate_names = True
 
     prefix = ""
     if args.prefix:
