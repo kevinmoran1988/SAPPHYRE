@@ -581,12 +581,8 @@ def process_folder(args, input_path):
     taxa_to_taxon = {}
     names_taxon_to_taxa = {}
     generate_names = False
+    warn_blank = False
     if args.names_csv and os.path.exists(taxa_folder.joinpath(args.names_csv)):
-        if not args.rename:
-            printv(
-                "Names.csv file exists. No need to generate.",
-                args.verbose,
-            )
         with open(taxa_folder.joinpath(args.names_csv), encoding="utf-8-sig") as fp:
             for line in fp:
                 if line != "\n":
@@ -596,18 +592,19 @@ def process_folder(args, input_path):
                     name = parse[1]
 
                     if not name and id:
-                        printv(
-                            f"Error: No name for {id}. Please provide a name for all taxa in the csv.", args.verbose, 0
-                        )
+                        name = id
+                        warn_blank = True
 
                     taxa_to_taxon[id] = name
                     names_taxon_to_taxa[name] = id
     else:
+        generate_names = True
+        
+    if generate_names or warn_blank:
         printv(
-            "No Names.csv file provided. Will continue and generate blank names.csv\nWARNING: Rename and Taxa Count will not run.",
+            "No/Blank Names.csv file found. Will continue and use ID for name. Edit names.csv to provide alternate names.\nWARNING: Rename and Taxa Count will not run.",
             args.verbose, 0
         )
-        generate_names = True
 
     prefix = ""
     if args.prefix:
@@ -714,7 +711,7 @@ def process_folder(args, input_path):
         with open(taxa_folder.joinpath("names.csv"), "w") as fp:
             writer = csv.writer(fp)
             for taxa in to_scrape:
-                organism_name = scrape.get(taxa, "").strip().replace(
+                organism_name = scrape.get(taxa, "" if args.scrape else taxa).strip().replace(
                         " ", "_"
                     ).replace(
                         "\t", "_"
