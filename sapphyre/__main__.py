@@ -234,7 +234,7 @@ def diamond_args(par):
         "-tmax",
         "--top-ref-max",
         type=int,
-        default=50,
+        default=10,
         help="How many references are retained. We recommend lowering this number if you have a broadly sampled reference set with few closely related species. {DEFAULT: 10}",
     )
     par.add_argument(
