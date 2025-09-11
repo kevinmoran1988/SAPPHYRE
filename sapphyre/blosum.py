@@ -9,7 +9,7 @@ from pathlib import Path
 from sys import exit
 
 from msgspec import Struct
-from numpy import float16, isnan, nanpercentile,nanmedian
+from numpy import float16, isnan, nan, nanpercentile,nanmedian
 from sapphyre_tools import (
     blosum62_candidate_to_reference,
     blosum62_distance,
@@ -255,7 +255,7 @@ def compare_means(
             ref_distances = [0] * len(ref_alignments)
             for i, ref1 in enumerate(ref_alignments):
                 rd = [calc_ref_distance(ref1, ref2, index_pair[0], index_pair[1]) for j, ref2 in enumerate(ref_alignments) if j != i and not is_same_variant(ref1.id, ref2.id)]
-                ref_distances[i] = nanmedian(rd)
+                ref_distances[i] = nanmedian(rd) if rd else nan
                 rd.insert(i, "Self")
                 if dist_log:
                     dist_log.write(f"{i}, {ref1.id}, {','.join((str(dist) for dist in rd))}\n")
@@ -310,6 +310,8 @@ def compare_means(
                     candidate,
                     ref_alignments,
                 )
+                if not candidate_distances:
+                    print("Cand")
                 candidate.mean_distance = nanmedian(candidate_distances)
                 candidate.iqr = IQR
 
