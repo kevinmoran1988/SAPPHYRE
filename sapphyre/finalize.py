@@ -747,21 +747,31 @@ def process_folder(args, input_path):
     if args.position != {1, 2, 3}:
         positions = [i for i in range(3) if str(i + 1) not in set(str(args.position))]
 
+    # --- column classification counters (per run) ---
     total_lax = 0
     total_strict = 0
     total_inform = 0
     total_inform_lax = 0
-    total_ambiguous_inform = 0
-    total_ambiguous_lax = 0
+
+    # UNambiguous: informative AND no ambiguities (matches paper spec)
+    total_unambiguous_inform = 0
+    total_unambiguous_lax = 0
+
+    # Totals requested
+    total_usco = 0                 # genes that are single-copy (present taxa only)
+    total_strict_usco = 0          # single-copy AND present in all taxa_global
+    total_clean_len = 0            # columns with no ambiguities and global-max coverage
+
     column_stats_res = []
     MISMATCHES = 2
-    
+
     gene_kicks = Counter()
     gene_recovered = defaultdict(Counter)
     gene_cluster_with_codons = Counter()
     taxons_present = set()
-    
+
     ambig_global = []
+
 
     for (
         gene,
@@ -801,49 +811,83 @@ def process_folder(args, input_path):
             taxon = header.split("|")[1].split(prefix)[0] #TODO HANDLE THIS BETTER?
             gene_kicks[taxon] += 1
             
+        # --- per-gene tallies (classification) ---
         this_lax = 0
         this_strict = 0
         this_inform = 0
         this_inform_lax = 0
-        this_ambiguous_inform = 0
-        this_ambiguous_lax = 0
+
+        # UNambiguous: informative AND no ambiguities (matches paper spec)
+        this_unambiguous_inform = 0
+        this_unambiguous_lax = 0
+
+        # Per-gene clean alignment length (GLOBAL): no ambiguities and global-max coverage
+        gene_clean_len = 0
+
         for (
-            _,
-            non_gap,
-            most_common_inclusive,
-            most_common_AA_count,
-            has_ambig,
+            total_count,             # len(chars) for this column
+            non_gap,                 # number of non-gap chars at this column
+            most_common_inclusive,   # top char count including gaps
+            most_common_AA_count,    # top non-gap base count
+            has_ambig,               # True if any non-ATCG (per raw char rule)
         ) in column_stats.values():
+
+            # Strict coverage = global max
             if non_gap >= max_candidate_count:
                 this_strict += 1
+                # Strict informative: inclusive variability vs global max
                 if most_common_inclusive < max_candidate_count - MISMATCHES:
                     this_inform += 1
-                    if has_ambig:
-                        this_ambiguous_inform += 1
+                    # UNambiguous informative (strict): require NO ambiguity
+                    if not has_ambig:
+                        this_unambiguous_inform += 1
 
+            # Lax coverage = any non-gap present
             if non_gap != 0:
-                if non_gap >= 4:
-                    if most_common_AA_count < non_gap - MISMATCHES:
-                        this_inform_lax += 1
-                        if has_ambig:
-                            this_ambiguous_lax += 1
+                # Lax informative: variability among NON-GAP bases (min coverage 4)
+                if non_gap >= 4 and (most_common_AA_count < non_gap - MISMATCHES):
+                    this_inform_lax += 1
+                    # UNambiguous lax informative: require NO ambiguity
+                    if not has_ambig:
+                        this_unambiguous_lax += 1
 
                 this_lax += 1
 
+            # CLEAN (GLOBAL): no ambiguities AND meets global max coverage
+            if (not has_ambig) and (non_gap >= max_candidate_count):
+                gene_clean_len += 1
+
+        # --- per-gene USCO flags ---
+        taxon_copy_counts = Counter()
+        for (hdr, _seq) in aa_content:
+            if hdr.endswith("."):
+                continue
+            taxon = hdr.split("|")[1].split(prefix)[0]  # match earlier parsing
+            taxon_copy_counts[taxon] += 1
+
+        is_usco = (len(taxon_copy_counts) > 0) and all(c == 1 for c in taxon_copy_counts.values())
+        is_strict_usco = is_usco and (set(taxon_copy_counts.keys()) == taxa_global)
+
+        # --- accumulate run totals ---
         total_lax += this_lax
         total_strict += this_strict
         total_inform += this_inform
         total_inform_lax += this_inform_lax
-        total_ambiguous_inform += this_ambiguous_inform
-        total_ambiguous_lax += this_ambiguous_lax
+        total_unambiguous_inform += this_unambiguous_inform
+        total_unambiguous_lax += this_unambiguous_lax
+        total_clean_len += gene_clean_len
+        total_usco += int(is_usco)
+        total_strict_usco += int(is_strict_usco)
 
+        # Per-gene CSV row
         if column_stats:
             column_stats_res.append(
                 (
                     gene,
-                    f"{gene},{str(this_lax)},{str(this_strict)},{str(this_inform)},{str(this_inform_lax)},{str(this_ambiguous_inform)},{str(this_ambiguous_lax)}",
+                    f"{gene},{this_lax},{this_strict},{this_inform},{this_inform_lax},{this_unambiguous_inform},{this_unambiguous_lax},{int(is_usco)},{int(is_strict_usco)},{gene_clean_len}",
                 )
             )
+
 
         if args.count:
             taxon_to_taxa.update(gene_taxon_to_taxa)
@@ -969,16 +1013,23 @@ def process_folder(args, input_path):
 
     if column_stats_res:
         column_stats_res.sort(key=lambda x: x[0], reverse=True)
+        # Header reflects UNambiguous semantics + requested totals
         column_stats_res = [
-            "Gene,Lax,Strict,Informative,Lax Informative,Ambiguous Informative,Ambiguous Lax Informative"
+            "Gene,Lax,Strict,Informative,Lax Informative,Unambiguous Informative,Unambiguous Lax Informative,USCOs,Strict USCOs,Clean Alignment Length"
         ] + [i[1] for i in column_stats_res]
 
+        # Append totals in the same column order
         column_stats_res.append(
-            f"Total,{str(total_lax)},{str(total_strict)},{str(total_inform)},{str(total_inform_lax)},{str(total_ambiguous_inform)},{str(total_ambiguous_lax)}"
+            f"Total,{total_lax},{total_strict},{total_inform},{total_inform_lax},{total_unambiguous_inform},{total_unambiguous_lax},{total_usco},{total_strict_usco},{total_clean_len}"
         )
 
         with open(str(processed_folder.joinpath("ColumnStats.csv")), "w") as fwcsv:
             fwcsv.write("\n".join(column_stats_res))
+
+
+
+
+
         
     if ambig_global:
         with open(str(processed_folder.joinpath("Ambiguities.csv")), "w") as fwcsv:
