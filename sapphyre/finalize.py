@@ -52,7 +52,6 @@ class GeneConfig:
     is_gfm: bool
     prefix: str
     suffix: str
-    max_ambig: float
 
 
 def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, prefix) -> list:
@@ -244,26 +243,18 @@ def kick_gene(present_taxa, minimum_percentage, global_total_taxon):
 
 
 
-def convert_gaps(aa_content, nt_content, internal_char, max_ambig):
+def convert_gaps(aa_content, nt_content, internal_char):
     out_aa = []
     out_nt = []
     coords = {}
 
-    kicks = set()
     for header, sequence in aa_content:
-        if max_ambig is not None and max_ambig <= 1:
-            if sequence and (sequence.count("X") / max(1, len(sequence))) >= max_ambig:
-                kicks.add(header)
-                continue
-
         start, end = find_index_pair(sequence, "-")
         coords[header] = start * 3, end * 3
         sequence = sequence[:start] + sequence[start:end].replace("-", internal_char) + sequence[end:]
         out_aa.append((header, sequence))
 
     for header, sequence in nt_content:
-        if header in kicks:
-            continue
         start, end = coords[header]
         sequence = sequence[:start] + sequence[start:end].replace("-", internal_char) + sequence[end:]
         out_nt.append((header, sequence))
@@ -338,7 +329,7 @@ def clean_gene(gene_config: GeneConfig):
         aa_content, nt_content, ambig_log = kick_ambigs(aa_content, nt_content, gene_config.kick_ambiguities)
 
     if gene_config.internal_char is not None:
-        aa_content, nt_content = convert_gaps(aa_content, nt_content, gene_config.internal_char, gene_config.max_ambig)
+        aa_content, nt_content = convert_gaps(aa_content, nt_content, gene_config.internal_char)
 
     processed_folder = gene_config.taxa_folder.joinpath("Processed")
 
@@ -681,7 +672,6 @@ def process_folder(args, input_path):
             args.gene_finding_mode == "multi",
             prefix,
             args.suffix,
-            args.max_ambiguities,
         )
         
         arguments.append((this_config,))
