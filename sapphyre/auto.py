@@ -130,7 +130,7 @@ def main(args):
             else:
                 this_args.INPUT = sorted(
                     glob(
-                        os.path.join(args.in_folder, os.path.split(input_path)[-1], "*.fa"),
+                        os.path.join(args.in_folder, *os.path.normpath(input_path).split(os.sep)[1:], "*.fa"),
                     ),
                 )
                 
