@@ -866,7 +866,7 @@ def process_folder(args, input_path):
             taxon_copy_counts[taxon] += 1
 
         is_usco = (len(taxon_copy_counts) > 0) and all(c == 1 for c in taxon_copy_counts.values())
-        is_strict_usco = is_usco and (set(taxon_copy_counts.keys()) == taxa_global)
+        is_strict_usco = (this_strict >= 1)
 
         # --- accumulate run totals ---
         total_lax += this_lax
