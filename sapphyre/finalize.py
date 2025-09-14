@@ -824,13 +824,16 @@ def process_folder(args, input_path):
         # Per-gene clean alignment length (GLOBAL): no ambiguities and global-max coverage
         gene_clean_len = 0
 
-        for (
+        for col_i, (
             total_count,             # len(chars) for this column
             non_gap,                 # number of non-gap chars at this column
             most_common_inclusive,   # top char count including gaps
             most_common_AA_count,    # top non-gap base count
             has_ambig,               # True if any non-ATCG (per raw char rule)
-        ) in column_stats.values():
+        ) in column_stats.items():
+            position_relative_to_triplet = col_i % 3
+            if positions and not position_relative_to_triplet in positions:
+                continue
 
             # Strict coverage = global max
             if non_gap >= max_candidate_count:
