@@ -115,6 +115,7 @@ class SeqDeduplicator:
         purge,
         gfm,
     ) -> None:
+        
         self.original_coords = {}
         self.n_coords = {}
         self.input_tags = {}
@@ -134,6 +135,12 @@ class SeqDeduplicator:
 
     def __call__(
         self,
+        recipe: list[str],
+        recipe_index: IndexIter,
+        final: IndexIter,
+        current_count: IndexIter,
+        current_batch: list[str],
+        nt_db: wrap_rocks.RocksDB,
         fa_file_path: str,
         duplicates: dict[str, int],
         rev_comp_save: dict[str, int],
@@ -280,7 +287,21 @@ class SeqDeduplicator:
                     if self.gfm != "normal":
                         self.original_coords[this_header] = (raw_header, start, end-1, parent_len, this_child_len - 1)
                         self.n_coords[this_header] = start, end
-                    self.lines.append(sequence_template.format(this_header, seq))
+                    
+                    ##
+                    next(final)
+                    current_batch.append(sequence_template.format(this_header, seq))
+                    next(current_count)
+
+                    if current_count.x > 500000:
+                        current_count = IndexIter()
+                        next(recipe_index)
+                        recipe.append(str(recipe_index.x))
+
+                        nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
+                        current_batch = []
+                    ##
+                    
                     if self.prepared_output is not None:
                         self.prepared_output.write(sequence_template.format(this_header, seq))
                     next(this_index)
@@ -300,7 +321,21 @@ class SeqDeduplicator:
                         this_child_len = len(this_chomp_seq)
                         self.original_coords[this_header] = (trimmed_header, start+i, start+i+CHOMP_LEN-1, parent_len, this_child_len - 1)
                         self.n_coords[this_header] = start, end
-                        self.lines.append(sequence_template.format(this_header, this_chomp_seq))
+                        
+                        ##
+                        next(final)
+                        current_batch.append(sequence_template.format(this_header, this_chomp_seq))
+                        next(current_count)
+
+                        if current_count.x > 500000:
+                            current_count = IndexIter()
+                            next(recipe_index)
+                            recipe.append(str(recipe_index.x))
+
+                            nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
+                            current_batch = []
+                        ##
+                        
                         if self.prepared_output is not None:
                             self.prepared_output.write(sequence_template.format(this_header, this_chomp_seq))
                         next(this_index)
@@ -365,6 +400,13 @@ def map_taxa_runs(
         f"Got rocksdb database. Took {time_keeper.lap():.2f}s. Processing sequences",
         verbose,
     )
+    
+    recipe = []
+    recipe_index = IndexIter()
+    final = IndexIter()
+
+    current_count = IndexIter()
+    current_batch = []
 
     deduper = SeqDeduplicator(
         minimum_sequence_length,
@@ -382,6 +424,12 @@ def map_taxa_runs(
         dud_path = Path(fa_file_path.parent, move_duds, fa_file_path.name)
         
         run = deduper(
+            recipe,
+            recipe_index,
+            final,
+            current_count,
+            current_batch,
+            nt_db,
             fa_file_path,
             duplicates,
             rev_comp_save,
@@ -401,45 +449,16 @@ def map_taxa_runs(
     if keep_prepared:
         prepared_file.close()
 
-    fa_file_out = deduper.lines
     this_is_genome = deduper.is_genome
     original_coords = deduper.original_coords
     original_inputs = deduper.original_inputs
     n_coords = deduper.n_coords
     input_tags = deduper.input_tags
-    del deduper
-    run_entropy = not skip_entropy and not this_is_genome
-    if run_entropy:
-        fa_file_out = sapphyre_tools.entropy_filter(fa_file_out, 0.7)
-    recipe = []
-    recipe_index = IndexIter()
-    final = IndexIter()
-
-    current_count = IndexIter()
-    current_batch = []
 
     printv(
         f"Done! Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Inserting sequences into database.",
         verbose,
     )
-    
-    entropy_return_template = "{}\n{}\n"
-    for line in fa_file_out:
-        if run_entropy:
-            header, seq = line
-            line = entropy_return_template.format(header, seq)
-        
-        next(final)
-        current_batch.append(line)
-        next(current_count)
-
-        if current_count.x > 500000:
-            current_count = IndexIter()
-            next(recipe_index)
-            recipe.append(str(recipe_index.x))
-
-            nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-            current_batch = []
 
     if current_batch:
         next(recipe_index)
