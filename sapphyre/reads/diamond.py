@@ -75,7 +75,6 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
 
     # Grab groups of data based on base header
     for _, header_df in df.groupby("header"):
-        frame_to_hits = defaultdict(list)
         target_to_hits = defaultdict(list)
         pool_scores = {}
 
@@ -141,8 +140,9 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
             target_to_hits[target].append(len(hits))
             hits.append(this_hit)
         
-
+        
         if pool_scores:
+            pool_filtered_hits = []
             top_score = max(pool_scores.values())
             top_score *= 0.9
 
@@ -150,35 +150,33 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
             # the highest targets' sum.
             for target, indices in target_to_hits.items():
                 if pool_scores[target] >= top_score:
-                    for i in indices:
-                        frame_to_hits[hits[i].frame].append(i)
+                    pool_filtered_hits.extend(indices)
+        else:
+            pool_filtered_hits = [i for i in range(len(hits))]
 
-        for indices in frame_to_hits.values():
-            indices.sort(key=lambda x: hits[x].score, reverse=True)
-            genes_present = {hits[i].gene for i in indices}
+        pool_filtered_hits.sort(key=lambda x: hits[x].score, reverse=True)
+        genes_present = {hits[i].gene for i in pool_filtered_hits}
 
-            # Run multi filter if hits map to multiple genes
-            kicks = set()
-            if len(genes_present) > 1:
-                result = multi_filter(MultiArgs([hits[i] for i in indices], pargs.debug))
-                kicks = result.this_kicks
-                multi_kicks += result.kick_count
-                if pargs.debug:
-                    this_log.extend(result.log)
+        # Run multi filter if hits map to multiple genes
+        kicks = set()
+        if len(genes_present) > 1:
+            result = multi_filter(MultiArgs([hits[i] for i in pool_filtered_hits], pargs.debug))
+            kicks = result.this_kicks
+            multi_kicks += result.kick_count
+            if pargs.debug:
+                this_log.extend(result.log)
 
-                gene_done = set()
-                for i in indices:
-                    hit = hits[i]
-                    if hit.uid in kicks:
-                        continue
-                    if hit.gene in gene_done:
-                        continue
-                    gene_done.add(hit.gene)
-                    output[hit.gene].append(hit)
-            else:
-                top_hit = hits[indices[0]]
-                output[top_hit.gene].append(top_hit)
+        frames_output = set()
 
+        for i in pool_filtered_hits:
+            if hits[i].uid in kicks:
+                continue
+            if hits[i].frame in frames_output:
+                continue
+            
+            output[hits[i].gene].append(hits[i])
+            frames_output.add(hits[i].frame)
+                    
     log_result = "\n".join([",".join([str(i) for i in line]) for line in this_log])
 
     return log_result, multi_kicks, output

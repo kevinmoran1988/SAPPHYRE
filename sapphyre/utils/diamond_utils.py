@@ -338,7 +338,6 @@ def multi_filter(this_args: MultiArgs) -> tuple[list, int, list]:
             candidate.qend,
         )
         percentage_of_overlap = amount_of_overlap / distance
-
         # If the overlap is greater than 30% and the score difference is greater than 5%
         if percentage_of_overlap >= MULTI_PERCENTAGE_OF_OVERLAP:
             score_difference = get_score_difference(master.score, candidate.score)
@@ -348,23 +347,45 @@ def multi_filter(this_args: MultiArgs) -> tuple[list, int, list]:
                 kicks.add(this_args.hits[i].uid)
                 kicks.add(candidates[i - 1].uid)
                 if this_args.debug:
-                    log.append(
-                        (
-                            candidate.gene,
-                            candidate.node,
-                            candidate.ref,
-                            candidate.score,
-                            candidate.qstart,
-                            candidate.qend,
-                            "Kicked out by",
-                            master.gene,
-                            master.node,
-                            master.ref,
-                            master.score,
-                            master.qstart,
-                            master.qend,
-                        ),
-                    )
+                    if candidate.frame != master.frame:
+                        log.append(
+                            (
+                                candidate.gene,
+                                candidate.node,
+                                candidate.frame,
+                                candidate.ref,
+                                candidate.score,
+                                candidate.qstart,
+                                candidate.qend,
+                                "Kicked out by",
+                                master.gene,
+                                master.node,
+                                master.frame,
+                                master.ref,
+                                master.score,
+                                master.qstart,
+                                master.qend,
+                            ),
+                        )
+                    # log.append(
+                    #     (
+                    #         candidate.gene,
+                    #         candidate.node,
+                    #         candidate.frame,
+                    #         candidate.ref,
+                    #         candidate.score,
+                    #         candidate.qstart,
+                    #         candidate.qend,
+                    #         "Kicked out by",
+                    #         master.gene,
+                    #         master.node,
+                    #         master.frame,
+                    #         master.ref,
+                    #         master.score,
+                    #         master.qstart,
+                    #         master.qend,
+                    #     ),
+                    # )
     return MultiReturn(len(this_args.hits) - passes, log, kicks)
 
 
