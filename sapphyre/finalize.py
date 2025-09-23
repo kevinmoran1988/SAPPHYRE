@@ -845,10 +845,10 @@ def process_folder(args, input_path):
                     if not has_ambig:
                         this_unambiguous_inform += 1
 
-            # Lax coverage = any non-gap present
-            if non_gap != 0:
-                # Lax informative: variability among NON-GAP bases (min coverage 4)
-                if non_gap >= 4 and (most_common_AA_count < non_gap - MISMATCHES):
+            # Lax coverage = >= 3 non-gap present
+            if non_gap >= 3:
+                # Lax informative: variability among NON-GAP bases
+                if (most_common_AA_count < non_gap - MISMATCHES):
                     this_inform_lax += 1
                     # UNambiguous lax informative: require NO ambiguity
                     if not has_ambig:
