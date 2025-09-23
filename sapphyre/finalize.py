@@ -1026,16 +1026,16 @@ def process_folder(args, input_path):
             f"Total,{total_lax},{total_strict},{total_inform},{total_inform_lax},{total_unambiguous_inform},{total_unambiguous_lax},{total_usco},{total_strict_usco},{total_clean_len}"
         )
 
-        with open(str(processed_folder.joinpath("ColumnStats.csv")), "w") as fwcsv:
+        with open(str(processed_folder.joinpath(f"ColumnStats_{basename}.csv")), "w") as fwcsv:
             fwcsv.write("\n".join(column_stats_res))
 
 
 
 
 
-        
+
     if ambig_global:
-        with open(str(processed_folder.joinpath("Ambiguities.csv")), "w") as fwcsv:
+        with open(str(processed_folder.joinpath(f"Ambiguities_{basename}.csv")), "w") as fwcsv:
             fwcsv.write("Kicked Header,Ambiguity Percentage\n")
             fwcsv.write("\n".join(ambig_global))
 
@@ -1047,7 +1047,7 @@ def process_folder(args, input_path):
                 f"{taxon_to_taxa.get(taxon, '')},{taxon},{total_taxa['p']},{total_taxa['bp']}"
             )
 
-        with open(str(processed_folder.joinpath("TaxaPresent.csv")), "w") as fp:
+        with open(str(processed_folder.joinpath(f"TaxaPresent_{basename}.csv")), "w") as fp:
             fp.write("\n".join(out))
 
     printv(f"Done! Took {tk.lap():.2f}s", 1)
