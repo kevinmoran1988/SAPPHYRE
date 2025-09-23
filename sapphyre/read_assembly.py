@@ -676,7 +676,7 @@ def main(args, sub_dir):
 
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 
-    arguments = [(gene, aa_input, nt_input, aa_output, nt_output, args.no_dupes, args.compress, args.excise_consensus, args.excise_allowed_distance, args.excise_minimum_ambig, args.debug) for gene in genes]
+    arguments = [(gene, aa_input, nt_input, aa_output, nt_output, not args.use_dupes, args.compress, args.excise_consensus, args.excise_allowed_distance, args.excise_minimum_ambig, args.debug) for gene in genes]
     if args.processes > 1:
         with Pool(args.processes) as pool:
             results = pool.starmap(do_gene, arguments)

@@ -420,7 +420,7 @@ def outlier_args(par):
     general_args.add_argument(
         "-nd", "--no-dupes",
         action="store_true",
-        help="Disable usage of duplicate counts in consensus generation.",
+        help="Disable usage of duplicate counts in consensus generation. (Excluding Read Assembly)",
     )
 
     # Blosum-specific arguments
@@ -500,6 +500,12 @@ def outlier_args(par):
         default=100000,
         type=int,
         help="Maximum depth for excise assembly",
+    )
+    excise_args.add_argument(
+        "-ud",
+        "--use_dupes",
+        action="store_true",
+        help="Use duplicate counts in read assembly",
     )
     # Internal-specific arguments
     internal_args = par.add_argument_group("Internal-specific arguments - Reads only!")
