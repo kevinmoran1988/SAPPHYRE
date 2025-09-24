@@ -860,15 +860,6 @@ def process_folder(args, input_path):
             if (not has_ambig) and (non_gap >= max_candidate_count):
                 gene_clean_len += 1
 
-        # --- per-gene USCO flags ---
-        taxon_copy_counts = Counter()
-        for (hdr, _seq) in aa_content:
-            if hdr.endswith("."):
-                continue
-            taxon = hdr.split("|")[1].split(prefix)[0]  # match earlier parsing
-            taxon_copy_counts[taxon] += 1
-
-        is_usco = (len(taxon_copy_counts) > 0) and all(c == 1 for c in taxon_copy_counts.values())
         is_strict_usco = (this_strict >= 1)
 
         # --- accumulate run totals ---
@@ -879,7 +870,7 @@ def process_folder(args, input_path):
         total_unambiguous_inform += this_unambiguous_inform
         total_unambiguous_lax += this_unambiguous_lax
         total_clean_len += gene_clean_len
-        total_usco += int(is_usco)
+        total_usco += 1
         total_strict_usco += int(is_strict_usco)
 
         # Per-gene CSV row
@@ -887,7 +878,7 @@ def process_folder(args, input_path):
             column_stats_res.append(
                 (
                     gene,
-                    f"{gene},{this_lax},{this_strict},{this_inform},{this_inform_lax},{this_unambiguous_inform},{this_unambiguous_lax},{int(is_usco)},{int(is_strict_usco)},{gene_clean_len}",
+                    f"{gene},{this_lax},{this_strict},{this_inform},{this_inform_lax},{this_unambiguous_inform},{this_unambiguous_lax},{1},{int(is_strict_usco)},{gene_clean_len}",
                 )
             )
 
