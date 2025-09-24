@@ -491,13 +491,16 @@ class Consensus_merge:
                 ambig_percent = cand_seq.count("X") / (len(cand_seq) - cand_seq.count("-"))
                 if ambig_percent > AMBIG_PERC:
                     if self.debug == 1:
-                        print(new_node, "failed with", ambig_percent, "ambig percent")
+                        print(
+                            f"Gene {raw_gene}: {new_node} failed with {ambig_percent:.2%} ambig percent"
+                        )
                     ambig_fails.add(new_node)
                     for i in group:
-                        formatted_header = i.header.rsplit("|",2)
+                        formatted_header = i.header.rsplit("|", 2)
                         formatted_header = formatted_header[0]
                         aa_out.append((formatted_header, i.sequence))
                     continue
+
 
                 aa_out.append((new_header, cand_seq))
 
