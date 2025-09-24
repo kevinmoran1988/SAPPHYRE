@@ -466,7 +466,7 @@ def outlier_args(par):
     excise_args.add_argument("-ec", "--excise-consensus", type=float, default=0.75,
                               help="Consensus threshold for assembly and excise. {DEFAULT: 0.75}")
     excise_args.add_argument("-ead", "--excise-allowed-distance", type=int, default=0,
-                              help="BP deviation allowed for reads from resolving contig. {DEFAULT: 0}")
+                              help="BP deviation allowed for sequences (Genome only). {DEFAULT: 0}")
     excise_args.add_argument("-ema", "--excise-minimum-ambig", type=int, default=7,
                               help="Min ambiguous characters for region assembly. {DEFAULT: 7}")
     excise_args.add_argument("-erm", "--excise-rescue-match", type=float, default=0.75,

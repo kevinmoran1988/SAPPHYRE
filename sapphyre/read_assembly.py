@@ -192,8 +192,44 @@ def check_covered_bad_regions(nodes, consensus, min_ambiguous, max_distance, amb
 
     return [(None, None)], consensus
 
-def scan_extend(node, nodes, i, merged, min_overlap_percent, min_overlap_chars):
+
+def can_merge(overlap_nt: int, a: str, b: str) -> tuple[bool, int, int]:
+    """
+    Returns (ok, distance, allowed). Distance is 0 for perfect case.
+    Rule:
+        - Perfect match allowed if overlap >= 10 nt
+        - Else if overlap > 15 nt, allow up to min(5, floor(0.125 * overlap)) mismatches
+        - Otherwise, reject
+    """
+    # Case 1: perfect match with >=10 nt
+    if overlap_nt >= 10 and is_same_kmer(a, b):
+        return True, 0, 0
+
+    # Case 2: overlap > 15 nt with limited mismatches
+    if overlap_nt > 15:
+        # Compute Hamming-like constrained distance already used elsewhere
+        dist = constrained_distance(a, b)
+        allowed = min(5, int(overlap_nt * 0.125))
+        if dist <= allowed:
+            return True, dist, allowed
+
+    return False, -1, -1
+
+
+def scan_extend(node, 
+                nodes, 
+                i, 
+                merged, 
+                min_overlap_percent, 
+                min_overlap_chars, 
+                log_output=None,
+                debug=0,
+                record_merges=False):
     merge_occured = True
+    merged_count = 0
+
+    # To avoid noisy logs, collect a few lines then dump once per call
+    local_logs = []
     while merge_occured:
         merge_occured = False
         
@@ -208,29 +244,38 @@ def scan_extend(node, nodes, i, merged, min_overlap_percent, min_overlap_chars):
             if overlap_coords:
                 overlap_amount = overlap_coords[1] - overlap_coords[0]
 
-                # Calculate percent overlap and compare to minimum overlap
-                # overlap_percent = overlap_amount / ((node.end - node.start) * 3)
-                required_overlap = max(min_overlap_chars, min((node.end - node.start), (node_b.end - node_b.start)) * 3 * min_overlap_percent)
-                
-                # Use whichever is greater: percentage overlap or 10 characters
-                if overlap_amount < required_overlap:
-                    continue
-
                 kmer_a = node.nt_sequence[overlap_coords[0]:overlap_coords[1]]
                 kmer_b = node_b.nt_sequence[overlap_coords[0]:overlap_coords[1]]
 
-                if not is_same_kmer(kmer_a, kmer_b):
+                ok_merge, dist, allowed = can_merge(overlap_amount, kmer_a, kmer_b)
+                if not ok_merge:
                     continue
 
 
                 merged.add(j)
+                merged_count += 1
+
 
                 overlap_coord = overlap_coords[0]
                 merge_occured = True
                 node.extend(node_b, overlap_coord)
                 
                 nodes[j] = None
-                break
+                if record_merges and log_output is not None:
+                    tag = node.codename if getattr(node, "codename", None) else node.header
+                    local_logs.append(
+                        f"   - merged {node_b.header} into {tag} "
+                        f"(overlap {overlap_amount} nt; perfect k-mer)"
+                    )
+                break  # restart scanning from beginning after a merge
+
+    # Emit a compact summary for this scan
+    if record_merges and log_output is not None and merged_count > 0 and debug:
+        tag = node.codename if getattr(node, "codename", None) else node.header
+        log_output.append(f"scan_extend(): {tag} grew by {merged_count} read(s)")
+        for line in local_logs:
+            log_output.append(line)
+
     return node
 
 def simple_assembly(nodes, min_overlap_percent, min_overlap_chars):
@@ -288,125 +333,11 @@ def get_regions(seqeunces, nodes, threshold, no_dupes, minimum_ambig, return_reg
         rstart, rend = find_index_pair(consensus_seq, "X")
         return consensus_seq[rstart:rend].find("X") != -1
 
-def apply_positions(aa_nodes, x_positions, kicked_headers, log_output, debug, position_subset):
-    for node in aa_nodes:
-        positions = position_subset[node.header]
-        if positions:
-            node.sequence = del_cols(node.sequence, positions)
-            node.start, node.end = find_index_pair(node.sequence, "-")
-            if len(node.sequence) - node.sequence.count("-") < 15:
-                kicked_headers.add(node.header)
-                if debug:
-                    log_output.append(f"Kicked >{node.header} due to low length after trimming (<15 AA)\n")
-                    if debug > 1:
-                        log_output.append(f"{node.sequence}\n")
-                continue
-            x_positions[node.header].update(positions)
-
-
 def del_cols(sequence, columns, nt=False):
     if nt:
         return join_triplets_with_exclusions(sequence, set(), columns)
 
     return join_with_exclusions(sequence, columns)
-
-
-def do_trim(aa_nodes, x_positions, ref_consensus, kicked_headers, no_dupes, excise_trim_consensus, log_output, debug):
-    aa_sequences = [x.sequence for x in aa_nodes]
-    if no_dupes:
-        consensus_seq = dumb_consensus(aa_sequences, excise_trim_consensus, 0)
-    else:
-        current_raw_aa = [(node.header, node.sequence) for node in aa_nodes]
-        consensus_seq = make_duped_consensus(
-            current_raw_aa, excise_trim_consensus
-        )
-
-    cstart, cend = find_index_pair(consensus_seq, "X")
-    first_positions = defaultdict(set)
-    second_positions = defaultdict(set)
-
-    for i, maj_bp in enumerate(consensus_seq[cstart:cend], cstart):
-        if maj_bp != "X":
-            continue
-
-        in_region = []
-        out_of_region = False
-        for x, node in enumerate(aa_nodes):
-            # within 3 bp
-            if node.start <= i <= node.start + 3:
-                in_region.append((x, node.sequence[i], False))
-            elif node.end - 3 <= i <= node.end:
-                in_region.append((x, node.sequence[i], True))
-            elif i >= node.start and i <= node.end:
-                out_of_region = True
-                
-        if not out_of_region and not in_region:
-            continue
-
-        if not out_of_region and in_region:
-            for node_index, bp, on_end in in_region:
-                node = aa_nodes[node_index]
-                if bp in ref_consensus[i]:
-                    continue
-                
-                if on_end:
-                    for x in range(i, node.end):
-                        first_positions[node.header].add(x * 3)
-                else:
-                    for x in range(node.start, i + 1):
-                        first_positions[node.header].add(x * 3)
-
-        if out_of_region and in_region:
-            for node_index, bp, on_end in in_region:
-                node = aa_nodes[node_index]
-                if on_end:
-                    for x in range(i, node.end):
-                        first_positions[node.header].add(x * 3)
-                else:
-                    for x in range(node.start, i + 1):
-                        first_positions[node.header].add(x * 3)
-
-
-    #refresh aa
-    apply_positions(aa_nodes, x_positions, kicked_headers, log_output, debug, first_positions)
-
-    nodes = [node for node in aa_nodes if node.header not in kicked_headers]
-    if not nodes:
-        if debug:
-            log_output.append("No nodes left after trimming\n")
-        return
-
-    if no_dupes:
-        aa_sequences = [x.sequence for x in nodes]
-        consensus_seq = dumb_consensus(aa_sequences, excise_trim_consensus, 0)
-    else:
-        current_raw_aa = [(node.header, node.sequence) for node in nodes]
-        consensus_seq = make_duped_consensus(
-            current_raw_aa, excise_trim_consensus
-        )
-
-
-    for node in aa_nodes:
-        i = None
-        for poss_i in range(node.start, node.start + 3):
-            if node.sequence[poss_i] != consensus_seq[poss_i]:
-                i = poss_i
-
-        if not i is None:
-            for x in range(node.start , i + 1):
-                second_positions[node.header].add(x * 3)
-
-        i = None
-        for poss_i in range(node.end -1, node.end - 4, -1):
-            if node.sequence[poss_i] != consensus_seq[poss_i]:
-                i = poss_i
-
-        if not i is None:
-            for x in range(i, node.end):
-                second_positions[node.header].add(x * 3)
-    
-    #refresh aa
-    apply_positions(aa_nodes, x_positions, kicked_headers, log_output, debug, second_positions)
 
 
 def get_score_difference(score_a: float, score_b: float) -> float:
@@ -459,7 +390,7 @@ def get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, lo
 
     return with_identity
 
-def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, excise_consensus, allowed_mismatches, region_min_ambig, debug):
+def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, excise_consensus, region_min_ambig, debug):
     warnings.filterwarnings("ignore", category=BiopythonWarning)
     kicks = 0
     
@@ -514,8 +445,6 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
             parent.start, parent.end = find_index_pair(sequence, "-")
 
     nodes = list(nodes.values())
-    
-    # do_trim(nodes, cull_positions, flex_consensus, kicked_nodes, no_dupes, excise_consensus, log_output, debug)
     
     nodes = [node for node in nodes if node.header not in kicked_nodes]
     if not nodes:
@@ -580,9 +509,18 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                     tie_breaker.insert(0, best_contig)
                     if debug:
                         log_output.append(f"\nBest contig: {best_contig.codename}\n\nComparing against reads")
-                        log_output.append(f"Multiple contigs with similar scores, choosing the best contig by merging into unambig\n")
+                        log_output.append(f"Multiple contigs with similar scores, merging outside of ambig to create best contig\n")
                     for i, contig in enumerate(tie_breaker):
-                        tie_breaker[i] = scan_extend(contig, sorted(copy.deepcopy(nodes_out_of_region), key=lambda x: x.start), None, set(), min_overlap_percent, min_overlap_chars)
+                        tie_breaker[i] = scan_extend(
+                            contig,
+                            sorted(copy.deepcopy(nodes_out_of_region), key=lambda x: x.start),
+                            None,
+                            set(),
+                            min_overlap_percent,
+                            min_overlap_chars,
+                            log_output=log_output,
+                            debug=debug,
+                            record_merges=True)
                     with_identity = get_score(tie_breaker, flex_consensus, nodes, max_score, contig_depth_reward, log_output, debug)
                     best_contig = max(with_identity, key=lambda x: x[1])[0]
                     
@@ -594,23 +532,29 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                     if overlap_coords is None:
                         continue
                     
-                    overlap_percent = (overlap_coords[1] - overlap_coords[0]) / min(best_contig.end - best_contig.start, read.end - read.start)
+                    overlap_amount = overlap_coords[1] - overlap_coords[0]
+                    overlap_percent = overlap_amount / min(best_contig.end - best_contig.start, read.end - read.start)
                     if overlap_percent < contig_read_overlap:
                         continue
                     
                     kmer_node = read.nt_sequence[overlap_coords[0]:overlap_coords[1]]
                     kmer_best = best_contig.nt_sequence[overlap_coords[0]:overlap_coords[1]]
                     distance = constrained_distance(kmer_node, kmer_best)
+                    
+                    if overlap_amount > 15:
+                        allowed = min(5, int(overlap_amount * 0.125))
+                    else:
+                        allowed = 0
 
-                    if distance <= allowed_mismatches:
+                    if distance <= allowed:
                         if debug > 1:
-                            log_output.append(f"Kept >{read.header} due to matching the best contig ({distance} mismatches)\n{read.nt_sequence}\n")
+                            log_output.append(f"Kept >{read.header} due to matching the best contig ({distance} mismatches <= {allowed} over {overlap_amount} overlap)\n{read.nt_sequence}\n")
                         continue
                     
                     changes_made = True
                     kicked_nodes.add(read.header)
                     if debug:
-                        log_output.append(f"Kicked >{read.header} due to distance from best contig ({distance} mismatches)\n")
+                        log_output.append(f"Kicked >{read.header} due to distance from best contig ({distance} mismatches > {allowed} over {overlap_amount} overlap)\n")
                         if debug > 1:
                             log_output.append(f"{read.nt_sequence}\n")
 
@@ -676,7 +620,7 @@ def main(args, sub_dir):
 
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 
-    arguments = [(gene, aa_input, nt_input, aa_output, nt_output, not args.use_dupes, args.compress, args.excise_consensus, args.excise_allowed_distance, args.excise_minimum_ambig, args.debug) for gene in genes]
+    arguments = [(gene, aa_input, nt_input, aa_output, nt_output, not args.use_dupes, args.compress, args.excise_consensus, args.excise_minimum_ambig, args.debug) for gene in genes]
     if args.processes > 1:
         with Pool(args.processes) as pool:
             results = pool.starmap(do_gene, arguments)
