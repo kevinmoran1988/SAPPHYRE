@@ -298,7 +298,7 @@ def contigs_that_resolve(possible_contigs, nodes_out_of_region, min_overlap = 0.
             contigs.append(contig)
             continue
         for node in nodes_out_of_region:
-            overlap_coords = get_overlap(contig.start * 3, contig.end * 3, node.start * 3, node.end * 3, 1)
+            overlap_coords = get_overlap(contig.start, contig.end, node.start, node.end, 1)
             if overlap_coords is None:
                 continue
             
@@ -476,7 +476,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
             for node in nodes:
                 coords = get_overlap(node.start * 3, node.end * 3, start, end, 1)
                 overlap_amount = 0 if coords is None else coords[1] - coords[0]
-                percent = 0 if coords is None else overlap_amount / (node.end - node.start)
+                percent = 0 if coords is None else overlap_amount / ((node.end - node.start) * 3)
                 if percent < region_overlap and overlap_amount < min_ambig_overlap_chars:
                     nodes_out_of_region.append(node)
                 else:
@@ -587,7 +587,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                     continue
 
                 overlap_amount = overlap_coords[1] - overlap_coords[0]
-                overlap_percent = overlap_amount / min(best_contig.end - best_contig.start, read.end - read.start)
+                overlap_percent = overlap_amount / (min(best_contig.end - best_contig.start, read.end - read.start) * 3)
                 if overlap_percent < contig_read_overlap:
                     continue
 
