@@ -753,6 +753,9 @@ def process_folder(args, input_path):
     total_inform = 0
     total_inform_lax = 0
 
+    total_above_50 = 0
+    total_above_75 = 0
+
     # UNambiguous: informative AND no ambiguities (matches paper spec)
     total_unambiguous_inform = 0
     total_unambiguous_lax = 0
@@ -816,6 +819,9 @@ def process_folder(args, input_path):
         this_strict = 0
         this_inform = 0
         this_inform_lax = 0
+        
+        this_above_50 = 0
+        this_above_75 = 0
 
         # UNambiguous: informative AND no ambiguities (matches paper spec)
         this_unambiguous_inform = 0
@@ -834,6 +840,12 @@ def process_folder(args, input_path):
             position_relative_to_triplet = col_i % 3
             if positions and not position_relative_to_triplet in positions:
                 continue
+            
+            data_percent = non_gap / total_count if total_count > 0 else 0
+            if data_percent >= 0.5:
+                this_above_50 += 1
+            if data_percent >= 0.75:
+                this_above_75 += 1
 
             # Strict coverage = global max
             if non_gap >= max_candidate_count:
@@ -872,13 +884,15 @@ def process_folder(args, input_path):
         total_clean_len += gene_clean_len
         total_usco += 1
         total_strict_usco += int(is_strict_usco)
+        total_above_50 += this_above_50
+        total_above_75 += this_above_75
 
         # Per-gene CSV row
         if column_stats:
             column_stats_res.append(
                 (
                     gene,
-                    f"{gene},{this_lax},{this_strict},{this_inform},{this_inform_lax},{this_unambiguous_inform},{this_unambiguous_lax},{1},{int(is_strict_usco)},{gene_clean_len}",
+                    f"{gene},{this_lax},{this_strict},{this_inform},{this_inform_lax},{this_unambiguous_inform},{this_unambiguous_lax},{1},{int(is_strict_usco)},{gene_clean_len},{this_above_50},{this_above_75}",
                 )
             )
 
@@ -1009,12 +1023,12 @@ def process_folder(args, input_path):
         column_stats_res.sort(key=lambda x: x[0], reverse=True)
         # Header reflects UNambiguous semantics + requested totals
         column_stats_res = [
-            "Gene,Lax,Strict,Informative,Lax Informative,Unambiguous Informative,Unambiguous Lax Informative,USCOs,Strict USCOs,Clean Alignment Length"
+            "Gene,Lax,Strict,Informative,Lax Informative,Unambiguous Informative,Unambiguous Lax Informative,USCOs,Strict USCOs,Clean Alignment Length,Columns Above 50% Data,Columns Above 75% Data"
         ] + [i[1] for i in column_stats_res]
 
         # Append totals in the same column order
         column_stats_res.append(
-            f"Total,{total_lax},{total_strict},{total_inform},{total_inform_lax},{total_unambiguous_inform},{total_unambiguous_lax},{total_usco},{total_strict_usco},{total_clean_len}"
+            f"Total,{total_lax},{total_strict},{total_inform},{total_inform_lax},{total_unambiguous_inform},{total_unambiguous_lax},{total_usco},{total_strict_usco},{total_clean_len},{total_above_50},{total_above_75}"
         )
 
         with open(str(processed_folder.joinpath(f"ColumnStats_{basename}.csv")), "w") as fwcsv:
