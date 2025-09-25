@@ -143,7 +143,7 @@ def find_non_depth_regions(sequence, buffer=10):
     return merged_regions
 
 
-def do_gene(gene, blosum_folder, trimmed_folder, aa_input, nt_input, aa_output, nt_output, verbose, compress):
+def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_output, nt_output, verbose, compress):
     printv(f"Processing: {gene}", verbose, 2)
     
     min_overlap = 12 # Minimum overlap between read and consensus data
@@ -152,9 +152,10 @@ def do_gene(gene, blosum_folder, trimmed_folder, aa_input, nt_input, aa_output, 
     no_dupes = False
 
     internal_seqs = list(parse_fasta(Path(nt_input, gene)))
+    blosum_seqs = list(parse_fasta(Path(blosum_nt_folder, gene)))
     trimmed_seqs = list(parse_fasta(Path(trimmed_folder, "nt", gene)))
 
-    kicked = ({header for header, _ in trimmed_seqs} - {header for header, _ in parse_fasta(Path(blosum_folder, gene))}) -  {header for header, _ in internal_seqs}
+    kicked = ({header for header, _ in trimmed_seqs} - {header for header, _ in blosum_seqs}) -  {header for header, _ in internal_seqs}
 
     kicked_sequences = [(header, sequence) for header, sequence in trimmed_seqs if header in kicked]
     recovered = []
@@ -242,7 +243,7 @@ def main(args, sub_dir):
     
     folder = args.INPUT
     outlier_folder = Path(folder, "outlier")
-    blosum_folder = Path(outlier_folder, "blosum", "nt")
+    blosum_nt_folder = Path(outlier_folder, "blosum", "nt")
     trimmed_folder = Path(folder, "trimmed")
     input_folder = Path(outlier_folder, sub_dir)
     if not input_folder.exists():
@@ -264,7 +265,7 @@ def main(args, sub_dir):
 
     genes = [fasta for fasta in listdir(nt_input) if ".fa" in fasta]
 
-    arguments = [(gene, blosum_folder, trimmed_folder, aa_input, nt_input, aa_output, nt_output, args.verbose, args.compress) for gene in genes]
+    arguments = [(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_output, nt_output, args.verbose, args.compress) for gene in genes]
     if args.processes > 1:
         with Pool(args.processes) as pool:
             results = pool.starmap(do_gene, arguments)
