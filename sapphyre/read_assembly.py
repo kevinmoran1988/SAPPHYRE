@@ -400,7 +400,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
     contig_depth_reward = 0.001    # score bonus per child
     tie_breaker_percent = 1.10     # 1.15x window for tiebreak decisions :contentReference[oaicite:2]{index=2}
     min_contig_bp = 100            # minimum contig length in bp
-    tiebreak_min_score = 300   # Only keep best-set contigs if the top post-tiebreak score >= this
+    tiebreak_min_score = 150   # Only keep best-set contigs if the top post-tiebreak score >= this
     contig_read_overlap = 0.1      # min contig/read overlap to judge a read
     min_overlap_percent = 0.15     # min overlap percent for simple assembly
     min_overlap_chars = 10         # min overlap chars for simple assembly
@@ -512,63 +512,99 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                             log_output.append(f"{read.nt_sequence}\n")
                 continue
 
-            # Score contigs
+            # Score contigs (tie-aware: only apply floor if there’s a real tie)
             with_identity = get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, log_output, debug)
-
             with_identity.sort(key=lambda x: x[1], reverse=True)
             best_contig, best_score, _ = with_identity[0]
 
-            # Keep only contigs that (a) are within 1.15x of the top AND (b) pass the score floor
-            best_set = [
-                contig for (contig, score, _) in with_identity
-                if score >= tiebreak_min_score
-                and get_score_difference(best_score, score) < tie_breaker_percent
+            # 1) Build the tie cohort by PERCENT ONLY (no floor yet)
+            tiebreak_cohort = [
+                (contig, score, meta) for (contig, score, meta) in with_identity
+                if get_score_difference(best_score, score) < tie_breaker_percent
             ]
 
-            # If NOTHING clears the 300 floor, reject the entire tiebreak group and move on
-            if not best_set:
-                contributed_headers = set()
-                for contig, _, _ in with_identity:
-                    contributed_headers.add(contig.header)
-                    contributed_headers.update(contig.children)
+            if len(tiebreak_cohort) >= 2:
+                # -- Real tie detected --
 
-                for h in contributed_headers:
-                    kicked_nodes.add(h)
-                changes_made = True
+                # (A) Kick anything outside the tie window immediately
+                inside_headers = {c.header for (c, _, _) in tiebreak_cohort}
+                outside_headers = set()
+                for (contig, _, _) in with_identity:
+                    if contig.header not in inside_headers:
+                        outside_headers.add(contig.header)
+                        outside_headers.update(contig.children)
 
-                if debug:
-                    log_output.append(
-                        f"[POST-TIEBREAK] best={best_score:.1f} < {tiebreak_min_score}; "
-                        f"no contigs meet threshold. Kicked {len(contributed_headers)} reads from tiebreak group."
-                    )
-
-                # Skip the rest of this region (do not run the per-read loop)
-                continue
-
-            # Otherwise: retain/protect reads only from those qualifying “best” contigs
-            retain_headers = set()
-            for contig in best_set:
-                retain_headers.add(contig.header)
-                retain_headers.update(contig.children)
-            protected_headers.update(retain_headers)
-
-            if kick_subpar_after_tiebreak:
-                subpar_headers = set()
-                for (contig, score, _) in with_identity:
-                    if contig not in best_set:
-                        subpar_headers.add(contig.header)
-                        subpar_headers.update(contig.children)
-                for h in subpar_headers:
+                for h in outside_headers:
                     if h not in protected_headers:
                         kicked_nodes.add(h)
                         changes_made = True
                         if debug:
                             log_output.append(
-                                f"Kicked >{h} (post-tiebreak: outside {tie_breaker_percent}x or < {tiebreak_min_score})"
+                                f"Kicked >{h} (outside tie window {tie_breaker_percent}x of best)"
                             )
 
-            # Representative contig for downstream comparisons
-            best_contig = best_set[0]
+                # (B) Apply the FLOOR within the tied cohort
+                best_set = [contig for (contig, score, _) in tiebreak_cohort if score >= tiebreak_min_score]
+
+                if not best_set:
+                    # Best < floor ⇒ everyone < floor → nuke all contig contributors for this region
+                    contributed_headers = set()
+                    for contig, _, _ in with_identity:
+                        contributed_headers.add(contig.header)
+                        contributed_headers.update(contig.children)
+
+                    for h in contributed_headers:
+                        kicked_nodes.add(h)
+                    changes_made = True
+
+                    if debug:
+                        log_output.append(
+                            f"[POST-TIEBREAK] best={best_score:.1f} < {tiebreak_min_score}; "
+                            f"all {len(contributed_headers)} contig reads kicked due to failing the floor."
+                        )
+                        log_output.append(
+                            f"[DETAIL] Tie detected (n={len(tiebreak_cohort)}), but none met the minimum score threshold "
+                            f"({tiebreak_min_score}). All reads associated with tied contigs removed."
+                        )
+                    # Skip the rest of this region (do not run the per-read loop)
+                    continue
+
+                # (C) Protect contributors to the winners within the tied cohort
+                retain_headers = set()
+                for contig in best_set:
+                    retain_headers.add(contig.header)
+                    retain_headers.update(contig.children)
+                protected_headers.update(retain_headers)
+
+                # Log the losers that failed the floor individually
+                losers = [
+                    (contig, score) for (contig, score, _) in tiebreak_cohort if score < tiebreak_min_score
+                ]
+                if debug and losers:
+                    log_output.append(
+                        f"[TIEBREAK] {len(losers)} contigs in tie group failed floor (<{tiebreak_min_score}) "
+                        f"and were kicked. Survivors: {len(best_set)}"
+                    )
+                    for contig, score in losers:
+                        log_output.append(
+                            f" - Contig >{contig.header} kicked (score={score:.1f}) < floor={tiebreak_min_score}"
+                        )
+
+                # Choose representative = highest-scoring among winners
+                best_headers = {c.header for c in best_set}
+                best_contig = max(
+                    ((c, s) for (c, s, _) in tiebreak_cohort if c.header in best_headers),
+                    key=lambda x: x[1]
+                )[0]
+
+            else:
+                # -- No tie --
+                # Keep the sole top contig; do NOT apply the floor
+                best_set = [best_contig]
+                protected_headers.add(best_contig.header)
+                protected_headers.update(best_contig.children)
+
+
 
             if debug:
                 log_output.append(f"\nBest contig: {best_contig.codename}\n\nComparing against reads")
