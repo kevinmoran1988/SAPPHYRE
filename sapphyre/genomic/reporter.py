@@ -97,28 +97,6 @@ def get_hmmresults(
     return gene_based_results
 
 
-def tag(sequences: list[tuple[str, str]], prepare_dupes: dict[str, dict[str, int]]) -> list[tuple[str, str]]:
-    """Tags the output with the prepare dupes and the dupes.
-
-    Args:
-    ----
-        sequences (list): List of sequences
-        prepare_dupes (dict): Prepare dupes
-        dupes (dict): Dupes
-    Returns:
-        list: Tagged output
-    """
-    output = []
-    for header, sequence in sequences:
-        this_node = header.split("|")[3].replace("NODE_","")
-        nodes = list(map(lambda x: int(x.split("_")[0]), this_node.split("&&")))
-        dupes = 1 + sum(prepare_dupes.get(node, 0) for node in nodes)
-        header = f"{header}|{dupes}"
-        output.append((header, sequence))
-
-    return output
-
-
 def merge_hits(hits: list[Hit], minimum_bp_overlap = 1) -> tuple[list[Hit], list[str]]:
     if not hits:
         return [], []
@@ -213,7 +191,7 @@ def make_hits_unique(hits, header_template, taxa_id):
     
     for i, hit in enumerate(hits):
         base_header = str(hit.node)
-        hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame)
+        hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame, 1)
         # If the sequence is unique
         if base_header in base_header_mapped_already:
             if base_header in header_mapped_x_times:
@@ -222,7 +200,7 @@ def make_hits_unique(hits, header_template, taxa_id):
                 header_mapped_x_times[base_header] += 1
                 modified_header = base_header_template.format(base_header, current_count)
                 hit.node = modified_header
-                hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame)
+                hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame, 1)
 
                 header_mapped_x_times[base_header] += 1
         else:
@@ -516,11 +494,11 @@ class Reporter:
             queue_entry = self.jobs_queue.get()
             if queue_entry is None:
                 break
-            gene, list_of_hits, target_taxon, prepare_dupes, top_refs = queue_entry
-            self.results_queue.put(self.merge_and_report_hits(gene, list_of_hits, target_taxon, prepare_dupes, top_refs))
+            gene, list_of_hits, target_taxon, top_refs = queue_entry
+            self.results_queue.put(self.merge_and_report_hits(gene, list_of_hits, target_taxon, top_refs))
         return index
     
-    def merge_and_report_hits(self, gene, list_of_hits, target_taxon, prepare_dupes, top_refs):
+    def merge_and_report_hits(self, gene, list_of_hits, target_taxon, top_refs):
         t_gene_start = TimeKeeper(KeeperMode.DIRECT)
         printv(f"Doing output for: {gene}", self.verbose, 2)
 
@@ -539,7 +517,7 @@ class Reporter:
     )
     
         this_aa_path = path.join(self.aa_out_path, gene + ".aa.fa")
-        header_template = "{}|{}|{}|NODE_{}|{}"
+        header_template = "{}|{}|{}|NODE_{}|{}|{}"
 
         table = self.table
             
@@ -563,7 +541,7 @@ class Reporter:
                 hit.frame = ((hit.chomp_start - 1) % 3) + 1
             else:
                 hit.frame = -3 + ((hit.chomp_start - 1) % 3)
-            hit.header = header_template.format(hit.gene, hit.query, self.taxa_id, get_merge_header(hit), hit.frame)
+            hit.header = header_template.format(hit.gene, hit.query, self.taxa_id, get_merge_header(hit), hit.frame, 1)
 
         # Refresh translation
         translate_sequences(this_hits, table)
@@ -580,9 +558,6 @@ class Reporter:
                 this_hits,
             )
 
-            aa_output = tag(aa_output, prepare_dupes)
-            nt_output = tag(nt_output, prepare_dupes)
-            
             if aa_output:
                 # If valid sequences were found, insert the present references
                 aa_core_sequences = print_core_sequences(
@@ -613,13 +588,6 @@ class Reporter:
                 intron_coordinates,
                 repeats_removed
             )
-
-
-def get_prepare_dupes(rocks_nt_db: RocksDB) -> dict[str, dict[str, int]]:
-    prepare_dupe_counts = json.decode(
-        rocks_nt_db.get("getall:gene_dupes"), type=dict[str, dict[str, int]]
-    )
-    return prepare_dupe_counts
 
 
 def main(args: Namespace):
@@ -700,7 +668,6 @@ def main(args: Namespace):
     )
 
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
-    gene_dupes = get_prepare_dupes(rocky.get_rock("rocks_nt_db"))
 
     coords_path = path.join(taxa_path, "coords")
     if path.exists(coords_path):
@@ -751,7 +718,6 @@ def main(args: Namespace):
                         gene,
                         transcript_hits,
                         set(target_taxon.get(gene, [])),
-                        gene_dupes.get(gene, {}),
                         top_refs.get(gene, []),
                     ),
                 )
@@ -761,7 +727,6 @@ def main(args: Namespace):
                         gene,
                         transcript_hits,
                         set(target_taxon.get(gene, [])),
-                        gene_dupes.get(gene, {}),
                         top_refs.get(gene, []),
                     ),
                 )

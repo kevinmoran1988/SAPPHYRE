@@ -287,7 +287,7 @@ class Reporter:
 
 def get_prepare_dupes(rocks_nt_db: RocksDB) -> dict[str, dict[str, int]]:
     prepare_dupe_counts = json.decode(
-        rocks_nt_db.get("getall:gene_dupes"), type=dict[str, dict[str, int]]
+        rocks_nt_db.get("getall:gene_dupes"), type=dict[str, dict[int, int]]
     )
     return prepare_dupe_counts
 
