@@ -1,10 +1,12 @@
 from collections import Counter, defaultdict
 from collections.abc import Generator
+from multiprocessing import Pool
 import os
 import re
 from itertools import count
 from pathlib import Path
 from shutil import move, rmtree
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any
 from isal import igzip as isal_gzip
 from tqdm import tqdm
@@ -16,8 +18,8 @@ from msgspec import json
 from needletail import NeedletailError
 
 from .timekeeper import KeeperMode, TimeKeeper
-from .parsers import parse_fasta
-from .core import printv
+from .parsers import parse_fasta, write_fasta
+from .core import get_temp_dir, printv
 
 
 class IndexIter:
@@ -103,67 +105,36 @@ def gz_size(fname):
         return fname.stat().st_size
 
 
-class SeqDeduplicator:
-    def __init__(
-        self,
-        minimum_sequence_length: int,
-        verbose: int,
-        overlap_length,
-        rename,
-        prepared_output,
-        map_mode,
-        purge,
-        gfm,
-    ) -> None:
-        
-        self.original_coords = {}
-        self.n_coords = {}
-        self.input_tags = {}
-        self.original_inputs = []
-        self.lines = []
-        self.prepared_output = prepared_output
-        self.file_index = 0
-        self.minimum_sequence_length = minimum_sequence_length
-        self.purge = purge
-        self.verbose = verbose
-        self.is_genome = False
+class SequenceCleaner:
+    def __init__(self, overlap_length:int, minimum_sequence_length: int, verbose: int, rename: bool, map_mode: bool, purge: bool, gfm: bool) -> None:
         self.overlap_length = overlap_length
+        self.minimum_sequence_length = minimum_sequence_length
+        self.verbose = verbose
         self.rename = rename
-        self.transcript_mapped_to = defaultdict(dict)
         self.map_mode = map_mode
+        self.purge = purge
         self.gfm = gfm
-
-    def __call__(
-        self,
-        recipe: list[str],
-        recipe_index: IndexIter,
-        final: IndexIter,
-        current_count: IndexIter,
-        current_batch: list[str],
-        nt_db: wrap_rocks.RocksDB,
-        fa_file_path: str,
-        duplicates: dict[str, int],
-        rev_comp_save: dict[str, int],
-        dupes: count,
-        this_index: IndexIter,
-        fa_dud_path: Path,
-    ):
+        self.file_index = 0
+        
+    def __call__(self, fa_file_path: Path, fa_dud_path: Path):
+        is_genome = False
+        this_index = IndexIter()
+        out_tuples = []
+        
         CHOMP_LEN = 747
         CHOMP_BEGIN = 50000
         KICK_LEN = 1000000
 
-        self.original_inputs.append(str(fa_file_path))
-
         largest_length = 0
 
-        if not self.is_genome and not self.map_mode:
+        if not is_genome and not self.map_mode:
             try:
                 for _, seq in parse_fasta(fa_file_path, True):
                     this_length = len(seq)
                     if this_length > largest_length:
                         largest_length = this_length
-                    if not self.is_genome and this_length > CHOMP_BEGIN:
-                        self.is_genome = True
+                    if not is_genome and this_length > CHOMP_BEGIN:
+                        is_genome = True
                         if self.purge:
                             if largest_length >= KICK_LEN:
                                 break
@@ -189,24 +160,26 @@ class SeqDeduplicator:
 
         requires = False
         for line_index, (raw_header, parent_seq) in for_loop:
-            
-            this_chromosone = False
-            this_plasmid = False
-            this_mitochondria = False
-            if "chromosome:" in raw_header:
-                this_chromosone = True
-            if "organelle: mitochondrion" in raw_header:
-                this_mitochondria = True
-            if "organelle: plasmid" in raw_header:
-                this_plasmid = True
-            
+            raw_header = raw_header.replace(" ", "U+0020")
+            if is_genome:
+                this_chromosone = False
+                this_plasmid = False
+                this_mitochondria = False
+                if "chromosome:" in raw_header:
+                    this_chromosone = True
+                if "organelle: mitochondrion" in raw_header:
+                    this_mitochondria = True
+                if "organelle: plasmid" in raw_header:
+                    this_plasmid = True
+                
             if '|' in raw_header:
                 delimiter = '|'
             else:
                 delimiter = ' '
-            trimmed_header = raw_header.replace("\t"," ").split(delimiter)[0]
-            self.input_tags[trimmed_header] = (this_chromosone, this_mitochondria, this_plasmid)
-            if line_index == 0 or self.is_genome:
+                    
+            trimmed_header = raw_header.replace("\t","U+0020").split(delimiter)[0]
+
+            if line_index == 0 or is_genome:
                 requires = any(l.islower() for l in parent_seq) or requires
             if len(parent_seq) < self.minimum_sequence_length:
                 continue
@@ -242,42 +215,12 @@ class SeqDeduplicator:
             
             for start, end in n_sequences:
                 seq = parent_seq[start:end]
-                seq_len = end - start
-                
                 if self.rename:
                     header = this_index.x
                 else:
                     header = trimmed_header.split(" ")[0]
 
-                if self.map_mode or not self.is_genome:
-                    seq_hash = xxhash.xxh3_64(seq).hexdigest()
-
-                    this_hash_subset = self.transcript_mapped_to[seq_len]
-
-                    # Check for dupe, if so save how many times that sequence occured
-                    if seq_hash in this_hash_subset:
-                        duplicates[this_hash_subset[seq_hash]] += 1
-                        next(dupes)
-                        continue
-                    this_hash_subset[seq_hash] = header
-
-                    # Rev-comp sequence. Save the reverse compliment in a hashmap with the original
-                    # sequence so we don't have to rev-comp this unique sequence again
-                    if seq_hash in rev_comp_save:
-                        rev_seq_hash = rev_comp_save[seq_hash]
-                    else:
-                        rev_seq_hash = xxhash.xxh3_64(
-                            sapphyre_tools.bio_revcomp(seq),
-                        ).hexdigest()
-                        rev_comp_save[seq_hash] = rev_seq_hash
-
-                    # Check for revcomp dupe, if so save how many times that sequence occured
-                    if rev_seq_hash in this_hash_subset:
-                        duplicates[this_hash_subset[rev_seq_hash]] += 1
-                        next(dupes)
-                        continue
-                    this_hash_subset[rev_seq_hash] = header
-                    
+                if self.map_mode or not is_genome:
                     this_header = header
                     if not self.rename and len(n_sequences) > 1:
                         this_header = append_index_template.format(header, individual_index)
@@ -285,25 +228,12 @@ class SeqDeduplicator:
 
                     this_child_len = len(seq)
                     if self.gfm != "normal":
-                        self.original_coords[this_header] = (raw_header, start, end-1, parent_len, this_child_len - 1)
-                        self.n_coords[this_header] = start, end
+                        this_header = f"{this_header};original={raw_header};start={start};end={end-1};nstart={start};nend={end-1};parent_len={parent_len};child_len={this_child_len - 1}"
                     
-                    ##
-                    next(final)
-                    current_batch.append(sequence_template.format(this_header, seq))
-                    next(current_count)
-
-                    if current_count.x > 500000:
-                        current_count = IndexIter()
-                        next(recipe_index)
-                        recipe.append(str(recipe_index.x))
-
-                        nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-                        current_batch = []
-                    ##
+                    out_tuples.append((this_index.x, this_header, seq))
                     
-                    if self.prepared_output is not None:
-                        self.prepared_output.write(sequence_template.format(this_header, seq))
+                    # if self.prepared_output is not None:
+                    #     self.prepared_output.write(sequence_template.format(this_header, seq))
                     next(this_index)
                 else:
                     individual_index = IndexIter()
@@ -319,28 +249,32 @@ class SeqDeduplicator:
                             continue
                         
                         this_child_len = len(this_chomp_seq)
-                        self.original_coords[this_header] = (trimmed_header, start+i, start+i+CHOMP_LEN-1, parent_len, this_child_len - 1)
-                        self.n_coords[this_header] = start, end
                         
-                        ##
-                        next(final)
-                        current_batch.append(sequence_template.format(this_header, this_chomp_seq))
-                        next(current_count)
-
-                        if current_count.x > 500000:
-                            current_count = IndexIter()
-                            next(recipe_index)
-                            recipe.append(str(recipe_index.x))
-
-                            nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-                            current_batch = []
-                        ##
+                        this_header = f"{this_header};original={trimmed_header};start={start+i};end={start+i+CHOMP_LEN-1};nstart={start};nend={end-1};parent_len={parent_len};child_len={this_child_len - 1};chromosome={this_chromosone};plasmid={this_plasmid};mitochondria={this_mitochondria}"
+                    
+                        out_tuples.append((this_index.x, this_header, this_chomp_seq))
                         
-                        if self.prepared_output is not None:
-                            self.prepared_output.write(sequence_template.format(this_header, this_chomp_seq))
+                        # if self.prepared_output is not None:
+                        #     self.prepared_output.write(sequence_template.format(this_header, this_chomp_seq))
                         next(this_index)
 
         self.file_index += 1
+        
+        return out_tuples, this_index.x - 1, is_genome
+        
+        
+def index_add(tuples, from_index, has_data):
+    for i, header, seq in tuples:
+        i + from_index
+        if has_data:
+            yield f">id={i+from_index};" + header.split(";",1)[1] + "\n" + seq + "\n"
+        else:
+            yield f">id={i+from_index}\n{seq}\n"
+        
+def to_lines(tuples):
+    for i, header, seq in tuples:
+        yield f">id={header}\n{seq}\n"
+        
 
 def map_taxa_runs(
     formatted_taxa_out,
@@ -392,9 +326,6 @@ def map_taxa_runs(
         prepared_file = prepared_file_destination.open("w")
 
     duplicates = Counter()
-    rev_comp_save = {}
-    dupes = count()
-    this_index = IndexIter()
 
     printv(
         f"Got rocksdb database. Took {time_keeper.lap():.2f}s. Processing sequences",
@@ -408,80 +339,128 @@ def map_taxa_runs(
     current_count = IndexIter()
     current_batch = []
 
-    deduper = SeqDeduplicator(
+    # deduper = SeqDeduplicator(
+    #     minimum_sequence_length,
+    #     verbose,
+    #     overlap_length,
+    #     rename,
+    #     prepared_file,
+    #     map_mode,
+    #     purge,
+    #     gene_finding_mode,
+    # )
+    
+    cleaner = SequenceCleaner(
+        overlap_length,
         minimum_sequence_length,
         verbose,
-        overlap_length,
         rename,
-        prepared_file,
         map_mode,
         purge,
         gene_finding_mode,
     )
-    
+
     fail = False
-    for fa_file_path in components:
-        dud_path = Path(fa_file_path.parent, move_duds, fa_file_path.name)
+    this_index = []
+    has_data = False
+    this_is_genome = False
+    with TemporaryDirectory(dir=get_temp_dir()) as temp_dir, NamedTemporaryFile(dir=temp_dir) as temp_file, NamedTemporaryFile(dir=temp_dir) as temp_pass_file, open(temp_file.name, "w") as this_fp:
+    # with open("temp.fa", "w") as this_fp:
+        arguments = [(fa_file_path, Path(fa_file_path.parent, move_duds, fa_file_path.name)) for fa_file_path in components]
+
+        with Pool() as pool:
+            x = pool.starmap(cleaner, arguments)
+            
+        for i, (out_lines, last_index, is_genome) in enumerate(x):
+            has_data = has_data or ";" in str(out_lines[0][1])
+            this_is_genome = this_is_genome or is_genome
+            if i == 0:
+                this_fp.writelines(to_lines(out_lines))
+                this_index.append(last_index)
+            else:
+                if out_lines:
+                    this_fp.writelines(index_add(out_lines, sum(this_index), has_data))
+                    this_index.append(last_index)
+
+        if this_index and not this_is_genome:
+            os.system(f"vsearch --fastx_uniques {this_fp.name} --fastaout {temp_pass_file.name} --sizeout --uc test.txt")
+
+        if fail:
+            if os.path.exists(taxa_destination_directory):
+                rmtree(taxa_destination_directory)
+            return
+        # original_coords = deduper.original_coords
         
-        run = deduper(
-            recipe,
-            recipe_index,
-            final,
-            current_count,
-            current_batch,
-            nt_db,
-            fa_file_path,
-            duplicates,
-            rev_comp_save,
-            dupes,
-            this_index,
-            dud_path,
+        printv(
+            f"Done! Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Inserting sequences into database.",
+            verbose,
         )
-        if run is False:
-            fail = True
-            break
+
         
-    if fail:
-        if os.path.exists(taxa_destination_directory):
-            rmtree(taxa_destination_directory)
-        return
+        original_coords = {}
+        n_coords = {}
+        input_tags = {}
         
-    if keep_prepared:
+        sequence_template = ">{}\n{}\n"
+        dupes = 0
+        source = temp_file.name if this_is_genome else temp_pass_file.name  #TODO do this better instead of writing and reading
+        for header, seq in parse_fasta(source, True):
+            if prepared_file is not None:
+                prepared_file.write(sequence_template.format(header, seq))
+
+            fields = {kv.split('=')[0]: kv.split('=')[1] for kv in header.split(";") if '=' in kv}
+            
+            this_id = int(fields["id"])
+            
+            this_dupes = int(fields.get("size", 1)) - 1
+            if this_dupes > 0:
+                dupes += this_dupes
+                duplicates[this_id] = this_dupes
+
+            if "parent_len" in fields and "original" in fields:
+                original_coords[this_id] = (fields.get("original").replace("U+0020", " "), int(fields.get("start")), int(fields.get("end")), int(fields.get("parent_len")), int(fields.get("child_len")))
+                n_coords[this_id] = (int(fields.get("nstart")), int(fields.get("nend")))
+                
+            if "chromosome" in fields:
+                input_tags[this_id] = (bool(fields.get("chromosome") == "True"), bool(fields.get("plasmid") == "True"), bool(fields.get("mitochondria") == "True"))
+
+            next(final)
+            current_batch.append(sequence_template.format(this_id, seq))
+            next(current_count)
+
+            if current_count.x > 500000:
+                current_count = IndexIter()
+                next(recipe_index)
+                recipe.append(str(recipe_index.x))
+
+                nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
+                current_batch = []
+                
+        if current_batch:
+            next(recipe_index)
+            recipe.append(str(recipe_index.x))
+
+            nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
+            
+        recipe_data = ",".join(recipe)
+        nt_db.put("getall:batches", recipe_data)
+            
+    if prepared_file is not None:
         prepared_file.close()
-
-    this_is_genome = deduper.is_genome
-    original_coords = deduper.original_coords
-    original_inputs = deduper.original_inputs
-    n_coords = deduper.n_coords
-    input_tags = deduper.input_tags
-
-    printv(
-        f"Done! Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Inserting sequences into database.",
-        verbose,
-    )
-
-    if current_batch:
-        next(recipe_index)
-        recipe.append(str(recipe_index.x))
-
-        nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-    recipe_data = ",".join(recipe)
-    nt_db.put("getall:batches", recipe_data)
-
-
+    
     nt_db.put("get:isgenome", str(this_is_genome))
     if this_is_genome:
         with open(genomic_flag, "w") as f:
             f.write('{"is_genome": true}')
 
     printv(
-        f"Inserted {this_index.x} sequences. Found {next(dupes)} duplicates. Entropy removed {this_index.x - final.x}. Took {time_keeper.lap():.2f}s.",
+        f"Inserted {final.x} sequences. Found {dupes} duplicates. Took {time_keeper.lap():.2f}s.",
         verbose,
     )
 
     # Store the original positions
     if original_coords:
-        nt_db.put_bytes("getall:original_inputs", json.encode(original_inputs))
+        nt_db.put_bytes("getall:original_inputs", json.encode([str(i) for i in components]))
         nt_db.put_bytes("getall:original_coords", json.encode(original_coords))
         nt_db.put_bytes("getall:input_tags", json.encode(input_tags))
         nt_db.put_bytes("getall:n_coords", json.encode(n_coords))
