@@ -383,7 +383,7 @@ def map_taxa_runs(
                     this_index.append(last_index)
 
         if this_index and not this_is_genome:
-            os.system(f"vsearch --fastx_uniques {this_fp.name} --fastaout {temp_pass_file.name} --sizeout --uc test.txt")
+            os.system(f"vsearch --fastx_uniques {this_fp.name} --fastaout {temp_pass_file.name} --strand both --sizeout --uc test.txt")
 
         if fail:
             if os.path.exists(taxa_destination_directory):
