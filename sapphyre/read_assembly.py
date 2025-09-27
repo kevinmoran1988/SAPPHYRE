@@ -211,17 +211,15 @@ def can_merge(overlap_nt: int, a: str, b: str) -> tuple[bool, int, int]:
         dist = constrained_distance(a, b)
         allowed = 2
         if dist <= allowed:
-            return True, dist, allowed
+            return True
 
-    return False, -1, -1
+    return False
 
 
 def scan_extend(node, 
                 nodes, 
                 i, 
                 merged, 
-                min_overlap_percent, 
-                min_overlap_chars, 
                 log_output=None,
                 debug=0,
                 record_merges=False):
@@ -247,7 +245,7 @@ def scan_extend(node,
                 kmer_a = node.nt_sequence[overlap_coords[0]:overlap_coords[1]]
                 kmer_b = node_b.nt_sequence[overlap_coords[0]:overlap_coords[1]]
 
-                ok_merge, dist, allowed = can_merge(overlap_amount, kmer_a, kmer_b)
+                ok_merge = can_merge(overlap_amount, kmer_a, kmer_b)
                 if not ok_merge:
                     continue
 
@@ -278,13 +276,13 @@ def scan_extend(node,
 
     return node
 
-def simple_assembly(nodes, min_overlap_percent, min_overlap_chars):
+def simple_assembly(nodes):
     nodes.sort(key=lambda x: x.count, reverse=True)
     merged = set()
     for i, node in enumerate(nodes):
         if i in merged:
             continue
-        nodes[i] = scan_extend(node, nodes, i, merged, min_overlap_percent, min_overlap_chars)
+        nodes[i] = scan_extend(node, nodes, i, merged)
 
     nodes = [node for node in nodes if node is not None]
 
@@ -402,13 +400,8 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
     min_contig_bp = 100            # minimum contig length in bp
     tiebreak_min_score = 150   # Only keep best-set contigs if the top post-tiebreak score >= this
     contig_read_overlap = 0.1      # min contig/read overlap to judge a read
-    min_overlap_percent = 0.15     # min overlap percent for simple assembly
-    min_overlap_chars = 10         # min overlap chars for simple assembly
     min_ambig_overlap_chars = 10   # min overlap chars into ambiguous regions
     region_overlap = 0.15          # min overlap percent into ambiguous regions
-
-    # Toggle: kick contributors to subpar tiebreak contigs (outside best-set)
-    kick_subpar_after_tiebreak = True
 
     # --- State / outputs ---
     kicked_nodes = set()
@@ -483,7 +476,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                     nodes_in_region.append(node)
 
             # Try to assemble contigs inside the region
-            merged_nodes = simple_assembly(copy.deepcopy(nodes_in_region), min_overlap_percent, min_overlap_chars)
+            merged_nodes = simple_assembly(copy.deepcopy(nodes_in_region))
 
             # Candidate contigs that actually look like contigs
             possible_contigs = [

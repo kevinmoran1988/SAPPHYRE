@@ -1,4 +1,4 @@
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Generator
 from multiprocessing import Pool
 import os
@@ -11,14 +11,12 @@ from typing import Any
 from isal import igzip as isal_gzip
 from tqdm import tqdm
 
-import sapphyre_tools
 import wrap_rocks
-import xxhash
 from msgspec import json
 from needletail import NeedletailError
 
 from .timekeeper import KeeperMode, TimeKeeper
-from .parsers import parse_fasta, write_fasta
+from .parsers import parse_fasta
 from .core import get_temp_dir, printv
 
 
@@ -207,7 +205,6 @@ class SequenceCleaner:
                         
             individual_index = IndexIter()
             append_index_template = "{}_{}"
-            sequence_template = ">{}\n{}\n"
             
             # if self.prepared_output is not None:
             #     self.prepared_output.write(sequence_template.format(raw_header, parent_seq))
@@ -272,7 +269,7 @@ def index_add(tuples, from_index, has_data):
             yield f">id={i+from_index}\n{seq}\n"
         
 def to_lines(tuples):
-    for i, header, seq in tuples:
+    for _, header, seq in tuples:
         yield f">id={header}\n{seq}\n"
         
 
