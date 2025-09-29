@@ -361,7 +361,7 @@ def map_taxa_runs(
     this_index = []
     has_data = False
     this_is_genome = False
-    with TemporaryDirectory(dir=get_temp_dir()) as temp_dir, NamedTemporaryFile(dir=temp_dir) as temp_file, NamedTemporaryFile(dir=temp_dir) as temp_pass_file, open(temp_file.name, "w") as this_fp:
+    with TemporaryDirectory(dir=get_temp_dir()) as temp_dir, NamedTemporaryFile(dir=temp_dir) as temp_file, NamedTemporaryFile(dir=temp_dir) as temp_pass_file, open("vsearch_input.fa", "w") as this_fp:
     # with open("temp.fa", "w") as this_fp:
         arguments = [(fa_file_path, Path(fa_file_path.parent, move_duds, fa_file_path.name)) for fa_file_path in components]
 
