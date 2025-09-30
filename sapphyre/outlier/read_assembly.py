@@ -20,9 +20,9 @@ from sapphyre_tools import (
 )
 from Bio import BiopythonWarning
 from collections import defaultdict
-from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import printv
+from ..utils.timekeeper import KeeperMode, TimeKeeper
+from ..utils.parsers import parse_fasta, write_fasta
+from ..utils.core import printv
 
 class NODE(Struct):
     header: str

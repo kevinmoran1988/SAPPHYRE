@@ -1,11 +1,11 @@
 import argparse
 import os
 from shutil import rmtree
-from sapphyre import recover
-from .utils.common import is_genome_by_flag
-from . import blosum, splice, hmmfilter, internal, cluster_consensus, read_assembly
-from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils.core import printv
+
+from . import blosum, cluster_consensus, hmmfilter, internal, read_assembly, splice, recover
+from ..utils.common import is_genome_by_flag
+from ..utils.timekeeper import KeeperMode, TimeKeeper
+from ..utils.core import printv
 
 
 def main(argsobj):
@@ -107,13 +107,13 @@ def main(argsobj):
                 printv("Removing Gross Consensus Disagreements.", argsobj.verbose)
                 if not internal.main(this_args, from_folder):
                     print()
-                    print(argsobj.format)
+                    print(argsobj.formathelp())
                 from_folder = "internal"
 
                 printv("Recovering lost reads.", argsobj.verbose)
                 if not recover.main(this_args, from_folder):
                     print()
-                    print(argsobj.format)
+                    print(argsobj.formathelp())
                 from_folder = "recovered"
 
     printv(f"Took {timer.differential():.2f} seconds overall.", argsobj.verbose)

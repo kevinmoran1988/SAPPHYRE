@@ -16,11 +16,11 @@ from sapphyre_tools import (
     is_same_kmer,
     constrained_distance,
 )
-from .utils.directional_cluster import cluster_ids, quick_rec
+from ..utils.directional_cluster import cluster_ids, quick_rec
 
-from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import printv
+from ..utils.timekeeper import KeeperMode, TimeKeeper
+from ..utils.parsers import parse_fasta, write_fasta
+from ..utils.core import printv
 
 
 def min_aa_check(sequence: list, minimum: int) -> bool:

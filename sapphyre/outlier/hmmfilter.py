@@ -17,9 +17,9 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import printv
+from ..utils.timekeeper import KeeperMode, TimeKeeper
+from ..utils.parsers import parse_fasta, write_fasta
+from ..utils.core import printv
 
 
 class HmmfilterArgs(Struct):

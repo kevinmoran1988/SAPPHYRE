@@ -10,9 +10,9 @@ from sapphyre_tools import (
     get_overlap,
     is_same_kmer,
 )
-from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils.core import printv
-from .utils.parsers import parse_fasta, write_fasta
+from ..utils.timekeeper import KeeperMode, TimeKeeper
+from ..utils.core import printv
+from ..utils.parsers import parse_fasta, write_fasta
 
 
 class NODE(Struct):

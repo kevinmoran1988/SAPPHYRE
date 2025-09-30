@@ -19,9 +19,9 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils.core import iter_queue, printv
-from .utils.parsers import parse_fasta, write_two_line_fasta
+from ..utils.timekeeper import KeeperMode, TimeKeeper
+from ..utils.core import iter_queue, printv
+from ..utils.parsers import parse_fasta, write_two_line_fasta
 
 
 class Record(Struct):

@@ -7,10 +7,10 @@ from msgspec import Struct
 from sapphyre_tools import (
     find_index_pair,
 )
-from .utils.directional_cluster import cluster_ids, quick_rec
-from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import printv
+from ..utils.directional_cluster import cluster_ids, quick_rec
+from ..utils.timekeeper import KeeperMode, TimeKeeper
+from ..utils.parsers import parse_fasta, write_fasta
+from ..utils.core import printv
 
 class cluster_obj(Struct):
     cluster_set: set
