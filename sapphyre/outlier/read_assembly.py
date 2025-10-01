@@ -408,9 +408,6 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
     protected_headers = set()  # anything added here will never be kicked later (throughout recursion)
     unresolved = []
     log_output = []
-    
-    before = 0
-    after = 0
 
     # --- Load inputs ---
     aa_gene = path.join(aa_input, gene)
@@ -422,7 +419,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
     if not gene_has_mismatch:
         write_fasta(path.join(aa_output, gene), parse_fasta(aa_gene), compress)
         write_fasta(path.join(nt_output, nt_gene), raw_nodes, compress)
-        return log_output, False, kicks, unresolved, before, after
+        return log_output, False, kicks, unresolved
 
     if debug:
         log_output.append(f"Log output for {gene}\n")
@@ -453,7 +450,6 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
     # --- Recursive ambiguous-region resolution ---
     recursion_limit = 5
     regions, consensus_seq = get_regions([(i.header, i.nt_sequence) for i in nodes], nodes, excise_consensus, no_dupes, region_min_ambig, True)
-    before = len(regions) if regions[0][0] is not None else 0
     changes_made = True
     had_region = False
 
@@ -662,8 +658,6 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
     if regions[0][0] is not None:
         unresolved.append(f"Unresolved region in {gene} - {regions}")
 
-    after = len(regions) if regions[0][0] is not None else 0
-
     # --- Write outputs, excluding kicked reads ---
     nt_out = []
     for header, seq in raw_nodes:
@@ -682,7 +676,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
         write_fasta(path.join(aa_output, gene), aa_out, compress)
         write_fasta(path.join(nt_output, nt_gene), nt_out, compress)
 
-    return log_output, had_region, kicks, unresolved, before, after
+    return log_output, had_region, kicks, unresolved
 
 
 
@@ -734,18 +728,14 @@ def main(args, sub_dir):
     ambig_count = 0
     total_kicks = 0
     total_unresolved = []
-    total_before = 0
-    total_after = 0
-    for log, has_ambig, kicks, unresolved, regions_before, regions_after in results:
+    for log, has_ambig, kicks, unresolved in results:
         total_unresolved.extend(unresolved)
         ambig_count += 1 if has_ambig else 0
         total_kicks += kicks
-        total_before += regions_before
-        total_after += regions_after
         if len(log) > 1:
             log_final.extend(log)
-
-    printv(f"{folder}: {ambig_count} ambiguous loci found. Kicked {total_kicks} sequences total. {len(total_unresolved)} unresolved ambiguous.\n{total_before} regions before excise. {total_after} regions after excise.", args.verbose)
+    
+    printv(f"{folder}: {ambig_count} ambiguous loci found. Kicked {total_kicks} sequences total. {len(total_unresolved)} unresolved ambiguous", args.verbose)
 
     if args.debug:
         with open(output_folder.joinpath("excise.log"), "w") as log_file:
