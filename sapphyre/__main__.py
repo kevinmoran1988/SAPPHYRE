@@ -96,13 +96,6 @@ def prepare_args(par):
         help="Purge taxa with parents less than 1mbp.",
     )
     par.add_argument(
-        "-md",
-        "--move_duds",
-        type=str,
-        default="duds",
-        help="Move duds to a specified folder. Leave blank to disable move",
-    )
-    par.add_argument(
         "-ml",
         "--minimum_sequence_length",
         default=90,
@@ -168,13 +161,6 @@ def diamond_args(par):
         choices=["clustal", "mafft", "famsa"],
         default="famsa",
         help="Alignment method. {DEFAULT: famsa}",
-    )
-    par.add_argument(
-        "-md",
-        "--move_duds",
-        type=str,
-        default="duds",
-        help="Move duds to a specified folder. Leave blank to disable move",
     )
     par.add_argument(
         "-ot",

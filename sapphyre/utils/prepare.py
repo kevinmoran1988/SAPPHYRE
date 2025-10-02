@@ -285,7 +285,6 @@ def map_taxa_runs(
     skip_entropy,
     map_mode,
     purge,
-    move_duds,
     gene_finding_mode,
 ):
     """
@@ -363,7 +362,8 @@ def map_taxa_runs(
     this_is_genome = False
     with TemporaryDirectory(dir=get_temp_dir()) as temp_dir, NamedTemporaryFile(dir=temp_dir) as temp_file, NamedTemporaryFile(dir=temp_dir) as temp_pass_file, open(temp_file.name, "w") as this_fp:
     # with open("temp.fa", "w") as this_fp:
-        arguments = [(fa_file_path, Path(fa_file_path.parent, move_duds, fa_file_path.name)) for fa_file_path in components]
+        # File path and dud file path if it happens to fail purge
+        arguments = [(fa_file_path, Path(fa_file_path.parent, "duds", fa_file_path.name)) for fa_file_path in components]
 
         with Pool() as pool:
             x = pool.starmap(cleaner, arguments)
@@ -510,7 +510,6 @@ def main(args):
             args.skip_entropy,
             args.gene_finding_mode in {"map", "mapmulti"},
             args.purge,
-            args.move_duds,
             args.gene_finding_mode,
         )
 

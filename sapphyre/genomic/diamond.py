@@ -252,7 +252,7 @@ def main(args: Namespace) -> bool:
     MINIMUM_CHUNKSIZE = 5000
     
     input_path = args.INPUT
-    move_dir = args.move_duds
+    move_dir = "duds" # Subfolder to move taxa to if they have no hits
     gfm = args.gene_finding_mode
         
     json_encoder = json.Encoder()
