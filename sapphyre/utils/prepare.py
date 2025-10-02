@@ -414,7 +414,7 @@ def map_taxa_runs(
                 duplicates[this_id] = this_dupes
 
             if "parent_len" in fields and "original" in fields:
-                original_coords[this_id] = (fields.get("original").replace("U+0020", " "), int(fields.get("start")), int(fields.get("end")), int(fields.get("parent_len")), int(fields.get("child_len")))
+                original_coords[this_id] = (fields.get("original").replace("U+0020", " ").split(" ")[0], int(fields.get("start")), int(fields.get("end")), int(fields.get("parent_len")), int(fields.get("child_len")))
                 n_coords[this_id] = (int(fields.get("nstart")), int(fields.get("nend")))
                 
             if "chromosome" in fields:
