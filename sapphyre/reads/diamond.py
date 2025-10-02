@@ -227,7 +227,6 @@ def main(args: Namespace) -> bool:
         rmtree(diamond_path)
     makedirs(diamond_path, exist_ok=True)
 
-    genome_score_filter = args.genome_score_filter
     num_threads = args.processes
     post_threads = args.processes if args.processes < THREAD_CAP else THREAD_CAP
     if post_threads > 1:

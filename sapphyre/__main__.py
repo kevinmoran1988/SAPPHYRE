@@ -175,13 +175,6 @@ def diamond_args(par):
         help="Diamond sensitivity. {DEFAULT: more}",
     )
     par.add_argument(
-        "-gsf",
-        "--genome_score_filter",
-        type=float,
-        default=200,
-        help="Minimum score for assembly and genomic hits to be used to calculate top hits. Genome and assembly only! {DEFAULT: 200}",
-    )
-    par.add_argument(
         "-he",
         "--hit_evalue",
         type=int,
