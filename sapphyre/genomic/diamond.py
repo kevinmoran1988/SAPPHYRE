@@ -432,13 +432,6 @@ def main(args: Namespace) -> bool:
             args.verbose,
         )
 
-    coverage_kicks = 0
-    if args.gene_finding_mode in map_modes:
-        if "coverage" in df.columns:
-            pre = len(df)
-            df = df[df["coverage"] >= args.coverage_column_filter]
-            coverage_kicks = pre - len(df)
-
     db = RocksDB(path.join(input_path, "rocksdb", "hits"))
     output = defaultdict(list)
     multi_kicks = 0
@@ -809,11 +802,6 @@ def main(args: Namespace) -> bool:
         if global_log:
             with open(path.join(input_path, "multi.log"), "w") as fp:
                 fp.write("\n".join(global_log))
-        if coverage_kicks:
-            printv(
-                f"{coverage_kicks} coverage kicks",
-                args.verbose,
-            )
         printv(
             f"{multi_kicks} multi kicks",
             args.verbose,

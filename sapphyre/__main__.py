@@ -182,13 +182,6 @@ def diamond_args(par):
         help="Minimum score for assembly and genomic hits to be used to calculate top hits. Genome and assembly only! {DEFAULT: 200}",
     )
     par.add_argument(
-        "-ccf",
-        "--coverage_column_filter",
-        type=float,
-        default=50,
-        help="Minimum coverage reported by diamond for a hit. {DEFAULT: 0.5}",
-    )
-    par.add_argument(
         "-he",
         "--hit_evalue",
         type=int,
