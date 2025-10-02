@@ -223,13 +223,6 @@ def diamond_args(par):
         default=5,
         help="How many references are retained. We recommend lowering this number if you have a broadly sampled reference set with few closely related species. {DEFAULT: 10}",
     )
-    par.add_argument(
-        "-ip",
-        "--internal-percent",
-        type=float,
-        default=0.3,
-        help="Percentage of overlap required to constitute an internal overlap kick. {DEFAULT: 0.3}",
-    )
 
 def diamond(args):
     from .genomic import diamond as genome_diamond

@@ -666,7 +666,6 @@ def main(args: Namespace) -> bool:
                         gene,
                         list(requires_internal[gene].values()),
                         args.debug,
-                        args.internal_percent,
                     )
                     for gene, _ in internal_order
                 ],
@@ -678,7 +677,6 @@ def main(args: Namespace) -> bool:
                         gene,
                         list(requires_internal[gene].values()),
                         args.debug,
-                        args.internal_percent,
                     )
                 )
                 for gene, _ in internal_order

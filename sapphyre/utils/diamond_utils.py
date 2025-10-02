@@ -48,7 +48,6 @@ class InternalArgs(Struct, frozen=True):
     gene: str
     this_hits: list[Hit]
     debug: bool
-    internal_percent: float
 
 
 class InternalReturn(Struct, frozen=True):
@@ -405,6 +404,8 @@ def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
     log = []
     kicks = count()
     this_kicks = set()
+    
+    internal_percent = 0.3
 
     for header_hits in this_args.this_hits:
         for hit_a, hit_b in combinations(header_hits, 2):
@@ -424,7 +425,7 @@ def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
             percent = overlap_amount / internal_length
 
             # If bp overlap and the percent of overlap is greater than or equal to the internal percent arg
-            if overlap_amount > 0 and percent >= this_args.internal_percent:
+            if overlap_amount > 0 and percent >= internal_percent:
                 # Iterate the kicks counter and set the kick attribute to True
                 next(kicks)
 
