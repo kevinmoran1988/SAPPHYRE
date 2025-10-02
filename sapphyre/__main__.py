@@ -81,13 +81,6 @@ def subcmd_prepare(subparsers):
 
 
 def prepare_args(par):
-    par.add_argument(
-        "-skip",
-        "--skip_entropy",
-        help="Skip removal of low entropy sequences.",
-        default=False,
-        action="store_true",
-    )
     #purge and moveduds
     par.add_argument(
         "-purge",
