@@ -171,8 +171,10 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
                     consensus_b = cluster_consensi[cluster_b[0]]
 
                     data_cols_a = cluster_a[1]
-
                     data_cols_b = cluster_b[1]
+                    
+                    match_ref_a = cluster_a[2]
+                    match_ref_b = cluster_b[2]
   
                     clusters_overlap = data_cols_a.intersection(data_cols_b)
                     if not clusters_overlap:
@@ -204,7 +206,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
                     matching_percent = matching / checked
 
                     if matching_percent <= (1 - 0.1): #Matching percent
-                        logs.append(f"Kicked due to cluster compare:\n{clusters[cluster_b[0]][0]}-{clusters[cluster_b[0]][1]}\nCluster coverage: {clusters[cluster_b[0]][2]:.2f}\nKicked by:\n{clusters[cluster_a[0]][0]}-{clusters[cluster_a[0]][1]}\nCluster coverage: {clusters[cluster_a[0]][2]:.2f}\nClusters matched by {matching_percent:.2f}")
+                        logs.append(f"Kicked due to cluster compare:\n{clusters[cluster_b[0]][0]}-{clusters[cluster_b[0]][1]}\nCluster coverage: {clusters[cluster_b[0]][2]:.2f}\nCluster Ref Match: {match_ref_b:.2f}\nKicked by:\n{clusters[cluster_a[0]][0]}-{clusters[cluster_a[0]][1]}\nCluster coverage: {clusters[cluster_a[0]][2]:.2f}\nCluster Ref Match: {match_ref_a:.2f}\nClusters matched by {matching_percent:.2f}")
                         cluster_consensi.pop(cluster_b[0])
 
                         kicked = True
