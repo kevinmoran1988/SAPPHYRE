@@ -90,8 +90,9 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
         cluster_min_end = None
         for header, seq in sequences:
             if header.split("|")[3] in cluster_set:
-                this_cluster_seq.append((header, seq, start, end))
                 start, end = find_index_pair(seq, "-")
+                this_cluster_seq.append((header, seq, start, end))
+                
                 if cluster_min_start is None:
                     cluster_min_start = start
                     cluster_min_end = end
