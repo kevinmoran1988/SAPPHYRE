@@ -27,7 +27,7 @@ def iterate_args_per_input(args):
         # DEBUG BANDAID
         nt_db_path = os.path.join(path, "rocksdb", "sequences", "nt")
         if os.path.exists(nt_db_path):
-            nt_db = RocksDB(nt_db_path, read_only=True)
+            nt_db = RocksDB(nt_db_path)
             dbis_genome = nt_db.get("get:isgenome") == "True"
             del nt_db
         else:

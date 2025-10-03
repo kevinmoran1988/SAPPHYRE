@@ -842,7 +842,7 @@ def do_folder(folder, args, is_genome, gene_source):
     if not rocks_db_path.exists():
         err = f"cannot find dupe databases for {folder}"
         raise FileNotFoundError(err)
-    rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
+    rocksdb_db = RocksDB(str(rocks_db_path))
     top_refs = set(rocksdb_db.get("getall:valid_refs").split(",")[:1])
 
     # debugging lines, uncomment to manually set a flag

@@ -610,7 +610,7 @@ def main(args: Namespace):
         path.join(rocks_db_path, "sequences", "nt"),
     )
 
-    rocky.create_pointer("rocks_hits_db", path.join(rocks_db_path, "hits"), read_only=True)
+    rocky.create_pointer("rocks_hits_db", path.join(rocks_db_path, "hits"))
 
     printv(f"Processing: {taxa_id}", args.verbose, 0)
     time_keeper = TimeKeeper(KeeperMode.DIRECT)

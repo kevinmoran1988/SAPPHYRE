@@ -306,8 +306,7 @@ def main(args: Namespace) -> bool:
         f"Done! Took: {time_keeper.lap():.2f}s. Grabbing reference data from Orthoset DB",
         args.verbose,
     )
-    orthoset_db = RocksDB(orthoset_db_path, read_only=True)
-    input(orthoset_db)
+    orthoset_db = RocksDB(orthoset_db_path)
 
     target_to_taxon_raw = orthoset_db.get_bytes("getall:targetreference")
     if not target_to_taxon_raw:

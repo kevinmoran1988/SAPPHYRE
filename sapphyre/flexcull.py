@@ -1586,7 +1586,7 @@ def main(args):
     orthoset = args.orthoset
     orthosets_dir = args.orthoset_input
     orthoset_db_path = path.join(orthosets_dir, orthoset, "rocksdb")
-    orthoset_db = RocksDB(orthoset_db_path, read_only=True)
+    orthoset_db = RocksDB(orthoset_db_path)
     orthoset_non_coding_genes = orthoset_db.get("get:nc_genes")
     orthoset_non_coding_genes = (
         set(orthoset_non_coding_genes.split(","))

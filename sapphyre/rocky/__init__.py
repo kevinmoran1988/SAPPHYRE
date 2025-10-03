@@ -1,10 +1,10 @@
 from wrap_rocks import wrap_rocks
 
 
-def create_pointer(key, path, read_only=False):
+def create_pointer(key, path):
     global rockdb_pointers
     if not rockdb_pointers.get(key):
-        rockdb_pointers[key] = wrap_rocks.RocksDB(path, read_only=read_only)
+        rockdb_pointers[key] = wrap_rocks.RocksDB(path)
 
 
 def close_pointer(key):

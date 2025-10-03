@@ -541,7 +541,7 @@ def do_folder(args: HmmfilterArgs, input_path: str):
     gene_scores = {}
     has_dupes = not args.no_dupes
     if path.exists(nt_db_path):
-        nt_db = RocksDB(nt_db_path, read_only=True)
+        nt_db = RocksDB(nt_db_path)
         gene_scores = json.decode(nt_db.get("getall:hmm_gene_scores"), type=dict[str, dict[str, float]])
         del nt_db
 

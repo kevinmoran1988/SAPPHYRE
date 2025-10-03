@@ -527,7 +527,7 @@ def main(args):
 
     seq_source = None
     temp_source_file = None
-    seq_db = RocksDB(path.join(input_folder, "rocksdb", "sequences", "nt"), read_only=True)
+    seq_db = RocksDB(path.join(input_folder, "rocksdb", "sequences", "nt"))
     map_full_sequence = args.map_full_sequence
     seq_source = get_node_to_seq(seq_db)
 
