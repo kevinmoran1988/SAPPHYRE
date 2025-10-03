@@ -613,7 +613,7 @@ def do_folder(input_folder, args):
         nt_gene_input = path.join(p_path, "nt")
     
     rocks_db_path = path.join(input_folder, "rocksdb", "sequences", "nt")
-    rocksdb_db = RocksDB(str(rocks_db_path))
+    rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
     is_genome = is_genome_by_flag(input_folder)
 
     
