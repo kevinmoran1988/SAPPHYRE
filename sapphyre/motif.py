@@ -663,7 +663,7 @@ def do_folder(folder, args):
     
     tk = TimeKeeper(KeeperMode.DIRECT)
     rocksdb_path = path.join(folder, "rocksdb", "sequences", "nt")
-    nt_db = RocksDB(rocksdb_path)
+    nt_db = RocksDB(rocksdb_path, read_only=True)
     
     is_genome = is_genome_by_flag(folder)
 

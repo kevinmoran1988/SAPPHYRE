@@ -703,7 +703,7 @@ def do_folder(folder: Path, args):
     dupe_tmp_file = Path(tmp_dir, "DupeSeqs.tmp")
     rocks_db_path = Path(folder, "rocksdb", "sequences", "nt")
     if rocks_db_path.exists():
-        rocksdb_db = RocksDB(str(rocks_db_path))
+        rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
         ref_stats = rocksdb_db.get("getall:valid_refs").split(",")
     else:
         ref_stats = []

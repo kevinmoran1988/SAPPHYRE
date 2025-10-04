@@ -311,7 +311,7 @@ def main(args: Namespace):
         path.join(rocks_db_path, "sequences", "nt"),
     )
 
-    rocky.create_pointer("rocks_hits_db", path.join(rocks_db_path, "hits"))
+    rocky.create_pointer("rocks_hits_db", path.join(rocks_db_path, "hits"), read_only=True)
 
     printv(f"Processing: {taxa_id}", args.verbose, 0)
     time_keeper = TimeKeeper(KeeperMode.DIRECT)
@@ -452,7 +452,6 @@ def main(args: Namespace):
         
     final_count = 0
     this_gene_based_scores = {}
-    this_gene_based_intron_removals = {}
     global_out = []
     
     original_coords = {}
@@ -501,9 +500,6 @@ def main(args: Namespace):
     data = json.encode(this_gene_based_scores)
     rocky.get_rock("rocks_nt_db").put_bytes(key, data)
     
-    key = "getall:intron_removals"
-    data = json.encode(this_gene_based_intron_removals)
-    rocky.get_rock("rocks_nt_db").put_bytes(key, data)
     rocky.get_rock("rocks_nt_db").flush()
     printv(
         f"Done! Took {time_keeper.differential():.2f}s overall. Found {final_count} sequences.",
