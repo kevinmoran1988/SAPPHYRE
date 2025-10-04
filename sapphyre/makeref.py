@@ -96,7 +96,7 @@ class Sequence:
     ) -> None:
         self.raw_head = raw_head
         self.header = header
-        self.aa_sequence = aa_sequence.replace("-","").upper()
+        self.aa_sequence = aa_sequence.replace("-","").upper().replace("U","X")
         self.nt_sequence = nt_sequence if nt_sequence is None else nt_sequence.replace("-","").upper()
         invalid_characters = set(self.aa_sequence) - VALID_CHARACTERS
         if invalid_characters:
