@@ -559,22 +559,29 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                 else:
                     nodes_in_region.append(node)
 
+            
             # Try to assemble contigs inside the region
             merged_nodes = simple_assembly(copy.deepcopy(nodes_in_region))
-
-            # Candidate contigs that actually look like contigs
             possible_contigs = [
-                node for node in merged_nodes
-                if (len(node.children) >= min_children and node.is_contig and
-                    (len(node.nt_sequence) - node.nt_sequence.count("-") >= min_contig_bp))
+                node for node in merged_nodes if node.is_contig
             ]
 
             # Keep only contigs that can help resolve (overlap outside region)
             contigs = contigs_that_resolve(possible_contigs, nodes_out_of_region)
             for i, node in enumerate(contigs):
                 node.codename = f"Contig{i}"
+                
 
             # If we couldn’t resolve this region at all: mass-kick UNLESS protected
+            # >>> NEW: extend kept contigs into the flanks BEFORE scoring <<<
+            contigs = extend_contigs_with_flanks(contigs, nodes_out_of_region, log_output=log_output, debug=debug)
+            # Candidate contigs that actually look like contigs
+            contigs = [
+                contig for contig in contigs
+                if (len(contig.children) >= min_children and
+                    (len(contig.nt_sequence) - contig.nt_sequence.count("-") >= min_contig_bp))
+            ]
+
             if not contigs:
                 changes_made = True
                 for read in nodes_in_region:
@@ -588,9 +595,6 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                         if debug > 1:
                             log_output.append(f"{read.nt_sequence}\n")
                 continue
-
-            # >>> NEW: extend kept contigs into the flanks BEFORE scoring <<<
-            contigs = extend_contigs_with_flanks(contigs, nodes_out_of_region, log_output=log_output, debug=debug)
 
             # Score contigs (tie-aware: only apply floor if there’s a real tie)
             with_identity = get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, log_output, debug)  # :contentReference[oaicite:2]{index=2}
