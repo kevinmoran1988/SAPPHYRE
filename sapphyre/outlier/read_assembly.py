@@ -136,6 +136,78 @@ def make_duped_consensus(
     bundled_seqs = [(seq, int(header.split("|")[5])) for header, seq in raw_sequences if header[-1] != "."]
     return dumb_consensus_dupe(bundled_seqs, threshold, 0)
 
+def extend_contigs_with_flanks(contigs, flanking_reads, log_output=None, debug=0):
+    """
+    For each contig, greedily merge LEFT flanks first, then RIGHT flanks, using
+    the same merge logic as scan_extend() (nt overlap + can_merge() + extend()).
+    - Flanks are *not* globally consumed (every contig can try every flank).
+    - Within one contig's pass on a given side, a flank is merged at most once.
+    - No sorting; preserves the order of `flanking_reads`.
+    """
+    for contig in contigs:
+        if contig is None:
+            continue
+
+        for side in ("left", "right"):
+            used_local = set()   # indices of flanks merged for THIS contig on THIS side
+            merged_count = 0
+            local_logs = []
+
+            changed = True
+            while changed:
+                changed = False
+
+                for idx, r in enumerate(flanking_reads):
+                    if idx in used_local or r is None:
+                        continue
+
+                    # side filter
+                    if side == "left":
+                        if not (r.end <= contig.start):
+                            continue
+                    else:  # "right"
+                        if not (r.start >= contig.end):
+                            continue
+
+                    # same nt-overlap convention as scan_extend()
+                    ov = get_overlap(contig.start * 3, contig.end * 3, r.start * 3, r.end * 3, 1)
+                    if not ov:
+                        continue
+
+                    ov0, ov1 = ov
+                    overlap_nt = ov1 - ov0
+                    kmer_a = contig.nt_sequence[ov0:ov1]
+                    kmer_b = r.nt_sequence[ov0:ov1]
+
+                    if not can_merge(overlap_nt, kmer_a, kmer_b):
+                        continue
+
+                    # merge and restart
+                    contig.extend(r, ov0)
+                    used_local.add(idx)
+                    merged_count += 1
+                    changed = True
+
+                    if log_output is not None:
+                        tag = getattr(contig, "codename", None) or contig.header
+                        local_logs.append(
+                            f"   - merged {r.header} into {tag} ({side}, overlap {overlap_nt} nt)"
+                        )
+                    break  # restart scan from the first flank with updated contig
+
+            if merged_count > 0 and debug and log_output is not None:
+                tag = getattr(contig, "codename", None) or contig.header
+                log_output.append(
+                    f"extend_contigs_with_flanks(): {tag} grew by {merged_count} flank read(s) on {side}"
+                )
+                for line in local_logs:
+                    log_output.append(line)
+
+    return contigs
+
+
+
+
 
 def check_covered_bad_regions(nodes, consensus, min_ambiguous, max_distance, ambig_char):
     x_indices = []
@@ -275,6 +347,18 @@ def scan_extend(node,
             log_output.append(line)
 
     return node
+
+def _kick_contributors(contigs, protected_headers, kicked_nodes, changes_made_ref, log_output=None, debug=0, reason=""):
+    for c in contigs:
+        for h in [c.header, *c.children]:
+            if h in protected_headers:
+                continue
+            kicked_nodes.add(h)
+            if log_output is not None and debug:
+                log_output.append(f"Kicked >{h} ({reason})")
+    # flip the caller's flag
+    changes_made_ref[0] = True
+
 
 def simple_assembly(nodes):
     nodes.sort(key=lambda x: x.count, reverse=True)
@@ -505,10 +589,14 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                             log_output.append(f"{read.nt_sequence}\n")
                 continue
 
+            # >>> NEW: extend kept contigs into the flanks BEFORE scoring <<<
+            contigs = extend_contigs_with_flanks(contigs, nodes_out_of_region, log_output=log_output, debug=debug)
+
             # Score contigs (tie-aware: only apply floor if there’s a real tie)
-            with_identity = get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, log_output, debug)
+            with_identity = get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, log_output, debug)  # :contentReference[oaicite:2]{index=2}
             with_identity.sort(key=lambda x: x[1], reverse=True)
             best_contig, best_score, _ = with_identity[0]
+
 
             # 1) Build the tie cohort by PERCENT ONLY (no floor yet)
             tiebreak_cohort = [
@@ -582,7 +670,19 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                         log_output.append(
                             f" - Contig >{contig.header} kicked (score={score:.1f}) < floor={tiebreak_min_score}"
                         )
-
+                # Actually kick losers that failed the floor (inside the tie cohort)
+                if losers:
+                    changes_made_box = [changes_made]
+                    _kick_contributors(
+                        [c for c, _ in losers],
+                        protected_headers,
+                        kicked_nodes,
+                        changes_made_box,
+                        log_output=log_output,
+                        debug=debug,
+                        reason=f"failed tiebreak floor < {tiebreak_min_score}"
+                    )
+                    changes_made = changes_made_box[0]
                 # Choose representative = highest-scoring among winners
                 best_headers = {c.header for c in best_set}
                 best_contig = max(
@@ -596,6 +696,21 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                 best_set = [best_contig]
                 protected_headers.add(best_contig.header)
                 protected_headers.update(best_contig.children)
+                # Kick contributors to non-winning contigs (so merged flanks don’t survive)
+                other_contigs = [c for (c, _, _) in with_identity[1:]]
+                if other_contigs:
+                    changes_made_box = [changes_made]
+                    _kick_contributors(
+                        other_contigs,
+                        protected_headers,
+                        kicked_nodes,
+                        changes_made_box,
+                        log_output=log_output,
+                        debug=debug,
+                        reason="non-winning contig (no-tie)"
+                    )
+                    changes_made = changes_made_box[0]
+
 
 
 
