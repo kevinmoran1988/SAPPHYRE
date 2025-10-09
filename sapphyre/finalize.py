@@ -23,6 +23,8 @@ from .utils.core import printv
 STOPCODON = "*"
 AA_REPLACE = "X"
 NT_REPLACE = "N"
+NUC_SET = {"A", "T", "C", "G"}
+AMBIG_OK = NUC_SET | {"-", "?"}
 
 
 @dataclass
@@ -364,30 +366,44 @@ def clean_gene(gene_config: GeneConfig):
                     candidate_count += 1
 
                 for i, char in enumerate(sequence):
-                    col_dict[i].append(char.replace("X", "-").replace("?","-"))
-                    if not has_ambig.get(i) and not char in {"?", "-", "A", "T", "C", "G"}:
+                    # Coverage normalization only
+                    char_norm = char.replace("X", "-").replace("?", "-")
+                    col_dict[i].append(char_norm)
+                    # Ambiguity: based on raw char
+                    if not has_ambig.get(i) and char not in AMBIG_OK:
                         has_ambig[i] = True
 
             for col, chars in col_dict.items():
                 this_most_common = Counter(chars).most_common()
-                most_common_inclusive = this_most_common[0][1]
-                if len(this_most_common) == 1:
-                    if this_most_common[0][0] == "-":
-                        most_common_AA_count = 0
-                    else:
-                        most_common_AA_count = this_most_common[0][1]
+                most_common_inclusive = this_most_common[0][1] if this_most_common else 0
+
+                # Non-gap coverage
+                non_gap = len(chars) - chars.count("-")
+
+                # Most common among NON-GAP characters (kept for coverage metrics/compatibility)
+                if not this_most_common:
+                    most_common_AA_count = 0
+                elif len(this_most_common) == 1:
+                    most_common_AA_count = 0 if this_most_common[0][0] == "-" else this_most_common[0][1]
                 else:
                     most_common_AA_count = (
-                        this_most_common[1][1]
-                        if this_most_common[0][0] == "-"
-                        else this_most_common[0][1]
+                        this_most_common[1][1] if this_most_common[0][0] == "-" else this_most_common[0][1]
                     )
+                    
+                pi_counts = Counter()
+                for b in chars:
+                    b2 = "T" if b == "U" else b
+                    if b2 in NUC_SET:
+                        pi_counts[b2] += 1
+                is_pi = sum(1 for v in pi_counts.values() if v >= 2) >= 2
+                    
                 column_stats[col] = (
                     len(chars),
-                    len(chars) - chars.count("-"),
+                    non_gap,
                     most_common_inclusive,
                     most_common_AA_count,
                     has_ambig.get(col, False),
+                    is_pi
                 )
 
         aa_target_content.extend(aa_content)
@@ -836,6 +852,7 @@ def process_folder(args, input_path):
             most_common_inclusive,   # top char count including gaps
             most_common_AA_count,    # top non-gap base count
             has_ambig,               # True if any non-ATCG (per raw char rule)
+            is_pi,
         ) in column_stats.items():
             position_relative_to_triplet = col_i % 3
             if positions and not position_relative_to_triplet in positions:
@@ -851,7 +868,7 @@ def process_folder(args, input_path):
             if non_gap >= max_candidate_count:
                 this_strict += 1
                 # Strict informative: inclusive variability vs global max
-                if most_common_inclusive < max_candidate_count - MISMATCHES:
+                if is_pi:
                     this_inform += 1
                     # UNambiguous informative (strict): require NO ambiguity
                     if not has_ambig:
@@ -860,7 +877,7 @@ def process_folder(args, input_path):
             # Lax coverage = >= 3 non-gap present
             if non_gap >= 3:
                 # Lax informative: variability among NON-GAP bases
-                if (most_common_AA_count < non_gap - MISMATCHES):
+                if is_pi:
                     this_inform_lax += 1
                     # UNambiguous lax informative: require NO ambiguity
                     if not has_ambig:
