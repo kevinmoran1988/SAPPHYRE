@@ -305,8 +305,10 @@ def internal_cull(records, cull_internal, has_nt):
     cull_result = {}
     cull_positions = set()
     for i in range(msa_length):
-        if sum(1 for rec in records if rec.seq[i] != "-") / len(records) >= cull_internal:
+        gap_fraction = sum(1 for rec in records if rec.seq[i] == "-") / len(records)
+        if gap_fraction > cull_internal:
             continue
+
         cull_positions.add(i)
 
     for rec in records:

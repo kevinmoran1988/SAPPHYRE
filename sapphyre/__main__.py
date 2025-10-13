@@ -1161,9 +1161,9 @@ def subcmd_makeref(sp):
     par.add_argument(
         "-ci",
         "--cull_internal",
-        help="Percentage of non-gap characters required internally (percent of non gap characters >= this arg). {DEFAULT: 0}",
+        help="Max percentage of gap characters allowed internally (pass if percent of gap characters <= this arg). {DEFAULT: 100}",
         type=float,
-        default=0,
+        default=100,
     )
     par.add_argument(
         "-ncg",
