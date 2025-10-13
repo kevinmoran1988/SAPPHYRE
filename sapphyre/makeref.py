@@ -769,7 +769,6 @@ def check_halves(references: list,
     # check second half
     references, second_failing = filter_deviation(references,
                                                   repeats,
-                                                  distance_exponent,
                                                   iqr_coefficient,
                                                   floor,
                                                   min_aa)
@@ -1099,7 +1098,7 @@ def aln_function(
     to_keep = None
     to_keep2 = None
     if not this_args.skip_deviation_filter:
-        passed, failed = filter_deviation(aligned_result, FULLSEQ_REPEATS, FULLSEQ_DISTANCE_EXPONENT, FULLSEQ_IQR_COEFFICIENT, FULLSEQ_CUTOFF_FLOOR, MIN_AA)
+        passed, failed = filter_deviation(aligned_result, FULLSEQ_REPEATS, FULLSEQ_IQR_COEFFICIENT, FULLSEQ_CUTOFF_FLOOR, MIN_AA)
         for fail in failed:
             fail.fail = "full"
         to_keep = delete_empty_columns(passed)
