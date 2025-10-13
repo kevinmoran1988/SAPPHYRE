@@ -564,8 +564,8 @@ def generate_aln(
     for subset, genes in subsets:
         this_align = {gene: aligned_genes[gene] for gene in genes}
         dupes = {gene: dupes_in_genes[gene] for gene in genes}
-        
-        arguments.append((subset, genes, this_align, dupes, taxon_set, kick_genes_percent))
+
+        arguments.append((subset, genes, this_align, dupes))
     
     if processes > 1:
         with Pool(processes) as pool:
