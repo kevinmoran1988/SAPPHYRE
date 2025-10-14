@@ -584,15 +584,16 @@ def process_folder(args, input_path):
 
     to_kick = set()
     if args.kick:
-        with open(taxa_folder.joinpath(args.kick), encoding="utf-8-sig") as fp:
+        with open(args.kick, encoding="utf-8-sig") as fp:
             for line in fp:
                 to_kick.add(line.strip().lower())
 
     target = set()
     if args.target_file:
-        with open(taxa_folder.joinpath(args.target_file), encoding="utf-8-sig") as fp:
+        with open(args.target_file, encoding="utf-8-sig") as fp:
             for line in fp:
                 target.add(line.strip())
+
 
     taxa_to_taxon = {}
     names_taxon_to_taxa = {}
