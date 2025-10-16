@@ -9,7 +9,7 @@ from openpyxl import load_workbook
 from ..utils.parsers import parse_fasta, write_fasta
 
 
-def filter_gene(gene_file, blast_db_path, full_data, nt_raw_input, nt_input, aa_input, aa_align_input, nt_align_input, nt_output, aa_output, compress):
+def filter_gene(gene_file, blast_db_path, full_data, whitelist, nt_raw_input, nt_input, aa_input, aa_align_input, nt_align_input, nt_output, aa_output, compress):
     to_kick = set()
     taxa_kicks = Counter()
     filtered_results = []
@@ -17,6 +17,8 @@ def filter_gene(gene_file, blast_db_path, full_data, nt_raw_input, nt_input, aa_
     gene_path = os.path.join(nt_raw_input, gene_file)
     gene_db_path = os.path.join(blast_db_path, gene_file)
     kick_stats = defaultdict(Counter)
+    
+    tax_ids = set()
 
     with NamedTemporaryFile() as tmp_seqs:
         db_path = os.path.join(gene_db_path, "current_db")
@@ -24,9 +26,13 @@ def filter_gene(gene_file, blast_db_path, full_data, nt_raw_input, nt_input, aa_
 
         sequences = {}
         original_seq_names = {}
-
+        
         # Read gene file
         for i, (header, seq) in enumerate(parse_fasta(gene_path)):
+            third_pipe = header.split("|")[2]
+            tax_ids.add(third_pipe)
+            if third_pipe in whitelist:
+                continue
             sequences[str(i)] = seq
             original_seq_names[str(i)] = header
 
@@ -102,26 +108,38 @@ def filter_gene(gene_file, blast_db_path, full_data, nt_raw_input, nt_input, aa_
     aa_in_path = os.path.join(aa_align_input, aa_gene_file) if os.path.exists(os.path.join(aa_align_input, aa_gene_file)) else os.path.join(aa_input, aa_gene_file)
     write_fasta(aa_out_path, [(header, seq) for header, seq in parse_fasta(aa_in_path) if header not in to_kick], compress)
 
-    return filtered_results, taxa_kicks, kick_stats
+    return filtered_results, taxa_kicks, kick_stats, tax_ids
 
 def main(args):
+    whitelist_file = args.whitelist
+    whitelist = set()
+    if whitelist_file is not None:
+        with open(whitelist_file, 'r') as bf:
+            whitelist = {line.strip() for line in bf}
+        
+    generate_names = False
     names_file = args.names
-    if names_file.endswith(".csv"):
-        taxonomy_data = {}
-        with open(names_file, 'r') as infile:
-            for line in infile:
-                cols = line.strip().split(",")
-                taxonomy_data[cols[0]] = cols[1]
-    else:
-        wb_full = load_workbook(names_file)
+    if names_file is not None:
+        
+        if os.path.exists(names_file) is False:
+            generate_names = True
+        
+        elif names_file.endswith(".csv"):
+            taxonomy_data = {}
+            with open(names_file, 'r') as infile:
+                for line in infile:
+                    cols = line.strip().split(",")
+                    taxonomy_data[cols[0]] = cols[1]
+        else:
+            wb_full = load_workbook(names_file)
 
-        ws_full = wb_full.active
+            ws_full = wb_full.active
 
-        taxonomy_data = {}
-        for row in ws_full.iter_rows(min_row=2, values_only=True):
-            id = row[0]
-            family = row[1]
-            taxonomy_data[id] = family
+            taxonomy_data = {}
+            for row in ws_full.iter_rows(min_row=2, values_only=True):
+                id = row[0]
+                family = row[1]
+                taxonomy_data[id] = family
 
     # Define the input folder
     for input_folder in args.INPUT:
@@ -149,22 +167,30 @@ def main(args):
         blast_db_path = os.path.join(input_folder, "blast_dbs")
         
         with Pool(args.processes) as pool:
-            thread_results = pool.starmap(filter_gene, [(gene, blast_db_path, taxonomy_data, nt_raw_input, nt_input, aa_input, align_input, nt_align_input, nt_output, aa_output, args.compress) for gene in genes])
+            thread_results = pool.starmap(filter_gene, [(gene, blast_db_path, taxonomy_data, whitelist, nt_raw_input, nt_input, aa_input, align_input, nt_align_input, nt_output, aa_output, args.compress) for gene in genes])
 
         all_taxa_kicks = Counter()
         total_kick_stats = defaultdict(Counter)
+        all_tax_ids = set()
         with open(os.path.join(input_folder, f"99perc_similarity.txt"), 'w') as outfile:
-            for filtered_results, kick_counts, kick_stats in thread_results:
+            for filtered_results, kick_counts, kick_stats, tax_ids in thread_results:
                 for taxa, count in kick_counts.items():
                     all_taxa_kicks[taxa] += count
-                    
-                
+
+                all_tax_ids.update(tax_ids)
+
                 for kicked_taxa, kicked_counter in kick_stats.items():
                     for kicking_taxa, count in kicked_counter.items():
                         total_kick_stats[kicked_taxa][kicking_taxa] += count
                     
                 if filtered_results:
                     outfile.write("".join(filtered_results))
+                    
+        if generate_names:
+            with open(names_file, 'w') as nf:
+                nf.write("TaxID,Family\n")
+                for tax_id in sorted(all_tax_ids):
+                    nf.write(f"{tax_id},\n")
                 
         with open(os.path.join(input_folder, f"kick_stats.csv"), 'w') as outfile2:
             outfile2.write("Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n")

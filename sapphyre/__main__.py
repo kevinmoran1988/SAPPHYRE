@@ -1381,7 +1381,8 @@ def subcmd_cross_contam(subparser):
         nargs="+",
     )
     merge_args(parser, True, True, False)
-    parser.add_argument('-n', '--names', required=True, help="Path to the Excel file containing the subfamily names")
+    parser.add_argument('-n', '--names', default=None, help="Path to the Excel/CSV file containing the subfamily names. If file provided does not exist, a template will be created.", type=str)
+    parser.add_argument('-b', '--whitelist', type=str, default=None, help="Path to whitelist file. All taxaid in this file will be excluded from kick logic and forced to pass")
     parser.add_argument("-smr", "--skip_merge_rerun", action="store_true", help="Skip rerunning merge")
     parser.set_defaults(func=cross_contam, formathelp=parser.format_help)
 
