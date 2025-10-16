@@ -119,13 +119,13 @@ def main(args):
         
     generate_names = False
     names_file = args.names
+    taxonomy_data = {}
     if names_file is not None:
-        
         if os.path.exists(names_file) is False:
             generate_names = True
         
         elif names_file.endswith(".csv"):
-            taxonomy_data = {}
+            
             with open(names_file, 'r') as infile:
                 for line in infile:
                     cols = line.strip().split(",")
@@ -135,7 +135,6 @@ def main(args):
 
             ws_full = wb_full.active
 
-            taxonomy_data = {}
             for row in ws_full.iter_rows(min_row=2, values_only=True):
                 id = row[0]
                 family = row[1]
