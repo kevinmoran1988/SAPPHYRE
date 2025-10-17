@@ -59,7 +59,6 @@ def is_genome_by_flag(path):
     if os.path.exists(flag_path):
         with open(flag_path, "r") as f:
             genomic = json.decode(f.read(), type=dict[str, bool])
-            print(genomic)
             return genomic.get("is_genome", False)
     return False
 

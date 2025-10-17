@@ -307,7 +307,6 @@ def main(args: Namespace) -> bool:
         args.verbose,
     )
     orthoset_db = RocksDB(orthoset_db_path, read_only=True)
-    input(orthoset_db)
 
     target_to_taxon_raw = orthoset_db.get_bytes("getall:targetreference")
     if not target_to_taxon_raw:
