@@ -507,6 +507,10 @@ class Reporter:
             this_hits = json.decode(list_of_hits, type=list[MapHit])
         else:
             this_hits = json.decode(list_of_hits, type=list[Hit])
+            
+        for hit in this_hits:
+            hit.seq = hit.seq.upper()
+            
         gene_nodes = [hit.node for hit in this_hits]
 
         # Get reference sequences
