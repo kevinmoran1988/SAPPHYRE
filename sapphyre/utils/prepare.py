@@ -156,7 +156,6 @@ class SequenceCleaner:
         else:
             for_loop = list(for_loop)
 
-        requires = False
         for line_index, (raw_header, parent_seq) in for_loop:
             raw_header = raw_header.replace(" ", "U+0020")
             if is_genome:
@@ -177,14 +176,8 @@ class SequenceCleaner:
                     
             trimmed_header = raw_header.replace("\t","U+0020").split(delimiter)[0]
 
-            if line_index == 0 or is_genome:
-                requires = any(l.islower() for l in parent_seq) or requires
             if len(parent_seq) < self.minimum_sequence_length:
                 continue
-
-            if requires:
-                parent_seq = parent_seq.upper()
-
             parent_len = len(parent_seq)
             
 
@@ -323,7 +316,7 @@ def map_taxa_runs(
     duplicates = Counter()
 
     printv(
-        f"Got rocksdb database. Took {time_keeper.lap():.2f}s. Processing sequences",
+        f"Got rocksdb database. Took {time_keeper.lap():.2f}s. Renaming sequences",
         verbose,
     )
     
@@ -378,8 +371,13 @@ def map_taxa_runs(
                     this_fp.writelines(index_add(out_lines, sum(this_index), has_data))
                     this_index.append(last_index)
 
+        printv(
+            f"Sequences renamed. Took {time_keeper.lap():.2f}s. Running deduplication.",
+            verbose,
+        )
+
         if this_index and not this_is_genome:
-            os.system(f"vsearch --fastx_uniques {this_fp.name} --fastaout {temp_pass_file.name} --strand both --sizeout --uc test.txt")
+            os.system(f"vsearch --fastx_uniques {this_fp.name} --fastaout {temp_pass_file.name} --strand both --sizeout")
 
         if fail:
             if os.path.exists(taxa_destination_directory):
