@@ -1,4 +1,4 @@
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Generator
 from multiprocessing import Pool
 import os
@@ -178,6 +178,8 @@ class SequenceCleaner:
 
             if len(parent_seq) < self.minimum_sequence_length:
                 continue
+
+
             parent_len = len(parent_seq)
             
 
@@ -195,30 +197,30 @@ class SequenceCleaner:
                     # Update the current position to account for the length of this chunk and the skipped 'N's
                     current_position += len(chunk) + 1  # +1 to account for the 'N' that was removed in the split
 
-                        
             individual_index = IndexIter()
             append_index_template = "{}_{}"
             
-            # if self.prepared_output is not None:
-            #     self.prepared_output.write(sequence_template.format(raw_header, parent_seq))
-
-            
             for start, end in n_sequences:
                 seq = parent_seq[start:end]
+                
+                initial_size = 0
+                if not is_genome:
+                    initial_size = int(trimmed_header.rsplit("=")[-1].split(" ")[0])
+                
                 if self.rename:
                     header = this_index.x
                 else:
                     header = trimmed_header.split(" ")[0]
 
                 if self.map_mode or not is_genome:
-                    this_header = header
+                    this_header = f"{header};prefilter_dupes={initial_size}"
                     if not self.rename and len(n_sequences) > 1:
                         this_header = append_index_template.format(header, individual_index)
                         next(individual_index)
 
                     this_child_len = len(seq)
                     if self.gfm != "normal":
-                        this_header = f"{this_header};original={raw_header};start={start};end={end-1};nstart={start};nend={end-1};parent_len={parent_len};child_len={this_child_len - 1}"
+                        this_header = f"{this_header};prefilter_dupes={initial_size};original={raw_header};start={start};end={end-1};nstart={start};nend={end-1};parent_len={parent_len};child_len={this_child_len - 1}"
                     
                     out_tuples.append((this_index.x, this_header, seq))
                     
@@ -240,7 +242,7 @@ class SequenceCleaner:
                         
                         this_child_len = len(this_chomp_seq)
                         
-                        this_header = f"{this_header};original={trimmed_header};start={start+i};end={start+i+CHOMP_LEN-1};nstart={start};nend={end-1};parent_len={parent_len};child_len={this_child_len - 1};chromosome={this_chromosone};plasmid={this_plasmid};mitochondria={this_mitochondria}"
+                        this_header = f"{this_header};prefilter_dupes={initial_size};original={trimmed_header};start={start+i};end={start+i+CHOMP_LEN-1};nstart={start};nend={end-1};parent_len={parent_len};child_len={this_child_len - 1};chromosome={this_chromosone};plasmid={this_plasmid};mitochondria={this_mitochondria}"
                     
                         out_tuples.append((this_index.x, this_header, this_chomp_seq))
                         
@@ -264,7 +266,27 @@ def index_add(tuples, from_index, has_data):
 def to_lines(tuples):
     for _, header, seq in tuples:
         yield f">id={header}\n{seq}\n"
-        
+     
+def prefilter_from_label(label: str) -> int:
+    m = re.search(r'prefilter_dupes=(\d+)', label)
+    return int(m.group(1)) if m else 0   
+
+def dupe_inheritance_dict(uc_path: str):
+    inherited = defaultdict(int)  # centroid -> sum(prefilter_dupes)
+    with open(uc_path, 'r', encoding='utf-8') as f:
+        for line in f:
+            if not line or line.startswith('#'):
+                continue
+            parts = line.rstrip('\n').split('\t')
+            t = parts[0]
+            if t == 'H':
+                query, target = parts[8], parts[9]
+                target = target.split(";",1)[0]  # Remove any extra info after ;
+                inherited[target] += prefilter_from_label(query) - 1
+
+    # Build final dict with inherited minus postfilter
+    return inherited
+
 
 def map_taxa_runs(
     formatted_taxa_out,
@@ -316,7 +338,7 @@ def map_taxa_runs(
     duplicates = Counter()
 
     printv(
-        f"Got rocksdb database. Took {time_keeper.lap():.2f}s. Renaming sequences",
+        f"Got rocksdb database. Took {time_keeper.lap():.2f}s. Running initial deduplication.",
         verbose,
     )
     
@@ -326,17 +348,6 @@ def map_taxa_runs(
 
     current_count = IndexIter()
     current_batch = []
-
-    # deduper = SeqDeduplicator(
-    #     minimum_sequence_length,
-    #     verbose,
-    #     overlap_length,
-    #     rename,
-    #     prepared_file,
-    #     map_mode,
-    #     purge,
-    #     gene_finding_mode,
-    # )
     
     cleaner = SequenceCleaner(
         overlap_length,
@@ -347,18 +358,42 @@ def map_taxa_runs(
         purge,
         gene_finding_mode,
     )
+    
 
     fail = False
     this_index = []
     has_data = False
     this_is_genome = False
-    with TemporaryDirectory(dir=get_temp_dir()) as temp_dir, NamedTemporaryFile(dir=temp_dir) as temp_file, NamedTemporaryFile(dir=temp_dir) as temp_pass_file, open(temp_file.name, "w") as this_fp:
+    with TemporaryDirectory(dir=get_temp_dir()) as temp_dir, NamedTemporaryFile(
+            dir=temp_dir
+        ) as temp_file, NamedTemporaryFile(
+            dir=temp_dir
+        ) as temp_pass_file, NamedTemporaryFile(
+            dir=temp_dir
+        ) as temp_uc_file, open(
+            temp_file.name, "w"
+        ) as this_fp:
     # with open("temp.fa", "w") as this_fp:
         # File path and dud file path if it happens to fail purge
-        arguments = [(fa_file_path, Path(fa_file_path.parent, "duds", fa_file_path.name)) for fa_file_path in components]
+        
+        temp_files_for_initial_dedup = [NamedTemporaryFile(dir=temp_dir) for _ in components]
+        if not this_is_genome:
+            for i, fa_file_path in enumerate(components):
+                os.system(f"vsearch --fastx_uniques {fa_file_path} --fastaout {temp_files_for_initial_dedup[i].name} --strand both --sizeout")
+
+        printv(
+            f"Initial dereplication complete. Took {time_keeper.lap():.2f}s. Renaming sequences.",
+            verbose,
+        )
+        
+
+        arguments = [(temp_files_for_initial_dedup[i].name, Path(fa_file_path.parent, "duds", fa_file_path.name)) for i, fa_file_path in enumerate(components)]
 
         with Pool() as pool:
             x = pool.starmap(cleaner, arguments)
+            
+        for temp_f in temp_files_for_initial_dedup:
+            temp_f.close()
             
         for i, (out_lines, last_index, is_genome) in enumerate(x):
             has_data = has_data or ";" in str(out_lines[0][1])
@@ -377,7 +412,8 @@ def map_taxa_runs(
         )
 
         if this_index and not this_is_genome:
-            os.system(f"vsearch --fastx_uniques {this_fp.name} --fastaout {temp_pass_file.name} --strand both --sizeout")
+            os.system(f"vsearch --fastx_uniques {this_fp.name} --fastaout {temp_pass_file.name} --strand both --sizeout --uc {temp_uc_file.name}")
+
 
         if fail:
             if os.path.exists(taxa_destination_directory):
@@ -395,6 +431,8 @@ def map_taxa_runs(
         n_coords = {}
         input_tags = {}
         
+        inheritance_dict = dupe_inheritance_dict(temp_uc_file.name)
+        
         sequence_template = ">{}\n{}\n"
         dupes = 0
         source = temp_file.name if this_is_genome else temp_pass_file.name  #TODO do this better instead of writing and reading
@@ -405,8 +443,9 @@ def map_taxa_runs(
             fields = {kv.split('=')[0]: kv.split('=')[1] for kv in header.split(";") if '=' in kv}
             
             this_id = int(fields["id"])
+            id_header = "id={}".format(this_id) # TODO this better
             
-            this_dupes = int(fields.get("size", 1)) - 1
+            this_dupes = (int(fields.get("size", 1)) - 1) + (int(fields.get("prefilter_dupes", 0)) - 1) + inheritance_dict[id_header]
             if this_dupes > 0:
                 dupes += this_dupes
                 duplicates[this_id] = this_dupes
