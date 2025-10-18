@@ -351,7 +351,6 @@ def map_taxa_runs(
     rename,
     components,
     keep_prepared,
-    skip_entropy,
     map_mode,
     purge,
     move_duds,
@@ -475,7 +474,7 @@ def map_taxa_runs(
             f.write('{"is_genome": true}')
 
     printv(
-        f"Inserted {this_index.x} sequences. Found {next(dupes)} duplicates. Entropy removed {this_index.x - final.x}. Took {time_keeper.lap():.2f}s.",
+        f"Inserted {this_index.x} sequences. Found {next(dupes)} duplicates. Took {time_keeper.lap():.2f}s.",
         verbose,
     )
 
@@ -531,7 +530,6 @@ def main(args):
             not args.no_rename,
             components,
             args.keep_prepared,
-            args.skip_entropy,
             args.gene_finding_mode in {"map", "mapmulti"},
             args.purge,
             args.move_duds,
