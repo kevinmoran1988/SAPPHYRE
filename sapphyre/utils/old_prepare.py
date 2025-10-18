@@ -353,7 +353,6 @@ def map_taxa_runs(
     keep_prepared,
     map_mode,
     purge,
-    move_duds,
     gene_finding_mode,
 ):
     """
@@ -420,7 +419,7 @@ def map_taxa_runs(
     
     fail = False
     for fa_file_path in components:
-        dud_path = Path(fa_file_path.parent, move_duds, fa_file_path.name)
+        dud_path = Path(fa_file_path.parent, "duds", fa_file_path.name)
         
         run = deduper(
             recipe,
@@ -532,7 +531,6 @@ def main(args):
             args.keep_prepared,
             args.gene_finding_mode in {"map", "mapmulti"},
             args.purge,
-            args.move_duds,
             args.gene_finding_mode,
         )
 
