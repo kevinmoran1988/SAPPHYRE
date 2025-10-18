@@ -113,32 +113,41 @@ class SequenceCleaner:
         self.purge = purge
         self.gfm = gfm
         self.file_index = 0
+        self.is_genome = False
+        
+    def check_genome(self, fa_file_path: Path):
+        CHOMP_BEGIN = 50000
+        
+        if not self.is_genome and not self.map_mode:
+            try:
+                for _, seq in parse_fasta(fa_file_path, True):
+                    this_length = len(seq)
+                    if not self.is_genome and this_length > CHOMP_BEGIN:
+                        self.is_genome = True
+                        break
+                            
+            except NeedletailError as e:
+                printv("Failed to parse {} with error:\n\t{}\n".format(fa_file_path, e), self.verbose, 0)
+                return False
+        
         
     def __call__(self, fa_file_path: Path, fa_dud_path: Path):
-        is_genome = False
         this_index = IndexIter()
         out_tuples = []
         
         CHOMP_LEN = 747
-        CHOMP_BEGIN = 50000
         KICK_LEN = 1000000
 
         largest_length = 0
-
-        if not is_genome and not self.map_mode:
+        
+        if self.purge:
             try:
                 for _, seq in parse_fasta(fa_file_path, True):
                     this_length = len(seq)
                     if this_length > largest_length:
                         largest_length = this_length
-                    if not is_genome and this_length > CHOMP_BEGIN:
-                        is_genome = True
-                        if self.purge:
-                            if largest_length >= KICK_LEN:
-                                break
-                        else:
-                            break
-                            
+                    if largest_length >= KICK_LEN:
+                        break  
             except NeedletailError as e:
                 printv("Failed to parse {} with error:\n\t{}\n".format(fa_file_path, e), self.verbose, 0)
                 return False
@@ -158,7 +167,7 @@ class SequenceCleaner:
 
         for line_index, (raw_header, parent_seq) in for_loop:
             raw_header = raw_header.replace(" ", "U+0020")
-            if is_genome:
+            if self.is_genome:
                 this_chromosone = False
                 this_plasmid = False
                 this_mitochondria = False
@@ -204,7 +213,7 @@ class SequenceCleaner:
                 seq = parent_seq[start:end]
                 
                 initial_size = 0
-                if not is_genome:
+                if not self.is_genome:
                     initial_size = int(trimmed_header.rsplit("=")[-1].split(" ")[0])
                 
                 if self.rename:
@@ -212,7 +221,7 @@ class SequenceCleaner:
                 else:
                     header = trimmed_header.split(" ")[0]
 
-                if self.map_mode or not is_genome:
+                if self.map_mode or not self.is_genome:
                     this_header = f"{header};prefilter_dupes={initial_size}"
                     if not self.rename and len(n_sequences) > 1:
                         this_header = append_index_template.format(header, individual_index)
@@ -251,10 +260,10 @@ class SequenceCleaner:
                         next(this_index)
 
         self.file_index += 1
-        
-        return out_tuples, this_index.x - 1, is_genome
-        
-        
+
+        return out_tuples, this_index.x - 1, self.is_genome
+
+
 def index_add(tuples, from_index, has_data):
     for i, header, seq in tuples:
         i + from_index
@@ -359,11 +368,16 @@ def map_taxa_runs(
         gene_finding_mode,
     )
     
+    for fa_file_path in components:
+        if not cleaner.is_genome:
+            cleaner.check_genome(fa_file_path)
+    
+    this_is_genome = cleaner.is_genome
 
     fail = False
     this_index = []
     has_data = False
-    this_is_genome = False
+    
     with TemporaryDirectory(dir=get_temp_dir()) as temp_dir, NamedTemporaryFile(
             dir=temp_dir
         ) as temp_file, NamedTemporaryFile(
