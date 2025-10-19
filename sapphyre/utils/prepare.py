@@ -410,15 +410,16 @@ def map_taxa_runs(
             temp_f.close()
             
         for i, (out_lines, last_index, is_genome) in enumerate(x):
-            has_data = has_data or ";" in str(out_lines[0][1])
-            this_is_genome = this_is_genome or is_genome
-            if i == 0:
-                this_fp.writelines(to_lines(out_lines))
-                this_index.append(last_index)
-            else:
-                if out_lines:
-                    this_fp.writelines(index_add(out_lines, sum(this_index), has_data))
+            if out_lines:
+                has_data = has_data or ";" in str(out_lines[0][1])
+                this_is_genome = this_is_genome or is_genome
+                if i == 0:
+                    this_fp.writelines(to_lines(out_lines))
                     this_index.append(last_index)
+                else:
+                    if out_lines:
+                        this_fp.writelines(index_add(out_lines, sum(this_index), has_data))
+                        this_index.append(last_index)
 
         printv(
             f"Sequences renamed. Took {time_keeper.lap():.2f}s. Running deduplication.",
@@ -450,47 +451,48 @@ def map_taxa_runs(
         sequence_template = ">{}\n{}\n"
         dupes = 0
         source = temp_file.name if this_is_genome else temp_pass_file.name  #TODO do this better instead of writing and reading
-        for header, seq in parse_fasta(source, True):
-            if prepared_file is not None:
-                prepared_file.write(sequence_template.format(header, seq))
+        if this_index:
+            for header, seq in parse_fasta(source, True):
+                if prepared_file is not None:
+                    prepared_file.write(sequence_template.format(header, seq))
 
-            fields = {kv.split('=')[0]: kv.split('=')[1] for kv in header.split(";") if '=' in kv}
-            
-            this_id = int(fields["id"])
-            id_header = "id={}".format(this_id) # TODO this better
-            
-            this_dupes = (int(fields.get("size", 1)) - 1) + (int(fields.get("prefilter_dupes", 0)) - 1) + inheritance_dict[id_header]
-            if this_dupes > 0:
-                dupes += this_dupes
-                duplicates[this_id] = this_dupes
-
-            if "parent_len" in fields and "original" in fields:
-                original_coords[this_id] = (fields.get("original").replace("U+0020", " ").split(" ")[0], int(fields.get("start")), int(fields.get("end")), int(fields.get("parent_len")), int(fields.get("child_len")))
-                n_coords[this_id] = (int(fields.get("nstart")), int(fields.get("nend")))
+                fields = {kv.split('=')[0]: kv.split('=')[1] for kv in header.split(";") if '=' in kv}
                 
-            if "chromosome" in fields:
-                input_tags[this_id] = (bool(fields.get("chromosome") == "True"), bool(fields.get("plasmid") == "True"), bool(fields.get("mitochondria") == "True"))
+                this_id = int(fields["id"])
+                id_header = "id={}".format(this_id) # TODO this better
+                
+                this_dupes = (int(fields.get("size", 1)) - 1) + (int(fields.get("prefilter_dupes", 0)) - 1) + inheritance_dict[id_header]
+                if this_dupes > 0:
+                    dupes += this_dupes
+                    duplicates[this_id] = this_dupes
 
-            next(final)
-            current_batch.append(sequence_template.format(this_id, seq))
-            next(current_count)
+                if "parent_len" in fields and "original" in fields:
+                    original_coords[this_id] = (fields.get("original").replace("U+0020", " ").split(" ")[0], int(fields.get("start")), int(fields.get("end")), int(fields.get("parent_len")), int(fields.get("child_len")))
+                    n_coords[this_id] = (int(fields.get("nstart")), int(fields.get("nend")))
+                    
+                if "chromosome" in fields:
+                    input_tags[this_id] = (bool(fields.get("chromosome") == "True"), bool(fields.get("plasmid") == "True"), bool(fields.get("mitochondria") == "True"))
 
-            if current_count.x > 500000:
-                current_count = IndexIter()
+                next(final)
+                current_batch.append(sequence_template.format(this_id, seq))
+                next(current_count)
+
+                if current_count.x > 500000:
+                    current_count = IndexIter()
+                    next(recipe_index)
+                    recipe.append(str(recipe_index.x))
+
+                    nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
+                    current_batch = []
+                    
+            if current_batch:
                 next(recipe_index)
                 recipe.append(str(recipe_index.x))
 
                 nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-                current_batch = []
                 
-        if current_batch:
-            next(recipe_index)
-            recipe.append(str(recipe_index.x))
-
-            nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-            
-        recipe_data = ",".join(recipe)
-        nt_db.put("getall:batches", recipe_data)
+            recipe_data = ",".join(recipe)
+            nt_db.put("getall:batches", recipe_data)
             
     if prepared_file is not None:
         prepared_file.close()
