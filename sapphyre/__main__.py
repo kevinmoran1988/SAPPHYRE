@@ -120,15 +120,9 @@ def prepare_args(par):
 
 def prepare(args):
     from .utils import prepare, old_prepare
-    if not which("vsearch"):
-        if not old_prepare.main(args):
-            print()
-            print(args.formathelp())
-            return
-    else:
-        if not prepare.main(args):
-            print()
-            print(args.formathelp())
+    if not prepare.main(args):
+        print()
+        print(args.formathelp())
 
 
 def subcmd_diamond(subparsers):
