@@ -119,7 +119,7 @@ def prepare_args(par):
 
 
 def prepare(args):
-    from .utils import prepare, old_prepare
+    from .utils import prepare
     if not prepare.main(args):
         print()
         print(args.formathelp())
