@@ -614,7 +614,7 @@ def do_cluster(ids, ref_coords, max_distance=100):
 class Blosum:
     def __init__(self, nt_input, output, threshold, nt_output, debug, verbose, compress, true_cluster_threshold,
                  col_cull_percent, index_group_min_bp, ref_gap_percent, ref_min_percent, is_genome, top_refs,
-                 passing_rescue_percent, rescue_consensus_percent):
+                 passing_rescue_percent, rescue_consensus_percent, gene_finding_mode):
         self.nt_input = nt_input
         self.output = output
         self.threshold = threshold
@@ -631,6 +631,7 @@ class Blosum:
         self.top_refs = top_refs
         self.passing_rescue_percent = passing_rescue_percent
         self.rescue_consensus_percent = rescue_consensus_percent
+        self.gene_finding_mode = gene_finding_mode
 
         self.jobs_queue = None
         self.results_queue = None
@@ -701,19 +702,11 @@ class Blosum:
             self.debug,
     )
         logs = []
-        # if passing:
-        #     if assembly:
-        #         # save any failed subseqs if the original seq had a passing segment
-        #         any_passed = get_passing_headers(passing)
-        #         to_save, failing = save_partial_fails(failing, any_passed)
-        #         passing.extend(to_save)
-        #         passing, header_to_indices = remake_introns(passing)
-
         ids = []
         cluster_out = None
         saved_fails = set()
         save_data_cols = {}
-        if self.is_genome: # Rescue
+        if self.is_genome and self.gene_finding_mode: # Rescue
             passed = {candidate.id for candidate in passing}
             ref_coords = set()
             # get_id = lambda header: header.split("|")[3].replace("NODE_","")
@@ -909,6 +902,7 @@ def do_folder(folder, args, is_genome, gene_source):
         top_refs,
         args.rescue_passing_cluster,
         args.rescue_consensus_percent,
+        args.gene_finding_mode != "normal",
     )
 
     file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)
