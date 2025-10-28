@@ -131,7 +131,7 @@ def get_valid_variants(df, gfm, target_to_taxon, present_genes):
     return valid_variants
 
 
-def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, skip_realign, top_ref_arg_min, top_ref_arg_max, top_ref_arg_limit, method):
+def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, top_ref_arg_min, top_ref_arg_max, top_ref_arg_limit, method):
     out = []
     gene_path = path.join(ortho_path, gene + suffix) 
     if not path.exists(gene_path):
@@ -156,11 +156,8 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
             continue
         if not taxon:
             continue
-    
-        if not skip_realign:
-            seq = seq.replace("-", "")
-
-        ref_to_seq[taxon].append((header, seq))
+        
+        ref_to_seq[taxon].append((header, seq.replace("-", "")))
         
     this_ref_seqs = sorted(ref_to_seq.items(), key=lambda x: most_common_taxon.get(x[0], 0), reverse=True)
 
@@ -182,10 +179,8 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
             taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
             if not taxon:
                 continue
-            if not skip_realign:
-                seq = seq.replace("-", "")
             top_chosen.append(taxon)
-            out.append((header, seq))
+            out.append((header, seq.replace("-", "")))
             
             if len(out) >= top_ref_arg_limit:
                 if path.exists(out_path):
@@ -212,13 +207,6 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
         if path.exists(compressed_path):
             if header_set == set(header for header, _ in parse_fasta(compressed_path, True)):
                 return gene, top_chosen
-    
-    if skip_realign:
-        if len(out) > 0:
-            out = delete_empty_columns(out)
-            
-            write_fasta(out_path, out, compress)
-        return gene, top_chosen
             
     if method == "famsa":
         sequences = [Sequence(header.encode(),  seq.encode()) for header, seq in out]

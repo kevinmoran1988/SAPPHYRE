@@ -161,12 +161,6 @@ def diamond_args(par):
         help="Regenerate top reference alignment files.",
     )
     par.add_argument(
-        "-sr",
-        "--skip_realign",
-        action="store_true",
-        help="Skip realigning top references.",
-    )
-    par.add_argument(
         "-s",
         "--sensitivity",
         choices=["fast", "sensitive", "mid", "more", "very", "ultra"],
