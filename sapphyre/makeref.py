@@ -6,7 +6,7 @@ from itertools import combinations
 from math import ceil, floor
 from multiprocessing.pool import Pool
 from pathlib import Path
-from shutil import copyfileobj, rmtree
+from shutil import copyfile, copyfileobj, rmtree
 from statistics import median
 from tempfile import NamedTemporaryFile
 
@@ -1304,7 +1304,7 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                         gene,
                     )
                 )
-            else:
+            elif "{" in seq_record.description and "organism_name" in seq_record.description:
                 header, data = seq_record.description.split(" {", 1)
                 header = header.replace(" ", "_")
                 data = "{" + data
@@ -1330,6 +1330,25 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                         seq,
                         nt_seqs.get(seq_record.description),
                         taxon,
+                        gene,
+                    )
+                )
+            else:
+                header = seq_record.description.split(" ")[0].replace(" ", "_")
+                if header in multiheaders:
+                    this_counter[header] += 1
+                    header = f"{header}_{this_counter[header]}"
+                seq_id, taxid = header.split(":", 1)
+                gene = os.path.basename(file).split(".")[0].replace(" ", "_")
+                if taxid.lower().strip() in taxon_to_kick:
+                    continue
+                subset.add_sequence(
+                    Sequence(
+                        header,
+                        header,
+                        str(seq_record.seq),
+                        nt_seqs.get(seq_record.description),
+                        taxid,
                         gene,
                     )
                 )
@@ -1443,6 +1462,8 @@ def main(args):
     if not inputs:
         inputs = [(input_file, nt_input)]
 
+    raw_input_path = set_path.joinpath("input")
+
     gfm = args.gene_finding_mode != "normal"
     for input_file, nt_input in inputs:
         printv(f"Reading files from {input_file}", verbosity)
@@ -1505,6 +1526,11 @@ def main(args):
                 raw_file = file.lower()
                 if raw_file.endswith(".fa") or raw_file.endswith(".fasta") or raw_file.endswith(".fa.gz") or raw_file.endswith(".fasta.gz"):
                     file_paths.append(os.path.join(input_file, file))
+
+            for file in file_paths:
+                dest_file = raw_input_path.joinpath(os.path.basename(file))
+                if not dest_file.exists() or overwrite:
+                    copyfile(file, dest_file)
 
             per_thread = ceil(len(file_paths) / processes)
             distributed_files = [
