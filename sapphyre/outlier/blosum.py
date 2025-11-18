@@ -131,11 +131,7 @@ def candidate_pairwise_calls(candidate: Record, refs: list) -> list:
     Returns the distances as list. Used to avoid recalculating the ref distances
     for any given candidate index.
     """
-    result = []
-    for ref in refs:
-        result.append(blosum62_candidate_to_reference(candidate.sequence, ref.sequence))
-    result.append(0.0)
-    return result
+    return [blosum62_candidate_to_reference(candidate.sequence, ref.sequence) for ref in refs]
 
 
 def has_minimum_data(
@@ -303,7 +299,7 @@ def compare_means(
         for candidate in candidates_at_index:
             mean_distance = "No refs"
             candidate.grade = "Ref Fail"
-            cupper_bound = upper_bound * 2 if candidate.id.split("|")[1] in top_refs else upper_bound
+            cupper_bound = upper_bound
 
             if has_ref_distances:
                 candidate_distances = candidate_pairwise_calls(

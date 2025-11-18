@@ -31,6 +31,26 @@ class IndexIter:
 
     def __next__(self):
         self.x = next(self.counter)
+        
+MERGE_SPLIT_RE = re.compile(r'_(?:un)?merged', re.IGNORECASE)
+
+def normalize_taxa_name(taxa: str) -> str:
+    """
+    Normalize taxa name for grouping:
+    - Drop trailing `_filtered`
+    - Strip anything starting at `_merged` or `_unmerged`
+      so merged + unmerged files from the same sample cluster together.
+    """
+    # Drop a simple `_filtered` suffix if present
+    if taxa.endswith("_filtered"):
+        taxa = taxa[: -len("_filtered")]
+
+    # Cut off at `_merged` or `_unmerged` (and anything after)
+    m = MERGE_SPLIT_RE.search(taxa)
+    if m:
+        taxa = taxa[: m.start()]
+
+    return taxa
 
 
 def truncate_taxa(taxa: str, extension=None) -> str:
@@ -79,7 +99,7 @@ def group_taxa_in_glob(
         if file_is_file and file_suffix_allowed:
             taxa = f.stem
             
-            suffix_is_file_type = True # Check for multiple file types eg .fas.fa
+            suffix_is_file_type = True
             while suffix_is_file_type:
                 suffix_is_file_type = False
                 for file_type in ALLOWED_FILETYPES:
@@ -87,7 +107,12 @@ def group_taxa_in_glob(
                         taxa = taxa[0:-len(file_type)]
                         suffix_is_file_type = True
                         break
+
+            # NEW: normalize before truncation
+            taxa = normalize_taxa_name(taxa)
+
             formatted_taxa = truncate_taxa(taxa, extension=".fa")
+
 
             taxa_runs.setdefault(formatted_taxa, [])
             taxa_runs[formatted_taxa].append(f)
