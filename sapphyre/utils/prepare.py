@@ -6,6 +6,7 @@ import re
 from itertools import count
 from pathlib import Path
 from shutil import move, rmtree
+import subprocess
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any
 from isal import igzip as isal_gzip
@@ -322,6 +323,43 @@ def dupe_inheritance_dict(uc_path: str):
     return inherited
 
 
+def run_vsearch_merge(r1, r2, merged_out, unmerged_r1_out, unmerged_r2_out, min_overlap, max_diffs, log_out=None):
+    """Run vsearch to merge paired-end reads, keeping unmerged R1/R2."""
+    cmd = [
+        "vsearch",
+        "--fastq_mergepairs", r1,
+        "--reverse", r2,
+        "--fastq_minovlen", str(min_overlap),
+        "--fastq_maxdiffs", str(max_diffs),
+        "--fastqout", merged_out,
+        "--fastqout_notmerged_fwd", unmerged_r1_out,
+        "--fastqout_notmerged_rev", unmerged_r2_out,
+    ]
+
+    # Optional: capture stats + header into a log file
+    if log_out is not None:
+        cmd += ["--log", log_out]
+
+    # print("Running:", " ".join(cmd))
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def run_vsearch_filter(fastq_in, fastq_out, max_expected_errors, min_length, max_ns):
+    """Run vsearch to quality-filter reads."""
+    cmd = [
+        "vsearch",
+        "--fastq_filter", fastq_in,
+        "--fastq_maxee", str(max_expected_errors),
+        "--fastq_minlen", str(min_length),
+        "--fastq_maxns", str(max_ns),
+        "--fastqout", fastq_out,
+    ]
+    # print("Running:", " ".join(cmd))
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+
+
 def map_taxa_runs(
     formatted_taxa_out,
     secondary_directory,
@@ -334,6 +372,7 @@ def map_taxa_runs(
     map_mode,
     purge,
     gene_finding_mode,
+    vsearch_args,
 ):
     """
     Removes duplicate sequences, renames them and inserts them into the taxa database.
@@ -398,6 +437,56 @@ def map_taxa_runs(
             cleaner.check_genome(fa_file_path)
     
     this_is_genome = cleaner.is_genome
+    
+    temp_vsearch_dir = None
+
+    if not this_is_genome:
+        if vsearch_args is not None and len(components) == 2:
+            temp_vsearch_dir = TemporaryDirectory(dir=get_temp_dir())
+            temp_dir = temp_vsearch_dir.name
+            # Merge filter step
+            merged_temp = Path(temp_dir).joinpath("merged.fastq")
+            unmerged_r1_temp = Path(temp_dir).joinpath("unmerged_r1.fastq")
+            unmerged_r2_temp = Path(temp_dir).joinpath("unmerged_r2.fastq")
+            print("Merging reads with vsearch")
+            run_vsearch_merge(
+                str(components[0]),
+                str(components[1]),
+                str(merged_temp),
+                str(unmerged_r1_temp),
+                str(unmerged_r2_temp),
+                vsearch_args['min_overlap'],
+                vsearch_args['max_diff'],
+            )
+            # Filter merged reads
+            print("Filtering merged reads")
+            run_vsearch_filter(
+                str(merged_temp),
+                str(merged_temp) + ".filtered",
+                vsearch_args['max_expected_errors'],
+                vsearch_args['min_length'],
+                vsearch_args['max_n'],
+            )
+            # Filter unmerged R1 reads
+            print("Filtering unmerged R1 reads")
+            run_vsearch_filter(
+                str(unmerged_r1_temp),
+                str(unmerged_r1_temp) + ".filtered",
+                vsearch_args['max_expected_errors'],
+                vsearch_args['min_length'],
+                vsearch_args['max_n'],
+            )
+            # Filter unmerged R2 reads
+            print("Filtering unmerged R2 reads")
+            run_vsearch_filter(
+                str(unmerged_r2_temp),
+                str(unmerged_r2_temp) + ".filtered",
+                vsearch_args['max_expected_errors'],
+                vsearch_args['min_length'],
+                vsearch_args['max_n'],
+            )
+            
+            components = [Path(str(merged_temp) + ".filtered"), Path(str(unmerged_r1_temp) + ".filtered"), Path(str(unmerged_r2_temp) + ".filtered")]
 
     fail = False
     this_index = []
@@ -521,6 +610,9 @@ def map_taxa_runs(
             
     if prepared_file is not None:
         prepared_file.close()
+        
+    if temp_vsearch_dir is not None:
+        temp_vsearch_dir.cleanup()
     
     nt_db.put("get:isgenome", str(this_is_genome))
     if this_is_genome:
@@ -570,6 +662,17 @@ def main(args):
     globbed.sort()
     taxa_runs = group_taxa_in_glob(globbed)
 
+    vsearch_args = None
+
+    if args.vsearch_merge_filter:
+        vsearch_args = {
+            "min_overlap": args.vsearch_min_overlap,
+            "max_diff": args.vsearch_max_diff,
+            "max_expected_errors": args.vsearch_max_expected_errors,
+            "min_length": args.vsearch_min_length,
+            "max_n": args.vsearch_max_n,
+        }
+
     for formatted_taxa_out, components in taxa_runs.items():
         components = [i for i in components if gz_size(i) > 0]
         if not components:
@@ -587,6 +690,7 @@ def main(args):
             args.gene_finding_mode in {"map", "mapmulti"},
             args.purge,
             args.gene_finding_mode,
+            vsearch_args,
         )
 
     printv(
