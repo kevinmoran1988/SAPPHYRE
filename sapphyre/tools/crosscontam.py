@@ -17,7 +17,7 @@ def filter_gene(gene_file, blast_db_path, full_data, whitelist, nt_raw_input, nt
     gene_path = os.path.join(nt_raw_input, gene_file)
     gene_db_path = os.path.join(blast_db_path, gene_file)
     kick_stats = defaultdict(Counter)
-    
+
     tax_ids = set()
 
     with NamedTemporaryFile() as tmp_seqs:
@@ -26,7 +26,7 @@ def filter_gene(gene_file, blast_db_path, full_data, whitelist, nt_raw_input, nt
 
         sequences = {}
         original_seq_names = {}
-        
+
         # Read gene file
         for i, (header, seq) in enumerate(parse_fasta(gene_path)):
             third_pipe = header.split("|")[2]
@@ -116,16 +116,16 @@ def main(args):
     if whitelist_file is not None:
         with open(whitelist_file, 'r') as bf:
             whitelist = {line.strip() for line in bf}
-        
+
     generate_names = False
     names_file = args.names
     taxonomy_data = {}
     if names_file is not None:
         if os.path.exists(names_file) is False:
             generate_names = True
-        
+
         elif names_file.endswith(".csv"):
-            
+
             with open(names_file, 'r') as infile:
                 for line in infile:
                     cols = line.strip().split(",")
@@ -145,7 +145,7 @@ def main(args):
         nt_raw_input = os.path.join(input_folder, "nt")
         aa_input = os.path.join(input_folder, "aa")
         nt_input = os.path.join(input_folder, "nt")
-        
+
         align_input = os.path.join(input_folder, "align", "aa")
         nt_align_input = os.path.join(input_folder, "align", "nt")
 
@@ -154,17 +154,17 @@ def main(args):
 
         if os.path.exists(nt_output):
             rmtree(nt_output)
-            
+
         if os.path.exists(aa_output):
             rmtree(aa_output)
-            
+
         os.makedirs(nt_output)
         os.makedirs(aa_output)
 
         genes = [i for i in os.listdir(nt_input) if i.endswith(".fa") or i.endswith(".fa.gz")]
-        
+
         blast_db_path = os.path.join(input_folder, "blast_dbs")
-        
+
         with Pool(args.processes) as pool:
             thread_results = pool.starmap(filter_gene, [(gene, blast_db_path, taxonomy_data, whitelist, nt_raw_input, nt_input, aa_input, align_input, nt_align_input, nt_output, aa_output, args.compress) for gene in genes])
 
@@ -181,25 +181,25 @@ def main(args):
                 for kicked_taxa, kicked_counter in kick_stats.items():
                     for kicking_taxa, count in kicked_counter.items():
                         total_kick_stats[kicked_taxa][kicking_taxa] += count
-                    
+
                 if filtered_results:
                     outfile.write("".join(filtered_results))
-                    
+
         if generate_names:
             with open(names_file, 'w') as nf:
                 nf.write("TaxID,Family\n")
                 for tax_id in sorted(all_tax_ids):
                     nf.write(f"{tax_id},\n")
-                
+
         with open(os.path.join(input_folder, f"kick_stats.csv"), 'w') as outfile2:
             outfile2.write("Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n")
             for kicking_taxa, kicked_counter in total_kick_stats.items():
                 most_frequently_kicked = kicked_counter.most_common(1)[0]
                 total = sum(kicked_counter.values())
                 outfile2.write(f"{kicking_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n")
-                
+
         with open(os.path.join(input_folder, f"99perc_kicks.txt"), 'w') as outfile:
             for taxa, count in all_taxa_kicks.most_common():
                 outfile.write(f"{taxa},{count}\n")
-                
+
     return True

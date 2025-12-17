@@ -23,7 +23,7 @@ def parse_fasta(
                     if line.strip():
                         yield header, line.strip()
                         header = None
-                        
+
 def write_fasta(path: str, records: tuple[str, str], compress=False):
     """Writes sequence records to a Fasta format file."""
     func = open
@@ -38,7 +38,7 @@ def write_fasta(path: str, records: tuple[str, str], compress=False):
     with func(path, "wb") as fp:
         data = [f">{header}\n{sequence}\n" for header, sequence in records]
         fp.write("".join(data).encode())
-        
+
 def write_two_line_fasta(path: str, records: list[str], compress=False):
     func = open
     if compress:

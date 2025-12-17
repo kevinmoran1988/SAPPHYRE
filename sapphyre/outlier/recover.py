@@ -145,9 +145,9 @@ def find_non_depth_regions(sequence, buffer=10):
 
 def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_output, nt_output, verbose, compress):
     printv(f"Processing: {gene}", verbose, 2)
-    
+
     min_overlap = 12 # Minimum overlap between read and consensus data
-    
+
     aa_gene = gene.replace(".nt.", ".aa.")
     no_dupes = False
 
@@ -160,7 +160,7 @@ def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_outpu
     kicked_sequences = [(header, sequence) for header, sequence in trimmed_seqs if header in kicked]
     recovered = []
     saved_headers = set()
-    
+
     # added_sequences = set()
     new_seq_added = True
     while new_seq_added:
@@ -172,17 +172,17 @@ def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_outpu
             consensus_seq = make_duped_consensus(
                 internal_seqs, 0.5
             )
-            
+
         kicked_sequences = [(header, sequence) for header, sequence in kicked_sequences if header not in saved_headers]
         if not kicked_sequences:
             break
-        
+
         consensus_seq = convert_consensus(internal_sequences, consensus_seq)
         regions = find_non_depth_regions(consensus_seq)
         to_check = []
         for header, sequence in kicked_sequences:
             start, end = find_index_pair(sequence, "-")
-            
+
             doesnt_overlap = True
             best_small_overlap = min_overlap
             bso_coords = None
@@ -190,19 +190,19 @@ def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_outpu
                 overlap_coords = get_overlap(start, end, rstart, rend, 1)
                 if overlap_coords:
                     amount = overlap_coords[1] - overlap_coords[0]
-                    
+
                     if amount >= min((end - start), (rend - rstart)):
                         doesnt_overlap = False
                         break
-                    
+
                     if amount >= best_small_overlap: # Greater than 12
                         best_small_overlap = amount
                         bso_coords = overlap_coords
-            
+
             if doesnt_overlap and bso_coords:
                 to_check.append((header, sequence, bso_coords[0], bso_coords[1]))
-        
-        if to_check:   
+
+        if to_check:
             for header, sequence, start, end in to_check:
                 kick_kmer = sequence[start:end]
                 consensus_kmer = consensus_seq[start:end]
@@ -211,9 +211,9 @@ def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_outpu
                     saved_headers.add(header)
                     internal_seqs.append((header, sequence))
                     new_seq_added = True
-    
+
     out_nt = internal_seqs.copy()
-    
+
     aa_references = []
     aa_candidates = []
     for header, sequence in parse_fasta(Path(aa_input, aa_gene)):
@@ -221,18 +221,18 @@ def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_outpu
             aa_references.append((header, sequence))
         else:
             aa_candidates.append((header, sequence))
-    
+
     if saved_headers:
         for header, sequence in parse_fasta(Path(trimmed_folder, "aa", aa_gene)):
             if header in saved_headers:
                 aa_candidates.append((header, sequence))
-    
+
     if aa_candidates:
         aa_candidates.sort(key=lambda x: find_index_pair(x[1], "-")[0])
         aa_order = [header for header, _ in aa_candidates]
         nt_sequences = dict(out_nt)
         out_nt = [(header, nt_sequences[header]) for header in aa_order if not header.endswith('.')]
-                    
+
         write_fasta(Path(nt_output, gene), out_nt, compress)
         write_fasta(Path(aa_output, gene.replace(".nt.",".aa.")), aa_references + aa_candidates, compress)
 
@@ -240,7 +240,7 @@ def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_outpu
 
 def main(args, sub_dir):
     timer = TimeKeeper(KeeperMode.DIRECT)
-    
+
     folder = args.INPUT
     outlier_folder = Path(folder, "outlier")
     blosum_nt_folder = Path(outlier_folder, "blosum", "nt")
@@ -277,16 +277,16 @@ def main(args, sub_dir):
                     *arg
                 )
             )
- 
+
     printv(f"Recovered {sum(len(i) for i in results)} sequences.", args.verbose)
-    
+
     if args.debug:
         with open(Path(output_folder, "recovered_sequences.txt"), "w") as f:
             for gene_result in results:
                 for header in gene_result:
                     if header:
                         f.write(header + "\n")
- 
+
     printv(f"Done! Took {timer.differential():.2f} seconds", args.verbose)
 
     return True

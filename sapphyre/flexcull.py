@@ -191,7 +191,7 @@ def get_internal_gaps(input_string):
     for i in range(*find_index_pair(input_string, "-")):
         if input_string[i] == "-":
             positions.append(i)
-    
+
     return positions
 
 
@@ -523,7 +523,7 @@ def do_cull(
             # If mismatch exhausted, skip
             if mismatch < 0:
                 continue
-            
+
             blosum_matches = 0
 
             if char in blosum_at_each_pos[i]:
@@ -920,7 +920,7 @@ def trim_large_gaps(
                                 gap_cull.add(x * 3)
                                 out_line[x] = "-"
                             change_made = "Left"
-                            
+
                         if (
                             get_data_difference(
                                 right_of_trim_data_columns,
@@ -934,7 +934,7 @@ def trim_large_gaps(
                             for x in range(i, seq_end):
                                 gap_cull.add(x * 3)
                                 out_line[x] = "-"
-                        
+
                             change_made = "Right"
 
                     non_ref_gap_dash_count = 0
@@ -1002,14 +1002,14 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
     for i, (child_index, seq_coords, start, end) in enumerate(ids):
         id = int(child_index.split("&&")[0].split("_")[0])
         grouped_ids[id].append((i, child_index, seq_coords, start, end))
-        
+
     ids_ascending = sorted(grouped_ids.keys())
-    
+
 
     req_seq_coverage = 0.5
 
     current_cluster = []
-    
+
     for id in ids_ascending:
         seq_list = grouped_ids[id]
         if not current_cluster:
@@ -1020,7 +1020,7 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
         else:
             passed = False
             passing_direction = None
-            
+
             if id - current_index <= id_chomp_distance:
                 for i, child_index, seq_coords, start, end in seq_list:
                     for _, _, _, current_start, current_end in current_seqs:
@@ -1038,14 +1038,14 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
                                     this_direction = "forward"
                                 else:
                                     this_direction = "reverse"
-                     
+
                         if current_direction == "bi" or this_direction == "bi" or this_direction == current_direction:
                             passing_direction = this_direction
                             passed = True
                             break
                     if passed:
                         break
-            
+
             if passed:
                 current_cluster.extend([(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i) for i, _, seq_coords, _, _ in seq_list])
                 current_index = id
@@ -1058,12 +1058,12 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
                 elif len(current_cluster) == 1:
                     if current_cluster[0][1] > req_seq_coverage:
                         clusters.append((current_cluster[0][0], current_cluster[0][0]))
-                        
+
                 current_cluster = [(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i) for i, _, seq_coords, _, _ in seq_list]
                 current_index = id
                 current_seqs = seq_list
                 current_direction = "bi"
-    
+
     if current_cluster:
         if len(current_cluster) >= 2:
 
@@ -1071,7 +1071,7 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
         elif len(current_cluster) == 1:
             if current_cluster[0][1] > req_seq_coverage:
                 clusters.append((current_cluster[0][0], current_cluster[0][0]))
-                
+
     return clusters
 
 
@@ -1159,10 +1159,10 @@ class Flexcull:
         self.is_genome = is_genome
         self.keep_codons = keep_codons
         self.blosum_max_percent = blosum_max_percent
-        
+
         self.jobs_queue = None
         self.results_queue = None
-        
+
     def do_threaded(self, index):
         while True:
             queue_item = self.jobs_queue.get()
@@ -1399,7 +1399,7 @@ class Flexcull:
                 gene_path = path.join(self.nt_input, nt_file_name)
 
                 references, candidates = parse_fasta_file(gene_path)
-                
+
                 # Align culls to NT
                 nt_out_path = path.join(self.output, "nt", nt_file_name.rstrip(".gz"))
                 nt_out = references.copy()
@@ -1461,7 +1461,7 @@ def do_folder(folder, args: MainArgs, non_coding_gene: set):
     else:
         aa_path = path.join(folder, "align", "aa")
         nt_path = path.join(folder, "align", "nt")
-    
+
     output_path = path.join(folder, args.output)
     if not path.exists(aa_path) or not path.exists(nt_path):
         printv(
@@ -1500,7 +1500,7 @@ def do_folder(folder, args: MainArgs, non_coding_gene: set):
         }
         for key, sub_dict in mat.items()
     }
-    
+
     flexcull = Flexcull(aa_path,
                     nt_path,
                     output_path,
@@ -1522,19 +1522,19 @@ def do_folder(folder, args: MainArgs, non_coding_gene: set):
         manager = Manager()
         job_queue = manager.Queue()
         result_queue = manager.Queue()
-    
+
         for input_gene in file_inputs:
             job_queue.put((input_gene, input_gene in non_coding_gene))
-            
+
         for _ in range(args.processes):
             job_queue.put(None)
-            
+
         flexcull.jobs_queue = job_queue
         flexcull.results_queue = result_queue
-        
+
         with Pool(args.processes) as pool:
             pool.starmap(flexcull.do_threaded, [(i,) for i in range(args.processes)])
-            
+
         log_components = iter_queue(flexcull.results_queue)
     else:
         log_components = []
@@ -1571,7 +1571,7 @@ def do_folder(folder, args: MainArgs, non_coding_gene: set):
         codon_log_out = path.join(output_path, "Codon_culls.csv")
         with open(codon_log_out, "w") as fp:
             fp.writelines(codon_log_global)
-            
+
     printv(
         f"Done! Took {folder_time.differential():.2f}s.",
         args.verbose,

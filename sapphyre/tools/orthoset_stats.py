@@ -9,7 +9,7 @@ def generate_gene_matrix(orthoset_source, orthoset_genes, orthoset_target, folde
     for gene_file in os.listdir(folder1):
         if gene_file.endswith('.fa'):
             genes.add(gene_file.split(".")[0])
-    with open(output_csv, 'w') as f:   
+    with open(output_csv, 'w') as f:
         f.write(","+",".join(genes))
 
         # Collect all samples from folder2 and check for gene presence
@@ -17,7 +17,7 @@ def generate_gene_matrix(orthoset_source, orthoset_genes, orthoset_target, folde
             sample_path = os.path.join(folder2, sample_folder, 'align')
             if os.path.isdir(sample_path):
                 samples.append(sample_folder)
-                
+
                 genes_present = {gene.split(".")[0]: False for gene in os.listdir(sample_path) if gene.endswith('.fa') or gene.endswith('.fa.gz')}
                 data = sample_folder
                 for gene in genes:
@@ -26,7 +26,7 @@ def generate_gene_matrix(orthoset_source, orthoset_genes, orthoset_target, folde
                     else:
                         data += ",0"
                 f.write("\n"+data)
-            
+
 
 if __name__ == "__main__":
 

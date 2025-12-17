@@ -141,13 +141,13 @@ def get_results(hmm_output):
 
     if not file_content:
         return None, None
-    
+
     #Replace with gunzip
     if not is_gz:
         remove(hmm_output)
         with igzip.open(hmm_output+".gz", 'wt') as f:
             f.writelines(file_content)
-        
+
     for line in file_content:
         if line.startswith("#"):
             continue
@@ -155,18 +155,18 @@ def get_results(hmm_output):
         line = line.split()
 
         query = line[0]
-        
+
         hmm_start = int(line[15]) - 1
         hmm_end = int(line[16])
-        
+
         start = int(line[17]) - 1
         end = int(line[18])
         score = float(line[13])
-        
+
         evalue = float(line[6])
 
         data[query].append((start, end, score, hmm_start, hmm_end, evalue))
-        
+
     return data.items()
 
 
@@ -177,7 +177,7 @@ def add_new_result(map_full_sequence, query, results, nt_sequences, parents, chi
             hit = parents[query]
             if f"{hit.node}|{hit.frame}" in parents_done:
                 return
-            
+
             frame = hit.frame
         else:
             hit = children[query]
@@ -215,7 +215,7 @@ class Hmmsearch:
         self.force = force
         self.job_queue = None
         self.results_queue = None
-        
+
     def search_jobs(self, index):
         warnings.filterwarnings("ignore", category=BiopythonWarning)
         start = time()
@@ -224,18 +224,18 @@ class Hmmsearch:
             if queue_entry is None:
                 break
             gene, raw_hits = queue_entry
- 
+
             self.results_queue.put(self.search(gene, raw_hits))
         end = time()
         return index, (end - start)
-        
+
     def search(self, gene, raw_hits):
         diamond_hits = json.decode(raw_hits, type=list[Hit])
         printv(f"Processing: {gene}", self.verbose, 2)
         aligned_sequences = []
         this_hmm_output = path.join(self.hmm_output_folder, f"{gene}.hmmout")
 
-        
+
         hits_have_frames_already = defaultdict(set)
         diamond_ids = []
         for hit in diamond_hits:
@@ -263,13 +263,13 @@ class Hmmsearch:
         queries = None
         if self.debug <= 2 and not self.overwrite and (path.exists(this_hmm_output+".gz") or path.exists(this_hmm_output)):
             queries = get_results(this_hmm_output)
-        
+
         if queries is None:
             for header, seq in unaligned_sequences:
                 nt_sequences[header] = seq
                 aligned_sequences.append((header, str(Seq(seq).translate())))
-                    
-                        
+
+
             with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:
                 hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
                 subprocess.run(hmmb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -293,14 +293,14 @@ class Hmmsearch:
         else:
             for header, seq in unaligned_sequences:
                 nt_sequences[header] = seq
-        
+
         del (unaligned_sequences, aligned_sequences, diamond_ids)
         if self.debug > 2:
             return "", [], [], [], []
 
         if queries is None:
             queries = get_results(this_hmm_output)
-                
+
         for query, results in queries:
             add_new_result(self.map_full_sequence, query, results, nt_sequences, parents, children, parents_done, passed_ids, output)
         diamond_kicks = []
@@ -308,15 +308,15 @@ class Hmmsearch:
             if not query_template.format(hit.node, hit.frame) in parents_done:
                 if self.debug:
                     diamond_kicks.append(hmm_log_template.format(hit.gene, hit.node, hit.frame, f"Kicked. Evalue: {hit.evalue}"))
-                                
+
         return gene, output, new_outs, hmm_log, diamond_kicks
-    
+
 
 def gff_overlap_filter(hits, debug):
     hits.sort(key=lambda hit: hit.node)
-    
+
     OVERLAP_PERCENT = 0.33
-    
+
     log = []
     kicked_indices = set()
     kicked_uids = set()
@@ -328,22 +328,22 @@ def gff_overlap_filter(hits, debug):
             if j in kicked_indices:
                 continue
             hit_b = hits[j]
-            
+
             if hit_a.node == hit_b.node:
                 continue
-            
+
             distance = abs(hit_a.node - hit_b.node)
             if distance > 1:
                 break
-            
+
             if hit_a.gene == hit_b.gene:
                 continue
-            
+
             hit_a_start = hit_a.chomp_start
             hit_a_end = hit_a.chomp_end
             hit_b_start = hit_b.chomp_start
             hit_b_end = hit_b.chomp_end
-            
+
             amount_of_overlap = get_overlap_amount(
                 hit_a_start,
                 hit_a_end,
@@ -351,7 +351,7 @@ def gff_overlap_filter(hits, debug):
                 hit_b_end,
             )
             percentage_of_overlap = amount_of_overlap / min(hit_a_end - hit_a_start, hit_b_end - hit_b_start)
-            
+
             if percentage_of_overlap >= OVERLAP_PERCENT:
                 kicked_indices.add(j)
                 kicked_uids.add(hit_b.uid)
@@ -363,7 +363,7 @@ def gff_overlap_filter(hits, debug):
 
 def miniscule_multi_filter(hits, debug, genes_present):
     hits.sort(key=lambda hit: (-hit.score, hit.evalue, hit.gene, hit.qstart))
-    
+
     MULTI_PERCENTAGE_OF_OVERLAP = 0.3
     MULTI_SCORE_DIFFERENCE = 1.05
 
@@ -405,9 +405,9 @@ def miniscule_multi_filter(hits, debug, genes_present):
                     # If the score difference is not greater than 10% trigger miniscule score.
                     # Miniscule score means hits map to loosely to multiple genes thus
                     # we can't determine a viable hit on a single gene and must kick all.
-                    
+
                     kicked_hits = [hit for hit in hits if hit]
-                    
+
                     if debug:
                         log = [internal_template.format(hit.gene, hit.node, hit.score, hit.qstart, hit.qend, master.gene, master.node, master.score, master.qstart, master.qend) for hit in kicked_hits]
 
@@ -432,14 +432,14 @@ def main(args):
     diamond_genes, transcripts_mapped_to = get_diamondhits(
         hits_db
     )
-    
+
     if diamond_genes is None:
         return False
-    
+
     transcripts_mapped_to.reverse()
     map_full_sequence = args.map_full_sequence
     hmm_output_folder = path.join(input_folder, "hmmsearch")
-    
+
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):
         rmtree(hmm_output_folder, ignore_errors=True)
     if not path.exists(hmm_output_folder):
@@ -466,21 +466,21 @@ def main(args):
         manager = Manager()
         job_queue = manager.Queue()
         results_queue = manager.Queue()
-        
+
         hmmsearch_wrapper.job_queue = job_queue
         hmmsearch_wrapper.results_queue = results_queue
-        
+
         for gene, transcripts in transcripts_mapped_to:
             job_queue.put((gene, transcripts))
-            
+
         for _ in range(args.processes + 1):
             job_queue.put(None)
 
         process_index = list(range(args.processes))
-    
+
         with Pool(args.processes) as p:
             p.map(hmmsearch_wrapper.search_jobs, process_index)
-            
+
         all_hits = iter_queue(results_queue)
 
     printv("Running miniscule score filter", args.verbose, 1)
@@ -494,19 +494,19 @@ def main(args):
     # MAX_DISTANCE = 30
     printv("Processing results", args.verbose, 1)
     original_coords = {}
-    
+
     for gene, hits, logs, klogs, dkicks in all_hits:
         if not gene:
             continue
-        
+
         for hit in hits:
             gene_based_results[gene].append(hit)
             header_based_results[hit.node].append(hit)
-        
+
         log.extend(logs)
         klog.extend(klogs)
         kick_log.extend(dkicks)
-            
+
     mlog = ["Gene,Node,Score,Start,End,Reason,Master Gene,Header,Score,Start,End"]
     mkicks = 0
 
@@ -517,7 +517,7 @@ def main(args):
         if len(genes_present) > 1:
             multi_filter_args.append((hits, args.debug, genes_present))
 
-                
+
     del header_based_results
     if args.processes <= 1:
         result = []
@@ -526,7 +526,7 @@ def main(args):
     else:
         with Pool(args.processes) as p:
             result = p.starmap(miniscule_multi_filter, multi_filter_args)
-    
+
     global_kicked_uids = set()
     global_genes_affected = set()
     for kicked_uids, genes_affected, kicked_count, this_log, edge_log in result:
@@ -536,12 +536,12 @@ def main(args):
             mkicks += kicked_count
             global_genes_affected.update(genes_affected)
             global_kicked_uids.update(kicked_uids)
-    
+
     for gene in global_genes_affected:
         gene_based_results[gene] = [hit for hit in gene_based_results[gene] if hit.uid not in global_kicked_uids]
 
     printv(f"Kicked {mkicks} hits due to multi-filter.", args.verbose, 1)
-    
+
     printv("Writing results to db", args.verbose, 1)
     encoder = json.Encoder()
     for gene, hits in gene_based_results.items():

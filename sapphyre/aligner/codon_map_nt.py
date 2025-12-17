@@ -114,7 +114,7 @@ def align_nt(
         bool: Whether the gene was processed successfully
     """
     # TODO clean up docstring and add type hints, add error handling for file not found and further logging/debug
-    
+
     gene = path.basename(aa_file).split(".")[0]
     printv(f"Doing: {gene}", verbose, 2)
     if not path.exists(aa_file):

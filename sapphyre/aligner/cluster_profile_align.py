@@ -50,8 +50,8 @@ def align(
             cluster_fa = os.path.join(gene_tmpdir, f"cluster_{idx}.fa")
             cluster_aln = os.path.join(gene_tmpdir, f"cluster_{idx}.aln")
             part_output = os.path.join(gene_tmpdir, f"part_{idx}.fa")
-        
-            
+
+
 
             # Align cluster with Clustalo
             if len(cluster_seqs) == 1:
@@ -73,11 +73,11 @@ def align(
                 "--p2", cluster_aln,
                 "-o", part_output,
                 "--threads", str(aligner_threads),
-                "--full", 
+                "--full",
                 "--force",
                 "--is-profile"
             ]
-            
+
             run(command, check=True)
 
         # Step 4: Postprocess insertions

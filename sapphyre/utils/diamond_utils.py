@@ -42,8 +42,8 @@ class ReporterHit(Struct):
     score: float|None
     uid: str|int
     seq: str | None
-    
-    
+
+
 class InternalArgs(Struct, frozen=True):
     gene: str
     this_hits: list[Hit]
@@ -106,24 +106,24 @@ def get_valid_variants(df, gfm, target_to_taxon, present_genes):
     # Re-enable variant processing for genes that need variant checking
     for gene in genes_to_check_variants:
         taxon_to_targets = defaultdict(list)
-        
+
         # Group targets by taxon
         for taxon, target in gene_targets[gene]:
             taxon_to_targets[taxon].append(target)
-        
+
         # Process each taxon
         for taxon, targets in taxon_to_targets.items():
             # If only one target, skip further processing
             if len(targets) == 1:
                 continue
-            
+
             # If there are multiple targets, check if they are in target_has_hit
             for target in targets:
                 if target in target_has_hit:
                     continue
                 # Remove targets not found in target_has_hit
                 gene_targets[gene].remove((taxon, target))
-        
+
         # Store the valid variants for this gene
         valid_variants[gene] = [target for _, target in gene_targets[gene]]
 
@@ -133,21 +133,21 @@ def get_valid_variants(df, gfm, target_to_taxon, present_genes):
 
 def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, top_ref_arg_min, top_ref_arg_max, top_ref_arg_limit, method):
     out = []
-    gene_path = path.join(ortho_path, gene + suffix) 
+    gene_path = path.join(ortho_path, gene + suffix)
     if not path.exists(gene_path):
         gene_path = gene_path + ".gz"
-        
+
     if not path.exists(gene_path):
         print("ERROR: Could not find gene path for", gene)
         return gene, []
-        
+
     source = sorted(parse_fasta(gene_path, True))
     top_chosen = []
     header_set = set()
     ref_to_seq = defaultdict(list)
     special_logic_for = {"normal", "exonfinder", "prokka", "multi", "mapmulti", "mapreads"}
     out_path = path.join(top_path, gene+".aln.fa")
-    
+
     for header, seq in source:
         header = header.split(" ", 1)[0]
         key = f"{gene}|{header}"
@@ -156,9 +156,9 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
             continue
         if not taxon:
             continue
-        
+
         ref_to_seq[taxon].append((header, seq.replace("-", "")))
-        
+
     this_ref_seqs = sorted(ref_to_seq.items(), key=lambda x: most_common_taxon.get(x[0], 0), reverse=True)
 
     current_count = 0
@@ -170,7 +170,7 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
 
         if current_count == top_ref_arg_max:
             break
-            
+
     if gfm in special_logic_for and len(out) < top_ref_arg_min:
         out = []
         for header, seq in source:
@@ -181,7 +181,7 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
                 continue
             top_chosen.append(taxon)
             out.append((header, seq.replace("-", "")))
-            
+
             if len(out) >= top_ref_arg_limit:
                 if path.exists(out_path):
                     remove(out_path)
@@ -189,14 +189,14 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
 
     if len(out) == 0:
         return gene, top_chosen
-    
+
 
     header_set = set(header for header, _ in out)
-    
+
     if len(out) == 1:
         write_fasta(out_path, out, compress)
         return gene, top_chosen
-    
+
     if path.exists(out_path):
         if header_set == set(header for header, _ in parse_fasta(out_path, True)):
             if compress:
@@ -207,7 +207,7 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
         if path.exists(compressed_path):
             if header_set == set(header for header, _ in parse_fasta(compressed_path, True)):
                 return gene, top_chosen
-            
+
     if method == "famsa":
         sequences = [Sequence(header.encode(),  seq.encode()) for header, seq in out]
         aligner = Aligner(threads=1)
@@ -227,11 +227,11 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
 
             if align_cmd:
                 system(align_cmd)
-            
+
             recs = list(parse_fasta(tmp_result.name, True))
-        
+
     # out = cull_ref_columns(recs, GAP_PERCENT, MIN_GAP_LENGTH)
-    
+
     write_fasta(out_path, recs, compress)
 
     return gene, top_chosen
@@ -392,7 +392,7 @@ def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
     log = []
     kicks = count()
     this_kicks = set()
-    
+
     internal_percent = 0.3
 
     for header_hits in this_args.this_hits:
@@ -449,7 +449,7 @@ def get_head_to_seq(nt_db, recipe, nodes_present):
     head_to_seq = {}
     for i in recipe:
         lines = nt_db.get_bytes(f"ntbatch:{i}")
-        
+
         # Using memory-efficient chunk reading and processing
         start = 0
         while start < len(lines):
@@ -466,7 +466,7 @@ def get_head_to_seq(nt_db, recipe, nodes_present):
             end = lines.find(b'\n', start)
             if end == -1:
                 break
-            
+
             if header in nodes_present:
                 head_to_seq[header] = lines[start:end]
 
@@ -482,14 +482,14 @@ def empty_file(db, nt_db, input_folder, move_dir):
     nt_db.flush()
     del db
     del nt_db
-    
+
     if move_dir:
         to = path.normpath(input_folder).split(sep)
         if len(to) < 3:
             to.insert(1, move_dir)
         else:
             to.insert(2, move_dir)
-        
+
         to = sep.join(to)
         shutil.move(input_folder, to)
 
@@ -506,10 +506,10 @@ def parse_csv(out_path: str) -> DataFrame:
     else:
         with open(out_path, "r") as f:
             tabs = f.readline().count("\t") + 1
-            
+
     if tabs == 1:
         return None
-            
+
     if tabs == 10:
         names = [
             "header",

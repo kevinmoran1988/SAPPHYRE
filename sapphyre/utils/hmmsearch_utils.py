@@ -93,13 +93,13 @@ def get_results(hmm_output):
 
     if not file_content:
         return None, None
-    
+
     #Replace with gunzip
     if not is_gz:
         remove(hmm_output)
         with igzip.open(hmm_output+".gz", 'wt') as f:
             f.writelines(file_content)
-        
+
     for line in file_content:
         if line.startswith("#"):
             continue
@@ -107,18 +107,18 @@ def get_results(hmm_output):
         line = line.split()
 
         query = line[0]
-        
+
         hmm_start = int(line[15]) - 1
         hmm_end = int(line[16])
-        
+
         start = int(line[17]) - 1
         end = int(line[18])
         score = float(line[13])
-        
+
         evalue = float(line[6])
 
         data[query].append((start, end, score, hmm_start, hmm_end, evalue))
-        
+
     return data.items()
 
 
@@ -156,7 +156,7 @@ def get_diamondhits(
 
 def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
     hits.sort(key=lambda hit: (-hit.score, hit.evalue, hit.gene, hit.qstart))
-    
+
     MULTI_PERCENTAGE_OF_OVERLAP = 0.3
     MULTI_SCORE_DIFFERENCE = 1.05
 
@@ -198,14 +198,14 @@ def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
                     # If the score difference is not greater than 10% trigger miniscule score.
                     # Miniscule score means hits map to loosely to multiple genes thus
                     # we can't determine a viable hit on a single gene and must kick all.
-                    
+
                     hits_with_cluster_genes = [hit for hit in hits if hit and global_cluster_genes.get(hit.node) == hit.gene]
                     saved_hits = {hit.uid for hit in hits_with_cluster_genes}
                     kicked_hits = [hit for hit in hits if hit and hit.uid not in saved_hits]
-                    
+
                     # for hit in hits_with_cluster_genes:
                     #     print("Rescued:",hit)
-                    
+
                     if debug:
                         log = [internal_template.format(hit.gene, hit.node, hit.score, hit.qstart, hit.qend, master.gene, master.node, master.score, master.qstart, master.qend) for hit in kicked_hits]
 

@@ -32,7 +32,7 @@ class IndexIter:
 
     def __next__(self):
         self.x = next(self.counter)
-        
+
 MERGE_SPLIT_RE = re.compile(r'_(?:un)?merged', re.IGNORECASE)
 
 def normalize_taxa_name(taxa: str) -> str:
@@ -99,7 +99,7 @@ def group_taxa_in_glob(
 
         if file_is_file and file_suffix_allowed:
             taxa = f.stem
-            
+
             suffix_is_file_type = True
             while suffix_is_file_type:
                 suffix_is_file_type = False
@@ -140,10 +140,10 @@ class SequenceCleaner:
         self.gfm = gfm
         self.file_index = 0
         self.is_genome = False
-        
+
     def check_genome(self, fa_file_path: Path):
         CHOMP_BEGIN = 50000
-        
+
         if not self.is_genome and not self.map_mode:
             try:
                 for _, seq in parse_fasta(fa_file_path, True):
@@ -151,21 +151,21 @@ class SequenceCleaner:
                     if not self.is_genome and this_length > CHOMP_BEGIN:
                         self.is_genome = True
                         break
-                            
+
             except NeedletailError as e:
                 printv("Failed to parse {} with error:\n\t{}\n".format(fa_file_path, e), self.verbose, 0)
                 return False
-        
-        
+
+
     def __call__(self, fa_file_path: Path, fa_dud_path: Path):
         this_index = IndexIter()
         out_tuples = []
-        
+
         CHOMP_LEN = 747
         KICK_LEN = 1000000
 
         largest_length = 0
-        
+
         if self.purge:
             try:
                 for _, seq in parse_fasta(fa_file_path, True):
@@ -173,19 +173,19 @@ class SequenceCleaner:
                     if this_length > largest_length:
                         largest_length = this_length
                     if largest_length >= KICK_LEN:
-                        break  
+                        break
             except NeedletailError as e:
                 printv("Failed to parse {} with error:\n\t{}\n".format(fa_file_path, e), self.verbose, 0)
                 return False
-            
+
         if self.purge:
             if largest_length < KICK_LEN:
                 os.makedirs(fa_dud_path.parent, exist_ok=True)
                 move(fa_file_path, fa_dud_path)
-                return False 
+                return False
 
         for_loop = enumerate(parse_fasta(fa_file_path, True))
-        
+
         if self.verbose > 1:
             for_loop = tqdm(for_loop)
         else:
@@ -203,12 +203,12 @@ class SequenceCleaner:
                     this_mitochondria = True
                 if "organelle: plasmid" in raw_header:
                     this_plasmid = True
-                
+
             if '|' in raw_header:
                 delimiter = '|'
             else:
                 delimiter = ' '
-                    
+
             trimmed_header = raw_header.replace("\t","U+0020").split(delimiter)[0]
 
             if len(parent_seq) < self.minimum_sequence_length:
@@ -216,7 +216,7 @@ class SequenceCleaner:
 
 
             parent_len = len(parent_seq)
-            
+
 
             current_position = 0
             n_sequences = []
@@ -234,14 +234,14 @@ class SequenceCleaner:
 
             individual_index = IndexIter()
             append_index_template = "{}_{}"
-            
+
             for start, end in n_sequences:
                 seq = parent_seq[start:end]
-                
+
                 initial_size = 0
                 if not self.is_genome:
                     initial_size = int(trimmed_header.rsplit("=")[-1].split(" ")[0])
-                
+
                 if self.rename:
                     header = this_index.x
                 else:
@@ -256,9 +256,9 @@ class SequenceCleaner:
                     this_child_len = len(seq)
                     if self.gfm != "normal":
                         this_header = f"{this_header};prefilter_dupes={initial_size};original={raw_header};start={start};end={end-1};nstart={start};nend={end-1};parent_len={parent_len};child_len={this_child_len - 1}"
-                    
+
                     out_tuples.append((this_index.x, this_header, seq))
-                    
+
                     # if self.prepared_output is not None:
                     #     self.prepared_output.write(sequence_template.format(this_header, seq))
                     next(this_index)
@@ -270,17 +270,17 @@ class SequenceCleaner:
                         else:
                             this_header = append_index_template.format(header, individual_index.x)
                             next(individual_index)
-                            
-                        this_chomp_seq = seq[i:i+CHOMP_LEN] 
+
+                        this_chomp_seq = seq[i:i+CHOMP_LEN]
                         if len(this_chomp_seq) < self.minimum_sequence_length:
                             continue
-                        
+
                         this_child_len = len(this_chomp_seq)
-                        
+
                         this_header = f"{this_header};prefilter_dupes={initial_size};original={trimmed_header};start={start+i};end={start+i+CHOMP_LEN-1};nstart={start};nend={end-1};parent_len={parent_len};child_len={this_child_len - 1};chromosome={this_chromosone};plasmid={this_plasmid};mitochondria={this_mitochondria}"
-                    
+
                         out_tuples.append((this_index.x, this_header, this_chomp_seq))
-                        
+
                         # if self.prepared_output is not None:
                         #     self.prepared_output.write(sequence_template.format(this_header, this_chomp_seq))
                         next(this_index)
@@ -297,14 +297,14 @@ def index_add(tuples, from_index, has_data):
             yield f">id={i+from_index};" + header.split(";",1)[1] + "\n" + seq + "\n"
         else:
             yield f">id={i+from_index}\n{seq}\n"
-        
+
 def to_lines(tuples):
     for _, header, seq in tuples:
         yield f">id={header}\n{seq}\n"
-     
+
 def prefilter_from_label(label: str) -> int:
     m = re.search(r'prefilter_dupes=(\d+)', label)
-    return int(m.group(1)) if m else 0   
+    return int(m.group(1)) if m else 0
 
 def dupe_inheritance_dict(uc_path: str):
     inherited = defaultdict(int)  # centroid -> sum(prefilter_dupes)
@@ -388,9 +388,9 @@ def map_taxa_runs(
     taxa_destination_directory = secondary_directory.joinpath(formatted_taxa_out)
 
     rocksdb_path = taxa_destination_directory.joinpath(ROCKSDB_FOLDER_NAME)
-    
+
     genomic_flag = rocksdb_path.joinpath("genomic.json")
-    
+
     sequences_folder = rocksdb_path.joinpath(SEQUENCES_FOLDER_NAME)
     nt_db_path = sequences_folder.joinpath(NT_DB_NAME)
 
@@ -414,14 +414,14 @@ def map_taxa_runs(
         f"Got rocksdb database. Took {time_keeper.lap():.2f}s. Running initial deduplication.",
         verbose,
     )
-    
+
     recipe = []
     recipe_index = IndexIter()
     final = IndexIter()
 
     current_count = IndexIter()
     current_batch = []
-    
+
     cleaner = SequenceCleaner(
         overlap_length,
         minimum_sequence_length,
@@ -431,13 +431,13 @@ def map_taxa_runs(
         purge,
         gene_finding_mode,
     )
-    
+
     for fa_file_path in components:
         if not cleaner.is_genome:
             cleaner.check_genome(fa_file_path)
-    
+
     this_is_genome = cleaner.is_genome
-    
+
     temp_vsearch_dir = None
 
     if not this_is_genome:
@@ -485,13 +485,13 @@ def map_taxa_runs(
                 vsearch_args['min_length'],
                 vsearch_args['max_n'],
             )
-            
+
             components = [Path(str(merged_temp) + ".filtered"), Path(str(unmerged_r1_temp) + ".filtered"), Path(str(unmerged_r2_temp) + ".filtered")]
 
     fail = False
     this_index = []
     has_data = False
-    
+
     with TemporaryDirectory(dir=get_temp_dir()) as temp_dir, NamedTemporaryFile(
             dir=temp_dir
         ) as temp_file, NamedTemporaryFile(
@@ -503,7 +503,7 @@ def map_taxa_runs(
         ) as this_fp:
     # with open("temp.fa", "w") as this_fp:
         # File path and dud file path if it happens to fail purge
-        
+
         temp_files_for_initial_dedup = [NamedTemporaryFile(dir=temp_dir) for _ in components]
         if not this_is_genome:
             for i, fa_file_path in enumerate(components):
@@ -513,16 +513,16 @@ def map_taxa_runs(
             f"Initial dereplication complete. Took {time_keeper.lap():.2f}s. Renaming sequences.",
             verbose,
         )
-        
+
 
         arguments = [(temp_files_for_initial_dedup[i].name, Path(fa_file_path.parent, "duds", fa_file_path.name)) for i, fa_file_path in enumerate(components)]
 
         with Pool() as pool:
             x = pool.starmap(cleaner, arguments)
-            
+
         for temp_f in temp_files_for_initial_dedup:
             temp_f.close()
-            
+
         for i, (out_lines, last_index, is_genome) in enumerate(x):
             if out_lines:
                 has_data = has_data or ";" in str(out_lines[0][1])
@@ -549,19 +549,19 @@ def map_taxa_runs(
                 rmtree(taxa_destination_directory)
             return
         # original_coords = deduper.original_coords
-        
+
         printv(
             f"Done! Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Inserting sequences into database.",
             verbose,
         )
 
-        
+
         original_coords = {}
         n_coords = {}
         input_tags = {}
-        
+
         inheritance_dict = dupe_inheritance_dict(temp_uc_file.name)
-        
+
         sequence_template = ">{}\n{}\n"
         dupes = 0
         source = temp_file.name if this_is_genome else temp_pass_file.name  #TODO do this better instead of writing and reading
@@ -571,10 +571,10 @@ def map_taxa_runs(
                     prepared_file.write(sequence_template.format(header, seq))
 
                 fields = {kv.split('=')[0]: kv.split('=')[1] for kv in header.split(";") if '=' in kv}
-                
+
                 this_id = int(fields["id"])
                 id_header = "id={}".format(this_id) # TODO this better
-                
+
                 this_dupes = (int(fields.get("size", 1)) - 1) + (int(fields.get("prefilter_dupes", 0)) - 1) + inheritance_dict[id_header]
                 if this_dupes > 0:
                     dupes += this_dupes
@@ -583,7 +583,7 @@ def map_taxa_runs(
                 if "parent_len" in fields and "original" in fields:
                     original_coords[this_id] = (fields.get("original").replace("U+0020", " ").split(" ")[0], int(fields.get("start")), int(fields.get("end")), int(fields.get("parent_len")), int(fields.get("child_len")))
                     n_coords[this_id] = (int(fields.get("nstart")), int(fields.get("nend")))
-                    
+
                 if "chromosome" in fields:
                     input_tags[this_id] = (bool(fields.get("chromosome") == "True"), bool(fields.get("plasmid") == "True"), bool(fields.get("mitochondria") == "True"))
 
@@ -598,22 +598,22 @@ def map_taxa_runs(
 
                     nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
                     current_batch = []
-                    
+
             if current_batch:
                 next(recipe_index)
                 recipe.append(str(recipe_index.x))
 
                 nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-                
+
             recipe_data = ",".join(recipe)
             nt_db.put("getall:batches", recipe_data)
-            
+
     if prepared_file is not None:
         prepared_file.close()
-        
+
     if temp_vsearch_dir is not None:
         temp_vsearch_dir.cleanup()
-    
+
     nt_db.put("get:isgenome", str(this_is_genome))
     if this_is_genome:
         with open(genomic_flag, "w") as f:

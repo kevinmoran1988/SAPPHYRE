@@ -40,7 +40,7 @@ def get_IUPAC(combination_set):
         "ACG": "V",
         "ACGT": "N",
     }
-    
+
     return combinations.get("".join(sorted(c for c in combination_set if c != "-")), "N")
 
 
@@ -95,7 +95,7 @@ class Node(Struct):
     count: int
     start: int
     end: int
-    
+
     def clone(self):
         return Node(self.header, self.node, self.sequence, self.count, self.start, self.end)
 
@@ -160,7 +160,7 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
     prev_indx_target_or_internal_gap = False
 
     for i in range(length):
-        
+
         counts = {}
 
         for node in nodes:
@@ -184,12 +184,12 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
             if counts["-"] / total_count >= gap_percentage:
                 indices.append((i,True))
                 prev_indx_target_or_internal_gap = True
-        
-        
-    
+
+
+
     if not indices:
         return []
-    
+
     flag_start = None
     flag_end = None
     flag_regions = []
@@ -217,7 +217,7 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
             flag_regions.append((flag_start, flag_end))
             flag_start = None
             flag_end = None
-        
+
         if start is None:
             start = index
             end = index
@@ -228,7 +228,7 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
             start = None
             end = None
             flag_regions = []
-    
+
     if start is not None:
         if flag_start is not None:
             flag_regions.append((flag_start, flag_end))
@@ -252,7 +252,7 @@ class Consensus_merge:
         self.is_genome = is_genome
         self.req_seq_coverage = req_seq_coverage
         self.cluster_max_distance = cluster_max_distance
-        
+
         self.jobs_queue = None
         self.results_queue = None
 
@@ -270,9 +270,9 @@ class Consensus_merge:
 
         aa_gene_path = path.join(self.aa_gene_input, aa_gene)
         nt_gene_path = path.join(self.nt_gene_input, nt_gene)
-        
+
         nt_seqs = parse_fasta(nt_gene_path)
-        aa_seqs = parse_fasta(aa_gene_path)                        
+        aa_seqs = parse_fasta(aa_gene_path)
 
         aa_out = []
         aa_candidates = []
@@ -290,7 +290,7 @@ class Consensus_merge:
                 fields = header.split("|")
                 count = int(fields[5])
                 aa_candidates.append(Node(header, fields[3], seq, count, *find_index_pair(seq, "-")))
-                
+
         nt_out = []
         candidates = []
         move_log = []
@@ -303,13 +303,13 @@ class Consensus_merge:
                 fields = header.split("|")
                 count = int(fields[5])
                 candidates.append(Node(header, fields[3], seq, count, *find_index_pair(seq, "-")))
-                
+
         if not self.is_gfm:
             final_clusters = [None]
         else:
             ids = [quick_rec(node.header, int(node.header.split("|")[4]), node.sequence, node.start, node.end) for node in aa_candidates]
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
-    
+
             clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data, median(ref_lengths), req_seq_coverage = 0, forced_pairs = alternate_pairs)
             if clusters:
                 cluster_coords = [i[1] for i in clusters]
@@ -318,19 +318,19 @@ class Consensus_merge:
                 for cluster in clusters:
                     sub_cluster = set()
                     previous_number = None
-                    
+
                     for node in cluster:
                         stripped_node = node.replace("NODE_","")
-                        
+
                         if stripped_node in consecutive_nodes:
                             current_number = consecutive_nodes[stripped_node]
                             if previous_number is not None and current_number != previous_number:
                                 final_clusters.append(sub_cluster)
                                 sub_cluster = set()
                             previous_number = current_number
-                        
+
                         sub_cluster.add(node)
-                    
+
                     if sub_cluster:
                         final_clusters.append(sub_cluster)
 
@@ -339,7 +339,7 @@ class Consensus_merge:
         for cluster_set in final_clusters:
             aa_subset = [node for node in aa_candidates if (cluster_set is None or node.node in cluster_set)]
             aa_subset.sort(key=lambda x: x.start)
-            
+
             if self.is_gfm:
                 aa_overlap_groups = [aa_subset]
             else:
@@ -356,7 +356,7 @@ class Consensus_merge:
                     # Generate the two groups
                     other_sequences = [node for node in group if node.header not in alternate_affected]
                     isoform_sequences = [node for node in group if node.header in alternate_affected]
-                    
+
                     for parent in alternate_sites:
                         parent_node = [node for node in isoform_sequences if node.header == parent]
                         if parent_node:
@@ -365,7 +365,7 @@ class Consensus_merge:
                             this_group = [parent_node] + children + [i.clone() for i in other_sequences]
                             this_group.sort(key=lambda x: x.start)
                             isoform_groups.append(this_group)
-                        
+
                 for i, group in enumerate(isoform_groups):
                     if len(isoform_groups) > 1:
                         final_aa_overlap_groups.append((group, f"_Isoform{i+1}"))
@@ -374,7 +374,7 @@ class Consensus_merge:
 
                 for isoform_group in isoform_groups:
                     gap_regions = detect_ambig_with_gaps(isoform_group)
-                    
+
                     for gap_region, kmers in gap_regions:
                         for i in range(len(kmers)-1, -1, -1):
                             if i - 1 < 0:
@@ -402,7 +402,7 @@ class Consensus_merge:
 
                             for i in check_again_for_right:
                                 node = isoform_group[i]
-                                
+
                                 right_kmer = node.sequence[kmer_right_start:kmer_right_end + 1].replace("-", "")
                                 if right_kmer in left_consensus:
 
@@ -412,12 +412,12 @@ class Consensus_merge:
                                         this_sequence[i] = this_sequence[x]
                                         this_sequence[x] = "-"
                                         move_record[node.header].append((i,x))
-                                
+
                                     node.sequence = "".join(this_sequence)
                                     node.start, node.end = find_index_pair(node.sequence, "-")
 
             candidates_subset = [node for node in candidates if (cluster_set is None or node.node in cluster_set)]
-            
+
             for node in candidates_subset:
                 header = node.header
                 moves = move_record[header]
@@ -436,7 +436,7 @@ class Consensus_merge:
                     seq = "".join(seq_as_triplets)
                     node.sequence = seq
                     node.start, node.end = find_index_pair(seq, "-")
-            
+
             candidates_subset.sort(key=lambda x: x.start)
 
             if self.is_gfm:
@@ -453,7 +453,7 @@ class Consensus_merge:
                     # Generate the two groups
                     other_sequences = [node for node in group if node.header not in alternate_affected]
                     isoform_sequences = [node for node in group if node.header in alternate_affected]
-                    
+
                     for parent in alternate_sites:
                         parent_node = [node for node in isoform_sequences if node.header == parent]
                         if parent_node:
@@ -462,21 +462,21 @@ class Consensus_merge:
                             this_group = [parent_node] + children + [i.clone() for i in other_sequences]
                             this_group.sort(key=lambda x: x.start)
                             isoform_groups.append(this_group)
-                        
+
                 for i, group in enumerate(isoform_groups):
                     if len(isoform_groups) > 1:
                         final_nt_overlap_groups.append((group, f"_Isoform{i+1}"))
                     else:
                         final_nt_overlap_groups.append((group, ""))
-                     
-            ambig_fails = set() 
+
+            ambig_fails = set()
             AMBIG_PERC = 0.15
             for group, tag in final_aa_overlap_groups:
-                
+
                 merge_nodes = [node for node in group]
                 if not self.is_gfm:
                     merge_nodes.sort(key=lambda x: (x.start, x.node))
-                
+
                 new_node, new_ref, old_taxa = get_header_parts(merge_nodes)
                 if self.is_genome:
                     new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}"
@@ -507,21 +507,21 @@ class Consensus_merge:
                 if self.debug > 1:
                     for node in group:
                         aa_out.append((node.node, node.sequence))
-                        
+
             for group, tag in final_nt_overlap_groups:
                 merge_nodes = [node for node in group]
                 if not self.is_gfm:
                     merge_nodes.sort(key=lambda x: (x.start, x.node))
-                    
+
                 new_node, new_ref, old_taxa = get_header_parts(merge_nodes)
-                
+
                 if new_node in ambig_fails:
                     for i in group:
                         formatted_header = i.header.rsplit("|",2)
                         formatted_header = formatted_header[0]
                         nt_out.append((formatted_header, i.sequence))
                     continue
-                
+
                 if self.is_genome:
                     new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}"
                 else:
@@ -590,7 +590,7 @@ class Consensus_merge:
 def do_folder(input_folder, args):
     alternative_gene_finding_mode = not args.gene_finding_mode in {"normal", "map", "mapreads"}
     print("Processing:", input_folder)
-    
+
     if args.gene_finding_mode == "prokka":
         aa_gene_input = path.join(input_folder, "coverage", "pass", "aa")
         nt_gene_input = path.join(input_folder, "coverage", "pass", "nt")
@@ -604,19 +604,19 @@ def do_folder(input_folder, args):
                 p_path = None
             else:
                 break
-        
+
         if p_path is None:
             printv("ERROR: Outlier folder not found.", args.verbose, 0)
             return False
-        
+
         aa_gene_input = path.join(p_path, "aa")
         nt_gene_input = path.join(p_path, "nt")
-    
+
     rocks_db_path = path.join(input_folder, "rocksdb", "sequences", "nt")
     rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
     is_genome = is_genome_by_flag(input_folder)
 
-    
+
     alternate_affected = {}
     alternate_sites = {}
     alternate_pairs = {}
@@ -627,9 +627,9 @@ def do_folder(input_folder, args):
             alternate_affected_raw = None
         if alternate_affected_raw is not None:
             alternate_affected = json.decode(alternate_affected_raw, type=dict[str, list[str]])
-            alternate_sites = json.decode(rocksdb_db.get_bytes("get:alternate_sites"), type=dict[str, dict[str, list[str]]]) 
-            alternate_pairs = json.decode(rocksdb_db.get_bytes("get:alternate_pairs"), type=dict[str, dict[str, str]]) 
-    
+            alternate_sites = json.decode(rocksdb_db.get_bytes("get:alternate_sites"), type=dict[str, dict[str, list[str]]])
+            alternate_pairs = json.decode(rocksdb_db.get_bytes("get:alternate_pairs"), type=dict[str, dict[str, str]])
+
     del rocksdb_db
 
     aa_gene_output = path.join(input_folder, "merge", "aa")
@@ -657,18 +657,18 @@ def do_folder(input_folder, args):
                     if len(fields) < 9:
                         continue
                     attributes = fields[8]
-                    
+
                     # Extract Name (group ID) and Parent (gene)
                     name = attributes.split("Name=")[1].split(";")[0]
                     gene = attributes.split("Parent=")[1].split(";")[0]
-                    
+
                     # Detect gene change
                     if gene != current_gene:
                         current_gene = gene
                         current_group_index += 1  # Reset group index for new gene
-                    
+
                     gff_consecutive_genes[gene][name] = current_group_index
-                
+
     consensus_merge = Consensus_merge(aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, alternative_gene_finding_mode, args.compress, args.debug, args.consensus_threshold, args.cluster_min_coverage, args.cluster_max_distance)
 
     logs = []
@@ -676,45 +676,45 @@ def do_folder(input_folder, args):
         manager = Manager()
         jobs_queue = manager.Queue()
         results_queue = manager.Queue()
-    
+
         for aa_gene in listdir(aa_gene_input):
             nt_gene = make_nt(aa_gene)
-            
+
             gene_name = aa_gene.split(".")[0]
-            
+
             this_alternate_affected = alternate_affected.get(gene_name, [])
             this_alternate_sites = alternate_sites.get(gene_name, {})
             this_alternate_pairs = alternate_pairs.get(gene_name, {})
             this_gff_consecutive_genes = gff_consecutive_genes.get(gene_name, {})
-            
+
             jobs_queue.put((aa_gene, nt_gene, this_alternate_affected, this_alternate_sites, this_alternate_pairs, this_gff_consecutive_genes))
-            
+
         for _ in range(args.processes):
             jobs_queue.put(None)
-            
+
         consensus_merge.jobs_queue = jobs_queue
         consensus_merge.results_queue = results_queue
-        
+
         with Pool(args.processes) as pool:
             pool.map(consensus_merge.do_threaded, range(args.processes), chunksize=1)
-        
+
         logs = iter_queue(results_queue)
     else:
         for aa_gene in listdir(aa_gene_input):
             nt_gene = make_nt(aa_gene)
-            
+
             gene_name = aa_gene.split(".")[0]
-            
+
             this_alternate_affected = alternate_affected.get(gene_name, [])
             this_alternate_sites = alternate_sites.get(gene_name, {})
             this_alternate_pairs = alternate_pairs.get(gene_name, {})
             this_gff_consecutive_genes = gff_consecutive_genes.get(gene_name, {})
-            
+
             logs.append(consensus_merge.do_gene(aa_gene, nt_gene, this_alternate_affected, this_alternate_sites, this_alternate_pairs, this_gff_consecutive_genes))
-            
+
     taxa = path.basename(input_folder)
     gene_to_cluster_coords = defaultdict(list)
-    log_distances = [] 
+    log_distances = []
     if args.debug:
         log_output = []
         for gene, log, clusters in logs:
@@ -725,7 +725,7 @@ def do_folder(input_folder, args):
     else:
         for gene, _, clusters in logs:
             gene_to_cluster_coords[gene].extend(clusters)
-    
+
     if args.cluster_log_output is not None:
         for gene_a, gene_b in combinations(gene_to_cluster_coords.keys(), 2):
             for cluster_a in gene_to_cluster_coords[gene_a]:
@@ -738,18 +738,18 @@ def do_folder(input_folder, args):
                         continue
                     overlap_amount = overlap[1] - overlap[0]
                     log_distances.append((f"{taxa},{gene_a},{cluster_a[0]}-{cluster_a[1]},{gene_b},{cluster_b[0]}-{cluster_b[1]},{overlap_amount}\n", overlap_amount))
-            
+
         if not path.exists(args.cluster_log_output):
             with open(path.join(args.cluster_log_output), "w") as f:
                 f.write("Taxa,GeneA,RegionA,GeneB,RegionB,Overlap\n")
-                 
+
         with open(path.join(args.cluster_log_output), "a") as f:
             if log_distances:
                 log_distances.sort(key=lambda x: x[1], reverse=True)
                 for log, _ in log_distances:
                     f.write(log)
 
-    
+
 
 
 def main(args):

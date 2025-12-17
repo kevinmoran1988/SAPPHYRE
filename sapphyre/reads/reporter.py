@@ -45,7 +45,7 @@ class Hit(HmmHit):#, frozen=True):
     coords: list[tuple[int, int]] = None
     base_header: str = None
     aa_sequence: str = None
-    
+
 class MapHit(ReporterHit):
     header: str = None
     base_header: str = None
@@ -128,7 +128,7 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
     seq_mapped_already = {}
     exact_hit_mapped_already = set()
     dupes = defaultdict(list)
-    
+
     for i, hit in enumerate(hits):
         base_header = str(hit.node)
         hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame)
@@ -181,7 +181,7 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
             if base_header not in header_mapped_x_times:
                 header_mapped_x_times[base_header] = 1
             exact_hit_mapped_already.add(unique_hit)
-            
+
     return [i for i in hits if i is not None], dupes
 
 
@@ -198,13 +198,13 @@ class Reporter:
         self.table = table
         self.gene_finding_mode = gene_finding_mode
         self.map_modes = map_modes
-        
+
         self.list_of_wanted_genes = list_of_wanted_genes
         self.blacklist = blacklist
-        
+
         self.jobs_queue = None
         self.results_queue = None
-        
+
     def report_hits_threads(self, index):
         while True:
             queue_entry = self.jobs_queue.get()
@@ -213,7 +213,7 @@ class Reporter:
             gene, list_of_hits, target_taxon, prepare_dupes, top_refs = queue_entry
             self.results_queue.put(self.report_hits(gene, list_of_hits, target_taxon, prepare_dupes, top_refs))
         return index
-    
+
     def report_hits(self, gene, list_of_hits, target_taxon, prepare_dupes, top_refs):
         t_gene_start = TimeKeeper(KeeperMode.DIRECT)
         printv(f"Doing output for: {gene}", self.verbose, 2)
@@ -223,10 +223,10 @@ class Reporter:
             this_hits = json.decode(list_of_hits, type=list[MapHit])
         else:
             this_hits = json.decode(list_of_hits, type=list[Hit])
-            
+
         for hit in this_hits:
             hit.seq = hit.seq.upper()
-            
+
         gene_nodes = [hit.node for hit in this_hits]
 
         # Get reference sequences
@@ -235,23 +235,23 @@ class Reporter:
             rocky.get_rock("rocks_orthoset_db"),
             self.verbose,
     )
-    
+
         this_aa_path = path.join(self.aa_out_path, gene + ".aa.fa")
         header_template = "{}|{}|{}|NODE_{}|{}"
 
         table = self.table
-            
+
         translate_sequences(this_hits, table)
-        
+
         this_hits = check_minimum_bp(this_hits, self.minimum_bp)
-            
+
         this_hits, this_gene_dupes = do_dupe_check(this_hits, header_template, self.taxa_id, self.gene_finding_mode in self.map_modes)
-            
+
         header_to_score = {}
         if self.gene_finding_mode == "map":
             for hit in this_hits:
-                header_to_score[hit.node] = max(header_to_score.get(hit.node, 0), hit.score)  
-        
+                header_to_score[hit.node] = max(header_to_score.get(hit.node, 0), hit.score)
+
         if (self.list_of_wanted_genes and gene in self.list_of_wanted_genes) or (self.blacklist and gene not in self.blacklist) or (not self.list_of_wanted_genes and not self.blacklist):
             # Trim and save the sequences
             aa_output, nt_output = print_unmerged_sequences(
@@ -260,7 +260,7 @@ class Reporter:
 
             aa_output = tag(aa_output, prepare_dupes, this_gene_dupes)
             nt_output = tag(nt_output, prepare_dupes, this_gene_dupes)
-            
+
             if aa_output:
                 # If valid sequences were found, insert the present references
                 aa_core_sequences = print_core_sequences(
@@ -280,7 +280,7 @@ class Reporter:
                 self.verbose,
                 2,
             )
-            
+
         return (
                 gene,
                 len(this_hits),
@@ -321,7 +321,7 @@ def main(args: Namespace):
     time_keeper = TimeKeeper(KeeperMode.DIRECT)
 
     num_threads = args.processes
-    
+
     map_modes = {"map", "mapmulti"}
 
     # Grab gene list file if present
@@ -330,13 +330,13 @@ def main(args: Namespace):
             list_of_wanted_genes = set(fp.read().split("\n"))
     else:
         list_of_wanted_genes = set()
-        
+
     if args.blacklist:
         with open(args.blacklist) as fp:
             blacklist = set(fp.read().split("\n"))
     else:
         blacklist = set()
-        
+
     aa_out = "aa"
     nt_out = "nt"
 
@@ -356,7 +356,7 @@ def main(args: Namespace):
         f"Initialized databases. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Grabbing reciprocal Hmmer hits.",
         args.verbose,
     )
-    
+
     top_refs = get_toprefs(rocky.get_rock("rocks_nt_db"), args.verbose)
 
     transcripts_mapped_to = get_hmmresults(
@@ -376,7 +376,7 @@ def main(args: Namespace):
     gene_dupes = get_prepare_dupes(rocky.get_rock("rocks_nt_db"))
 
     coords_path = None
-    
+
     debug_path = path.join(taxa_path, "pairwise_debug")
     if path.exists(debug_path):
         rmtree(debug_path)
@@ -389,7 +389,7 @@ def main(args: Namespace):
     )
 
     arguments: list[OutputArgs | None] = []
- 
+
     reporter = Reporter(
         aa_out_path,
         debug_path,
@@ -405,16 +405,16 @@ def main(args: Namespace):
         list_of_wanted_genes,
         blacklist,
     )
-    
+
     manager = None
     if num_threads > 1:
         manager = Manager()
         job_queue = manager.Queue()
         results_queue = manager.Queue()
-        
+
     for gene, transcript_hits in transcripts_mapped_to:
         if transcript_hits:
-            if manager is None:   
+            if manager is None:
                 arguments.append(
                     (
                         gene,
@@ -434,44 +434,44 @@ def main(args: Namespace):
                         top_refs.get(gene, []),
                     ),
                 )
-            
+
     if num_threads > 1:
         reporter.jobs_queue = job_queue
         reporter.results_queue = results_queue
-        
+
         for _ in range(num_threads + 1):
             job_queue.put(None)
-        
+
         with Pool(num_threads) as pool:
             pool.map(reporter.report_hits_threads, list(range(num_threads)), chunksize=1)
-            
+
         recovered = iter_queue(results_queue)
     else:
         recovered = [reporter.report_hits(*i) for i in arguments]
-    
+
     printv(
         f"Done! Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing coord data.",
         args.verbose,
-    )    
-        
+    )
+
     final_count = 0
     this_gene_based_scores = {}
     global_out = []
-    
+
     original_coords = {}
     original_parents = []
     if args.gene_finding_mode in map_modes:
         raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
         raw_n_data = rocky.get_rock("rocks_nt_db").get("getall:n_coords")
         raw_tags = rocky.get_rock("rocks_nt_db").get("getall:input_tags")
-        
+
         if raw_data:
             original_coords = json.decode(raw_data, type = dict[str, tuple[str, int, int, int, int]])
         if raw_tags:
             input_tags = json.decode(raw_tags, type = dict[str, tuple[bool, bool, bool]])
         if raw_n_data:
             n_data = json.decode(raw_n_data, type = dict[str, tuple[int, int]])
-            
+
     for gene, amount, scores, nodes in recovered:
         out_data = defaultdict(list)
         if original_coords:
@@ -481,7 +481,7 @@ def main(args: Namespace):
                     parent, chomp_start, chomp_end, input_len, chomp_len = tup
                     original_parents.append(f"{gene},{node},{parent}")
                     out_data[parent].append((node, chomp_start, chomp_end))
-        
+
             if out_data:
                 global_out.append(f"### {gene} ###")
                 for og, data in out_data.items():
@@ -489,10 +489,10 @@ def main(args: Namespace):
                     global_out.append(f">{og}\n")
                     for node, start, end in data:
                         global_out.append(f"{node}\t{start}-{end}\n")
-        
+
         final_count += amount
         this_gene_based_scores[gene] = scores
-    
+
     if args.debug and global_out:
         with open(path.join(taxa_path, "coords.txt"), "w") as fp:
             fp.write("\n".join(global_out))
@@ -503,13 +503,13 @@ def main(args: Namespace):
     key = "getall:hmm_gene_scores"
     data = json.encode(this_gene_based_scores)
     rocky.get_rock("rocks_nt_db").put_bytes(key, data)
-    
+
     rocky.get_rock("rocks_nt_db").flush()
     printv(
         f"Done! Took {time_keeper.differential():.2f}s overall. Found {final_count} sequences.",
         args.verbose,
     )
-    
+
     rocky.close_pointer("rocks_nt_db")
     rocky.close_pointer("rocks_hits_db")
 

@@ -14,28 +14,28 @@ def get_target_col(row, column_name, verbose, is_xlsx=False):
     order = []
     for val in row:
         order.append(val)
-        
+
     if column_name.lower() == "search":
         print("Searching for organism column")
         column_names = ["organism", "organism_name", "organismname", "organism name"]
     else:
         column_names = [column_name]
-        
+
     if is_xlsx:
         lowered_cols = list(map(lambda x: str(x.value).lower(), order))
     else:
         lowered_cols = list(map(lambda x: str(x).lower(), order))
-    
+
     target_col = None
     for col_name in column_names:
         if col_name in lowered_cols:
             target_col = lowered_cols.index(col_name)
             break
-        
+
     if target_col is None:
         printv(f"Could not find organism column, tried [{', '.join(column_names)}]", verbose, 1)
         exit(1)
-        
+
     return target_col
 
 def do_scrape(query, verbose):
@@ -51,10 +51,10 @@ def do_scrape(query, verbose):
         if "<" in strong_content and ">" in strong_content:
             worked = False
             break
-        
+
     if not worked:
         return {}, worked
-        
+
     this_out = {}
     done = []
 
@@ -68,7 +68,7 @@ def do_scrape(query, verbose):
                     field = f"{field}_{done.count(field)}"
                 this_out[field.lower()] = a.contents[0]
                 worked = True
-                
+
     return this_out, worked
 
 def scrape(organisms, verbose):
@@ -76,15 +76,15 @@ def scrape(organisms, verbose):
     this_values = {}
     for organism in organisms:
         try:
-            this_out, worked = do_scrape(organism, verbose)   
-            
+            this_out, worked = do_scrape(organism, verbose)
+
             if not worked:
                 continue
 
             this_values[organism] = this_out
         except:
             continue
-        
+
     return this_values
 
 def main(args):
@@ -132,12 +132,12 @@ def main(args):
                 to_scrape.append(organism_name)
 
     to_scrape = list(set(to_scrape))
-    
+
     genus_scrape = set()
     for organism in to_scrape:
         genus = organism.replace("_"," ").replace("PROKKA_","").split(" ")[0]
         genus_scrape.add(genus)
-        
+
     genus_scrape = list(genus_scrape)
 
     x = ceil(len(genus_scrape) / processes)
@@ -152,9 +152,9 @@ def main(args):
     genus_dict = {}
     for result in results:
         genus_dict.update(result)
-        
+
     final_dict = {}
-    
+
     organism_to_scrape = []
     original_names = {}
     for organism in to_scrape:
@@ -165,20 +165,20 @@ def main(args):
             formatted_name = organism.replace("PROKKA_","").replace("_"," ").replace(" sp.","").replace(" spp.","").replace("nr.","").strip()
             original_names[formatted_name] = organism
             organism_to_scrape.append(formatted_name)
-            
+
     x = ceil(len(organism_to_scrape) / processes)
     arguments = [(organism_to_scrape[i: i+x], verbose) for i in range(0, len(organism_to_scrape), x)]
-    
+
     if processes == 1:
         results = [scrape(*i) for i in arguments]
     else:
         with Pool(processes) as p:
             results = p.starmap(scrape, arguments)
-        
+
     for result in results:
         for key, values in result.items():
             final_dict[original_names[key]] = values
-    
+
     all_fails = set(to_scrape) - set(final_dict.keys())
     if all_fails:
         if not output_fails:
@@ -187,7 +187,7 @@ def main(args):
             printv(f"Wrote {len(all_fails)} failed organisms", verbose)
             with open(output_fails, "w") as f:
                 for fail in all_fails:
-                    f.write(fail + "\n")        
+                    f.write(fail + "\n")
 
     for i, row in enumerate(rows):
         if i == 0:

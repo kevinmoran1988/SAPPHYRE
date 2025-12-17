@@ -21,7 +21,7 @@ from ..utils.diamond_utils import *
 def count_taxa(df):
     # Initialize structures
     combined_count = Counter()
-    
+
     # Average length abs(qend - qstart)
     average_length = (df['qend'] - df['qstart']).abs().mean()
     print("Average length: ", average_length)
@@ -70,7 +70,7 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
     output = defaultdict(list)
     multi_kicks = 0
     this_log = []
-    
+
     df = pargs.grouped_data
 
     # Grab groups of data based on base header
@@ -109,7 +109,7 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
                 target = key
 
             gene, ref, _ = pargs.target_to_taxon[key]
-            
+
             if not ref_taxa in pargs.gene_taxons[gene]:
                 continue
 
@@ -128,7 +128,7 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
                 ref,
                 match,
             )
-            
+
 
             # Used to calculate the sum of each targets' individual scores
             if target not in pool_scores:
@@ -139,8 +139,8 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
             # Add the hit to a dict based on target
             target_to_hits[target].append(len(hits))
             hits.append(this_hit)
-        
-        
+
+
         if pool_scores:
             pool_filtered_hits = []
             top_score = max(pool_scores.values())
@@ -173,10 +173,10 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
                 continue
             if hits[i].frame in frames_output:
                 continue
-            
+
             output[hits[i].gene].append(hits[i])
             frames_output.add(hits[i].frame)
-                    
+
     log_result = "\n".join([",".join([str(i) for i in line]) for line in this_log])
 
     return log_result, multi_kicks, output
@@ -203,12 +203,12 @@ def main(args: Namespace) -> bool:
     MINIMUM_HEADERS = 32000
     # Minimum amount of hits to delegate to a process
     MINIMUM_CHUNKSIZE = 5000
-    
+
     input_path = args.INPUT
-    
+
     move_dir = "duds" # Subfolder to move taxa to if they have no hits
     gfm = args.gene_finding_mode
-        
+
     json_encoder = json.Encoder()
 
     time_keeper = TimeKeeper(KeeperMode.DIRECT)
@@ -350,7 +350,7 @@ def main(args: Namespace) -> bool:
             time_keeper.lap()  # Reset timer
             if sensitivity in {"more", "very", "mid", "ultra"}:
                 sensitivity += "-sensitive"
-                
+
             if args.gene_finding_mode != "normal":
                 top_arg = " "
             else:
@@ -361,7 +361,7 @@ def main(args: Namespace) -> bool:
             )
             if not path.exists(path.join(out_path)) and path.exists(path.join(out_path+".gz")):
                 out_path += ".gz"
-                
+
             input_file.seek(0)
 
         printv(
@@ -372,9 +372,9 @@ def main(args: Namespace) -> bool:
         if stat(out_path).st_size == 0:
             printv("Diamond returned zero hits.", args.verbose, 0)
             return empty_file(None, nt_db, input_path, move_dir)
-        
+
         df = parse_csv(out_path)
-        
+
         if df is None:
             printv("Diamond returned zero hits.", args.verbose, 0)
             return empty_file(None, nt_db, input_path, move_dir)
@@ -397,7 +397,7 @@ def main(args: Namespace) -> bool:
 
     # 2. Map 'target' column to 'ref_taxa'
     df = df.merge(target_taxon_df, left_on='target', right_index=True, how='left')
-    
+
     # Total Hits
     print("Total hits: ", len(df))
     # Average score
@@ -405,18 +405,18 @@ def main(args: Namespace) -> bool:
     # Average evalue
     print("Average evalue: ", df["evalue"].mean())
     most_common = count_taxa(df)
-    
+
     with open(path.join(input_path, "diamond_top_ref.csv"), "w") as fp:
         fp.write("Global count\n")
         for k, v in most_common:
             fp.write(f"{k},{v}\n")
-            
+
     if args.top_ref_max == -1:
         raw_top_ref = {k for k, _ in sorted(most_common, reverse=True, key=lambda x: x[1])}
     else:
         raw_top_ref = {k for k, _ in sorted(most_common, reverse=True, key=lambda x: x[1])[:args.top_ref_max]}
 
-    
+
     # DOING VARIANT FILTER
     present_genes = {target_to_taxon[target][0] for target in df["target"].unique()}
     valid_variants = get_valid_variants(df, gfm, target_to_taxon, present_genes)
@@ -425,7 +425,7 @@ def main(args: Namespace) -> bool:
         f"Got Targets. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Writing top reference alignment.",
         args.verbose,
     )
-        
+
     orthoset_raw_path = path.join(orthosets_dir, orthoset, "raw")
     orthoset_aln_path = path.join(orthosets_dir, orthoset, "aln")
     orthoset_trimmed_path = path.join(orthosets_dir, orthoset, "trimmed")
@@ -442,7 +442,7 @@ def main(args: Namespace) -> bool:
         if "|" in target:
             target = target.split("|", 1)[1]
         gene_target_to_taxa[gene][target] = taxa
-        
+
     ortho_path = orthoset_raw_path
     suffix = ".fa"
     for possible_path in [orthoset_final_path, orthoset_clean_path, orthoset_trimmed_path, orthoset_aln_path]:
@@ -457,12 +457,12 @@ def main(args: Namespace) -> bool:
         arguments.append(
             (args.compress, gfm, ortho_path, suffix, most_common_lookup, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.top_ref_min, args.top_ref_max, args.top_ref_limit, args.align_method)
         )
-      
-    # Delete any existing files that are not in the present genes  
+
+    # Delete any existing files that are not in the present genes
     for item in listdir(top_path):
         if item.split(".", 1)[0] not in present_genes and ".aln.fa" in item:
             remove(path.join(top_path, item))
-        
+
     if post_threads > 1:
         top_ref_result = pool.starmap(top_reference_realign, arguments)
     else:
@@ -473,7 +473,7 @@ def main(args: Namespace) -> bool:
     for gene in present_genes:
         quick_top_ref.update(top_ref_picked[gene])
     nt_db.put_bytes("getall:valid_refs", json.encode(top_ref_picked))
-    
+
     printv(
         f"Wrote top refs. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Processing data.",
         args.verbose,
@@ -484,7 +484,7 @@ def main(args: Namespace) -> bool:
         df = df[df["evalue"] <= precise_diamond_threshold]
     df = df[df["ref_taxa"].isin(quick_top_ref)] # Quickly filter out hits that are not in the top refs
     headers = df["header"].unique()
-    
+
     if len(headers) > 0:
         per_thread = ceil(len(headers) / post_threads)
         if per_thread <= MINIMUM_CHUNKSIZE:
@@ -591,8 +591,8 @@ def main(args: Namespace) -> bool:
             f"Done! Took {time_keeper.lap():.2f}s. Elapsed time {time_keeper.differential():.2f}s. Doing internal filters",
             args.verbose,
         )
-        
-        
+
+
         requires_internal = defaultdict(dict)
         internal_order = []
         nodes_present = set()
@@ -682,7 +682,7 @@ def main(args: Namespace) -> bool:
 
             clusters.sort(key=lambda x: x[1], reverse=True)
 
-            cluster_string = ", ".join([f"{cluster[0]-cluster[1]}" for cluster in clusters])         
+            cluster_string = ", ".join([f"{cluster[0]-cluster[1]}" for cluster in clusters])
             cluster_out.append((gene, f"{gene},{len(ids)},{len(clusters)},{cluster_string}"))
 
         if args.debug:
@@ -691,7 +691,7 @@ def main(args: Namespace) -> bool:
                 fp.write("Gene,Seq count,Cluster count,Cluster ranges\n")
                 for line in cluster_out:
                     fp.write(line[1] + "\n")
-        
+
         passes = 0
         encoder = json.Encoder()
         present_genes = []
@@ -711,9 +711,9 @@ def main(args: Namespace) -> bool:
                     hit.uid,
                     None,
                 )
-                
+
                 this_seq = head_to_seq[hit.node]
-                
+
                 if args.map_full_sequence or args.gene_finding_mode == "mapreads":
                     this_seq = this_seq.decode()
                     if hit.frame < 0:
@@ -733,13 +733,13 @@ def main(args: Namespace) -> bool:
             passes += len(out)
             gene_to_hit_count[gene] = len(out)
             db.put_bytes(f"gethits:{gene}", encoder.encode(out))
-            
+
         db.put_bytes("getall:gene_counts", json_encoder.encode(gene_to_hit_count))
         if post_threads > 1:
             pool.close()
             pool.terminate()
-            
-        
+
+
         if global_log:
             with open(path.join(input_path, "multi.log"), "w") as fp:
                 fp.write("\n".join(global_log))
@@ -785,24 +785,24 @@ def main(args: Namespace) -> bool:
             if current_head:
                 nt_db.put_bytes(f"getall:nodetoseq:{len(batches)}", json_encoder.encode(current_head))
                 batches.append(str(len(batches)))
-                    
+
             nt_db.put(f"getall:filtered_batches", ",".join(batches))
         else:
             nt_db.put(f"getall:filtered_batches", "1")
             nt_db.put_bytes("getall:nodetoseq:1", json_encoder.encode(head_to_seq))
-        
+
         del head_to_seq
 
         key = "getall:gene_dupes"
         data = json_encoder.encode(gene_dupe_count)  # type=dict[str, dict[str, int]]
         nt_db.put_bytes(key, data)
-    
+
     else:
         printv("No hits in output.", args.verbose, 0)
         db.put("getall:presentgenes", "")
         # Move folder to dud
         return empty_file(db, nt_db, input_path, move_dir)
-    
+
     db.flush()
     nt_db.flush()
     del db

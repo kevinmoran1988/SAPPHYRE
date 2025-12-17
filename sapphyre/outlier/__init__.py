@@ -19,16 +19,16 @@ def main(argsobj):
                 "ERROR: All folders passed as argument must exists.", argsobj.verbose, 0
             )
             return
-        
+
         this_args = vars(argsobj)
         this_args["INPUT"] = folder
         this_args = argparse.Namespace(**this_args)
-        
+
         is_genome = is_genome_by_flag(folder)
-        
+
         if argsobj.gene_finding_mode == "prokka":
             return True
-        
+
         if argsobj.solo:
             script_name = argsobj.solo.lower()
             printv(f"Processing: {folder}\nRunning {argsobj.solo} in isolation.", argsobj.verbose)
@@ -42,12 +42,12 @@ def main(argsobj):
                 "recover": ("internal", recover.main),
             }
             from_folder, script = default_path[script_name]
-            
+
             if script_name == "blosum":
                 script(this_args, is_genome, from_folder)
             else:
                 script(this_args, from_folder)
-            
+
         else:
             printv(f"Processing: {folder}", argsobj.verbose)
             rmtree(os.path.join(folder, "outlier"), ignore_errors=True)
@@ -68,7 +68,7 @@ def main(argsobj):
                     print(argsobj.formathelp())
                     return
                 from_folder = "blosum"
-            
+
             if argsobj.gene_finding_mode in {"mapreads", "mapmulti"}:
                 continue
 
@@ -78,7 +78,7 @@ def main(argsobj):
                     print()
                     print(argsobj.formathelp())
                     return
-                from_folder = "hmmfilter"    
+                from_folder = "hmmfilter"
                 continue
 
             elif is_genome:
@@ -89,21 +89,21 @@ def main(argsobj):
                         print(argsobj.formathelp())
                         return
                     from_folder = "clusters"
-                
+
                 printv("Detecting and Splicing Ambiguous Regions.", argsobj.verbose)
                 excise_passed = splice.main(this_args, from_folder)
                 if not excise_passed:
                     print()
                     print(argsobj.formathelp())
                 from_folder = "excise"
-            else:   
+            else:
                 printv("Detecting and Removing Ambiguous Regions.", argsobj.verbose)
                 excise_passed = read_assembly.main(this_args, from_folder)
                 if not excise_passed:
                     print()
                     print(argsobj.formathelp())
                 from_folder = "excise"
-            
+
                 printv("Removing Gross Consensus Disagreements.", argsobj.verbose)
                 if not internal.main(this_args, from_folder):
                     print()

@@ -19,7 +19,7 @@ class cluster_obj(Struct):
     coverage: float
     seq_data: list
     seq_data_coords: set
-    
+
 
 def within_highest_coverage(logs, clusters, overlap_perc, within=0.1): # kick 10% less coverage
     highest_cluster = max(clusters, key = lambda x: x.coverage)
@@ -46,7 +46,7 @@ def within_highest_coverage(logs, clusters, overlap_perc, within=0.1): # kick 10
             if cluster.coverage < req_coverage:
                 logs.append(f"Kicked due to not within 10% of max coverage:\n{cluster.start}-{cluster.end}\nOverlap percent: {percent:.2f}\nCluster coverage: {cluster.coverage:.2f}\nHighest coverage: {highest_coverage_cluster:.2f}")
                 continue
-        
+
         within.append(cluster)
 
     return within
@@ -71,7 +71,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
                 if let != "-":
                     ref_consensus[i].add(let)
                     reference_data_cols.add(i)
-                    
+
             continue
 
         frame = int(header.split("|")[4])
@@ -92,30 +92,30 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
             if header.split("|")[3] in cluster_set:
                 start, end = find_index_pair(seq, "-")
                 this_cluster_seq.append((header, seq, start, end))
-                
+
                 if cluster_min_start is None:
                     cluster_min_start = start
                     cluster_min_end = end
                 else:
                     cluster_min_start = min(cluster_min_start, start)
                     cluster_min_end = max(cluster_min_end, end)
-                    
+
         this_cluster_coords = set(range(cluster_min_start, cluster_min_end))
-        
+
         final_clusters.append(cluster_obj(cluster_set, cluster_range[0], cluster_range[1], cluster_coverage, this_cluster_seq, this_cluster_coords))
 
     if not clusters:
         if logs:
             logs.insert(0, f"Log for {gene}")
         return logs
-    
+
 
     final_clusters = within_highest_coverage(logs, final_clusters, cluster_overlap_requirement)
 
     for i, cluster in enumerate(final_clusters):
         cluster_consensi[i] = None
-   
-    if len(final_clusters) >= 2: 
+
+    if len(final_clusters) >= 2:
         cluster_percents = []
 
         for x, cluster in enumerate(final_clusters):
@@ -131,7 +131,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
                 cluster_cols += 1
                 if clets.intersection(ref_consensus[i]):
                     cluster_match += 1
-            
+
             cluster_consensi[x] = cluster_consensus
             percent = 0 if cluster_cols == 0 else cluster_match / cluster_cols
             cluster_percents.append((x, cluster.seq_data_coords, percent))
@@ -160,7 +160,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
         cluster_percents = [i for i in cluster_percents if i[0] in cluster_consensi]
         cluster_percents.sort(key = lambda x: x[1], reverse = True)
 
-   
+
         if len(cluster_percents) > 1:
             kicked = True
             while kicked:
@@ -172,17 +172,17 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
 
                     data_cols_a = cluster_a[1]
                     data_cols_b = cluster_b[1]
-                    
+
                     match_ref_a = cluster_a[2]
                     match_ref_b = cluster_b[2]
-  
+
                     clusters_overlap = data_cols_a.intersection(data_cols_b)
                     if not clusters_overlap:
                         continue
 
                     start_a = min(data_cols_a)
                     end_a = max(data_cols_a)
-                    
+
                     start_b = min(data_cols_b)
                     end_b = max(data_cols_b)
 
@@ -245,7 +245,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
 
 def do_folder(args, folder: str, from_folder: str):
     arguments = []
-    
+
     if from_folder == "align":
         aa_gene_input_path = path.join(folder, "align")
         nt_gene_input_path = path.join(folder, "nt_aligned")
@@ -267,7 +267,7 @@ def do_folder(args, folder: str, from_folder: str):
 
     for gene in listdir(aa_gene_input_path):
         arguments.append((gene, aa_gene_input_path, nt_gene_input_path, aa_gene_output_path, nt_gene_output_path, args.verbose, args.cluster_overlap_requirement, args.cluster_max_distance))
-    
+
 
     if args.processes >= 1:
         with Pool(args.processes) as p:

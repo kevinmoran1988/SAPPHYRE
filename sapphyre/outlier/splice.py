@@ -256,7 +256,7 @@ class NODE(Struct):
 
     def clone(self):
         return NODE(self.header, self.frame, self.sequence, self.nt_sequence, self.start, self.end, self.children)
-    
+
     def contig_header(self):
         """
         Generates a header containg the contig node and all children nodes for debug
@@ -305,11 +305,11 @@ def simple_assembly(nodes, min_merge_overlap_percent):
                     node.extend(node_b, overlap_coord)
 
                     nodes[j] = None
-    
+
     nodes = [node for node in nodes if node is not None]
 
     return nodes
-        
+
 
 def identity(nodes_in_region, best_index, allowed_mismatches):
     indices = [i for i, node in enumerate(nodes_in_region) if i != best_index]
@@ -347,11 +347,11 @@ def indices_that_resolve(nodes, sequences_out_of_region, merge_percent):
         has_unambig_overlap = False
         for node_b in this_seq_out:
             overlap_coords = get_overlap(node.start, node.end, node_b.start, node_b.end, 1)
-            
+
             if overlap_coords:
                 overlap_amount = overlap_coords[1] - overlap_coords[0]
                 overlap_percent = overlap_amount / (node.end - node.start)
-                
+
                 if overlap_percent > merge_percent:
                     has_unambig_overlap = True
                     break
@@ -360,7 +360,7 @@ def indices_that_resolve(nodes, sequences_out_of_region, merge_percent):
             indices.append(i)
 
     return indices
-        
+
 
 def del_cols(sequence, columns, nt=False):
     if nt:
@@ -401,7 +401,7 @@ def cluster(cluster_raw, cluster_threshold):
                 clusters.append(current_cluster)
                 current_cluster = [child_full]
                 current_index = child_index
-    
+
     if current_cluster:
         clusters.append(current_cluster)
 
@@ -437,7 +437,7 @@ def calculate_split(node_a: str, node_b: str, overlapping_coords: tuple, ref_con
                 this_window_score -= 1
             if let == "-":
                 this_window_score -= 1
-                
+
         if this_window_score >= highest_score:
             highest_score = this_window_score
             highest_scoring_pos = i
@@ -447,7 +447,7 @@ def calculate_split(node_a: str, node_b: str, overlapping_coords: tuple, ref_con
 
 def do_trim(aa_nodes, cluster_sets, x_positions, ref_consensus, kicked_headers, excise_trim_consensus, no_dupes):
     for cluster_set in cluster_sets:
-        
+
         sub_aa_nodes = [node for node in aa_nodes if node.header not in kicked_headers and node.header.split("|")[3] in cluster_set]
 
         aa_sequences = [node.sequence for node in sub_aa_nodes]
@@ -495,7 +495,7 @@ def do_trim(aa_nodes, cluster_sets, x_positions, ref_consensus, kicked_headers, 
                     for node_index, bp, on_end in in_region:
                         if bp in ref_consensus[i]:
                             continue
-                        
+
                         if on_end:
                             for x in range(i, sub_aa_nodes[node_index].end):
                                 x_positions[sub_aa_nodes[node_index].header].add(x)
@@ -553,7 +553,7 @@ def finalize_cluster(current_cluster, ids, ref_coords, clusters, kicks, req_seq_
         cluster_data_cols = set()
         for _, _, index in current_cluster:
             cluster_data_cols.update(ids[index][1])
-            
+
         cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / len(ref_coords)
         clusters.append((current_cluster[0][0], current_cluster[-1][0], cluster_coverage))
     elif len(current_cluster) == 1:
@@ -578,7 +578,7 @@ def determine_direction(start, end, current_start, current_end, current_directio
                 this_direction = "forward"
             else:
                 this_direction = "reverse"
-    
+
     if current_direction == "bi" or this_direction == "bi" or this_direction == current_direction:
         return this_direction
     return None
@@ -592,7 +592,7 @@ def do_cluster(ids, ref_coords, max_gap_size, id_chomp_distance=100):
     for i, (child_index, seq_coords, start, end) in enumerate(ids):
         id = int(child_index.split("_")[0])
         grouped_ids[id].append((i, child_index, seq_coords, start, end))
-        
+
     ids_ascending = sorted(grouped_ids.keys())
     req_seq_coverage = 0.5
     current_cluster = []
@@ -614,14 +614,14 @@ def do_cluster(ids, ref_coords, max_gap_size, id_chomp_distance=100):
                         overlap = get_overlap(start, end, current_start, current_end, -max_gap_size)
                         if not overlap:
                             continue
-                        
+
                         passed_direction = determine_direction(start, end, current_start, current_end, current_direction)
                         if passed_direction:
                             passed = True
                             break
                     if passed:
                         break
-            
+
             if passed:
                 current_cluster.extend([(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i) for i, _, seq_coords, _, _ in seq_list])
                 current_index = id
@@ -634,10 +634,10 @@ def do_cluster(ids, ref_coords, max_gap_size, id_chomp_distance=100):
                 current_index = id
                 current_seqs = seq_list
                 current_direction = "bi"
-    
+
     if current_cluster:
         finalize_cluster(current_cluster, ids, ref_coords, clusters, kicks, req_seq_coverage)
-                
+
     return clusters, kicks
 
 
@@ -707,7 +707,7 @@ def log_excised_consensus(
                 if bp != "-":
                     reference_cluster_data.add(i)
                 ref_consensus[i].append(bp)
-                
+
             ref_lens.append(bp_count(seq))
             continue
 
@@ -748,7 +748,7 @@ def log_excised_consensus(
             continue
         nt_seq = raw_sequences[node.header]
         node.nt_sequence = nt_seq
-    
+
     true_cluster_raw = []
 
     for header in raw_sequences:
@@ -796,7 +796,7 @@ def log_excised_consensus(
                 has_region = True
                 had_region = True
                 sequences_in_region = []
-                sequences_out_of_region = []      
+                sequences_out_of_region = []
 
                 for i, node in enumerate(aa_subset):
 
@@ -814,7 +814,7 @@ def log_excised_consensus(
 
                 if len(sequences_in_region) > excise_maximum_depth:
                     continue
-                
+
                 cluster_resolve_failed = True
                 nodes_in_region = None
 
@@ -841,12 +841,12 @@ def log_excised_consensus(
                             splice_index = calculate_split(prev_node, node, overlapping_coords, ref_consensus)
                             prev_positions = set()
                             node_positions = set()
-                            
+
                             consecutive_match = True
                             for x in range(splice_index - 1, node.start - 1, -1):
                                 if consecutive_match and node.sequence[x] == prev_node.sequence[x]:
                                     continue
-                                
+
                                 consecutive_match = False
                                 node_positions.add(x)
 
@@ -864,7 +864,7 @@ def log_excised_consensus(
                             if len(prev_node.sequence) - prev_node.sequence.count("-") < 15:
                                 log_output.append(f"Kicking {prev_node.header} due to < 15 bp after splice")
                                 kicked_headers.add(prev_node.header)
-                                
+
 
                             if len(node.sequence) - node.sequence.count("-") < 15:
                                 log_output.append(f"Kicking {node.header} due to < 15 bp after splice")
@@ -881,7 +881,7 @@ def log_excised_consensus(
 
                             x_positions[node.header].update(node_positions)
                             x_positions[prev_node.header].update(prev_positions)
-                
+
                 if cluster_resolve_failed:
                     sequences_in_region = copy.deepcopy(sequences_in_region)
                     nodes_in_region = simple_assembly(sequences_in_region, excise_overlap_ambig)
@@ -938,7 +938,7 @@ def log_excised_consensus(
                     after_true_clusters.append(current_cluster)
                     current_cluster = [child_full]
                     current_index = child_index
-        
+
         if current_cluster:
             after_true_clusters.append(current_cluster)
 
@@ -947,20 +947,20 @@ def log_excised_consensus(
         for i, before_cluster in enumerate(before_true_clusters):
             matches.append((len(after_true_cluster.intersection(set(before_cluster))) / len(before_cluster), i))
         matches.sort(key=lambda x: x[0], reverse= True)
-        
+
         best_match = max(matches, key=lambda x: x[0])[1]
         this_rescues = [f"Rescued in gene: {gene}"]
         for header in before_true_clusters[best_match]:
             if header in kicked_headers:
 
                 node = head_to_node[header]
-                
+
                 if not node.nt_sequence:
                     continue
-                
+
                 if len(node.nt_sequence) - node.nt_sequence.count("-") < 15:
                     continue
-                
+
                 this_sequence = node.sequence
                 start, end = find_index_pair(this_sequence, "-")
                 matching_char = 0
@@ -987,7 +987,7 @@ def log_excised_consensus(
         if gene_coverage < req_coverage:
             log_output.append(f">{gene}_kicked_coverage_{gene_coverage}_of_{req_coverage}\n{consensus_seq}")
             return log_output, False, False, gene, False, len(aa_nodes), this_rescues
-        
+
         write_fasta(aa_out, aa_output, compress)
         nt_output = [(header, del_cols(seq, x_positions[header], True)) for header, seq in raw_sequences.items() if header not in kicked_headers]
         write_fasta(nt_out, nt_output, compress)

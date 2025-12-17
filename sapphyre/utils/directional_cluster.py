@@ -11,11 +11,11 @@ class cluster_rec:
         self.end = end
         self.seq_data_coords = seq_data_coords
         self.strand = strand
-    
+
     @cached_property
-    def get_ids(self): 
+    def get_ids(self):
         return node_to_ids(self.node)
-    
+
     def get_first_id(self):
         return min(self.get_ids)
 
@@ -23,10 +23,10 @@ def determine_direction(start, end, current_start, current_end, current_directio
     this_direction = None
     middle = (start + end) / 2
     current_middle = (current_start + current_end) / 2
-    
+
     if abs(middle - current_middle) < 3:
         return current_direction
-    
+
     if middle >= current_middle:
         this_direction = "forward"
     else:
@@ -49,7 +49,7 @@ def node_to_components(node):
 
 def node_to_ids(node):
     return list(map(lambda x: int(x.split("_")[0]), node_to_components(node)))
-   
+
 def get_min_distance(a: set, b: set) -> int:
     """Get the minimum distance between two sets."""
     min_distance = float("inf")
@@ -59,8 +59,8 @@ def get_min_distance(a: set, b: set) -> int:
             if distance < min_distance:
                 min_distance = distance
     return min_distance
-    
-    
+
+
 def within_distance(a: set, b: set, distance: int) -> bool:
     """Check if any object from set a is within distance of set b."""
     for a_obj in a:
@@ -76,13 +76,13 @@ def finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kic
         cluster_data_cols = set()
         for rec in current_cluster:
             cluster_data_cols.update(rec.seq_data_coords)
-            
+
         cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / median_ref_length
         clusters.append(({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage))
     elif len(current_cluster) == 1:
         cluster_rec = current_cluster[0]
         cluster_coverage = len(cluster_rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
-        
+
         if cluster_coverage > req_seq_coverage:
             clusters.append(({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage))
         else:
@@ -101,32 +101,32 @@ def cluster_ids(ids, max_id_distance, max_gap, ref_coords, median_ref_length, re
                 current_cluster = [rec]
                 current_indices = set(rec.get_ids)
                 current_direction = "reverse" if rec.strand == "-" else "forward"
-            else:   
+            else:
                 passed = False
                 cluster_distance = get_min_distance(current_indices, rec.get_ids)
                 current_rec = current_cluster[-1]
                 if rec.strand == current_cluster[-1].strand:
-                    
+
                     seq_coverage = len(rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
                     fail_coverage = False
                     if seq_coverage >= high_coverage_seq:
                         cluster_coords = set()
                         for outer_rec in current_cluster:
                             cluster_coords.update(outer_rec.seq_data_coords)
-                            
+
                         seq_cluster_overlap = len(cluster_coords.intersection(rec.seq_data_coords)) / max(len(cluster_coords), len(rec.seq_data_coords))
                         if seq_cluster_overlap > high_overlap:
                             fail_coverage = True
-                    
+
                     if not fail_coverage and cluster_distance <= max_id_distance:
                         cluster_overlap = get_overlap(rec.start, rec.end, current_rec.start, current_rec.end, -(max_gap)+1)
 
                         if rec.start == current_rec.start and rec.end == current_rec.end:
                             passed = True
                             passed_direction = current_direction
-                        
+
                         elif cluster_overlap:
-    
+
                             if "_A" in rec.node or "_B" in rec.node:
                                 passed_direction = current_direction
                                 passed = True
@@ -151,10 +151,10 @@ def cluster_ids(ids, max_id_distance, max_gap, ref_coords, median_ref_length, re
                     current_cluster = [rec]
                     current_indices = set(rec.get_ids)
                     current_direction = "reverse" if rec.strand == "-" else "forward"
-        
+
         if current_cluster:
             finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length)
-                
+
     return clusters, kicks
 
 ###

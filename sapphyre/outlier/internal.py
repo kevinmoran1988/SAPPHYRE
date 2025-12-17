@@ -240,11 +240,11 @@ def run_internal(
                     candidate, start, stop, distance, threshold = tup
                     f.write(f'{candidate.id}\tstart:{start}\tstop:{stop}\tdistance:{distance}\tthreshold:{threshold}\n')
                     f.write(f'cand seq:{candidate.seq[start:stop]}\ncons seq:{nt_consensus[start:stop]}\n')
-            
+
     if not aa_passing:  # if no eligible candidates, don't create the output file
         return
-    
-    
+
+
     aa_out = [rec.get_pair() for rec in aa_references + aa_passing]
     nt_out = [rec.get_pair() for rec in nt_references + nt_passing]
 
@@ -301,7 +301,7 @@ def main(args, from_folder):
         aa_log_path, nt_log_path = folder_check(output_path)
         file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)
         arguments = []
-            
+
         for gene in file_inputs:
             arguments.append(
                 (

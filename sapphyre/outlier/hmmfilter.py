@@ -64,7 +64,7 @@ class NODE(Struct):
 def do_consensus(nodes, threshold, dupes):
     if not nodes:
         return "", False
-    
+
     if dupes:
         sequences = [(node.sequence, int(node.header.split("|")[5])) for node in nodes]
         consensus_seq = dumb_consensus_dupe(sequences, threshold, 0)
@@ -74,7 +74,7 @@ def do_consensus(nodes, threshold, dupes):
         consensus_seq = dumb_consensus(sequences, threshold, 0)
 
         converted = convert_consensus(sequences, consensus_seq)
-        
+
     start = len(converted)
     converted = converted.lstrip("X")
     left = start - len(converted)
@@ -237,7 +237,7 @@ def internal_filter_gene(nodes, debug, gene, min_overlap_hmmfilter, score_diff_i
 
             if hit_a.score / hit_b.score < score_diff_internal:
                 break
-            
+
             overlap_coords = get_overlap(
                 hit_a.start,
                 hit_a.end,
@@ -391,7 +391,7 @@ def process_batch(
         aa_sequences = parse_fasta(aa_in)
 
         aa_output = []
-        
+
         nodes = []
 
         this_gene_scores = batch_args.gene_scores.get(gene, {})
@@ -426,7 +426,7 @@ def process_batch(
 
         ref_average_data_length = []
         ref_consensus = defaultdict(list)
-        
+
         # Create a consensus using dumb_consensus from sapphyre_tools
         reference_seqs = [seq for header, seq in aa_output if header.endswith(".")]
         # Create a flex consensus using the reference sequences
@@ -456,7 +456,7 @@ def process_batch(
         header_to_hits = defaultdict(list)
         for node in nodes:
             header_to_hits[node.bh_id].append(node)
-        
+
         for node, hits in header_to_hits.items():
             for hit, hit_b in combinations(hits, 2):
 
@@ -470,7 +470,7 @@ def process_batch(
                         overlap_kicks.append(
                             f"{hit_b.header},{hit_b.score},{hit_b.start},{hit_b.end},Same Header Overlap Lowest Score,{hit.header},{hit.score},{start},{end}"
                         )
-        
+
         nodes = [i for i in nodes if i.header not in kicked_headers]
         # nodes, internal_header_kicks, internal_log = internal_filter_gene2(nodes.copy(), args.debug, gene, args.min_overlap_hmmfilter, args.score_diff_internal)
         nodes, internal_log, internal_header_kicks = internal_filter_gene(nodes, args.debug, gene, args.min_overlap_hmmfilter, args.score_diff_internal)
@@ -605,7 +605,7 @@ def do_folder(args: HmmfilterArgs, input_path: str):
         reported_regions.extend(reported_regions)
         overlap_log.extend(overlap_kicks)
 
-    if args.debug:        
+    if args.debug:
         print(f"Internal Kicks: {len(internal_log)}")
 
         with open(path.join(hmmfilter_path, "kicked_consensus.txt"), "w") as fp:
@@ -615,7 +615,7 @@ def do_folder(args: HmmfilterArgs, input_path: str):
         with open(path.join(hmmfilter_path, "region_of_X.txt"), "w") as fp:
             fp.write("Gene,Position,Coverage\n")
             fp.write("\n".join(reported_regions))
-        
+
         with open(path.join(hmmfilter_path, "internal_kicks.txt"), "w") as fp:
             fp.write("Kicked Gene,Header,Frame,Score,Start,End,Reason,Master Gene,Header,Frame,Score,Start,End\n")
             fp.write("\n".join(internal_log))

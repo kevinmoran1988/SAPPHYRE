@@ -42,7 +42,7 @@ def write_gene(path, gene_sequences, extension, compress):
 def main(args):
     main_keeper = TimeKeeper(KeeperMode.DIRECT)
     inputs = [Path(i) for i in args.INPUT]
-    
+
     blacklist = set()
     if args.blacklist:
         with open(args.blacklist) as f:

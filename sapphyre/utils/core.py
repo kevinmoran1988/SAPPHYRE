@@ -4,7 +4,7 @@ def iter_queue(queue):
     while not queue.empty():
         result = queue.get()
         yield result
-        
+
 
 def printv(msg, verbosity, reqverb=1) -> None:
     if verbosity >= reqverb:

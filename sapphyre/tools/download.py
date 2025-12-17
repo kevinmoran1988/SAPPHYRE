@@ -54,7 +54,7 @@ def search_and_download(arguments):
 
     req = requests.get(url)
     soup = BeautifulSoup(req.content, "html.parser")
-    
+
     if wgs_flag:
         em = soup.find("em", text="FASTA:")
         if not em:
@@ -85,7 +85,7 @@ def main(args):
         os.getcwd(), "input", csvfile.name.removesuffix(this_suffix)
     )
     os.makedirs(path_to_download, exist_ok=True)
-    
+
     arguments = []
     wgs_flag = args.wgs
     if this_suffix == ".csv":
@@ -95,7 +95,7 @@ def main(args):
                 if i == 0:
                     continue
                 acession = fields[0]
-                
+
                 arguments.append((cmd, acession, path_to_download, args.verbose, wgs_flag))
     elif "xls" in this_suffix:
         workbook = openpyxl.load_workbook(csvfile)

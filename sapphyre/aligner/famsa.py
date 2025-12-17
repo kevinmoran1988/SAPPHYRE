@@ -3,7 +3,7 @@ from pyfamsa import Aligner, Sequence
 class FamsaAligner:
     def __init__(self, threads: int):
         self.aligner = Aligner(threads=threads)
-        
+
     def align(
         self,
         sequences: list[tuple[str, str]],
@@ -24,12 +24,12 @@ class FamsaAligner:
         # TODO: Add debug logging for the alignment process with raw file output and printv
         # Combine sequences and references, removing gaps from the reference sequences
         raw_seqs = [(header, seq.replace("-","")) for header, seq in sequences]
-        
+
         # Create FAMSA sequences
         famsa_sequences = [Sequence(header.encode(),  seq.encode()) for header, seq in raw_seqs]
-        
+
         # Perform alignment using FAMSA
         msa = self.aligner.align(famsa_sequences)
-        
+
         # Convert aligned sequences back to list of tuples
         return [(sequence.id.decode(), sequence.sequence.decode()) for sequence in msa]

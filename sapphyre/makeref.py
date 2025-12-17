@@ -150,7 +150,7 @@ class Sequence_Set:
 
     def add_sequence(self, seq: Sequence) -> None:
         """Adds a sequence to the set."""
-        if not self.has_nt and seq.nt_sequence:            
+        if not self.has_nt and seq.nt_sequence:
             self.has_nt = True
         self.sequences.append(seq)
 
@@ -159,13 +159,13 @@ class Sequence_Set:
         Returns the aligned sequences dict
         """
         return self.aligned_sequences
-    
+
     def get_taxon_present(self) -> set:
         """
         Returns a set of all taxon present
         """
         return {seq.taxon for seq in self.sequences}
-    
+
     def get_gene_taxon_count(self) -> Counter:
         """
         Returns the count of genes present for each taxon
@@ -270,26 +270,26 @@ class Sequence_Set:
             self.has_nt = other.has_nt
         for seq in other.sequences:
             self.sequences.append(seq)
-            
+
         for gene, seqs in other.aligned_sequences.items():
             self.aligned_sequences[gene] = seqs
-            
+
     def seperate(self, amount_of_subsets):
         """Splits the set into a number of subsets."""
         subsets = []
-        
+
         genes_present = self.get_genes()
-        
+
         total_genes = len(genes_present)
         amount_per_subset = ceil(total_genes / amount_of_subsets)
-        
+
         sequences = self.get_gene_dict(True)
-        
+
         for i in range(amount_of_subsets):
             subset = Sequence_Set(f"{self.name}_{i}")
             genes = genes_present[(amount_per_subset * i): (amount_per_subset * (i + 1))]
             subset.sequences = [seq for gene in genes for seq in sequences.get(gene, [])]
-            
+
             subset.has_nt = self.has_nt
             subset.has_aligned = self.has_aligned
             subsets.append((subset,genes))
@@ -321,7 +321,7 @@ def internal_cull(records, cull_internal, has_nt):
 
                 if i in cull_positions:
                     this_actual_culls.add(actual_i * 3)
-                
+
                 actual_i += 1
 
             cull_result[rec.header] = this_actual_culls
@@ -330,7 +330,7 @@ def internal_cull(records, cull_internal, has_nt):
         rec.seq = new_seq
         rec.remake_indices()
         out.append(rec)
-    
+
     return cull_result, out
 
 def cull(records, percent, has_nt):
@@ -350,7 +350,7 @@ def cull(records, percent, has_nt):
         cull_end = i
         if sum(1 for rec in records if rec.seq[i] != "-") / len(records) >= percent:
             break
-    
+
     cull_end += 1 # include last bp
     for rec in records:
         new_record = aligned_record(rec.header, rec.seq[cull_start: cull_end], rec.gene)
@@ -381,7 +381,7 @@ def generate_raw(
     Generates the .fa files for each gene in the set.
     """
     sequences = set.get_gene_dict(True)
-    
+
     if overwrite:
         rmtree(raw_path, ignore_errors=True)
         if raw_nt_path:
@@ -425,12 +425,12 @@ def mine_aln(subset, genes, aligned_sequence_dict, dupes_in_genes):
     for gene in genes:
         dupe_headers = dupes_in_genes.get(gene)
         sequences = aligned_sequence_dict.get(gene)
-        
+
         if dupe_headers:
             subset.kick_dupes(dupe_headers)
-        
+
         subset.aligned_sequences[gene] = sequences
-        
+
     return subset, genes_to_kick
 
 
@@ -464,7 +464,7 @@ def generate_aln(
     sequences = set.get_gene_dict(True)
 
     aln_path = set_path.joinpath("aln")
-    
+
     if overwrite:
         rmtree(aln_path, ignore_errors=True)
     aln_path.mkdir(exist_ok=True)
@@ -477,8 +477,8 @@ def generate_aln(
     nt_trimmed_path = set_path.joinpath("trimmed_nt")
     if os.path.exists(nt_trimmed_path):
         rmtree(nt_trimmed_path)
-    
-   
+
+
     cleaned_path = set_path.joinpath("cleaned")
     if os.path.exists(cleaned_path):
         rmtree(cleaned_path)
@@ -488,13 +488,13 @@ def generate_aln(
         rmtree(cleaned_first)
     if os.path.exists(cleaned_second):
         rmtree(cleaned_second)
-    cleaned_path.mkdir(exist_ok=True)    
+    cleaned_path.mkdir(exist_ok=True)
     cleaned_first.mkdir(exist_ok=True)
     cleaned_second.mkdir(exist_ok=True)
     cleaned_nt_path = set_path.joinpath("cleaned_nt")
     if os.path.exists(cleaned_nt_path):
         rmtree(cleaned_nt_path)
-            
+
     clean_log = set_path.joinpath("cleaned.log")
     splice_log_path = set_path.joinpath("splice.log")
     violation_log_path = set_path.joinpath("violations.log")
@@ -545,7 +545,7 @@ def generate_aln(
 
     set.has_aligned = True
 
-    
+
     clean_log_out = []
     splice_log_out = []
     violation_log_out = []
@@ -557,16 +557,16 @@ def generate_aln(
         clean_log_out.extend(distance_log)
         splice_log_out.extend(splice_log)
         violation_log_out.extend(violation_log)
-        
+
     subsets = set.seperate(processes)
-    
+
     arguments = []
     for subset, genes in subsets:
         this_align = {gene: aligned_genes[gene] for gene in genes}
         dupes = {gene: dupes_in_genes[gene] for gene in genes}
 
         arguments.append((subset, genes, this_align, dupes))
-    
+
     if processes > 1:
         with Pool(processes) as pool:
             subsets = pool.starmap(mine_aln, arguments)
@@ -574,7 +574,7 @@ def generate_aln(
         subsets = []
         for arg in arguments:
             subsets.append(mine_aln(*arg))
-        
+
     set = Sequence_Set(set.name)
     for subset, thread_genes_to_kick in subsets:
         set.absorb(subset)
@@ -588,20 +588,20 @@ def generate_aln(
                 file = nt_path.joinpath(f"{gene}.nt.aln.fa")
                 if file.exists():
                     file.unlink()
-                    
+
     printv("Writing Aln to RocksdDB", verbosity, 1)
 
-    if not skip_deviation_filter:        
+    if not skip_deviation_filter:
         with open(str(clean_log), "w") as f:
             f.write("".join(clean_log_out))
-            
+
     with open(str(splice_log_path), "w") as f:
         f.write("".join(splice_log_out))
-        
+
     with open(str(violation_log_path), "w") as f:
         f.write("Gene,Header,Upper Bound,Difference\n")
         f.write("\n".join(violation_log_out))
-        
+
     return set
 
 def do_merge(sequences):
@@ -839,18 +839,18 @@ def calculate_splice(kmer_a, kmer_b, overlap_start, candidate_consensus):
     best_score = -1
     for i in range(len(kmer_a) + 1):
         joined = kmer_a[:i] + kmer_b[i:]
-    
+
         score = sum(candidate_consensus[j].count(let) for j, let in enumerate(joined, overlap_start))
-        
+
         if score > best_score:
             best_score = score
             best_index = i
-            
-            
-            
+
+
+
     return best_index + overlap_start
-        
-        
+
+
 
 
 def splice_overlap(records: list[aligned_record], candidate_consensus, allowed_adjacency, maximum_overlap) -> None:
@@ -861,37 +861,37 @@ def splice_overlap(records: list[aligned_record], candidate_consensus, allowed_a
     for record in records:
         component = record.header.split(":")[0]
         component_dict[component].append(record)
-        
+
     for comp_records in component_dict.values():
         comp_records.sort(key=lambda x: x.start)
 
         merge_occured = True
         while merge_occured:
             merge_occured = False
-            for record_a, record_b in combinations(comp_records, 2):        
+            for record_a, record_b in combinations(comp_records, 2):
                 if record_a.header in merged_out or record_b.header in merged_out:
-                    continue        
+                    continue
                 overlap_coords = get_overlap(record_a.start, record_a.end, record_b.start, record_b.end, -allowed_adjacency + 1)
                 if overlap_coords is None:
                     continue
-                
+
                 amount = overlap_coords[1] - overlap_coords[0]
                 percent = amount / min((record_b.end - record_b.start), (record_a.end - record_a.start))
-                
+
                 if percent > maximum_overlap:
                     continue
-                
+
                 if amount > 0:
                     kmer_a = record_a.seq[overlap_coords[0] : overlap_coords[1]]
                     kmer_b = record_b.seq[overlap_coords[0] : overlap_coords[1]]
-                    
+
                     if constrained_distance(kmer_a, kmer_b) == 0:
                         continue
 
                     splice_index = calculate_splice(kmer_a, kmer_b, overlap_coords[0], candidate_consensus)
                 else:
                     splice_index = record_a.end
-                    
+
 
                 if splice_index is not None:
                     # TODO Handle NT splice
@@ -920,7 +920,7 @@ def severe_violation(aligned_result, threshold = 1.5, floor = 0.2):
                 node_matrix[i].append(let)
             else:
                 node_matrix[i].append("?")
-                
+
     this_consensus = "".join(Counter(node_matrix[i]).most_common(1)[0][0] for i in range(len(node_matrix)))
     differences = []
     for i, node in enumerate(aligned_result):
@@ -928,7 +928,7 @@ def severe_violation(aligned_result, threshold = 1.5, floor = 0.2):
         distance = constrained_distance(node_kmer, this_consensus[node.start: node.end])
         if distance > 0:
             difference = distance / len(node_kmer)
-            
+
             differences.append((i, difference))
     if differences:
         Q1 = np.percentile([i[1] for i in differences], 25)
@@ -940,7 +940,7 @@ def severe_violation(aligned_result, threshold = 1.5, floor = 0.2):
             if difference > upper_bound:
                 violations.append(f"{node.gene},{upper_bound},{node.header},{difference}")
                 aligned_result[i] = None
-    
+
     aligned_result = [node for node in aligned_result if node is not None]
     return aligned_result, violations
 
@@ -982,7 +982,7 @@ def aln_function(
             )
         elif this_args.align_method == "mafft":
             os.system(f"mafft --quiet --anysymbol --legacygappenalty --thread {this_args.align_threads} '{raw_fa_file}' > '{aln_file}'")
-        if this_args.align_method == "famsa":  
+        if this_args.align_method == "famsa":
             famsa_sequences = [pyfamsa.Sequence(header.encode(),  seq.encode()) for header, seq in raw_seqs]
             aligner = pyfamsa.Aligner(threads=this_args.align_threads)
             msa = aligner.align(famsa_sequences)
@@ -1041,11 +1041,11 @@ def aln_function(
     violation_log = []
     if not this_args.skip_violation_filter:
         aligned_result, violation_log = severe_violation(aligned_result)
-    
+
     internal_result = {}
     if this_args.do_internal:
         internal_result, aligned_result = internal_cull(aligned_result, this_args.cull_internal, this_args.has_nt)
-        
+
     fails = set()
     for i, record in enumerate(aligned_result):
         if len(record.seq) - record.seq.count("-") < 10:
@@ -1120,15 +1120,15 @@ def aln_function(
                     )
                 elif this_args.align_method == "mafft":
                     os.system(f"mafft --quiet --anysymbol --legacygappenalty --thread 1 '{temp.name}' > '{final_file.name}'")
-                        
+
                 realigned_sequences = {}
                 for header, seq in parse_fasta(final_file.name, True):
                     realigned_sequences[header] = seq
-                    
+
         cull_result = {}
         if this_args.do_cull:
             cull_result, passed = cull(passed, this_args.cull_percent, this_args.has_nt)
-                    
+
         for record in passed:
             if cull_result:
                 left_bp_remove, right_bp_remove = cull_result.get(record.header, (0, 0))
@@ -1138,7 +1138,7 @@ def aln_function(
                     record.nt_sequence = record.nt_sequence[:-right_bp_remove]
             record.seq = realigned_sequences[record.header]
             record.remake_indices()
-        
+
     if not this_args.skip_deviation_filter and not this_args.no_halves:
         passed, former, latter = check_halves(passed, HALFSEQ_REPEATS, HALFSEQ_DISTANCE_EXPONENT, HALFSEQ_IQR_COEFFICIENT, HALFSEQ_CUTOFF_FLOOR, MIN_AA, this_args.cleaned_path, this_args.gene+'.fa', this_args.debug_halves)
         failed.extend(former)
@@ -1229,7 +1229,7 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                 file = temp_file.name
         else:
             file = raw_file
-            
+
         this_counter = Counter()
 
         #Grab headers
@@ -1246,15 +1246,15 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                         header = line.split("|")[2]
                     else:
                         header = None
-                        
+
                     if header in headers:
                         multiheaders.add(header)
                         continue
-                    
+
                     headers.add(header)
 
         for seq_record in SeqIO.parse(file, "fasta"):
-            if gfm: 
+            if gfm:
                 seq = str(seq_record.seq)
                 taxon = seq_record.description.split("|")[0].replace(" ","_")
                 gene = os.path.basename(file).split(".")[0].replace(" ", "_")
@@ -1263,11 +1263,11 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                     taxon = taxon[len(gene)+1:]
                 else:
                     header = f"{gene}_{taxon}"
-                
+
                 if header in multiheaders:
                     this_counter[header] += 1
                     header = f"{header}_{this_counter[header]}"
-                    
+
                 multiheaders.add(header)
 
                 subset.add_sequence(
@@ -1289,11 +1289,11 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                 if header in multiheaders:
                     this_counter[header] += 1
                     header = f"{header}_{this_counter[header]}"
-                    
+
                 # header = gene+"_"+header
                 if taxon.lower().strip() in taxon_to_kick:
                     continue
-                
+
                 subset.add_sequence(
                     Sequence(
                         None, # Want to generate new style
@@ -1453,7 +1453,7 @@ def main(args):
                                 input_file, i, "merge", "aa"
                             ), os.path.join(
                                 input_file, i, "merge", "nt"
-                            )) 
+                            ))
                             for i in subdirs
                             if os.path.exists(
                                 os.path.join(input_file, i, "merge", "aa")

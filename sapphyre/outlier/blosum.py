@@ -256,7 +256,7 @@ def compare_means(
                 if dist_log:
                     dist_log.write(f"{i}, {ref1.id}, {','.join((str(dist) for dist in rd))}\n")
             has_ref_distances = nan_check(ref_distances)
-            
+
         if dist_log:
             dist_log.close()
         if has_ref_distances:
@@ -476,7 +476,7 @@ def do_cluster(ids, ref_coords, max_distance=100):
                     cluster_data_cols = set()
                     for _, _, index, _ in current_cluster:
                         cluster_data_cols.update(ids[index][1])
-                        
+
                     cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / len(ref_coords)
 
                     clusters.append((current_cluster[0][0], current_cluster[-1][0], cluster_coverage, amt_passed / len(current_cluster)))
@@ -484,7 +484,7 @@ def do_cluster(ids, ref_coords, max_distance=100):
                     if current_cluster[0][1] > req_seq_coverage:
                         cluster_coverage = current_cluster[0][1]
                         clusters.append((current_cluster[0][0], current_cluster[0][0], cluster_coverage, amt_passed / len(current_cluster)))
-                        
+
                 current_cluster = [(child_index, coverage, i, passed)]
                 current_index = child_index
 
@@ -494,7 +494,7 @@ def do_cluster(ids, ref_coords, max_distance=100):
             cluster_data_cols = set()
             for _, _, index, _ in current_cluster:
                 cluster_data_cols.update(ids[index][1])
-                
+
             cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / len(ref_coords)
 
             clusters.append((current_cluster[0][0], current_cluster[-1][0], cluster_coverage, amt_passed / len(current_cluster)))
@@ -502,7 +502,7 @@ def do_cluster(ids, ref_coords, max_distance=100):
             if current_cluster[0][1] > req_seq_coverage:
                 cluster_coverage = current_cluster[0][1]
                 clusters.append((current_cluster[0][0], current_cluster[0][0], cluster_coverage, amt_passed / len(current_cluster)))
-                
+
     return clusters
 
 # def do_cluster(ids, ref_coords, id_chomp_distance=100, max_distance=120):
@@ -512,14 +512,14 @@ def do_cluster(ids, ref_coords, max_distance=100):
 #     for i, (child_index, seq_coords, start, end, child_passed) in enumerate(ids):
 #         id = int(child_index.split("_")[0])
 #         grouped_ids[id].append((i, child_index, seq_coords, start, end, child_passed))
-        
+
 #     ids_ascending = sorted(grouped_ids.keys())
-    
+
 
 #     req_seq_coverage = 0.5
 
 #     current_cluster = []
-    
+
 #     for id in ids_ascending:
 #         seq_list = grouped_ids[id]
 #         if not current_cluster:
@@ -530,7 +530,7 @@ def do_cluster(ids, ref_coords, max_distance=100):
 #         else:
 #             passed = False
 #             passing_direction = None
-            
+
 #             if id - current_index <= id_chomp_distance:
 #                 for i, child_index, seq_coords, start, end, _ in seq_list:
 #                     for _, _, _, current_start, current_end, _ in current_seqs:
@@ -548,7 +548,7 @@ def do_cluster(ids, ref_coords, max_distance=100):
 #                                     this_direction = "forward"
 #                                 else:
 #                                     this_direction = "reverse"
-                     
+
 #                         if current_direction == "bi" or this_direction == "bi" or this_direction == current_direction:
 #                             # distance = get_overlap(start, end, current_start, current_end, -max_distance)
 #                             # if distance is not None:
@@ -559,10 +559,10 @@ def do_cluster(ids, ref_coords, max_distance=100):
 #                             break
 #                     if passed:
 #                         break
-            
-            
 
-                
+
+
+
 #             if passed:
 #                 current_cluster.extend([(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i, cpassed) for i, _, seq_coords, _, _, cpassed in seq_list])
 #                 current_index = id
@@ -575,7 +575,7 @@ def do_cluster(ids, ref_coords, max_distance=100):
 #                     cluster_data_cols = set()
 #                     for _, _, index, _ in current_cluster:
 #                         cluster_data_cols.update(ids[index][1])
-                        
+
 #                     cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / len(ref_coords)
 
 #                     clusters.append((current_cluster[0][0], current_cluster[-1][0], cluster_coverage, amt_passed / len(current_cluster)))
@@ -583,19 +583,19 @@ def do_cluster(ids, ref_coords, max_distance=100):
 #                     if current_cluster[0][1] > req_seq_coverage:
 #                         cluster_coverage = current_cluster[0][1]
 #                         clusters.append((current_cluster[0][0], current_cluster[0][0], cluster_coverage, amt_passed / len(current_cluster)))
-                        
+
 #                 current_cluster = [(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i, cpassed) for i, _, seq_coords, _, _, cpassed in seq_list]
 #                 current_index = id
 #                 current_seqs = seq_list
 #                 current_direction = "bi"
-    
+
 #     if current_cluster:
 #         amt_passed = sum([passed for _, _, _, passed in current_cluster])
 #         if len(current_cluster) >= 2:
 #             cluster_data_cols = set()
 #             for _, _, index, _ in current_cluster:
 #                 cluster_data_cols.update(ids[index][1])
-                
+
 #             cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / len(ref_coords)
 
 #             clusters.append((current_cluster[0][0], current_cluster[-1][0], cluster_coverage, amt_passed / len(current_cluster)))
@@ -603,7 +603,7 @@ def do_cluster(ids, ref_coords, max_distance=100):
 #             if current_cluster[0][1] > req_seq_coverage:
 #                 cluster_coverage = current_cluster[0][1]
 #                 clusters.append((current_cluster[0][0], current_cluster[0][0], cluster_coverage, amt_passed / len(current_cluster)))
-                
+
 #     return clusters
 
 
@@ -653,7 +653,7 @@ class Blosum:
         aa_output = path.join(self.output, "aa")
         aa_output = path.join(aa_output, filename.rstrip(".gz"))
         reference_records, candidate_records, ref_check = split_sequences(file_input)
-        
+
         original_order = [candidate.id for candidate in candidate_records]
 
         candidates_dict = find_index_groups(candidate_records)
@@ -714,13 +714,13 @@ class Blosum:
                         ref_coords.add(i)
             candidate_flex_consensus = defaultdict(set)
             for candidate in candidate_records:
-                data_cols = set()  
+                data_cols = set()
                 for i, let in enumerate(candidate.raw[candidate.start:candidate.end], candidate.start):
                     if let != "-":
                         if candidate.id in passed:
                             candidate_flex_consensus[i].add(let)
                         data_cols.add(i)
-                        
+
                 save_data_cols[candidate.id] = data_cols
                 ids.append((get_id(candidate.id), data_cols, candidate.id in passed))
 
@@ -735,15 +735,15 @@ class Blosum:
             if cluster_sets:
                 for i, candidate in enumerate(failing):
                     if get_id(candidate.id) in flattened_set:
-                        
+
                         matches = 0
                         for x, let in enumerate(candidate.raw[candidate.start:candidate.end], candidate.start):
                             if not candidate_flex_consensus[x] or let in candidate_flex_consensus[x]:
                                 matches += 1
-                                
+
                         if matches / (candidate.end - candidate.start) < self.rescue_consensus_percent:
                             continue
-                        
+
                         candidate.grade = "Saved By Cluster / " + candidate.grade
                         passing.append(candidate)
                         saved_fails.add(i)
@@ -766,10 +766,10 @@ class Blosum:
                 data_cols = save_data_cols[candidate.id]
                 # data_cols = {i for i, let in enumerate(candidate.raw[candidate.start:candidate.end], candidate.start) if let != "-"}
                 ids.append((get_id(candidate.id), data_cols, candidate.id in passed))
-                
+
             clusters = do_cluster(ids, ref_coords, self.true_cluster_threshold)
 
-            cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])         
+            cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])
             gene = filename.split(".")[0]
             cluster_out = (gene, f"{gene},{len(ids)},{len(clusters)},{cluster_string}")
 
@@ -801,8 +801,8 @@ class Blosum:
 
             write_two_line_fasta(nt_output_path, non_empty_lines, self.compress)
 
-        
-        
+
+
         return logs, cluster_out
 
 
@@ -850,7 +850,7 @@ def do_folder(folder, args, is_genome, gene_source):
 
     file_inputs = [
         gene
-        for gene in aa_input.iterdir() 
+        for gene in aa_input.iterdir()
         if ".aa" in gene.suffixes and gene.suffix in ALLOWED_EXTENSIONS
     ]
     output_path = Path(folder, "outlier", "blosum")
@@ -880,7 +880,7 @@ def do_folder(folder, args, is_genome, gene_source):
             raise ValueError(
                 "Cannot convert ref min percent to a percent. Use a decimal or a whole number between 0 and 100"
             )
-            
+
     blosum = Blosum(
         nt_input,
         output_path,
@@ -934,12 +934,12 @@ def do_folder(folder, args, is_genome, gene_source):
                         if line[-1] != "\n":
                             line = f"{line}\n"
                         global_csv.write(line)
-        
+
         if any(cluster_data):
             cluster_data = [x for x in cluster_data if x]
             cluster_data.sort(key=lambda x: x[0])
             cluster_data = [x[1] for x in cluster_data]
-                
+
             with open(path.join(folder, "blosum_clusters.csv"), "w") as f:
                 f.write("Gene,Seq count,Cluster count,Cluster ranges\n")
                 f.write("\n".join(cluster_data))

@@ -246,19 +246,19 @@ def check_covered_bad_regions(nodes, consensus, min_ambiguous, max_distance, amb
                 all_overlap = True
                 cr_start, cr_end = seqs_in_gap[0]
                 for start, end in seqs_in_gap[1:]:
-                    if get_overlap(cr_start, cr_end, start, end, 1) is None:       
+                    if get_overlap(cr_start, cr_end, start, end, 1) is None:
                         all_overlap = False
                         break
                     else:
                         cr_start, cr_end = min(cr_start, start), max(cr_end, end)
-                    
+
                 if all_overlap:
                     regions[i] = (region_a[0], region_b[1])
                     regions[j] = None
                     merge_occured = True
 
         regions = [i for i in regions if i]
-        
+
     if regions:
         return regions, consensus
 
@@ -288,10 +288,10 @@ def can_merge(overlap_nt: int, a: str, b: str) -> tuple[bool, int, int]:
     return False
 
 
-def scan_extend(node, 
-                nodes, 
-                i, 
-                merged, 
+def scan_extend(node,
+                nodes,
+                i,
+                merged,
                 log_output=None,
                 debug=0,
                 record_merges=False):
@@ -302,7 +302,7 @@ def scan_extend(node,
     local_logs = []
     while merge_occured:
         merge_occured = False
-        
+
         for j, node_b in enumerate(nodes):  # When merge occurs start again at the beginning with highest count
             if j in merged:
                 continue
@@ -310,7 +310,7 @@ def scan_extend(node,
                 continue
             overlap_coords = get_overlap(node.start * 3, node.end * 3, node_b.start * 3, node_b.end * 3, 1)
 
-            
+
             if overlap_coords:
                 overlap_amount = overlap_coords[1] - overlap_coords[0]
 
@@ -329,7 +329,7 @@ def scan_extend(node,
                 overlap_coord = overlap_coords[0]
                 merge_occured = True
                 node.extend(node_b, overlap_coord)
-                
+
                 nodes[j] = None
                 if record_merges and log_output is not None:
                     tag = node.codename if getattr(node, "codename", None) else node.header
@@ -383,7 +383,7 @@ def contigs_that_resolve(possible_contigs, nodes_out_of_region, min_overlap = 0.
             overlap_coords = get_overlap(contig.start, contig.end, node.start, node.end, 1)
             if overlap_coords is None:
                 continue
-            
+
             percent = (overlap_coords[1] - overlap_coords[0]) / min(contig.end - contig.start, node.end - node.start)
             if percent < min_overlap:
                 continue
@@ -395,7 +395,7 @@ def contigs_that_resolve(possible_contigs, nodes_out_of_region, min_overlap = 0.
             # if is_same_kmer(kmer_node, kmer_contig):
             contigs.append(contig)
             break
-    
+
     return contigs
 
 
@@ -448,9 +448,9 @@ def get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, lo
         matches = 0
         for i in range(node.start, node.end):
             matches += min(flex_consensus[i].count(node.sequence[i]), max_score)
-        
+
         score = matches * (1 + (len(node.children) * contig_depth_reward))
-        
+
         length = (node.end - node.start)
         children = node.get_children()
         if debug:
@@ -463,7 +463,7 @@ def get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, lo
                     if node.header == header:
                         consists_of.append(node)
                         break
-        
+
         consists_of.sort(key=lambda x: x.start)
         for node in consists_of:
             log_output.append(f">{node.header}\n{node.nt_sequence}")
@@ -559,7 +559,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                 else:
                     nodes_in_region.append(node)
 
-            
+
             # Try to assemble contigs inside the region
             merged_nodes = simple_assembly(copy.deepcopy(nodes_in_region))
             possible_contigs = [
@@ -570,7 +570,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
             contigs = contigs_that_resolve(possible_contigs, nodes_out_of_region)
             for i, node in enumerate(contigs):
                 node.codename = f"Contig{i}"
-                
+
 
             # If we couldn’t resolve this region at all: mass-kick UNLESS protected
             # >>> NEW: extend kept contigs into the flanks BEFORE scoring <<<
@@ -801,9 +801,9 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
 
 def main(args, sub_dir):
     timer = TimeKeeper(KeeperMode.DIRECT)
-    
+
     folder = args.INPUT
-    
+
     if sub_dir == "align":
         aa_input = Path(folder, "align")
         nt_input = Path(folder, "nt_aligned")
@@ -826,7 +826,7 @@ def main(args, sub_dir):
         makedirs(str(aa_output), exist_ok=True)
         makedirs(str(nt_output), exist_ok=True)
 
-    
+
 
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 
@@ -842,7 +842,7 @@ def main(args, sub_dir):
                     *arg
                 )
             )
- 
+
     log_final = []
     ambig_count = 0
     total_kicks = 0
@@ -853,7 +853,7 @@ def main(args, sub_dir):
         total_kicks += kicks
         if len(log) > 1:
             log_final.extend(log)
-    
+
     printv(f"{folder}: {ambig_count} ambiguous loci found. Kicked {total_kicks} sequences total. {len(total_unresolved)} unresolved ambiguous", args.verbose)
 
     if args.debug:

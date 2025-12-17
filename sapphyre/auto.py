@@ -89,31 +89,31 @@ def main(args):
             print(f"\nExecuting: {script.title()}")
         this_args = global_args.copy()
         this_args.update(sargs)
-        
+
         if args.overwrite:
             if 'overwrite' in this_args:
                 this_args['overwrite'] = True
-                
+
         if args.purge:
             if 'purge' in this_args:
                 this_args['purge'] = True
-                
+
         if args.required_coverage_percent:
             if 'required_coverage_percent' in this_args:
                 this_args['required_coverage_percent'] = args.required_coverage_percent
-                
+
         if args.merge_log:
             if 'cluster_log_output' in this_args:
                 this_args['cluster_log_output'] = args.merge_log
-                
+
         if args.aligner_threads:
             if 'aligner_threads' in this_args:
                 this_args['aligner_threads'] = args.aligner_threads
-                
+
         if args.blacklist:
             if 'blacklist' in this_args:
                 this_args['blacklist'] = args.blacklist
-                
+
         if args.whitelist:
             if 'whitelist' in this_args:
                 this_args['whitelist'] = args.whitelist
@@ -122,7 +122,7 @@ def main(args):
         for input_path in this_args.INPUT:
             if not os.path.isdir(input_path) or not os.path.exists(input_path):
                 continue
-            
+
             if args.solo:
                 this_args.INPUT = [input_path]
             elif script == "prepare":
@@ -133,7 +133,7 @@ def main(args):
                         os.path.join(args.in_folder, *os.path.normpath(input_path).split(os.sep)[1:], "*.fa"),
                     ),
                 )
-                
+
             if script == "prepare":
                 from .utils import prepare
 
@@ -167,7 +167,7 @@ def main(args):
             elif script == "reporter":
                 from .genomic import reporter as genome_reporter
                 from .reads import reporter as reads_reporter
-                
+
                 rocky.create_pointer(
                     "rocks_orthoset_db",
                     os.path.join(this_args.orthoset_input, this_args.orthoset, "rocksdb"),

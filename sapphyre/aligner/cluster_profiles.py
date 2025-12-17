@@ -58,7 +58,7 @@ def generate_clusters(
     threads: int = 1,
 ) -> Dict[int, List[Tuple[str, str]]]:
     """Generates clusters of sequences using DIAMOND and optional subclustering using sigclust.
-    
+
     This function first runs DIAMOND to cluster sequences based on their similarity.
     If any clusters exceed a specified size, it further subdivides them using sigclust.
 
@@ -117,11 +117,11 @@ def generate_clusters(
                     first_zero_time = None
             except KeyboardInterrupt:
                 break
-            
+
         if diamond_run.returncode != 0:
             print(f"Non-zero exit code for diamond, rerunning process {diamond_run.pid} on {input_fasta}")
             run(terminal_args, check=False)
-            
+
     # Parse clustering results and apply optional subclustering
     raw_clusters = _parse_diamond_output(cluster_output)
 
@@ -134,7 +134,7 @@ def generate_clusters(
         i: [(header, sequence_dict[header]) for header in group]
         for i, group in enumerate(cluster_header_lists)
     }
-    
+
 
     # Write debug output if requested
     # TODO Improve debug output to include more information

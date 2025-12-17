@@ -15,7 +15,7 @@ def align(
     multiple sequence alignment using the clustalo algorithm. The aligned sequences
     are returned as a list of tuples, where each tuple contains the sequence ID and
     the aligned sequence.
-    
+
     Args:
         sequences (list[tuple[str, str]]): A list of tuples containing candidate sequence IDs and sequences to be aligned.
         aligner_threads (int): Number of threads to use for alignment.
@@ -27,9 +27,9 @@ def align(
         # Write input FASTA
         temp_file = path.join(gene_tmpdir, "raw.fasta")
         result_file = path.join(gene_tmpdir, "aligned.fasta")
-        
+
         write_fasta(temp_file, sequences)
-        
+
         # Build clustalo command
         cmd = [
             "clustalo",
@@ -41,9 +41,9 @@ def align(
             "--full",
             "--force"
         ]
-        
+
         # Run alignment
         subprocess.run(cmd, check=True)
-        
+
         # Return parsed aligned result
         return list(parse_fasta(result_file, has_interleave=True))

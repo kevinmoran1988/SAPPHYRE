@@ -83,7 +83,7 @@ def coverage_kick(candidates: list[tuple[str, str]], required_coverage: float) -
             passed.append((header, sequence))
 
     return passed, kicks
-    
+
 
 def align_kick_nt(
     fasta_content: list,
@@ -150,7 +150,7 @@ def stopcodon(aa_content: list, nt_content: list, is_gfm: bool) -> tuple:
         elif STOPCODON in aa_line:
             if is_gfm:
                 continue
-                
+
             aa_line = list(aa_line)
             nt_line = list(nt_line)
             for pos, char in enumerate(aa_line):
@@ -179,9 +179,9 @@ def rename_taxon(aa_content: list, nt_content: list, taxa_to_taxon: dict, ids_fo
             new_aa_content.append((header, seq))
         else:
             aa_candidates.append((header, seq))
-    
-    gene = aa_candidates[0][0].split("|")[0]        
-    
+
+    gene = aa_candidates[0][0].split("|")[0]
+
     nt_candidates = []
     for header, seq in nt_content:
         if header.endswith("."):
@@ -207,7 +207,7 @@ def rename_taxon(aa_content: list, nt_content: list, taxa_to_taxon: dict, ids_fo
                 taxon = f"{taxon}{prefix}{id}{add_isoform}_{gene}"
                 if suffix:
                     taxon = f"{taxon}_{suffix}"
-            
+
             aa_components[1] = taxon
             nt_components[1] = taxon
 
@@ -216,7 +216,7 @@ def rename_taxon(aa_content: list, nt_content: list, taxa_to_taxon: dict, ids_fo
             if root_taxa:
                 aa_header = root_taxa + aa_header
                 nt_header = root_taxa + nt_header
-                
+
         new_aa_content.append((aa_header, aa_line))
         new_nt_content.append((nt_header, nt_line))
 
@@ -325,7 +325,7 @@ def clean_gene(gene_config: GeneConfig):
     if gene_config.coverage:
         aa_content, coverage_kicks = coverage_kick(aa_content, gene_config.coverage)
         nt_content, _ = coverage_kick(aa_content, gene_config.coverage)
-        
+
     ambig_log = []
     if gene_config.kick_ambiguities:
         aa_content, nt_content, ambig_log = kick_ambigs(aa_content, nt_content, gene_config.kick_ambiguities)
@@ -389,14 +389,14 @@ def clean_gene(gene_config: GeneConfig):
                     most_common_AA_count = (
                         this_most_common[1][1] if this_most_common[0][0] == "-" else this_most_common[0][1]
                     )
-                    
+
                 pi_counts = Counter()
                 for b in chars:
                     b2 = "T" if b == "U" else b
                     if b2 in NUC_SET:
                         pi_counts[b2] += 1
                 is_pi = sum(1 for v in pi_counts.values() if v >= 2) >= 2
-                    
+
                 column_stats[col] = (
                     len(chars),
                     non_gap,
@@ -474,7 +474,7 @@ def scrape_taxa(taxas):
     result = {}
     for taxa in taxas:
         got_res = False
-        
+
         try:
             # json_req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/api/publications/genome/{taxa}")
             # taxa_id = json_req.json()["genbank"]["taxid"]
@@ -484,19 +484,19 @@ def scrape_taxa(taxas):
             req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/genome/{taxa}")
             soup = BeautifulSoup(req.content, "html.parser")
             title = soup.title.text
-            
+
             if "genome" not in title:
                 continue
-            
+
             taxon = title.split(" genome")[0]
-            
+
             result[taxa] = taxon
         except:
             pass
-        
+
         if got_res:
             continue
-        
+
         try:
             req = requests.get(f"https://www.ncbi.nlm.nih.gov/sra/{taxa}[accn]")
             soup = BeautifulSoup(req.content, "html.parser")
@@ -512,7 +512,7 @@ def scrape_taxa(taxas):
 
 def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_present):
     taxons_present = sorted(list(taxons_present), key = lambda x: taxon_to_taxa.get(x, x))
-    
+
     # Custom sorting function
     def custom_sort_key(column_name):
         match = re.match(r"([A-Za-z]+)(\d*)(_\d+)?", column_name)
@@ -522,13 +522,13 @@ def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_pr
             subset = int(match.group(3)[1:]) if match.group(3) else -1  # Parent comes before subsets
             return (letters, number, subset)
         return (column_name, float('inf'), -1)
-    
+
     # genes_present = sorted(list(counter_dict.keys()))
     genes_present = sorted(list(counter_dict.keys()), key=custom_sort_key)
     this_stats = [["Taxa Id", "Organism name"] + list(genes_present) + ["Total", "Stops", "Kicks"]]
     taxon_totals = Counter()
     gene_totals = Counter()
-    
+
     for taxon in taxons_present:
         this_line = [taxon_to_taxa.get(taxon,""), taxon]
         for gene in genes_present:
@@ -536,7 +536,7 @@ def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_pr
             taxon_totals[taxon] += counter_dict[gene][taxon]
             gene_totals[gene] += counter_dict[gene][taxon]
         this_stats.append(this_line + [str(taxon_totals[taxon]), str(codon_dict[taxon]), str(kick_dict[taxon])])
-        
+
     this_stats.append(["", "Total"] + [str(gene_totals[gene]) for gene in genes_present] + [str(sum(gene_totals.values())), str(sum(codon_dict.values())), str(sum(kick_dict.values()))])
 
     return this_stats
@@ -616,7 +616,7 @@ def process_folder(args, input_path):
                     names_taxon_to_taxa[name] = id
     else:
         generate_names = True
-        
+
     if generate_names or warn_blank:
         printv(
             "No/Blank Names.csv file found. Will continue and use ID for name. Edit names.csv to provide alternate names.\nWARNING: Rename and Taxa Count will not run.",
@@ -627,7 +627,7 @@ def process_folder(args, input_path):
     if args.prefix:
         prefix = "_" + args.prefix
 
-    id_generation = None    
+    id_generation = None
     if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
         id_generation = defaultdict(dict)
         id_counter = defaultdict(dict)
@@ -638,14 +638,14 @@ def process_folder(args, input_path):
                     id = header.split("|")[2]+"_"+gene # Include gene
                 else:
                     id = header.split("|")[2]
-                    
+
                 node = header.split("|")[3]
                 if id not in id_counter:
                     id_counter[id] = 0
-                    
+
                 has_isoform = "_Isoform" in node
                 isoform_id = node.split("_Isoform")[1] if has_isoform else None
-                
+
                 if has_isoform and "_Isoform1" not in node:
                     pass
                 else:
@@ -686,7 +686,7 @@ def process_folder(args, input_path):
             prefix,
             args.suffix,
         )
-        
+
         arguments.append((this_config,))
 
     if args.processes > 1:
@@ -710,7 +710,7 @@ def process_folder(args, input_path):
         scrape = {}
         if args.scrape:
             printv("Attempting to scrape names.csv", args.verbose)
-            
+
             per_thread = ceil(len(to_scrape) / args.processes)
             scrape_args = [
                 to_scrape[i : i + per_thread] for i in range(0, len(to_scrape), per_thread)
@@ -818,7 +818,7 @@ def process_folder(args, input_path):
                 for fasta in glob(nt_glob):
                     os.remove(fasta)
                 continue
-            
+
         for (header, seq) in aa_content:
             taxon = header.split("|")[1]
             taxon = taxon.split(prefix)[0] #TODO HANDLE THIS BETTER?
@@ -826,17 +826,17 @@ def process_folder(args, input_path):
             gene_recovered[gene][taxon] += 1
             if "*" in seq:
                 gene_cluster_with_codons[taxon] += 1
-                
+
         for header in coverage_kicks:
             taxon = header.split("|")[1].split(prefix)[0] #TODO HANDLE THIS BETTER?
             gene_kicks[taxon] += 1
-            
+
         # --- per-gene tallies (classification) ---
         this_lax = 0
         this_strict = 0
         this_inform = 0
         this_inform_lax = 0
-        
+
         this_above_50 = 0
         this_above_75 = 0
 
@@ -858,7 +858,7 @@ def process_folder(args, input_path):
             position_relative_to_triplet = col_i % 3
             if positions and not position_relative_to_triplet in positions:
                 continue
-            
+
             data_percent = non_gap / total_count if total_count > 0 else 0
             if data_percent >= 0.5:
                 this_above_50 += 1

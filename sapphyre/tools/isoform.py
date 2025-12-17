@@ -36,20 +36,20 @@ def worker(
     log = []
     for i, (header, seq) in enumerate(parse_fasta(fasta_file, True)):
         og_hashes[xxh3_64(seq).hexdigest()] = header
-        
+
         description, data = header.split(" ", 1)
         json_data = json.loads(data)
         pub_gene_id = json_data["pub_gene_id"]
-        
+
         og_pubs[pub_gene_id] = header, seq, i
-        
+
         out_sequences.append((header, seq))
-    
-    
+
+
     for json_data in sequence_data:
         pub_gene_id = json_data["pub_gene_id"]
         description = json_data["description"]
-        
+
         if "isoform" in description:
             sequences.append(("isoform_///"+pub_gene_id+"///"+description, str(Seq(json_data["genome_sequence"]).translate()).strip("*")))
             # pub_to_transcripts[pub_gene_id].append((description, json_data["genome_sequence"]))
@@ -61,11 +61,11 @@ def worker(
         aligned_sequences = [(sequence.id.decode(), sequence.sequence.decode()) for sequence in msa]
     else:
         with NamedTemporaryFile(mode="w") as raw_fa_file, NamedTemporaryFile(mode="w") as aln_file:
-        
+
             short_to_full = {}
             for header, _ in out_sequences+sequences:
                 short_to_full[header[:128]] = header
-        
+
             write_fasta(raw_fa_file.name, out_sequences+sequences)
             if align_method == "clustal":
                 subprocess.run(
@@ -89,23 +89,23 @@ def worker(
         if "isoform_" in header:
             _, pub_gene_id, description = header.split("///")
             pub_to_transcripts[pub_gene_id].append((description, sequence))
-  
+
     for pub_gene_id, aligned_sequences in pub_to_transcripts.items():
         # Dedupe
         aligned_sequences = dedupe(aligned_sequences)
-                
+
         highest_scoring_index = None
         highest_score = -1
-        
+
         for i, (_, sequence) in enumerate(aligned_sequences):
             score = sum(this_consensus[j].count(sequence[j]) for j in range(len(sequence)))
             if score > highest_score:
                 highest_score = score
                 highest_scoring_index = i
-                
+
         best_head, best_seq = aligned_sequences[highest_scoring_index]
         best_seq = best_seq.replace("-", "")
-        
+
         if pub_gene_id in og_pubs:
             if best_seq != og_pubs[pub_gene_id][1]:
                 i = og_pubs[pub_gene_id][2]
@@ -115,16 +115,16 @@ def worker(
         else:
             insertions.append((0, (best_head, best_seq), pub_gene_id))
             log.append("Inserted: "+best_head)
-    
+
     for i, (header, seq), pub_gene_id in replacements:
         out_sequences[i] = (og_pubs[pub_gene_id][0], seq)
-    
+
     insertions.sort(key=lambda x: x[0])
     inserted = 0
     for i, (header, seq), pub_gene_id in insertions:
         out_sequences.insert(i + inserted, (header+" - "+og_pubs[pub_gene_id][0], seq))
         inserted += 1
-        
+
     with NamedTemporaryFile(mode="w") as raw_fa_file, NamedTemporaryFile(mode="w") as aln_file:
         for header, _ in out_sequences:
             short_to_full[header[:128]] = header
@@ -150,10 +150,10 @@ def main(args):
     folder = args.INPUT
     output = args.OUTPUT
     tsv_path = args.tsv
-    
+
     if not os.path.exists(output):
         os.makedirs(output)
-    
+
     fasta_files = os.listdir(folder)
     print("Grabbing TSV file")
     data = defaultdict(list)
@@ -169,10 +169,10 @@ def main(args):
                 "assembly_accession": assembly_accession,
                 "genome_sequence": genome_sequence
             })
-            
+
     arguments = []
     logs = []
-            
+
     for file in fasta_files:
         fasta_file = os.path.join(folder, file)
         gene_name = file.split(".")[0]
@@ -180,14 +180,14 @@ def main(args):
             logs.append(worker(fasta_file, os.path.join(output, file), data[gene_name], args.align_method))
         else:
             arguments.append((fasta_file, os.path.join(output, file), data[gene_name], args.align_method))
-            
+
     if args.processes > 1:
         with Pool(args.processes) as p:
             logs = p.starmap(worker, arguments)
-            
+
     with open(os.path.join(output, "log.txt"), "w") as f:
         for log in logs:
             for line in log:
                 f.write(line+"\n")
-            
+
     print("Done!")

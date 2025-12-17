@@ -149,7 +149,7 @@ def directory_check(target_output_path) -> str:
     nt_merged_path = path.join(target_output_path, "merge", "nt")
     rmtree(aa_merged_path, ignore_errors=True)
     rmtree(nt_merged_path, ignore_errors=True)
-    
+
     makedirs(aa_merged_path)
     makedirs(nt_merged_path)
     if not tmp_path:
@@ -178,7 +178,7 @@ class Sequence(Struct, frozen=True):
     def get_count(self, second_run = False) -> str:
         if second_run:
             return int(self.header.split("|")[4])
-        
+
         if self.header.count("|") == 5:
             return int(self.header.split("|")[5])
         return 1
@@ -250,16 +250,16 @@ def do_protein(
 
     def get_taxa(header: str) -> str:
         return header.split("|")[2]
-    
+
     for header, sequence in candidates:
         start, end = find_index_pair(sequence, "-")
         this_object = Sequence(start, end, header, sequence)
-        
+
         if second_run:
             if header.count("|") == 4:
                 if int(header.split("|")[4]) < min_count:
                     continue
-        
+
         taxa = get_taxa(header)
         taxa_groups.setdefault(taxa, []).append(this_object)
 
@@ -725,7 +725,7 @@ def do_folder(folder: Path, args):
             print(input_path)
             printv(f"WARNING: Can't find folder for taxa, {folder}", args.verbose, 0)
             return
-        
+
         aa_input = Path(input_path, "aa")
         nt_input = Path(input_path, "nt")
 

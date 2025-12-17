@@ -33,16 +33,16 @@ def iterate_args_per_input(args):
         else:
             dbis_genome = False
 
-        
+
         if not os.path.exists(path):
             printv(f"Path does not exist: {path}, skipping.\n", args.verbose, 0)
         is_genome = is_genome_by_flag(path)
-        
+
         if dbis_genome and not is_genome:
             flag_path = os.path.join(path, "rocksdb", "genomic.json")
             with open(flag_path, "w") as f:
                 f.write('{"is_genome": true}')
-            
+
         yield argparse.Namespace(**{**base, "INPUT": path, "is_genome": is_genome}), is_genome
 
 
@@ -388,7 +388,7 @@ def hmmsearch(args):
 def reporter(args):
     from .genomic import reporter as genome_reporter
     from .reads import reporter as reads_reporter
-    
+
     rocky.create_pointer(
         "rocks_orthoset_db",
         os.path.join(args.orthoset_input, args.orthoset, "rocksdb"),
@@ -459,7 +459,7 @@ def outlier_args(par):
                                 help="Min score difference between reads for internal overlap filter. {DEFAULT: 1.15}")
 
     # Cluster-specific arguments
-    cluster_args = par.add_argument_group("Cluster-specific arguments - Genome only!") 
+    cluster_args = par.add_argument_group("Cluster-specific arguments - Genome only!")
     cluster_args.add_argument("-cor", "--cluster-overlap-requirement", type=float, default=0.5,
                                help="Overlap requirement to compare clusters. {DEFAULT: 0.5}")
 
@@ -567,7 +567,7 @@ def merge_args(par, second_run_default=False, ignore_overlap_default=False, skip
         default=ignore_overlap_default,
         help="Ignore overlapping chunks and merge all candidates for a reference taxon.",
     )
-        
+
     par.add_argument(
         "-clo",
         "--cluster_log_output",
@@ -1141,7 +1141,7 @@ def subcmd_makeref(sp):
         default = False,
         action="store_true",
         help="Skip checking for duplicate headers and appending _# to them.",
-    )   
+    )
     par.add_argument(
         "-nh",
         "--no_halves",
@@ -1414,7 +1414,7 @@ def subcmd_cross_contam(subparser):
     parser = subparser.add_parser(
         "cross_contam", help="TODO Cross Contamination filtering script."
     )
-    
+
     parser.add_argument(
         "INPUT",
         help="Path to input directory",
@@ -1433,7 +1433,7 @@ def cross_contam(args):
     if not crosscontam.main(args):
         print()
         print(args.formathelp())
-        
+
     if args.skip_merge_rerun:
         return
     print("Triggering Merge.")
@@ -1441,7 +1441,7 @@ def cross_contam(args):
     if not merge.main(args):
         print()
         print(args.formathelp())
-        
+
 def subcmd_taxonomy_filler(subparser):
     parser = subparser.add_parser(
         "taxonomy_filler", help="Fill in missing taxonomy information from NCBI."
@@ -1539,7 +1539,7 @@ def main():
         raise FileNotFoundError(
             "Hmmsearch binary not found in PATH. Verify installation or permissions."
                                 )
-    
+
     parser = CaseInsensitiveArgumentParser(
         prog="sapphyre",
         # TODO write me
