@@ -241,7 +241,7 @@ def kick_gene(present_taxa, minimum_percentage, global_total_taxon):
     if len(present_taxa) == 0:
         return 0 <= minimum_percentage
 
-    return (len(present_taxa) / len(global_total_taxon)) <= minimum_percentage
+    return (len(present_taxa) / len(global_total_taxon)) < minimum_percentage
 
 
 
