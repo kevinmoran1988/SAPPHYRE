@@ -54,6 +54,7 @@ class GeneConfig:
     is_gfm: bool
     prefix: str
     suffix: str
+    global_taxa_count: int
 
 
 def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, prefix) -> list:
@@ -105,37 +106,52 @@ def align_kick_nt(
     return result
 
 
-def kick_empty_columns(
-    fasta_content: list,
-    kick_percent: float,
-    minimum_bp: int,
-) -> list:
+def kick_empty_columns(fasta_content, kick_percent, minimum_bp, global_taxa_count):
     kicks = set()
-    fasta_data = defaultdict(list)
     out = {}
-    kick_percent = 1 - kick_percent
-    for header, sequence in fasta_content:
-        for i, let in enumerate(sequence):
-            fasta_data[i].append(let)
 
+    kick_threshold = 1 - kick_percent  # keep existing semantics
+
+    # Group sequences by taxon (so multiple sequences from same taxon don't overweight)
+    taxon_to_seqs = defaultdict(list)
+    for header, sequence in fasta_content:
+        taxon = header.split("|")[1].lower()
+        taxon_to_seqs[taxon].append(sequence)
         out[header] = sequence
 
+    present_taxa_count = len(taxon_to_seqs)
+    missing_taxa_count = max(global_taxa_count - present_taxa_count, 0)
+
+    # If nothing present, everything is "missing" and will be all gaps
+    if present_taxa_count == 0 or global_taxa_count == 0:
+        return [], set(out.keys()), set()
+
+    aln_len = len(next(iter(out.values())))
+
     to_kick = set()
-    for i, characters in fasta_data.items():
-        if characters.count("-") / len(characters) > kick_percent:
+    for i in range(aln_len):
+        # A taxon is "gap" at this column if ALL its sequences are '-' here
+        gap_taxa = 0
+        for seqs in taxon_to_seqs.values():
+            if all(s[i] == "-" for s in seqs):
+                gap_taxa += 1
+
+        gap_total = gap_taxa + missing_taxa_count
+        gap_fraction_global = gap_total / global_taxa_count
+
+        if gap_fraction_global > kick_threshold:
             to_kick.add(i * 3)
 
     result = []
     for header, sequence in out.items():
-        sequence = "".join(
-            [let for i, let in enumerate(sequence) if i * 3 not in to_kick],
-        )
+        sequence = "".join([let for i, let in enumerate(sequence) if i * 3 not in to_kick])
         if len(sequence) - sequence.count("-") >= minimum_bp:
             result.append((header, sequence))
         else:
             kicks.add(header)
 
     return result, kicks, to_kick
+
 
 
 def stopcodon(aa_content: list, nt_content: list, is_gfm: bool) -> tuple:
@@ -318,7 +334,9 @@ def clean_gene(gene_config: GeneConfig):
             aa_content,
             gene_config.kick_columns,
             gene_config.minimum_bp,
+            gene_config.global_taxa_count,
         )
+
         nt_content = align_kick_nt(nt_content, cols_to_kick, aa_kicks)
 
     coverage_kicks = []
@@ -626,7 +644,33 @@ def process_folder(args, input_path):
     prefix = ""
     if args.prefix:
         prefix = "_" + args.prefix
+    
+    taxa_global = set()
 
+    for aa_file in aa_folder.glob("*.fa*"):
+        for header, _ in parse_fasta(str(aa_file)):
+            if args.no_references and header.endswith("."):
+                continue
+
+            parts = header.split("|")
+            if len(parts) < 3:
+                continue
+
+            taxon = parts[1].lower()
+            taxa_id = parts[2].lower()
+
+            # Mirror kick_taxa behavior for gfm if needed
+            if args.gene_finding_mode == "multi" and prefix:
+                taxon = taxon.split(prefix.lower())[0]
+
+            # Exclude explicitly kicked taxa/taxon IDs from the global universe
+            if taxon in to_kick or taxa_id in to_kick:
+                continue
+
+            taxa_global.add(taxon)
+
+    global_taxa_count = len(taxa_global)
+    
     id_generation = None
     if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
         id_generation = defaultdict(dict)
@@ -685,6 +729,7 @@ def process_folder(args, input_path):
             args.gene_finding_mode == "multi",
             prefix,
             args.suffix,
+            global_taxa_count,
         )
 
         arguments.append((this_config,))
