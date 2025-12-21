@@ -90,7 +90,7 @@ def main(argsobj):
                         return
                     from_folder = "clusters"
 
-                printv("Detecting and Splicing Ambiguous Regions.", argsobj.verbose)
+                printv("Identifying Gene Clusters.", argsobj.verbose)
                 excise_passed = splice.main(this_args, from_folder)
                 if not excise_passed:
                     print()
