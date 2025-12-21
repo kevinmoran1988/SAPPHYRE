@@ -315,6 +315,27 @@ def process_as_reads(components, recipe_index, prepared_file, duplicates, minimu
 
     return final, dupes
 
+def looks_like_fastq(path: Path) -> bool:
+    """
+    Minimal FASTQ signature check.
+    Reads first 4 lines only.
+    Works for plain text and .gz.
+    """
+    try:
+        opener = gzip.open if path.suffix == ".gz" else open
+        with opener(path, "rt") as fh:
+            l1 = fh.readline()
+            l2 = fh.readline()
+            l3 = fh.readline()
+            l4 = fh.readline()
+    except Exception:
+        return False
+
+    if not l1 or not l3:
+        return False
+
+    return l1.startswith("@") and l3.startswith("+")
+
 def map_taxa_runs(
     formatted_taxa_out,
     secondary_directory,
@@ -379,22 +400,40 @@ def map_taxa_runs(
     input_tags = {}
     
     this_is_genome = False
-    if input_type == "detect":
-        GENOMIC_SIZE_THRESHOLD = 50000
 
-        for file in components:
-            if not this_is_genome and not map_mode:
+    if input_type == "genomic":
+        this_is_genome = True
+
+    elif input_type == "detect":
+
+        # --------------------------------------------------
+        # SHORT CIRCUIT 1: multiple files => reads
+        # --------------------------------------------------
+        if len(components) >= 2:
+            this_is_genome = False
+
+        # --------------------------------------------------
+        # SHORT CIRCUIT 2: single FASTQ file => reads
+        # --------------------------------------------------
+        elif len(components) == 1 and looks_like_fastq(components[0]):
+            this_is_genome = False
+
+        # --------------------------------------------------
+        # FALLBACK: full sequence-length scan
+        # --------------------------------------------------
+        elif not map_mode:
+            GENOMIC_SIZE_THRESHOLD = 50000
+
+            for file in components:
                 try:
                     for _, seq in parse_fasta(file, True):
-                        this_length = len(seq)
-                        if not this_is_genome and this_length > GENOMIC_SIZE_THRESHOLD:
+                        if len(seq) > GENOMIC_SIZE_THRESHOLD:
                             this_is_genome = True
                             break
-
+                    if this_is_genome:
+                        break
                 except NeedletailError as e:
                     printv("Failed to parse {} with error:\n\t{}\n".format(file, e), verbose, 0)
-    elif input_type == "genomic":
-        this_is_genome = True
         
     type_here = "Genomic" if this_is_genome else "Reads"
         
@@ -428,15 +467,7 @@ def map_taxa_runs(
         input_tags = processor.input_tags
 
         
-    else:
-        if len(components) > 2:
-            printv(
-                "More than two input files found. Prepare was expecting paired reads.",
-                verbose,
-                0
-            )
-            return False
-        
+    else:   
         final, dupes = process_as_reads(components, recipe_index, prepared_file, duplicates, minimum_sequence_length, recipe, nt_db, verbose)
 
     printv(
