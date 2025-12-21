@@ -117,6 +117,10 @@ def main(args):
         if args.whitelist:
             if 'whitelist' in this_args:
                 this_args['whitelist'] = args.whitelist
+                
+        if args.input_type:
+            if 'input_type' in this_args:
+                this_args['input_type'] = args.input_type
 
         this_args = argparse.Namespace(**this_args)
         for input_path in this_args.INPUT:

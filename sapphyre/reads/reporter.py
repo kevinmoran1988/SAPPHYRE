@@ -462,15 +462,9 @@ def main(args: Namespace):
     original_parents = []
     if args.gene_finding_mode in map_modes:
         raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
-        raw_n_data = rocky.get_rock("rocks_nt_db").get("getall:n_coords")
-        raw_tags = rocky.get_rock("rocks_nt_db").get("getall:input_tags")
 
         if raw_data:
             original_coords = json.decode(raw_data, type = dict[str, tuple[str, int, int, int, int]])
-        if raw_tags:
-            input_tags = json.decode(raw_tags, type = dict[str, tuple[bool, bool, bool]])
-        if raw_n_data:
-            n_data = json.decode(raw_n_data, type = dict[str, tuple[int, int]])
 
     for gene, amount, scores, nodes in recovered:
         out_data = defaultdict(list)

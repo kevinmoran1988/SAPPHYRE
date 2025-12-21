@@ -81,65 +81,22 @@ def subcmd_prepare(subparsers):
 
 
 def prepare_args(par):
-    #vsearch
-    # vsearch_args = None
-
-    # if args.vsearch_merge_filter:
-    #     vsearch_args = {
-    #         "min_overlap": args.vsearch_min_overlap,
-    #         "max_diff": args.vsearch_max_diff,
-    #         "max_expected_errors": args.vsearch_max_expected_errors,
-    #         "min_length": args.vsearch_min_length,
-    #         "max_n": args.vsearch_max_n,
-    #     }
-    par.add_argument(
-        "-vmf",
-        "--vsearch_merge_filter",
-        action="store_true",
-        help="Enable vsearch merge and filter step.",
-    )
-    par.add_argument(
-        "-vmo",
-        "--vsearch_min_overlap",
-        type=int,
-        default=20,
-        help="Minimum overlap for vsearch merge. {DEFAULT: 20}",
-    )
-    par.add_argument(
-        "-vmd",
-        "--vsearch_max_diff",
-        type=int,
-        default=5,
-        help="Maximum differences for vsearch merge. {DEFAULT: 8}",
-    )
-    par.add_argument(
-        "-vmee",
-        "--vsearch_max_expected_errors",
-        type=float,
-        default=1.0,
-        help="Maximum expected errors for vsearch filter. {DEFAULT: 1.0}",
-    )
-    par.add_argument(
-        "-vml",
-        "--vsearch_min_length",
-        type=int,
-        default=50,
-        help="Minimum length for vsearch filter. {DEFAULT: 100}",
-    )
-    par.add_argument(
-        "-vmn",
-        "--vsearch_max_n",
-        type=int,
-        default=0,
-        help="Maximum N's for vsearch filter. {DEFAULT: 0}",
-    )
-
     #purge and moveduds
     par.add_argument(
         "-purge",
         "--purge",
         action="store_true",
         help="Purge taxa with parents less than 1mbp.",
+    )
+    
+    # common args
+    par.add_argument(
+        "-it",
+        "--input_type",
+        default="detect",
+        choices=["detect","reads","genomic"],
+        type=str,
+        help="Input dataset type",
     )
     par.add_argument(
         "-ml",
@@ -1371,6 +1328,14 @@ def subcmd_auto(subparsers):
         type=str,
         default=None,
         help="Overwrites the merge cluster log file with the specified path for all taxa.",
+    )
+    par.add_argument(
+        "-it",
+        "--input_type",
+        default="detect",
+        choices=["detect","reads","genomic"],
+        type=str,
+        help="Input dataset type",
     )
     par.add_argument("-ovw", "--overwrite", action="store_true", help="Overwrite existing files.")
     par.add_argument(
