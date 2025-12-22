@@ -254,6 +254,13 @@ def main(args: Namespace) -> bool:
     input_path = args.INPUT
     move_dir = "duds" # Subfolder to move taxa to if they have no hits
     gfm = args.gene_finding_mode
+    
+    if gfm != "normal":
+        print("Gene finding mode is enabled. Skipping top reference filters.")
+        args.genome_score_filter = 0.0
+        if gfm != "exonfinder" and gfm != "multi":
+            args.top_ref_max = -1
+            args.top_ref_min = -1
 
     json_encoder = json.Encoder()
 
@@ -458,12 +465,6 @@ def main(args: Namespace) -> bool:
         fp.write("Global count\n")
         for k, v in most_common:
             fp.write(f"{k},{v}\n")
-
-    if args.top_ref_max == -1:
-        raw_top_ref = {k for k, _ in sorted(most_common, reverse=True, key=lambda x: x[1])}
-    else:
-        raw_top_ref = {k for k, _ in sorted(most_common, reverse=True, key=lambda x: x[1])[:args.top_ref_max]}
-
 
     # DOING VARIANT FILTER
     present_genes = {target_to_taxon[target][0] for target in df["target"].unique()}
