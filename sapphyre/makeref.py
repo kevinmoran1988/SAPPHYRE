@@ -1463,6 +1463,7 @@ def main(args):
         inputs = [(input_file, nt_input)]
 
     raw_input_path = set_path.joinpath("input")
+    raw_input_path.mkdir(exist_ok = True)
 
     gfm = args.gene_finding_mode != "normal"
     for input_file, nt_input in inputs:
