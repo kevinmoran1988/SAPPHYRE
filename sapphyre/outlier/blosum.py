@@ -760,7 +760,7 @@ class Blosum:
             failing = [candidate for i, candidate in enumerate(failing) if i not in saved_fails]
 
         #update cluster
-        if self.is_genome:
+        if self.is_genome and self.gene_finding_mode:
             ids = []
             for candidate in passing:
                 data_cols = save_data_cols[candidate.id]
