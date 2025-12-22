@@ -768,6 +768,9 @@ def main(args: Namespace) -> bool:
         for result in output:
             hits, gene = result.hits, result.gene
 
+            if not hits:
+                continue
+
             out = []
             for hit in hits:
                 this_seq = head_to_seq[hit.node]
