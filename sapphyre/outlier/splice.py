@@ -1143,7 +1143,7 @@ def main(args, sub_dir):
     
     if csv_log:
         with output_folder.joinpath("splice_clusters.csv").open("w") as csv_fp:
-            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,min_id,max_id,cluster_coverage,nodes_in_cluster\n")
+            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,cluster_coverage,nodes_in_cluster\n")
             csv_fp.write("\n".join(csv_log))
 
     printv(

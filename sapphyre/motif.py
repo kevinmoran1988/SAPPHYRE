@@ -719,7 +719,7 @@ def do_folder(folder, args):
     cluster_csv = path.join(output_folder, "motif_cluster.csv")
     if final_cluster_csv:
         with open(cluster_csv, "w") as csv_fp:
-            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,min_id,max_id,cluster_coverage,nodes_in_cluster\n")
+            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,cluster_coverage,nodes_in_cluster\n")
             csv_fp.write("\n".join(final_cluster_csv))
 
     del head_to_seq_source

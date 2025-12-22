@@ -292,7 +292,7 @@ def do_folder(args, folder: str, from_folder: str):
     csv_output = path.join(gene_output_path, "cluster_consensus_clusters.csv")
     if final_cluster_csv:
         with open(csv_output, "w") as csv_fp:
-            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,min_id,max_id,cluster_coverage,nodes_in_cluster\n")
+            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,cluster_coverage,nodes_in_cluster\n")
             csv_fp.write("\n".join(final_cluster_csv))
 
     return True

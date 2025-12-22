@@ -79,8 +79,9 @@ def finalize_cluster(cluster_index, current_cluster, current_indices, ref_coords
 
         cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / median_ref_length
         clusters.append(({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage))
+        nodes = sorted({rec.node.removeprefix("NODE_") for rec in current_cluster})
         if csv_list is not None:
-            csv_list.append(f"{gene},{cluster_index},{len(current_cluster)},{min(current_indices)},{max(current_indices)},{cluster_coverage},{'; '.join(map(str, current_indices))}")
+            csv_list.append(f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},{'; '.join(nodes)}")
         cluster_index += 1
     elif len(current_cluster) == 1:
         cluster_rec = current_cluster[0]
@@ -89,11 +90,11 @@ def finalize_cluster(cluster_index, current_cluster, current_indices, ref_coords
         if cluster_coverage > req_seq_coverage:
             clusters.append(({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage))
             if csv_list is not None:
-                csv_list.append(f"{gene},{cluster_index},{len(current_cluster)},{min(current_indices)},{max(current_indices)},{cluster_coverage},{'; '.join(map(str, current_indices))}")
+                csv_list.append(f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},{'; '.join(map(str, current_indices))}")
             cluster_index += 1
         else:
             kicks.add(cluster_rec.node)
-
+    return cluster_index
 
 def cluster_ids(gene, ids, max_id_distance, max_gap, ref_coords, median_ref_length, output_csv = False, req_seq_coverage = 0.5, forced_pairs = {}, high_coverage_seq = 0.66, high_overlap = 0.9):
     clusters = []
@@ -159,13 +160,13 @@ def cluster_ids(gene, ids, max_id_distance, max_gap, ref_coords, median_ref_leng
                     if passed_direction != "bi":
                         current_direction = passed_direction
                 else:
-                    finalize_cluster(cluster_index, current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length, gene, csv_data)
+                    cluster_index = finalize_cluster(cluster_index, current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length, gene, csv_data)
                     current_cluster = [rec]
                     current_indices = set(rec.get_ids)
                     current_direction = "reverse" if rec.strand == "-" else "forward"
 
         if current_cluster:
-            finalize_cluster(cluster_index, current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length, gene, csv_data)
+            cluster_index = finalize_cluster(cluster_index, current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length, gene, csv_data)
 
     
 

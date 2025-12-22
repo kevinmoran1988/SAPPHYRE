@@ -733,7 +733,7 @@ def do_folder(input_folder, args):
     csv_log_output = path.join(input_folder, "merge", "merge_cluster.csv")
     if this_cluster_csv:
         with open(csv_log_output, "w") as csv_fp:
-            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,min_id,max_id,cluster_coverage,nodes_in_cluster\n")
+            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,cluster_coverage,nodes_in_cluster\n")
             csv_fp.write("\n".join(this_cluster_csv))
 
     if args.cluster_log_output is not None:
