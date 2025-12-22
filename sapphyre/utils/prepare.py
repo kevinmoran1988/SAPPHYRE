@@ -264,16 +264,8 @@ def process_as_reads(components, recipe_index, prepared_file, duplicates, minimu
     CHUNK_SIZE = 1_000_000
     
     with TemporaryDirectory(dir=get_temp_dir()) as temp_dir, NamedTemporaryFile(dir=temp_dir) as temp_file:
-        if len(components) < 2:
-            printv(
-                "Less than two input files found. Prepare was expecting paired reads. Trying to continue without dedupe",
-                verbose,
-                0
-            )
-            source = components[0]
-        else:
-            sapphyre_tools.fast_dedupe(str(components[0]), str(components[1]), temp_file.name, True, 1)
-            source = temp_file.name
+        sapphyre_tools.fast_dedupe(list(map(str, components)), temp_file.name, True, 1)
+        source = temp_file.name
         
         current_batch = []
         current_count = IndexIter()
