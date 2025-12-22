@@ -724,7 +724,8 @@ def log_excised_consensus(
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 
-    clusters, _ = cluster_ids(ids, 100, max_gap_size, reference_cluster_data, median(ref_lens)) #TODO: Make distance an arg
+    clusters, _, cluster_csv_data = cluster_ids(gene, ids, 100, max_gap_size, reference_cluster_data, median(ref_lens), output_csv=True) #TODO: Make distance an arg
+    
     cluster_sets = []
     if clusters:
         cluster_sets = [i[0] for i in clusters]
@@ -986,14 +987,14 @@ def log_excised_consensus(
         req_coverage = 0.4
         if gene_coverage < req_coverage:
             log_output.append(f">{gene}_kicked_coverage_{gene_coverage}_of_{req_coverage}\n{consensus_seq}")
-            return log_output, False, False, gene, False, len(aa_nodes), this_rescues
+            return log_output, False, False, gene, False, len(aa_nodes), this_rescues, cluster_csv_data
 
         write_fasta(aa_out, aa_output, compress)
         nt_output = [(header, del_cols(seq, x_positions[header], True)) for header, seq in raw_sequences.items() if header not in kicked_headers]
         write_fasta(nt_out, nt_output, compress)
 
-        return log_output, had_region, False, False, gene, len(kicked_headers), this_rescues
-    return log_output, had_region, gene, False, None, len(kicked_headers), this_rescues
+        return log_output, had_region, False, False, gene, len(kicked_headers), this_rescues, cluster_csv_data
+    return log_output, had_region, gene, False, None, len(kicked_headers), this_rescues, cluster_csv_data
 
 
 
@@ -1119,24 +1120,31 @@ def main(args, sub_dir):
     has_resolution = []
     no_ambig = []
     rescues = []
+    csv_log = []
 
-    for glog, ghas_ambig, ghas_no_resolution, gcoverage_kick, g_has_resolution, gkicked_seq, grescues in results:
-        log_output.extend(glog)
-        rescues.extend(grescues)
-        if ghas_ambig:
+    for gene_log, gene_has_ambig, gene_has_no_resolution, gene_coverage_kick, gene_has_resolution, gene_kicked_seq, gene_rescues, gene_csv_data in results:
+        log_output.extend(gene_log)
+        rescues.extend(gene_rescues)
+        if gene_has_ambig:
             loci_containing_bad_regions += 1
-        kicked_sequences += gkicked_seq
-        if ghas_no_resolution:
-            kicked_no_resolve.append(ghas_no_resolution)
-        if gcoverage_kick:
-            kicked_coverage.append(gcoverage_kick)
-        if g_has_resolution:
-            if ghas_ambig:
-                has_resolution.append(g_has_resolution)
+        kicked_sequences += gene_kicked_seq
+        if gene_has_no_resolution:
+            kicked_no_resolve.append(gene_has_no_resolution)
+        if gene_coverage_kick:
+            kicked_coverage.append(gene_coverage_kick)
+        if gene_has_resolution:
+            if gene_has_ambig:
+                has_resolution.append(gene_has_resolution)
             else:
-                no_ambig.append(g_has_resolution)
+                no_ambig.append(gene_has_resolution)
+        if gene_csv_data:
+            csv_log.extend(gene_csv_data)
 
-
+    
+    if csv_log:
+        with output_folder.joinpath("splice_clusters.csv").open("w") as csv_fp:
+            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,min_id,max_id,cluster_coverage,nodes_in_cluster\n")
+            csv_fp.write("\n".join(csv_log))
 
     printv(
         f"{input_folder}: {loci_containing_bad_regions} ambiguous loci found. {len(kicked_coverage)} genes kicked due to low coverage. Kicked {kicked_sequences} sequences total.",

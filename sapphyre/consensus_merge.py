@@ -304,13 +304,14 @@ class Consensus_merge:
                 count = int(fields[5])
                 candidates.append(Node(header, fields[3], seq, count, *find_index_pair(seq, "-")))
 
+        this_cluster_csv = []
         if not self.is_gfm:
             final_clusters = [None]
         else:
             ids = [quick_rec(node.header, int(node.header.split("|")[4]), node.sequence, node.start, node.end) for node in aa_candidates]
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
 
-            clusters, _ = cluster_ids(ids, self.cluster_max_distance, max_gap_size, reference_cluster_data, median(ref_lengths), req_seq_coverage = 0, forced_pairs = alternate_pairs)
+            clusters, _, this_cluster_csv = cluster_ids(aa_gene, ids, self.cluster_max_distance, max_gap_size, reference_cluster_data, median(ref_lengths), output_csv=True, req_seq_coverage = 0, forced_pairs = alternate_pairs)
             if clusters:
                 cluster_coords = [i[1] for i in clusters]
                 clusters = [cluster[0] for cluster in clusters if cluster[2] > self.req_seq_coverage]
@@ -335,7 +336,7 @@ class Consensus_merge:
                         final_clusters.append(sub_cluster)
 
             if final_clusters is None:
-                return raw_gene, [], cluster_coords
+                return raw_gene, [], cluster_coords, this_cluster_csv
         for cluster_set in final_clusters:
             aa_subset = [node for node in aa_candidates if (cluster_set is None or node.node in cluster_set)]
             aa_subset.sort(key=lambda x: x.start)
@@ -585,7 +586,7 @@ class Consensus_merge:
             write_fasta(path.join(self.nt_gene_output, nt_gene), nt_out, self.compress)
             write_fasta(path.join(self.aa_gene_output, aa_gene), aa_out, self.compress)
 
-        return raw_gene, move_log, cluster_coords
+        return raw_gene, move_log, cluster_coords, this_cluster_csv
 
 def do_folder(input_folder, args):
     alternative_gene_finding_mode = not args.gene_finding_mode in {"normal", "map", "mapreads"}
@@ -715,16 +716,25 @@ def do_folder(input_folder, args):
     taxa = path.basename(input_folder)
     gene_to_cluster_coords = defaultdict(list)
     log_distances = []
+    this_cluster_csv = []
     if args.debug:
         log_output = []
-        for gene, log, clusters in logs:
+        for gene, log, clusters, cluster_csv in logs:
             if log:
                 log_output.extend(log)
+            if cluster_csv:
+                this_cluster_csv.extend(cluster_csv)
             gene_to_cluster_coords[gene].extend(clusters)
-        write_fasta(path.join(input_folder, "move_log.fa"), log_output)
+        write_fasta(path.join(input_folder, "merge",  "move_log.fa"), log_output)
     else:
-        for gene, _, clusters in logs:
+        for gene, _, clusters, _ in logs:
             gene_to_cluster_coords[gene].extend(clusters)
+
+    csv_log_output = path.join(input_folder, "merge", "merge_cluster.csv")
+    if this_cluster_csv:
+        with open(csv_log_output, "w") as csv_fp:
+            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,min_id,max_id,cluster_coverage,nodes_in_cluster\n")
+            csv_fp.write("\n".join(this_cluster_csv))
 
     if args.cluster_log_output is not None:
         for gene_a, gene_b in combinations(gene_to_cluster_coords.keys(), 2):

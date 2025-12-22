@@ -70,7 +70,7 @@ def within_distance(a: set, b: set, distance: int) -> bool:
     return False
 
 
-def finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length):
+def finalize_cluster(cluster_index, current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length, gene, csv_list):
 
     if len(current_cluster) >= 2:
         cluster_data_cols = set()
@@ -79,21 +79,33 @@ def finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kic
 
         cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / median_ref_length
         clusters.append(({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage))
+        if csv_list is not None:
+            csv_list.append(f"{gene},{cluster_index},{len(current_cluster)},{min(current_indices)},{max(current_indices)},{cluster_coverage},{'; '.join(map(str, current_indices))}")
+        cluster_index += 1
     elif len(current_cluster) == 1:
         cluster_rec = current_cluster[0]
         cluster_coverage = len(cluster_rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
 
         if cluster_coverage > req_seq_coverage:
             clusters.append(({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage))
+            if csv_list is not None:
+                csv_list.append(f"{gene},{cluster_index},{len(current_cluster)},{min(current_indices)},{max(current_indices)},{cluster_coverage},{'; '.join(map(str, current_indices))}")
+            cluster_index += 1
         else:
             kicks.add(cluster_rec.node)
 
 
-def cluster_ids(ids, max_id_distance, max_gap, ref_coords, median_ref_length, req_seq_coverage = 0.5, forced_pairs = {}, high_coverage_seq = 0.66, high_overlap = 0.9):
+def cluster_ids(gene, ids, max_id_distance, max_gap, ref_coords, median_ref_length, output_csv = False, req_seq_coverage = 0.5, forced_pairs = {}, high_coverage_seq = 0.66, high_overlap = 0.9):
     clusters = []
     kicks = set()
     negative_ids = sorted([id for id in ids if id.strand == "-"], key=lambda x: (x.get_first_id(), -x.start))
     positive_ids = sorted([id for id in ids if id.strand == "+"], key=lambda x: (x.get_first_id(), x.start))
+        
+    csv_data = None
+    if output_csv:
+        csv_data = []
+    cluster_index = 0
+    
     for ids in [negative_ids, positive_ids]:
         current_cluster = None
         for rec in ids:
@@ -147,14 +159,18 @@ def cluster_ids(ids, max_id_distance, max_gap, ref_coords, median_ref_length, re
                     if passed_direction != "bi":
                         current_direction = passed_direction
                 else:
-                    finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length)
+                    finalize_cluster(cluster_index, current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length, gene, csv_data)
                     current_cluster = [rec]
                     current_indices = set(rec.get_ids)
                     current_direction = "reverse" if rec.strand == "-" else "forward"
 
         if current_cluster:
-            finalize_cluster(current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length)
+            finalize_cluster(cluster_index, current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length, gene, csv_data)
 
-    return clusters, kicks
+    
+
+    if output_csv:
+        return clusters, kicks, csv_data
+    return clusters, kicks, None
 
 ###

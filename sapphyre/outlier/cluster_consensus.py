@@ -80,7 +80,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
         msa_length = len(seq)
 
     max_gap_size = round(msa_length * 0.3)
-    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_size, reference_data_cols, median(ref_lengths), req_seq_coverage=0)
+    clusters, _, this_csv_data = cluster_ids(gene, ids, cluster_max_distance, max_gap_size, reference_data_cols, median(ref_lengths), output_csv=True, req_seq_coverage=0)
 
     final_clusters = []
     for cluster_set, cluster_range, cluster_coverage in clusters:
@@ -107,7 +107,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
     if not clusters:
         if logs:
             logs.insert(0, f"Log for {gene}")
-        return logs
+        return logs, this_csv_data
 
 
     final_clusters = within_highest_coverage(logs, final_clusters, cluster_overlap_requirement)
@@ -241,7 +241,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
 
     if logs:
         logs.insert(0, f"Log for {gene}")
-    return logs
+    return logs, this_csv_data
 
 def do_folder(args, folder: str, from_folder: str):
     arguments = []
@@ -277,13 +277,23 @@ def do_folder(args, folder: str, from_folder: str):
         for arg in arguments:
             logs.append(do_gene(*arg))
 
-    logs = [log for log in logs if log]
+    final_merge_log = []
+    final_cluster_csv = []
+    for log, cluster_csv in logs:
+        if log:
+            final_merge_log.extend(log)
+        if cluster_csv:
+            final_cluster_csv.extend(cluster_csv)
     log_output = path.join(gene_output_path, "logs.txt")
     with open(log_output, "w") as f:
         f.write("Cluster Consensus Logs:\n")
-        for log in logs:
+        for log in final_merge_log:
             f.write("\n\n".join(log) + "\n#############\n")
-
+    csv_output = path.join(gene_output_path, "cluster_consensus_clusters.csv")
+    if final_cluster_csv:
+        with open(csv_output, "w") as csv_fp:
+            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,min_id,max_id,cluster_coverage,nodes_in_cluster\n")
+            csv_fp.write("\n".join(final_cluster_csv))
 
     return True
 

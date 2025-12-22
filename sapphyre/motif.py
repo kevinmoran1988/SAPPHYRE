@@ -635,7 +635,7 @@ def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, com
 
     max_gap_bp_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
 
-    clusters, _ = cluster_ids(ids, cluster_max_distance, max_gap_bp_size, reference_cluster_data, median(ref_lengths), req_seq_coverage=0)
+    clusters, _, cluster_csv = cluster_ids(gene, ids, cluster_max_distance, max_gap_bp_size, reference_cluster_data, median(ref_lengths), output_csv=True, req_seq_coverage=0)
 
     if clusters:
         cluster_sets = [i[0] for i in clusters]
@@ -657,7 +657,7 @@ def do_gene(gene, input_aa, input_nt, head_to_seq, out_aa_path, out_nt_path, com
     write_fasta(path.join(out_aa_path, gene), aa_references+aa_candidates, compress)
     write_fasta(path.join(out_nt_path, gene.replace(".aa.", ".nt.")), nt_seqs, compress)
 
-    return log_output
+    return log_output, cluster_csv
 
 def do_folder(folder, args):
 
@@ -704,9 +704,23 @@ def do_folder(folder, args):
         for batch in batches:
             new_seqs.extend(batch)
 
+    final_seqs = []
+    final_cluster_csv = []
+    for gene_log, gene_cluster in new_seqs:
+        if gene_log:
+            final_seqs.extend(gene_log)
+        if gene_cluster:
+            final_cluster_csv.extend(gene_cluster)
+
     motif_log = path.join(output_folder, "motif.log")
     with open(motif_log, "w") as f:
-        f.write("\n".join(new_seqs))
+        f.write("\n".join(final_seqs))
+        
+    cluster_csv = path.join(output_folder, "motif_cluster.csv")
+    if final_cluster_csv:
+        with open(cluster_csv, "w") as csv_fp:
+            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,min_id,max_id,cluster_coverage,nodes_in_cluster\n")
+            csv_fp.write("\n".join(final_cluster_csv))
 
     del head_to_seq_source
 
