@@ -411,12 +411,6 @@ def main(args: Namespace) -> bool:
         for k, v in most_common:
             fp.write(f"{k},{v}\n")
 
-    if args.top_ref_max == -1:
-        raw_top_ref = {k for k, _ in sorted(most_common, reverse=True, key=lambda x: x[1])}
-    else:
-        raw_top_ref = {k for k, _ in sorted(most_common, reverse=True, key=lambda x: x[1])[:args.top_ref_max]}
-
-
     # DOING VARIANT FILTER
     present_genes = {target_to_taxon[target][0] for target in df["target"].unique()}
     valid_variants = get_valid_variants(df, gfm, target_to_taxon, present_genes)
