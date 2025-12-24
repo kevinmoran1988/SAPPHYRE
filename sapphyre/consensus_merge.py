@@ -717,24 +717,27 @@ def do_folder(input_folder, args):
     gene_to_cluster_coords = defaultdict(list)
     log_distances = []
     this_cluster_csv = []
-    if args.debug:
-        log_output = []
-        for gene, log, clusters, cluster_csv in logs:
-            if log:
-                log_output.extend(log)
-            if cluster_csv:
-                this_cluster_csv.extend(cluster_csv)
-            gene_to_cluster_coords[gene].extend(clusters)
-        write_fasta(path.join(input_folder, "merge",  "move_log.fa"), log_output)
-    else:
-        for gene, _, clusters, _ in logs:
-            gene_to_cluster_coords[gene].extend(clusters)
+    log_output = []
+
+    for gene, log, clusters, cluster_csv in logs:
+        gene_to_cluster_coords[gene].extend(clusters)
+
+        if cluster_csv:
+            this_cluster_csv.extend(cluster_csv)
+
+        if args.debug and log:
+            log_output.extend(log)
 
     csv_log_output = path.join(input_folder, "merge", "merge_cluster.csv")
     if this_cluster_csv:
         with open(csv_log_output, "w") as csv_fp:
-            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,cluster_coverage,nodes_in_cluster\n")
+            csv_fp.write(
+                "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster\n"
+            )
             csv_fp.write("\n".join(this_cluster_csv))
+
+
 
     if args.cluster_log_output is not None:
         for gene_a, gene_b in combinations(gene_to_cluster_coords.keys(), 2):
