@@ -1,177 +1,299 @@
-### Clustering code
-
 from functools import cached_property
 from sapphyre_tools import get_overlap
 
-class cluster_rec:
-    def __init__(self, header, node, start, end, seq_data_coords, strand) -> None:
+
+class ClusterRec:
+    def __init__(self, header, node, seq, start, end, seq_data_coords, strand) -> None:
         self.header = header
         self.node = node
+        self.seq = seq
         self.start = start
         self.end = end
         self.seq_data_coords = seq_data_coords
         self.strand = strand
 
     @cached_property
-    def get_ids(self):
+    def ids(self):
         return node_to_ids(self.node)
 
     def get_first_id(self):
-        return min(self.get_ids)
+        return min(self.ids)
+
 
 def determine_direction(start, end, current_start, current_end, current_direction):
-    this_direction = None
     middle = (start + end) / 2
     current_middle = (current_start + current_end) / 2
 
     if abs(middle - current_middle) < 3:
         return current_direction
 
-    if middle >= current_middle:
-        this_direction = "forward"
-    else:
-        this_direction = "reverse"
-
+    this_direction = "forward" if middle >= current_middle else "reverse"
     if current_direction == "bi" or this_direction == "bi" or this_direction == current_direction:
         return this_direction
     return None
+
 
 def quick_rec(header, frame, seq, start, end):
     node = header.split("|")[3]
     data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
     strand = None if frame is None else "-" if frame < 0 else "+"
-    return cluster_rec(header, node, start, end, data_cols, strand)
+    return ClusterRec(header, node, seq, start, end, data_cols, strand)
+
 
 def node_to_components(node):
-    if "NODE_" in node:
-        node = node.replace("NODE_","")
+    node = node.removeprefix("NODE_")
     return node.split("&&")
 
-def node_to_ids(node):
-    return list(map(lambda x: int(x.split("_")[0]), node_to_components(node)))
 
-def get_min_distance(a: set, b: set) -> int:
-    """Get the minimum distance between two sets."""
+def node_to_ids(node):
+    return [int(x.split("_")[0]) for x in node_to_components(node)]
+
+
+def get_min_distance(a, b) -> int:
+    """Get the minimum absolute distance between any element of a and any element of b."""
     min_distance = float("inf")
     for a_obj in a:
         for b_obj in b:
             distance = abs(a_obj - b_obj)
+            if distance == 0:
+                return 0
             if distance < min_distance:
                 min_distance = distance
     return min_distance
 
 
-def within_distance(a: set, b: set, distance: int) -> bool:
-    """Check if any object from set a is within distance of set b."""
-    for a_obj in a:
-        for b_obj in b:
-            if abs(a_obj - b_obj) <= distance:
-                return True
-    return False
-
-
-def finalize_cluster(cluster_index, current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length, gene, csv_list):
-
+def finalize_cluster(
+    cluster_index,
+    current_cluster,
+    current_indices,
+    ref_coords,
+    clusters,
+    kicks,
+    req_seq_coverage,
+    median_ref_length,
+    gene,
+    csv_list,
+    cluster_coords=None,
+):
+    """
+    Finalize current cluster. If cluster_coords (union of seq_data_coords) is provided,
+    it will be used to avoid recomputing unions.
+    """
     if len(current_cluster) >= 2:
-        cluster_data_cols = set()
-        for rec in current_cluster:
-            cluster_data_cols.update(rec.seq_data_coords)
+        if cluster_coords is None:
+            cluster_data_cols = set()
+            for rec in current_cluster:
+                cluster_data_cols.update(rec.seq_data_coords)
+        else:
+            cluster_data_cols = cluster_coords
+        ambiguous_positions = 0
+        total_positions = len(cluster_data_cols)
 
+        if total_positions:
+            for col in cluster_data_cols:
+                residues = set()
+                support = 0
+
+                for rec in current_cluster:
+                    if col < len(rec.seq):
+                        aa = rec.seq[col]
+                        if aa != "-":
+                            residues.add(aa)
+                            support += 1
+
+                # Only consider ambiguity where we have overlap support (>=2 non-gap residues)
+                if support >= 2 and len(residues) > 1:
+                    ambiguous_positions += 1
+
+            ambiguous_fraction = ambiguous_positions / total_positions
+        else:
+            ambiguous_fraction = 0.0
         cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / median_ref_length
-        clusters.append(({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage))
+        clusters.append(
+            ({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage)
+        )
+
         nodes = sorted({rec.node.removeprefix("NODE_") for rec in current_cluster})
         if csv_list is not None:
-            csv_list.append(f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},{'; '.join(nodes)}")
-        cluster_index += 1
-    elif len(current_cluster) == 1:
-        cluster_rec = current_cluster[0]
-        cluster_coverage = len(cluster_rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
+            csv_list.append(f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},{ambiguous_positions},{ambiguous_fraction},{'; '.join(nodes)}")
 
-        if cluster_coverage > req_seq_coverage:
-            clusters.append(({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage))
-            if csv_list is not None:
-                csv_list.append(f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},{'; '.join(map(str, current_indices))}")
-            cluster_index += 1
-        else:
-            kicks.add(cluster_rec.node)
+        return cluster_index + 1
+
+    # len == 1
+    only_rec = current_cluster[0]
+    cluster_coverage = len(only_rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
+    if cluster_coverage > req_seq_coverage:
+        clusters.append(({only_rec.node}, (min(current_indices), max(current_indices)), cluster_coverage))
+        if csv_list is not None:
+            csv_list.append(f"{gene},{cluster_index},1,{cluster_coverage},0,0.0,{'; '.join(map(str, current_indices))}")
+
+        return cluster_index + 1
+
+    kicks.add(only_rec.node)
     return cluster_index
 
-def cluster_ids(gene, ids, max_id_distance, max_gap, ref_coords, median_ref_length, output_csv = False, req_seq_coverage = 0.5, forced_pairs = {}, high_coverage_seq = 0.66, high_overlap = 0.9):
+
+def cluster_ids(
+    gene,
+    ids,
+    max_id_distance,
+    max_gap,
+    ref_coords,
+    median_ref_length,
+    output_csv=False,
+    req_seq_coverage=0.5,
+    forced_pairs=None,
+    high_coverage_seq=0.66,
+    high_overlap=0.9,
+    fragment_ratio=0.90,
+    conflict_overlap=0.70,
+):
+    """
+    Cluster ids by overlap/direction/id distance rules.
+    Includes contained-fragment filter (alt-splice aware).
+    No 'extension' or anchor logic in this version.
+    """
+    forced_pairs = forced_pairs or {}
+
     clusters = []
     kicks = set()
-    negative_ids = sorted([id for id in ids if id.strand == "-"], key=lambda x: (x.get_first_id(), -x.start))
-    positive_ids = sorted([id for id in ids if id.strand == "+"], key=lambda x: (x.get_first_id(), x.start))
-        
-    csv_data = None
-    if output_csv:
-        csv_data = []
+
+    negative_ids = sorted([x for x in ids if x.strand == "-"], key=lambda x: (x.get_first_id(), -x.start))
+    positive_ids = sorted([x for x in ids if x.strand == "+"], key=lambda x: (x.get_first_id(), x.start))
+
+    csv_data = [] if output_csv else None
     cluster_index = 0
-    
-    for ids in [negative_ids, positive_ids]:
+
+    for strand_ids in (negative_ids, positive_ids):
         current_cluster = None
-        for rec in ids:
+        cluster_coords = None  # union of seq_data_coords for current cluster (maintained incrementally)
+
+        for rec in strand_ids:
             if current_cluster is None:
                 current_cluster = [rec]
-                current_indices = set(rec.get_ids)
+                current_indices = set(rec.ids)
                 current_direction = "reverse" if rec.strand == "-" else "forward"
-            else:
-                passed = False
-                cluster_distance = get_min_distance(current_indices, rec.get_ids)
-                current_rec = current_cluster[-1]
-                if rec.strand == current_cluster[-1].strand:
+                cluster_coords = set(rec.seq_data_coords)
+                continue
 
+            passed = False
+            passed_direction = None
+            current_rec = current_cluster[-1]
+
+            # Forced pairs is a hard override: allows a pass regardless of other heuristics.
+            forced_pair_match = (
+                (current_rec.header in forced_pairs and rec.header == forced_pairs[current_rec.header])
+                or (rec.header in forced_pairs and current_rec.header == forced_pairs[rec.header])
+            )
+
+            # Strand must match for heuristic clustering path
+            if rec.strand == current_rec.strand and not forced_pair_match:
+                # Only compute distance once we know we might need it
+                cluster_distance = get_min_distance(current_indices, rec.ids)
+
+                if cluster_distance <= max_id_distance:
                     seq_coverage = len(rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
                     fail_coverage = False
-                    if seq_coverage >= high_coverage_seq:
-                        cluster_coords = set()
-                        for outer_rec in current_cluster:
-                            cluster_coords.update(outer_rec.seq_data_coords)
+                    if cluster_coords and rec.seq_data_coords:
+                        intersection = cluster_coords.intersection(rec.seq_data_coords)
+                        denom = min(len(cluster_coords), len(rec.seq_data_coords))
+                        overlap_frac = len(intersection) / max(1, denom)
 
-                        seq_cluster_overlap = len(cluster_coords.intersection(rec.seq_data_coords)) / max(len(cluster_coords), len(rec.seq_data_coords))
-                        if seq_cluster_overlap > high_overlap:
+                        if overlap_frac >= conflict_overlap:
                             fail_coverage = True
+                    # High overlap suppression for high coverage sequences
+                    if seq_coverage >= high_coverage_seq:
+                        denom = max(len(cluster_coords), len(rec.seq_data_coords))
+                        if denom:
+                            seq_cluster_overlap = len(cluster_coords.intersection(rec.seq_data_coords)) / denom
+                            if seq_cluster_overlap > high_overlap:
+                                fail_coverage = True
 
-                    if not fail_coverage and cluster_distance <= max_id_distance:
-                        cluster_overlap = get_overlap(rec.start, rec.end, current_rec.start, current_rec.end, -(max_gap)+1)
+                    if not fail_coverage:
+                        cluster_overlap = get_overlap(
+                            rec.start, rec.end,
+                            current_rec.start, current_rec.end,
+                            -(max_gap) + 1
+                        )
 
                         if rec.start == current_rec.start and rec.end == current_rec.end:
                             passed = True
                             passed_direction = current_direction
 
                         elif cluster_overlap:
+                            # ---- Fragment containment filter (alt-splice aware) ----
+                            # If rec is fully contained inside current_rec AND contributes no new AA columns,
+                            # treat it as a fragment only if it is sufficiently shorter than the container.
+                            if rec.start >= current_rec.start and rec.end <= current_rec.end:
+                                cand_len = len(rec.seq_data_coords)
+                                curr_len = len(current_rec.seq_data_coords)
+                                if curr_len > 0:
+                                    ratio = cand_len / curr_len
+                                    no_new_cols = rec.seq_data_coords.issubset(current_rec.seq_data_coords)
+                                    if no_new_cols and ratio < fragment_ratio:
+                                        # reject contained short fragments
+                                        continue
 
                             if "_A" in rec.node or "_B" in rec.node:
-                                passed_direction = current_direction
                                 passed = True
+                                passed_direction = current_direction
                             else:
-                                this_direction = determine_direction(rec.start, rec.end, current_rec.start, current_rec.end, current_direction)
+                                this_direction = determine_direction(
+                                    rec.start, rec.end,
+                                    current_rec.start, current_rec.end,
+                                    current_direction
+                                )
                                 if this_direction:
-                                    passed_direction = this_direction
                                     passed = True
+                                    passed_direction = this_direction
 
-                if (current_rec.header in forced_pairs and rec.header == forced_pairs[current_rec.header] or
-                    rec.header in forced_pairs and current_rec.header == forced_pairs[rec.header]):
-                    passed = True
-                    passed_direction = current_direction
+            # Forced-pairs override
+            if forced_pair_match:
+                passed = True
+                passed_direction = current_direction
 
-                if passed:
-                    current_cluster.append(rec)
-                    current_indices.update(rec.get_ids)
-                    if passed_direction != "bi":
-                        current_direction = passed_direction
-                else:
-                    cluster_index = finalize_cluster(cluster_index, current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length, gene, csv_data)
-                    current_cluster = [rec]
-                    current_indices = set(rec.get_ids)
-                    current_direction = "reverse" if rec.strand == "-" else "forward"
+            if passed:
+                current_cluster.append(rec)
+                current_indices.update(rec.ids)
+                cluster_coords.update(rec.seq_data_coords)
+
+                if passed_direction != "bi":
+                    current_direction = passed_direction
+            else:
+                cluster_index = finalize_cluster(
+                    cluster_index,
+                    current_cluster,
+                    current_indices,
+                    ref_coords,
+                    clusters,
+                    kicks,
+                    req_seq_coverage,
+                    median_ref_length,
+                    gene,
+                    csv_data,
+                    cluster_coords=cluster_coords,
+                )
+
+                current_cluster = [rec]
+                current_indices = set(rec.ids)
+                current_direction = "reverse" if rec.strand == "-" else "forward"
+                cluster_coords = set(rec.seq_data_coords)
 
         if current_cluster:
-            cluster_index = finalize_cluster(cluster_index, current_cluster, current_indices, ref_coords, clusters, kicks, req_seq_coverage, median_ref_length, gene, csv_data)
-
-    
+            cluster_index = finalize_cluster(
+                cluster_index,
+                current_cluster,
+                current_indices,
+                ref_coords,
+                clusters,
+                kicks,
+                req_seq_coverage,
+                median_ref_length,
+                gene,
+                csv_data,
+                cluster_coords=cluster_coords,
+            )
 
     if output_csv:
         return clusters, kicks, csv_data
     return clusters, kicks, None
-
-###
