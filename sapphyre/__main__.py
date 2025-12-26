@@ -202,7 +202,7 @@ def diamond_args(par):
         "-tmax",
         "--top-ref-max",
         type=int,
-        default=10,
+        default=5,
         help="How many references are retained. We recommend lowering this number if you have a broadly sampled reference set with few closely related species. {DEFAULT: 10}",
     )
     par.add_argument(
@@ -1390,17 +1390,26 @@ def subcmd_cross_contam(subparser):
     parser.add_argument('-n', '--names', default=None, help="Path to the Excel/CSV file containing the subfamily names. If file provided does not exist, a template will be created.", type=str)
     parser.add_argument('-w', '--whitelist', type=str, default=None, help="Path to whitelist file. All taxaid in this file will be excluded from kick logic and forced to pass")
     parser.add_argument("-smr", "--skip_merge_rerun", action="store_true", help="Skip rerunning merge")
+    parser.add_argument("--global_check", action="store_true", help="Run one BLAST check per gene across all input folders.")
     parser.set_defaults(func=cross_contam, formathelp=parser.format_help)
 
 def cross_contam(args):
     from .tools import crosscontam
 
-    if not crosscontam.main(args):
+    # Decide which mode to run
+    if args.global_check:
+        ok = crosscontam.global_main(args)
+    else:
+        ok = crosscontam.main(args)  # current per-folder behavior
+
+    if not ok:
         print()
         print(args.formathelp())
+        return
 
     if args.skip_merge_rerun:
         return
+
     print("Triggering Merge.")
     from . import merge
     if not merge.main(args):
