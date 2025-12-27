@@ -186,7 +186,7 @@ def stopcodon(aa_content: list, nt_content: list, is_gfm: bool) -> tuple:
     return aa_out, nt_out
 
 
-def rename_taxon(aa_content: list, nt_content: list, taxa_to_taxon: dict, ids_for_gfm: dict, root_taxa: str, prefix: str, suffix: str) -> tuple:
+def rename_taxon(aa_content: list, nt_content: list, generating_names: bool, taxa_to_taxon: dict, ids_for_gfm: dict, root_taxa: str, prefix: str, suffix: str) -> tuple:
     new_aa_content = []
     new_nt_content = []
     aa_candidates = []
@@ -211,12 +211,17 @@ def rename_taxon(aa_content: list, nt_content: list, taxa_to_taxon: dict, ids_fo
             aa_components = aa_header.split("|")
             nt_components = nt_header.split("|")
             taxa = aa_components[2]
-            if taxa not in taxa_to_taxon:
-                print(
-                    f"Error: Taxa ID, {taxa}, not found in names csv file",
-                )
+            
+            if generating_names:
+                taxon = taxa_to_taxon.setdefault(taxa, taxa)
+            else:
+                if taxa not in taxa_to_taxon:
+                    print(
+                        f"Error: Taxa ID, {taxa}, not found in names csv file",
+                    )
 
-            taxon = taxa_to_taxon[taxa]
+                taxon = taxa_to_taxon[taxa]
+                
             if ids_for_gfm is not None:
                 id, isoform = ids_for_gfm.get(aa_header, ('ERROR', False))
                 add_isoform = f"_Isoform{isoform}" if isoform else ""
@@ -314,10 +319,11 @@ def clean_gene(gene_config: GeneConfig):
     if gene_config.stopcodon:
         aa_content, nt_content = stopcodon(aa_content, nt_content, gene_config.is_gfm)
 
-    if gene_config.rename and not gene_config.generating_names:
+    if gene_config.rename:
         aa_content, nt_content = rename_taxon(
             aa_content,
             nt_content,
+            gene_config.generating_names,
             gene_config.taxa_to_taxon,
             gene_config.id_for_rename,
             gene_config.root_taxa,
@@ -371,7 +377,7 @@ def clean_gene(gene_config: GeneConfig):
     candidate_count = 0
 
     if not gene_config.target or gene_config.gene in gene_config.target:
-        if gene_config.count_taxa or gene_config.generating_names:
+        if gene_config.count_taxa:
             taxon_count, gene_taxon_to_taxa, gene_taxa_present = taxon_present(
                 aa_content
             )
@@ -434,7 +440,7 @@ def clean_gene(gene_config: GeneConfig):
         aa_path = str(off_target_aa.joinpath(gene_config.aa_file.name))
         nt_path = str(off_target_nt.joinpath(gene_config.nt_file.name))
 
-    if gene_config.rename and not gene_config.generating_names:
+    if gene_config.rename:
         aa_content = taxon_only(aa_content)
         nt_content = taxon_only(nt_content)
 
@@ -637,7 +643,7 @@ def process_folder(args, input_path):
 
     if generate_names or warn_blank:
         printv(
-            "No/Blank Names.csv file found. Will continue and use ID for name. Edit names.csv to provide alternate names.\nWARNING: Rename and Taxa Count will not run.",
+            "No/Blank Names.csv file found. Will continue and use ID for name. Edit names.csv to provide alternate names.",
             args.verbose, 0
         )
 
