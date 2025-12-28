@@ -646,6 +646,7 @@ def do_folder(input_folder, args):
 
     gff_consecutive_genes = defaultdict(dict)
     expected_gff_path = path.join(input_folder, "coords", args.orthoset+"_coords.gff")
+    gff_data = {}
     if alternative_gene_finding_mode:
         current_group_index = 0
         current_gene = ""
@@ -662,6 +663,12 @@ def do_folder(input_folder, args):
                     # Extract Name (group ID) and Parent (gene)
                     name = attributes.split("Name=")[1].split(";")[0]
                     gene = attributes.split("Parent=")[1].split(";")[0]
+                    
+                    parent = fields[0]
+                    start = fields[3]
+                    end = fields[4]
+                    
+                    gff_data[name] = parent, int(start), int(end)
 
                     # Detect gene change
                     if gene != current_gene:
@@ -701,7 +708,7 @@ def do_folder(input_folder, args):
 
         logs = iter_queue(results_queue)
     else:
-        for aa_gene in listdir(aa_gene_input):
+        for aa_gene in listdir(aa_gene_input):            
             nt_gene = make_nt(aa_gene)
 
             gene_name = aa_gene.split(".")[0]
@@ -733,9 +740,29 @@ def do_folder(input_folder, args):
         with open(csv_log_output, "w") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster\n"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,genome,cluster_gff_start,cluster_gff_end\n"
             )
-            csv_fp.write("\n".join(this_cluster_csv))
+            for line in this_cluster_csv:
+                as_fields = line.split(",")
+                nodes = as_fields[-1].split("; ")
+                
+                lowest_start = None
+                highest_end = None
+                this_parent = None
+                
+                for node in nodes:
+                    gff_parent, gff_start, gff_end = gff_data[node]
+                    if this_parent is None:
+                        this_parent = gff_parent
+                        
+                    if lowest_start is None or gff_start < lowest_start:
+                        lowest_start = gff_start
+                        
+                    if highest_end is None or gff_end > highest_end:
+                        highest_end = gff_end
+                
+                
+                csv_fp.write(line + f",{this_parent},{lowest_start},{highest_end}\n")
 
 
 

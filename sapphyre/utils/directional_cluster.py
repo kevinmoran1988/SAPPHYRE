@@ -113,7 +113,7 @@ def finalize_cluster(
             ({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage)
         )
 
-        nodes = sorted({rec.node.removeprefix("NODE_") for rec in current_cluster})
+        nodes = sorted({rec.header.split("|")[3].removeprefix("NODE_") for rec in current_cluster})
         if csv_list is not None:
             csv_list.append(f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},{ambiguous_positions},{ambiguous_fraction},{'; '.join(nodes)}")
 
@@ -124,8 +124,10 @@ def finalize_cluster(
     cluster_coverage = len(only_rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
     if cluster_coverage > req_seq_coverage:
         clusters.append(({only_rec.node}, (min(current_indices), max(current_indices)), cluster_coverage))
+        
+        nodes = sorted({rec.header.split("|")[3].removeprefix("NODE_") for rec in current_cluster})
         if csv_list is not None:
-            csv_list.append(f"{gene},{cluster_index},1,{cluster_coverage},0,0.0,{'; '.join(map(str, current_indices))}")
+            csv_list.append(f"{gene},{cluster_index},1,{cluster_coverage},0,0.0,{'; '.join(nodes)}")
 
         return cluster_index + 1
 
