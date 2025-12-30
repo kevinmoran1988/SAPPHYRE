@@ -259,7 +259,7 @@ def main(args: Namespace) -> bool:
         print("Gene finding mode is enabled. Skipping top reference filters.")
         args.genome_score_filter = 0.0
         if gfm == "exonfinder" or gfm == "multi":
-            args.top_ref_max = -1
+            args.top_ref_max = 200
             args.top_ref_min = -1
 
     json_encoder = json.Encoder()
