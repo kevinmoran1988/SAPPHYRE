@@ -647,18 +647,22 @@ def do_folder(input_folder, args):
     gff_consecutive_genes = defaultdict(dict)
     expected_gff_path = path.join(input_folder, "coords", args.orthoset+"_coords.gff")
     gff_data = {}
+    gff_parents = {}
     if alternative_gene_finding_mode:
         current_group_index = 0
         current_gene = ""
         if alternative_gene_finding_mode:
             with open(expected_gff_path) as fp:
                 for line in fp:
-                    if line.startswith("#"):
-                        continue
                     fields = line.strip().split("\t")
+                    if line.startswith("#"):
+                        if line.startswith("##sequence-region"):
+                            gff_parents[fields[1]] = line
+                        continue
                     if len(fields) < 9:
                         continue
                     attributes = fields[8]
+                    frame = fields[6]
 
                     # Extract Name (group ID) and Parent (gene)
                     name = attributes.split("Name=")[1].split(";")[0]
@@ -668,7 +672,7 @@ def do_folder(input_folder, args):
                     start = fields[3]
                     end = fields[4]
                     
-                    gff_data[name] = parent, int(start), int(end)
+                    gff_data[name] = parent, int(start), int(end), frame
 
                     # Detect gene change
                     if gene != current_gene:
@@ -736,6 +740,7 @@ def do_folder(input_folder, args):
             log_output.extend(log)
 
     csv_log_output = path.join(input_folder, "merge", "merge_cluster.csv")
+    gff_result = defaultdict(list)
     if this_cluster_csv:
         with open(csv_log_output, "w") as csv_fp:
             csv_fp.write(
@@ -745,13 +750,19 @@ def do_folder(input_folder, args):
             for line in this_cluster_csv:
                 as_fields = line.split(",")
                 nodes = as_fields[-1].split("; ")
+                gene = as_fields[0].split(".")[0]
+                cluster_index = as_fields[1]
+                cluster_name = f"{gene}_clus_{cluster_index}"
                 
                 lowest_start = None
                 highest_end = None
                 this_parent = None
                 
                 for node in nodes:
-                    gff_parent, gff_start, gff_end = gff_data[node]
+                    gff_parent, gff_start, gff_end, gff_frame = gff_data[node]
+                    #CM056169.1	Sapphyre	exon	5255855	5256547	.	+	.	Name=150750;Parent=6TM;Note=2;LargsetNlen=393092;
+                    gff_result[gff_parent].append((gff_start, f"{gff_parent}	Sapphyre	exon	{gff_start}	{gff_end}	.	{gff_frame}	. ID={cluster_name};Name={cluster_name};\n"))
+                    
                     if this_parent is None:
                         this_parent = gff_parent
                         
@@ -763,7 +774,15 @@ def do_folder(input_folder, args):
                 
                 
                 csv_fp.write(line + f",{this_parent},{lowest_start},{highest_end}\n")
-
+                
+    new_gff_output = path.join(input_folder, "merge", "merge_coords.gff")
+    with open(new_gff_output, "w") as gff_fp:
+        gff_fp.write("##gff-version	3\n")
+        for parent, lines in gff_result.items():
+            gff_fp.write(gff_parents[parent])
+            lines.sort(key = lambda x: x[0])
+            gff_fp.writelines(i[1] for i in lines)
+    
 
 
     if args.cluster_log_output is not None:
