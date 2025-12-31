@@ -648,6 +648,7 @@ def do_folder(input_folder, args):
     expected_gff_path = path.join(input_folder, "coords", args.orthoset+"_coords.gff")
     gff_data = {}
     gff_parents = {}
+    gff_result = defaultdict(list)
     if alternative_gene_finding_mode:
         current_group_index = 0
         current_gene = ""
@@ -673,6 +674,7 @@ def do_folder(input_folder, args):
                     end = fields[4]
                     
                     gff_data[name] = parent, int(start), int(end), frame
+                    gff_result[parent].append((int(start), line))
 
                     # Detect gene change
                     if gene != current_gene:
@@ -740,7 +742,6 @@ def do_folder(input_folder, args):
             log_output.extend(log)
 
     csv_log_output = path.join(input_folder, "merge", "merge_cluster.csv")
-    gff_result = defaultdict(list)
     if this_cluster_csv:
         with open(csv_log_output, "w") as csv_fp:
             csv_fp.write(
@@ -760,8 +761,7 @@ def do_folder(input_folder, args):
                 
                 for node in nodes:
                     gff_parent, gff_start, gff_end, gff_frame = gff_data[node]
-                    #CM056169.1	Sapphyre	exon	5255855	5256547	.	+	.	Name=150750;Parent=6TM;Note=2;LargsetNlen=393092;
-                    gff_result[gff_parent].append((gff_start, f"{gff_parent}	Sapphyre	exon	{gff_start}	{gff_end}	.	{gff_frame}	. ID={cluster_name};Name={cluster_name};\n"))
+                    gff_result[gff_parent].append((gff_start, f"{gff_parent}	Sapphyre	gene	{gff_start}	{gff_end}	.	{gff_frame}	. ID={cluster_name};Name={cluster_name};\n"))
                     
                     if this_parent is None:
                         this_parent = gff_parent
