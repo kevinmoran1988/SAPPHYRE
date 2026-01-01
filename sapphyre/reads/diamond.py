@@ -448,8 +448,8 @@ def main(args: Namespace) -> bool:
     arguments = []
     most_common_lookup = dict(most_common)
     for gene in present_genes:
-        arguments.append(
-            (args.compress, gfm, ortho_path, suffix, most_common_lookup, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.top_ref_min, args.top_ref_max, args.top_ref_limit, args.align_method)
+        arguments.append( #TODO get rid of the set here
+            (set(), args.compress, gfm, ortho_path, suffix, most_common_lookup, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.top_ref_min, args.top_ref_max, args.top_ref_limit, args.align_method)
         )
 
     # Delete any existing files that are not in the present genes

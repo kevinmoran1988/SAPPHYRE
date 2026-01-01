@@ -1214,6 +1214,7 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
     Grabs alls sequences in a fasta file and inserts them into a subset.
     """
     subset = Sequence_Set("subset")
+    exclusive_refs = set()
     for raw_file in file_paths:
         nt_seqs = {}
         if nt_input:
@@ -1314,6 +1315,8 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                 #Assuming ID {JSON}
                 cleaned_data = re.sub(r'(".*?")', lambda m: m.group(1).replace("'", ""), data).replace("'", '"').replace('""', '"')
                 data = json.decode(cleaned_data)
+                if "exclusive" in data and data["exclusive"] == True:
+                    exclusive_refs.add(header)
                 seq = str(seq_record.seq)
                 taxon = data["organism_name"].replace(" ", "_")
                 if (
@@ -1353,7 +1356,9 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                     )
                 )
         del temp_file
-    return subset
+        
+        
+    return subset, exclusive_refs
 
 
 def main(args):
@@ -1465,12 +1470,13 @@ def main(args):
     raw_input_path = set_path.joinpath("input")
     raw_input_path.mkdir(exist_ok = True)
 
+    exclusive_refs = set()
     gfm = args.gene_finding_mode != "normal"
     for input_file, nt_input in inputs:
         printv(f"Reading files from {input_file}", verbosity)
         if input_file.split(".")[-1] == "fa" and os.path.isfile(input_file):
             printv("Input Detected: Single fasta", verbosity)
-            subset = generate_subset([input_file], kick, args.skip_multi_headers, gfm)
+            subset, exclusive_refs = generate_subset([input_file], kick, args.skip_multi_headers, gfm)
             this_set.absorb(subset)
 
         elif input_file.split(".")[-1] in {
@@ -1549,11 +1555,15 @@ def main(args):
                 f"Generating {processes} subsets containing {per_thread} fasta files each",
                 verbosity,
             )
-            with Pool(processes) as pool:
-                subsets = pool.starmap(generate_subset, distributed_files)
+            if processes == 1:
+                subsets = [generate_subset(*arg) for arg in distributed_files]
+            else:
+                with Pool(processes) as pool:
+                    subsets = pool.starmap(generate_subset, distributed_files)
 
             printv("Merging subsets", verbosity)
-            for subset in subsets:
+            for subset, this_exclusive in subsets:
+                exclusive_refs.update(this_exclusive)
                 this_set.absorb(subset)
 
     printv("Got input!", verbosity)
@@ -1626,6 +1636,8 @@ def main(args):
     )
 
     rocksdb_db.put_bytes("getall:nc_genes", ",".join(list(nc_genes)).encode())
+    
+    rocksdb_db.put_bytes("getall:exclusive_refs", ",".join(list(exclusive_refs)).encode())
 
     if do_diamond:
         rocksdb_db.put_bytes("getall:targetreference", encoder.encode(target_to_taxon))

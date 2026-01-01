@@ -321,6 +321,11 @@ def main(args: Namespace) -> bool:
             "Diamond DB is missing data. Try regenerating your diamond DB using 'Makeref --diamond'."
         )
         return False
+    
+    exclusive_refs = set()
+    exclusive_refs_raw = orthoset_db.get_bytes("getall:exclusive_refs")
+    if exclusive_refs_raw:
+        exclusive_refs = set(exclusive_refs_raw.decode().split(','))
 
     target_to_taxon = json.decode(
         target_to_taxon_raw,
@@ -504,7 +509,7 @@ def main(args: Namespace) -> bool:
     most_common_lookup = dict(most_common)
     for gene in present_genes:
         arguments.append(
-            (args.compress, gfm, ortho_path, suffix, most_common_lookup, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.top_ref_min, args.top_ref_max, args.top_ref_limit, args.align_method)
+            (exclusive_refs, args.compress, gfm, ortho_path, suffix, most_common_lookup, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.top_ref_min, args.top_ref_max, args.top_ref_limit, args.align_method)
         )
 
     # Delete any existing files that are not in the present genes

@@ -131,7 +131,7 @@ def get_valid_variants(df, gfm, target_to_taxon, present_genes):
     return valid_variants
 
 
-def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, top_ref_arg_min, top_ref_arg_max, top_ref_arg_limit, method):
+def top_reference_realign(exclusive_refs, compress, gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, top_ref_arg_min, top_ref_arg_max, top_ref_arg_limit, method):
     out = []
     gene_path = path.join(ortho_path, gene + suffix)
     if not path.exists(gene_path):
@@ -150,6 +150,8 @@ def top_reference_realign(compress, gfm, ortho_path, suffix, most_common_taxon, 
 
     for header, seq in source:
         header = header.split(" ", 1)[0]
+        if header in exclusive_refs:
+            continue
         key = f"{gene}|{header}"
         taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
         if not key in valid_variants and not header in valid_variants:
