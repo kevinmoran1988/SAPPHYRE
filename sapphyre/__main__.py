@@ -1228,6 +1228,7 @@ def subcmd_makeref(sp):
 
 def makeref(argsobj):
     from . import makeref
+    print(vars(argsobj))
 
     if not makeref.main(argsobj):
         print()
@@ -1270,6 +1271,59 @@ def wrap_final(argsobj):
             print(argsobj.formathelp())
 
 
+def subcmd_iterate(subparsers):
+    parser = subparsers.add_parser(
+        "iterate",
+        help="A tool to convert a dataset into a refset for reprocessing.",
+    )
+    parser.add_argument("INPUT", type=str)
+    parser.add_argument(
+        "-out",
+        "--output",
+        default="iterate",
+        type=str
+    )
+    parser.add_argument(
+        "-fhm",
+        "--filter_hmm_misses",
+        action="store_true",
+        default=False
+    )
+    parser.add_argument(
+        "-re",
+        "--read_existing",
+        action="store_true",
+        default=False
+    )
+    parser.add_argument(
+        "-mds",
+        "--minimum_domain_score",
+        type=float,
+        default=0.0
+    )
+    parser.add_argument(
+        "-mfs",
+        "--minimum_full_score",
+        type=float,
+        default=0.0
+    )
+    parser.add_argument(
+        "-mev",
+        "--max_evalue",
+        type=float,
+        default=float("inf")
+    )
+    parser.set_defaults(func=run_iterate, formathelp=parser.format_help)
+
+
+def run_iterate(args):
+    from . import iterate
+
+    if not iterate.main(args):
+        print()
+        print(args.formathelp())
+
+    
 def subcmd_auto(subparsers):
     par = subparsers.add_parser(
         "auto",
@@ -1626,6 +1680,9 @@ def main():
 
     # Final wrapper
     subcmd_wrap_final(subparsers)
+    
+    # Iterate
+    subcmd_iterate(subparsers)
 
     # Auto
     subcmd_auto(subparsers)
