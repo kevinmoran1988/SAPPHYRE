@@ -15,7 +15,7 @@ from sapphyre_tools import bio_revcomp
 from Bio import BiopythonWarning
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv, get_temp_dir, iter_queue
-from ..utils.common import get_node_to_seq
+from ..utils.common import get_node_to_seq, get_orthoset
 from ..utils.hmmsearch_utils import *
 from ..utils.directional_cluster import determine_direction
 from .diamond import ReporterHit as Hit
@@ -540,7 +540,7 @@ def main(args):
 
     aln_ref_location = path.join(input_folder, "top")
     if not path.exists(aln_ref_location):
-        orthoset_path = path.join(args.orthoset_input, args.orthoset)
+        orthoset_path = get_orthoset(args.orthoset_input, args.orthoset, input_folder)
         aln_ref_location = None
         for ortho_path in ["final", "cleaned", "trimmed", "aln"]:
             if path.exists(path.join(orthoset_path, ortho_path)):

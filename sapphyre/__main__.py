@@ -19,7 +19,7 @@ from wrap_rocks import RocksDB
 
 from . import rocky
 from .utils.core import printv
-from .utils.common import is_genome_by_flag
+from .utils.common import get_orthoset, is_genome_by_flag
 
 def iterate_args_per_input(args):
     base = {k: v for k, v in vars(args).items() if k not in {"func", "formathelp", "INPUT", "is_genome"}}
@@ -346,12 +346,19 @@ def reporter(args):
     from .genomic import reporter as genome_reporter
     from .reads import reporter as reads_reporter
 
-    rocky.create_pointer(
-        "rocks_orthoset_db",
-        os.path.join(args.orthoset_input, args.orthoset, "rocksdb"),
-    )
-
+    current_orthoset = ""
     for this_reporter_args, is_genome in iterate_args_per_input(args):
+        orthoset_path = get_orthoset(args.orthoset_input, args.orthoset, this_reporter_args.INPUT)
+
+        if orthoset_path != current_orthoset:
+            if rocky.get_pointer("rocks_orthoset_db"):
+                rocky.close_pointer("rocks_orthoset_db")
+                
+            rocky.create_pointer(
+                "rocks_orthoset_db",
+                os.path.join(orthoset_path, "rocksdb"),
+            )
+            
         if is_genome:
             if not genome_reporter.main(this_reporter_args):
                 print(args.formathelp())
@@ -359,7 +366,8 @@ def reporter(args):
             if not reads_reporter.main(this_reporter_args):
                 print(args.formathelp())
 
-    rocky.close_pointer("rocks_orthoset_db")
+    if rocky.get_pointer("rocks_orthoset_db"):
+        rocky.close_pointer("rocks_orthoset_db")
 
 def subcmd_outlier(subparsers):
     par = subparsers.add_parser(

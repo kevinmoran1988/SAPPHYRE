@@ -14,6 +14,7 @@ from msgspec import Struct, json
 from pandas import DataFrame, read_csv
 from sapphyre_tools import bio_revcomp, get_overlap
 
+from ..utils.common import get_orthoset
 from wrap_rocks import RocksDB
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import printv, get_temp_dir
@@ -267,6 +268,8 @@ def main(args: Namespace) -> bool:
     time_keeper = TimeKeeper(KeeperMode.DIRECT)
     orthoset = args.orthoset
     orthosets_dir = args.orthoset_input
+    
+    orthoset_path = get_orthoset(orthosets_dir, orthoset, input_path)
 
     sensitivity = args.sensitivity.lower()
     top_amount = args.top
@@ -283,10 +286,9 @@ def main(args: Namespace) -> bool:
     post_threads = args.processes if args.processes < THREAD_CAP else THREAD_CAP
     if post_threads > 1:
         pool = Pool(post_threads)
-    orthoset_db_path = path.join(orthosets_dir, orthoset, "rocksdb")
+    orthoset_db_path = path.join(orthoset_path, "rocksdb")
     diamond_db_path = path.join(
-        orthosets_dir,
-        orthoset,
+        orthoset_path,
         "diamond",
         orthoset + ".dmnd",
     )
@@ -480,11 +482,11 @@ def main(args: Namespace) -> bool:
         args.verbose,
     )
 
-    orthoset_raw_path = path.join(orthosets_dir, orthoset, "raw")
-    orthoset_aln_path = path.join(orthosets_dir, orthoset, "aln")
-    orthoset_trimmed_path = path.join(orthosets_dir, orthoset, "trimmed")
-    orthoset_clean_path = path.join(orthosets_dir, orthoset, "cleaned")
-    orthoset_final_path = path.join(orthosets_dir, orthoset, "final")
+    orthoset_raw_path = path.join(orthoset_path, "raw")
+    orthoset_aln_path = path.join(orthoset_path, "aln")
+    orthoset_trimmed_path = path.join(orthoset_path, "trimmed")
+    orthoset_clean_path = path.join(orthoset_path, "cleaned")
+    orthoset_final_path = path.join(orthoset_path, "final")
     top_path = path.join(input_path, "top")
 
     if args.regen_top and path.exists(top_path):

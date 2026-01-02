@@ -3,7 +3,7 @@ from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
 from shutil import rmtree
-from ..utils.common import delete_empty_columns
+from ..utils.common import delete_empty_columns, get_orthoset
 from xxhash import xxh3_64
 from ..utils.core import get_temp_dir, iter_queue, printv
 from ..utils.parsers import parse_fasta, write_fasta
@@ -229,6 +229,7 @@ def main(args, is_genome, is_second_run):
 
     orthoset_input = args.orthoset_input
     chosen_orthoset = args.orthoset
+    orthoset_path = get_orthoset(orthoset_input, chosen_orthoset, input_folder)
     base = path.basename(input_folder)
 
     printv(f"Processing: {base}", args.verbose, 0)
@@ -242,7 +243,7 @@ def main(args, is_genome, is_second_run):
         reference_input = path.join(top_path, "{}.aln.fa")
     else:
         for source, template in orthoset_ref_sources:
-            ref_path = path.join(orthoset_input, chosen_orthoset, source)
+            ref_path = path.join(orthoset_path, source)
             if path.exists(ref_path):
                 reference_input = path.join(ref_path, template)
                 break

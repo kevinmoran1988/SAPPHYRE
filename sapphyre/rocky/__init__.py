@@ -17,5 +17,9 @@ def get_rock(key):
     global rockdb_pointers
     return rockdb_pointers[key]
 
+def get_pointer(key):
+    global rockdb_pointers
+    return key in rockdb_pointers
+
 
 rockdb_pointers = {}

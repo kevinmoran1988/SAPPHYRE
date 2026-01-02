@@ -21,7 +21,7 @@ from sapphyre_tools import (
     join_with_exclusions,
     blosum62_distance,
 )
-from .utils.common import is_genome_by_flag
+from .utils.common import get_orthoset, is_genome_by_flag
 from wrap_rocks import RocksDB
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
@@ -1452,9 +1452,24 @@ class Flexcull:
         return log, culled_references, codon_log
 
 
-def do_folder(folder, args: MainArgs, non_coding_gene: set):
+def do_folder(folder, args: MainArgs):
     folder_time = TimeKeeper(KeeperMode.DIRECT)
     printv(f"Processing: {folder}", args.verbose, 0)
+    
+    orthoset = args.orthoset
+    orthosets_dir = args.orthoset_input
+    
+    orthoset_path = get_orthoset(orthosets_dir, orthoset, folder)
+    
+    orthoset_db_path = path.join(orthoset_path, "rocksdb")
+    orthoset_db = RocksDB(orthoset_db_path, read_only=True)
+    orthoset_non_coding_genes = orthoset_db.get("get:nc_genes")
+    non_coding_gene = (
+        set(orthoset_non_coding_genes.split(","))
+        if orthoset_non_coding_genes
+        else set()
+    )
+    
     if args.gene_finding_mode in {"map", "mapmulti"}:
         aa_path = path.join(folder, "coverage", "pass", "aa")
         nt_path = path.join(folder, "coverage", "pass", "nt")
@@ -1583,19 +1598,9 @@ def main(args):
     if not all(path.exists(i) for i in args.INPUT):
         printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
         return False
-    orthoset = args.orthoset
-    orthosets_dir = args.orthoset_input
-    orthoset_db_path = path.join(orthosets_dir, orthoset, "rocksdb")
-    orthoset_db = RocksDB(orthoset_db_path, read_only=True)
-    orthoset_non_coding_genes = orthoset_db.get("get:nc_genes")
-    orthoset_non_coding_genes = (
-        set(orthoset_non_coding_genes.split(","))
-        if orthoset_non_coding_genes
-        else set()
-    )
-
+    
     for folder in args.INPUT:
-        do_folder(folder, args, orthoset_non_coding_genes)
+        do_folder(folder, args)
     if len(args.INPUT) > 1 or not args.verbose:
         printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)
     return True

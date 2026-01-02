@@ -4,6 +4,8 @@ import os
 from glob import glob
 import gc
 
+from .utils.common import get_orthoset
+
 from . import rocky
 from .__main__ import (
     iterate_args_per_input,
@@ -172,20 +174,28 @@ def main(args):
                 from .genomic import reporter as genome_reporter
                 from .reads import reporter as reads_reporter
 
-                rocky.create_pointer(
-                    "rocks_orthoset_db",
-                    os.path.join(this_args.orthoset_input, this_args.orthoset, "rocksdb"),
-                )
-
+                current_orthoset = ""
                 for this_reporter_args, is_genome in iterate_args_per_input(this_args):
+                    orthoset_path = get_orthoset(args.orthoset_input, args.orthoset, this_reporter_args.INPUT)
+
+                    if orthoset_path != current_orthoset:
+                        if rocky.get_pointer("rocks_orthoset_db"):
+                            rocky.close_pointer("rocks_orthoset_db")
+                        
+                        rocky.create_pointer(
+                            "rocks_orthoset_db",
+                            os.path.join(orthoset_path, "rocksdb"),
+                        )
+                                                
                     if is_genome:
                         if not genome_reporter.main(this_reporter_args):
-                            print(this_args.formathelp())
+                            print(args.formathelp())
                     else:
                         if not reads_reporter.main(this_reporter_args):
-                            print(this_args.formathelp())
+                            print(args.formathelp())
 
-                rocky.close_pointer("rocks_orthoset_db")
+                if rocky.get_pointer("rocks_orthoset_db"):
+                    rocky.close_pointer("rocks_orthoset_db")
                 gc.collect()
             elif script == "align":
                 from .aligner import main

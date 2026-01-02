@@ -88,3 +88,17 @@ def delete_empty_columns(records):
     # Create a list of the filtered sequences
     return [(header, "".join([seq[i] for i in keep_indices])) for header, seq in records]
 
+
+def get_orthoset(orthoset_input, orthoset, input_dir = None):
+    if orthoset_input == "iterate" and input_dir:
+        this_index = 1
+        for folder in os.listdir(input_dir):
+            if folder.startswith("iteration") and os.path.exists(os.path.join(input_dir, folder, "iterate", orthoset)):
+                this_index = max(int(folder.lstrip("iteration")) + 1, this_index)
+        
+        if orthoset_input == "iterate" and this_index != 1:
+            orthoset_input = os.path.join(input_dir, f"iteration{this_index - 1}", "iterate")
+        else:
+            orthoset_input = "orthosets"
+        
+    return os.path.join(orthoset_input, orthoset)
