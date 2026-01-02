@@ -152,6 +152,17 @@ def main(args):
                 
     print("Grabbing existing orthoset")
     # Rename and temp ref
+    # # Copy folder to iteration 1
+    this_index = 1
+    for folder in os.listdir(args.INPUT):
+        if folder.startswith("iteration") and os.path.exists(os.path.join(args.INPUT, folder, "iterate", args.orthoset)):
+            this_index = max(int(folder.lstrip("iteration")) + 1, this_index)
+    
+    print("Creating iteration",this_index)
+    if args.orthoset_input == "iterate" and this_index != 1:
+        args.orthoset_input = os.path.join(args.INPUT, f"iteration{this_index - 1}", "iterate")
+    else:
+        args.orthoset_input = "orthosets"
     orthoset_raw_path = os.path.join(args.orthoset_input, args.orthoset, "raw")
     
     if not os.path.exists(orthoset_raw_path):
@@ -161,14 +172,7 @@ def main(args):
     
     if os.path.exists(new_orthoset_input):
         rmtree(new_orthoset_input)
-    os.makedirs(new_orthoset_input)
-    
-    # # Copy folder to iteration 1
-    this_index = 1
-    for folder in os.listdir(args.INPUT):
-        if folder.startswith("iteration"):
-            this_index = max(int(folder.lstrip("iteration")) + 1, this_index)
-
+    os.makedirs(new_orthoset_input, exist_ok=True)
     
     print("Creating new genes...")
     
@@ -199,6 +203,9 @@ def main(args):
                 data = {"organism_name": organism_name, "exclusive": exclusive, "pub_og_id": new_gene_name}
                 data_str = json.dumps(data)
                 new_header = f'{new_gene_name}_{organism_name} '+ data_str
+                
+            if "'" in new_header:
+                input("WOT")
                 
             current_headers.add(organism_name)
             new_sequences.append((new_header, seq))
@@ -256,7 +263,7 @@ def main(args):
     makeref.main(argparse.Namespace(**makeref_args))
     
     new_folder = os.path.join(args.INPUT, f"iteration{this_index}")
-    os.makedirs(new_folder)
+    os.makedirs(new_folder, exist_ok=True)
 
     for item in os.listdir(args.INPUT):
         item_path = os.path.join(args.INPUT, item)
