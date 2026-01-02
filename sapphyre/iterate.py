@@ -176,7 +176,7 @@ def main(args):
         gene_path = os.path.join(orthoset_raw_path, gene)
         shutil.copy(gene_path, os.path.join(new_orthoset_input, gene))
         raw_gene = gene.split('.')[0]
-        new_gene_name = f"iteartion{this_index}_{raw_gene}"
+        new_gene_name = f"iteration{this_index}_{raw_gene}"
 
         new_sequences = []
         current_headers = set()
