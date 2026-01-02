@@ -15,7 +15,7 @@ from isal import igzip as isal_gzip
 import wrap_rocks
 import xxhash
 from Bio import SeqIO
-from msgspec import json
+from msgspec import DecodeError, json
 from sapphyre_tools import constrained_distance, find_index_pair, get_overlap, blosum62_distance
 import numpy as np
 import pyfamsa
@@ -1314,7 +1314,11 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                     header = f"{header}_{this_counter[header]}"
                 #Assuming ID {JSON}
                 cleaned_data = re.sub(r'(".*?")', lambda m: m.group(1).replace("'", ""), data).replace("'", '"').replace('""', '"')
-                data = json.decode(cleaned_data)
+                try:
+                    data = json.decode(cleaned_data)
+                except DecodeError:
+                    print(f"FATAL: Failed to load {seq_record.description} in\n{raw_file} due to invalid json data or malformed header.")
+                    exit(1)
                 if "exclusive" in data and data["exclusive"] == True:
                     exclusive_refs.add(header)
                 seq = str(seq_record.seq)
