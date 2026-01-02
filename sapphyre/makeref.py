@@ -1,3 +1,4 @@
+from json import dumps
 import re
 import os
 import sqlite3
@@ -1313,11 +1314,11 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                     this_counter[header] += 1
                     header = f"{header}_{this_counter[header]}"
                 #Assuming ID {JSON}
-                cleaned_data = re.sub(r'(".*?")', lambda m: m.group(1).replace("'", ""), data).replace("'", '"').replace('""', '"')
+                cleaned_data = re.sub(r'(".*?")', lambda m: m.group(1).replace("'", ""), data).replace("'", '"').replace('""', '"').replace("True", "true").replace("False", "false")
                 try:
                     data = json.decode(cleaned_data)
                 except DecodeError:
-                    print(f"FATAL: Failed to load {seq_record.description} in\n{raw_file} due to invalid json data or malformed header.")
+                    print(f"FATAL: Failed to load {seq_record.description} in\n{raw_file} {cleaned_data} due to invalid json data or malformed header.")
                     exit(1)
                 if "exclusive" in data and data["exclusive"] == True:
                     exclusive_refs.add(header)
@@ -1329,10 +1330,11 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                 ):
                     continue
                 gene = data["pub_og_id"].replace(" ", "_")
+                
 
                 subset.add_sequence(
                     Sequence(
-                        f"{header} {data}",
+                        f"{header} {dumps(data)}",
                         header,
                         seq,
                         nt_seqs.get(seq_record.description),
