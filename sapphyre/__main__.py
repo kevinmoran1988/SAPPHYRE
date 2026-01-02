@@ -1344,6 +1344,13 @@ def subcmd_auto(subparsers):
         nargs="+",
     )
     par.add_argument(
+        "-iter",
+        "--iterate",
+        type=int,
+        default=0,
+        help="Iterate on datasets x times for multi GFM.",
+    )
+    par.add_argument(
         "-w",
         "--whitelist",
         type=str,

@@ -226,7 +226,7 @@ def main(args):
     
     makeref_args = {
         "compress": args.compress,
-        "gene_finding_mode": args.gene_finding_mode,
+        "gene_finding_mode": "normal",
         "table": args.table,
         "verbose": args.verbose,
         "debug": args.debug,

@@ -1330,7 +1330,6 @@ def generate_subset(file_paths, taxon_to_kick: set, skip_multi_headers, gfm, nt_
                 ):
                     continue
                 gene = data["pub_og_id"].replace(" ", "_")
-                
 
                 subset.add_sequence(
                     Sequence(

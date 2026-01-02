@@ -19,7 +19,7 @@ from .__main__ import (
     hmmsearch_args
 )
 from .utils.timekeeper import KeeperMode, TimeKeeper
-
+from . import iterate
 
 def get_args(arg_function):
     parser = argparse.ArgumentParser()
@@ -65,171 +65,207 @@ def main(args):
     global_args.pop("config")
     global_args.pop("start")
 
-    scripts = list(config.keys())
+    scripts = list(config.keys()) + ["iteration"]
     if start_script.lower() not in scripts:
         options = ", ".join(scripts)
         print(
             f"{start_script} is not a valid start script. Please choose from: ({options})",
         )
         return False
-    scripts = scripts[scripts.index(start_script.lower()) :]
+    
 
     time = TimeKeeper(KeeperMode.DIRECT)
-    for script in scripts:
-        if gfm == "map" and (script == "merge" or script == "flexcull"):
-            continue
-        elif gfm == "prokka" and (script == "outlier" or script == "flexcull"):
-            continue
-        elif gfm in {"multi", "exonfinder"} and script == "flexcull":
-            if gfm == "exonfinder":
-                break
-            continue
-        elif gfm in {"mapmulti", "mapreads"} and script == "hmmsearch":
-            continue
-        sargs = config.get(script, {})
-        if script != "motif":
-            print(f"\nExecuting: {script.title()}")
-        this_args = global_args.copy()
-        this_args.update(sargs)
-
-        if args.overwrite:
-            if 'overwrite' in this_args:
-                this_args['overwrite'] = True
-
-        if args.purge:
-            if 'purge' in this_args:
-                this_args['purge'] = True
-
-        if args.required_coverage_percent:
-            if 'required_coverage_percent' in this_args:
-                this_args['required_coverage_percent'] = args.required_coverage_percent
-
-        if args.merge_log:
-            if 'cluster_log_output' in this_args:
-                this_args['cluster_log_output'] = args.merge_log
-
-        if args.aligner_threads:
-            if 'aligner_threads' in this_args:
-                this_args['aligner_threads'] = args.aligner_threads
-
-        if args.blacklist:
-            if 'blacklist' in this_args:
-                this_args['blacklist'] = args.blacklist
-
-        if args.whitelist:
-            if 'whitelist' in this_args:
-                this_args['whitelist'] = args.whitelist
-                
-        if args.input_type:
-            if 'input_type' in this_args:
-                this_args['input_type'] = args.input_type
-
-        this_args = argparse.Namespace(**this_args)
-        for input_path in this_args.INPUT:
-            if not os.path.isdir(input_path) or not os.path.exists(input_path):
+    
+    iteration_count = 1
+    if args.iterate > 0 and args.gene_finding_mode != "normal":
+        iteration_count = args.iterate
+    
+    for iteration_i in range(iteration_count):
+        
+        scripts = scripts[scripts.index(start_script.lower()) :]
+        
+        for script in scripts:
+            if gfm == "map" and (script == "merge" or script == "flexcull"):
                 continue
+            elif gfm == "prokka" and (script == "outlier" or script == "flexcull"):
+                continue
+            elif gfm in {"multi", "exonfinder"} and script == "flexcull":
+                if gfm == "exonfinder":
+                    break
+                continue
+            elif gfm in {"mapmulti", "mapreads"} and script == "hmmsearch":
+                continue
+            sargs = config.get(script, {})
+            if script != "motif":
+                print(f"\nExecuting: {script.title()}")
+            this_args = global_args.copy()
+            this_args.update(sargs)
 
-            if args.solo:
-                this_args.INPUT = [input_path]
-            elif script == "prepare":
-                this_args.INPUT = input_path
-            else:
-                this_args.INPUT = sorted(
-                    glob(
-                        os.path.join(args.in_folder, *os.path.normpath(input_path).split(os.sep)[1:], "*.fa"),
-                    ),
-                )
+            if args.overwrite:
+                if 'overwrite' in this_args:
+                    this_args['overwrite'] = True
 
-            if script == "prepare":
-                from .utils import prepare
+            if args.purge:
+                if 'purge' in this_args:
+                    this_args['purge'] = True
 
-                if not prepare.main(this_args):
-                    print("Error in Prepare.")
-                gc.collect()
-            elif script == "diamond":
-                from .genomic import diamond as genome_diamond
-                from .reads import diamond as reads_diamond
+            if args.required_coverage_percent:
+                if 'required_coverage_percent' in this_args:
+                    this_args['required_coverage_percent'] = args.required_coverage_percent
 
-                for this_hmm_args, is_genome in iterate_args_per_input(this_args):
-                    if is_genome:
-                        if not genome_diamond.main(this_hmm_args):
+            if args.merge_log:
+                if 'cluster_log_output' in this_args:
+                    this_args['cluster_log_output'] = args.merge_log
+
+            if args.aligner_threads:
+                if 'aligner_threads' in this_args:
+                    this_args['aligner_threads'] = args.aligner_threads
+
+            if args.blacklist:
+                if 'blacklist' in this_args:
+                    this_args['blacklist'] = args.blacklist
+
+            if args.whitelist:
+                if 'whitelist' in this_args:
+                    this_args['whitelist'] = args.whitelist
+                    
+            if args.input_type:
+                if 'input_type' in this_args:
+                    this_args['input_type'] = args.input_type
+
+            this_args = argparse.Namespace(**this_args)
+            for input_path in this_args.INPUT:
+                if not os.path.isdir(input_path) or not os.path.exists(input_path):
+                    continue
+
+                if args.solo:
+                    this_args.INPUT = [input_path]
+                elif script == "prepare":
+                    this_args.INPUT = input_path
+                else:
+                    this_args.INPUT = sorted(
+                        glob(
+                            os.path.join(args.in_folder, *os.path.normpath(input_path).split(os.sep)[1:], "*.fa"),
+                        ),
+                    )
+
+                if script == "prepare":
+                    from .utils import prepare
+
+                    if not prepare.main(this_args):
+                        print("Error in Prepare.")
+                    gc.collect()
+                elif script == "diamond":
+                    from .genomic import diamond as genome_diamond
+                    from .reads import diamond as reads_diamond
+
+                    for this_hmm_args, is_genome in iterate_args_per_input(this_args):
+                        if is_genome:
+                            if not genome_diamond.main(this_hmm_args):
+                                print(this_args.formathelp())
+                        else:
+                            if not reads_diamond.main(this_hmm_args):
+                                print(this_args.formathelp())
+                    gc.collect()
+                elif script == "hmmsearch":
+                    from .genomic import hmmsearch as genome_hmmsearch
+                    from .reads import hmmsearch as reads_hmmsearch
+
+                    for this_hmm_args, is_genome in iterate_args_per_input(this_args):
+                        if is_genome:
+                            if not genome_hmmsearch.main(this_hmm_args):
+                                print(this_args.formathelp())
+                        else:
+                            if not reads_hmmsearch.main(this_hmm_args):
+                                print(this_args.formathelp())
+                    gc.collect()
+                elif script == "reporter":
+                    from .genomic import reporter as genome_reporter
+                    from .reads import reporter as reads_reporter
+
+                    current_orthoset = ""
+                    for this_reporter_args, is_genome in iterate_args_per_input(this_args):
+                        orthoset_path = get_orthoset(args.orthoset_input, args.orthoset, this_reporter_args.INPUT)
+
+                        if orthoset_path != current_orthoset:
+                            if rocky.get_pointer("rocks_orthoset_db"):
+                                rocky.close_pointer("rocks_orthoset_db")
+                            
+                            rocky.create_pointer(
+                                "rocks_orthoset_db",
+                                os.path.join(orthoset_path, "rocksdb"),
+                            )
+                                                    
+                        if is_genome:
+                            if not genome_reporter.main(this_reporter_args):
+                                print(args.formathelp())
+                        else:
+                            if not reads_reporter.main(this_reporter_args):
+                                print(args.formathelp())
+
+                    if rocky.get_pointer("rocks_orthoset_db"):
+                        rocky.close_pointer("rocks_orthoset_db")
+                    gc.collect()
+                elif script == "align":
+                    from .aligner import main
+
+                    for this_align_args, is_genome in iterate_args_per_input(this_args):
+                        if not main(this_align_args, is_genome, False):
                             print(this_args.formathelp())
-                    else:
-                        if not reads_diamond.main(this_hmm_args):
-                            print(this_args.formathelp())
-                gc.collect()
-            elif script == "hmmsearch":
-                from .genomic import hmmsearch as genome_hmmsearch
-                from .reads import hmmsearch as reads_hmmsearch
+                    gc.collect()
+                elif script == "flexcull":
+                    from . import flexcull
 
-                for this_hmm_args, is_genome in iterate_args_per_input(this_args):
-                    if is_genome:
-                        if not genome_hmmsearch.main(this_hmm_args):
-                            print(this_args.formathelp())
-                    else:
-                        if not reads_hmmsearch.main(this_hmm_args):
-                            print(this_args.formathelp())
-                gc.collect()
-            elif script == "reporter":
-                from .genomic import reporter as genome_reporter
-                from .reads import reporter as reads_reporter
+                    if not flexcull.main(this_args):
+                        print("Error in FlexCull.")
+                    gc.collect()
+                # elif script == "motif":
+                #     if args.skip_motif:
+                #         continue
+                #     from . import motif
 
-                current_orthoset = ""
-                for this_reporter_args, is_genome in iterate_args_per_input(this_args):
-                    orthoset_path = get_orthoset(args.orthoset_input, args.orthoset, this_reporter_args.INPUT)
+                #     if not motif.main(this_args):
+                #         print("Error in Motif.")
+                #     gc.collect()
+                elif script == "outlier":
+                    from . import outlier
 
-                    if orthoset_path != current_orthoset:
-                        if rocky.get_pointer("rocks_orthoset_db"):
-                            rocky.close_pointer("rocks_orthoset_db")
-                        
-                        rocky.create_pointer(
-                            "rocks_orthoset_db",
-                            os.path.join(orthoset_path, "rocksdb"),
-                        )
-                                                
-                    if is_genome:
-                        if not genome_reporter.main(this_reporter_args):
-                            print(args.formathelp())
-                    else:
-                        if not reads_reporter.main(this_reporter_args):
-                            print(args.formathelp())
+                    if not outlier.main(this_args):
+                        print("Error in Outlier.")
+                    gc.collect()
+                elif script == "merge":
+                    from . import consensus_merge
 
-                if rocky.get_pointer("rocks_orthoset_db"):
-                    rocky.close_pointer("rocks_orthoset_db")
-                gc.collect()
-            elif script == "align":
-                from .aligner import main
-
-                for this_align_args, is_genome in iterate_args_per_input(this_args):
-                    if not main(this_align_args, is_genome, False):
-                        print(this_args.formathelp())
-                gc.collect()
-            elif script == "flexcull":
-                from . import flexcull
-
-                if not flexcull.main(this_args):
-                    print("Error in FlexCull.")
-                gc.collect()
-            # elif script == "motif":
-            #     if args.skip_motif:
-            #         continue
-            #     from . import motif
-
-            #     if not motif.main(this_args):
-            #         print("Error in Motif.")
-            #     gc.collect()
-            elif script == "outlier":
-                from . import outlier
-
-                if not outlier.main(this_args):
-                    print("Error in Outlier.")
-                gc.collect()
-            elif script == "merge":
-                from . import consensus_merge
-
-                if not consensus_merge.main(this_args):
-                    print("Error in Merge.")
-                gc.collect()
+                    if not consensus_merge.main(this_args):
+                        print("Error in Merge.")
+                    gc.collect()
+                    
+                elif script == "iteration":
+                    if iteration_count > 1 and iteration_i != iteration_count - 1:
+                        start_script = "prepare"
+                        for path in this_args.INPUT:
+                            iteration_args = {
+                                'compress': args.compress,
+                                'gene_finding_mode': args.gene_finding_mode,
+                                'table': args.table,
+                                'verbose': args.verbose,
+                                'debug': args.debug,
+                                'processes': args.processes,
+                                'orthoset_input': 'orthosets',
+                                'orthoset': args.orthoset,
+                                'map_full_sequence': args.map_full_sequence,
+                                'cluster_max_distance': args.cluster_max_distance,
+                                'overlap_length': args.overlap_length,
+                                'INPUT': path,
+                                'output': 'iterate',
+                                'filter_hmm_misses': False,
+                                'read_existing': False,
+                                'minimum_domain_score': 0.0,
+                                'minimum_full_score': 0.0,
+                                'max_evalue': float("inf")}
+                            
+                            iterate.main(argparse.Namespace(**iteration_args))
+            
 
     time = time.differential()
     print(f"Took {time:.2f}s overall.")
