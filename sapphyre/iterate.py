@@ -2,6 +2,7 @@ from collections import defaultdict
 import json
 import os
 import argparse
+import re
 from shutil import rmtree
 import shutil
 from tempfile import NamedTemporaryFile
@@ -147,7 +148,10 @@ def main(args):
                 
                 rank, header, seq = this_seqs[id]
                 final = header+f"|evalue={evalue};full_score={full_score};dom_score={dom_score}"
-                out[gene_name.lower()].append((header, seq, rank))
+                
+                clean_name = re.sub(r"iteration\d_+", '', gene_name.lower())
+                
+                out[clean_name].append((header, seq, rank))
                 gene_out_fp.write(f">{final}\n{seq}\n")
                 
     print("Grabbing existing orthoset")
