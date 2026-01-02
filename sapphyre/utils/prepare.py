@@ -170,11 +170,11 @@ class GenomicProcessor:
                 printv("Failed to parse {} with error:\n\t{}\n".format(fa_file_path, e), self.verbose, 0)
                 return False
             
-        if self.purge:
-            if largest_length < KICK_LEN:
-                os.makedirs(fa_dud_path.parent, exist_ok=True)
-                move(fa_file_path, fa_dud_path)
-                return False 
+        # if self.purge:
+        #     if largest_length < KICK_LEN:
+        #         os.makedirs(fa_dud_path.parent, exist_ok=True)
+        #         move(fa_file_path, fa_dud_path)
+        #         return False 
 
         for_loop = parse_fasta(fa_file_path, True)
         
