@@ -111,21 +111,21 @@ def main(args):
                         
                         os.system(f"hmmsearch --nobias --domtblout {hmm_result} --domT 10.0 {temp_hmm.name} {temp_to_hmm.name} > /dev/null")
                 
-            scores = {}
-            with open(hmm_result) as result_fp:
-                for line in result_fp:
-                    if line.strip() and not line.strip().startswith("#"):
-                        fields = line.split()
-                        id = int(fields[0])
-                        evalue = float(fields[6])
-                        full_score = float(fields[7])
-                        dom_score = float(fields[13])
-                        
-                        if id not in scores:
-                            scores[id] = evalue, full_score, dom_score
-                        else:
-                            if dom_score > scores[id][-1]:
+                scores = {}
+                with open(hmm_result) as result_fp:
+                    for line in result_fp:
+                        if line.strip() and not line.strip().startswith("#"):
+                            fields = line.split()
+                            id = int(fields[0])
+                            evalue = float(fields[6])
+                            full_score = float(fields[7])
+                            dom_score = float(fields[13])
+                            
+                            if id not in scores:
                                 scores[id] = evalue, full_score, dom_score
+                            else:
+                                if dom_score > scores[id][-1]:
+                                    scores[id] = evalue, full_score, dom_score
                         
             for id in this_seqs:
                 evalue, full_score, dom_score = scores.get(id, ("NaN", "NaN", "NaN"))
