@@ -837,7 +837,7 @@ def process_folder(args, input_path):
     MISMATCHES = 2
 
     gene_kicks = Counter()
-    gene_recovered = defaultdict(Counter)
+    gene_recovered = defaultdict(dict)
     gene_cluster_with_codons = Counter()
     taxons_present = set()
 
@@ -874,6 +874,10 @@ def process_folder(args, input_path):
             taxon = header.split("|")[1]
             taxon = taxon.split(prefix)[0] #TODO HANDLE THIS BETTER?
             taxons_present.add(taxon)
+            
+            if taxon not in gene_recovered[gene]:
+                gene_recovered[gene][taxon] = 0
+            
             gene_recovered[gene][taxon] += 1
             if "*" in seq:
                 gene_cluster_with_codons[taxon] += 1
