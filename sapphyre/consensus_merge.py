@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from itertools import combinations
 from multiprocessing import Manager
+import multiprocessing
 from multiprocessing.pool import Pool
 from os import makedirs, path, listdir
 from shutil import rmtree
@@ -22,8 +23,8 @@ from .utils.directional_cluster import cluster_ids, quick_rec
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.core import iter_queue, printv
 from .utils.parsers import parse_fasta, write_fasta
-def get_IUPAC(combination_set):
-    combinations = {
+
+IUPAC_COMBINATIONS = {
         "A":"A",
         "C":"C",
         "G":"G",
@@ -41,7 +42,8 @@ def get_IUPAC(combination_set):
         "ACGT": "N",
     }
 
-    return combinations.get("".join(sorted(c for c in combination_set if c != "-")), "N")
+def get_IUPAC(combination_set):
+    return IUPAC_COMBINATIONS.get("".join(sorted(c for c in combination_set if c != "-")), "N")
 
 
 def make_nt(aa_gene):
@@ -529,24 +531,23 @@ class Consensus_merge:
                     total = sum(node.count for node in group)
 
                     new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{total}"
-                nucleotide_columns = defaultdict(Counter)
+                    
                 min_start = min(node.start for node in group)
                 msa_end = len(group[0].sequence)
-
-                # Step 1: Collect nucleotides (including gaps) for each position
-                for node in group:
-                    for i in range(node.start, node.end):
-                        nucleotide_columns[i][node.sequence[i]] += node.count
+                node_max_end = max(node.end for node in group)
 
                 out_seq = []
 
                 # Step 2: Resolve each nucleotide column consistently, handling gaps appropriately
-                for i in sorted(nucleotide_columns.keys()):
-                    column_counts = nucleotide_columns[i]
-                    total_count = sum(column_counts.values())
-
+                for i in range(min_start, node_max_end):
+                    column_counts = {"A": 0, "C": 0, "G": 0, "T": 0, "-": 0}
+                    total_count = 0
+                    for node in group:
+                        column_counts[node.sequence[i]] += node.count
+                        total_count += node.count
+                        
                     # Determine if gaps are dominant
-                    gap_count = column_counts.get("-", 0)
+                    gap_count = column_counts["-"]
                     if gap_count / total_count > 0.5:
                         out_seq.append("-")
                         continue
@@ -690,7 +691,7 @@ def do_folder(input_folder, args):
         manager = Manager()
         jobs_queue = manager.Queue()
         results_queue = manager.Queue()
-
+        
         for aa_gene in listdir(aa_gene_input):
             nt_gene = make_nt(aa_gene)
 
