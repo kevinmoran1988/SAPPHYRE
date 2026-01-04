@@ -1279,18 +1279,7 @@ def wrap_final(argsobj):
             print(argsobj.formathelp())
 
 
-def subcmd_iterate(subparsers):
-    parser = subparsers.add_parser(
-        "iterate",
-        help="A tool to convert a dataset into a refset for reprocessing.",
-    )
-    parser.add_argument("INPUT", type=str)
-    parser.add_argument(
-        "-out",
-        "--output",
-        default="iterate",
-        type=str
-    )
+def iterate_args(parser):
     parser.add_argument(
         "-fhm",
         "--filter_hmm_misses",
@@ -1321,6 +1310,20 @@ def subcmd_iterate(subparsers):
         type=float,
         default=float("inf")
     )
+    
+
+def subcmd_iterate(subparsers):
+    parser = subparsers.add_parser(
+        "iterate",
+        help="A tool to convert a dataset into a refset for reprocessing.",
+    )
+    parser.add_argument(
+        "INPUT",
+        help="Path to input directory",
+        action="extend",
+        nargs="+",
+    )
+    iterate_args(parser)
     parser.set_defaults(func=run_iterate, formathelp=parser.format_help)
 
 

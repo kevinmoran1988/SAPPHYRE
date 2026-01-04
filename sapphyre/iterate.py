@@ -8,8 +8,11 @@ import shutil
 from tempfile import NamedTemporaryFile
 from isal import igzip
 from distutils.dir_util import copy_tree
+
+from .utils.core import printv
+from .utils.timekeeper import KeeperMode, TimeKeeper
 from . import makeref
-from sapphyre.utils.parsers import parse_fasta
+from .utils.parsers import parse_fasta
 
 def clean(string):
     return string.split("_")[0]
@@ -17,10 +20,11 @@ def clean(string):
 def clean_bytes(bytes_like):
     return bytes_like.split(b"_")[0]
 
-def main(args):
-    print("Processing:", args.INPUT)
+def iterate(folder, args):
+    #TODO Make all printv
+    print("Processing:", folder)
     # Extract and score existing
-    output_folder = os.path.join(args.INPUT, args.output)
+    output_folder = os.path.join(folder, "iterate")
     os.makedirs(output_folder, exist_ok=True)
     
     aa_out = os.path.join(output_folder, "aa")
@@ -36,7 +40,7 @@ def main(args):
     os.makedirs(aa_out, exist_ok=True)
     os.makedirs(hmm_out, exist_ok=True)
     
-    merge_cluster_expected = os.path.join(args.INPUT, "merge", "merge_cluster.csv")
+    merge_cluster_expected = os.path.join(folder, "merge", "merge_cluster.csv")
     
     if not os.path.exists(merge_cluster_expected):
         print("WARNING: Can't find merge cluster was looking at",merge_cluster_expected)
@@ -65,7 +69,7 @@ def main(args):
     print("Generating HMM Scores...")
     for gene, cluster_sets in clusters.items():
         gene_name = gene.split(".")[0]
-        expected_merge_gene = os.path.join(args.INPUT, "merge", "aa", gene)
+        expected_merge_gene = os.path.join(folder, "merge", "aa", gene)
         if not os.path.exists(expected_merge_gene):
             print("Skipping",gene)
             continue
@@ -96,7 +100,7 @@ def main(args):
                     this_seqs[len(this_seqs)] = (rank, this_header.decode()+"|"+rank, this_seq.decode())
         
             if this_seqs:
-                top_path = os.path.join(args.INPUT, "top", gene.replace(".aa",".aln"))
+                top_path = os.path.join(folder, "top", gene.replace(".aa",".aln"))
                 if not os.path.exists(top_path):
                     top_path = top_path.strip(".gz")
                 
@@ -158,13 +162,13 @@ def main(args):
     # Rename and temp ref
     # # Copy folder to iteration 1
     this_index = 1
-    for folder in os.listdir(args.INPUT):
-        if folder.startswith("iteration") and os.path.exists(os.path.join(args.INPUT, folder, "iterate", args.orthoset)):
-            this_index = max(int(folder.lstrip("iteration")) + 1, this_index)
+    for item in os.listdir(folder):
+        if item.startswith("iteration") and os.path.exists(os.path.join(folder, item, "iterate", args.orthoset)):
+            this_index = max(int(item.lstrip("iteration")) + 1, this_index)
     
     print("Creating iteration",this_index)
     if args.orthoset_input == "iterate" and this_index != 1:
-        args.orthoset_input = os.path.join(args.INPUT, f"iteration{this_index - 1}", "iterate")
+        args.orthoset_input = os.path.join(folder, f"iteration{this_index - 1}", "iterate")
     else:
         args.orthoset_input = "orthosets"
     orthoset_raw_path = os.path.join(args.orthoset_input, args.orthoset, "raw")
@@ -266,11 +270,11 @@ def main(args):
    
     makeref.main(argparse.Namespace(**makeref_args))
     
-    new_folder = os.path.join(args.INPUT, f"iteration{this_index}")
+    new_folder = os.path.join(folder, f"iteration{this_index}")
     os.makedirs(new_folder, exist_ok=True)
 
-    for item in os.listdir(args.INPUT):
-        item_path = os.path.join(args.INPUT, item)
+    for item in os.listdir(folder):
+        item_path = os.path.join(folder, item)
         new_path = os.path.join(new_folder, item)
         if not item.startswith("iteration"):
             if os.path.isfile(item_path):
@@ -281,3 +285,14 @@ def main(args):
                 rmtree(item_path)
             
     return True
+
+def main(args):
+    global_time = TimeKeeper(KeeperMode.DIRECT)
+    if not all(os.path.exists(i) for i in args.INPUT):
+        printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
+        return False
+    
+    results = [iterate(folder, args) for folder in args.INPUT]
+
+    printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)
+    return all(results)

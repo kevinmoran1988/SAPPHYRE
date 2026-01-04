@@ -16,7 +16,8 @@ from .__main__ import (
     outlier_args,
     prepare_args,
     reporter_args,
-    hmmsearch_args
+    hmmsearch_args,
+    iterate_args,
 )
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from . import iterate
@@ -44,6 +45,7 @@ def main(args):
         # "motif": get_args(motif_args),
         "outlier": get_args(outlier_args),
         "merge": get_args(merge_args),
+        "iteration": get_args(iterate_args),
     }
 
     config = default_config
@@ -65,7 +67,7 @@ def main(args):
     global_args.pop("config")
     global_args.pop("start")
 
-    scripts = list(config.keys()) + ["iteration"]
+    scripts = list(config.keys())
     if start_script.lower() not in scripts:
         options = ", ".join(scripts)
         print(
@@ -96,7 +98,7 @@ def main(args):
             elif gfm in {"mapmulti", "mapreads"} and script == "hmmsearch":
                 continue
             sargs = config.get(script, {})
-            if script != "motif":
+            if script not in ("motif", "iteration"):
                 print(f"\nExecuting: {script.title()}")
             this_args = global_args.copy()
             this_args.update(sargs)
@@ -242,29 +244,12 @@ def main(args):
                     
                 elif script == "iteration":
                     if iteration_count > 1 and iteration_i != iteration_count - 1:
+                        print("Executing: Iteration")
                         start_script = "prepare"
-                        for path in this_args.INPUT:
-                            iteration_args = {
-                                'compress': args.compress,
-                                'gene_finding_mode': args.gene_finding_mode,
-                                'table': args.table,
-                                'verbose': args.verbose,
-                                'debug': args.debug,
-                                'processes': args.processes,
-                                'orthoset_input': 'orthosets',
-                                'orthoset': args.orthoset,
-                                'map_full_sequence': args.map_full_sequence,
-                                'cluster_max_distance': args.cluster_max_distance,
-                                'overlap_length': args.overlap_length,
-                                'INPUT': path,
-                                'output': 'iterate',
-                                'filter_hmm_misses': False,
-                                'read_existing': False,
-                                'minimum_domain_score': 0.0,
-                                'minimum_full_score': 0.0,
-                                'max_evalue': float("inf")}
-                            
-                            iterate.main(argparse.Namespace(**iteration_args))
+                        this_args.orthoset_input = "orthosets"
+                        
+                        if not iterate.main(this_args):
+                            print("Error in Iterate.")
             
 
     time = time.differential()
