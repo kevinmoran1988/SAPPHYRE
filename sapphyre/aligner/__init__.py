@@ -52,7 +52,7 @@ class Aligner:
         self.table = table
 
     def align_jobs(self, id):
-        if self.candidate_align_method == "Famsa":
+        if self.candidate_align_method == "famsa":
             self.aligner = famsa.FamsaAligner(self.aligner_threads)
         while True:
             queue_entry = self.jobs_queue.get()
@@ -164,7 +164,7 @@ class Aligner:
             if header in target_dict:
                 references.append((target_dict[header], seq))
 
-        if self.candidate_align_method == "Famsa":
+        if self.candidate_align_method == "famsa":
             sequences = candidates + references
             aligned_sequences = self.aligner.align(sequences)
 
@@ -320,7 +320,7 @@ def main(args, is_genome, is_second_run):
 
         cluster_logs = list(iter_queue(results_queue))
     else:
-        if candidate_align_method == "Famsa":
+        if candidate_align_method == "famsa":
             aligner.aligner = famsa.FamsaAligner(aligner_threads)
         cluster_logs = []
         for gene in genes:
