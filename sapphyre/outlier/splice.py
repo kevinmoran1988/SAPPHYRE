@@ -751,6 +751,7 @@ def log_excised_consensus(
                         node.sequence = del_cols(node.sequence, columns_to_remove)
                         node.nt_sequence = del_cols(node.nt_sequence, columns_to_remove, True)
                         node.start, node.end = find_index_pair(node.sequence, "-")
+                        x_positions[node.header].update(set(columns_to_remove))
                 if this_gaps:
                     break
             else:
@@ -776,6 +777,7 @@ def log_excised_consensus(
                         node.sequence = del_cols(node.sequence, columns_to_remove)
                         node.nt_sequence = del_cols(node.nt_sequence, columns_to_remove, True)
                         node.start, node.end = find_index_pair(node.sequence, "-")
+                        x_positions[node.header].update(set(columns_to_remove))
                 if this_gaps:
                     break
             else:
