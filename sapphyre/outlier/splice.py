@@ -287,7 +287,7 @@ def simple_assembly(nodes, min_merge_overlap_percent):
                 overlap_coords=  get_overlap(node.start*3, node.end*3, node_b.start*3, node_b.end*3, 1)
                 if overlap_coords:
                     overlap_amount = overlap_coords[1] - overlap_coords[0]
-                    overlap_percent = overlap_amount / ((node.end - node.start) * 3 )
+                    overlap_percent = overlap_amount / (node.end - node.start)
                     if overlap_percent < min_merge_overlap_percent:
                         continue
 
@@ -728,7 +728,6 @@ def log_excised_consensus(
 
     # Search for slices of the consensus seq with a high ratio of 'X' to total characters
     has_region = True
-    do_trim(aa_nodes, cluster_sets, x_positions, ref_consensus, kicked_headers, excise_trim_consensus, no_dupes)
     had_region = False
     recursion_max = 5 * len(cluster_sets)
     last_region = {}
@@ -761,7 +760,7 @@ def log_excised_consensus(
                     continue
             last_region[cluster_i] = region_start
 
-            if region_start is not None:
+            if region_start:
                 has_region = True
                 had_region = True
                 sequences_in_region = []
@@ -871,6 +870,8 @@ def log_excised_consensus(
                     log_output.append("\n")
         if recursion_max <= 0:
             break
+
+    do_trim(aa_nodes, cluster_sets, x_positions, ref_consensus, kicked_headers, excise_trim_consensus, no_dupes)
 
     if had_region:
         after_data = []
