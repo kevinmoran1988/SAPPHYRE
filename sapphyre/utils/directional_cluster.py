@@ -20,14 +20,21 @@ class ClusterRec:
         return min(self.ids)
 
 
-def determine_direction(start, end, current_start, current_end, current_direction):
-    middle = (start + end) / 2
-    current_middle = (current_start + current_end) / 2
-
-    if abs(middle - current_middle) < 3:
+def determine_direction(start, end, current_start, current_end, current_direction, force_overlap=0.5):
+    overlap_amount = 0
+    this_overlap = get_overlap(start, end, current_start, current_end, 1)
+    if this_overlap is not None:
+        overlap_amount = this_overlap[1] - this_overlap[0]
+        
+    overlap_percent = overlap_amount / max(end-start, current_end-current_start)
+    
+    if overlap_percent > force_overlap:
         return current_direction
 
-    this_direction = "forward" if middle >= current_middle else "reverse"
+    if abs(start - current_start) < 3:
+        return current_direction
+
+    this_direction = "forward" if start >= current_start else "reverse"
     if current_direction == "bi" or this_direction == "bi" or this_direction == current_direction:
         return this_direction
     return None
