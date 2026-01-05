@@ -71,7 +71,7 @@ class CaseInsensitiveArgumentParser(argparse.ArgumentParser):
 
 def subcmd_prepare(subparsers):
     par = subparsers.add_parser(
-        "Prepare",
+        "prepare",
         help="Loads nucleotide sequence files (.fa, .fas, .fasta, .fq, .fastq, *.gz) into a rocksdb database. "
         #"Unique nucleotide sequences stored, with duplicates recorded for later use. "
     )
@@ -279,7 +279,7 @@ def reporter_args(par):
 
 def subcmd_hmmsearch(subparsers):
     par = subparsers.add_parser(
-        "Hmmsearch",
+        "hmmsearch",
         help="Uses HMMER to scores Diamond hits against a HMM produced from top references.",
     )
     par.add_argument(
@@ -503,7 +503,7 @@ def outlier(argsobj):
 
 def subcmd_Merge(subparsers):
     par = subparsers.add_parser(
-        "Merge",
+        "merge",
         help="Generates contigs from overlapping reads using a candidate consensus.",
     )
     par.add_argument(
@@ -600,7 +600,7 @@ def subcmd_Combine(subparsers):
         "Initial Multi-taxa MSA Construction: Merges AA and NT data files across "
         "multiple taxa into a single AA and NT pair per gene."
     )
-    par = subparsers.add_parser("Combine", help=dsc, description=dsc)
+    par = subparsers.add_parser("combine", help=dsc, description=dsc)
     par.add_argument("INPUT", help="Paths of directories.", action="extend", nargs="+")
     combine_args(par)
     par.set_defaults(func=Combine, formathelp=par.format_help)
@@ -711,7 +711,7 @@ def align(args):
 
 def subcmd_flexcull(subparsers):
     par = subparsers.add_parser(
-        "FlexCull",
+        "flexcull",
         help="Adaptive trimming algorithm that trims the start and end of "
         "candidate reads.",
     )
@@ -793,7 +793,7 @@ def flexcull_args(par):
 
 def subcmd_motif(subparsers):
     par = subparsers.add_parser(
-        "Motif",
+        "motif",
         help="Searches for motifs in the input sequences.",
     )
     par.add_argument(
@@ -857,7 +857,7 @@ def finalize(args):
 
 def subcmd_finalize(subparsers):
     par = subparsers.add_parser(
-        "Finalize",
+        "finalize",
         help="Contains a handful of useful functions to finalize a dataset and prepare it for analysis. "
         #"Kick taxa: Exclude taxa listed in the --kick_file txt file. "
         #"Kick columns: Removes columns where there is greater than or equal to "
@@ -1040,7 +1040,7 @@ def download(argsobj):
 
 
 def subcmd_archive(sp):
-    par = sp.add_parser("Archive", help="Recursive archiver/unarchiver")  # TODO add me
+    par = sp.add_parser("archive", help="Recursive archiver/unarchiver")  # TODO add me
     par.add_argument(
         "INPUT",
         help="Path to input directory.",
@@ -1080,7 +1080,7 @@ def archive(argsobj):
 
 
 def subcmd_makeref(sp):
-    par = sp.add_parser("Makeref", help="Reference set generation tool.")  # TODO add me
+    par = sp.add_parser("makeref", help="Reference set generation tool.")  # TODO add me
     par.add_argument(
         "INPUT",
         type=str,
