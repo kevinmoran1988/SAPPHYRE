@@ -384,30 +384,6 @@ def get_coverage(aa_seqs, ref_avg_len):
 
     return data_cols / ref_avg_len
 
-
-def cluster(cluster_raw, cluster_threshold):
-    clusters = []
-
-    current_cluster = []
-    for child_index, child_full in cluster_raw:
-        if not current_cluster:
-            current_cluster.append(child_full)
-            current_index = child_index
-        else:
-            if child_index - current_index <= cluster_threshold:
-                current_cluster.append(child_full)
-                current_index = child_index
-            else:
-                clusters.append(current_cluster)
-                current_cluster = [child_full]
-                current_index = child_index
-
-    if current_cluster:
-        clusters.append(current_cluster)
-
-    return clusters
-
-
 def calculate_split(node_a: str, node_b: str, overlapping_coords: tuple, ref_consensus: dict) -> int:
     """Iterates over each position in the overlap range of sequence A and sequence B and
     creates a frankenstein sequence of sequence A + Sequence B joined at each
@@ -750,15 +726,6 @@ def log_excised_consensus(
         nt_seq = raw_sequences[node.header]
         node.nt_sequence = nt_seq
 
-    true_cluster_raw = []
-
-    for header in raw_sequences:
-        true_cluster_raw.append((int(header.split("|")[3].split("&&")[0].split("_")[1]), header))
-
-    true_cluster_raw.sort(key = lambda x: x[0])
-    before_true_clusters = cluster(true_cluster_raw, true_cluster_threshold)
-
-
     # Search for slices of the consensus seq with a high ratio of 'X' to total characters
     has_region = True
     had_region = False
@@ -819,69 +786,59 @@ def log_excised_consensus(
                 cluster_resolve_failed = True
                 nodes_in_region = None
 
-                tagged_in_region = [(int(node.header.split("|")[3].split("&&")[0].split("_")[1]), node) for node in sequences_in_region]
-                tagged_in_region.sort(key=lambda x: x[0])
-                clusters = cluster(tagged_in_region, true_cluster_threshold)
-
                 log_output.append(f">{gene}_ambig_{region_start}:{region_end}\n{consensus_seq}")
+                
+                aa_subset.sort(key = lambda node: node.start)
+                for (_, prev_node), (i, node) in combinations(enumerate(aa_subset), 2):
+                    overlapping_coords = get_overlap(node.start, node.end, prev_node.start, prev_node.end, 1)
+                    if overlapping_coords:
+                        kmer = node.sequence[overlapping_coords[0]:overlapping_coords[1]]
+                        prev_kmer = prev_node.sequence[overlapping_coords[0]:overlapping_coords[1]]
 
-                for clust in clusters:
-                    if len(clust) <= 1:
-                        continue
+                        if is_same_kmer(kmer, prev_kmer):
+                            continue
 
-                    clust.sort(key = lambda node: node.start)
-                    for (_, prev_node), (i, node) in combinations(enumerate(clust), 2):
-                        overlapping_coords = get_overlap(node.start, node.end, prev_node.start, prev_node.end, 1)
-                        if overlapping_coords:
-                            kmer = node.sequence[overlapping_coords[0]:overlapping_coords[1]]
-                            prev_kmer = prev_node.sequence[overlapping_coords[0]:overlapping_coords[1]]
+                        splice_index = calculate_split(prev_node, node, overlapping_coords, ref_consensus)
+                        prev_positions = set()
+                        node_positions = set()
 
-                            if is_same_kmer(kmer, prev_kmer):
+                        consecutive_match = True
+                        for x in range(splice_index - 1, node.start - 1, -1):
+                            if consecutive_match and node.sequence[x] == prev_node.sequence[x]:
                                 continue
 
-                            splice_index = calculate_split(prev_node, node, overlapping_coords, ref_consensus)
-                            prev_positions = set()
-                            node_positions = set()
+                            consecutive_match = False
+                            node_positions.add(x)
 
-                            consecutive_match = True
-                            for x in range(splice_index - 1, node.start - 1, -1):
-                                if consecutive_match and node.sequence[x] == prev_node.sequence[x]:
-                                    continue
+                        for x in range(splice_index, prev_node.end):
+                            prev_positions.add(x)
 
-                                consecutive_match = False
-                                node_positions.add(x)
+                        log_output.append(f">{prev_node.header} vs {node.header}")
+                        log_output.append(f"Split at {splice_index}")
 
-                            for x in range(splice_index, prev_node.end):
-                                prev_positions.add(x)
+                        prev_node.sequence = del_cols(prev_node.sequence, prev_positions)
+                        node.sequence = del_cols(node.sequence, node_positions)
 
-                            log_output.append(f">{prev_node.header} vs {node.header}")
-                            log_output.append(f"Split at {splice_index}")
+                        cluster_resolve_failed = False
 
-                            prev_node.sequence = del_cols(prev_node.sequence, prev_positions)
-                            node.sequence = del_cols(node.sequence, node_positions)
-
-                            cluster_resolve_failed = False
-
-                            if len(prev_node.sequence) - prev_node.sequence.count("-") < 15:
-                                log_output.append(f"Kicking {prev_node.header} due to < 15 bp after splice")
-                                kicked_headers.add(prev_node.header)
+                        if len(prev_node.sequence) - prev_node.sequence.count("-") < 15:
+                            log_output.append(f"Kicking {prev_node.header} due to < 15 bp after splice")
+                            kicked_headers.add(prev_node.header)
 
 
-                            if len(node.sequence) - node.sequence.count("-") < 15:
-                                log_output.append(f"Kicking {node.header} due to < 15 bp after splice")
-                                kicked_headers.add(node.header)
+                        if len(node.sequence) - node.sequence.count("-") < 15:
+                            log_output.append(f"Kicking {node.header} due to < 15 bp after splice")
+                            kicked_headers.add(node.header)
 
-                            # if either_kicked:
-                            #     break
 
-                            prev_node.nt_sequence = del_cols(prev_node.nt_sequence, prev_positions, True)
-                            node.nt_sequence = del_cols(node.nt_sequence, node_positions, True)
+                        prev_node.nt_sequence = del_cols(prev_node.nt_sequence, prev_positions, True)
+                        node.nt_sequence = del_cols(node.nt_sequence, node_positions, True)
 
-                            node.start, node.end = find_index_pair(node.sequence, "-")
-                            prev_node.start, prev_node.end = find_index_pair(prev_node.sequence, "-")
+                        node.start, node.end = find_index_pair(node.sequence, "-")
+                        prev_node.start, prev_node.end = find_index_pair(prev_node.sequence, "-")
 
-                            x_positions[node.header].update(node_positions)
-                            x_positions[prev_node.header].update(prev_positions)
+                        x_positions[node.header].update(node_positions)
+                        x_positions[prev_node.header].update(prev_positions)
 
                 if cluster_resolve_failed:
                     sequences_in_region = copy.deepcopy(sequences_in_region)
@@ -924,56 +881,56 @@ def log_excised_consensus(
             after_data.append((node.header.split("|")[3].split("&&")[0].split("_")[1], node.header))
 
         after_data.sort(key = lambda x: x[0])
-        after_true_clusters = []
+        # after_true_clusters = []
 
-        current_cluster = []
-        for child_index, child_full in true_cluster_raw:
-            if not current_cluster:
-                current_cluster.append(child_full)
-                current_index = child_index
-            else:
-                if child_index - current_index <= true_cluster_threshold:
-                    current_cluster.append(child_full)
-                    current_index = child_index
-                else:
-                    after_true_clusters.append(current_cluster)
-                    current_cluster = [child_full]
-                    current_index = child_index
+        # current_cluster = []
+        # for child_index, child_full in true_cluster_raw:
+        #     if not current_cluster:
+        #         current_cluster.append(child_full)
+        #         current_index = child_index
+        #     else:
+        #         if child_index - current_index <= true_cluster_threshold:
+        #             current_cluster.append(child_full)
+        #             current_index = child_index
+        #         else:
+        #             after_true_clusters.append(current_cluster)
+        #             current_cluster = [child_full]
+        #             current_index = child_index
 
-        if current_cluster:
-            after_true_clusters.append(current_cluster)
+        # if current_cluster:
+        #     after_true_clusters.append(current_cluster)
 
-        after_true_cluster = set(max(after_true_clusters, key=len))
-        matches = []
-        for i, before_cluster in enumerate(before_true_clusters):
-            matches.append((len(after_true_cluster.intersection(set(before_cluster))) / len(before_cluster), i))
-        matches.sort(key=lambda x: x[0], reverse= True)
+        # after_true_cluster = set(max(after_true_clusters, key=len))
+        # matches = []
+        # for i, before_cluster in enumerate(before_true_clusters):
+        #     matches.append((len(after_true_cluster.intersection(set(before_cluster))) / len(before_cluster), i))
+        # matches.sort(key=lambda x: x[0], reverse= True)
 
-        best_match = max(matches, key=lambda x: x[0])[1]
-        this_rescues = [f"Rescued in gene: {gene}"]
-        for header in before_true_clusters[best_match]:
-            if header in kicked_headers:
+        # best_match = max(matches, key=lambda x: x[0])[1]
+        # this_rescues = [f"Rescued in gene: {gene}"]
+        # for header in before_true_clusters[best_match]:
+        #     if header in kicked_headers:
 
-                node = head_to_node[header]
+        #         node = head_to_node[header]
 
-                if not node.nt_sequence:
-                    continue
+        #         if not node.nt_sequence:
+        #             continue
 
-                if len(node.nt_sequence) - node.nt_sequence.count("-") < 15:
-                    continue
+        #         if len(node.nt_sequence) - node.nt_sequence.count("-") < 15:
+        #             continue
 
-                this_sequence = node.sequence
-                start, end = find_index_pair(this_sequence, "-")
-                matching_char = 0
-                for i, let in enumerate(this_sequence[start: end], start):
-                    if let in ref_consensus[i]:
-                        matching_char += 1
+        #         this_sequence = node.sequence
+        #         start, end = find_index_pair(this_sequence, "-")
+        #         matching_char = 0
+        #         for i, let in enumerate(this_sequence[start: end], start):
+        #             if let in ref_consensus[i]:
+        #                 matching_char += 1
 
-                if matching_char / (end - start) < excise_rescue_match:
-                    continue
+        #         if matching_char / (end - start) < excise_rescue_match:
+        #             continue
 
-                kicked_headers.remove(header)
-                this_rescues.append(header)
+        #         kicked_headers.remove(header)
+        #         this_rescues.append(header)
     aa_output = [(header, del_cols(seq, x_positions[header])) for header, seq in raw_aa if header not in kicked_headers]
 
     aa_has_candidate = False
