@@ -728,9 +728,9 @@ def log_excised_consensus(
 
     # Slice long tails
     # TODO optimise
-    bp_before_gap_threshold = 3
+    bp_before_gap_threshold = 5
     min_gap_size = 30
-    min_ref_has_data = 0.5
+    min_ref_has_data = 0.33
     
     for node in aa_nodes:
         # Trim left
@@ -740,10 +740,6 @@ def log_excised_consensus(
         for i in range(node.start, node.end):
             if node.sequence[i] != "-":
                 this_non_gap_threshold += 1
-                
-                if this_non_gap_threshold > bp_before_gap_threshold:
-                    break
-                
                 if this_gaps >= min_gap_size:
                     gap_data_percent = this_gap_with_ref_data / this_gaps
                     if gap_data_percent >= min_ref_has_data:
@@ -752,7 +748,8 @@ def log_excised_consensus(
                         node.nt_sequence = del_cols(node.nt_sequence, columns_to_remove, True)
                         node.start, node.end = find_index_pair(node.sequence, "-")
                         x_positions[node.header].update(set(columns_to_remove))
-                if this_gaps:
+                        
+                if this_non_gap_threshold > bp_before_gap_threshold:
                     break
             else:
                 this_gaps += 1
@@ -766,10 +763,6 @@ def log_excised_consensus(
         for i in range(node.end - 1, node.start, -1):
             if node.sequence[i] != "-":
                 this_non_gap_threshold += 1
-                
-                if this_non_gap_threshold > bp_before_gap_threshold:
-                    break
-                
                 if this_gaps >= min_gap_size:
                     gap_data_percent = this_gap_with_ref_data / this_gaps
                     if gap_data_percent > min_ref_has_data:
@@ -778,7 +771,7 @@ def log_excised_consensus(
                         node.nt_sequence = del_cols(node.nt_sequence, columns_to_remove, True)
                         node.start, node.end = find_index_pair(node.sequence, "-")
                         x_positions[node.header].update(set(columns_to_remove))
-                if this_gaps:
+                if this_non_gap_threshold > bp_before_gap_threshold:
                     break
             else:
                 this_gaps += 1
