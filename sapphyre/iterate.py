@@ -182,7 +182,7 @@ def iterate(folder, args):
                                 continue
                         
                         rank, header, seq = this_seqs[id]
-                        final = header+f"|evalue={evalue};full_score={full_score};dom_score={dom_score}"
+                        final = re.sub(r"iteration\d_+", '', header)+f"|evalue={evalue};full_score={full_score};dom_score={dom_score}"
                         
                         out[final] = seq, rank
                         temp_fp.write(f">{final}\n{seq}\n")
