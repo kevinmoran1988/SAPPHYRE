@@ -45,7 +45,7 @@ def main(args):
         # "motif": get_args(motif_args),
         "outlier": get_args(outlier_args),
         "merge": get_args(merge_args),
-        "iteration": get_args(iterate_args),
+        "iterate": get_args(iterate_args),
     }
 
     config = default_config
@@ -68,6 +68,7 @@ def main(args):
     global_args.pop("start")
 
     scripts = list(config.keys())
+    print(scripts)
     if start_script.lower() not in scripts:
         options = ", ".join(scripts)
         print(
@@ -84,9 +85,9 @@ def main(args):
     
     for iteration_i in range(iteration_count):
         
-        scripts = scripts[scripts.index(start_script.lower()) :]
+        scripts_to_run = scripts[scripts.index(start_script.lower()) :]
         
-        for script in scripts:
+        for script in scripts_to_run:
             if gfm == "map" and (script == "merge" or script == "flexcull"):
                 continue
             elif gfm == "prokka" and (script == "outlier" or script == "flexcull"):
@@ -98,7 +99,7 @@ def main(args):
             elif gfm in {"mapmulti", "mapreads"} and script == "hmmsearch":
                 continue
             sargs = config.get(script, {})
-            if script not in ("motif", "iteration"):
+            if script not in ("motif", "iterate"):
                 print(f"\nExecuting: {script.title()}")
             this_args = global_args.copy()
             this_args.update(sargs)
@@ -245,7 +246,7 @@ def main(args):
                         print("Error in Merge.")
                     gc.collect()
                     
-                elif script == "iteration":
+                elif script == "iterate":
                     if iteration_count > 1 and iteration_i != iteration_count - 1:
                         print("Executing: Iteration")
                         start_script = "prepare"

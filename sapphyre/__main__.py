@@ -1414,8 +1414,8 @@ def subcmd_auto(subparsers):
         "-s",
         "--start",
         type=str,
-        default="Prepare",
-        help="Module to start from. {DEFAULT: Prepare}",
+        default="prepare",
+        help="Module to start from. {DEFAULT: prepare}",
     )
     par.add_argument(
         "--solo",
