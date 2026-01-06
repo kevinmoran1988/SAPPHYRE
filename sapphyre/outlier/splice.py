@@ -363,16 +363,41 @@ def indices_that_resolve(nodes, sequences_out_of_region, merge_percent):
 
 
 def del_cols(sequence, columns, nt=False):
+    """
+    Mask (do not remove) specified columns.
+    - AA mode: replace selected indices with '-'
+    - NT mode: replace selected codons with '---'
+    Keeps sequence length unchanged (required by downstream consensus code).
+    """
+    if not columns:
+        return sequence
+
+    # Ensure we don't iterate duplicates and we have fast membership
+    cols = columns if isinstance(columns, (set, frozenset)) else set(columns)
+
     if nt:
-        seq = [sequence[i: i+3] for i in range(0, len(sequence), 3)]
-        for i in columns:
-            seq[i] = "---"
-        return "".join(seq)
+        # Treat sequence as codons
+        n_codons = len(sequence) // 3
+        # Defensive: ignore columns outside range
+        cols = [i for i in cols if 0 <= i < n_codons]
+        if not cols:
+            return sequence
+
+        codons = [sequence[i:i+3] for i in range(0, len(sequence), 3)]
+        for i in cols:
+            codons[i] = "---"
+        return "".join(codons)
+
+    # AA mode
+    n = len(sequence)
+    cols = [i for i in cols if 0 <= i < n]
+    if not cols:
+        return sequence
+
     seq = list(sequence)
-    for i in columns:
+    for i in cols:
         seq[i] = "-"
     return "".join(seq)
-
 
 def get_coverage(aa_seqs, ref_avg_len):
     data_cols = 0
@@ -384,38 +409,73 @@ def get_coverage(aa_seqs, ref_avg_len):
 
     return data_cols / ref_avg_len
 
-def calculate_split(node_a: str, node_b: str, overlapping_coords: tuple, ref_consensus: dict) -> int:
-    """Iterates over each position in the overlap range of sequence A and sequence B and
-    creates a frankenstein sequence of sequence A + Sequence B joined at each
-    position in the overlap.
-
-    Final split position = pos in overlap with the highest score.
-
-    Score is determined by the amount of characters that are the same between each
-    position in the frankenstein sequence and the comparison sequence.
+def calculate_split(node_a, node_b, overlapping_coords: tuple, ref_consensus: dict) -> int:
+    """
+    O(L) version of calculate_split using prefix sums.
+    Preserves existing scoring rules and tie-breaking behavior.
     """
     overlap_start, overlap_end = overlapping_coords
+    L = overlap_end - overlap_start  # note: end is exclusive in the original slicing logic
 
+    # Edge cases
+    if L <= 0:
+        return overlap_start
+
+    # Precompute per-position contribution if we choose node_a at position x
+    # and if we choose node_b at position x
+    contrib_a = [0] * L
+    contrib_b = [0] * L
+
+    seq_a = node_a.sequence
+    seq_b = node_b.sequence
+
+    # Build contrib arrays across [overlap_start .. overlap_end-1]
+    for j, x in enumerate(range(overlap_start, overlap_end)):
+        ra = ref_consensus[x]
+        la = seq_a[x]
+        lb = seq_b[x]
+
+        # A contribution
+        if la in ra:
+            score = ra.count(la)
+        else:
+            score = -1
+        if la == "-":
+            score -= 1
+        contrib_a[j] = score
+
+        # B contribution
+        if lb in ra:
+            score = ra.count(lb)
+        else:
+            score = -1
+        if lb == "-":
+            score -= 1
+        contrib_b[j] = score
+
+    # Prefix sums
+    pref_a = [0] * (L + 1)
+    pref_b = [0] * (L + 1)
+    for i in range(L):
+        pref_a[i + 1] = pref_a[i] + contrib_a[i]
+        pref_b[i + 1] = pref_b[i] + contrib_b[i]
+
+    total_b = pref_b[L]
+
+    # Scan splice positions
     highest_score = -1
     highest_scoring_pos = overlap_start
 
+    # IMPORTANT: we keep tie-breaking behavior (>= picks later position)
+    # In original code i ranged overlap_start..overlap_end inclusive,
+    # but the slicing uses overlap_end as exclusive, so the effective boundary
+    # range is overlap_start..overlap_end.
     for i in range(overlap_start, overlap_end + 1):
-        prev_kmer = node_a.sequence[overlap_start:i]
-        next_kmer = node_b.sequence[i:overlap_end]
+        j = i - overlap_start  # boundary index in [0..L]
+        score = pref_a[j] + (total_b - pref_b[j])
 
-        window = prev_kmer + next_kmer
-
-        this_window_score = 0
-        for x, let in enumerate(window, overlap_start):
-            if let in ref_consensus[x]:
-                this_window_score += ref_consensus[x].count(let)
-            else:
-                this_window_score -= 1
-            if let == "-":
-                this_window_score -= 1
-
-        if this_window_score >= highest_score:
-            highest_score = this_window_score
+        if score >= highest_score:
+            highest_score = score
             highest_scoring_pos = i
 
     return highest_scoring_pos
