@@ -326,16 +326,16 @@ def iterate(folder, args):
     new_folder = os.path.join(folder, f"iteration{this_index}")
     os.makedirs(new_folder, exist_ok=True)
 
-    # for item in os.listdir(folder):
-    #     item_path = os.path.join(folder, item)
-    #     new_path = os.path.join(new_folder, item)
-    #     if not item.startswith("iteration"):
-    #         if os.path.isfile(item_path):
-    #             shutil.copy(item_path, new_path)
-    #             os.remove(item_path)
-    #         else:
-    #             shutil.copytree(item_path, new_path)
-    #             rmtree(item_path)
+    for item in os.listdir(folder):
+        item_path = os.path.join(folder, item)
+        new_path = os.path.join(new_folder, item)
+        if not item.startswith("iteration"):
+            if os.path.isfile(item_path):
+                shutil.copy(item_path, new_path)
+                os.remove(item_path)
+            else:
+                shutil.copytree(item_path, new_path)
+                rmtree(item_path)
             
     return True
 
