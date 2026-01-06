@@ -182,7 +182,7 @@ def iterate(folder, args):
                                 continue
                         
                         rank, header, seq = this_seqs[id]
-                        final = re.sub(r"iteration\d_+", '', header)+f"|evalue={evalue};full_score={full_score};dom_score={dom_score}"
+                        final = re.sub(r"iteration\d+_", '', header)+f"|evalue={evalue};full_score={full_score};dom_score={dom_score}"
                         
                         out[final] = seq, rank
                         temp_fp.write(f">{final}\n{seq}\n")
@@ -204,7 +204,8 @@ def iterate(folder, args):
         for gene in clusters.keys():
             groups = group_balanced_mix(clusters[gene].values())
             for i, group in enumerate(groups):
-                group_name = gene+f"_group{i}"
+                base_gene = re.sub(r"(_group\d+)+$", "", gene)
+                group_name = base_gene + f"_group{i}"
                 output_gene = os.path.join(aa_out, group_name+".fa")
                 with open(output_gene, "w") as gene_fp:
                     for header in group:
