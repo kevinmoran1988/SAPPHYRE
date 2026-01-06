@@ -1,3 +1,4 @@
+import bisect
 from collections import defaultdict
 import json
 import os
@@ -19,6 +20,31 @@ def clean(string):
 
 def clean_bytes(bytes_like):
     return bytes_like.split(b"_")[0]
+
+def group_balanced_mix(clusters, target=200):
+    # 1. Sort Largest to Smallest to ensure 'Big Rocks' are distributed first
+    sorted_clusters = sorted(clusters, key=len, reverse=True)
+    
+    groups = [[]]
+    tracker = [(0, 0)] 
+    
+    for cluster in sorted_clusters:
+        c_len = len(cluster)
+        
+        smallest_size, group_idx = tracker.pop(0)
+        
+        if smallest_size < target:
+            groups[group_idx].extend(cluster)
+            new_size = smallest_size + c_len
+            bisect.insort(tracker, (new_size, group_idx))
+        else:
+            bisect.insort(tracker, (smallest_size, group_idx))
+
+            new_group_idx = len(groups)
+            groups.append(cluster)
+            bisect.insort(tracker, (c_len, new_group_idx))
+
+    return groups
 
 def iterate(folder, args):
     #TODO Make all printv
@@ -68,6 +94,7 @@ def iterate(folder, args):
             clusters[gene][nodes_in_cluster.encode()] = rank
               
     out = defaultdict(list)
+    seq_groups = defaultdict(list)
     print("Generating HMM Scores...")
     with NamedTemporaryFile() as temp_to_diamond, NamedTemporaryFile() as temp_db_path, open(temp_to_diamond.name, "w") as temp_fp:
         for gene, cluster_sets in clusters.items():
@@ -76,7 +103,6 @@ def iterate(folder, args):
             if not os.path.exists(expected_merge_gene):
                 print("Skipping",gene)
                 continue
-            output_gene = os.path.join(aa_out, gene_name+'.fa')
             
             if gene.endswith(".gz"):
                 func = igzip.open
@@ -135,7 +161,7 @@ def iterate(folder, args):
                                 if dom_score > scores[id][-1]:
                                     scores[id] = evalue, full_score, dom_score
                            
-                with open(output_gene, "w") as gene_out_fp:
+                
                     for id in this_seqs:
                         evalue, full_score, dom_score = scores.get(id, ("NaN", "NaN", "NaN"))
                         
@@ -158,14 +184,34 @@ def iterate(folder, args):
                         rank, header, seq = this_seqs[id]
                         final = header+f"|evalue={evalue};full_score={full_score};dom_score={dom_score}"
                         
-                        clean_name = re.sub(r"iteration\d_+", '', gene_name.lower())
-                        
-                        out[clean_name].append((header, seq, rank))
-                        gene_out_fp.write(f">{final}\n{seq}\n")
+                        out[final] = seq, rank
                         temp_fp.write(f">{final}\n{seq}\n")
             
         os.system(f"diamond makedb --in {temp_to_diamond.name} -d {temp_db_path.name}")
-        os.system(f"diamond cluster --db {temp_db_path.name} --approx-id 50 --member-cover 80 --out {diamond_cluster_path} --threads {args.processes}")
+        os.system(f"diamond cluster --db {temp_db_path.name} --approx-id 30 --member-cover 70 --out {diamond_cluster_path} --threads {args.processes}")
+                
+        clusters = defaultdict(lambda: defaultdict(list))
+        with open(diamond_cluster_path) as fp:
+            for line in fp:
+                line = line.strip()
+                if not line:
+                    continue
+                
+                fields = line.split("\t")
+                gene = fields[0].split("|")[0]
+                clusters[gene][fields[0]].append(fields[1])
+        
+        for gene in clusters.keys():
+            groups = group_balanced_mix(clusters[gene].values())
+            for i, group in enumerate(groups):
+                group_name = gene+f"_group{i}"
+                output_gene = os.path.join(aa_out, group_name+".fa")
+                with open(output_gene, "w") as gene_fp:
+                    for header in group:
+                        seq, rank = out[header]
+                        gene_fp.write(f">{header}\n{seq}\n")
+                        seq_groups[group_name].append((header, seq, rank))
+                
                 
     print("Grabbing existing orthoset")
     # Rename and temp ref
@@ -196,14 +242,15 @@ def iterate(folder, args):
     for gene in os.listdir(orthoset_raw_path):
         gene_path = os.path.join(orthoset_raw_path, gene)
         shutil.copy(gene_path, os.path.join(new_orthoset_input, gene))
-        raw_gene = gene.split('.')[0]
-        new_gene_name = f"iteration{this_index}_{raw_gene}"
+    
+    for group, sequences in seq_groups.items():
+        new_gene_name = f"iteration{this_index}_{group}"
 
         new_sequences = []
         current_headers = set()
         
         this_id = 1
-        for header, seq, rank in out[raw_gene.lower()]:
+        for header, seq, rank in sequences:
             fields = header.split("|")
             gene = fields[0]
             taxa = fields[2]
@@ -279,16 +326,16 @@ def iterate(folder, args):
     new_folder = os.path.join(folder, f"iteration{this_index}")
     os.makedirs(new_folder, exist_ok=True)
 
-    for item in os.listdir(folder):
-        item_path = os.path.join(folder, item)
-        new_path = os.path.join(new_folder, item)
-        if not item.startswith("iteration"):
-            if os.path.isfile(item_path):
-                shutil.copy(item_path, new_path)
-                os.remove(item_path)
-            else:
-                shutil.copytree(item_path, new_path)
-                rmtree(item_path)
+    # for item in os.listdir(folder):
+    #     item_path = os.path.join(folder, item)
+    #     new_path = os.path.join(new_folder, item)
+    #     if not item.startswith("iteration"):
+    #         if os.path.isfile(item_path):
+    #             shutil.copy(item_path, new_path)
+    #             os.remove(item_path)
+    #         else:
+    #             shutil.copytree(item_path, new_path)
+    #             rmtree(item_path)
             
     return True
 
