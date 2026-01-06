@@ -102,6 +102,9 @@ def main(args):
                 print(f"\nExecuting: {script.title()}")
             this_args = global_args.copy()
             this_args.update(sargs)
+            
+            if args.iterate > 0:
+                args.orthoset_input = "iterate" # Dynamic
 
             if args.overwrite:
                 if 'overwrite' in this_args:
