@@ -68,7 +68,6 @@ def main(args):
     global_args.pop("start")
 
     scripts = list(config.keys())
-    print(scripts)
     if start_script.lower() not in scripts:
         options = ", ".join(scripts)
         print(
