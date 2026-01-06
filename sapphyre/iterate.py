@@ -222,11 +222,7 @@ def iterate(folder, args):
             this_index = max(int(item.lstrip("iteration")) + 1, this_index)
     
     print("Creating iteration",this_index)
-    if args.orthoset_input == "iterate" and this_index != 1:
-        args.orthoset_input = os.path.join(folder, f"iteration{this_index - 1}", "iterate")
-    else:
-        args.orthoset_input = "orthosets"
-    orthoset_raw_path = os.path.join(args.orthoset_input, args.orthoset, "raw")
+    orthoset_raw_path = os.path.join("orthosets", args.orthoset, "raw")
     
     if not os.path.exists(orthoset_raw_path):
         print(f"WARNING: Orthoset input not found looked at: {orthoset_raw_path}")
