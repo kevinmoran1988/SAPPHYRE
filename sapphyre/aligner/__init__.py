@@ -3,6 +3,8 @@ from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
 from shutil import rmtree
+
+from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.common import delete_empty_columns, get_orthoset
 from xxhash import xxh3_64
 from ..utils.core import get_temp_dir, iter_queue, printv
@@ -217,6 +219,7 @@ class Aligner:
 
 
 def main(args, is_genome, is_second_run):
+    tk = TimeKeeper(KeeperMode.DIRECT)
     input_folder = args.INPUT
     reference_align_method = args.ref_align_method
     candidate_align_method = args.candidate_align_method
@@ -328,4 +331,8 @@ def main(args, is_genome, is_second_run):
                 continue
             cluster_logs.append(aligner.align(gene))
 
+    printv(
+        f"Done! Took {tk.differential():.2f}s.",
+        args.verbose,
+    )
     return all(cluster_logs)
