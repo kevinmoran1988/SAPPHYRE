@@ -1,4 +1,5 @@
 import bisect
+import math
 from collections import defaultdict
 import json
 import os
@@ -22,27 +23,29 @@ def clean_bytes(bytes_like):
     return bytes_like.split(b"_")[0]
 
 def group_balanced_mix(clusters, target=200):
-    # 1. Sort Largest to Smallest to ensure 'Big Rocks' are distributed first
+    # Sort Largest -> Smallest ("big rocks first")
     sorted_clusters = sorted(clusters, key=len, reverse=True)
-    
-    groups = [[]]
-    tracker = [(0, 0)] 
-    
-    for cluster in sorted_clusters:
-        c_len = len(cluster)
-        
-        smallest_size, group_idx = tracker.pop(0)
-        
-        if smallest_size < target:
-            groups[group_idx].extend(cluster)
-            new_size = smallest_size + c_len
-            bisect.insort(tracker, (new_size, group_idx))
-        else:
-            bisect.insort(tracker, (smallest_size, group_idx))
 
-            new_group_idx = len(groups)
-            groups.append(cluster)
-            bisect.insort(tracker, (c_len, new_group_idx))
+    total = sum(len(c) for c in sorted_clusters)
+    if total == 0:
+        return []
+
+    # Decide how many groups we want up front
+    n_groups = max(1, math.ceil(total / target))
+
+    # Start with n empty groups
+    groups = [[] for _ in range(n_groups)]
+    tracker = [(0, i) for i in range(n_groups)]  # (size, idx)
+    tracker.sort()
+
+    # Always place next cluster into currently smallest group
+    for cluster in sorted_clusters:
+        smallest_size, group_idx = tracker.pop(0)
+
+        groups[group_idx].extend(cluster)
+        new_size = smallest_size + len(cluster)
+
+        bisect.insort(tracker, (new_size, group_idx))
 
     return groups
 
