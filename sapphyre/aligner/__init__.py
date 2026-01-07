@@ -1,5 +1,6 @@
+import time
 from collections import defaultdict
-from multiprocessing import Manager
+from multiprocessing import Manager, Process, cpu_count
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
 from shutil import rmtree
@@ -23,7 +24,7 @@ class Aligner:
         aa_result_path,
         nt_result_path,
         reference_input,
-        aligner_threads,
+        available_processes,
         tmpdir,
         compress,
         verbose,
@@ -39,13 +40,9 @@ class Aligner:
         self.candidate_align_method = candidate_align_method
 
         self.aligner = None
-        self.aligner_threads = aligner_threads
+        self.available_processes = available_processes
 
         self.reference_input = reference_input
-
-        self.jobs_queue = None
-        self.results_queue = None
-
         self.is_genome = is_genome
 
         self.compress = compress
@@ -53,17 +50,30 @@ class Aligner:
         self.verbose = verbose
         self.table = table
 
-    def align_jobs(self, id):
-        if self.candidate_align_method == "famsa":
-            self.aligner = famsa.FamsaAligner(self.aligner_threads)
-        while True:
-            queue_entry = self.jobs_queue.get()
-            if queue_entry is None:
-                break
-            gene = queue_entry
-
-            self.results_queue.put(self.align(gene))
-        return id
+    def calculate_threads(self, gene):
+        """
+        Determines the optimal thread count for a specific gene based on file size.
+        Returns an integer between 1 and self.available_processes.
+        """
+        file_path = self.aa_path.format(gene)
+        if not path.exists(file_path):
+             file_path += ".gz"
+        
+        try:
+            size = path.getsize(file_path)
+        except OSError:
+            return 1
+        
+        if size < 1024 * 10: 
+            return 1
+        elif size < 1024 * 50:
+            return max(1, self.available_processes // 6)
+        elif size < 1024 * 100:
+            return max(1, self.available_processes // 4)
+        elif size < 1024 * 200:
+            return max(1, self.available_processes // 2)
+        else:
+            return self.available_processes
 
     def output_sequences(self, aa_output_path, nt_source_path, nt_output_path, aligned_sequences, reinsertions, gene, original_headers, targets):
         output = []
@@ -80,7 +90,6 @@ class Aligner:
             if header in original_headers:
                 header = original_headers[header]
             else:
-                # Not a reference or original header
                 continue
 
             if header in reinsertions:
@@ -92,20 +101,23 @@ class Aligner:
             reordered = []
             group = defaultdict(list)
             for header, seq in output:
-                group[int(header.split("|")[3].split("&&")[0].split("_")[1])].append((header, seq))
+                try:
+                    group[int(header.split("|")[3].split("&&")[0].split("_")[1])].append((header, seq))
+                except (IndexError, ValueError):
+                    reordered.append((header, seq))
 
             for key in sorted(group.keys()):
                 seqs = group[key]
-
                 if len(seqs) == 1:
                     reordered.append(seqs[0])
                 else:
-                    strand = int(seqs[0][0].split("|")[4])
-                    if strand < 0:
-                        seqs.reverse()
-
+                    try:
+                        strand = int(seqs[0][0].split("|")[4])
+                        if strand < 0:
+                            seqs.reverse()
+                    except (IndexError, ValueError):
+                        pass
                     reordered.extend(seqs)
-
             output = reordered
         else:
             output.sort(key=lambda x: find_index_pair(x[1], "-")[0])
@@ -119,7 +131,11 @@ class Aligner:
 
         return True
 
-    def align(self, gene):
+    def align(self, gene, assigned_threads=None):
+        # Default to max if not specified, though the scheduler should always specify
+        if assigned_threads is None:
+            assigned_threads = self.available_processes
+
         candidates = []
         this_aa_path = self.aa_path.format(gene)
         if not path.exists(this_aa_path):
@@ -143,7 +159,6 @@ class Aligner:
                 reinsertions[primary[seqhash]].append(header)
                 continue
 
-            # Generate an id
             sequence_index += 1
             original_headers[str(sequence_index)] = header
             candidates.append((str(sequence_index), seq))
@@ -166,10 +181,13 @@ class Aligner:
             if header in target_dict:
                 references.append((target_dict[header], seq))
 
+        # --- Dynamic Threading Passed to Methods ---
+        
         if self.candidate_align_method == "famsa":
             sequences = candidates + references
-            aligned_sequences = self.aligner.align(sequences)
-
+            # Famsa instantiated here with assigned threads
+            famsa_runner = famsa.FamsaAligner(assigned_threads)
+            aligned_sequences = famsa_runner.align(sequences)
             return self.output_sequences(self.aa_result_path, self.nt_path, self.nt_result_path, aligned_sequences, reinsertions, gene, original_headers, target_dict)
 
         if self.reference_align_method == "base":
@@ -179,13 +197,13 @@ class Aligner:
         elif self.reference_align_method == "clustalo":
             reference_alignment = clustalo.align(
                 references,
-                self.aligner_threads,
+                assigned_threads, # Use dynamic threads
                 self.tmpdir,
             )
         elif self.reference_align_method == "mafft":
             reference_alignment = mafft.align(
                 references,
-                self.aligner_threads,
+                assigned_threads, # Use dynamic threads
                 self.tmpdir,
             )
 
@@ -193,7 +211,7 @@ class Aligner:
             aligned_sequences = addfrags.align(
                 reference_alignment,
                 candidates,
-                self.aligner_threads,
+                assigned_threads, # Use dynamic threads
                 self.tmpdir,
             )
 
@@ -201,7 +219,7 @@ class Aligner:
             aligned_sequences = cluster_profile_align.align(
                 candidates,
                 reference_alignment,
-                self.aligner_threads,
+                assigned_threads, # Use dynamic threads
                 self.tmpdir,
                 target_dict,
             )
@@ -217,6 +235,15 @@ class Aligner:
             target_dict,
         )
 
+def run_alignment_wrapper(aligner_instance, gene, threads, queue):
+    """Wrapper function to run align in a separate process and put result in queue."""
+    try:
+        result = aligner_instance.align(gene, assigned_threads=threads)
+        queue.put(result)
+    except Exception as e:
+        # Depending on how you handle errors, you might want to log this or put False
+        print(f"Error aligning {gene}: {e}")
+        queue.put(False)
 
 def main(args, is_genome, is_second_run):
     tk = TimeKeeper(KeeperMode.DIRECT)
@@ -236,7 +263,6 @@ def main(args, is_genome, is_second_run):
     base = path.basename(input_folder)
 
     printv(f"Processing: {base}", args.verbose, 0)
-
 
     orthoset_ref_sources = [("final", "{}.aln.fa"), ("cleaned", "{}.aln.fa"), ("trimmed", "{}.aln.fa"), ("aln", "{}.aln.fa"), ("raw", "{}.fa")]
 
@@ -269,15 +295,10 @@ def main(args, is_genome, is_second_run):
     makedirs(path.join(input_folder, "align", "nt"), exist_ok=True)
 
     available_processes = args.processes
-    aligner_threads = args.aligner_threads
-    if aligner_threads > 1:
-        triggering_processes = available_processes // aligner_threads
-        if triggering_processes < 1:
-            printv("WARNING: Aligner threads are set higher than available processes. Setting aligner threads to 1.", args.verbose, 0)
-        processes = max(1, available_processes // aligner_threads)
-        printv(f"Aligning using {aligner_threads} threads in {processes} processes (Total: {processes*aligner_threads})", args.verbose, 0)
-    else:
-        processes = available_processes
+    
+    # We no longer strictly divide processes by threads.
+    # We allow the scheduler to fit blocks of threads into the available_processes space.
+    printv(f"Aligning using dynamic threads on {available_processes} total cores.", args.verbose, 0)
 
     aligner = Aligner(
         is_genome=is_genome,
@@ -288,7 +309,7 @@ def main(args, is_genome, is_second_run):
         aa_result_path=aa_result_path,
         nt_result_path=nt_result_path,
         reference_input=reference_input,
-        aligner_threads=aligner_threads,
+        available_processes=available_processes,
         tmpdir=get_temp_dir(),
         compress=args.compress,
         verbose=args.verbose,
@@ -301,35 +322,57 @@ def main(args, is_genome, is_second_run):
         if gene.rsplit(".", 1)[1] in {"fa", "gz", "fq", "fastq", "fasta"}
     ]
 
-    if processes > 1:
-        manager = Manager()
-        jobs_queue = manager.Queue()
-        results_queue = manager.Queue()
+    jobs_to_run = []
+    for gene in genes:
+        if not args.overwrite and (path.exists(aa_result_path.format(gene)) or path.exists(aa_result_path.format(gene) + ".gz")):
+            continue
+        jobs_to_run.append(gene)
 
-        for gene in genes:
-            if not args.overwrite and (path.exists(aa_result_path.format(gene)) or path.exists(aa_result_path.format(gene) + ".gz")):
-                continue
-            jobs_queue.put(gene)
+    prioritized_jobs = []
+    for gene in jobs_to_run:
+        cost = aligner.calculate_threads(gene)
+        prioritized_jobs.append((gene, cost))
 
-        for _ in range(processes + 1):
-            jobs_queue.put(None)
+    prioritized_jobs.sort(key=lambda x: x[1], reverse=True)
 
-        aligner.jobs_queue = jobs_queue
-        aligner.results_queue = results_queue
+    manager = Manager()
+    results_queue = manager.Queue()
+    
+    active_processes = [] 
+    current_core_usage = 0
+    
+    while prioritized_jobs or active_processes:
+        
+        for p, p_threads in active_processes[:]:
+            if not p.is_alive():
+                p.join()
+                active_processes.remove((p, p_threads))
+                current_core_usage -= p_threads
+        
+        if prioritized_jobs:
+            next_gene, next_req_threads = prioritized_jobs[0]
+            
+            can_run = False
+            if current_core_usage == 0:
+                can_run = True
+            elif (current_core_usage + next_req_threads) <= available_processes:
+                can_run = True
+            
+            if can_run:
+                prioritized_jobs.pop(0) # Remove from queue
+                print(f"Adding {next_gene} with {next_req_threads} threads to queue.")
+                # Launch Process
+                p = Process(target=run_alignment_wrapper, args=(aligner, next_gene, next_req_threads, results_queue))
+                p.start()
+                
+                active_processes.append((p, next_req_threads))
+                current_core_usage += next_req_threads
+            else:
+                time.sleep(0.15) 
+        else:
+            time.sleep(0.15)
 
-        process_indices = list(range(processes))
-        with Pool(processes) as pool:
-            pool.map(aligner.align_jobs, process_indices)
-
-        cluster_logs = list(iter_queue(results_queue))
-    else:
-        if candidate_align_method == "famsa":
-            aligner.aligner = famsa.FamsaAligner(aligner_threads)
-        cluster_logs = []
-        for gene in genes:
-            if not args.overwrite and (path.exists(aa_result_path.format(gene)) or path.exists(aa_result_path.format(gene) + ".gz")):
-                continue
-            cluster_logs.append(aligner.align(gene))
+    cluster_logs = list(iter_queue(results_queue))
 
     printv(
         f"Done! Took {tk.differential():.2f}s.",
