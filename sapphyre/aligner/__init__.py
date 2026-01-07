@@ -64,16 +64,17 @@ class Aligner:
         except OSError:
             return 1
         
-        if size < 1024 * 10: 
+        if size < 1024 * 10:
             return 1
         elif size < 1024 * 50:
-            return max(1, self.available_processes // 6)
+            return max(1, min(self.available_processes, 2))
         elif size < 1024 * 100:
-            return max(1, self.available_processes // 4)
+            return max(1, min(self.available_processes, 3))
         elif size < 1024 * 200:
-            return max(1, self.available_processes // 2)
+            return max(1, min(self.available_processes, 4))
         else:
-            return self.available_processes
+            return max(1, self.available_processes)
+
 
     def output_sequences(self, aa_output_path, nt_source_path, nt_output_path, aligned_sequences, reinsertions, gene, original_headers, targets):
         output = []
@@ -163,7 +164,6 @@ class Aligner:
             original_headers[str(sequence_index)] = header
             candidates.append((str(sequence_index), seq))
 
-
         references = []
         reference_gene_path = self.reference_input.format(gene)
         if not path.exists(reference_gene_path):
@@ -181,45 +181,59 @@ class Aligner:
             if header in target_dict:
                 references.append((target_dict[header], seq))
 
-        # --- Dynamic Threading Passed to Methods ---
-        
         if self.candidate_align_method == "famsa":
             sequences = candidates + references
-            # Famsa instantiated here with assigned threads
-            famsa_runner = famsa.FamsaAligner(assigned_threads)
+            # Famsa instantiated here with assigned threads (currently forced to 1)
+            famsa_runner = famsa.FamsaAligner(1)
             aligned_sequences = famsa_runner.align(sequences)
-            return self.output_sequences(self.aa_result_path, self.nt_path, self.nt_result_path, aligned_sequences, reinsertions, gene, original_headers, target_dict)
+            return self.output_sequences(
+                self.aa_result_path,
+                self.nt_path,
+                self.nt_result_path,
+                aligned_sequences,
+                reinsertions,
+                gene,
+                original_headers,
+                target_dict,
+            )
 
         if self.reference_align_method == "base":
             reference_alignment = delete_empty_columns(references)
+
         elif self.reference_align_method == "existing":
             reference_alignment = references
+
         elif self.reference_align_method == "clustalo":
+            # IMPORTANT: clustalo reference alignment should always be 1 thread
             reference_alignment = clustalo.align(
                 references,
-                assigned_threads, # Use dynamic threads
+                1,
                 self.tmpdir,
             )
+
         elif self.reference_align_method == "mafft":
+            # MAFFT benefits from threads
             reference_alignment = mafft.align(
                 references,
-                assigned_threads, # Use dynamic threads
+                assigned_threads,
                 self.tmpdir,
             )
 
         if self.candidate_align_method == "frags":
+            # MAFFT addfrags benefits from threads
             aligned_sequences = addfrags.align(
                 reference_alignment,
                 candidates,
-                assigned_threads, # Use dynamic threads
+                assigned_threads,
                 self.tmpdir,
             )
 
         elif self.candidate_align_method == "profile":
+            # IMPORTANT: do not thread clustalo for profile workflow
             aligned_sequences = cluster_profile_align.align(
                 candidates,
                 reference_alignment,
-                assigned_threads, # Use dynamic threads
+                1,
                 self.tmpdir,
                 target_dict,
             )
@@ -329,11 +343,18 @@ def main(args, is_genome, is_second_run):
         jobs_to_run.append(gene)
 
     prioritized_jobs = []
+
+    mafft_involved = (reference_align_method == "mafft") or (candidate_align_method == "frags")
+
     for gene in jobs_to_run:
-        cost = aligner.calculate_threads(gene)
+        if mafft_involved:
+            cost = aligner.calculate_threads(gene)
+        else:
+            cost = 1
         prioritized_jobs.append((gene, cost))
 
     prioritized_jobs.sort(key=lambda x: x[1], reverse=True)
+
 
     manager = Manager()
     results_queue = manager.Queue()

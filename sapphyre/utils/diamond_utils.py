@@ -225,7 +225,7 @@ def top_reference_realign(exclusive_refs, compress, gfm, ortho_path, suffix, mos
             if method == "clustal":
                 align_cmd = f"clustalo -i '{tmp_prealign.name}' -o '{tmp_result.name}' --threads=1 --force"
             elif method == "mafft":
-                align_cmd = f"mafft --thread 1 --quiet --anysymbol '{tmp_prealign.name}' > '{tmp_result.name}'"
+                align_cmd = f"mafft --thread 2 --quiet --anysymbol '{tmp_prealign.name}' > '{tmp_result.name}'"
 
             if align_cmd:
                 system(align_cmd)
