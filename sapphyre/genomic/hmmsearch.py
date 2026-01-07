@@ -1,4 +1,5 @@
 from decimal import Decimal
+import re
 from time import time
 import math
 import uuid
@@ -793,7 +794,7 @@ def main(args):
         if args.debug:
             gff_log.extend(this_log)
 
-    gene_based_results = {gene: [] for gene in diamond_genes}
+    gene_based_results = defaultdict(list)
     for hits in header_based_results.values():
         for hit in hits:
             if hit.uid in gff_kicked_uids:
@@ -808,9 +809,12 @@ def main(args):
     multi_filter_args = []
 
     for hits in header_based_results.values():
-        genes_present = {hit.gene for hit in hits}
+        if args.orthoset_input == "iterate":
+            genes_present = {re.sub(r"(_group\d+)+$", "", hit.gene) for hit in hits} # Normalise
+        else:
+            genes_present = {hit.gene for hit in hits}
         if len(genes_present) > 1:
-            multi_filter_args.append((hits, args.debug, genes_present, global_cluster_genes))
+            multi_filter_args.append((hits, args.debug, genes_present, global_cluster_genes, True))
 
 
     del header_based_results

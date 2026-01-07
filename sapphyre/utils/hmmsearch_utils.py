@@ -1,3 +1,4 @@
+import re
 from .core import printv
 from isal import igzip
 from collections import defaultdict
@@ -154,7 +155,7 @@ def get_diamondhits(
     return genes_to_process, gene_based_results
 
 
-def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
+def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes, iterate_normalisation=False):
     hits.sort(key=lambda hit: (-hit.score, hit.evalue, hit.gene, hit.qstart))
 
     MULTI_PERCENTAGE_OF_OVERLAP = 0.3
@@ -175,9 +176,14 @@ def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes):
 
     for i, candidate in enumerate(candidates, 1):
         # Skip if the candidate has been kicked already or if master and candidate are internal hits:
-        if i in kicked_indices or master.gene == candidate.gene:
+        if i in kicked_indices:
             continue
-
+        if iterate_normalisation: # TODO this better without regex for every iter
+            if re.sub(r"(_group\d+)+$", "", master.gene) == re.sub(r"(_group\d+)+$", "", candidate.gene):
+                continue
+        else:
+            if master.gene == candidate.gene:
+                continue
         # Get the distance between the master and candidate
         distance = master.qend - master.qstart
 
