@@ -70,10 +70,8 @@ class Aligner:
             return max(1, min(self.available_processes, 2))
         elif size < 1024 * 100:
             return max(1, min(self.available_processes, 3))
-        elif size < 1024 * 200:
-            return max(1, min(self.available_processes, 4))
         else:
-            return max(1, self.available_processes)
+            return max(1, min(self.available_processes, 4))
 
 
     def output_sequences(self, aa_output_path, nt_source_path, nt_output_path, aligned_sequences, reinsertions, gene, original_headers, targets):
