@@ -662,7 +662,7 @@ def align_args(par, second_run_default=False, align_method_default="profile"):
     par.add_argument(
         "-alm",
         "--candidate_align_method",
-        choices=["frags", "profile"],
+        choices=["frags", "profile", "hmmalign", "famsa"],
         default=align_method_default,
         help="Alignment method to use. {DEFAULT: profile}",
     )

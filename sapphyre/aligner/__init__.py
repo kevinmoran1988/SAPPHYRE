@@ -10,7 +10,7 @@ from ..utils.common import delete_empty_columns, get_orthoset
 from xxhash import xxh3_64
 from ..utils.core import get_temp_dir, iter_queue, printv
 from ..utils.parsers import parse_fasta, write_fasta
-from . import addfrags, clustalo, cluster_profile_align, codon_map_nt, famsa, mafft
+from . import addfrags, clustalo, cluster_profile_align, codon_map_nt, famsa, mafft, hmm_align
 from sapphyre_tools import find_index_pair
 
 class Aligner:
@@ -74,7 +74,7 @@ class Aligner:
             return max(1, min(self.available_processes, 4))
 
 
-    def output_sequences(self, aa_output_path, nt_source_path, nt_output_path, aligned_sequences, reinsertions, gene, original_headers, targets):
+    def output_sequences(self, aa_output_path, nt_source_path, nt_output_path, aligned_sequences, reinsertions, gene, original_headers, targets, trimmed_aa):
         output = []
         references = []
         for header, seq in aligned_sequences:
@@ -126,7 +126,8 @@ class Aligner:
 
         nt_path = nt_source_path.format(gene)
         nt_out = nt_output_path.format(gene)
-        codon_map_nt.align_nt(result_path, nt_path, nt_out, self.table, self.verbose, self.compress)
+        trimmed_aa_original_headers = {original_headers.get(k, k): v for k, v in trimmed_aa.items()}
+        codon_map_nt.align_nt(result_path, nt_path, nt_out, trimmed_aa_original_headers, self.table, self.verbose, self.compress)
 
         return True
 
@@ -145,6 +146,7 @@ class Aligner:
         reinsertions = defaultdict(list)
 
         primary = {}
+        trimmed_aa = {}
         sequence_index = 0
         for header, seq in parse_fasta(this_aa_path):
             if header.endswith("."):
@@ -235,6 +237,13 @@ class Aligner:
                 self.tmpdir,
                 target_dict,
             )
+        elif self.candidate_align_method == "hmmalign":
+            aligned_sequences, trimmed_aa = hmm_align.align(
+                candidates,
+                reference_alignment,
+                self.tmpdir,
+                target_dict,
+            )
 
         return self.output_sequences(
             self.aa_result_path,
@@ -245,6 +254,7 @@ class Aligner:
             gene,
             original_headers,
             target_dict,
+            trimmed_aa,
         )
 
 def run_alignment_wrapper(aligner_instance, gene, threads, queue):
@@ -264,7 +274,7 @@ def main(args, is_genome, is_second_run):
     candidate_align_method = args.candidate_align_method
 
     if args.gene_finding_mode in {"prokka", "multi", "exonfinder"}:
-        candidate_align_method = "frags"
+        candidate_align_method = "hmmalign"
 
     if is_second_run:
         reference_align_method = "mafft"
@@ -334,64 +344,73 @@ def main(args, is_genome, is_second_run):
         if gene.rsplit(".", 1)[1] in {"fa", "gz", "fq", "fastq", "fasta"}
     ]
 
-    jobs_to_run = []
-    for gene in genes:
-        if not args.overwrite and (path.exists(aa_result_path.format(gene)) or path.exists(aa_result_path.format(gene) + ".gz")):
-            continue
-        jobs_to_run.append(gene)
+    if args.processes > 1:
+        jobs_to_run = []
+        for gene in genes:
+            if not args.overwrite and (path.exists(aa_result_path.format(gene)) or path.exists(aa_result_path.format(gene) + ".gz")):
+                continue
+            jobs_to_run.append(gene)
 
-    prioritized_jobs = []
-
-    mafft_involved = (reference_align_method == "mafft") or (candidate_align_method == "frags")
-
-    for gene in jobs_to_run:
-        if mafft_involved:
-            cost = aligner.calculate_threads(gene)
-        else:
-            cost = 1
-        prioritized_jobs.append((gene, cost))
-
-    prioritized_jobs.sort(key=lambda x: x[1], reverse=True)
-
-
-    manager = Manager()
-    results_queue = manager.Queue()
-    
-    active_processes = [] 
-    current_core_usage = 0
-    
-    while prioritized_jobs or active_processes:
+        prioritized_jobs = []
         
-        for p, p_threads in active_processes[:]:
-            if not p.is_alive():
-                p.join()
-                active_processes.remove((p, p_threads))
-                current_core_usage -= p_threads
-        
-        if prioritized_jobs:
-            next_gene, next_req_threads = prioritized_jobs[0]
-            
-            can_run = False
-            if current_core_usage == 0:
-                can_run = True
-            elif (current_core_usage + next_req_threads) <= available_processes:
-                can_run = True
-            
-            if can_run:
-                prioritized_jobs.pop(0) # Remove from queue
-                print(f"Adding {next_gene} with {next_req_threads} threads to queue.")
-                # Launch Process
-                p = Process(target=run_alignment_wrapper, args=(aligner, next_gene, next_req_threads, results_queue))
-                p.start()
-                
-                active_processes.append((p, next_req_threads))
-                current_core_usage += next_req_threads
+        mafft_involved = (reference_align_method == "mafft") or (candidate_align_method == "frags")
+
+        for gene in jobs_to_run:
+            if mafft_involved:
+                cost = aligner.calculate_threads(gene)
             else:
-                time.sleep(0.15) 
-        else:
-            time.sleep(0.15)
+                cost = 1
+            prioritized_jobs.append((gene, cost))
 
-    cluster_logs = list(iter_queue(results_queue))
+        prioritized_jobs.sort(key=lambda x: x[1], reverse=True)
+
+
+        manager = Manager()
+        results_queue = manager.Queue()
+        
+        active_processes = [] 
+        current_core_usage = 0
+        
+        while prioritized_jobs or active_processes:
+            
+            for p, p_threads in active_processes[:]:
+                if not p.is_alive():
+                    p.join()
+                    active_processes.remove((p, p_threads))
+                    current_core_usage -= p_threads
+            
+            if prioritized_jobs:
+                next_gene, next_req_threads = prioritized_jobs[0]
+                
+                can_run = False
+                if current_core_usage == 0:
+                    can_run = True
+                elif (current_core_usage + next_req_threads) <= available_processes:
+                    can_run = True
+                
+                if can_run:
+                    prioritized_jobs.pop(0) # Remove from queue
+                    print(f"Adding {next_gene} with {next_req_threads} threads to queue.")
+                    # Launch Process
+                    p = Process(target=run_alignment_wrapper, args=(aligner, next_gene, next_req_threads, results_queue))
+                    p.start()
+                    
+                    active_processes.append((p, next_req_threads))
+                    current_core_usage += next_req_threads
+                else:
+                    time.sleep(0.15) 
+            else:
+                time.sleep(0.15)
+
+        cluster_logs = list(iter_queue(results_queue))
+    else:
+        if candidate_align_method == "famsa":
+            aligner.aligner = famsa.FamsaAligner(1)
+        cluster_logs = []
+        for gene in genes:
+            if not args.overwrite and (path.exists(aa_result_path.format(gene)) or path.exists(aa_result_path.format(gene) + ".gz")):
+                continue
+            cluster_logs.append(aligner.align(gene))
 
     printv(
         f"Done! Took {tk.differential():.2f}s.",

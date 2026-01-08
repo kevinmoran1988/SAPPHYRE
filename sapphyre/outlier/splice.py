@@ -768,15 +768,13 @@ def log_excised_consensus(
 
     head_to_node = {}
     for node in aa_nodes:
-
-        node.sequence = del_cols(node.sequence, x_positions[node.header])
         node.start, node.end = find_index_pair(node.sequence, "-")
 
         head_to_node[node.header] = node
         node_kmer = node.sequence[node.start:node.end]
         data_len = bp_count(node_kmer)
         if data_len < 15:
-            log_output.append(f"Kicking {node.header} due to < 15 bp after trimming")
+            log_output.append(f"Kicking {node.header} due to < 15 bp")
             kicked_headers.add(node.header)
 
     raw_sequences = {header: del_cols(seq, x_positions[header], True) for header, seq in parse_fasta(str(nt_in))}
@@ -793,6 +791,8 @@ def log_excised_consensus(
     min_ref_has_data = 0.33
     
     for node in aa_nodes:
+        if node.header in kicked_headers:
+            continue
         # Trim left
         this_non_gap_threshold = 0
         this_gaps = 0
