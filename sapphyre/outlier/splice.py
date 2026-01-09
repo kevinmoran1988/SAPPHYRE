@@ -819,7 +819,7 @@ def log_excised_consensus(
                 
             else:
                 gap_seen = True
-                if ref_gap_percent[i] < max_allowed_gaps_in_ref:
+                if ref_gap_percent.get(i, 1) < max_allowed_gaps_in_ref:
                     this_gap_with_ref_data += 1
 
         # Trim right
@@ -842,7 +842,7 @@ def log_excised_consensus(
                 this_gap_with_ref_data = 0
                 this_non_gap_bp += 1
                     
-            elif ref_gap_percent[i] < max_allowed_gaps_in_ref:
+            elif ref_gap_percent.get(i, 1) < max_allowed_gaps_in_ref:
                 gap_seen = True
                 this_gap_with_ref_data += 1
 
