@@ -152,7 +152,7 @@ class GenomicProcessor:
         nt_db: wrap_rocks.RocksDB,
         fa_file_path: str,
     ):
-        CHOMP_LEN = 747
+        CHOMP_LEN = 1494
         KICK_LEN = 1000000
 
         fa_dud_path = Path(fa_file_path.parent, "duds", fa_file_path.name)

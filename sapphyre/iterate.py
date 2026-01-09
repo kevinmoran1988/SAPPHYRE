@@ -89,9 +89,9 @@ def iterate(folder, args):
             ambiguous_fraction = float(fields[5])
             
             rank = "subpar"
-            if cluster_coverage >= 0.9 and ambiguous_fraction <= 0.025:
+            if cluster_coverage >= 0.8 and ambiguous_fraction <= 0.025:
                 rank = "gold"
-            elif cluster_coverage >= 0.4 and ambiguous_fraction <= 0.05:
+            elif cluster_coverage >= 0.33 and ambiguous_fraction <= 0.05:
                 rank = "silver"
                 
             clusters[gene][nodes_in_cluster.encode()] = rank
