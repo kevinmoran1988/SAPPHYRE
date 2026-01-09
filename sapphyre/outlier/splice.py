@@ -797,11 +797,8 @@ def log_excised_consensus(
     for node in aa_nodes:
         if node.header in kicked_headers:
             continue
-        if "Bitter|Tdom_GR26a|GCA_021134715.1|NODE_151118&&151119|-2|1" in node.header:
-            print(node)
         # Trim left
         this_non_gap_bp = 0
-        this_gaps = 0
         this_gap_with_ref_data = 0
         for i in range(node.start, node.end):
             if node.sequence[i] != "-":
