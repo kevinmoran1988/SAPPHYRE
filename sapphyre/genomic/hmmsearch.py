@@ -36,53 +36,96 @@ class Cluster(Struct):
     sign: int
 
 
-def add_new_result(map_full_sequence, gene, query, results, cluster_to_genes_recovered, cluster_full, cluster_queries, source_clusters, nt_sequences, parents, children, parents_done, passed_ids, output, hmm_log, hmm_log_template, debug):
+def add_new_result(
+    map_full_sequence,
+    gene,
+    query,
+    results,
+    cluster_to_genes_recovered,
+    cluster_full,
+    cluster_queries,
+    source_clusters,
+    nt_sequences,
+    parents,
+    children,
+    parents_done,
+    passed_ids,
+    output,
+    hmm_log,
+    hmm_log_template,
+    debug,
+):
     node, frame = query.split("|")
     id = int(node)
+
+    # -------------------------
+    # Cluster-full handling
+    # -------------------------
     if id in cluster_full:
-        if not query in parents_done:
-            frame = int(frame)
-            for result in results:
-                start, end, score, hmm_start, hmm_end, evalue = result
-                start = start * 3
-                end = end * 3
+        if query in parents_done:
+            return
 
-                sequence = nt_sequences[query][start: end]
+        frame = int(frame)
+        for result in results:
+            start, end, score, hmm_start, hmm_end, evalue = result
+            start *= 3
+            end *= 3
 
-                new_qstart = start
-                if frame < 0:
-                    new_qstart -= (3 - abs(frame))
-                else:
-                    new_qstart += frame
+            sequence = nt_sequences[query][start:end]
 
-                passed_ids.add(id)
-                parents_done.add(query)
+            new_qstart = start
+            if frame < 0:
+                new_qstart -= (3 - abs(frame))
+            else:
+                new_qstart += frame
 
-                cluster_range = source_clusters[id]
-                cluster_to_genes_recovered[cluster_range].add(gene)
-                where_from = "Cluster Full"
-                cquery = cluster_queries[cluster_range]
+            passed_ids.add(id)
+            parents_done.add(query)
 
-                new_hit = HmmHit(node=id, score=score, frame=int(frame), evalue=evalue, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=gene, query=cquery, uid=uuid.uuid4().hex, seq=sequence)
-                if debug:
-                    hmm_log.append(hmm_log_template.format(new_hit.gene, new_hit.node, new_hit.frame, where_from))
-                output.append(new_hit)
+            cluster_range = source_clusters[id]
+            cluster_to_genes_recovered[cluster_range].add(gene)
+            where_from = "Cluster Full"
+            cquery = cluster_queries[cluster_range]
+
+            new_hit = HmmHit(
+                node=id,
+                score=score,
+                frame=frame,
+                evalue=evalue,
+                qstart=new_qstart,
+                qend=new_qstart + len(sequence),
+                hmm_start=hmm_start,
+                hmm_end=hmm_end,
+                gene=gene,
+                query=cquery,
+                uid=uuid.uuid4().hex,
+                seq=sequence,
+            )
+            if debug:
+                hmm_log.append(
+                    hmm_log_template.format(new_hit.gene, new_hit.node, new_hit.frame, where_from)
+                )
+            output.append(new_hit)
+
         return
 
+    # -------------------------
+    # Parents / children handling
+    # -------------------------
     if query in parents or query in children:
         if query in parents:
             hit = parents[query]
             if f"{hit.node}|{hit.frame}" in parents_done:
                 return
-
             frame = hit.frame
         else:
             hit = children[query]
             frame = int(query.split("|")[1])
+
         for result in results:
             start, end, score, hmm_start, hmm_end, evalue = result
-            start = start * 3
-            end = end * 3
+            start *= 3
+            end *= 3
 
             if map_full_sequence:
                 sequence = nt_sequences[query]
@@ -90,19 +133,87 @@ def add_new_result(map_full_sequence, gene, query, results, cluster_to_genes_rec
                     sequence += ("N" * (3 - len(sequence) % 3))
                 start = 0
             else:
-                sequence = nt_sequences[query][start: end]
+                sequence = nt_sequences[query][start:end]
 
             new_qstart = start
             if frame < 0:
                 new_qstart -= (3 - abs(frame))
-
             else:
                 new_qstart += frame
 
             passed_ids.add(hit.node)
             parents_done.add(f"{hit.node}|{frame}")
-            new_hit = HmmHit(node=hit.node, score=score, frame=frame, evalue=evalue, qstart=new_qstart, qend=new_qstart + len(sequence), hmm_start=hmm_start, hmm_end=hmm_end, gene=hit.gene, query=hit.query, uid=uuid.uuid4().hex, seq=sequence)
+
+            new_hit = HmmHit(
+                node=hit.node,
+                score=score,
+                frame=frame,
+                evalue=evalue,
+                qstart=new_qstart,
+                qend=new_qstart + len(sequence),
+                hmm_start=hmm_start,
+                hmm_end=hmm_end,
+                gene=hit.gene,
+                query=hit.query,
+                uid=uuid.uuid4().hex,
+                seq=sequence,
+            )
             output.append(new_hit)
+
+        # IMPORTANT: do not fall through into exhaustive fallback
+        return
+
+    # -------------------------
+    # Exhaustive fallback
+    # -------------------------
+    # query not in parents/children/cluster_full, but hmmsearch returned it.
+    # We still need to record it. Reporter requires query to be a string.
+    try:
+        node, frame = query.split("|")
+        id = int(node)
+        frame = int(frame)
+    except Exception:
+        return
+
+    for result in results:
+        start, end, score, hmm_start, hmm_end, evalue = result
+        start *= 3
+        end *= 3
+
+        if map_full_sequence:
+            sequence = nt_sequences[query]
+            if len(sequence) % 3 != 0:
+                sequence += ("N" * (3 - len(sequence) % 3))
+            start = 0
+        else:
+            sequence = nt_sequences[query][start:end]
+
+        new_qstart = start
+        if frame < 0:
+            new_qstart -= (3 - abs(frame))
+        else:
+            new_qstart += frame
+
+        passed_ids.add(id)
+        parents_done.add(query)
+
+        # Use the HMM gene name as the query key (must be str, never None)
+        new_hit = HmmHit(
+            node=id,
+            score=score,
+            frame=frame,
+            evalue=evalue,
+            qstart=new_qstart,
+            qend=new_qstart + len(sequence),
+            hmm_start=hmm_start,
+            hmm_end=hmm_end,
+            gene=gene,
+            query=gene,
+            uid=uuid.uuid4().hex,
+            seq=sequence,
+        )
+        output.append(new_hit)
+
 
 
 def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f, hit_to_genes):
@@ -224,7 +335,8 @@ def shift(frame, by):
     return frame * coeff
 
 
-def shift_targets(query_template, nodes_in_gene, cluster_full, fallback, unaligned_sequences, nt_sequences, parents, children, required_frames, this_seqs, bio_revcomp):
+def shift_targets(query_template, nodes_in_gene, cluster_full, fallback, unaligned_sequences,
+                 nt_sequences, parents, children, required_frames, this_seqs, bio_revcomp):
     for node in nodes_in_gene:
         parent_seq = this_seqs.get(node)
         if isinstance(parent_seq, bytes):
@@ -238,13 +350,17 @@ def shift_targets(query_template, nodes_in_gene, cluster_full, fallback, unalign
         strands_present = cluster_full.get(node, {"+", "-"})
 
         unaligned_sequences.append((node, parent_seq))
+
+        # Pre-fetch fallback hit if it exists (only true for hit-derived nodes)
+        fb = fallback.get(node)
+
         if "+" in strands_present:
             # Forward frame 1
             query = query_template.format(node, 1)
             nt_sequences[query] = parent_seq
             required_frames[node].add(1)
-            if query not in parents and node not in cluster_full:
-                children[query] = fallback[node]
+            if fb is not None and query not in parents and node not in cluster_full:
+                children[query] = fb
 
             # Forward 2 & 3
             for shift_by in [1, 2]:
@@ -255,7 +371,8 @@ def shift_targets(query_template, nodes_in_gene, cluster_full, fallback, unalign
                     continue
                 if node in cluster_full:
                     continue
-                children[new_query] = fallback[node]
+                if fb is not None:
+                    children[new_query] = fb
 
         if "-" in strands_present:
             # Reversed frame 1
@@ -263,8 +380,8 @@ def shift_targets(query_template, nodes_in_gene, cluster_full, fallback, unalign
             query = query_template.format(node, -1)
             nt_sequences[query] = bio_revcomp_seq
             required_frames[node].add(-1)
-            if query not in parents and node not in cluster_full:
-                children[query] = fallback[node]
+            if fb is not None and query not in parents and node not in cluster_full:
+                children[query] = fb
 
             # Reversed 2 & 3
             for shift_by in [1, 2]:
@@ -275,7 +392,9 @@ def shift_targets(query_template, nodes_in_gene, cluster_full, fallback, unalign
                     continue
                 if node in cluster_full:
                     continue
-                children[new_query] = fallback[node]
+                if fb is not None:
+                    children[new_query] = fb
+
 
 
 def add_full_cluster_search(clusters, edge_margin, source_clusters, cluster_full, nodes_in_gene, cluster_dict):
@@ -295,7 +414,7 @@ def add_full_cluster_search(clusters, edge_margin, source_clusters, cluster_full
 
 
 class Hmmsearch:
-    def __init__(self, source_seqs, map_full_sequence, hmm_output_folder, aln_ref_location, overwrite, debug, verbose, evalue_threshold, cluster_max_distance, edge_margin, force):
+    def __init__(self, source_seqs, map_full_sequence, hmm_output_folder, aln_ref_location, overwrite, debug, verbose, evalue_threshold, cluster_max_distance, edge_margin, force, exhaustive=True):
         self.source_seqs = source_seqs
         self.map_full_sequence = map_full_sequence
         self.hmm_output_folder = hmm_output_folder
@@ -309,6 +428,7 @@ class Hmmsearch:
         self.force = force
         self.job_queue = None
         self.results_queue = None
+        self.exhaustive = exhaustive
 
     def search_jobs(self, index):
         warnings.filterwarnings("ignore", category=BiopythonWarning)
@@ -384,21 +504,26 @@ class Hmmsearch:
         query_template = "{}|{}"
         fallback = {}
         nodes_in_gene = set()
-        for hit in diamond_hits:
-            nodes_in_gene.add(hit.node)
-            query = query_template.format(hit.node, hit.frame)
-            parents[query] = hit
 
-            if hit.node not in fallback:
-                fallback[hit.node] = hit
+        if self.exhaustive:
+            # Search all nodes, not just those around hits
+            nodes_in_gene = set(self.source_seqs.keys())
+        else:
+            for hit in diamond_hits:
+                nodes_in_gene.add(hit.node)
+                query = query_template.format(hit.node, hit.frame)
+                parents[query] = hit
+
+                if hit.node not in fallback:
+                    fallback[hit.node] = hit
 
 
-            this_crange, _ = cluster_dict.get(hit.node, (None, None))
-            if this_crange:
-                cluster_queries[this_crange].append((hit.query, hit.evalue))
+                this_crange, _ = cluster_dict.get(hit.node, (None, None))
+                if this_crange:
+                    cluster_queries[this_crange].append((hit.query, hit.evalue))
 
-        if clusters:
-            add_full_cluster_search(clusters, self.edge_margin, source_clusters, cluster_full, nodes_in_gene, cluster_dict)
+            if clusters:
+                add_full_cluster_search(clusters, self.edge_margin, source_clusters, cluster_full, nodes_in_gene, cluster_dict)
 
         cluster_queries = {k : min(v, key=lambda x: x[1])[0] for k, v in cluster_queries.items()}
 
@@ -632,21 +757,30 @@ def main(args):
 
     target_clusters = []
     hit_to_genes = defaultdict(set)
+
     for hits in header_based_results.values():
         hits.sort(key=lambda hit: hit.score, reverse=True)
-        best_hits = {}
+
+        best_hits = {}  # (frame, gene) -> hit
+
         for hit in hits:
             hit_to_genes[f"{hit.node}|{hit.frame}"].add(hit.gene)
-            if hit.hmm_start is not None:
-                if hit.frame in best_hits:
-                    if hit.score > best_hits[hit.frame].score:
-                        best_hits[hit.frame] = hit
-                    elif hit.score == best_hits[hit.frame].score:
-                        if hit.evalue < best_hits[hit.frame].evalue:
-                            best_hits[hit.frame] = hit
-                else:
-                    best_hits[hit.frame] = hit
+
+            if hit.hmm_start is None:
+                continue
+
+            key = (hit.frame, hit.gene)
+            prev = best_hits.get(key)
+
+            if prev is None:
+                best_hits[key] = hit
+            elif hit.score > prev.score:
+                best_hits[key] = hit
+            elif hit.score == prev.score and hit.evalue < prev.evalue:
+                best_hits[key] = hit
+
         target_clusters.extend(best_hits.values())
+
 
     output_file = path.join(input_folder, "clusters.txt")
     if args.debug:
