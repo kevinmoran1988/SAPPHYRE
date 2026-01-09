@@ -793,6 +793,7 @@ def log_excised_consensus(
     # TODO optimise
     min_gaps_with_ref_data = 10
     max_allowed_gaps_in_ref = 0.33 # If gap percent in ref column > this value count as allowed gap 
+    max_aa_before_gap = 10
     
     for node in aa_nodes:
         if node.header in kicked_headers:
@@ -801,6 +802,7 @@ def log_excised_consensus(
         this_non_gap_bp = 0
         this_gap_with_ref_data = 0
         gap_seen = False
+        aa_before_gap_seen = 0
         for i in range(node.start, node.end):
             if node.sequence[i] != "-":
                 if gap_seen:
@@ -812,6 +814,10 @@ def log_excised_consensus(
                         node.start, node.end = find_index_pair(node.sequence, "-")
                         x_positions[node.header].update(set(columns_to_remove))
                     else:
+                        break
+                else:
+                    aa_before_gap_seen += 1
+                    if aa_before_gap_seen >= max_aa_before_gap:
                         break
                     
                 this_gap_with_ref_data = 0
@@ -825,6 +831,7 @@ def log_excised_consensus(
         # Trim right
         this_non_gap_bp = 0
         this_gap_with_ref_data = 0
+        aa_before_gap_seen = 0
         gap_seen = False
         for i in range(node.end - 1, node.start, -1):
             if node.sequence[i] != "-":
@@ -837,6 +844,10 @@ def log_excised_consensus(
                         node.start, node.end = find_index_pair(node.sequence, "-")
                         x_positions[node.header].update(set(columns_to_remove))
                     else:
+                        break
+                else:
+                    aa_before_gap_seen += 1
+                    if aa_before_gap_seen >= max_aa_before_gap:
                         break
                     
                 this_gap_with_ref_data = 0
