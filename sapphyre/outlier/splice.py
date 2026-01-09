@@ -800,9 +800,10 @@ def log_excised_consensus(
         # Trim left
         this_non_gap_bp = 0
         this_gap_with_ref_data = 0
+        gap_seen = False
         for i in range(node.start, node.end):
             if node.sequence[i] != "-":
-                if this_gap_with_ref_data:
+                if gap_seen:
                     if this_gap_with_ref_data >= min_gaps_with_ref_data and this_non_gap_bp < this_gap_with_ref_data:
                         this_non_gap_bp = 0
                         columns_to_remove = list(range(node.start, i))
@@ -817,15 +818,17 @@ def log_excised_consensus(
                 this_non_gap_bp += 1
                 
             else:
+                gap_seen = True
                 if ref_gap_percent[i] < max_allowed_gaps_in_ref:
                     this_gap_with_ref_data += 1
 
         # Trim right
         this_non_gap_bp = 0
         this_gap_with_ref_data = 0
+        gap_seen = False
         for i in range(node.end - 1, node.start, -1):
             if node.sequence[i] != "-":
-                if this_gap_with_ref_data:
+                if gap_seen:
                     if this_gap_with_ref_data >= min_gaps_with_ref_data and this_non_gap_bp < this_gap_with_ref_data:
                         this_non_gap_bp = 0
                         columns_to_remove = list(range(i + 1, node.end))
@@ -840,6 +843,7 @@ def log_excised_consensus(
                 this_non_gap_bp += 1
                     
             elif ref_gap_percent[i] < max_allowed_gaps_in_ref:
+                gap_seen = True
                 this_gap_with_ref_data += 1
 
     # Search for slices of the consensus seq with a high ratio of 'X' to total characters
