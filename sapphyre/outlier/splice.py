@@ -736,6 +736,7 @@ def log_excised_consensus(
     aa_nodes = []
     reference_cluster_data = set()
     ref_consensus = defaultdict(list)
+    ref_gap_percent = {}
     for header, seq in raw_aa:
         if header.endswith('.'):
             start, end = find_index_pair(seq, "-")
@@ -748,6 +749,10 @@ def log_excised_consensus(
             continue
 
         aa_nodes.append(NODE(header, int(header.split("|")[4]), seq, None, *find_index_pair(seq, "-"), []))
+
+    for i, bp in ref_consensus.items():
+        if bp:
+            ref_gap_percent[i] = bp.count("-") / len(bp)
 
     ref_avg_len = sum(ref_lens) / len(ref_lens)
     kicked_headers = set()
@@ -786,51 +791,59 @@ def log_excised_consensus(
 
     # Slice long tails
     # TODO optimise
-    bp_before_gap_threshold = 5
     min_gaps_with_ref_data = 10
+    max_allowed_gaps_in_ref = 0.33 # If gap percent in ref column > this value count as allowed gap 
     
     for node in aa_nodes:
         if node.header in kicked_headers:
             continue
+        if "Bitter|Tdom_GR26a|GCA_021134715.1|NODE_151118&&151119|-2|1" in node.header:
+            print(node)
         # Trim left
-        this_non_gap_threshold = 0
+        this_non_gap_bp = 0
         this_gaps = 0
         this_gap_with_ref_data = 0
         for i in range(node.start, node.end):
             if node.sequence[i] != "-":
-                this_non_gap_threshold += 1
-                if this_gap_with_ref_data >= min_gaps_with_ref_data:
-                    columns_to_remove = list(range(node.start, i))
-                    node.sequence = del_cols(node.sequence, columns_to_remove)
-                    node.nt_sequence = del_cols(node.nt_sequence, columns_to_remove, True)
-                    node.start, node.end = find_index_pair(node.sequence, "-")
-                    x_positions[node.header].update(set(columns_to_remove))
+                if this_gap_with_ref_data:
+                    if this_gap_with_ref_data >= min_gaps_with_ref_data and this_non_gap_bp < this_gap_with_ref_data:
+                        this_non_gap_bp = 0
+                        columns_to_remove = list(range(node.start, i))
+                        node.sequence = del_cols(node.sequence, columns_to_remove)
+                        node.nt_sequence = del_cols(node.nt_sequence, columns_to_remove, True)
+                        node.start, node.end = find_index_pair(node.sequence, "-")
+                        x_positions[node.header].update(set(columns_to_remove))
+                    else:
+                        break
+                    
                 this_gap_with_ref_data = 0
-                        
-                if this_non_gap_threshold > bp_before_gap_threshold:
-                    break
-            elif i in reference_cluster_data:
+                this_non_gap_bp += 1
+                
+            else:
+                if ref_gap_percent[i] < max_allowed_gaps_in_ref:
                     this_gap_with_ref_data += 1
-        
+
         # Trim right
-        this_non_gap_threshold = 0
+        this_non_gap_bp = 0
         this_gap_with_ref_data = 0
         for i in range(node.end - 1, node.start, -1):
             if node.sequence[i] != "-":
-                this_non_gap_threshold += 1
-                if this_gap_with_ref_data >= min_gaps_with_ref_data:
-                    columns_to_remove = list(range(i + 1, node.end))
-                    node.sequence = del_cols(node.sequence, columns_to_remove)
-                    node.nt_sequence = del_cols(node.nt_sequence, columns_to_remove, True)
-                    node.start, node.end = find_index_pair(node.sequence, "-")
-                    x_positions[node.header].update(set(columns_to_remove))
-                this_gap_with_ref_data = 0
+                if this_gap_with_ref_data:
+                    if this_gap_with_ref_data >= min_gaps_with_ref_data and this_non_gap_bp < this_gap_with_ref_data:
+                        this_non_gap_bp = 0
+                        columns_to_remove = list(range(i + 1, node.end))
+                        node.sequence = del_cols(node.sequence, columns_to_remove)
+                        node.nt_sequence = del_cols(node.nt_sequence, columns_to_remove, True)
+                        node.start, node.end = find_index_pair(node.sequence, "-")
+                        x_positions[node.header].update(set(columns_to_remove))
+                    else:
+                        break
                     
-                if this_non_gap_threshold > bp_before_gap_threshold:
-                    break
-            elif i in reference_cluster_data:
-                    this_gap_with_ref_data += 1
-
+                this_gap_with_ref_data = 0
+                this_non_gap_bp += 1
+                    
+            elif ref_gap_percent[i] < max_allowed_gaps_in_ref:
+                this_gap_with_ref_data += 1
 
     # Search for slices of the consensus seq with a high ratio of 'X' to total characters
     has_region = True
