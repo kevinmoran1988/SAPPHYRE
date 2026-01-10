@@ -177,9 +177,14 @@ class Aligner:
             if self.reference_align_method == "existing":
                 references.append((header, seq))
                 continue
+            
+            if header not in target_dict:
+                # TODO do this better>6TM|EproGR7|6TM_EproGR7|.
+                base_name = header.replace(gene+"_", "")
+                new_header = f"{gene}|{base_name}|{header}|."
+                target_dict[header] = new_header
 
-            if header in target_dict:
-                references.append((target_dict[header], seq))
+            references.append((target_dict[header], seq))
 
         if self.candidate_align_method == "famsa":
             sequences = candidates + references
