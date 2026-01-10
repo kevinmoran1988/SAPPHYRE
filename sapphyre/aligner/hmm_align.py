@@ -7,7 +7,7 @@ def trim_by_reference(recs, ref_ids: set):
     # Normalize sequences first
     recs = [(h, s.replace(".", "-").replace(" ", "").upper()) for h, s in recs]
     if not recs:
-        return recs
+        return {}, recs
     
     trims = {} # Dict of unaligned aa positions trimmed. Equivalent to the count of aa removed on each edge
 
@@ -16,10 +16,9 @@ def trim_by_reference(recs, ref_ids: set):
         raise SystemExit("ERROR: alignment records not the same length")
 
     # Identify ref sequences by ID up to first whitespace
-    def rid(h): return h.split()[0]
-    ref_recs = [s for (h, s) in recs if rid(h) in ref_ids]
+    ref_recs = [s for (h, s) in recs if ref_ids.get(h, h).endswith("|.")]
     if not ref_recs:
-        return recs  # no refs found, do nothing
+        return {}, recs  # no refs found, do nothing
 
     # Scan left -> right for first ref residue
     left = 0
