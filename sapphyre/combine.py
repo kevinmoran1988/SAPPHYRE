@@ -5,6 +5,7 @@ from collections import defaultdict
 from math import ceil
 from multiprocessing.pool import Pool
 from pathlib import Path
+import re
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
@@ -30,6 +31,9 @@ def parse_gene(path):
                 already_grabbed_references.add(fields[2])
                 this_refs[fields[2]] = header, sequence.replace("-", "")
         else:
+            if "NODE_11685&&NODE_11686_1&&NODE_11686&&11687" in header:
+                print(path)
+                print(sequence)
             this_out.append((header, sequence.replace("-", "")))
     return path, (this_out, taxon_to_target, this_refs)
 
@@ -97,6 +101,8 @@ def main(args):
     for path, out_tuple in aa_result:
         out_candidates, taxon_to_target, ref_sequences = out_tuple
         gene_name = path.name.split(".")[0]
+        gene_name = re.sub(r"^iteration\d+_(.+?)_group\d+$", r"\1", gene_name)
+
         already_grabbed = grabbed_aa_references[gene_name]
 
         # Collect all targets into a set
@@ -120,6 +126,7 @@ def main(args):
     for path, out_tuple in nt_result:
         out_candidates, taxon_to_target, ref_sequences = out_tuple
         gene_name = path.name.split(".")[0]
+        gene_name = re.sub(r"^iteration\d+_(.+?)_group\d+$", r"\1", gene_name)
         already_grabbed = grabbed_nt_references[gene_name]
 
         # Collect all targets into a set
