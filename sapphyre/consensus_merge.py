@@ -543,12 +543,14 @@ class Consensus_merge:
                     column_counts = {"A": 0, "C": 0, "G": 0, "T": 0, "-": 0}
                     total_count = 0
                     for node in group:
-                        column_counts[node.sequence[i]] += node.count
-                        total_count += node.count
-                        
+                        if node.start <= i < node.end:
+                            column_counts[node.sequence[i]] += node.count
+                            total_count += node.count
+
                     # Determine if gaps are dominant
-                    gap_count = column_counts["-"]
-                    if gap_count / total_count > 0.5:
+                    
+                    gap_percent = 1 if total_count == 0 else column_counts["-"] / total_count
+                    if gap_percent:
                         out_seq.append("-")
                         continue
 
@@ -578,7 +580,6 @@ class Consensus_merge:
                 # Step 3: Construct the final consensus sequence
                 new_seq = ("-" * min_start) + "".join(out_seq)
                 new_seq = new_seq + ("-" * (msa_end - len(new_seq)))
-
                 nt_out.append((new_header, new_seq))
 
 
