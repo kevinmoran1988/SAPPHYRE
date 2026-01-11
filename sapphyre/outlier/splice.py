@@ -3,6 +3,7 @@ from itertools import combinations
 from multiprocessing import Pool
 from os import listdir, makedirs, path
 from pathlib import Path
+import re
 from shutil import move
 import copy
 from statistics import median
@@ -677,7 +678,7 @@ def do_cluster(ids, ref_coords, max_gap_size, id_chomp_distance=100):
     return clusters, kicks
 
 
-
+# TODO Make this a module
 def log_excised_consensus(
     gene: str,
     input_path: Path,
@@ -693,6 +694,7 @@ def log_excised_consensus(
     excise_rescue_match,
     excise_trim_consensus,
     no_dupes,
+    node_to_gff_start,
     true_cluster_threshold = 24,
 ):
     """
@@ -761,12 +763,10 @@ def log_excised_consensus(
     for node in aa_nodes:
         if node.header not in kicked_headers:
             start, end = find_index_pair(node.sequence, "-")
-            ids.append(quick_rec(node.header, node.frame, node.sequence, start, end))
+            ids.append(quick_rec(node.header, node.frame, node.sequence, start, end, node_to_gff_start[node.header.split("|")[3].replace("NODE_","")]))
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
-
     clusters, _, cluster_csv_data = cluster_ids(gene, ids, 100, max_gap_size, reference_cluster_data, median(ref_lens), output_csv=True) #TODO: Make distance an arg
-    
     cluster_sets = []
     if clusters:
         cluster_sets = [i[0] for i in clusters]
@@ -1152,6 +1152,19 @@ def main(args, sub_dir):
 
     compress = args.compress
     no_dupes = False
+    
+    node_to_gff_start = {}
+    expected_gff_path = path.join(folder, "coords", args.orthoset+"_coords.gff")
+    if path.exists(expected_gff_path):
+        with open(expected_gff_path) as fp:
+            for line in fp:
+                if line.startswith("#"):
+                    continue
+                
+                fields = line.split("\t")
+                start = int(fields[3])
+                name = re.search(r"Name=([^;]+);", fields[8]).group(1)
+                node_to_gff_start[name] = start
 
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
     log_path = Path(output_folder, "excise_regions.txt")
@@ -1173,6 +1186,7 @@ def main(args, sub_dir):
                 args.excise_rescue_match,
                 args.excise_trim_consensus,
                 no_dupes,
+                node_to_gff_start,
             )
             for gene in genes
         ]
@@ -1197,6 +1211,7 @@ def main(args, sub_dir):
                     args.excise_rescue_match,
                     args.excise_trim_consensus,
                     no_dupes,
+                    node_to_gff_start,
                 )
             )
 

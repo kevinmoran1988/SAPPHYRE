@@ -239,7 +239,7 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
     return regions
 
 class Consensus_merge:
-    def __init__(self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, is_gfm, compress, debug, threshold, req_seq_coverage, cluster_max_distance) -> None:
+    def __init__(self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, is_gfm, compress, debug, threshold, req_seq_coverage, cluster_max_distance, node_to_gff_start) -> None:
         self.aa_gene_input = aa_gene_input
         self.nt_gene_input = nt_gene_input
 
@@ -254,6 +254,7 @@ class Consensus_merge:
         self.is_genome = is_genome
         self.req_seq_coverage = req_seq_coverage
         self.cluster_max_distance = cluster_max_distance
+        self.node_to_gff_start = node_to_gff_start
 
         self.jobs_queue = None
         self.results_queue = None
@@ -310,7 +311,7 @@ class Consensus_merge:
         if not self.is_gfm:
             final_clusters = [None]
         else:
-            ids = [quick_rec(node.header, int(node.header.split("|")[4]), node.sequence, node.start, node.end) for node in aa_candidates]
+            ids = [quick_rec(node.header, int(node.header.split("|")[4]), node.sequence, node.start, node.end, self.node_to_gff_start[node.node.replace("NODE_","")]) for node in aa_candidates]
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
 
             clusters, _, this_cluster_csv = cluster_ids(aa_gene, ids, self.cluster_max_distance, max_gap_size, reference_cluster_data, median(ref_lengths), output_csv=True, req_seq_coverage = 0, forced_pairs = alternate_pairs)
@@ -418,7 +419,6 @@ class Consensus_merge:
 
                                     node.sequence = "".join(this_sequence)
                                     node.start, node.end = find_index_pair(node.sequence, "-")
-
             candidates_subset = [node for node in candidates if (cluster_set is None or node.node in cluster_set)]
 
             for node in candidates_subset:
@@ -654,38 +654,42 @@ def do_folder(input_folder, args):
     if alternative_gene_finding_mode:
         current_group_index = 0
         current_gene = ""
-        if alternative_gene_finding_mode:
-            with open(expected_gff_path) as fp:
-                for line in fp:
-                    fields = line.strip().split("\t")
-                    if line.startswith("#"):
-                        if line.startswith("##sequence-region"):
-                            gff_parents[fields[1]] = line
-                        continue
-                    if len(fields) < 9:
-                        continue
-                    attributes = fields[8]
-                    frame = fields[6]
+        
+    node_to_gff_start = {}
+    with open(expected_gff_path) as fp:
+        for line in fp:
+            fields = line.strip().split("\t")
+            if line.startswith("#"):
+                if line.startswith("##sequence-region"):
+                    gff_parents[fields[1]] = line
+                continue
+            if len(fields) < 9:
+                continue
+            attributes = fields[8]
+            frame = fields[6]
 
-                    # Extract Name (group ID) and Parent (gene)
-                    name = attributes.split("Name=")[1].split(";")[0]
-                    gene = attributes.split("Parent=")[1].split(";")[0]
-                    
-                    parent = fields[0]
-                    start = fields[3]
-                    end = fields[4]
-                    
-                    gff_data[name] = parent, int(start), int(end), frame
-                    gff_result[parent].append((int(start), line))
+            # Extract Name (group ID) and Parent (gene)
+            name = attributes.split("Name=")[1].split(";")[0]
+            gene = attributes.split("Parent=")[1].split(";")[0]
+            
+            parent = fields[0]
+            start = fields[3]
+            end = fields[4]
+            
+            node_to_gff_start[name] = int(start)
+            
+            if alternative_gene_finding_mode:
+                gff_data[name] = parent, int(start), int(end), frame
+                gff_result[parent].append((int(start), line))
 
-                    # Detect gene change
-                    if gene != current_gene:
-                        current_gene = gene
-                        current_group_index += 1  # Reset group index for new gene
+                # Detect gene change
+                if gene != current_gene:
+                    current_gene = gene
+                    current_group_index += 1  # Reset group index for new gene
 
-                    gff_consecutive_genes[gene][name] = current_group_index
+                gff_consecutive_genes[gene][name] = current_group_index
 
-    consensus_merge = Consensus_merge(aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, alternative_gene_finding_mode, args.compress, args.debug, args.consensus_threshold, args.cluster_min_coverage, args.cluster_max_distance)
+    consensus_merge = Consensus_merge(aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, alternative_gene_finding_mode, args.compress, args.debug, args.consensus_threshold, args.cluster_min_coverage, args.cluster_max_distance, node_to_gff_start)
 
     logs = []
     if args.processes > 1:

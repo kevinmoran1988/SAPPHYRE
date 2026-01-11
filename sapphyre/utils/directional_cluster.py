@@ -3,7 +3,7 @@ from sapphyre_tools import get_overlap
 
 
 class ClusterRec:
-    def __init__(self, header, node, seq, start, end, seq_data_coords, strand) -> None:
+    def __init__(self, header, node, seq, start, end, genomic_start, seq_data_coords, strand) -> None:
         self.header = header
         self.node = node
         self.seq = seq
@@ -11,6 +11,7 @@ class ClusterRec:
         self.end = end
         self.seq_data_coords = seq_data_coords
         self.strand = strand
+        self.genomic_start = genomic_start
 
     @cached_property
     def ids(self):
@@ -40,11 +41,11 @@ def determine_direction(start, end, current_start, current_end, current_directio
     return None
 
 
-def quick_rec(header, frame, seq, start, end):
+def quick_rec(header, frame, seq, start, end, genomic_start = None):
     node = header.split("|")[3]
     data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
     strand = None if frame is None else "-" if frame < 0 else "+"
-    return ClusterRec(header, node, seq, start, end, data_cols, strand)
+    return ClusterRec(header, node, seq, start, end, genomic_start, data_cols, strand)
 
 
 def node_to_components(node):
@@ -167,16 +168,8 @@ def cluster_ids(
     clusters = []
     kicks = set()
 
-    negative_ids = sorted(
-        [x for x in ids if x.strand == "-"],
-        key=lambda x: (x.get_first_id(), x.start)
-    )
-
-    positive_ids = sorted(
-        [x for x in ids if x.strand == "+"],
-        key=lambda x: (x.get_first_id(), x.start)
-    )
-
+    negative_ids = sorted([x for x in ids if x.strand == "-"], key=lambda x: (x.get_first_id(), (x.genomic_start if x.genomic_start is not None else x.start)))
+    positive_ids = sorted([x for x in ids if x.strand == "+"], key=lambda x: (x.get_first_id(), (x.genomic_start if x.genomic_start is not None else x.start)))
 
     csv_data = [] if output_csv else None
     cluster_index = 0
