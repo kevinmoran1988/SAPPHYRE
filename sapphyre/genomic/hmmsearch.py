@@ -791,7 +791,7 @@ def main(args):
     if not args.skip_recluster:
         cluster_id = 0
         current_cluster = None
-        target_clusters.sort(key=lambda x: (x.node, x.hmm_start if x.frame > 0 else -x.hmm_start, -x.score, hit.evalue, x.frame))
+        target_clusters.sort(key=lambda x: (x.node, x.chomp_start, -x.score, hit.evalue))
 
         for hit in target_clusters:
             sign = hit.frame // abs(hit.frame)
