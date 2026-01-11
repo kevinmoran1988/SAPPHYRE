@@ -167,8 +167,15 @@ def cluster_ids(
     clusters = []
     kicks = set()
 
-    negative_ids = sorted([x for x in ids if x.strand == "-"], key=lambda x: (x.get_first_id(), -x.start))
-    positive_ids = sorted([x for x in ids if x.strand == "+"], key=lambda x: (x.get_first_id(), x.start))
+    negative_ids = sorted(
+    [x for x in ids if x.strand == "-"],
+        key=lambda x: (x.get_first_id(), -len(x.seq_data_coords), -x.start)
+    )
+    positive_ids = sorted(
+        [x for x in ids if x.strand == "+"],
+        key=lambda x: (x.get_first_id(), -len(x.seq_data_coords),  x.start)
+    )
+
 
     csv_data = [] if output_csv else None
     cluster_index = 0
