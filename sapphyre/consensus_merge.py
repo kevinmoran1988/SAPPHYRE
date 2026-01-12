@@ -298,7 +298,7 @@ class Consensus_merge:
         candidates = []
         move_log = []
         cluster_coords = []
-
+        merged_aa_nodes = set()
         for header, seq in nt_seqs:
             if header.endswith("."):
                 nt_out.append((header, seq))
@@ -536,7 +536,9 @@ class Consensus_merge:
 
 
                 aa_out.append((new_header, cand_seq))
-
+                
+                for n in group:
+                    merged_aa_nodes.add(n.node.replace("NODE_", "").strip())
                 if self.debug > 1:
                     for node in group:
                         aa_out.append((node.node, node.sequence))
@@ -618,7 +620,7 @@ class Consensus_merge:
             write_fasta(path.join(self.nt_gene_output, nt_gene), nt_out, self.compress)
             write_fasta(path.join(self.aa_gene_output, aa_gene), aa_out, self.compress)
 
-        return raw_gene, move_log, cluster_coords, this_cluster_csv
+        return raw_gene, move_log, cluster_coords, this_cluster_csv, merged_aa_nodes
 
 def do_folder(input_folder, args):
     alternative_gene_finding_mode = not args.gene_finding_mode in {"normal", "map", "mapreads"}
@@ -767,10 +769,12 @@ def do_folder(input_folder, args):
     log_distances = []
     this_cluster_csv = []
     log_output = []
+    gene_to_merged_aa_nodes = defaultdict(set)
 
-    for gene, log, clusters, cluster_csv in logs:
+    for gene, log, clusters, cluster_csv, merged_aa_nodes in logs:
         gene_to_cluster_coords[gene].extend(clusters)
-
+        if merged_aa_nodes:
+            gene_to_merged_aa_nodes[gene].update(merged_aa_nodes)
         if cluster_csv:
             this_cluster_csv.extend(cluster_csv)
 
@@ -786,10 +790,26 @@ def do_folder(input_folder, args):
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
-                nodes = as_fields[-1].split("; ")
+                nodes = [n.replace("NODE_", "").strip() for n in as_fields[-1].split("; ") if n.strip()]
                 gene = as_fields[0].split(".")[0]
                 cluster_index = as_fields[1]
                 cluster_name = f"{gene}_clus_{cluster_index}"
+                
+                # If this cluster did not produce a merged AA output, do NOT annotate it as a gene in the GFF
+                if not any(n in gene_to_merged_aa_nodes.get(gene, set()) for n in nodes):
+                    lowest_start = None
+                    highest_end = None
+                    this_parent = None
+                    for node in nodes:
+                        gff_parent, gff_start, gff_end, gff_frame = gff_data[node]
+                        if this_parent is None:
+                            this_parent = gff_parent
+                        if lowest_start is None or gff_start < lowest_start:
+                            lowest_start = gff_start
+                        if highest_end is None or gff_end > highest_end:
+                            highest_end = gff_end
+                    csv_fp.write(line + f",{this_parent},{lowest_start},{highest_end}\n")
+                    continue
                 
                 lowest_start = None
                 highest_end = None
