@@ -941,20 +941,16 @@ def main(args):
     mkicks = 0
 
     multi_filter_args = []
+    is_iterate = args.orthoset_input == "iterate"
 
     for hits in header_based_results.values():
-        raw_genes_present = {hit.gene for hit in hits}
+        genes_present = {hit.gene for hit in hits}
 
-        if args.orthoset_input == "iterate":
-            norm_genes_present = {re.sub(r"(_group\d+)+$", "", g) for g in raw_genes_present}
-            should_run_multi = (len(norm_genes_present) > 1) or (len(raw_genes_present) > 1)
-            genes_present = raw_genes_present
-        else:
-            should_run_multi = len(raw_genes_present) > 1
-            genes_present = raw_genes_present
-
-        if should_run_multi:
-            multi_filter_args.append((hits, args.debug, genes_present, global_cluster_genes))
+        if is_iterate:
+            genes_present = {re.sub(r"(_group\d+)+$", "", g) for g in genes_present}
+            
+        if len(genes_present) > 1:
+            multi_filter_args.append((hits, args.debug, genes_present, global_cluster_genes, is_iterate))
 
 
     del header_based_results
