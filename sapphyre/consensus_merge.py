@@ -311,10 +311,40 @@ class Consensus_merge:
         if not self.is_gfm:
             final_clusters = [None]
         else:
-            ids = [quick_rec(node.header, int(node.header.split("|")[4]), node.sequence, node.start, node.end, self.node_to_gff_start[node.node.replace("NODE_","")]) for node in aa_candidates]
-            max_gap_size = round(len(aa_candidates[0].sequence) * 0.3) # Half MSA length
+            ids = [
+                quick_rec(
+                    node.header,
+                    int(node.header.split("|")[4]),
+                    node.sequence,
+                    node.start,
+                    node.end,
+                    self.node_to_gff_start[node.node.replace("NODE_", "")]
+                )
+                for node in aa_candidates
+            ]
 
-            clusters, _, this_cluster_csv = cluster_ids(aa_gene, ids, self.cluster_max_distance, max_gap_size, reference_cluster_data, median(ref_lengths), output_csv=True, req_seq_coverage = 0, forced_pairs = alternate_pairs)
+            # blockers / walls from global GFF subtraction
+            joining_nodes = {rec.node.replace("NODE_", "") for rec in ids}
+            wall_positions = sorted(
+                start for node, start in self.node_to_gff_start.items()
+                if node not in joining_nodes
+            )
+
+            max_gap_size = round(len(aa_candidates[0].sequence) * 0.3)  # 0.3 of MSA length
+
+            clusters, _, this_cluster_csv = cluster_ids(
+                aa_gene,
+                ids,
+                self.cluster_max_distance,
+                max_gap_size,
+                reference_cluster_data,
+                median(ref_lengths),
+                output_csv=True,
+                req_seq_coverage=0,
+                forced_pairs=alternate_pairs,
+                wall_positions=wall_positions,   # <-- NEW
+            )
+
             if clusters:
                 cluster_coords = [i[1] for i in clusters]
                 clusters = [cluster[0] for cluster in clusters if cluster[2] > self.req_seq_coverage]

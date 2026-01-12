@@ -760,13 +760,36 @@ def log_excised_consensus(
     kicked_headers = set()
 
     ids = []
+
     for node in aa_nodes:
         if node.header not in kicked_headers:
             start, end = find_index_pair(node.sequence, "-")
-            ids.append(quick_rec(node.header, node.frame, node.sequence, start, end, node_to_gff_start[node.header.split("|")[3].replace("NODE_","")]))
+            ids.append(
+                quick_rec(
+                    node.header,
+                    node.frame,
+                    node.sequence,
+                    start,
+                    end,
+                    node_to_gff_start[node.header.split("|")[3].replace("NODE_","")]
+                )
+            )
+
+    # STEP 2: compute walls from GFF subtraction
+    joining_nodes = {
+        rec.node.replace("NODE_", "")
+        for rec in ids
+    }
+
+    wall_positions = sorted(
+        start
+        for node, start in node_to_gff_start.items()
+        if node not in joining_nodes
+    )
+
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
-    clusters, _, cluster_csv_data = cluster_ids(gene, ids, 100, max_gap_size, reference_cluster_data, median(ref_lens), output_csv=True) #TODO: Make distance an arg
+    clusters, _, cluster_csv_data = cluster_ids(gene, ids, 100, max_gap_size, reference_cluster_data, median(ref_lens), output_csv=True, wall_positions=wall_positions,) #TODO: Make distance an arg
     cluster_sets = []
     if clusters:
         cluster_sets = [i[0] for i in clusters]

@@ -1,4 +1,6 @@
 from functools import cached_property
+import bisect
+
 from sapphyre_tools import get_overlap
 
 
@@ -26,9 +28,9 @@ def determine_direction(start, end, current_start, current_end, current_directio
     this_overlap = get_overlap(start, end, current_start, current_end, 1)
     if this_overlap is not None:
         overlap_amount = this_overlap[1] - this_overlap[0]
-        
-    overlap_percent = overlap_amount / max(end-start, current_end-current_start)
-    
+
+    overlap_percent = overlap_amount / max(end - start, current_end - current_start)
+
     if overlap_percent > force_overlap:
         return current_direction
 
@@ -41,7 +43,7 @@ def determine_direction(start, end, current_start, current_end, current_directio
     return None
 
 
-def quick_rec(header, frame, seq, start, end, genomic_start = None):
+def quick_rec(header, frame, seq, start, end, genomic_start=None):
     node = header.split("|")[3]
     data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
     strand = None if frame is None else "-" if frame < 0 else "+"
@@ -94,6 +96,7 @@ def finalize_cluster(
                 cluster_data_cols.update(rec.seq_data_coords)
         else:
             cluster_data_cols = cluster_coords
+
         ambiguous_positions = 0
         total_positions = len(cluster_data_cols)
 
@@ -116,6 +119,7 @@ def finalize_cluster(
             ambiguous_fraction = ambiguous_positions / total_positions
         else:
             ambiguous_fraction = 0.0
+
         cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / median_ref_length
         clusters.append(
             ({i.node for i in current_cluster}, (min(current_indices), max(current_indices)), cluster_coverage)
@@ -123,7 +127,10 @@ def finalize_cluster(
 
         nodes = sorted({rec.header.split("|")[3].removeprefix("NODE_") for rec in current_cluster})
         if csv_list is not None:
-            csv_list.append(f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},{ambiguous_positions},{ambiguous_fraction},{'; '.join(nodes)}")
+            csv_list.append(
+                f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},"
+                f"{ambiguous_positions},{ambiguous_fraction},{'; '.join(nodes)}"
+            )
 
         return cluster_index + 1
 
@@ -132,7 +139,7 @@ def finalize_cluster(
     cluster_coverage = len(only_rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
     if cluster_coverage > req_seq_coverage:
         clusters.append(({only_rec.node}, (min(current_indices), max(current_indices)), cluster_coverage))
-        
+
         nodes = sorted({rec.header.split("|")[3].removeprefix("NODE_") for rec in current_cluster})
         if csv_list is not None:
             csv_list.append(f"{gene},{cluster_index},1,{cluster_coverage},0,0.0,{'; '.join(nodes)}")
@@ -141,6 +148,19 @@ def finalize_cluster(
 
     kicks.add(only_rec.node)
     return cluster_index
+
+
+def _has_wall_between(wall_positions, left, right) -> bool:
+    """
+    Return True if there exists w in wall_positions such that left < w < right.
+    Assumes wall_positions is sorted ascending.
+    """
+    if not wall_positions:
+        return False
+    if left >= right:
+        left, right = right, left
+    i = bisect.bisect_right(wall_positions, left)
+    return i < len(wall_positions) and wall_positions[i] < right
 
 
 def cluster_ids(
@@ -157,19 +177,31 @@ def cluster_ids(
     high_overlap=0.9,
     fragment_ratio=0.90,
     conflict_overlap=0.70,
+    wall_positions=None,  # NEW: list[int] of genomic start coordinates acting as "walls"
 ):
     """
     Cluster ids by overlap/direction/id distance rules.
     Includes contained-fragment filter (alt-splice aware).
-    No 'extension' or anchor logic in this version.
+
+    wall_positions:
+      - Sorted genomic coordinates that must break clusters.
+      - If any wall lies strictly between current_rec.genomic_start and rec.genomic_start,
+        the current cluster is finalized and a new cluster begins at rec.
     """
     forced_pairs = forced_pairs or {}
+    wall_positions = sorted(wall_positions) if wall_positions else []
 
     clusters = []
     kicks = set()
 
-    negative_ids = sorted([x for x in ids if x.strand == "-"], key=lambda x: (x.get_first_id(), (x.genomic_start if x.genomic_start is not None else x.start)))
-    positive_ids = sorted([x for x in ids if x.strand == "+"], key=lambda x: (x.get_first_id(), (x.genomic_start if x.genomic_start is not None else x.start)))
+    negative_ids = sorted(
+        [x for x in ids if x.strand == "-"],
+        key=lambda x: (x.get_first_id(), (x.genomic_start if x.genomic_start is not None else x.start)),
+    )
+    positive_ids = sorted(
+        [x for x in ids if x.strand == "+"],
+        key=lambda x: (x.get_first_id(), (x.genomic_start if x.genomic_start is not None else x.start)),
+    )
 
     csv_data = [] if output_csv else None
     cluster_index = 0
@@ -190,6 +222,35 @@ def cluster_ids(
             passed_direction = None
             current_rec = current_cluster[-1]
 
+            # ---- NEW: wall enforcement (hard break) ----
+            # Only meaningful if both sides have genomic_start.
+            if (
+                wall_positions
+                and current_rec.genomic_start is not None
+                and rec.genomic_start is not None
+                and _has_wall_between(wall_positions, current_rec.genomic_start, rec.genomic_start)
+            ):
+                cluster_index = finalize_cluster(
+                    cluster_index,
+                    current_cluster,
+                    current_indices,
+                    ref_coords,
+                    clusters,
+                    kicks,
+                    req_seq_coverage,
+                    median_ref_length,
+                    gene,
+                    csv_data,
+                    cluster_coords=cluster_coords,
+                )
+                # start a new cluster at rec (rec is still a valid joining hit)
+                current_cluster = [rec]
+                current_indices = set(rec.ids)
+                current_direction = "reverse" if rec.strand == "-" else "forward"
+                cluster_coords = set(rec.seq_data_coords)
+                continue
+            # ---- end wall enforcement ----
+
             # Forced pairs is a hard override: allows a pass regardless of other heuristics.
             forced_pair_match = (
                 (current_rec.header in forced_pairs and rec.header == forced_pairs[current_rec.header])
@@ -198,12 +259,12 @@ def cluster_ids(
 
             # Strand must match for heuristic clustering path
             if rec.strand == current_rec.strand and not forced_pair_match:
-                # Only compute distance once we know we might need it
                 cluster_distance = get_min_distance(current_indices, rec.ids)
 
                 if cluster_distance <= max_id_distance:
                     seq_coverage = len(rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
                     fail_coverage = False
+
                     if cluster_coords and rec.seq_data_coords:
                         intersection = cluster_coords.intersection(rec.seq_data_coords)
                         denom = min(len(cluster_coords), len(rec.seq_data_coords))
@@ -211,6 +272,7 @@ def cluster_ids(
 
                         if overlap_frac >= conflict_overlap:
                             fail_coverage = True
+
                     # High overlap suppression for high coverage sequences
                     if seq_coverage >= high_coverage_seq:
                         denom = max(len(cluster_coords), len(rec.seq_data_coords))
@@ -221,9 +283,11 @@ def cluster_ids(
 
                     if not fail_coverage:
                         cluster_overlap = get_overlap(
-                            rec.start, rec.end,
-                            current_rec.start, current_rec.end,
-                            -(max_gap) + 1
+                            rec.start,
+                            rec.end,
+                            current_rec.start,
+                            current_rec.end,
+                            -(max_gap) + 1,
                         )
 
                         if rec.start == current_rec.start and rec.end == current_rec.end:
@@ -232,8 +296,6 @@ def cluster_ids(
 
                         elif cluster_overlap:
                             # ---- Fragment containment filter (alt-splice aware) ----
-                            # If rec is fully contained inside current_rec AND contributes no new AA columns,
-                            # treat it as a fragment only if it is sufficiently shorter than the container.
                             if rec.start >= current_rec.start and rec.end <= current_rec.end:
                                 cand_len = len(rec.seq_data_coords)
                                 curr_len = len(current_rec.seq_data_coords)
@@ -241,7 +303,6 @@ def cluster_ids(
                                     ratio = cand_len / curr_len
                                     no_new_cols = rec.seq_data_coords.issubset(current_rec.seq_data_coords)
                                     if no_new_cols and ratio < fragment_ratio:
-                                        # reject contained short fragments
                                         continue
 
                             if "_A" in rec.node or "_B" in rec.node:
@@ -249,15 +310,17 @@ def cluster_ids(
                                 passed_direction = current_direction
                             else:
                                 this_direction = determine_direction(
-                                    rec.start, rec.end,
-                                    current_rec.start, current_rec.end,
-                                    current_direction
+                                    rec.start,
+                                    rec.end,
+                                    current_rec.start,
+                                    current_rec.end,
+                                    current_direction,
                                 )
                                 if this_direction:
                                     passed = True
                                     passed_direction = this_direction
 
-            # Forced-pairs override
+            # Forced-pairs override (but walls already handled above as hard breaks)
             if forced_pair_match:
                 passed = True
                 passed_direction = current_direction
