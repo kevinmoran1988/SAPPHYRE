@@ -694,7 +694,7 @@ def log_excised_consensus(
     excise_rescue_match,
     excise_trim_consensus,
     no_dupes,
-    node_to_gff_start,
+    node_to_gff_data,
     true_cluster_threshold = 24,
 ):
     """
@@ -764,6 +764,7 @@ def log_excised_consensus(
     for node in aa_nodes:
         if node.header not in kicked_headers:
             start, end = find_index_pair(node.sequence, "-")
+            parent, genomic_start = node_to_gff_data[node.header.split("|")[3].replace("NODE_","")]
             ids.append(
                 quick_rec(
                     node.header,
@@ -771,7 +772,8 @@ def log_excised_consensus(
                     node.sequence,
                     start,
                     end,
-                    node_to_gff_start[node.header.split("|")[3].replace("NODE_","")]
+                    parent,
+                    genomic_start,
                 )
             )
 
@@ -781,11 +783,10 @@ def log_excised_consensus(
         for rec in ids
     }
 
-    wall_positions = sorted(
-        start
-        for node, start in node_to_gff_start.items()
-        if node not in joining_nodes
-    )
+    wall_positions = defaultdict(list)
+    for node, (parent, start) in node_to_gff_data.items():
+        if node not in joining_nodes:
+            wall_positions[parent].append(start)
 
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
@@ -1176,7 +1177,7 @@ def main(args, sub_dir):
     compress = args.compress
     no_dupes = False
     
-    node_to_gff_start = {}
+    node_to_gff_data = {}
     expected_gff_path = path.join(folder, "coords", args.orthoset+"_coords.gff")
     if path.exists(expected_gff_path):
         with open(expected_gff_path) as fp:
@@ -1185,9 +1186,10 @@ def main(args, sub_dir):
                     continue
                 
                 fields = line.split("\t")
+                parent = fields[0]
                 start = int(fields[3])
                 name = re.search(r"Name=([^;]+);", fields[8]).group(1)
-                node_to_gff_start[name] = start
+                node_to_gff_data[name] = parent, start
 
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
     log_path = Path(output_folder, "excise_regions.txt")
@@ -1209,7 +1211,7 @@ def main(args, sub_dir):
                 args.excise_rescue_match,
                 args.excise_trim_consensus,
                 no_dupes,
-                node_to_gff_start,
+                node_to_gff_data,
             )
             for gene in genes
         ]
@@ -1234,7 +1236,7 @@ def main(args, sub_dir):
                     args.excise_rescue_match,
                     args.excise_trim_consensus,
                     no_dupes,
-                    node_to_gff_start,
+                    node_to_gff_data,
                 )
             )
 

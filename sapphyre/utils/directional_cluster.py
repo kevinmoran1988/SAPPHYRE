@@ -5,7 +5,7 @@ from sapphyre_tools import get_overlap
 
 
 class ClusterRec:
-    def __init__(self, header, node, seq, start, end, genomic_start, seq_data_coords, strand) -> None:
+    def __init__(self, header, node, seq, start, end, genomic_start, parent, seq_data_coords, strand) -> None:
         self.header = header
         self.node = node
         self.seq = seq
@@ -14,6 +14,7 @@ class ClusterRec:
         self.seq_data_coords = seq_data_coords
         self.strand = strand
         self.genomic_start = genomic_start
+        self.parent = parent
 
     @cached_property
     def ids(self):
@@ -43,11 +44,11 @@ def determine_direction(start, end, current_start, current_end, current_directio
     return None
 
 
-def quick_rec(header, frame, seq, start, end, genomic_start=None):
+def quick_rec(header, frame, seq, start, end, genomic_start=None, parent=None):
     node = header.split("|")[3]
     data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
     strand = None if frame is None else "-" if frame < 0 else "+"
-    return ClusterRec(header, node, seq, start, end, genomic_start, data_cols, strand)
+    return ClusterRec(header, node, seq, start, end, genomic_start, parent, data_cols, strand)
 
 
 def node_to_components(node):
@@ -177,7 +178,7 @@ def cluster_ids(
     high_overlap=0.9,
     fragment_ratio=0.90,
     conflict_overlap=0.70,
-    wall_positions=None,  # NEW: list[int] of genomic start coordinates acting as "walls"
+    wall_positions=None, 
 ):
     """
     Cluster ids by overlap/direction/id distance rules.
@@ -189,7 +190,6 @@ def cluster_ids(
         the current cluster is finalized and a new cluster begins at rec.
     """
     forced_pairs = forced_pairs or {}
-    wall_positions = sorted(wall_positions) if wall_positions else []
 
     clusters = []
     kicks = set()
@@ -228,7 +228,7 @@ def cluster_ids(
                 wall_positions
                 and current_rec.genomic_start is not None
                 and rec.genomic_start is not None
-                and _has_wall_between(wall_positions, current_rec.genomic_start, rec.genomic_start)
+                and _has_wall_between(wall_positions[rec.parent], current_rec.genomic_start, rec.genomic_start)
             ):
                 cluster_index = finalize_cluster(
                     cluster_index,

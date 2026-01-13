@@ -239,7 +239,7 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
     return regions
 
 class Consensus_merge:
-    def __init__(self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, is_gfm, compress, debug, threshold, req_seq_coverage, cluster_max_distance, node_to_gff_start) -> None:
+    def __init__(self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, is_gfm, compress, debug, threshold, req_seq_coverage, cluster_max_distance, node_to_gff_data) -> None:
         self.aa_gene_input = aa_gene_input
         self.nt_gene_input = nt_gene_input
 
@@ -254,7 +254,7 @@ class Consensus_merge:
         self.is_genome = is_genome
         self.req_seq_coverage = req_seq_coverage
         self.cluster_max_distance = cluster_max_distance
-        self.node_to_gff_start = node_to_gff_start
+        self.node_to_gff_data = node_to_gff_data
 
         self.jobs_queue = None
         self.results_queue = None
@@ -311,24 +311,25 @@ class Consensus_merge:
         if not self.is_gfm:
             final_clusters = [None]
         else:
-            ids = [
-                quick_rec(
-                    node.header,
-                    int(node.header.split("|")[4]),
-                    node.sequence,
-                    node.start,
-                    node.end,
-                    self.node_to_gff_start[node.node.replace("NODE_", "")]
-                )
-                for node in aa_candidates
-            ]
+            ids = []
+            for node in aa_candidates:
+                parent, genomic_start = self.node_to_gff_data[node.node.replace("NODE_", "")]
+                ids.append(quick_rec(
+                        node.header,
+                        int(node.header.split("|")[4]),
+                        node.sequence,
+                        node.start,
+                        node.end,
+                        genomic_start,
+                        parent,
+                    ))
 
             # blockers / walls from global GFF subtraction
             joining_nodes = {rec.node.replace("NODE_", "") for rec in ids}
-            wall_positions = sorted(
-                start for node, start in self.node_to_gff_start.items()
-                if node not in joining_nodes
-            )
+            wall_positions = defaultdict(list)
+            for node, (parent, start) in self.node_to_gff_data.items():
+                if node not in joining_nodes:
+                    wall_positions[parent].append(start)
 
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3)  # 0.3 of MSA length
 
@@ -505,7 +506,6 @@ class Consensus_merge:
             ambig_fails = set()
             AMBIG_PERC = 0.15
             for group, tag in final_aa_overlap_groups:
-
                 merge_nodes = [node for node in group]
                 if not self.is_gfm:
                     merge_nodes.sort(key=lambda x: (x.start, x.node))
@@ -533,7 +533,6 @@ class Consensus_merge:
                         formatted_header = formatted_header[0]
                         aa_out.append((formatted_header, i.sequence))
                     continue
-
 
                 aa_out.append((new_header, cand_seq))
                 
@@ -687,7 +686,7 @@ def do_folder(input_folder, args):
         current_group_index = 0
         current_gene = ""
         
-    node_to_gff_start = {}
+    node_to_gff_data = {}
     with open(expected_gff_path) as fp:
         for line in fp:
             fields = line.strip().split("\t")
@@ -708,7 +707,7 @@ def do_folder(input_folder, args):
             start = fields[3]
             end = fields[4]
             
-            node_to_gff_start[name] = int(start)
+            node_to_gff_data[name] = parent, int(start)
             
             if alternative_gene_finding_mode:
                 gff_data[name] = parent, int(start), int(end), frame
@@ -721,7 +720,7 @@ def do_folder(input_folder, args):
 
                 gff_consecutive_genes[gene][name] = current_group_index
 
-    consensus_merge = Consensus_merge(aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, alternative_gene_finding_mode, args.compress, args.debug, args.consensus_threshold, args.cluster_min_coverage, args.cluster_max_distance, node_to_gff_start)
+    consensus_merge = Consensus_merge(aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, alternative_gene_finding_mode, args.compress, args.debug, args.consensus_threshold, args.cluster_min_coverage, args.cluster_max_distance, node_to_gff_data)
 
     logs = []
     if args.processes > 1:
