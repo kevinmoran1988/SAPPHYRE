@@ -168,7 +168,7 @@ def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes, ite
     # Assign the highest scoring hit as the 'master'
     
     masters = [hit for hit in hits if hit.gene == hits[0].gene]
-    candidates = [hit for hit in hits if hit.gene != hits[0].gene]
+    candidates = [(i, hit) for i, hit in enumerate(hits) if hit.gene != hits[0].gene]
     
     
     internal_template = "{},{},{},{},{},Kicked due to miniscule score,{},{},{},{},{}"
@@ -177,7 +177,7 @@ def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes, ite
     for master in masters:    
         master_normalised_gene = re.sub(r"(_group\d+)+$", "", master.gene)
 
-        for i, candidate in enumerate(candidates, 1):
+        for i, candidate in candidates:
             # Skip if the candidate has been kicked already or if master and candidate are internal hits:
             if i in kicked_indices:
                 continue
