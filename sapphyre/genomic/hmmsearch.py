@@ -953,8 +953,8 @@ def main(args):
     del header_based_results
     if args.processes <= 1:
         result = []
-        for hits, debug, genes_present, cgenes in multi_filter_args:
-            result.append(miniscule_multi_filter(hits, debug, genes_present, cgenes))
+        for hits, debug, genes_present, cgenes, this_is_iterate in multi_filter_args: #TODO remove constants and make module
+            result.append(miniscule_multi_filter(hits, debug, genes_present, cgenes, this_is_iterate))
     else:
         with Pool(args.processes) as p:
             result = p.starmap(miniscule_multi_filter, multi_filter_args)
