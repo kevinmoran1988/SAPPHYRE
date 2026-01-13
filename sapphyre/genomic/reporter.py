@@ -554,6 +554,7 @@ class Reporter:
             hit.coords = [(hit.chomp_start, hit.chomp_end)]
 
         translate_sequences(this_hits, table)
+        aa_core_sequences = []
         gff_merge_result = [(hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame) for hit in this_hits]
 
         if (self.list_of_wanted_genes and gene in self.list_of_wanted_genes) or (self.blacklist and gene not in self.blacklist) or (not self.list_of_wanted_genes and not self.blacklist):
@@ -570,11 +571,6 @@ class Reporter:
                     target_taxon,
                     top_refs,
                 )
-                # Write the output
-                write_fasta(this_aa_path, aa_core_sequences + aa_output, self.compress)
-
-                this_nt_path = path.join(self.nt_out_path, gene + ".nt.fa")
-                write_fasta(this_nt_path, nt_output, self.compress)
 
             printv(
                 f"{gene} took {t_gene_start.differential():.2f}s. Had {len(aa_output)} sequences",
@@ -590,7 +586,9 @@ class Reporter:
                 gff_merge_result,
                 merge_log,
                 intron_coordinates,
-                repeats_removed
+                repeats_removed,
+                aa_core_sequences + aa_output,
+                nt_output
             )
 
 
@@ -780,7 +778,9 @@ def main(args: Namespace):
     if raw_n_data:
         n_data = json.decode(raw_n_data, type = dict[str, tuple[int, int]])
 
-    for gene, remove_introns, amount, nodes, gff, merge_log, gene_intron_coordinates, gene_repeats in recovered:
+    aa_output = defaultdict(list)
+    nt_output = defaultdict(list)
+    for gene, remove_introns, amount, nodes, gff, merge_log, gene_intron_coordinates, gene_repeats, aa_out, nt_out in recovered:
         this_gene_based_intron_removals[gene] = gene_intron_coordinates
         intron_removal_log.extend(remove_introns)
         removed_total += len(remove_introns)
@@ -793,7 +793,6 @@ def main(args: Namespace):
                 if tup:
                     parent, chomp_start, chomp_end, input_len, chomp_len = tup
                     original_parents.append(f"{gene},{node},{parent}")
-                    input_tags
                     if parent not in end_bp:
                         end_bp[parent] = input_len
                     out_data[parent].append((node, chomp_start, chomp_end))
@@ -806,21 +805,19 @@ def main(args: Namespace):
                 tags = input_tags.get(parent, [None, None, None])
                 note = [str(frame)]
                 if any(tags):
-                    if tags[0]:
-                        note.append("Chromosome")
-                    if tags[1]:
-                        note.append("Mitochondrial")
-                    if tags[2]:
-                        note.append("Plasmid")
-                note = ",".join(note)
+                    if tags[0]: note.append("Chromosome")
+                    if tags[1]: note.append("Mitochondrial")
+                    if tags[2]: note.append("Plasmid")
+                note_str = ",".join(note)
+
                 if len(coords) > 1:
                     for i, (act_start, act_end) in enumerate(coords, 1):
                         let = get_column_letter(i)
-                        parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node} Exon {let};Parent={gene};Note={note};LargsetNlen={nlen};"))
+                        # Store start, end, and the full GFF line
+                        parent_gff_output[parent].append((act_start, act_end, f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node} Exon {let};Parent={gene};Note={note_str};LargsetNlen={nlen};"))
                 else:
                     act_start, act_end = coords[0]
-                    parent_gff_output[parent].append(((act_start), f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node};Parent={gene};Note={note};LargsetNlen={nlen};"))
-
+                    parent_gff_output[parent].append((act_start, act_end, f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node};Parent={gene};Note={note_str};LargsetNlen={nlen};"))
 
             if out_data:
                 global_out.append(f"### {gene} ###")
@@ -831,22 +828,105 @@ def main(args: Namespace):
                         global_out.append(f"{node}\t{start}-{end}\n")
 
         final_count += amount
+        aa_output[gene] = aa_out
+        nt_output[gene] = nt_out
 
+    # Final writing and filtering logic
     if coords_path:
         with open(path.join(coords_path,"Diamond_merges.txt"), "w") as fp:
             fp.write("\n".join(global_merge_log))
 
+    removed_gff_tuples = set() # To store (gene, node, frame)
+
+    def extract_gff_info(line):
+        """Parses Name (node), Parent (gene), and Note (frame) from GFF attributes."""
+        name = re.search(r"Name=([^; ]+)", line) # regex ignores " Exon A" if present
+        parent = re.search(r"Parent=([^;]+)", line)
+        note = re.search(r"Note=([^;]+)", line)
+        
+        node_val = name.group(1) if name else "Unknown"
+        gene_val = parent.group(1) if parent else "Unknown"
+        # Frame is the first part of the Note string
+        frame_val = note.group(1).split(',')[0] if note else "0"
+        
+        return (gene_val, node_val, frame_val)
+
+    with open(path.join(taxa_path, "reporter_gff_fails.gff"), "w") as log_fp:
+        for parent, rows in parent_gff_output.items():
+            if parent in end_bp:
+                end = end_bp[parent]
+                gff_output.append(f"##sequence-region\t{parent}\t{1}\t{end}")
+            
+            rows.sort(key = lambda x: (x[0]))
+            
+            filtered_rows = []
+            if rows:
+                curr_start, curr_end, curr_line = rows[0]
+                
+                for i in range(1, len(rows)):
+                    next_start, next_end, next_line = rows[i]
+                    
+                    # Check for overlap
+                    if next_start < curr_end:
+                        # Keep the longer sequence
+                        if (next_end - next_start) > (curr_end - curr_start):
+                            log_fp.write(curr_line+'\n')
+                            removed_gff_tuples.add(extract_gff_info(curr_line))
+                            curr_start, curr_end, curr_line = next_start, next_end, next_line
+                        else:
+                            log_fp.write(next_line+'\n')
+                            removed_gff_tuples.add(extract_gff_info(next_line))
+                    else:
+                        filtered_rows.append(curr_line)
+                        curr_start, curr_end, curr_line = next_start, next_end, next_line
+                
+                filtered_rows.append(curr_line)
+
+            gff_output.extend(filtered_rows)
+
+    for gene in aa_output:
+        aa_output_path = path.join(aa_out_path, gene+".aa.fa")
+        
+        filtered_aa_out = []
+        for header, seq in aa_output[gene]:
+            if not header.endswith("."):
+                
+                parts = header.split('|')
+                gene = parts[0]
+                node = parts[3].lstrip("NODE_")
+                frame = parts[4]
+                
+
+                if (gene, node, frame) in removed_gff_tuples:
+                    continue
+            
+            filtered_aa_out.append((header, seq))
+            
+        if filtered_aa_out:
+        
+            write_fasta(aa_output_path, filtered_aa_out, args.compress)
+            
+            filtered_nt_out = []
+            for header, seq in nt_output[gene]:
+                parts = header.split('|')
+                gene = parts[0]
+                node = parts[3].lstrip("NODE_")
+                frame = parts[4]
+                
+                if (gene, node, frame) in removed_gff_tuples:
+                    continue
+                
+                filtered_nt_out.append((header, seq))
+            
+            nt_output_path = path.join(nt_out_path, gene+".nt.fa")
+            write_fasta(nt_output_path, filtered_nt_out, args.compress)
+
+    # Debug logs
     if args.debug:
         with open(path.join(taxa_path,"Intron_removal.txt"), "w") as fp:
             fp.write("\n".join(intron_removal_log))
         with open(path.join(taxa_path,"Repeats_removed.txt"), "w") as fp:
             fp.write("\n".join(global_repeats_log))
-
-    for parent, rows in parent_gff_output.items():
-        end = end_bp[parent]
-        gff_output.append(f"##sequence-region\t{parent}\t{1}\t{end}")
-        rows.sort(key = lambda x: (x[0]))
-        gff_output.extend(i[1] for i in rows)
 
     if gff_output:
         with open(path.join(coords_path, args.orthoset+"_coords.gff"), "w") as fp:
@@ -855,14 +935,17 @@ def main(args: Namespace):
     if args.debug and global_out:
         with open(path.join(taxa_path, "coords.txt"), "w") as fp:
             fp.write("\n".join(global_out))
+            
     if args.gene_finding_mode in map_modes:
         with open(path.join(taxa_path, "original_parents.txt"), "w") as fp:
             fp.write("\n".join(original_parents))
 
+    # Persistence
     key = "getall:intron_removals"
     data = json.encode(this_gene_based_intron_removals)
     rocky.get_rock("rocks_nt_db").put_bytes(key, data)
     rocky.get_rock("rocks_nt_db").flush()
+    
     printv(
         f"Done! Took {time_keeper.differential():.2f}s overall. Found {final_count} sequences. Coords took {time_keeper.lap():.2f}s. Removed {removed_total} introns.",
         args.verbose,

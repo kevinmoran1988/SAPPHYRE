@@ -912,21 +912,21 @@ def main(args):
         if len(hits) > 1:
             sub_hits = [SubHit(hit.node, hit.gene, hit.chomp_start, hit.chomp_end, hit.uid, hit.score) for hit in hits]
             gff_filter_args.append((sub_hits, args.debug))
-    if args.processes <= 1:
-        result = []
-        for hits, debug in gff_filter_args:
-            result.append(gff_overlap_filter(hits, debug))
-    else:
-        with Pool(args.processes) as p:
-            result = p.starmap(gff_overlap_filter, gff_filter_args)
+    # if args.processes <= 1:
+    #     result = []
+    #     for hits, debug in gff_filter_args:
+    #         result.append(gff_overlap_filter(hits, debug))
+    # else:
+    #     with Pool(args.processes) as p:
+    #         result = p.starmap(gff_overlap_filter, gff_filter_args)
 
     gff_kicked_uids = set()
-    for kicked_hits, kicked_count, this_log in result:
-        if kicked_count:
-            gff_kicks += kicked_count
-            gff_kicked_uids.update(kicked_hits)
-        if args.debug:
-            gff_log.extend(this_log)
+    # for kicked_hits, kicked_count, this_log in result:
+    #     if kicked_count:
+    #         gff_kicks += kicked_count
+    #         gff_kicked_uids.update(kicked_hits)
+    #     if args.debug:
+    #         gff_log.extend(this_log)
 
     gene_based_results = defaultdict(list)
     for hits in header_based_results.values():
@@ -951,23 +951,23 @@ def main(args):
 
 
     del header_based_results
-    if args.processes <= 1:
-        result = []
-        for hits, debug, genes_present, cgenes, this_is_iterate in multi_filter_args: #TODO remove constants and make module
-            result.append(miniscule_multi_filter(hits, debug, genes_present, cgenes, this_is_iterate))
-    else:
-        with Pool(args.processes) as p:
-            result = p.starmap(miniscule_multi_filter, multi_filter_args)
+    # if args.processes <= 1:
+    #     result = []
+    #     for hits, debug, genes_present, cgenes, this_is_iterate in multi_filter_args: #TODO remove constants and make module
+    #         result.append(miniscule_multi_filter(hits, debug, genes_present, cgenes, this_is_iterate))
+    # else:
+    #     with Pool(args.processes) as p:
+    #         result = p.starmap(miniscule_multi_filter, multi_filter_args)
 
     global_kicked_uids = set()
     global_genes_affected = set()
-    for kicked_uids, genes_affected, kicked_count, this_log, edge_log in result:
-        mlog.extend(this_log)
-        multi_causing_log.extend(edge_log)
-        if kicked_count:
-            mkicks += kicked_count
-            global_genes_affected.update(genes_affected)
-            global_kicked_uids.update(kicked_uids)
+    # for kicked_uids, genes_affected, kicked_count, this_log, edge_log in result:
+    #     mlog.extend(this_log)
+    #     multi_causing_log.extend(edge_log)
+    #     if kicked_count:
+    #         mkicks += kicked_count
+    #         global_genes_affected.update(genes_affected)
+    #         global_kicked_uids.update(kicked_uids)
 
     for gene in global_genes_affected:
         gene_based_results[gene] = [hit for hit in gene_based_results[gene] if hit.uid not in global_kicked_uids]
