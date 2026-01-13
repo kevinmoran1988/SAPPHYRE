@@ -946,9 +946,6 @@ def main(args):
     for hits in header_based_results.values():
         genes_present = {hit.gene for hit in hits}
 
-        if is_iterate:
-            genes_present = {re.sub(r"(_group\d+)+$", "", g) for g in genes_present}
-            
         if len(genes_present) > 1:
             multi_filter_args.append((hits, args.debug, genes_present, global_cluster_genes, is_iterate))
 
