@@ -166,62 +166,64 @@ def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes, ite
     kicked_indices = set()
 
     # Assign the highest scoring hit as the 'master'
-    master = hits[0]
-    master_normalised_gene = re.sub(r"(_group\d+)+$", "", master.gene)
-
-    # Assign all the lower scoring hits as 'candidates'
-    candidates = hits[1:]
-
+    
+    masters = [hit for hit in hits if hit.gene == hits[0].gene]
+    candidates = [hit for hit in hits if hit.gene != hits[0].gene]
+    
+    
     internal_template = "{},{},{},{},{},Kicked due to miniscule score,{},{},{},{},{}"
     internal_template_kick = "{},{},{},{},{},Kicked due to not being in highest scoring gene: {},{},{},{},{},{}"
 
-    for i, candidate in enumerate(candidates, 1):
-        # Skip if the candidate has been kicked already or if master and candidate are internal hits:
-        if i in kicked_indices:
-            continue
-        
-        if master.gene == candidate.gene:
-            continue
+    for master in masters:    
+        master_normalised_gene = re.sub(r"(_group\d+)+$", "", master.gene)
+
+        for i, candidate in enumerate(candidates, 1):
+            # Skip if the candidate has been kicked already or if master and candidate are internal hits:
+            if i in kicked_indices:
+                continue
             
-        # Get the distance between the master and candidate
-        distance = min(master.qend - master.qstart, candidate.qend - candidate.qstart)
+            if master.gene == candidate.gene:
+                continue
+                
+            # Get the distance between the master and candidate
+            distance = min(master.qend - master.qstart, candidate.qend - candidate.qstart)
 
-        # Get the amount and percentage overlap between the master and candidate
-        amount_of_overlap = get_overlap_amount(
-            master.qstart,
-            master.qend,
-            candidate.qstart,
-            candidate.qend,
-        )
-        percentage_of_overlap = amount_of_overlap / distance
+            # Get the amount and percentage overlap between the master and candidate
+            amount_of_overlap = get_overlap_amount(
+                master.qstart,
+                master.qend,
+                candidate.qstart,
+                candidate.qend,
+            )
+            percentage_of_overlap = amount_of_overlap / distance
 
-        # If the overlap is greater than 30% and the score difference is greater than 5%
-        if percentage_of_overlap >= MULTI_PERCENTAGE_OF_OVERLAP:
-            
-            if (master.score and candidate.score) and (not (iterate_normalisation and master_normalised_gene == re.sub(r"(_group\d+)+$", "", candidate.gene))):
-                score_difference = get_score_difference(master.score, candidate.score)
-                if score_difference < MULTI_SCORE_DIFFERENCE:
-                    # If the score difference is not greater than 10% trigger miniscule score.
-                    # Miniscule score means hits map to loosely to multiple genes thus
-                    # we can't determine a viable hit on a single gene and must kick all.
+            # If the overlap is greater than 30% and the score difference is greater than 5%
+            if percentage_of_overlap >= MULTI_PERCENTAGE_OF_OVERLAP:
+                
+                if (master.score and candidate.score) and (master.score > candidate.score) and (not (iterate_normalisation and master_normalised_gene == re.sub(r"(_group\d+)+$", "", candidate.gene))):
+                    score_difference = get_score_difference(master.score, candidate.score)
+                    if score_difference < MULTI_SCORE_DIFFERENCE:
+                        # If the score difference is not greater than 10% trigger miniscule score.
+                        # Miniscule score means hits map to loosely to multiple genes thus
+                        # we can't determine a viable hit on a single gene and must kick all.
 
-                    hits_with_cluster_genes = [hit for hit in hits if hit and global_cluster_genes.get(hit.node) == hit.gene]
-                    saved_hits = {hit.uid for hit in hits_with_cluster_genes}
-                    kicked_hits = [hit for hit in hits if hit and hit.uid not in saved_hits]
+                        hits_with_cluster_genes = [hit for hit in hits if hit and global_cluster_genes.get(hit.node) == hit.gene]
+                        saved_hits = {hit.uid for hit in hits_with_cluster_genes}
+                        kicked_hits = [hit for hit in hits if hit and hit.uid not in saved_hits]
 
-                    # for hit in hits_with_cluster_genes:
-                    #     print("Rescued:",hit)
+                        # for hit in hits_with_cluster_genes:
+                        #     print("Rescued:",hit)
 
-                    if debug:
-                        log = [internal_template.format(hit.gene, hit.node, hit.score, hit.qstart, hit.qend, master.gene, master.node, master.score, master.qstart, master.qend) for hit in kicked_hits]
-                    return [hit.uid for hit in kicked_hits], genes_present, len(hits) - len(hits_with_cluster_genes), log, edge_log
-            else:
-                edge_log.append(f"{candidate.gene},{candidate.node},{candidate.frame},{candidate.evalue},{master.gene}")
+                        if debug:
+                            log = [internal_template.format(hit.gene, hit.node, hit.score, hit.qstart, hit.qend, master.gene, master.node, master.score, master.qstart, master.qend) for hit in kicked_hits]
+                        return [hit.uid for hit in kicked_hits], genes_present, len(hits) - len(hits_with_cluster_genes), log, edge_log
+                else:
+                    edge_log.append(f"{candidate.gene},{candidate.node},{candidate.frame},{candidate.evalue},{master.gene}")
 
-            # If the score difference is great enough
-            # kick the candidate and log the kick.
-            if debug:
-                log.append(internal_template_kick.format(candidate.gene, candidate.node, candidate.score, candidate.qstart, candidate.qend, master.gene, master.gene, master.node, master.score, master.qstart, master.qend))
-            kicked_indices.add(i)
+                # If the score difference is great enough
+                # kick the candidate and log the kick.
+                if debug:
+                    log.append(internal_template_kick.format(candidate.gene, candidate.node, candidate.score, candidate.qstart, candidate.qend, master.gene, master.gene, master.node, master.score, master.qstart, master.qend))
+                kicked_indices.add(i)
 
     return [hit.uid for i, hit in enumerate(hits) if i in kicked_indices], genes_present, len(list(kicked_indices)), log, edge_log
