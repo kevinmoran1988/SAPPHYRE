@@ -482,109 +482,6 @@ def calculate_split(node_a, node_b, overlapping_coords: tuple, ref_consensus: di
     return highest_scoring_pos
 
 
-def do_trim(aa_nodes, cluster_sets, x_positions, ref_consensus, kicked_headers, excise_trim_consensus, no_dupes):
-    for cluster_set in cluster_sets:
-
-        sub_aa_nodes = [node for node in aa_nodes if node.header not in kicked_headers and node.header.split("|")[3] in cluster_set]
-
-        aa_sequences = [node.sequence for node in sub_aa_nodes]
-        if aa_sequences:
-            if not no_dupes:
-                current_raw_aa = [(node.header, node.sequence) for node in sub_aa_nodes]
-                consensus_seq = make_duped_consensus(
-                    current_raw_aa, excise_trim_consensus
-                )
-            else:
-                consensus_seq = dumb_consensus(aa_sequences, excise_trim_consensus, 0)
-
-            cstart, cend = find_index_pair(consensus_seq, "X")
-            cstart, cend = find_index_pair(consensus_seq, "X")
-
-            for i, maj_bp in enumerate(consensus_seq[cstart:cend], cstart):
-                if maj_bp != "X":
-                    continue
-            for i, maj_bp in enumerate(consensus_seq[cstart:cend], cstart):
-                if maj_bp != "X":
-                    continue
-
-                in_region = []
-                out_of_region = []
-                for x, node in enumerate(sub_aa_nodes):
-                    # within 3 bp
-                    within_left = node.start <= i <= node.start + 3
-                    within_right = node.end - 3 <= i <= node.end
-
-                    if within_left or within_right:
-                        in_region.append((x, node.sequence[i], within_right))
-                    elif i >= node.start and i <= node.end:
-                        out_of_region.append((x, node.sequence[i], within_right))
-                    if within_left or within_right:
-                        in_region.append((x, node.sequence[i], within_right))
-                    elif i >= node.start and i <= node.end:
-                        out_of_region.append((x, node.sequence[i], within_right))
-
-                if not out_of_region and not in_region:
-                    continue
-                if not out_of_region and not in_region:
-                    continue
-
-                if not out_of_region and in_region:
-                    for node_index, bp, on_end in in_region:
-                        if bp in ref_consensus[i]:
-                            continue
-
-                        if on_end:
-                            for x in range(i, sub_aa_nodes[node_index].end):
-                                x_positions[sub_aa_nodes[node_index].header].add(x)
-                        else:
-                            for x in range(sub_aa_nodes[node_index].start, i + 1):
-                                x_positions[sub_aa_nodes[node_index].header].add(x)
-
-                if out_of_region and in_region:
-                    for node_index, bp, on_end in in_region:
-                        if on_end:
-                            for x in range(i, sub_aa_nodes[node_index].end):
-                                x_positions[sub_aa_nodes[node_index].header].add(x)
-                        else:
-                            for x in range(sub_aa_nodes[node_index].start, i + 1):
-                                x_positions[sub_aa_nodes[node_index].header].add(x)
-
-
-            #refresh aa
-            if x_positions:
-                for node in sub_aa_nodes:
-                    node.sequence = del_cols(node.sequence, x_positions[node.header])
-                    node.start, node.end = find_index_pair(node.sequence, "-")
-
-            if not no_dupes:
-                current_raw_aa = [(node.header, node.sequence) for node in sub_aa_nodes if node.header not in kicked_headers]
-                consensus_seq = make_duped_consensus(
-                    current_raw_aa, excise_trim_consensus
-                )
-            else:
-                aa_sequences = [x.sequence for x in sub_aa_nodes if x.header not in kicked_headers]
-                consensus_seq = dumb_consensus(aa_sequences, excise_trim_consensus, 0)
-
-            for node in sub_aa_nodes:
-                i = None
-                for poss_i in range(node.start, node.start + 3):
-                    if node.sequence[poss_i] != consensus_seq[poss_i]:
-                        i = poss_i
-
-                if not i is None:
-                    for x in range(node.start , i + 1):
-                        x_positions[node.header].add(x)
-
-                i = None
-                for poss_i in range(node.end -1, node.end - 4, -1):
-                    if node.sequence[poss_i] != consensus_seq[poss_i]:
-                        i = poss_i
-
-                if not i is None:
-                    for x in range(i, node.end):
-                        x_positions[node.header].add(x)
-
-
 def finalize_cluster(current_cluster, ids, ref_coords, clusters, kicks, req_seq_coverage):
     if len(current_cluster) >= 2:
         cluster_data_cols = set()
@@ -760,64 +657,17 @@ def log_excised_consensus(
     kicked_headers = set()
 
     ids = []
-
-    for node in aa_nodes:
-        if node.header not in kicked_headers:
-            start, end = find_index_pair(node.sequence, "-")
-            parent, genomic_start = node_to_gff_data[node.header.split("|")[3].replace("NODE_","")]
-            ids.append(
-                quick_rec(
-                    node.header,
-                    node.frame,
-                    node.sequence,
-                    start,
-                    end,
-                    parent,
-                    genomic_start,
-                )
-            )
-
-    # STEP 2: compute walls from GFF subtraction
-    joining_nodes = {
-        rec.node.replace("NODE_", "")
-        for rec in ids
-    }
-
-    wall_positions = defaultdict(list)
-    for node, (parent, start) in node_to_gff_data.items():
-        if node not in joining_nodes:
-            wall_positions[parent].append(start)
-
-
-    max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
-    clusters, _, cluster_csv_data = cluster_ids(gene, ids, 100, max_gap_size, reference_cluster_data, median(ref_lens), output_csv=True, wall_positions=wall_positions,) #TODO: Make distance an arg
-    cluster_sets = []
-    if clusters:
-        cluster_sets = [i[0] for i in clusters]
-
-    head_to_node = {}
-    for node in aa_nodes:
-        node.start, node.end = find_index_pair(node.sequence, "-")
-
-        head_to_node[node.header] = node
-        node_kmer = node.sequence[node.start:node.end]
-        data_len = bp_count(node_kmer)
-        if data_len < 15:
-            log_output.append(f"Kicking {node.header} due to < 15 bp")
-            kicked_headers.add(node.header)
-
-    raw_sequences = {header: del_cols(seq, x_positions[header], True) for header, seq in parse_fasta(str(nt_in))}
-    for node in aa_nodes:
-        if node.header in kicked_headers:
-            continue
-        nt_seq = raw_sequences[node.header]
-        node.nt_sequence = nt_seq
-
+    
     # Slice long tails
     # TODO optimise
     min_gaps_with_ref_data = 10
     max_allowed_gaps_in_ref = 0.33 # If gap percent in ref column > this value count as allowed gap 
-    max_aa_before_gap = 10
+    max_aa_before_gap = 15
+    
+    raw_sequences = {header: del_cols(seq, x_positions[header], True) for header, seq in parse_fasta(str(nt_in))}
+    for node in aa_nodes:
+        nt_seq = raw_sequences[node.header]
+        node.nt_sequence = nt_seq
     
     for node in aa_nodes:
         if node.header in kicked_headers:
@@ -880,6 +730,55 @@ def log_excised_consensus(
             elif ref_gap_percent.get(i, 1) < max_allowed_gaps_in_ref:
                 gap_seen = True
                 this_gap_with_ref_data += 1
+
+    for node in aa_nodes:
+        node_kmer = node.sequence[node.start:node.end]
+        data_len = bp_count(node_kmer)
+        if data_len < 15:
+            log_output.append(f"Kicking {node.header} due to < 15 bp")
+            kicked_headers.add(node.header)
+            continue
+        
+        if node.header in kicked_headers:
+            continue
+        
+        start, end = find_index_pair(node.sequence, "-")
+        parent, genomic_start = node_to_gff_data[node.header.split("|")[3].replace("NODE_","")]
+        ids.append(
+            quick_rec(
+                node.header,
+                node.frame,
+                node.sequence,
+                start,
+                end,
+                parent,
+                genomic_start,
+            )
+        )
+
+    # STEP 2: compute walls from GFF subtraction
+    joining_nodes = {
+        rec.node.replace("NODE_", "")
+        for rec in ids
+    }
+
+    wall_positions = defaultdict(list)
+    for node, (parent, start) in node_to_gff_data.items():
+        if node not in joining_nodes:
+            wall_positions[parent].append(start)
+
+
+    max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
+    clusters, _, cluster_csv_data = cluster_ids(gene, ids, 100, max_gap_size, reference_cluster_data, median(ref_lens), output_csv=True, wall_positions=wall_positions,) #TODO: Make distance an arg
+    cluster_sets = []
+    if clusters:
+        cluster_sets = [i[0] for i in clusters]
+
+    head_to_node = {}
+    for node in aa_nodes:
+        node.start, node.end = find_index_pair(node.sequence, "-")
+
+        head_to_node[node.header] = node
 
     # Search for slices of the consensus seq with a high ratio of 'X' to total characters
     has_region = True
@@ -1025,8 +924,6 @@ def log_excised_consensus(
                     log_output.append("\n")
         if recursion_max <= 0:
             break
-
-    do_trim(aa_nodes, cluster_sets, x_positions, ref_consensus, kicked_headers, excise_trim_consensus, no_dupes)
 
     if had_region:
         after_data = []
