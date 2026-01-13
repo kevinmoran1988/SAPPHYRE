@@ -581,7 +581,7 @@ class Consensus_merge:
                     # Determine if gaps are dominant
                     
                     gap_percent = 1 if total_count == 0 else column_counts["-"] / total_count
-                    if gap_percent:
+                    if gap_percent > 0.5:
                         out_seq.append("-")
                         continue
 
