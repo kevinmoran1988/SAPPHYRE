@@ -181,10 +181,10 @@ def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes, ite
             continue
         
         if master.gene == candidate.gene:
-                continue
+            continue
             
         # Get the distance between the master and candidate
-        distance = master.qend - master.qstart
+        distance = min(master.qend - master.qstart, candidate.qend - candidate.qstart)
 
         # Get the amount and percentage overlap between the master and candidate
         amount_of_overlap = get_overlap_amount(
@@ -197,7 +197,7 @@ def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes, ite
 
         # If the overlap is greater than 30% and the score difference is greater than 5%
         if percentage_of_overlap >= MULTI_PERCENTAGE_OF_OVERLAP:
-                
+            
             if (master.score and candidate.score) and (not (iterate_normalisation and master_normalised_gene == re.sub(r"(_group\d+)+$", "", candidate.gene))):
                 score_difference = get_score_difference(master.score, candidate.score)
                 if score_difference < MULTI_SCORE_DIFFERENCE:
@@ -214,7 +214,6 @@ def miniscule_multi_filter(hits, debug, genes_present, global_cluster_genes, ite
 
                     if debug:
                         log = [internal_template.format(hit.gene, hit.node, hit.score, hit.qstart, hit.qend, master.gene, master.node, master.score, master.qstart, master.qend) for hit in kicked_hits]
-
                     return [hit.uid for hit in kicked_hits], genes_present, len(hits) - len(hits_with_cluster_genes), log, edge_log
             else:
                 edge_log.append(f"{candidate.gene},{candidate.node},{candidate.frame},{candidate.evalue},{master.gene}")
