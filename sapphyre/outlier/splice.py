@@ -12,8 +12,8 @@ from sapphyre_tools import (
     convert_consensus,
     dumb_consensus,
     dumb_consensus_dupe,
-    find_index_pair,
     get_overlap,
+    find_index_pair,
     is_same_kmer,
     constrained_distance,
 )
@@ -397,21 +397,7 @@ def calculate_split(node_a, node_b, overlapping_coords: tuple, ref_consensus: di
 
     return highest_scoring_pos
 
-
-def mask_range(seq: str, a: int, b: int) -> str:
-    """Mask columns [a, b) to '-'."""
-    if a >= b:
-        return seq
-    lst = list(seq)
-    n = len(lst)
-    a = max(0, a)
-    b = min(n, b)
-    for i in range(a, b):
-        lst[i] = "-"
-    return "".join(lst)
-
-
-def get_trim_indices(
+def trim_edge_singlepass(
     seq: str,
     ref_has_data: list,
     *,
@@ -419,66 +405,93 @@ def get_trim_indices(
     min_ref_supported_gap: int,
     anchor_run: int,
     tail_max_data: int,
-) -> set:
+) -> str:
     """
-    Identifies indices to trim using a state machine. 
-    Returns a set of indices that should be masked.
+    Trim one edge (left or right) using a single scan state machine.
+
+    Large gap is measured in *ref-supported* columns (ref_has_data == True).
+    After a qualifying gap run, if we do not observe a contiguous non-gap run
+    >= anchor_run (and tail_non_gap_total stays small), we mask the tail.
     """
     start, end = find_index_pair(seq, "-")
     if start is None or end is None:
-        return set()
+        return seq
 
     if direction == "left":
-        i, step = start, 1
+        i = start
+        step = 1
         stop_cond = lambda x: x < end
-    else:
-        i, step = end - 1, -1
+
+        # # mask [trim_start, end)
+        # def apply_mask(trim_pos: int) -> str:
+        #     return mask_range(seq, trim_pos, end)
+
+    elif direction == "right":
+        i = end - 1
+        step = -1
         stop_cond = lambda x: x >= start
+
+        # # mask [start, trim_end)
+        # def apply_mask(trim_pos: int) -> str:
+        #     return mask_range(seq, start, trim_pos)
+    else:
+        raise ValueError("direction must be 'left' or 'right'")
 
     state = "PRE"
     gap_ref = 0
+
     run_len = 0
     best_run = 0
     tail_non_gap_total = 0
-    trim_point = None
 
     while stop_cond(i):
         c = seq[i]
+
         if state == "PRE":
             if c == "-":
                 state = "IN_GAP"
-                # Mark potential trim boundary
-                gap_point = i if direction == "left" else i + 1
+                if direction == "left":
+                    gap_start_or_end = i
+                else:
+                    gap_start_or_end = i + 1  # exclusive end
                 gap_ref = 1 if ref_has_data[i] else 0
+
         elif state == "IN_GAP":
             if c == "-":
-                if ref_has_data[i]: gap_ref += 1
+                if ref_has_data[i]:
+                    gap_ref += 1
             else:
+                # exiting a gap run; decide if it was "large"
                 if gap_ref >= min_ref_supported_gap:
                     state = "POST"
-                    trim_point = gap_point
-                    run_len = tail_non_gap_total = best_run = 1
+                    trim_point = gap_start_or_end
+                    run_len = 1
+                    best_run = 1
+                    tail_non_gap_total = 1
                 else:
                     state = "PRE"
+
         elif state == "POST":
             if c == "-":
                 run_len = 0
             else:
                 tail_non_gap_total += 1
                 run_len += 1
-                best_run = max(best_run, run_len)
+                if run_len > best_run:
+                    best_run = run_len
+
+                # Early accept: looks like real continuation
                 if best_run >= anchor_run or tail_non_gap_total > tail_max_data:
                     state = "KEEP"
                     break
+
         i += step
 
-    # If we exited in POST state, the tail didn't have enough 'anchor' data to be kept
-    if state == "POST" and trim_point is not None:
-        if direction == "left":
-            return set(range(trim_point, end))
-        return set(range(start, trim_point))
-    
-    return set()
+    # If we found a large gap and only saw sparse tail islands, mask tail.
+    if state == "POST" and trim_point is not None and best_run < anchor_run and tail_non_gap_total <= tail_max_data:
+        return trim_point
+
+    return None
 
 
 def apply_singlepass_trim(aa_nodes, x_positions, ref_gap_percent):
@@ -492,8 +505,8 @@ def apply_singlepass_trim(aa_nodes, x_positions, ref_gap_percent):
     # Configuration
     max_allowed_gaps_in_ref = 0.33
     min_gaps = 10
-    anchor = 15
-    max_tail = 10
+    anchor = 12
+    max_tail = 25
 
     # Calculate reference mask ONCE for the whole MSA
     msa_length = len(aa_nodes[0].sequence)
@@ -504,23 +517,35 @@ def apply_singlepass_trim(aa_nodes, x_positions, ref_gap_percent):
 
     for node in aa_nodes:
         # Get indices from both ends
-        to_trim = get_trim_indices(
+        right_trim_point = trim_edge_singlepass(
             node.sequence, ref_has_data, direction="left",
             min_ref_supported_gap=min_gaps, anchor_run=anchor, tail_max_data=max_tail
         )
         
-        to_trim.update(get_trim_indices(
+        left_trim_point = trim_edge_singlepass(
             node.sequence, ref_has_data, direction="right",
             min_ref_supported_gap=min_gaps, anchor_run=anchor, tail_max_data=max_tail
-        ))
+        )
+        
+        to_trim = set()
+        
+        if left_trim_point is not None:
+            to_trim.update(set(range(node.start, left_trim_point)))
+            
+        if right_trim_point is not None:
+            to_trim.update(set(range(right_trim_point, node.end)))
 
         # Apply using the standard del_cols utility
+        
         if to_trim:
             # Mask AA sequence
             node.sequence = del_cols(node.sequence, to_trim, nt=False)
             
             # Mask NT sequence (handles 3x codon logic automatically)
             node.nt_sequence = del_cols(node.nt_sequence, to_trim, nt=True)
+            
+            if len(node.sequence) - node.sequence.count("-") == 0:
+                continue
             
             # Synchronize with global x_positions and node bounds
             x_positions[node.header].update(to_trim)
@@ -664,7 +689,7 @@ def log_excised_consensus(
         head_to_node[node.header] = node
 
     # Search for slices of the consensus seq with a high ratio of 'X' to total characters
-    has_region = True
+    has_region = False
     had_region = False
     recursion_max = 5 * len(cluster_sets)
     last_region = {}
@@ -727,6 +752,10 @@ def log_excised_consensus(
                 
                 aa_subset.sort(key = lambda node: node.start)
                 for (_, prev_node), (i, node) in combinations(enumerate(aa_subset), 2):
+                    
+                    if prev_node.header in kicked_headers or node.header in kicked_headers:
+                        continue
+                    
                     overlapping_coords = get_overlap(node.start, node.end, prev_node.start, prev_node.end, 1)
                     if overlapping_coords:
                         kmer = node.sequence[overlapping_coords[0]:overlapping_coords[1]]
