@@ -397,101 +397,181 @@ def calculate_split(node_a, node_b, overlapping_coords: tuple, ref_consensus: di
 
     return highest_scoring_pos
 
-def trim_edge_singlepass(
+
+def _scan_gap_run(seq: str, ref_has_data: list, i: int) -> tuple:
+    """
+    Given seq[i] == '-', return (j, ref_supported_cols) where j is first index after the run.
+    """
+    n = len(seq)
+    j = i
+    ref_supported = 0
+    while j < n and seq[j] == "-":
+        if ref_has_data[j]:
+            ref_supported += 1
+        j += 1
+    return j, ref_supported
+
+
+def _block_is_real(total_res: int, best_contig: int, anchor_run: int, tail_max_data: int) -> bool:
+    # "Real" continuation either has a decent contiguous run or enough total residues.
+    return best_contig >= anchor_run or total_res > tail_max_data
+
+
+def pick_final_block_start(
     seq: str,
     ref_has_data: list,
-    *,
-    direction: str,
     min_ref_supported_gap: int,
     anchor_run: int,
     tail_max_data: int,
-) -> str:
+) -> int:
     """
-    Trim one edge (left or right) using a single scan state machine.
+    Single left-to-right pass that segments by large ref-supported gaps and returns the start
+    index of the *rightmost real* block.
 
-    Large gap is measured in *ref-supported* columns (ref_has_data == True).
-    After a qualifying gap run, if we do not observe a contiguous non-gap run
-    >= anchor_run (and tail_non_gap_total stays small), we mask the tail.
+    "Real" means it has either:
+      - a contiguous non-gap run >= anchor_run, OR
+      - total residues > tail_max_data
+
+    This keeps the intended main block while ignoring tiny tail fragments that can appear
+    after large gaps near the right edge (the failure mode in NODE_42180).
+
+    Fallbacks:
+      - if no real block exists, return the start of the rightmost non-empty block
+      - if the whole sequence is empty, return 0
     """
-    start, end = find_index_pair(seq, "-")
-    if start is None or end is None:
-        return seq
 
-    if direction == "left":
-        i = start
-        step = 1
-        stop_cond = lambda x: x < end
+    n = len(seq)
+    block_start = 0
+    total_res = 0
+    contig = 0
+    best_contig = 0
 
-        # # mask [trim_start, end)
-        # def apply_mask(trim_pos: int) -> str:
-        #     return mask_range(seq, trim_pos, end)
-
-    elif direction == "right":
-        i = end - 1
-        step = -1
-        stop_cond = lambda x: x >= start
-
-        # # mask [start, trim_end)
-        # def apply_mask(trim_pos: int) -> str:
-        #     return mask_range(seq, start, trim_pos)
-    else:
-        raise ValueError("direction must be 'left' or 'right'")
-
-    state = "PRE"
-    gap_ref = 0
-
-    run_len = 0
-    best_run = 0
-    tail_non_gap_total = 0
-
-    while stop_cond(i):
+    i = 0
+    while i < n:
         c = seq[i]
+        if c == "-":
+            contig = 0
+            j, ref_supported = _scan_gap_run(seq, ref_has_data, i)
+            if ref_supported >= min_ref_supported_gap:
+                # boundary large gap: close block [block_start, i)
+                if total_res > 0:
+                    last_nonempty_start = block_start
+                    last_nonempty_end = i
+                    if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
+                        last_real_start = block_start
+                        last_real_end = i
+                # reset for next block after the gap
+                block_start = j
+                total_res = 0
+                best_contig = 0
+                contig = 0
+            i = j
+            continue
+        else:
+            total_res += 1
+            contig += 1
+            if contig > best_contig:
+                best_contig = contig
+            i += 1
 
-        if state == "PRE":
-            if c == "-":
-                state = "IN_GAP"
-                if direction == "left":
-                    gap_start_or_end = i
+    # close final block [block_start, n)
+    if total_res > 0:
+        last_nonempty_start = block_start
+        last_nonempty_end = n
+        if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
+            last_real_start = block_start
+            last_real_end = n
+
+    if last_real_start is not None:
+        return last_real_start
+    if last_nonempty_start is not None:
+        return last_nonempty_start
+    return 0
+
+
+def trim_sparse_tail_end(
+    seq: str,
+    ref_has_data: list,
+    start: int,
+    min_ref_supported_gap: int,
+    anchor_run: int,
+    tail_max_data: int,
+) -> int:
+    """
+    Single right-to-left pass (within [start, n)) that trims *sparse tails* that occur after
+    one or more large ref-supported gaps near the right edge.
+
+    Mechanism:
+      - Walk from right to left, accumulating residue stats for the current tail segment.
+      - When we hit a large ref-supported gap, we decide whether the segment to its right is
+        "real". If it is NOT real (short/sparse), we trim it (set end to the gap start),
+        reset tail stats, and continue scanning left to catch earlier large gaps.
+      - Stop once we encounter a large gap where the segment to its right IS real (we keep it).
+
+    Returns the new end index (exclusive) for the kept region.
+    """
+    n = len(seq)
+    end = n
+
+    # Stats for the segment (i+1 .. end) while scanning left
+    total_res = 0
+    contig = 0
+    best_contig = 0
+
+    i = n - 1
+    while i >= start:
+        # Ignore anything already to the right of the current end
+        if i >= end:
+            i = end - 1
+            continue
+
+        c = seq[i]
+        if c == "-":
+            contig = 0
+            # scan gap run to the left
+            j = i
+            ref_supported = 0
+            while j >= start and seq[j] == "-":
+                if ref_has_data[j]:
+                    ref_supported += 1
+                j -= 1
+            gap_start = j + 1  # first '-' of the run
+            gap_end = i + 1    # exclusive
+
+            if ref_supported >= min_ref_supported_gap:
+                # Decide whether tail (gap_end..end) is real
+                if not _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
+                    # Trim sparse tail and keep scanning for earlier large gaps
+                    end = gap_start
+                    total_res = 0
+                    best_contig = 0
+                    contig = 0
+                    i = j
+                    continue
                 else:
-                    gap_start_or_end = i + 1  # exclusive end
-                gap_ref = 1 if ref_has_data[i] else 0
-
-        elif state == "IN_GAP":
-            if c == "-":
-                if ref_has_data[i]:
-                    gap_ref += 1
-            else:
-                # exiting a gap run; decide if it was "large"
-                if gap_ref >= min_ref_supported_gap:
-                    state = "POST"
-                    trim_point = gap_start_or_end
-                    run_len = 1
-                    best_run = 1
-                    tail_non_gap_total = 1
-                else:
-                    state = "PRE"
-
-        elif state == "POST":
-            if c == "-":
-                run_len = 0
-            else:
-                tail_non_gap_total += 1
-                run_len += 1
-                if run_len > best_run:
-                    best_run = run_len
-
-                # Early accept: looks like real continuation
-                if best_run >= anchor_run or tail_non_gap_total > tail_max_data:
-                    state = "KEEP"
+                    # Tail is real; stop.
                     break
 
-        i += step
+            i = j
+            continue
+        else:
+            total_res += 1
+            contig += 1
+            if contig > best_contig:
+                best_contig = contig
+            i -= 1
 
-    # If we found a large gap and only saw sparse tail islands, mask tail.
-    if state == "POST" and trim_point is not None and best_run < anchor_run and tail_non_gap_total <= tail_max_data:
-        return trim_point
+    return end
 
-    return None
+def mask_outside(seq: str, keep_start: int, keep_end: int) -> str:
+    if keep_start <= 0 and keep_end >= len(seq):
+        return seq
+    s = list(seq)
+    for i in range(0, keep_start):
+        s[i] = "-"
+    for i in range(keep_end, len(s)):
+        s[i] = "-"
+    return "".join(s)
 
 
 def apply_singlepass_trim(aa_nodes, x_positions, ref_gap_percent):
@@ -517,14 +597,21 @@ def apply_singlepass_trim(aa_nodes, x_positions, ref_gap_percent):
 
     for node in aa_nodes:
         # Get indices from both ends
-        right_trim_point = trim_edge_singlepass(
-            node.sequence, ref_has_data, direction="left",
-            min_ref_supported_gap=min_gaps, anchor_run=anchor, tail_max_data=max_tail
+        left_trim_point = pick_final_block_start(
+            node.sequence,
+            ref_has_data=ref_has_data,
+            min_ref_supported_gap=min_gaps,
+            anchor_run=anchor,
+            tail_max_data=max_tail,
         )
         
-        left_trim_point = trim_edge_singlepass(
-            node.sequence, ref_has_data, direction="right",
-            min_ref_supported_gap=min_gaps, anchor_run=anchor, tail_max_data=max_tail
+        right_trim_point = trim_sparse_tail_end(
+            node.sequence,
+            ref_has_data=ref_has_data,
+            start=left_trim_point,
+            min_ref_supported_gap=min_gaps,
+            anchor_run=anchor,
+            tail_max_data=max_tail,
         )
         
         to_trim = set()
