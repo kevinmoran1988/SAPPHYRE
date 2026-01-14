@@ -24,18 +24,6 @@ from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
 
 
-def min_aa_check(sequence: list, minimum: int) -> bool:
-    """
-    Checks if the given sequence has at least the minimum amount of data characters.
-    '-' and 'X' are not counted as data. All other characters are counted as data.
-    Given sequence must be ascii characters.
-    Returns the answer as a boolean.
-    If enough data is found, returns True. Otherwise, returns False.
-    """
-    valid_count = len(sequence) - sequence.count("-") - sequence.count("X")
-    return valid_count >= minimum
-
-
 def first_last_X(string: str) -> tuple:
     """
     Finds the first and last occurrence of 'X' in the given string.
@@ -57,78 +45,6 @@ def first_last_X(string: str) -> tuple:
         return None, None
     return first, last + 1
 
-def check_bad_regions(
-    consensus: str, limit: float, initial_window=16, offset=0, _rig=False
-) -> list:
-    """
-    Checks a consensus sequence for regions containing too many 'X' characters.
-
-    Iterates over the consensus using a sliding window.
-    If the required number of 'X' are found, expands the end of the window until
-    the ratio of X falls below the given threshold, then reduces the window to the
-    indices of the first and last 'X' to make the final result.
-
-    If the required number of 'X' are not found, the current window is dumped and the
-    exclusive ending index of the current window becomes the inclusive starting index of the
-    next window.
-
-    Consensus is the region of the consensus sequence to be searched.
-
-    Limit is a float between 0.0 and 1.0 that represents the minimum ratio of
-    X to all characters to flag a region.
-
-    Initial_window is an int that sets the starting length of the window.
-
-    Offset is the index of the first character to be searched. By passing this to
-    the function and adding it to the results, we can search an arbitrary slice of the
-    consensus sequence and return indices that are usable without modification.
-
-    Rig is a debugging flag which can be ignored by a regular user.
-    """
-    if not _rig:
-        first, last = 0, len(consensus)
-    else:
-        first, last = find_index_pair(consensus, "X")
-    if first is None or last is None:
-        return []
-    left, right = first, first + initial_window
-    num_x = consensus[left:right].count("X")
-    begin = None
-    output = {}
-
-    while right <= last:
-        ratio = num_x / (right - left)
-        if ratio > limit:  # if ratio is above limit, this is a bad region
-            if begin is None:  # if begin is None, this is the start of a region
-                begin = left
-            if right == len(consensus):
-                # This break stops an index error. The region will still be
-                # caught by the last check in this function.
-                break
-            # increment the X count, then expand the window
-            # without this we have to recount all the characters in the window
-            num_x += consensus[right] == "X"
-            right += 1
-            continue
-        # If the following block executes, it means the ratio of X is below the threshold.
-        if begin is not None:  # end of region, so make output
-            a, b = first_last_X(consensus[begin : right + 1])
-            a, b = a + begin + offset, b + begin + offset
-            if b not in output:
-                output[b] = (a, b)
-        # since the current window is below the threshold, discard it and make a new one
-        left = right
-        right = left + initial_window
-        begin = None
-        num_x = consensus[left:right].count("X")
-    # this check catches bad regions at the end of the string
-    if begin is not None:
-        a, b = first_last_X(consensus[begin:last])
-        a, b = a + begin + offset, b + begin + offset
-        if a is not None and b is not None:
-            if b not in output:
-                output[b] = (a, b)
-    return [*output.values()]
 
 def check_covered_bad_regions(consensus, min_ambiguous, ambig_char='X', max_distance=18):
     x_indices = []
@@ -482,99 +398,6 @@ def calculate_split(node_a, node_b, overlapping_coords: tuple, ref_consensus: di
     return highest_scoring_pos
 
 
-def finalize_cluster(current_cluster, ids, ref_coords, clusters, kicks, req_seq_coverage):
-    if len(current_cluster) >= 2:
-        cluster_data_cols = set()
-        for _, _, index in current_cluster:
-            cluster_data_cols.update(ids[index][1])
-
-        cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / len(ref_coords)
-        clusters.append((current_cluster[0][0], current_cluster[-1][0], cluster_coverage))
-    elif len(current_cluster) == 1:
-        if current_cluster[0][1] > req_seq_coverage:
-            cluster_coverage = current_cluster[0][1]
-            clusters.append((current_cluster[0][0], current_cluster[0][0], cluster_coverage))
-        else:
-            kicks.add(current_cluster[0][0])
-
-def determine_direction(start, end, current_start, current_end, current_direction):
-    this_direction = None
-    if start == current_start and end == current_end:
-        this_direction = "bi"
-    else:
-        if start == current_start:
-            if end >= current_end:
-                this_direction = "forward"
-            else:
-                this_direction = "reverse"
-        else:
-            if start >= current_start:
-                this_direction = "forward"
-            else:
-                this_direction = "reverse"
-
-    if current_direction == "bi" or this_direction == "bi" or this_direction == current_direction:
-        return this_direction
-    return None
-
-
-def do_cluster(ids, ref_coords, max_gap_size, id_chomp_distance=100):
-    clusters = []
-    kicks = set()
-    ids.sort(key=lambda x: x[0])
-    grouped_ids = defaultdict(list)
-    for i, (child_index, seq_coords, start, end) in enumerate(ids):
-        id = int(child_index.split("_")[0])
-        grouped_ids[id].append((i, child_index, seq_coords, start, end))
-
-    ids_ascending = sorted(grouped_ids.keys())
-    req_seq_coverage = 0.5
-    current_cluster = []
-
-    for id in ids_ascending:
-        seq_list = grouped_ids[id]
-        if not current_cluster:
-            current_cluster = [(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i) for i, _, seq_coords, _, _ in seq_list]
-            current_index = id
-            current_seqs = seq_list
-            current_direction = "bi"
-        else:
-            passed = False
-            passed_direction = None
-
-            if id - current_index <= id_chomp_distance:
-                for i, child_index, seq_coords, start, end in seq_list:
-                    for _, _, _, current_start, current_end in current_seqs:
-                        overlap = get_overlap(start, end, current_start, current_end, -max_gap_size)
-                        if not overlap:
-                            continue
-
-                        passed_direction = determine_direction(start, end, current_start, current_end, current_direction)
-                        if passed_direction:
-                            passed = True
-                            break
-                    if passed:
-                        break
-
-            if passed:
-                current_cluster.extend([(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i) for i, _, seq_coords, _, _ in seq_list])
-                current_index = id
-                current_seqs = seq_list
-                if passed_direction != "bi":
-                    current_direction = passed_direction
-            else:
-                finalize_cluster(current_cluster, ids, ref_coords, clusters, kicks, req_seq_coverage)
-                current_cluster = [(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i) for i, _, seq_coords, _, _ in seq_list]
-                current_index = id
-                current_seqs = seq_list
-                current_direction = "bi"
-
-    if current_cluster:
-        finalize_cluster(current_cluster, ids, ref_coords, clusters, kicks, req_seq_coverage)
-
-    return clusters, kicks
-
-
 # TODO Make this a module
 def log_excised_consensus(
     gene: str,
@@ -588,11 +411,8 @@ def log_excised_consensus(
     excise_maximum_depth,
     excise_minimum_ambig,
     allowed_distance,
-    excise_rescue_match,
-    excise_trim_consensus,
     no_dupes,
     node_to_gff_data,
-    true_cluster_threshold = 24,
 ):
     """
     By default, this does non-dupe consensus. If you pass "dupes=True", it will call
@@ -925,64 +745,6 @@ def log_excised_consensus(
         if recursion_max <= 0:
             break
 
-    if had_region:
-        after_data = []
-        for node in aa_nodes:
-            if node.header in kicked_headers:
-                continue
-            after_data.append((node.header.split("|")[3].split("&&")[0].split("_")[1], node.header))
-
-        after_data.sort(key = lambda x: x[0])
-        # after_true_clusters = []
-
-        # current_cluster = []
-        # for child_index, child_full in true_cluster_raw:
-        #     if not current_cluster:
-        #         current_cluster.append(child_full)
-        #         current_index = child_index
-        #     else:
-        #         if child_index - current_index <= true_cluster_threshold:
-        #             current_cluster.append(child_full)
-        #             current_index = child_index
-        #         else:
-        #             after_true_clusters.append(current_cluster)
-        #             current_cluster = [child_full]
-        #             current_index = child_index
-
-        # if current_cluster:
-        #     after_true_clusters.append(current_cluster)
-
-        # after_true_cluster = set(max(after_true_clusters, key=len))
-        # matches = []
-        # for i, before_cluster in enumerate(before_true_clusters):
-        #     matches.append((len(after_true_cluster.intersection(set(before_cluster))) / len(before_cluster), i))
-        # matches.sort(key=lambda x: x[0], reverse= True)
-
-        # best_match = max(matches, key=lambda x: x[0])[1]
-        # this_rescues = [f"Rescued in gene: {gene}"]
-        # for header in before_true_clusters[best_match]:
-        #     if header in kicked_headers:
-
-        #         node = head_to_node[header]
-
-        #         if not node.nt_sequence:
-        #             continue
-
-        #         if len(node.nt_sequence) - node.nt_sequence.count("-") < 15:
-        #             continue
-
-        #         this_sequence = node.sequence
-        #         start, end = find_index_pair(this_sequence, "-")
-        #         matching_char = 0
-        #         for i, let in enumerate(this_sequence[start: end], start):
-        #             if let in ref_consensus[i]:
-        #                 matching_char += 1
-
-        #         if matching_char / (end - start) < excise_rescue_match:
-        #             continue
-
-        #         kicked_headers.remove(header)
-        #         this_rescues.append(header)
     aa_output = [(header, del_cols(seq, x_positions[header])) for header, seq in raw_aa if header not in kicked_headers]
 
     aa_has_candidate = False
@@ -1004,24 +766,6 @@ def log_excised_consensus(
 
         return log_output, had_region, False, False, gene, len(kicked_headers), this_rescues, cluster_csv_data
     return log_output, had_region, gene, False, None, len(kicked_headers), this_rescues, cluster_csv_data
-
-
-
-### USED BY __main__
-def do_move(from_, to_):
-    move(from_, to_)
-
-
-def move_flagged(to_move, processes):
-    if processes <= 1:
-        for from_, to_ in to_move:
-            move(from_, to_)
-    else:
-        with Pool(processes) as pool:
-            pool.starmap(do_move, to_move)
-
-
-###
 
 
 def main(args, sub_dir):
@@ -1105,8 +849,6 @@ def main(args, sub_dir):
                 args.excise_maximum_depth,
                 args.excise_minimum_ambig,
                 args.excise_allowed_distance,
-                args.excise_rescue_match,
-                args.excise_trim_consensus,
                 no_dupes,
                 node_to_gff_data,
             )
@@ -1130,8 +872,6 @@ def main(args, sub_dir):
                     args.excise_maximum_depth,
                     args.excise_minimum_ambig,
                     args.excise_allowed_distance,
-                    args.excise_rescue_match,
-                    args.excise_trim_consensus,
                     no_dupes,
                     node_to_gff_data,
                 )

@@ -438,10 +438,6 @@ def outlier_args(par):
                               help="BP deviation allowed for sequences (Genome only). {DEFAULT: 0}")
     excise_args.add_argument("-ema", "--excise-minimum-ambig", type=int, default=7,
                               help="Min ambiguous characters for region assembly. {DEFAULT: 7}")
-    excise_args.add_argument("-erm", "--excise-rescue-match", type=float, default=0.75,
-                              help="Min percent matching characters to references for rescue. {DEFAULT: 0.75}")
-    excise_args.add_argument("-etc", "--excise-trim-consensus", type=float, default=0.85,
-                              help="Min percent allowable X characters in edge trim for genomic splice. {DEFAULT: 0.85}")
     excise_args.add_argument(
         "-eom",
         "--excise_overlap_merge",
