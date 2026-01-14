@@ -4,7 +4,6 @@ from multiprocessing import Pool
 from os import listdir, makedirs, path
 from pathlib import Path
 import re
-from shutil import move
 import copy
 from statistics import median
 from msgspec import Struct
@@ -22,28 +21,6 @@ from ..utils.directional_cluster import cluster_ids, quick_rec
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
-
-
-def first_last_X(string: str) -> tuple:
-    """
-    Finds the first and last occurrence of 'X' in the given string.
-    If found, returns a tuple containing the slice indices [first, last).
-    First in inclusive, last is exclusive.
-    If no 'X' is found in the string, returns (None, None).
-    """
-    first = None
-    last = None
-    for i, bp in enumerate(string):
-        if bp == "X":
-            first = i
-            break
-    for i in range(len(string) - 1, -1, -1):
-        if string[i] == "X":
-            last = i
-            break
-    if first is None or last is None:
-        return None, None
-    return first, last + 1
 
 
 def check_covered_bad_regions(consensus, min_ambiguous, ambig_char='X', max_distance=18):
@@ -72,18 +49,6 @@ def check_covered_bad_regions(consensus, min_ambiguous, ambig_char='X', max_dist
 
 
     return None, None
-
-def bundle_seqs_and_dupes(sequences: list, prepare_dupe_counts, reporter_dupe_counts):
-    output = []
-    for header, seq in sequences:
-        node = header.split("|")[3]
-        dupes = prepare_dupe_counts.get(node, 1) + sum(
-            prepare_dupe_counts.get(node, 1)
-            for node in reporter_dupe_counts.get(node, [])
-        )
-        output.append((seq, dupes))
-    return output
-
 
 def make_duped_consensus(
     raw_sequences: list, threshold: float
@@ -445,6 +410,9 @@ def pick_final_block_start(
     total_res = 0
     contig = 0
     best_contig = 0
+    last_real_start = None
+    last_nonempty_start = None
+
 
     i = 0
     while i < n:
@@ -456,10 +424,8 @@ def pick_final_block_start(
                 # boundary large gap: close block [block_start, i)
                 if total_res > 0:
                     last_nonempty_start = block_start
-                    last_nonempty_end = i
                     if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
                         last_real_start = block_start
-                        last_real_end = i
                 # reset for next block after the gap
                 block_start = j
                 total_res = 0
@@ -477,10 +443,8 @@ def pick_final_block_start(
     # close final block [block_start, n)
     if total_res > 0:
         last_nonempty_start = block_start
-        last_nonempty_end = n
         if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
             last_real_start = block_start
-            last_real_end = n
 
     if last_real_start is not None:
         return last_real_start
@@ -511,6 +475,8 @@ def trim_sparse_tail_end(
     Returns the new end index (exclusive) for the kept region.
     """
     n = len(seq)
+    last_real_start = None
+    last_nonempty_start = None
     end = n
 
     # Stats for the segment (i+1 .. end) while scanning left
@@ -769,11 +735,8 @@ def log_excised_consensus(
     if clusters:
         cluster_sets = [i[0] for i in clusters]
 
-    head_to_node = {}
     for node in aa_nodes:
         node.start, node.end = find_index_pair(node.sequence, "-")
-
-        head_to_node[node.header] = node
 
     # Search for slices of the consensus seq with a high ratio of 'X' to total characters
     has_region = False
