@@ -398,6 +398,135 @@ def calculate_split(node_a, node_b, overlapping_coords: tuple, ref_consensus: di
     return highest_scoring_pos
 
 
+def mask_range(seq: str, a: int, b: int) -> str:
+    """Mask columns [a, b) to '-'."""
+    if a >= b:
+        return seq
+    lst = list(seq)
+    n = len(lst)
+    a = max(0, a)
+    b = min(n, b)
+    for i in range(a, b):
+        lst[i] = "-"
+    return "".join(lst)
+
+
+def get_trim_indices(
+    seq: str,
+    ref_has_data: list,
+    *,
+    direction: str,
+    min_ref_supported_gap: int,
+    anchor_run: int,
+    tail_max_data: int,
+) -> set:
+    """
+    Identifies indices to trim using a state machine. 
+    Returns a set of indices that should be masked.
+    """
+    start, end = find_index_pair(seq, "-")
+    if start is None or end is None:
+        return set()
+
+    if direction == "left":
+        i, step = start, 1
+        stop_cond = lambda x: x < end
+    else:
+        i, step = end - 1, -1
+        stop_cond = lambda x: x >= start
+
+    state = "PRE"
+    gap_ref = 0
+    run_len = 0
+    best_run = 0
+    tail_non_gap_total = 0
+    trim_point = None
+
+    while stop_cond(i):
+        c = seq[i]
+        if state == "PRE":
+            if c == "-":
+                state = "IN_GAP"
+                # Mark potential trim boundary
+                gap_point = i if direction == "left" else i + 1
+                gap_ref = 1 if ref_has_data[i] else 0
+        elif state == "IN_GAP":
+            if c == "-":
+                if ref_has_data[i]: gap_ref += 1
+            else:
+                if gap_ref >= min_ref_supported_gap:
+                    state = "POST"
+                    trim_point = gap_point
+                    run_len = tail_non_gap_total = best_run = 1
+                else:
+                    state = "PRE"
+        elif state == "POST":
+            if c == "-":
+                run_len = 0
+            else:
+                tail_non_gap_total += 1
+                run_len += 1
+                best_run = max(best_run, run_len)
+                if best_run >= anchor_run or tail_non_gap_total > tail_max_data:
+                    state = "KEEP"
+                    break
+        i += step
+
+    # If we exited in POST state, the tail didn't have enough 'anchor' data to be kept
+    if state == "POST" and trim_point is not None:
+        if direction == "left":
+            return set(range(trim_point, end))
+        return set(range(start, trim_point))
+    
+    return set()
+
+
+def apply_singlepass_trim(aa_nodes, x_positions, ref_gap_percent):
+    """
+    Computes reference mask once, then trims nodes and updates both 
+    AA and NT sequences via del_cols.
+    """
+    if not aa_nodes:
+        return
+
+    # Configuration
+    max_allowed_gaps_in_ref = 0.33
+    min_gaps = 10
+    anchor = 15
+    max_tail = 10
+
+    # Calculate reference mask ONCE for the whole MSA
+    msa_length = len(aa_nodes[0].sequence)
+    ref_has_data = [
+        ref_gap_percent.get(i, 1.0) < max_allowed_gaps_in_ref 
+        for i in range(msa_length)
+    ]
+
+    for node in aa_nodes:
+        # Get indices from both ends
+        to_trim = get_trim_indices(
+            node.sequence, ref_has_data, direction="left",
+            min_ref_supported_gap=min_gaps, anchor_run=anchor, tail_max_data=max_tail
+        )
+        
+        to_trim.update(get_trim_indices(
+            node.sequence, ref_has_data, direction="right",
+            min_ref_supported_gap=min_gaps, anchor_run=anchor, tail_max_data=max_tail
+        ))
+
+        # Apply using the standard del_cols utility
+        if to_trim:
+            # Mask AA sequence
+            node.sequence = del_cols(node.sequence, to_trim, nt=False)
+            
+            # Mask NT sequence (handles 3x codon logic automatically)
+            node.nt_sequence = del_cols(node.nt_sequence, to_trim, nt=True)
+            
+            # Synchronize with global x_positions and node bounds
+            x_positions[node.header].update(to_trim)
+            node.start, node.end = find_index_pair(node.sequence, "-")
+            
+            
 # TODO Make this a module
 def log_excised_consensus(
     gene: str,
@@ -478,78 +607,12 @@ def log_excised_consensus(
 
     ids = []
     
-    # Slice long tails
-    # TODO optimise
-    min_gaps_with_ref_data = 10
-    max_allowed_gaps_in_ref = 0.33 # If gap percent in ref column > this value count as allowed gap 
-    max_aa_before_gap = 15
-    
     raw_sequences = {header: del_cols(seq, x_positions[header], True) for header, seq in parse_fasta(str(nt_in))}
     for node in aa_nodes:
         nt_seq = raw_sequences[node.header]
         node.nt_sequence = nt_seq
     
-    for node in aa_nodes:
-        if node.header in kicked_headers:
-            continue
-        # Trim left
-        this_non_gap_bp = 0
-        this_gap_with_ref_data = 0
-        gap_seen = False
-        aa_before_gap_seen = 0
-        for i in range(node.start, node.end):
-            if node.sequence[i] != "-":
-                if gap_seen:
-                    if this_gap_with_ref_data >= min_gaps_with_ref_data and this_non_gap_bp < this_gap_with_ref_data:
-                        this_non_gap_bp = 0
-                        columns_to_remove = list(range(node.start, i))
-                        node.sequence = del_cols(node.sequence, columns_to_remove)
-                        node.nt_sequence = del_cols(node.nt_sequence, columns_to_remove, True)
-                        node.start, node.end = find_index_pair(node.sequence, "-")
-                        x_positions[node.header].update(set(columns_to_remove))
-                    else:
-                        break
-                else:
-                    aa_before_gap_seen += 1
-                    if aa_before_gap_seen >= max_aa_before_gap:
-                        break
-                    
-                this_gap_with_ref_data = 0
-                this_non_gap_bp += 1
-                
-            else:
-                gap_seen = True
-                if ref_gap_percent.get(i, 1) < max_allowed_gaps_in_ref:
-                    this_gap_with_ref_data += 1
-
-        # Trim right
-        this_non_gap_bp = 0
-        this_gap_with_ref_data = 0
-        aa_before_gap_seen = 0
-        gap_seen = False
-        for i in range(node.end - 1, node.start, -1):
-            if node.sequence[i] != "-":
-                if gap_seen:
-                    if this_gap_with_ref_data >= min_gaps_with_ref_data and this_non_gap_bp < this_gap_with_ref_data:
-                        this_non_gap_bp = 0
-                        columns_to_remove = list(range(i + 1, node.end))
-                        node.sequence = del_cols(node.sequence, columns_to_remove)
-                        node.nt_sequence = del_cols(node.nt_sequence, columns_to_remove, True)
-                        node.start, node.end = find_index_pair(node.sequence, "-")
-                        x_positions[node.header].update(set(columns_to_remove))
-                    else:
-                        break
-                else:
-                    aa_before_gap_seen += 1
-                    if aa_before_gap_seen >= max_aa_before_gap:
-                        break
-                    
-                this_gap_with_ref_data = 0
-                this_non_gap_bp += 1
-                    
-            elif ref_gap_percent.get(i, 1) < max_allowed_gaps_in_ref:
-                gap_seen = True
-                this_gap_with_ref_data += 1
+    apply_singlepass_trim(aa_nodes, x_positions, ref_gap_percent)
 
     for node in aa_nodes:
         node_kmer = node.sequence[node.start:node.end]
