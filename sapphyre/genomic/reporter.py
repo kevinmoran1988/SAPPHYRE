@@ -1,5 +1,6 @@
 from argparse import Namespace
 from collections import Counter, defaultdict, namedtuple
+from decimal import Decimal
 from itertools import combinations, groupby, product
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
@@ -18,7 +19,7 @@ from sapphyre_tools import (
     get_overlap
 )
 from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
-from ..utils.directional_cluster import node_to_ids
+from ..utils.directional_cluster import determine_direction, node_to_ids
 from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
 from ..utils.diamond_utils import ReporterHit
@@ -184,31 +185,275 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap = 1) -> tuple[list[Hit], list
     return hits, log
 
 
+def normalize_gene(gene: str) -> str:
+    return re.sub(r"(_group\d+)+$", "", gene)
+
+
+def get_hit_length(hit: Hit) -> int:
+    if hit.qstart is not None and hit.qend is not None:
+        return hit.qend - hit.qstart
+    if hit.chomp_start is not None and hit.chomp_end is not None:
+        return hit.chomp_end - hit.chomp_start
+    return len(hit.seq or "")
+
+
+def get_hit_evalue(hit: Hit) -> float:
+    return hit.evalue if hit.evalue is not None else float("inf")
+
+
+def hit_quality_key(hit: Hit) -> tuple[float, float, int]:
+    return (hit.score, -get_hit_evalue(hit), get_hit_length(hit))
+
+
+def node_sort_key(node) -> tuple[int, str]:
+    if isinstance(node, int):
+        return (node, "")
+    try:
+        return (int(str(node).split("_")[0]), str(node))
+    except Exception:
+        return (0, str(node))
+
+
+def get_primary_node_int(hit: Hit) -> int:
+    if hit.raw_node is not None:
+        return hit.raw_node
+    if isinstance(hit.node, int):
+        return hit.node
+    node_str = str(hit.node)
+    node_str = node_str.split("&&")[0]
+    node_str = node_str.split("_")[0]
+    try:
+        return int(node_str)
+    except Exception:
+        return 0
+
+
+def update_hit_frame_and_header(hits: list[Hit], header_template: str, taxa_id: str) -> None:
+    for hit in hits:
+        if hit.chomp_start is None:
+            continue
+        if hit.frame > 0:
+            hit.frame = ((hit.chomp_start - 1) % 3) + 1
+        else:
+            hit.frame = -3 + ((hit.chomp_start - 1) % 3)
+        hit.header = header_template.format(hit.gene, hit.query, taxa_id, get_merge_header(hit), hit.frame, 1)
+
+
+def filter_internal_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> list[Hit]:
+    grouped = defaultdict(list)
+    passthrough = []
+    for hit in hits:
+        if hit.chomp_start is None or hit.chomp_end is None:
+            passthrough.append(hit)
+            continue
+        grouped[(hit.parent, hit.strand, hit.gene)].append(hit)
+
+    filtered = []
+    for group_hits in grouped.values():
+        group_hits.sort(key=lambda hit: (hit.chomp_start, hit.chomp_end))
+        kept = []
+        for hit in group_hits:
+            if not kept:
+                kept.append(hit)
+                continue
+            last = kept[-1]
+            if get_overlap(last.chomp_start, last.chomp_end, hit.chomp_start, hit.chomp_end, minimum_bp_overlap) is None:
+                kept.append(hit)
+                continue
+            best = max((last, hit), key=hit_quality_key)
+            if best is hit:
+                kept[-1] = hit
+        filtered.extend(kept)
+    filtered.extend(passthrough)
+    return filtered
+
+
+def filter_multi_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> list[Hit]:
+    grouped = defaultdict(list)
+    passthrough = []
+    for hit in hits:
+        if hit.chomp_start is None or hit.chomp_end is None:
+            passthrough.append(hit)
+            continue
+        grouped[(hit.parent, hit.strand)].append(hit)
+
+    survivors = []
+    for group_hits in grouped.values():
+        group_hits.sort(key=lambda hit: (hit.chomp_start, hit.chomp_end))
+        kicked = set()
+        for i in range(len(group_hits) - 1):
+            if i in kicked:
+                continue
+            hit_a = group_hits[i]
+            for j in range(i + 1, len(group_hits)):
+                if j in kicked:
+                    continue
+                hit_b = group_hits[j]
+                if get_overlap(hit_a.chomp_start, hit_a.chomp_end, hit_b.chomp_start, hit_b.chomp_end, minimum_bp_overlap) is None:
+                    if hit_b.chomp_start > hit_a.chomp_end:
+                        break
+                    continue
+                best = max((hit_a, hit_b), key=hit_quality_key)
+                if best is hit_a:
+                    kicked.add(j)
+                else:
+                    kicked.add(i)
+                    hit_a = hit_b
+        survivors.extend([hit for i, hit in enumerate(group_hits) if i not in kicked])
+    survivors.extend(passthrough)
+    return survivors
+
+
+def cluster_correct_hits(hits: list[Hit], cluster_max_distance: int = 100) -> list[Hit]:
+    if not hits:
+        return hits
+
+    hit_to_genes = defaultdict(set)
+    for hit in hits:
+        hit_to_genes[f"{hit.node}|{hit.frame}"].add(normalize_gene(hit.gene))
+
+    hits_by_node = defaultdict(list)
+    for hit in hits:
+        hits_by_node[hit.node].append(hit)
+
+    target_clusters = []
+    for node_hits in hits_by_node.values():
+        best_hits = {}
+        for hit in node_hits:
+            if hit.chomp_start is None or hit.chomp_end is None:
+                continue
+            key = (hit.frame, hit.gene)
+            prev = best_hits.get(key)
+            if prev is None or hit_quality_key(hit) > hit_quality_key(prev):
+                best_hits[key] = hit
+        target_clusters.extend(best_hits.values())
+
+    target_clusters.sort(
+        key=lambda hit: (hit.parent, hit.strand, hit.chomp_start, -hit.score, get_hit_evalue(hit))
+    )
+
+    clusters = []
+    current_cluster = None
+    last_cluster_from = None
+    last_cluster_to = None
+    current_direction = None
+    current_parent = None
+    current_strand = None
+
+    for hit in target_clusters:
+        sign = hit.frame // abs(hit.frame)
+        if current_cluster is None:
+            current_cluster = [hit]
+            last_cluster_from = hit.chomp_start
+            last_cluster_to = hit.chomp_end
+            current_direction = "reverse" if sign == -1 else "forward"
+            current_parent = hit.parent
+            current_strand = hit.strand
+            continue
+
+        if hit.parent != current_parent or hit.strand != current_strand:
+            clusters.append(current_cluster)
+            current_cluster = [hit]
+            last_cluster_from = hit.chomp_start
+            last_cluster_to = hit.chomp_end
+            current_direction = "reverse" if sign == -1 else "forward"
+            current_parent = hit.parent
+            current_strand = hit.strand
+            continue
+
+        if current_cluster[0].frame // abs(current_cluster[0].frame) != sign:
+            direction = None
+        else:
+            direction = determine_direction(
+                hit.chomp_start,
+                hit.chomp_end,
+                last_cluster_from,
+                last_cluster_to,
+                current_direction,
+            )
+
+        overlap = get_overlap(
+            hit.chomp_start,
+            hit.chomp_end,
+            last_cluster_from,
+            last_cluster_to,
+            1,
+        )
+        gap = hit.chomp_start - last_cluster_to
+
+        if ((overlap is not None or gap <= cluster_max_distance) and direction is not None):
+            current_cluster.append(hit)
+            last_cluster_from = hit.chomp_start
+            last_cluster_to = hit.chomp_end
+            current_direction = direction
+        else:
+            clusters.append(current_cluster)
+            current_cluster = [hit]
+            last_cluster_from = hit.chomp_start
+            last_cluster_to = hit.chomp_end
+            current_direction = "reverse" if sign == -1 else "forward"
+            current_parent = hit.parent
+            current_strand = hit.strand
+
+    if current_cluster:
+        clusters.append(current_cluster)
+
+    keep_threshold = Decimal("0.1") ** Decimal(10)
+    for cluster in clusters:
+        if not cluster:
+            continue
+        score_by_norm = defaultdict(float)
+        score_by_gene = defaultdict(float)
+        for hit in cluster:
+            norm = normalize_gene(hit.gene)
+        score_by_norm[norm] += hit.score
+        score_by_gene[hit.gene] += hit.score
+
+        winning_norm = max(score_by_norm, key=score_by_norm.get)
+        winning_count = sum(1 for hit in cluster if normalize_gene(hit.gene) == winning_norm)
+        if winning_count < 2:
+            continue
+
+        winning_gene = max(
+            (gene for gene in score_by_gene if normalize_gene(gene) == winning_norm),
+            key=lambda gene: score_by_gene[gene],
+        )
+        winning_query = Counter(
+            [hit.query for hit in cluster if hit.gene == winning_gene]
+        ).most_common(1)[0][0]
+
+        for hit in cluster:
+            if hit.evalue is not None and hit.evalue <= keep_threshold:
+                if winning_norm not in hit_to_genes[f"{hit.node}|{hit.frame}"]:
+                    continue
+            if hit.gene != winning_gene:
+                hit.gene = winning_gene
+                hit.query = winning_query
+
+    return hits
+
+
 def make_hits_unique(hits, header_template, taxa_id):
     base_header_template = "{}_{}"
     header_mapped_x_times = Counter()
-    base_header_mapped_already = {}
+    hits_by_base = defaultdict(list)
 
-    for i, hit in enumerate(hits):
+    for hit in hits:
         base_header = str(hit.node)
-        hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame, 1)
-        # If the sequence is unique
-        if base_header in base_header_mapped_already:
-            if base_header in header_mapped_x_times:
-                # Make header unique
-                current_count = header_mapped_x_times[base_header]
-                header_mapped_x_times[base_header] += 1
-                modified_header = base_header_template.format(base_header, current_count)
-                hit.node = modified_header
-                hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame, 1)
+        hits_by_base[base_header].append(hit)
 
-                header_mapped_x_times[base_header] += 1
-        else:
-            base_header_mapped_already[base_header] = i, hit
-
-
-        if base_header not in header_mapped_x_times:
-            header_mapped_x_times[base_header] = 1
+    for base_header, base_hits in hits_by_base.items():
+        base_hits.sort(key=lambda hit: hit.chomp_start if hit.chomp_start is not None else 0)
+        for idx, hit in enumerate(base_hits):
+            hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame, 1)
+            if idx == 0:
+                header_mapped_x_times[base_header] = 1
+                continue
+            current_count = header_mapped_x_times[base_header]
+            header_mapped_x_times[base_header] += 1
+            modified_header = base_header_template.format(base_header, current_count)
+            hit.node = modified_header
+            hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame, 1)
 
     return [i for i in hits if i is not None]
 
@@ -489,18 +734,18 @@ class Reporter:
         self.jobs_queue = None
         self.results_queue = None
 
-    def report_hits_threads(self, index):
+    def prepare_hits_threads(self, index):
         while True:
             queue_entry = self.jobs_queue.get()
             if queue_entry is None:
                 break
-            gene, list_of_hits, target_taxon, top_refs = queue_entry
-            self.results_queue.put(self.merge_and_report_hits(gene, list_of_hits, target_taxon, top_refs))
+            gene, list_of_hits = queue_entry
+            self.results_queue.put(self.prepare_gene_hits(gene, list_of_hits))
         return index
 
-    def merge_and_report_hits(self, gene, list_of_hits, target_taxon, top_refs):
+    def prepare_gene_hits(self, gene, list_of_hits):
         t_gene_start = TimeKeeper(KeeperMode.DIRECT)
-        printv(f"Doing output for: {gene}", self.verbose, 2)
+        printv(f"Preparing hits for: {gene}", self.verbose, 2)
 
         # Unpack the hits
         if self.gene_finding_mode in {"mapreads","mapmulti"}:
@@ -511,16 +756,6 @@ class Reporter:
         for hit in this_hits:
             hit.seq = hit.seq.upper()
 
-        gene_nodes = [hit.node for hit in this_hits]
-
-        # Get reference sequences
-        core_sequences = get_core_sequences(
-            gene,
-            rocky.get_rock("rocks_orthoset_db"),
-            self.verbose,
-    )
-
-        this_aa_path = path.join(self.aa_out_path, gene + ".aa.fa")
         header_template = "{}|{}|{}|NODE_{}|{}|{}"
 
         table = self.table
@@ -532,20 +767,12 @@ class Reporter:
         this_hits = make_hits_unique(this_hits, header_template, self.taxa_id)
         before_merge_count = len(this_hits)
 
-        merge_log = []
-        removed_introns = []
         repeats_removed = []
-        intron_coordinates = {}
-        gff_merge_result = []
         this_hits, repeats_removed = detect_repeat_nucleotides(this_hits, self.debug, self.verbose)
         this_hits = check_minimum_bp(this_hits, self.minimum_bp)
         this_hits, merge_log = merge_hits(this_hits)
-        for hit in this_hits:
-            if hit.frame > 0:
-                hit.frame = ((hit.chomp_start - 1) % 3) + 1
-            else:
-                hit.frame = -3 + ((hit.chomp_start - 1) % 3)
-            hit.header = header_template.format(hit.gene, hit.query, self.taxa_id, get_merge_header(hit), hit.frame, 1)
+        this_hits = filter_internal_overlaps(this_hits)
+        update_hit_frame_and_header(this_hits, header_template, self.taxa_id)
 
         # Refresh translation
         translate_sequences(this_hits, table)
@@ -553,43 +780,35 @@ class Reporter:
         for hit in this_hits:
             hit.coords = [(hit.chomp_start, hit.chomp_end)]
 
-        translate_sequences(this_hits, table)
-        aa_core_sequences = []
-        gff_merge_result = [(hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame) for hit in this_hits]
-
-        if (self.list_of_wanted_genes and gene in self.list_of_wanted_genes) or (self.blacklist and gene not in self.blacklist) or (not self.list_of_wanted_genes and not self.blacklist):
-            # Trim and save the sequences
-            aa_output, nt_output = print_unmerged_sequences(
-                this_hits,
-            )
-
-            if aa_output:
-                # If valid sequences were found, insert the present references
-                aa_core_sequences = print_core_sequences(
-                    gene,
-                    core_sequences,
-                    target_taxon,
-                    top_refs,
-                )
-
-            printv(
-                f"{gene} took {t_gene_start.differential():.2f}s. Had {len(aa_output)} sequences",
-                self.verbose,
-                2,
-            )
+        printv(
+            f"{gene} took {t_gene_start.differential():.2f}s. Had {len(this_hits)} sequences after initial merge",
+            self.verbose,
+            2,
+        )
 
         return (
-                gene,
-                removed_introns,
-                before_merge_count,
-                gene_nodes,
-                gff_merge_result,
-                merge_log,
-                intron_coordinates,
-                repeats_removed,
-                aa_core_sequences + aa_output,
-                nt_output
-            )
+            gene,
+            before_merge_count,
+            this_hits,
+            merge_log,
+            repeats_removed,
+        )
+
+
+def get_raw_nodes(hit: Hit) -> list[int]:
+    nodes = []
+    if hit.raw_node is not None:
+        nodes.append(hit.raw_node)
+    elif isinstance(hit.node, int):
+        nodes.append(hit.node)
+    else:
+        try:
+            nodes.append(int(str(hit.node).split("_")[0]))
+        except Exception:
+            pass
+    for child in hit.raw_children or []:
+        nodes.append(child)
+    return nodes
 
 
 def main(args: Namespace):
@@ -688,7 +907,7 @@ def main(args: Namespace):
         args.verbose,
     )
 
-    arguments: list[OutputArgs | None] = []
+    arguments = []
 
     reporter = Reporter(
         aa_out_path,
@@ -719,8 +938,6 @@ def main(args: Namespace):
                     (
                         gene,
                         transcript_hits,
-                        set(target_taxon.get(gene, [])),
-                        top_refs.get(gene, []),
                     ),
                 )
             else:
@@ -728,8 +945,6 @@ def main(args: Namespace):
                     (
                         gene,
                         transcript_hits,
-                        set(target_taxon.get(gene, [])),
-                        top_refs.get(gene, []),
                     ),
                 )
 
@@ -741,14 +956,54 @@ def main(args: Namespace):
             job_queue.put(None)
 
         with Pool(num_threads) as pool:
-            pool.map(reporter.report_hits_threads, list(range(num_threads)), chunksize=1)
+            pool.map(reporter.prepare_hits_threads, list(range(num_threads)), chunksize=1)
 
-        recovered = iter_queue(results_queue)
+        prepared = iter_queue(results_queue)
     else:
-        recovered = [reporter.merge_and_report_hits(*i) for i in arguments]
+        prepared = [reporter.prepare_gene_hits(*i) for i in arguments]
 
     printv(
-        f"Done! Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing coord data.",
+        f"Done preparing hits. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Reclustering hits.",
+        args.verbose,
+    )
+
+    gene_to_hits = defaultdict(list)
+    global_merge_log = []
+    global_repeats_log = []
+    for gene, before_merge_count, hits, merge_log, repeats_removed in prepared:
+        if not hits:
+            continue
+        gene_to_hits[gene].extend(hits)
+        global_merge_log.extend(merge_log)
+        global_repeats_log.extend(repeats_removed)
+
+    all_hits = [hit for hits in gene_to_hits.values() for hit in hits]
+    all_hits = cluster_correct_hits(all_hits)
+
+    gene_to_hits = defaultdict(list)
+    for hit in all_hits:
+        gene_to_hits[hit.gene].append(hit)
+
+    header_template = "{}|{}|{}|NODE_{}|{}|{}"
+    for gene, hits in gene_to_hits.items():
+        hits, merge_log = merge_hits(hits)
+        hits = filter_internal_overlaps(hits)
+        update_hit_frame_and_header(hits, header_template, taxa_id)
+        translate_sequences(hits, args.table)
+        for hit in hits:
+            hit.coords = [(hit.chomp_start, hit.chomp_end)]
+        gene_to_hits[gene] = hits
+        global_merge_log.extend(merge_log)
+
+    all_hits = [hit for hits in gene_to_hits.values() for hit in hits]
+    all_hits = filter_multi_overlaps(all_hits)
+
+    gene_to_hits = defaultdict(list)
+    for hit in all_hits:
+        gene_to_hits[hit.gene].append(hit)
+
+    printv(
+        f"Reclustering done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing coord data.",
         args.verbose,
     )
 
@@ -760,9 +1015,6 @@ def main(args: Namespace):
     parent_gff_output = defaultdict(list)
     end_bp = {}
     gff_output = ["##gff-version\t3"]
-    global_merge_log = []
-    global_repeats_log = []
-
     original_coords = {}
     original_parents = []
     input_tags = {}
@@ -780,15 +1032,39 @@ def main(args: Namespace):
 
     aa_output = defaultdict(list)
     nt_output = defaultdict(list)
-    for gene, remove_introns, amount, nodes, gff, merge_log, gene_intron_coordinates, gene_repeats, aa_out, nt_out in recovered:
-        this_gene_based_intron_removals[gene] = gene_intron_coordinates
-        intron_removal_log.extend(remove_introns)
-        removed_total += len(remove_introns)
-        global_merge_log.extend(merge_log)
-        global_repeats_log.extend(gene_repeats)
+    for gene, hits in gene_to_hits.items():
+        if not hits:
+            continue
+
+        this_gene_based_intron_removals[gene] = {}
+
+        core_sequences = get_core_sequences(
+            gene,
+            rocky.get_rock("rocks_orthoset_db"),
+            args.verbose,
+        )
+
+        gff_merge_result = [(hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame) for hit in hits]
+        gene_nodes = []
+        for hit in hits:
+            gene_nodes.extend(get_raw_nodes(hit))
+
+        aa_core_sequences = []
+        aa_out = []
+        nt_out = []
+        if (list_of_wanted_genes and gene in list_of_wanted_genes) or (blacklist and gene not in blacklist) or (not list_of_wanted_genes and not blacklist):
+            aa_out, nt_out = print_unmerged_sequences(hits)
+            if aa_out:
+                aa_core_sequences = print_core_sequences(
+                    gene,
+                    core_sequences,
+                    set(target_taxon.get(gene, [])),
+                    top_refs.get(gene, []),
+                )
+
         out_data = defaultdict(list)
         if original_coords:
-            for node in nodes:
+            for node in gene_nodes:
                 tup = original_coords.get(str(node), None)
                 if tup:
                     parent, chomp_start, chomp_end, input_len, chomp_len = tup
@@ -797,7 +1073,7 @@ def main(args: Namespace):
                         end_bp[parent] = input_len
                     out_data[parent].append((node, chomp_start, chomp_end))
 
-            for parent, node, coords, strand, frame in gff:
+            for parent, node, coords, strand, frame in gff_merge_result:
                 nlen = 0
                 for nid in node_to_ids(node):
                     n_start, n_end = n_data.get(str(nid), (0,0))
@@ -813,7 +1089,6 @@ def main(args: Namespace):
                 if len(coords) > 1:
                     for i, (act_start, act_end) in enumerate(coords, 1):
                         let = get_column_letter(i)
-                        # Store start, end, and the full GFF line
                         parent_gff_output[parent].append((act_start, act_end, f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node} Exon {let};Parent={gene};Note={note_str};LargsetNlen={nlen};"))
                 else:
                     act_start, act_end = coords[0]
@@ -827,8 +1102,8 @@ def main(args: Namespace):
                     for node, start, end in data:
                         global_out.append(f"{node}\t{start}-{end}\n")
 
-        final_count += amount
-        aa_output[gene] = aa_out
+        final_count += len(aa_out)
+        aa_output[gene] = aa_core_sequences + aa_out
         nt_output[gene] = nt_out
 
     # Final writing and filtering logic
