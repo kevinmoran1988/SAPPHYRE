@@ -479,6 +479,22 @@ def make_hits_unique(hits, header_template, taxa_id):
     return [i for i in hits if i is not None]
 
 
+def normalize_node_key(node: str) -> str:
+    if "&&" in node:
+        return node
+    return re.sub(r"_\d+$", "", node)
+
+
+def make_nodes_globally_unique(hits: list[Hit]) -> None:
+    counts = Counter()
+    hits.sort(key=lambda hit: (hit.parent, hit.strand, hit.chomp_start, get_primary_node_int(hit)))
+    for hit in hits:
+        base_node = normalize_node_key(str(hit.node))
+        if counts[base_node]:
+            hit.node = f"{base_node}_{counts[base_node]}"
+        counts[base_node] += 1
+
+
 def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
     ref_dict = {taxa: seq for taxa, _, seq in ref_seqs}
     internal_introns_removed = []
@@ -1018,10 +1034,14 @@ def main(args: Namespace):
 
     all_hits = [hit for hits in gene_to_hits.values() for hit in hits]
     all_hits = filter_multi_overlaps(all_hits)
+    make_nodes_globally_unique(all_hits)
 
     gene_to_hits = defaultdict(list)
     for hit in all_hits:
         gene_to_hits[hit.gene].append(hit)
+
+    for hits in gene_to_hits.values():
+        update_hit_frame_and_header(hits, header_template, taxa_id)
 
     printv(
         f"Reclustering done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing coord data.",
