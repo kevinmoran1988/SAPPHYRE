@@ -304,7 +304,11 @@ def filter_multi_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> list[
     return survivors
 
 
-def cluster_correct_hits(hits: list[Hit], cluster_max_distance: int = 100) -> list[Hit]:
+def cluster_correct_hits(
+    hits: list[Hit],
+    cluster_max_distance: int = 100,
+    cluster_gap_bp: int | None = None,
+) -> list[Hit]:
     if not hits:
         return hits
 
@@ -314,7 +318,7 @@ def cluster_correct_hits(hits: list[Hit], cluster_max_distance: int = 100) -> li
 
     hits_by_node = defaultdict(list)
     for hit in hits:
-        hits_by_node[hit.node].append(hit)
+        hits_by_node[get_primary_node_int(hit)].append(hit)
 
     target_clusters = []
     for node_hits in hits_by_node.values():
@@ -329,7 +333,14 @@ def cluster_correct_hits(hits: list[Hit], cluster_max_distance: int = 100) -> li
         target_clusters.extend(best_hits.values())
 
     target_clusters.sort(
-        key=lambda hit: (hit.parent, hit.strand, hit.chomp_start, -hit.score, get_hit_evalue(hit))
+        key=lambda hit: (
+            hit.parent,
+            hit.strand,
+            hit.chomp_start,
+            get_primary_node_int(hit),
+            -hit.score,
+            get_hit_evalue(hit),
+        )
     )
 
     clusters = []
@@ -340,6 +351,10 @@ def cluster_correct_hits(hits: list[Hit], cluster_max_distance: int = 100) -> li
     current_parent = None
     current_strand = None
 
+    gap_limit = cluster_max_distance
+    if cluster_gap_bp is not None:
+        gap_limit = max(cluster_max_distance, cluster_gap_bp)
+
     for hit in target_clusters:
         sign = hit.frame // abs(hit.frame)
         if current_cluster is None:
@@ -349,6 +364,7 @@ def cluster_correct_hits(hits: list[Hit], cluster_max_distance: int = 100) -> li
             current_direction = "reverse" if sign == -1 else "forward"
             current_parent = hit.parent
             current_strand = hit.strand
+            cluster_nodes = {get_primary_node_int(hit)}
             continue
 
         if hit.parent != current_parent or hit.strand != current_strand:
@@ -359,6 +375,7 @@ def cluster_correct_hits(hits: list[Hit], cluster_max_distance: int = 100) -> li
             current_direction = "reverse" if sign == -1 else "forward"
             current_parent = hit.parent
             current_strand = hit.strand
+            cluster_nodes = {get_primary_node_int(hit)}
             continue
 
         if current_cluster[0].frame // abs(current_cluster[0].frame) != sign:
@@ -380,12 +397,15 @@ def cluster_correct_hits(hits: list[Hit], cluster_max_distance: int = 100) -> li
             1,
         )
         gap = hit.chomp_start - last_cluster_to
+        node_id = get_primary_node_int(hit)
+        node_distance = min(abs(node_id - n) for n in cluster_nodes) if cluster_nodes else 0
 
-        if ((overlap is not None or gap <= cluster_max_distance) and direction is not None):
+        if ((overlap is not None or gap <= gap_limit or node_distance <= cluster_max_distance) and direction is not None):
             current_cluster.append(hit)
             last_cluster_from = hit.chomp_start
             last_cluster_to = hit.chomp_end
             current_direction = direction
+            cluster_nodes.add(node_id)
         else:
             clusters.append(current_cluster)
             current_cluster = [hit]
@@ -394,6 +414,7 @@ def cluster_correct_hits(hits: list[Hit], cluster_max_distance: int = 100) -> li
             current_direction = "reverse" if sign == -1 else "forward"
             current_parent = hit.parent
             current_strand = hit.strand
+            cluster_nodes = {node_id}
 
     if current_cluster:
         clusters.append(current_cluster)
@@ -978,7 +999,7 @@ def main(args: Namespace):
         global_repeats_log.extend(repeats_removed)
 
     all_hits = [hit for hits in gene_to_hits.values() for hit in hits]
-    all_hits = cluster_correct_hits(all_hits)
+    all_hits = cluster_correct_hits(all_hits, cluster_gap_bp=1500)
 
     gene_to_hits = defaultdict(list)
     for hit in all_hits:
