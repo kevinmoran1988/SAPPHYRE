@@ -178,7 +178,8 @@ def cluster_ids(
     high_overlap=0.9,
     fragment_ratio=0.90,
     conflict_overlap=0.70,
-    wall_positions=None, 
+    wall_positions=None,
+    genomic_max_gap=None,
 ):
     """
     Cluster ids by overlap/direction/id distance rules.
@@ -188,6 +189,8 @@ def cluster_ids(
       - Sorted genomic coordinates that must break clusters.
       - If any wall lies strictly between current_rec.genomic_start and rec.genomic_start,
         the current cluster is finalized and a new cluster begins at rec.
+    genomic_max_gap:
+      - If set, allow cluster joins when genomic_start positions are within this bp distance.
     """
     forced_pairs = forced_pairs or {}
 
@@ -282,6 +285,15 @@ def cluster_ids(
                                 fail_coverage = True
 
                     if not fail_coverage:
+                        genomic_gap_ok = False
+                        if (
+                            genomic_max_gap is not None
+                            and current_rec.genomic_start is not None
+                            and rec.genomic_start is not None
+                            and current_rec.parent == rec.parent
+                        ):
+                            genomic_gap_ok = abs(rec.genomic_start - current_rec.genomic_start) <= genomic_max_gap
+
                         cluster_overlap = get_overlap(
                             rec.start,
                             rec.end,
@@ -319,6 +331,9 @@ def cluster_ids(
                                 if this_direction:
                                     passed = True
                                     passed_direction = this_direction
+                        elif genomic_gap_ok:
+                            passed = True
+                            passed_direction = current_direction
 
             # Forced-pairs override (but walls already handled above as hard breaks)
             if forced_pair_match:
