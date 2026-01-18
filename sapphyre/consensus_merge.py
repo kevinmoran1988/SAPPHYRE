@@ -332,7 +332,6 @@ class Consensus_merge:
                     wall_positions[parent].append(start)
 
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3)  # 0.3 of MSA length
-            genomic_max_gap = 20000
 
             clusters, _, this_cluster_csv = cluster_ids(
                 aa_gene,
@@ -345,7 +344,6 @@ class Consensus_merge:
                 req_seq_coverage=0,
                 forced_pairs=alternate_pairs,
                 wall_positions=wall_positions,   # <-- NEW
-                genomic_max_gap=genomic_max_gap,
             )
 
             if clusters:
