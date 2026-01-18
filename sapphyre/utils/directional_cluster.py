@@ -178,10 +178,7 @@ def cluster_ids(
     high_overlap=0.9,
     fragment_ratio=0.90,
     conflict_overlap=0.70,
-    wall_positions=None,
-    genomic_gap=None,
-    alt_splice_genomic_gap=None,
-    alt_splice_min_unique_cols=10,
+    wall_positions=None, 
 ):
     """
     Cluster ids by overlap/direction/id distance rules.
@@ -274,24 +271,7 @@ def cluster_ids(
                         overlap_frac = len(intersection) / max(1, denom)
 
                         if overlap_frac >= conflict_overlap:
-                            allow_alt_splice = False
-                            if (
-                                alt_splice_genomic_gap is not None
-                                and rec.genomic_start is not None
-                                and current_rec.genomic_start is not None
-                                and rec.parent == current_rec.parent
-                                and abs(rec.genomic_start - current_rec.genomic_start) <= alt_splice_genomic_gap
-                            ):
-                                rec_unique = rec.seq_data_coords.difference(cluster_coords)
-                                cluster_unique = cluster_coords.difference(rec.seq_data_coords)
-                                if (
-                                    len(rec_unique) >= alt_splice_min_unique_cols
-                                    and len(cluster_unique) >= alt_splice_min_unique_cols
-                                ):
-                                    allow_alt_splice = True
-
-                            if not allow_alt_splice:
-                                fail_coverage = True
+                            fail_coverage = True
 
                     # High overlap suppression for high coverage sequences
                     if seq_coverage >= high_coverage_seq:
@@ -309,20 +289,12 @@ def cluster_ids(
                             current_rec.end,
                             -(max_gap) + 1,
                         )
-                        genomic_close = False
-                        if (
-                            genomic_gap is not None
-                            and rec.genomic_start is not None
-                            and current_rec.genomic_start is not None
-                            and rec.parent == current_rec.parent
-                        ):
-                            genomic_close = abs(rec.genomic_start - current_rec.genomic_start) <= genomic_gap
 
                         if rec.start == current_rec.start and rec.end == current_rec.end:
                             passed = True
                             passed_direction = current_direction
 
-                        elif cluster_overlap or genomic_close:
+                        elif cluster_overlap:
                             # ---- Fragment containment filter (alt-splice aware) ----
                             if rec.start >= current_rec.start and rec.end <= current_rec.end:
                                 cand_len = len(rec.seq_data_coords)

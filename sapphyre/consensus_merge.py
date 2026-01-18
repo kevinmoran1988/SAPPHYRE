@@ -343,9 +343,7 @@ class Consensus_merge:
                 output_csv=True,
                 req_seq_coverage=0,
                 forced_pairs=alternate_pairs,
-                wall_positions=wall_positions,
-                genomic_gap=1500 if self.is_genome else None,
-                alt_splice_genomic_gap=20000 if self.is_genome else None,
+                wall_positions=wall_positions,   # <-- NEW
             )
 
             if clusters:
