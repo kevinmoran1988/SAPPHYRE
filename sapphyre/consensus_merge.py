@@ -682,43 +682,44 @@ def do_folder(input_folder, args):
     gff_data = {}
     gff_parents = {}
     gff_result = defaultdict(list)
-    if alternative_gene_finding_mode:
-        current_group_index = 0
-        current_gene = ""
-        
     node_to_gff_data = {}
-    with open(expected_gff_path) as fp:
-        for line in fp:
-            fields = line.strip().split("\t")
-            if line.startswith("#"):
-                if line.startswith("##sequence-region"):
-                    gff_parents[fields[1]] = line
-                continue
-            if len(fields) < 9:
-                continue
-            attributes = fields[8]
-            frame = fields[6]
-
-            # Extract Name (group ID) and Parent (gene)
-            name = attributes.split("Name=")[1].split(";")[0]
-            gene = attributes.split("Parent=")[1].split(";")[0]
+    if is_genome:
+        if alternative_gene_finding_mode:
+            current_group_index = 0
+            current_gene = ""
             
-            parent = fields[0]
-            start = fields[3]
-            end = fields[4]
-            
-            node_to_gff_data[name] = parent, int(start)
-            
-            if alternative_gene_finding_mode:
-                gff_data[name] = parent, int(start), int(end), frame
-                gff_result[parent].append((int(start), line))
+        with open(expected_gff_path) as fp:
+            for line in fp:
+                fields = line.strip().split("\t")
+                if line.startswith("#"):
+                    if line.startswith("##sequence-region"):
+                        gff_parents[fields[1]] = line
+                    continue
+                if len(fields) < 9:
+                    continue
+                attributes = fields[8]
+                frame = fields[6]
 
-                # Detect gene change
-                if gene != current_gene:
-                    current_gene = gene
-                    current_group_index += 1  # Reset group index for new gene
+                # Extract Name (group ID) and Parent (gene)
+                name = attributes.split("Name=")[1].split(";")[0]
+                gene = attributes.split("Parent=")[1].split(";")[0]
+                
+                parent = fields[0]
+                start = fields[3]
+                end = fields[4]
+                
+                node_to_gff_data[name] = parent, int(start)
+                
+                if alternative_gene_finding_mode:
+                    gff_data[name] = parent, int(start), int(end), frame
+                    gff_result[parent].append((int(start), line))
 
-                gff_consecutive_genes[gene][name] = current_group_index
+                    # Detect gene change
+                    if gene != current_gene:
+                        current_gene = gene
+                        current_group_index += 1  # Reset group index for new gene
+
+                    gff_consecutive_genes[gene][name] = current_group_index
 
     consensus_merge = Consensus_merge(aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output, is_genome, alternative_gene_finding_mode, args.compress, args.debug, args.consensus_threshold, args.cluster_min_coverage, args.cluster_max_distance, node_to_gff_data)
 
