@@ -714,8 +714,8 @@ def log_excised_consensus(
                 node.sequence,
                 start,
                 end,
-                parent,
                 genomic_start,
+                parent,
             )
         )
 
@@ -732,7 +732,18 @@ def log_excised_consensus(
 
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
-    clusters, _, cluster_csv_data = cluster_ids(gene, ids, 100, max_gap_size, reference_cluster_data, median(ref_lens), output_csv=True, wall_positions=wall_positions,) #TODO: Make distance an arg
+    clusters, _, cluster_csv_data = cluster_ids(
+        gene,
+        ids,
+        100,
+        max_gap_size,
+        reference_cluster_data,
+        median(ref_lens),
+        output_csv=True,
+        wall_positions=wall_positions,
+        genomic_gap=1500,
+        alt_splice_genomic_gap=20000,
+    )  # TODO: Make distance an arg
     cluster_sets = []
     if clusters:
         cluster_sets = [i[0] for i in clusters]
