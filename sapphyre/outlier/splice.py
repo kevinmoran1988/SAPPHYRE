@@ -739,7 +739,7 @@ def log_excised_consensus(
         node.start, node.end = find_index_pair(node.sequence, "-")
 
     # Search for slices of the consensus seq with a high ratio of 'X' to total characters
-    has_region = False
+    has_region = True
     had_region = False
     recursion_max = 5 * len(cluster_sets)
     last_region = {}
