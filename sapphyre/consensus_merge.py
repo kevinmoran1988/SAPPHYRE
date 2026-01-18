@@ -679,6 +679,10 @@ def do_folder(input_folder, args):
 
     gff_consecutive_genes = defaultdict(dict)
     expected_gff_path = path.join(input_folder, "coords", args.orthoset+"_coords.gff")
+    if alternative_gene_finding_mode:
+        splice_gff_path = path.join(input_folder, "outlier", "excise", f"{args.orthoset}_splice_coords.gff")
+        if path.exists(splice_gff_path):
+            expected_gff_path = splice_gff_path
     gff_data = {}
     gff_parents = {}
     gff_result = defaultdict(list)

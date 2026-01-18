@@ -645,6 +645,8 @@ def log_excised_consensus(
     """
     log_output = []
     this_rescues = []
+    trim_info = {}
+    kept_nodes = set()
 
     aa_in = input_path.joinpath("aa", gene)
     aa_out = output_path.joinpath("aa", gene)
@@ -900,14 +902,43 @@ def log_excised_consensus(
         req_coverage = 0.4
         if gene_coverage < req_coverage:
             log_output.append(f">{gene}_kicked_coverage_{gene_coverage}_of_{req_coverage}\n{consensus_seq}")
-            return log_output, False, False, gene, False, len(aa_nodes), this_rescues, cluster_csv_data
+            return log_output, False, False, gene, False, len(aa_nodes), this_rescues, cluster_csv_data, trim_info, kept_nodes
 
         write_fasta(aa_out, aa_output, compress)
         nt_output = [(header, del_cols(seq, x_positions[header], True)) for header, seq in raw_sequences.items() if header not in kicked_headers]
         write_fasta(nt_out, nt_output, compress)
 
-        return log_output, had_region, False, False, gene, len(kicked_headers), this_rescues, cluster_csv_data
-    return log_output, had_region, gene, False, None, len(kicked_headers), this_rescues, cluster_csv_data
+        def count_trimmed_codons(raw_seq, final_seq):
+            raw_codons = [raw_seq[i:i + 3] for i in range(0, len(raw_seq), 3)]
+            final_codons = [final_seq[i:i + 3] for i in range(0, len(final_seq), 3)]
+
+            first_kept = next((i for i, codon in enumerate(final_codons) if codon != "---"), None)
+            if first_kept is None:
+                return None
+            last_kept = len(final_codons) - 1 - next(
+                (i for i, codon in enumerate(reversed(final_codons)) if codon != "---"),
+                None,
+            )
+
+            left_trim = sum(1 for i in range(0, first_kept) if raw_codons[i] != "---")
+            right_trim = sum(1 for i in range(last_kept + 1, len(raw_codons)) if raw_codons[i] != "---")
+            return left_trim, right_trim
+
+        for header, final_seq in nt_output:
+            if header.endswith("."):
+                continue
+            raw_seq = raw_sequences[header]
+            trims = count_trimmed_codons(raw_seq, final_seq)
+            if trims is None:
+                continue
+            node_name = header.split("|")[3].replace("NODE_", "")
+            trim_info[node_name] = trims
+            trim_info[f"NODE_{node_name}"] = trims
+            kept_nodes.add(node_name)
+            kept_nodes.add(f"NODE_{node_name}")
+
+        return log_output, had_region, False, False, gene, len(kicked_headers), this_rescues, cluster_csv_data, trim_info, kept_nodes
+    return log_output, had_region, gene, False, None, len(kicked_headers), this_rescues, cluster_csv_data, trim_info, kept_nodes
 
 
 def main(args, sub_dir):
@@ -1029,9 +1060,16 @@ def main(args, sub_dir):
     rescues = []
     csv_log = []
 
-    for gene_log, gene_has_ambig, gene_has_no_resolution, gene_coverage_kick, gene_has_resolution, gene_kicked_seq, gene_rescues, gene_csv_data in results:
+    trim_info = {}
+    kept_nodes = set()
+
+    for gene_log, gene_has_ambig, gene_has_no_resolution, gene_coverage_kick, gene_has_resolution, gene_kicked_seq, gene_rescues, gene_csv_data, gene_trim_info, gene_kept_nodes in results:
         log_output.extend(gene_log)
         rescues.extend(gene_rescues)
+        if gene_trim_info:
+            trim_info.update(gene_trim_info)
+        if gene_kept_nodes:
+            kept_nodes.update(gene_kept_nodes)
         if gene_has_ambig:
             loci_containing_bad_regions += 1
         kicked_sequences += gene_kicked_seq
@@ -1052,6 +1090,51 @@ def main(args, sub_dir):
         with output_folder.joinpath("splice_clusters.csv").open("w") as csv_fp:
             csv_fp.write("gene,cluster_index,total_nodes_in_cluster,cluster_coverage,ambiguous_positions,ambiguous_fraction,nodes_in_cluster\n")
             csv_fp.write("\n".join(csv_log))
+
+    if path.exists(expected_gff_path) and kept_nodes:
+        splice_gff_path = output_folder.joinpath(f"{args.orthoset}_splice_coords.gff")
+        gff_lines = []
+        with open(expected_gff_path) as fp:
+            for line in fp:
+                if line.startswith("#"):
+                    gff_lines.append(line.rstrip("\n"))
+                    continue
+                fields = line.rstrip("\n").split("\t")
+                if len(fields) < 9:
+                    continue
+                attributes = fields[8]
+                name_match = re.search(r"Name=([^;]+)", attributes)
+                if not name_match:
+                    continue
+                name = name_match.group(1)
+                if name not in kept_nodes:
+                    continue
+                trims = trim_info.get(name)
+                if trims:
+                    left_trim, right_trim = trims
+                    start = int(fields[3])
+                    end = int(fields[4])
+                    strand = fields[6]
+                    trim_left_bp = left_trim * 3
+                    trim_right_bp = right_trim * 3
+
+                    if strand == "-":
+                        new_start = start + trim_right_bp
+                        new_end = end - trim_left_bp
+                    else:
+                        new_start = start + trim_left_bp
+                        new_end = end - trim_right_bp
+
+                    if new_start > new_end:
+                        continue
+                    fields[3] = str(new_start)
+                    fields[4] = str(new_end)
+
+                gff_lines.append("\t".join(fields))
+
+        if gff_lines:
+            with splice_gff_path.open("w") as fp:
+                fp.write("\n".join(gff_lines))
 
     printv(
         f"{input_folder}: {loci_containing_bad_regions} ambiguous loci found. {len(kicked_coverage)} genes kicked due to low coverage. Kicked {kicked_sequences} sequences total.",
