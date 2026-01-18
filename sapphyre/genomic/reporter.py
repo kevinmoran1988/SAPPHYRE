@@ -486,13 +486,30 @@ def normalize_node_key(node: str) -> str:
 
 
 def make_nodes_globally_unique(hits: list[Hit]) -> None:
-    counts = Counter()
+    seen = set()
+    next_index = Counter()
     hits.sort(key=lambda hit: (hit.parent, hit.strand, hit.chomp_start, get_primary_node_int(hit)))
     for hit in hits:
-        base_node = normalize_node_key(str(hit.node))
-        if counts[base_node]:
-            hit.node = f"{base_node}_{counts[base_node]}"
-        counts[base_node] += 1
+        node_str = str(hit.node)
+        base_node = normalize_node_key(node_str)
+        if node_str not in seen:
+            seen.add(node_str)
+            match = re.match(rf"^{re.escape(base_node)}_(\d+)$", node_str)
+            if match:
+                next_index[base_node] = max(next_index[base_node], int(match.group(1)) + 1)
+            else:
+                next_index[base_node] = max(next_index[base_node], 1)
+            continue
+
+        idx = max(next_index[base_node], 1)
+        while True:
+            candidate = f"{base_node}_{idx}"
+            idx += 1
+            if candidate not in seen:
+                hit.node = candidate
+                seen.add(candidate)
+                next_index[base_node] = idx
+                break
 
 
 def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
@@ -1219,21 +1236,20 @@ def main(args: Namespace):
             filtered_aa_out.append((header, seq))
             
         if filtered_aa_out:
-        
             write_fasta(aa_output_path, filtered_aa_out, args.compress)
-            
+
             filtered_nt_out = []
             for header, seq in nt_output[gene]:
                 parts = header.split('|')
                 gene = parts[0]
                 node = parts[3].lstrip("NODE_")
                 frame = parts[4]
-                
+
                 if (gene, node, frame) in removed_gff_tuples:
                     continue
-                
+
                 filtered_nt_out.append((header, seq))
-            
+
             nt_output_path = path.join(nt_out_path, gene+".nt.fa")
             write_fasta(nt_output_path, filtered_nt_out, args.compress)
 
