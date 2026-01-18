@@ -185,7 +185,8 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap = 1) -> tuple[list[Hit], list
     return hits, log
 
 
-def normalize_gene(gene: str) -> str:
+def normalize_gene_name(gene: str) -> str:
+    gene = re.sub(r"^iteration\d+_", "", gene)
     return re.sub(r"(_group\d+)+$", "", gene)
 
 
@@ -314,7 +315,7 @@ def cluster_correct_hits(
 
     hit_to_genes = defaultdict(set)
     for hit in hits:
-        hit_to_genes[f"{hit.node}|{hit.frame}"].add(normalize_gene(hit.gene))
+        hit_to_genes[f"{hit.node}|{hit.frame}"].add(normalize_gene_name(hit.gene))
 
     hits_by_node = defaultdict(list)
     for hit in hits:
@@ -426,22 +427,27 @@ def cluster_correct_hits(
         score_by_norm = defaultdict(float)
         score_by_gene = defaultdict(float)
         for hit in cluster:
-            norm = normalize_gene(hit.gene)
-        score_by_norm[norm] += hit.score
-        score_by_gene[hit.gene] += hit.score
+            norm = normalize_gene_name(hit.gene)
+            score_by_norm[norm] += hit.score
+            score_by_gene[hit.gene] += hit.score
 
         winning_norm = max(score_by_norm, key=score_by_norm.get)
-        winning_count = sum(1 for hit in cluster if normalize_gene(hit.gene) == winning_norm)
+        winning_count = sum(1 for hit in cluster if normalize_gene_name(hit.gene) == winning_norm)
         if winning_count < 2:
             continue
 
-        winning_gene = max(
-            (gene for gene in score_by_gene if normalize_gene(gene) == winning_norm),
-            key=lambda gene: score_by_gene[gene],
-        )
-        winning_query = Counter(
-            [hit.query for hit in cluster if hit.gene == winning_gene]
-        ).most_common(1)[0][0]
+        candidates = [gene for gene in score_by_gene if normalize_gene_name(gene) == winning_norm]
+        winning_gene = next((gene for gene in candidates if gene == winning_norm), None)
+        if winning_gene is None:
+            winning_gene = max(candidates, key=lambda gene: score_by_gene[gene])
+
+        winning_queries = [hit.query for hit in cluster if hit.gene == winning_gene]
+        if winning_queries:
+            winning_query = Counter(winning_queries).most_common(1)[0][0]
+        else:
+            winning_query = Counter(
+                [hit.query for hit in cluster if normalize_gene_name(hit.gene) == winning_norm]
+            ).most_common(1)[0][0]
 
         for hit in cluster:
             if hit.evalue is not None and hit.evalue <= keep_threshold:
