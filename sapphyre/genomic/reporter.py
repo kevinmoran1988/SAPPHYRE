@@ -229,6 +229,15 @@ def get_primary_node_int(hit: Hit) -> int:
         return 0
 
 
+def log_count_change(log: list[str], gene: str, stage: str, before: int, after: int, extra: str | None = None) -> None:
+    if before == after and not extra:
+        return
+    removed = before - after
+    note = f" ({removed} removed)" if removed else ""
+    trailer = f" {extra}" if extra else ""
+    log.append(f"{gene}: {stage}: {before} -> {after}{note}{trailer}")
+
+
 def update_hit_frame_and_header(hits: list[Hit], header_template: str, taxa_id: str) -> None:
     for hit in hits:
         if hit.chomp_start is None:
@@ -309,6 +318,7 @@ def cluster_correct_hits(
     hits: list[Hit],
     cluster_max_distance: int = 100,
     cluster_gap_bp: int | None = None,
+    change_log: list[str] | None = None,
 ) -> list[Hit]:
     if not hits:
         return hits
@@ -454,8 +464,14 @@ def cluster_correct_hits(
                 if winning_norm not in hit_to_genes[f"{hit.node}|{hit.frame}"]:
                     continue
             if hit.gene != winning_gene:
+                old_gene = hit.gene
+                old_query = hit.query
                 hit.gene = winning_gene
                 hit.query = winning_query
+                if change_log is not None:
+                    change_log.append(
+                        f"cluster_correct_hits: {hit.node} {old_gene}->{winning_gene} ({old_query}->{winning_query})"
+                    )
 
     return hits
 
@@ -806,6 +822,7 @@ class Reporter:
     def prepare_gene_hits(self, gene, list_of_hits):
         t_gene_start = TimeKeeper(KeeperMode.DIRECT)
         printv(f"Preparing hits for: {gene}", self.verbose, 2)
+        change_log = []
 
         # Unpack the hits
         if self.gene_finding_mode in {"mapreads","mapmulti"}:
@@ -822,16 +839,45 @@ class Reporter:
 
         translate_sequences(this_hits, table)
 
+        before = len(this_hits)
         this_hits = check_minimum_bp(this_hits, self.minimum_bp)
+        log_count_change(change_log, gene, "min_bp initial", before, len(this_hits))
 
+        before_nodes = {id(hit): hit.node for hit in this_hits}
         this_hits = make_hits_unique(this_hits, header_template, self.taxa_id)
+        renamed = sum(1 for hit in this_hits if before_nodes.get(id(hit)) != hit.node)
+        if renamed:
+            change_log.append(f"{gene}: make_hits_unique renamed {renamed} nodes")
         before_merge_count = len(this_hits)
 
+        before_lengths = {id(hit): len(hit.seq) for hit in this_hits}
         repeats_removed = []
         this_hits, repeats_removed = detect_repeat_nucleotides(this_hits, self.debug, self.verbose)
+        changed_hits = 0
+        bp_trimmed = 0
+        for hit in this_hits:
+            prev_len = before_lengths.get(id(hit))
+            if prev_len is None:
+                continue
+            if len(hit.seq) < prev_len:
+                changed_hits += 1
+                bp_trimmed += (prev_len - len(hit.seq))
+        if changed_hits:
+            change_log.append(
+                f"{gene}: detect_repeat_nucleotides trimmed {changed_hits} hits ({bp_trimmed} bp)"
+            )
+
+        before = len(this_hits)
         this_hits = check_minimum_bp(this_hits, self.minimum_bp)
+        log_count_change(change_log, gene, "min_bp after repeats", before, len(this_hits))
+
+        before = len(this_hits)
         this_hits, merge_log = merge_hits(this_hits)
+        log_count_change(change_log, gene, "merge_hits", before, len(this_hits))
+
+        before = len(this_hits)
         this_hits = filter_internal_overlaps(this_hits)
+        log_count_change(change_log, gene, "internal overlap filter", before, len(this_hits))
         update_hit_frame_and_header(this_hits, header_template, self.taxa_id)
 
         # Refresh translation
@@ -852,6 +898,7 @@ class Reporter:
             this_hits,
             merge_log,
             repeats_removed,
+            change_log,
         )
 
 
@@ -1030,15 +1077,17 @@ def main(args: Namespace):
     gene_to_hits = defaultdict(list)
     global_merge_log = []
     global_repeats_log = []
-    for gene, before_merge_count, hits, merge_log, repeats_removed in prepared:
+    global_change_log = []
+    for gene, before_merge_count, hits, merge_log, repeats_removed, change_log in prepared:
         if not hits:
             continue
         gene_to_hits[gene].extend(hits)
         global_merge_log.extend(merge_log)
         global_repeats_log.extend(repeats_removed)
+        global_change_log.extend(change_log)
 
     all_hits = [hit for hits in gene_to_hits.values() for hit in hits]
-    all_hits = cluster_correct_hits(all_hits, cluster_gap_bp=1500)
+    all_hits = cluster_correct_hits(all_hits, cluster_gap_bp=1500, change_log=global_change_log)
 
     gene_to_hits = defaultdict(list)
     for hit in all_hits:
@@ -1046,8 +1095,12 @@ def main(args: Namespace):
 
     header_template = "{}|{}|{}|NODE_{}|{}|{}"
     for gene, hits in gene_to_hits.items():
+        before = len(hits)
         hits, merge_log = merge_hits(hits)
+        log_count_change(global_change_log, gene, "merge_hits after recluster", before, len(hits))
+        before = len(hits)
         hits = filter_internal_overlaps(hits)
+        log_count_change(global_change_log, gene, "internal overlap after recluster", before, len(hits))
         update_hit_frame_and_header(hits, header_template, taxa_id)
         translate_sequences(hits, args.table)
         for hit in hits:
@@ -1056,8 +1109,15 @@ def main(args: Namespace):
         global_merge_log.extend(merge_log)
 
     all_hits = [hit for hits in gene_to_hits.values() for hit in hits]
+    before = len(all_hits)
     all_hits = filter_multi_overlaps(all_hits)
+    log_count_change(global_change_log, "ALL", "multi overlap filter", before, len(all_hits))
+
+    before_nodes = {id(hit): hit.node for hit in all_hits}
     make_nodes_globally_unique(all_hits)
+    renamed = sum(1 for hit in all_hits if before_nodes.get(id(hit)) != hit.node)
+    if renamed:
+        global_change_log.append(f"ALL: make_nodes_globally_unique renamed {renamed} nodes")
 
     gene_to_hits = defaultdict(list)
     for hit in all_hits:
@@ -1223,6 +1283,11 @@ def main(args: Namespace):
 
             gff_output.extend(filtered_rows)
 
+    if removed_gff_tuples:
+        global_change_log.append(
+            f"ALL: gff overlap filter removed {len(removed_gff_tuples)} entries (see reporter_gff_fails.gff)"
+        )
+
     for gene in aa_output:
         aa_output_path = path.join(aa_out_path, gene+".aa.fa")
         
@@ -1240,7 +1305,15 @@ def main(args: Namespace):
                     continue
             
             filtered_aa_out.append((header, seq))
-            
+
+        log_count_change(
+            global_change_log,
+            gene,
+            "gff removal (aa)",
+            len(aa_output[gene]),
+            len(filtered_aa_out),
+        )
+
         if filtered_aa_out:
             write_fasta(aa_output_path, filtered_aa_out, args.compress)
 
@@ -1256,6 +1329,14 @@ def main(args: Namespace):
 
                 filtered_nt_out.append((header, seq))
 
+            log_count_change(
+                global_change_log,
+                gene,
+                "gff removal (nt)",
+                len(nt_output[gene]),
+                len(filtered_nt_out),
+            )
+
             nt_output_path = path.join(nt_out_path, gene+".nt.fa")
             write_fasta(nt_output_path, filtered_nt_out, args.compress)
 
@@ -1265,6 +1346,13 @@ def main(args: Namespace):
             fp.write("\n".join(intron_removal_log))
         with open(path.join(taxa_path,"Repeats_removed.txt"), "w") as fp:
             fp.write("\n".join(global_repeats_log))
+
+    if global_change_log:
+        with open(path.join(taxa_path, "Reporter_changes.txt"), "w") as fp:
+            fp.write("\n".join(global_change_log))
+    else:
+        with open(path.join(taxa_path, "Reporter_changes.txt"), "w") as fp:
+            fp.write("No changes recorded.")
 
     if gff_output:
         with open(path.join(coords_path, args.orthoset+"_coords.gff"), "w") as fp:
