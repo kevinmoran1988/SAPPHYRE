@@ -174,6 +174,7 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap = 1) -> tuple[list[Hit], list
                     elif hit_a.evalue == 0:
                         hit_a.evalue = hit_b.evalue
                         hit_a.query = hit_b.query
+                    hit_a.score = max(hit_a.score, hit_b.score)
 
                     hit_a.children.append(hit_b.node)
                     hit_a.raw_children.append(hit_b.raw_node)
