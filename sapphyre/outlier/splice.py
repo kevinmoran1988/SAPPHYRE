@@ -391,7 +391,11 @@ def pick_final_block_start(
 ) -> int:
     """
     Single left-to-right pass that segments by large ref-supported gaps and returns the start
-    index of the *rightmost real* block.
+    index of the *best* block.
+
+    "Best" is chosen by maximizing the total number of non-gap residues in the block.
+    This avoids picking a small rightmost tail fragment when an earlier block
+    contains far more data.
 
     "Real" means it has either:
       - a contiguous non-gap run >= anchor_run, OR
@@ -401,7 +405,7 @@ def pick_final_block_start(
     after large gaps near the right edge (the failure mode in NODE_42180).
 
     Fallbacks:
-      - if no real block exists, return the start of the rightmost non-empty block
+      - if no real block exists, return the start of the non-empty block with most residues
       - if the whole sequence is empty, return 0
     """
 
@@ -410,8 +414,11 @@ def pick_final_block_start(
     total_res = 0
     contig = 0
     best_contig = 0
-    last_real_start = None
-    last_nonempty_start = None
+    best_nonempty_start = None
+    best_nonempty_res = -1
+
+    best_real_start = None
+    best_real_res = -1
 
 
     i = 0
@@ -423,9 +430,14 @@ def pick_final_block_start(
             if ref_supported >= min_ref_supported_gap:
                 # boundary large gap: close block [block_start, i)
                 if total_res > 0:
-                    last_nonempty_start = block_start
+                    if total_res > best_nonempty_res:
+                        best_nonempty_res = total_res
+                        best_nonempty_start = block_start
+
                     if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
-                        last_real_start = block_start
+                        if total_res > best_real_res:
+                            best_real_res = total_res
+                            best_real_start = block_start
                 # reset for next block after the gap
                 block_start = j
                 total_res = 0
@@ -442,14 +454,18 @@ def pick_final_block_start(
 
     # close final block [block_start, n)
     if total_res > 0:
-        last_nonempty_start = block_start
+        if total_res > best_nonempty_res:
+            best_nonempty_res = total_res
+            best_nonempty_start = block_start
         if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
-            last_real_start = block_start
+            if total_res > best_real_res:
+                best_real_res = total_res
+                best_real_start = block_start
 
-    if last_real_start is not None:
-        return last_real_start
-    if last_nonempty_start is not None:
-        return last_nonempty_start
+    if best_real_start is not None:
+        return best_real_start
+    if best_nonempty_start is not None:
+        return best_nonempty_start
     return 0
 
 
@@ -475,8 +491,6 @@ def trim_sparse_tail_end(
     Returns the new end index (exclusive) for the kept region.
     """
     n = len(seq)
-    last_real_start = None
-    last_nonempty_start = None
     end = n
 
     # Stats for the segment (i+1 .. end) while scanning left
@@ -505,8 +519,15 @@ def trim_sparse_tail_end(
             gap_end = i + 1    # exclusive
 
             if ref_supported >= min_ref_supported_gap:
-                # Decide whether tail (gap_end..end) is real
-                if not _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
+                # Decide whether tail (gap_end..end) is real.
+                #
+                # For tail trimming we intentionally use a stricter rule than
+                # the "real block" definition used when selecting the main block start.
+                # A short contiguous tail fragment can satisfy anchor_run but still
+                # be an artifact that should be trimmed if it contains little data.
+                #
+                # So: only keep the tail segment if it has > tail_max_data residues.
+                if total_res <= tail_max_data:
                     # Trim sparse tail and keep scanning for earlier large gaps
                     end = gap_start
                     total_res = 0
