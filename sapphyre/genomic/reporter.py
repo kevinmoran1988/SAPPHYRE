@@ -347,12 +347,13 @@ def cluster_correct_hits(
         key=lambda hit: (
             hit.parent,
             hit.strand,
-            hit.chomp_start,
+            hit.chomp_start if hit.strand == "+" else -hit.chomp_start,
             get_primary_node_int(hit),
             -hit.score,
             get_hit_evalue(hit),
         )
     )
+
 
     clusters = []
     current_cluster = None
