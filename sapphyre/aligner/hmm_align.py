@@ -2,48 +2,6 @@ import subprocess
 from tempfile import NamedTemporaryFile
 from ..utils.parsers import parse_fasta, write_fasta
 
-
-def trim_by_reference(recs, ref_ids: set):
-    # Normalize sequences first
-    recs = [(h, s.replace(".", "-").replace(" ", "").upper()) for h, s in recs]
-    if not recs:
-        return {}, recs
-    
-    trims = {} # Dict of unaligned aa positions trimmed. Equivalent to the count of aa removed on each edge
-
-    aln_len = len(recs[0][1])
-    if any(len(s) != aln_len for _, s in recs):
-        raise SystemExit("ERROR: alignment records not the same length")
-
-    # Identify ref sequences by ID up to first whitespace
-    ref_recs = [s for (h, s) in recs if ref_ids.get(h, h).endswith("|.")]
-    if not ref_recs:
-        return {}, recs  # no refs found, do nothing
-
-    # Scan left -> right for first ref residue
-    left = 0
-    while left < aln_len and all(s[left] == "-" for s in ref_recs):
-        left += 1
-
-    # Scan right -> left for last ref residue
-    right = aln_len - 1
-    while right >= 0 and all(s[right] == "-" for s in ref_recs):
-        right -= 1
-    
-    masked_recs = []
-    for h, s in recs:
-        # trim_left = s[:left]
-        # trim_right = s[right + 1:]
-        # final_seq = s[left:right + 1]
-        
-        # left_bp_remove = len(trim_left) - trim_left.count("-")
-        # right_bp_remove = len(trim_right) - trim_right.count("-")
-                
-        # trims[h] = left_bp_remove, right_bp_remove
-        masked_recs.append((h, s))
-    
-    return trims, masked_recs
-
 def align(
     sequences: list[tuple[str, str]],
     reference_sequences: list[tuple[str, str]],
@@ -68,6 +26,4 @@ def align(
             temp_candidates.name
         ])
         recs = list(parse_fasta(temp_result.name, True))
-        trims, recs = trim_by_reference(recs, target_dict)
-        
-    return recs, trims
+    return recs, {}

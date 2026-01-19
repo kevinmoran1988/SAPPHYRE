@@ -1,0 +1,317 @@
+from collections import defaultdict
+import re
+
+from sapphyre_tools import find_index_pair
+
+
+def _normalize_records(records):
+    return [(h, s.replace(".", "-").replace(" ", "").upper()) for h, s in records]
+
+
+def _mask_columns(seq, columns):
+    if not columns:
+        return seq
+    seq_list = list(seq)
+    for i in columns:
+        if 0 <= i < len(seq_list):
+            seq_list[i] = "-"
+    return "".join(seq_list)
+
+
+def _scan_gap_run(seq: str, ref_has_data: list, i: int) -> tuple:
+    n = len(seq)
+    j = i
+    ref_supported = 0
+    while j < n and seq[j] == "-":
+        if ref_has_data[j]:
+            ref_supported += 1
+        j += 1
+    return j, ref_supported
+
+
+def _block_is_real(total_res: int, best_contig: int, anchor_run: int, tail_max_data: int) -> bool:
+    return best_contig >= anchor_run or total_res > tail_max_data
+
+
+def pick_final_block_start(
+    seq: str,
+    ref_has_data: list,
+    min_ref_supported_gap: int,
+    anchor_run: int,
+    tail_max_data: int,
+) -> int:
+    n = len(seq)
+    block_start = 0
+    total_res = 0
+    contig = 0
+    best_contig = 0
+    best_nonempty_start = None
+    best_nonempty_res = -1
+    best_real_start = None
+    best_real_res = -1
+
+    i = 0
+    while i < n:
+        c = seq[i]
+        if c == "-":
+            contig = 0
+            j, ref_supported = _scan_gap_run(seq, ref_has_data, i)
+            if ref_supported >= min_ref_supported_gap:
+                if total_res > 0:
+                    if total_res > best_nonempty_res:
+                        best_nonempty_res = total_res
+                        best_nonempty_start = block_start
+
+                    if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
+                        if total_res > best_real_res:
+                            best_real_res = total_res
+                            best_real_start = block_start
+                block_start = j
+                total_res = 0
+                best_contig = 0
+                contig = 0
+            i = j
+            continue
+        total_res += 1
+        contig += 1
+        if contig > best_contig:
+            best_contig = contig
+        i += 1
+
+    if total_res > 0:
+        if total_res > best_nonempty_res:
+            best_nonempty_res = total_res
+            best_nonempty_start = block_start
+        if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
+            if total_res > best_real_res:
+                best_real_res = total_res
+                best_real_start = block_start
+
+    if best_real_start is not None:
+        return best_real_start
+    if best_nonempty_start is not None:
+        return best_nonempty_start
+    return 0
+
+
+def trim_sparse_tail_end(
+    seq: str,
+    ref_has_data: list,
+    start: int,
+    min_ref_supported_gap: int,
+    anchor_run: int,
+    tail_max_data: int,
+) -> int:
+    n = len(seq)
+    end = n
+    total_res = 0
+    contig = 0
+    best_contig = 0
+
+    i = n - 1
+    while i >= start:
+        if i >= end:
+            i = end - 1
+            continue
+
+        c = seq[i]
+        if c == "-":
+            contig = 0
+            j = i
+            ref_supported = 0
+            while j >= start and seq[j] == "-":
+                if ref_has_data[j]:
+                    ref_supported += 1
+                j -= 1
+            gap_start = j + 1
+
+            if ref_supported >= min_ref_supported_gap:
+                if total_res <= tail_max_data:
+                    end = gap_start
+                    total_res = 0
+                    best_contig = 0
+                    contig = 0
+                    i = j
+                    continue
+                break
+
+            i = j
+            continue
+
+        total_res += 1
+        contig += 1
+        if contig > best_contig:
+            best_contig = contig
+        i -= 1
+
+    return end
+
+
+def _count_edge_residue_trims(orig_seq: str, final_seq: str):
+    first_kept = next((i for i, c in enumerate(final_seq) if c != "-"), None)
+    if first_kept is None:
+        return None
+    last_kept = len(final_seq) - 1 - next(
+        (i for i, c in enumerate(reversed(final_seq)) if c != "-"), None
+    )
+
+    left_trim = sum(1 for i in range(0, first_kept) if orig_seq[i] != "-")
+    right_trim = sum(1 for i in range(last_kept + 1, len(orig_seq)) if orig_seq[i] != "-")
+    return left_trim, right_trim
+
+
+def _codon_drops_from_mask(orig_seq: str, masked_columns: set[int]) -> set[int]:
+    drops = set()
+    res_idx = 0
+    for col, aa in enumerate(orig_seq):
+        if aa != "-":
+            if col in masked_columns:
+                drops.add(res_idx)
+            res_idx += 1
+    return drops
+
+
+def cull_columns(
+    records: list[tuple[str, str]],
+    ref_suffix: str = ".",
+    max_allowed_gaps_in_ref: float = 0.33,
+    min_ref_supported_gap: int = 10,
+    anchor_run: int = 12,
+    tail_max_data: int = 25,
+    include_edge: bool = True,
+):
+    if not records:
+        return [], {}, {}
+
+    normalized = _normalize_records(records)
+    aln_len = len(normalized[0][1])
+    if any(len(seq) != aln_len for _, seq in normalized):
+        raise SystemExit("ERROR: alignment records not the same length")
+
+    ref_seqs = [seq for header, seq in normalized if header.endswith(ref_suffix)]
+    edge_columns = set()
+    if include_edge and ref_seqs:
+        left = 0
+        while left < aln_len and all(s[left] == "-" for s in ref_seqs):
+            left += 1
+        right = aln_len - 1
+        while right >= 0 and all(s[right] == "-" for s in ref_seqs):
+            right -= 1
+        if left <= right:
+            edge_columns.update(range(0, left))
+            edge_columns.update(range(right + 1, aln_len))
+
+    ref_gap_percent = {}
+    if ref_seqs:
+        for i in range(aln_len):
+            col = [s[i] for s in ref_seqs]
+            if col:
+                ref_gap_percent[i] = col.count("-") / len(col)
+    ref_has_data = [
+        ref_gap_percent.get(i, 1.0) < max_allowed_gaps_in_ref for i in range(aln_len)
+    ]
+
+    trimmed_records = []
+    nt_trim_map = {}
+    gff_trim_map = {}
+
+    for (header, orig_seq), (_, seq) in zip(records, normalized):
+        edge_masked = _mask_columns(seq, edge_columns)
+        to_trim = set(edge_columns)
+
+        if not header.endswith(ref_suffix) and ref_seqs:
+            start, end = find_index_pair(edge_masked, "-")
+            left_trim_point = pick_final_block_start(
+                edge_masked,
+                ref_has_data=ref_has_data,
+                min_ref_supported_gap=min_ref_supported_gap,
+                anchor_run=anchor_run,
+                tail_max_data=tail_max_data,
+            )
+            right_trim_point = trim_sparse_tail_end(
+                edge_masked,
+                ref_has_data=ref_has_data,
+                start=left_trim_point,
+                min_ref_supported_gap=min_ref_supported_gap,
+                anchor_run=anchor_run,
+                tail_max_data=tail_max_data,
+            )
+            if left_trim_point is not None:
+                to_trim.update(range(start, left_trim_point))
+            if right_trim_point is not None:
+                to_trim.update(range(right_trim_point, end))
+
+        final_seq = _mask_columns(edge_masked, to_trim)
+        trimmed_records.append((header, final_seq))
+
+        if header.endswith(ref_suffix):
+            continue
+
+        drops = _codon_drops_from_mask(seq, to_trim)
+        if drops:
+            nt_trim_map[header] = drops
+
+        trims = _count_edge_residue_trims(seq, final_seq)
+        if trims is not None and (trims[0] or trims[1]):
+            gff_trim_map[header] = trims
+
+    return trimmed_records, nt_trim_map, gff_trim_map
+
+
+def apply_gff_culls(source_gff_path: str, output_gff_path: str, culls: dict) -> bool:
+    if not culls:
+        return False
+
+    gff_lines = []
+    with open(source_gff_path) as fp:
+        for line in fp:
+            if line.startswith("#"):
+                gff_lines.append(line.rstrip("\n"))
+                continue
+            fields = line.rstrip("\n").split("\t")
+            if len(fields) < 9:
+                continue
+            attributes = fields[8]
+            name_match = re.search(r"Name=([^; ]+)", attributes)
+            parent_match = re.search(r"Parent=([^;]+)", attributes)
+            note_match = re.search(r"Note=([^;]+)", attributes)
+
+            if not name_match or not parent_match:
+                gff_lines.append("\t".join(fields))
+                continue
+
+            name = name_match.group(1)
+            gene = parent_match.group(1)
+            frame = None
+            if note_match:
+                frame = note_match.group(1).split(",")[0]
+
+            trim_key = (gene, name, frame)
+            cull_vals = culls.get(trim_key)
+            if cull_vals:
+                left_trim, right_trim = cull_vals
+                start = int(fields[3])
+                end = int(fields[4])
+                strand = fields[6]
+                trim_left_bp = left_trim * 3
+                trim_right_bp = right_trim * 3
+
+                if strand == "-":
+                    new_start = start + trim_right_bp
+                    new_end = end - trim_left_bp
+                else:
+                    new_start = start + trim_left_bp
+                    new_end = end - trim_right_bp
+
+                if new_start > new_end:
+                    continue
+                fields[3] = str(new_start)
+                fields[4] = str(new_end)
+
+            gff_lines.append("\t".join(fields))
+
+    if gff_lines:
+        with open(output_gff_path, "w") as fp:
+            fp.write("\n".join(gff_lines))
+        return True
+    return False

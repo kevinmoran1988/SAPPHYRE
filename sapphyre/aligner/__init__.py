@@ -4,12 +4,14 @@ from multiprocessing import Manager, Process, cpu_count
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
 from shutil import rmtree
+from tempfile import NamedTemporaryFile
 
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.common import delete_empty_columns, get_orthoset
 from xxhash import xxh3_64
 from ..utils.core import get_temp_dir, iter_queue, printv
 from ..utils.parsers import parse_fasta, write_fasta
+from ..utils import column_cull
 from . import addfrags, clustalo, cluster_profile_align, codon_map_nt, famsa, mafft, hmm_align
 from sapphyre_tools import find_index_pair
 
@@ -74,7 +76,7 @@ class Aligner:
             return max(1, min(self.available_processes, 4))
 
 
-    def output_sequences(self, aa_output_path, nt_source_path, nt_output_path, aligned_sequences, reinsertions, gene, original_headers, targets, trimmed_aa):
+    def output_sequences(self, aa_output_path, nt_source_path, nt_output_path, aligned_sequences, reinsertions, gene, original_headers, targets):
         output = []
         references = []
         for header, seq in aligned_sequences:
@@ -122,14 +124,56 @@ class Aligner:
             output.sort(key=lambda x: find_index_pair(x[1], "-")[0])
 
         result_path = aa_output_path.format(gene)
-        write_fasta(aa_output_path.format(gene), references + output, self.compress)
+        nt_cull_map = {}
+        gff_cull_map = {}
+        if self.is_genome:
+            culled_records, nt_cull_map, gff_cull_map = column_cull.cull_columns(references + output)
+            write_fasta(aa_output_path.format(gene), culled_records, self.compress)
+        else:
+            write_fasta(aa_output_path.format(gene), references + output, self.compress)
 
         nt_path = nt_source_path.format(gene)
+        if not path.exists(nt_path) and path.exists(nt_path + ".gz"):
+            nt_path += ".gz"
         nt_out = nt_output_path.format(gene)
-        trimmed_aa_original_headers = {original_headers.get(k, k): v for k, v in trimmed_aa.items()}
-        codon_map_nt.align_nt(result_path, nt_path, nt_out, trimmed_aa_original_headers, self.table, self.verbose, self.compress)
+        nt_path_for_codon = nt_path
+        if self.is_genome and nt_cull_map:
+            adjusted_nt = []
+            for header, seq in parse_fasta(nt_path):
+                drops = nt_cull_map.get(header)
+                if drops:
+                    codons = [seq[i:i + 3] for i in range(0, len(seq), 3)]
+                    for idx in sorted(set(drops), reverse=True):
+                        if 0 <= idx < len(codons):
+                            codons.pop(idx)
+                    seq = "".join(codons)
+                adjusted_nt.append((header, seq))
 
-        return True
+            with NamedTemporaryFile(dir=self.tmpdir, delete=False) as temp_nt:
+                nt_path_for_codon = temp_nt.name
+            write_fasta(nt_path_for_codon, adjusted_nt, False)
+
+        codon_map_nt.align_nt(result_path, nt_path_for_codon, nt_out, self.table, self.verbose, self.compress)
+
+        if not self.is_genome:
+            return True, {}
+
+        gff_culls = {}
+        for header, _ in culled_records:
+            if header.endswith("."):
+                continue
+            culls = gff_cull_map.get(header)
+            if not culls:
+                continue
+            parts = header.split("|")
+            if len(parts) < 5:
+                continue
+            gene_name = parts[0]
+            node_name = parts[3].replace("NODE_", "")
+            frame = parts[4]
+            gff_culls[(gene_name, node_name, frame)] = culls
+
+        return True, gff_culls
 
     def align(self, gene, assigned_threads=None):
         # Default to max if not specified, though the scheduler should always specify
@@ -146,7 +190,6 @@ class Aligner:
         reinsertions = defaultdict(list)
 
         primary = {}
-        trimmed_aa = {}
         sequence_index = 0
         for header, seq in parse_fasta(this_aa_path):
             if header.endswith("."):
@@ -243,7 +286,7 @@ class Aligner:
                 target_dict,
             )
         elif self.candidate_align_method == "hmmalign":
-            aligned_sequences, trimmed_aa = hmm_align.align(
+            aligned_sequences, _ = hmm_align.align(
                 candidates,
                 reference_alignment,
                 self.tmpdir,
@@ -259,7 +302,6 @@ class Aligner:
             gene,
             original_headers,
             target_dict,
-            trimmed_aa,
         )
 
 def run_alignment_wrapper(aligner_instance, gene, threads, queue):
@@ -348,6 +390,7 @@ def main(args, is_genome, is_second_run):
         for gene in listdir(path.join(input_folder, "aa"))
         if gene.rsplit(".", 1)[1] in {"fa", "gz", "fq", "fastq", "fasta"}
     ]
+    ran_genes = []
 
     if args.processes > 1:
         jobs_to_run = []
@@ -355,6 +398,7 @@ def main(args, is_genome, is_second_run):
             if not args.overwrite and (path.exists(aa_result_path.format(gene)) or path.exists(aa_result_path.format(gene) + ".gz")):
                 continue
             jobs_to_run.append(gene)
+        ran_genes = list(jobs_to_run)
 
         prioritized_jobs = []
         
@@ -415,10 +459,29 @@ def main(args, is_genome, is_second_run):
         for gene in genes:
             if not args.overwrite and (path.exists(aa_result_path.format(gene)) or path.exists(aa_result_path.format(gene) + ".gz")):
                 continue
+            ran_genes.append(gene)
             cluster_logs.append(aligner.align(gene))
+
+    gff_culls = {}
+    success = True
+    for result in cluster_logs:
+        if isinstance(result, tuple):
+            ok, culls = result
+            success = success and ok
+            if culls:
+                gff_culls.update(culls)
+        else:
+            success = success and bool(result)
+
+    can_write_gff = args.overwrite or len(ran_genes) == len(genes)
+    if gff_culls and can_write_gff:
+        source_gff = path.join(input_folder, "coords", f"{args.orthoset}_coords.gff")
+        output_gff = path.join(input_folder, "coords", f"{args.orthoset}_column_cull_coords.gff")
+        if path.exists(source_gff):
+            column_cull.apply_gff_culls(source_gff, output_gff, gff_culls)
 
     printv(
         f"Done! Took {tk.differential():.2f}s.",
         args.verbose,
     )
-    return all(cluster_logs)
+    return success

@@ -22,7 +22,7 @@ def get_insertions(
 
     Args:
         parent_tmpdir (str): Temp dir containing subalignment outputs (part_*.fa)
-        target_dict (dict): Mapping of trimmed headers to original headers
+        target_dict (dict): Mapping of normalized headers to original headers
         ref_path (str): Path to current reference profile
         candidate_headers (set): Set of candidate sequence headers
 
@@ -167,7 +167,7 @@ def postprocess_subalignments(
 
     Args:
         parent_tmpdir (str): Temp dir containing subalignment outputs (part_*.fa)
-        target_dict (dict): Mapping of trimmed headers to original headers
+        target_dict (dict): Mapping of normalized headers to original headers
         ref_path (str): Path to current reference profile
         candidate_headers (set): Set of candidate sequence headers
 

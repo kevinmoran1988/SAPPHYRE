@@ -19,7 +19,6 @@ def _read_and_convert_fasta_files(
     aa_file: str,
     nt_file: str,
     verbose: bool,
-    trimmed_aa: dict,
 ) -> dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]]:
     """
     Grabs the aa and nt sequence pairs while also checking whether the NT file has refs or if any of the headers are missing in either files
@@ -43,13 +42,6 @@ def _read_and_convert_fasta_files(
     for i, (nt_header, nt_seq) in enumerate(parse_fasta(nt_file)):
         if i == 0 and nt_header[-1] == ".":
             nt_has_refs = True
-
-        if nt_header in trimmed_aa:
-            left_remove, right_remove = trimmed_aa[nt_header]
-            if left_remove > 0:
-                nt_seq = nt_seq[left_remove * 3 :]
-            if right_remove > 0:
-                nt_seq = nt_seq[:-(right_remove * 3)]
         nts[nt_header] = (nt_header, nt_seq)
     # sort shouldn't affect refs, so they need a seperate list
     aa_intermediate = []
@@ -100,7 +92,6 @@ def align_nt(
     aa_file: str,
     nt_file: str,
     out_file: str,
-    trimmed_aa: dict,
     specified_dna_table: int,
     verbose: bool,
     compress: bool,
@@ -142,7 +133,7 @@ def align_nt(
             else:
                 printv(f"ERROR CAUGHT in {gene}: NT file does not exist", verbose, 0)
                 return False
-    seqs, order = _read_and_convert_fasta_files(gene, aa_file, nt_file, verbose, trimmed_aa)
+    seqs, order = _read_and_convert_fasta_files(gene, aa_file, nt_file, verbose)
     if seqs is False:
         return False
 

@@ -363,269 +363,6 @@ def calculate_split(node_a, node_b, overlapping_coords: tuple, ref_consensus: di
     return highest_scoring_pos
 
 
-def _scan_gap_run(seq: str, ref_has_data: list, i: int) -> tuple:
-    """
-    Given seq[i] == '-', return (j, ref_supported_cols) where j is first index after the run.
-    """
-    n = len(seq)
-    j = i
-    ref_supported = 0
-    while j < n and seq[j] == "-":
-        if ref_has_data[j]:
-            ref_supported += 1
-        j += 1
-    return j, ref_supported
-
-
-def _block_is_real(total_res: int, best_contig: int, anchor_run: int, tail_max_data: int) -> bool:
-    # "Real" continuation either has a decent contiguous run or enough total residues.
-    return best_contig >= anchor_run or total_res > tail_max_data
-
-
-def pick_final_block_start(
-    seq: str,
-    ref_has_data: list,
-    min_ref_supported_gap: int,
-    anchor_run: int,
-    tail_max_data: int,
-) -> int:
-    """
-    Single left-to-right pass that segments by large ref-supported gaps and returns the start
-    index of the *best* block.
-
-    "Best" is chosen by maximizing the total number of non-gap residues in the block.
-    This avoids picking a small rightmost tail fragment when an earlier block
-    contains far more data.
-
-    "Real" means it has either:
-      - a contiguous non-gap run >= anchor_run, OR
-      - total residues > tail_max_data
-
-    This keeps the intended main block while ignoring tiny tail fragments that can appear
-    after large gaps near the right edge (the failure mode in NODE_42180).
-
-    Fallbacks:
-      - if no real block exists, return the start of the non-empty block with most residues
-      - if the whole sequence is empty, return 0
-    """
-
-    n = len(seq)
-    block_start = 0
-    total_res = 0
-    contig = 0
-    best_contig = 0
-    best_nonempty_start = None
-    best_nonempty_res = -1
-
-    best_real_start = None
-    best_real_res = -1
-
-
-    i = 0
-    while i < n:
-        c = seq[i]
-        if c == "-":
-            contig = 0
-            j, ref_supported = _scan_gap_run(seq, ref_has_data, i)
-            if ref_supported >= min_ref_supported_gap:
-                # boundary large gap: close block [block_start, i)
-                if total_res > 0:
-                    if total_res > best_nonempty_res:
-                        best_nonempty_res = total_res
-                        best_nonempty_start = block_start
-
-                    if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
-                        if total_res > best_real_res:
-                            best_real_res = total_res
-                            best_real_start = block_start
-                # reset for next block after the gap
-                block_start = j
-                total_res = 0
-                best_contig = 0
-                contig = 0
-            i = j
-            continue
-        else:
-            total_res += 1
-            contig += 1
-            if contig > best_contig:
-                best_contig = contig
-            i += 1
-
-    # close final block [block_start, n)
-    if total_res > 0:
-        if total_res > best_nonempty_res:
-            best_nonempty_res = total_res
-            best_nonempty_start = block_start
-        if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
-            if total_res > best_real_res:
-                best_real_res = total_res
-                best_real_start = block_start
-
-    if best_real_start is not None:
-        return best_real_start
-    if best_nonempty_start is not None:
-        return best_nonempty_start
-    return 0
-
-
-def trim_sparse_tail_end(
-    seq: str,
-    ref_has_data: list,
-    start: int,
-    min_ref_supported_gap: int,
-    anchor_run: int,
-    tail_max_data: int,
-) -> int:
-    """
-    Single right-to-left pass (within [start, n)) that trims *sparse tails* that occur after
-    one or more large ref-supported gaps near the right edge.
-
-    Mechanism:
-      - Walk from right to left, accumulating residue stats for the current tail segment.
-      - When we hit a large ref-supported gap, we decide whether the segment to its right is
-        "real". If it is NOT real (short/sparse), we trim it (set end to the gap start),
-        reset tail stats, and continue scanning left to catch earlier large gaps.
-      - Stop once we encounter a large gap where the segment to its right IS real (we keep it).
-
-    Returns the new end index (exclusive) for the kept region.
-    """
-    n = len(seq)
-    end = n
-
-    # Stats for the segment (i+1 .. end) while scanning left
-    total_res = 0
-    contig = 0
-    best_contig = 0
-
-    i = n - 1
-    while i >= start:
-        # Ignore anything already to the right of the current end
-        if i >= end:
-            i = end - 1
-            continue
-
-        c = seq[i]
-        if c == "-":
-            contig = 0
-            # scan gap run to the left
-            j = i
-            ref_supported = 0
-            while j >= start and seq[j] == "-":
-                if ref_has_data[j]:
-                    ref_supported += 1
-                j -= 1
-            gap_start = j + 1  # first '-' of the run
-            gap_end = i + 1    # exclusive
-
-            if ref_supported >= min_ref_supported_gap:
-                # Decide whether tail (gap_end..end) is real.
-                #
-                # For tail trimming we intentionally use a stricter rule than
-                # the "real block" definition used when selecting the main block start.
-                # A short contiguous tail fragment can satisfy anchor_run but still
-                # be an artifact that should be trimmed if it contains little data.
-                #
-                # So: only keep the tail segment if it has > tail_max_data residues.
-                if total_res <= tail_max_data:
-                    # Trim sparse tail and keep scanning for earlier large gaps
-                    end = gap_start
-                    total_res = 0
-                    best_contig = 0
-                    contig = 0
-                    i = j
-                    continue
-                else:
-                    # Tail is real; stop.
-                    break
-
-            i = j
-            continue
-        else:
-            total_res += 1
-            contig += 1
-            if contig > best_contig:
-                best_contig = contig
-            i -= 1
-
-    return end
-
-def mask_outside(seq: str, keep_start: int, keep_end: int) -> str:
-    if keep_start <= 0 and keep_end >= len(seq):
-        return seq
-    s = list(seq)
-    for i in range(0, keep_start):
-        s[i] = "-"
-    for i in range(keep_end, len(s)):
-        s[i] = "-"
-    return "".join(s)
-
-
-def apply_singlepass_trim(aa_nodes, x_positions, ref_gap_percent):
-    """
-    Computes reference mask once, then trims nodes and updates both 
-    AA and NT sequences via del_cols.
-    """
-    if not aa_nodes:
-        return
-
-    # Configuration
-    max_allowed_gaps_in_ref = 0.33
-    min_gaps = 10
-    anchor = 12
-    max_tail = 25
-
-    # Calculate reference mask ONCE for the whole MSA
-    msa_length = len(aa_nodes[0].sequence)
-    ref_has_data = [
-        ref_gap_percent.get(i, 1.0) < max_allowed_gaps_in_ref 
-        for i in range(msa_length)
-    ]
-
-    for node in aa_nodes:
-        # Get indices from both ends
-        left_trim_point = pick_final_block_start(
-            node.sequence,
-            ref_has_data=ref_has_data,
-            min_ref_supported_gap=min_gaps,
-            anchor_run=anchor,
-            tail_max_data=max_tail,
-        )
-        
-        right_trim_point = trim_sparse_tail_end(
-            node.sequence,
-            ref_has_data=ref_has_data,
-            start=left_trim_point,
-            min_ref_supported_gap=min_gaps,
-            anchor_run=anchor,
-            tail_max_data=max_tail,
-        )
-        
-        to_trim = set()
-        
-        if left_trim_point is not None:
-            to_trim.update(set(range(node.start, left_trim_point)))
-            
-        if right_trim_point is not None:
-            to_trim.update(set(range(right_trim_point, node.end)))
-
-        # Apply using the standard del_cols utility
-        
-        if to_trim:
-            # Mask AA sequence
-            node.sequence = del_cols(node.sequence, to_trim, nt=False)
-            
-            # Mask NT sequence (handles 3x codon logic automatically)
-            node.nt_sequence = del_cols(node.nt_sequence, to_trim, nt=True)
-            
-            if len(node.sequence) - node.sequence.count("-") == 0:
-                continue
-            
-            # Synchronize with global x_positions and node bounds
-            x_positions[node.header].update(to_trim)
-            node.start, node.end = find_index_pair(node.sequence, "-")
-            
-            
 # TODO Make this a module
 def log_excised_consensus(
     gene: str,
@@ -685,7 +422,6 @@ def log_excised_consensus(
     aa_nodes = []
     reference_cluster_data = set()
     ref_consensus = defaultdict(list)
-    ref_gap_percent = {}
     for header, seq in raw_aa:
         if header.endswith('.'):
             start, end = find_index_pair(seq, "-")
@@ -699,10 +435,6 @@ def log_excised_consensus(
 
         aa_nodes.append(NODE(header, int(header.split("|")[4]), seq, None, *find_index_pair(seq, "-"), []))
 
-    for i, bp in ref_consensus.items():
-        if bp:
-            ref_gap_percent[i] = bp.count("-") / len(bp)
-
     ref_avg_len = sum(ref_lens) / len(ref_lens)
     kicked_headers = set()
 
@@ -713,7 +445,6 @@ def log_excised_consensus(
         nt_seq = raw_sequences[node.header]
         node.nt_sequence = nt_seq
     
-    apply_singlepass_trim(aa_nodes, x_positions, ref_gap_percent)
 
     for node in aa_nodes:
         node_kmer = node.sequence[node.start:node.end]
@@ -1014,6 +745,9 @@ def main(args, sub_dir):
     
     node_to_gff_data = {}
     expected_gff_path = path.join(folder, "coords", args.orthoset+"_coords.gff")
+    column_cull_gff_path = path.join(folder, "coords", f"{args.orthoset}_column_cull_coords.gff")
+    if path.exists(column_cull_gff_path):
+        expected_gff_path = column_cull_gff_path
     if path.exists(expected_gff_path):
         with open(expected_gff_path) as fp:
             for line in fp:
