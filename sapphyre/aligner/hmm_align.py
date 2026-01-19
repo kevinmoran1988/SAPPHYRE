@@ -32,15 +32,15 @@ def trim_by_reference(recs, ref_ids: set):
     
     masked_recs = []
     for h, s in recs:
-        trim_left = s[:left]
-        trim_right = s[right + 1:]
-        final_seq = s[left:right + 1]
+        # trim_left = s[:left]
+        # trim_right = s[right + 1:]
+        # final_seq = s[left:right + 1]
         
-        left_bp_remove = len(trim_left) - trim_left.count("-")
-        right_bp_remove = len(trim_right) - trim_right.count("-")
+        # left_bp_remove = len(trim_left) - trim_left.count("-")
+        # right_bp_remove = len(trim_right) - trim_right.count("-")
                 
-        trims[h] = left_bp_remove, right_bp_remove
-        masked_recs.append((h, final_seq))
+        # trims[h] = left_bp_remove, right_bp_remove
+        masked_recs.append((h, s))
     
     return trims, masked_recs
 
