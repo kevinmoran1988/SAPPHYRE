@@ -880,7 +880,23 @@ def detect_repeat_nucleotides(hits: list[Hit], debug, verbose) -> list[Hit]:
     return hits, repeats_removed
 
 class Reporter:
-    def __init__(self, aa_out_path, debug_path, taxa_id, nt_out_path, verbose, compress, minimum_bp, debug, table, gene_finding_mode, map_modes, list_of_wanted_genes, blacklist):
+    def __init__(
+        self,
+        aa_out_path,
+        debug_path,
+        taxa_id,
+        nt_out_path,
+        verbose,
+        compress,
+        minimum_bp,
+        debug,
+        table,
+        gene_finding_mode,
+        map_modes,
+        list_of_wanted_genes,
+        blacklist,
+        disable_internal_overlap_filter=False,
+    ):
         self.aa_out_path = aa_out_path
         self.debug_path = debug_path
         self.taxa_id = taxa_id
@@ -895,6 +911,7 @@ class Reporter:
 
         self.list_of_wanted_genes = list_of_wanted_genes
         self.blacklist = blacklist
+        self.disable_internal_overlap_filter = disable_internal_overlap_filter
 
         self.jobs_queue = None
         self.results_queue = None
@@ -964,9 +981,10 @@ class Reporter:
         this_hits, merge_log = merge_hits(this_hits)
         log_count_change(change_log, gene, "merge_hits", before, len(this_hits))
 
-        before = len(this_hits)
-        this_hits = filter_internal_overlaps(this_hits)
-        log_count_change(change_log, gene, "internal overlap filter", before, len(this_hits))
+        if not self.disable_internal_overlap_filter:
+            before = len(this_hits)
+            this_hits = filter_internal_overlaps(this_hits)
+            log_count_change(change_log, gene, "internal overlap filter", before, len(this_hits))
         update_hit_frame_and_header(this_hits, header_template, self.taxa_id)
 
         # Refresh translation
@@ -1119,6 +1137,7 @@ def main(args: Namespace):
         map_modes,
         list_of_wanted_genes,
         blacklist,
+        args.disable_internal_overlap_filter,
     )
 
     manager = None
@@ -1213,9 +1232,10 @@ def main(args: Namespace):
         before = len(hits)
         hits, merge_log = merge_hits(hits)
         log_count_change(global_change_log, gene, "merge_hits after recluster", before, len(hits))
-        before = len(hits)
-        hits = filter_internal_overlaps(hits)
-        log_count_change(global_change_log, gene, "internal overlap after recluster", before, len(hits))
+        if not args.disable_internal_overlap_filter:
+            before = len(hits)
+            hits = filter_internal_overlaps(hits)
+            log_count_change(global_change_log, gene, "internal overlap after recluster", before, len(hits))
         update_hit_frame_and_header(hits, header_template, taxa_id)
         translate_sequences(hits, args.table)
         for hit in hits:
@@ -1226,9 +1246,10 @@ def main(args: Namespace):
     all_hits = [hit for hits in gene_to_hits.values() for hit in hits]
     if args.debug:
         dump_hits_tsv(all_hits, path.join(coords_path, "hits_pre_multi_overlap.tsv"))
-    before = len(all_hits)
-    all_hits = filter_multi_overlaps(all_hits)
-    log_count_change(global_change_log, "ALL", "multi overlap filter", before, len(all_hits))
+    if not args.disable_multi_overlap_filter:
+        before = len(all_hits)
+        all_hits = filter_multi_overlaps(all_hits)
+        log_count_change(global_change_log, "ALL", "multi overlap filter", before, len(all_hits))
     if args.debug:
         dump_hits_tsv(all_hits, path.join(coords_path, "hits_post_multi_overlap.tsv"))
 
@@ -1379,26 +1400,29 @@ def main(args: Namespace):
             
             filtered_rows = []
             if rows:
-                curr_start, curr_end, curr_line = rows[0]
-                
-                for i in range(1, len(rows)):
-                    next_start, next_end, next_line = rows[i]
+                if args.disable_gff_overlap_filter:
+                    filtered_rows = [row[2] for row in rows]
+                else:
+                    curr_start, curr_end, curr_line = rows[0]
                     
-                    # Check for overlap
-                    if next_start < curr_end:
-                        # Keep the longer sequence
-                        if (next_end - next_start) > (curr_end - curr_start):
-                            log_fp.write(curr_line+'\n')
-                            removed_gff_tuples.add(extract_gff_info(curr_line))
-                            curr_start, curr_end, curr_line = next_start, next_end, next_line
+                    for i in range(1, len(rows)):
+                        next_start, next_end, next_line = rows[i]
+                        
+                        # Check for overlap
+                        if next_start < curr_end:
+                            # Keep the longer sequence
+                            if (next_end - next_start) > (curr_end - curr_start):
+                                log_fp.write(curr_line+'\n')
+                                removed_gff_tuples.add(extract_gff_info(curr_line))
+                                curr_start, curr_end, curr_line = next_start, next_end, next_line
+                            else:
+                                log_fp.write(next_line+'\n')
+                                removed_gff_tuples.add(extract_gff_info(next_line))
                         else:
-                            log_fp.write(next_line+'\n')
-                            removed_gff_tuples.add(extract_gff_info(next_line))
-                    else:
-                        filtered_rows.append(curr_line)
-                        curr_start, curr_end, curr_line = next_start, next_end, next_line
-                
-                filtered_rows.append(curr_line)
+                            filtered_rows.append(curr_line)
+                            curr_start, curr_end, curr_line = next_start, next_end, next_line
+                    
+                    filtered_rows.append(curr_line)
 
             gff_output.extend(filtered_rows)
 

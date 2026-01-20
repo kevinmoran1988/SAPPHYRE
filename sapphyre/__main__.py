@@ -276,6 +276,24 @@ def reporter_args(par):
         default=False,
         help="Stops reporter from overwriting output.",
     )
+    par.add_argument(
+        "--no-multi-overlap-filter",
+        dest="disable_multi_overlap_filter",
+        action="store_true",
+        help="Disable multi overlap filtering in reporter.",
+    )
+    par.add_argument(
+        "--no-internal-overlap-filter",
+        dest="disable_internal_overlap_filter",
+        action="store_true",
+        help="Disable internal overlap filtering in reporter.",
+    )
+    par.add_argument(
+        "--no-gff-overlap-filter",
+        dest="disable_gff_overlap_filter",
+        action="store_true",
+        help="Disable GFF overlap filtering in reporter.",
+    )
 
 def subcmd_hmmsearch(subparsers):
     par = subparsers.add_parser(
