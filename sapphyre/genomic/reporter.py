@@ -204,6 +204,28 @@ def normalize_gene_name(gene: str) -> str:
     return re.sub(r"(_group\d+)+$", "", gene)
 
 
+def get_iteration_index(gene: str) -> int | None:
+    match = re.match(r"^iteration(\d+)_", gene or "")
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except Exception:
+        return None
+
+
+def pick_canonical_gene_name(genes: set[str], normalized: str) -> str:
+    if normalized in genes:
+        return normalized
+
+    def sort_key(gene: str) -> tuple[int, int, str]:
+        iteration = get_iteration_index(gene)
+        # Prefer non-iteration names, then lowest iteration, then lexicographic.
+        return (0 if iteration is None else 1, iteration if iteration is not None else 0, gene)
+
+    return sorted(genes, key=sort_key)[0]
+
+
 def get_hit_length(hit: Hit) -> int:
     if hit.qstart is not None and hit.qend is not None:
         return hit.qend - hit.qstart
@@ -1103,6 +1125,29 @@ def main(args: Namespace):
 
     all_hits = [hit for hits in gene_to_hits.values() for hit in hits]
     all_hits = cluster_correct_hits(all_hits, cluster_gap_bp=1500, change_log=global_change_log)
+
+    normalized_groups = defaultdict(list)
+    normalized_names = defaultdict(set)
+    for hit in all_hits:
+        norm = normalize_gene_name(hit.gene)
+        normalized_groups[norm].append(hit)
+        normalized_names[norm].add(hit.gene)
+
+    for norm, hits in normalized_groups.items():
+        canonical = pick_canonical_gene_name(normalized_names[norm], norm)
+        gene_changes = 0
+        query_changes = 0
+        for hit in hits:
+            if hit.gene != canonical:
+                hit.gene = canonical
+                gene_changes += 1
+            if hit.query and normalize_gene_name(hit.query) == norm and hit.query != canonical:
+                hit.query = canonical
+                query_changes += 1
+        if (gene_changes or query_changes) and global_change_log is not None:
+            global_change_log.append(
+                f"recluster_canonicalize: {norm}->{canonical} (genes {gene_changes}, queries {query_changes})"
+            )
 
     gene_to_hits = defaultdict(list)
     for hit in all_hits:
