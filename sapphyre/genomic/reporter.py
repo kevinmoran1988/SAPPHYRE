@@ -24,7 +24,7 @@ from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
 from ..utils.diamond_utils import ReporterHit
 from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.core import get_temp_dir, iter_queue, printv
+from ..utils.core import get_temp_dir, printv
 from ..utils.reporter_utils import *
 from ..utils.parsers import parse_fasta, write_fasta
 from Bio.Seq import Seq
@@ -123,15 +123,25 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap = 1) -> tuple[list[Hit], list
     groups_sorted = defaultdict(dict)
     for parent, strands in groups.items():
         for strand, indices in strands.items():
-            groups_sorted[parent][strand] = sorted(indices, key = lambda x: (hits[x].raw_node, hits[x].chomp_start if strand == "+" else -hits[x].chomp_start))
+            groups_sorted[parent][strand] = sorted(
+                indices,
+                key=lambda x: (
+                    hits[x].raw_node,
+                    hits[x].chomp_start if strand == "+" else -hits[x].chomp_start,
+                    get_primary_node_int(hits[x]),
+                    str(hits[x].node),
+                ),
+            )
 
     merge_occured = True
     max_recursion = 15
     while merge_occured and max_recursion:
         max_recursion -= 1
         merge_occured = False
-        for parent, strands in groups.items():
-            for strand, indices in strands.items():
+        for parent in sorted(groups_sorted.keys(), key=lambda v: str(v)):
+            strands = groups_sorted[parent]
+            for strand in sorted(strands.keys(), key=lambda v: str(v)):
+                indices = strands[strand]
 
                 for i, j in combinations(indices, 2):
                     hit_a = hits[i]
@@ -242,6 +252,34 @@ def get_hit_evalue(hit: Hit) -> float:
 def hit_quality_key(hit: Hit) -> tuple[float, float, int]:
     return (hit.score, -get_hit_evalue(hit), get_hit_length(hit))
 
+def hit_quality_tiebreak_key(hit: Hit) -> tuple[float, float, int, int, str]:
+    return (
+        hit.score,
+        -get_hit_evalue(hit),
+        get_hit_length(hit),
+        get_primary_node_int(hit),
+        str(hit.node),
+    )
+
+def hit_stable_sort_key(hit: Hit) -> tuple[int, int, float, float, int, int, str]:
+    chomp_start = hit.chomp_start if hit.chomp_start is not None else -1
+    chomp_end = hit.chomp_end if hit.chomp_end is not None else -1
+    return (
+        chomp_start,
+        chomp_end,
+        -hit.score,
+        get_hit_evalue(hit),
+        -get_hit_length(hit),
+        get_primary_node_int(hit),
+        str(hit.node),
+    )
+
+def pick_most_common_value(values: list[str]) -> str:
+    if not values:
+        return ""
+    counts = Counter(values)
+    return max(counts.items(), key=lambda item: (item[1], item[0]))[0]
+
 
 def node_sort_key(node) -> tuple[int, str]:
     if isinstance(node, int):
@@ -297,7 +335,7 @@ def filter_internal_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> li
 
     filtered = []
     for group_hits in grouped.values():
-        group_hits.sort(key=lambda hit: (hit.chomp_start, hit.chomp_end))
+        group_hits.sort(key=hit_stable_sort_key)
         kept = []
         for hit in group_hits:
             if not kept:
@@ -307,7 +345,7 @@ def filter_internal_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> li
             if get_overlap(last.chomp_start, last.chomp_end, hit.chomp_start, hit.chomp_end, minimum_bp_overlap) is None:
                 kept.append(hit)
                 continue
-            best = max((last, hit), key=hit_quality_key)
+            best = max((last, hit), key=hit_quality_tiebreak_key)
             if best is hit:
                 kept[-1] = hit
         filtered.extend(kept)
@@ -326,7 +364,7 @@ def filter_multi_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> list[
 
     survivors = []
     for group_hits in grouped.values():
-        group_hits.sort(key=lambda hit: (hit.chomp_start, hit.chomp_end))
+        group_hits.sort(key=hit_stable_sort_key)
         kicked = set()
         for i in range(len(group_hits) - 1):
             if i in kicked:
@@ -340,7 +378,7 @@ def filter_multi_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> list[
                     if hit_b.chomp_start > hit_a.chomp_end:
                         break
                     continue
-                best = max((hit_a, hit_b), key=hit_quality_key)
+                best = max((hit_a, hit_b), key=hit_quality_tiebreak_key)
                 if best is hit_a:
                     kicked.add(j)
                 else:
@@ -360,6 +398,8 @@ def cluster_correct_hits(
     if not hits:
         return hits
 
+    hits = sorted(hits, key=hit_stable_sort_key)
+
     hit_to_genes = defaultdict(set)
     for hit in hits:
         hit_to_genes[f"{hit.node}|{hit.frame}"].add(normalize_gene_name(hit.gene))
@@ -376,7 +416,7 @@ def cluster_correct_hits(
                 continue
             key = (hit.frame, hit.gene)
             prev = best_hits.get(key)
-            if prev is None or hit_quality_key(hit) > hit_quality_key(prev):
+            if prev is None or hit_quality_tiebreak_key(hit) > hit_quality_tiebreak_key(prev):
                 best_hits[key] = hit
         target_clusters.extend(best_hits.values())
 
@@ -487,15 +527,15 @@ def cluster_correct_hits(
         candidates = [gene for gene in score_by_gene if normalize_gene_name(gene) == winning_norm]
         winning_gene = next((gene for gene in candidates if gene == winning_norm), None)
         if winning_gene is None:
-            winning_gene = max(candidates, key=lambda gene: score_by_gene[gene])
+            winning_gene = max(candidates, key=lambda gene: (score_by_gene[gene], gene))
 
         winning_queries = [hit.query for hit in cluster if hit.gene == winning_gene]
         if winning_queries:
-            winning_query = Counter(winning_queries).most_common(1)[0][0]
+            winning_query = pick_most_common_value(winning_queries)
         else:
-            winning_query = Counter(
+            winning_query = pick_most_common_value(
                 [hit.query for hit in cluster if normalize_gene_name(hit.gene) == winning_norm]
-            ).most_common(1)[0][0]
+            )
 
         for hit in cluster:
             if hit.evalue is not None and hit.evalue <= keep_threshold:
@@ -519,11 +559,13 @@ def make_hits_unique(hits, header_template, taxa_id):
     header_mapped_x_times = Counter()
     hits_by_base = defaultdict(list)
 
+    hits.sort(key=hit_stable_sort_key)
     for hit in hits:
         base_header = str(hit.node)
         hits_by_base[base_header].append(hit)
 
-    for base_header, base_hits in hits_by_base.items():
+    for base_header in sorted(hits_by_base.keys(), key=node_sort_key):
+        base_hits = hits_by_base[base_header]
         base_hits.sort(key=lambda hit: hit.chomp_start if hit.chomp_start is not None else 0)
         for idx, hit in enumerate(base_hits):
             hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame, 1)
@@ -578,11 +620,23 @@ def collapse_duplicate_nodes(
         return hits
 
     collapsed = []
-    for key, group in grouped.items():
+    def grouped_sort_key(key):
+        return (
+            str(key[0]),
+            str(key[1]),
+            str(key[2]),
+            str(key[3]),
+            key[4],
+            key[5] if key[5] is not None else -1,
+            key[6] if key[6] is not None else -1,
+        )
+
+    for key in sorted(grouped.keys(), key=grouped_sort_key):
+        group = grouped[key]
         if len(group) == 1:
             collapsed.append(group[0])
             continue
-        best = max(group, key=hit_quality_key)
+        best = max(group, key=hit_quality_tiebreak_key)
         best.children = dedupe_preserve_order(
             [child for hit in group for child in (hit.children or [])]
         )
@@ -593,6 +647,7 @@ def collapse_duplicate_nodes(
         if change_log is not None:
             change_log.append(f"{stage}: collapse_duplicate_nodes {key} {len(group)}->1")
 
+    collapsed.sort(key=hit_stable_sort_key)
     return collapsed
 
 
@@ -1096,6 +1151,8 @@ def main(args: Namespace):
         args.verbose,
         args.gene_finding_mode in map_modes or args.gene_finding_mode == "mapreads"
     )
+    if transcripts_mapped_to:
+        transcripts_mapped_to.sort(key=lambda item: item[0])
 
     printv(
         f"Got hits. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Grabbing reference data.",
@@ -1145,6 +1202,7 @@ def main(args: Namespace):
         manager = Manager()
         job_queue = manager.Queue()
         results_queue = manager.Queue()
+        expected_jobs = 0
 
     for gene, transcript_hits in transcripts_mapped_to:
         if transcript_hits:
@@ -1162,6 +1220,7 @@ def main(args: Namespace):
                         transcript_hits,
                     ),
                 )
+                expected_jobs += 1
 
     if num_threads > 1:
         reporter.jobs_queue = job_queue
@@ -1173,9 +1232,11 @@ def main(args: Namespace):
         with Pool(num_threads) as pool:
             pool.map(reporter.prepare_hits_threads, list(range(num_threads)), chunksize=1)
 
-        prepared = iter_queue(results_queue)
+        prepared = [results_queue.get() for _ in range(expected_jobs)]
     else:
         prepared = [reporter.prepare_gene_hits(*i) for i in arguments]
+
+    prepared.sort(key=lambda item: item[0])
 
     printv(
         f"Done preparing hits. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Reclustering hits.",
@@ -1194,7 +1255,9 @@ def main(args: Namespace):
         global_repeats_log.extend(repeats_removed)
         global_change_log.extend(change_log)
 
-    all_hits = [hit for hits in gene_to_hits.values() for hit in hits]
+    all_hits = []
+    for gene in sorted(gene_to_hits.keys()):
+        all_hits.extend(gene_to_hits[gene])
     all_hits = cluster_correct_hits(all_hits, cluster_gap_bp=1500, change_log=global_change_log)
 
     normalized_groups = defaultdict(list)
@@ -1204,7 +1267,8 @@ def main(args: Namespace):
         normalized_groups[norm].append(hit)
         normalized_names[norm].add(hit.gene)
 
-    for norm, hits in normalized_groups.items():
+    for norm in sorted(normalized_groups.keys()):
+        hits = normalized_groups[norm]
         canonical = pick_canonical_gene_name(normalized_names[norm], norm)
         gene_changes = 0
         query_changes = 0
@@ -1225,7 +1289,8 @@ def main(args: Namespace):
         gene_to_hits[hit.gene].append(hit)
 
     header_template = "{}|{}|{}|NODE_{}|{}|{}"
-    for gene, hits in gene_to_hits.items():
+    for gene in sorted(gene_to_hits.keys()):
+        hits = gene_to_hits[gene]
         before = len(hits)
         hits = collapse_duplicate_nodes(hits, change_log=global_change_log, stage="recluster")
         log_count_change(global_change_log, gene, "collapse duplicate nodes", before, len(hits))
@@ -1243,7 +1308,9 @@ def main(args: Namespace):
         gene_to_hits[gene] = hits
         global_merge_log.extend(merge_log)
 
-    all_hits = [hit for hits in gene_to_hits.values() for hit in hits]
+    all_hits = []
+    for gene in sorted(gene_to_hits.keys()):
+        all_hits.extend(gene_to_hits[gene])
     if args.debug:
         dump_hits_tsv(all_hits, path.join(coords_path, "hits_pre_multi_overlap.tsv"))
     if not args.disable_multi_overlap_filter:
