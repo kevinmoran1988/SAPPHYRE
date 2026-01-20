@@ -228,7 +228,7 @@ def cluster_ids(
                 wall_positions
                 and current_rec.genomic_start is not None
                 and rec.genomic_start is not None
-                and _has_wall_between(wall_positions[rec.parent], current_rec.genomic_start, rec.genomic_start)
+                and _has_wall_between(wall_positions[rec.parent][rec.strand], current_rec.genomic_start, rec.genomic_start)
             ):
                 cluster_index = finalize_cluster(
                     cluster_index,

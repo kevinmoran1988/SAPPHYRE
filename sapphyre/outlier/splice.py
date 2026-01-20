@@ -472,15 +472,22 @@ def log_excised_consensus(
         )
 
     # STEP 2: compute walls from GFF subtraction
-    joining_nodes = {
-        rec.node.replace("NODE_", "")
-        for rec in ids
-    }
+    joining_nodes_by_strand = {"+": set(), "-": set()}
+    for rec in ids:
+        if rec.strand in ("+", "-"):
+            joining_nodes_by_strand[rec.strand].add(rec.node.replace("NODE_", ""))
 
-    wall_positions = defaultdict(list)
+    wall_positions = defaultdict(lambda: {"+": [], "-": []})
     for node, (parent, start) in node_to_gff_data.items():
-        if node not in joining_nodes:
-            wall_positions[parent].append(start)
+        if node not in joining_nodes_by_strand["+"]:
+            wall_positions[parent]["+"].append(start)
+        if node not in joining_nodes_by_strand["-"]:
+            wall_positions[parent]["-"].append(start)
+
+    for parent in wall_positions:
+        wall_positions[parent]["+"].sort()
+        wall_positions[parent]["-"].sort()
+
 
 
     max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length

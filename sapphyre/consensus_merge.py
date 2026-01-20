@@ -324,12 +324,25 @@ class Consensus_merge:
                         parent,
                     ))
 
-            # blockers / walls from global GFF subtraction
-            joining_nodes = {rec.node.replace("NODE_", "") for rec in ids}
-            wall_positions = defaultdict(list)
+            # build joining nodes split by strand from the actual ids we're clustering
+            joining_nodes_by_strand = {"+": set(), "-": set()}
+            for rec in ids:
+                if rec.strand in ("+", "-"):
+                    joining_nodes_by_strand[rec.strand].add(rec.node.replace("NODE_", ""))
+
+            # walls per strand: for '+' clustering, anything NOT hit on '+' is a wall (including '-' hits)
+            wall_positions = defaultdict(lambda: {"+": [], "-": []})
             for node, (parent, start) in self.node_to_gff_data.items():
-                if node not in joining_nodes:
-                    wall_positions[parent].append(start)
+                if node not in joining_nodes_by_strand["+"]:
+                    wall_positions[parent]["+"].append(start)
+                if node not in joining_nodes_by_strand["-"]:
+                    wall_positions[parent]["-"].append(start)
+
+            # sort for bisect in _has_wall_between
+            for parent in wall_positions:
+                wall_positions[parent]["+"].sort()
+                wall_positions[parent]["-"].sort()
+
 
             max_gap_size = round(len(aa_candidates[0].sequence) * 0.3)  # 0.3 of MSA length
 
