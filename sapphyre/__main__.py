@@ -1668,7 +1668,7 @@ def main():
         "-ol",
         "--overlap_length",
         type=int,
-        default=0,
+        default=249,
         help="Overlap between chomped segments. Genome only! {DEFAULT: 249}",
     )
 
