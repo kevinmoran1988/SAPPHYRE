@@ -47,6 +47,7 @@ class MapHit(ReporterHit):
 
 def get_merge_header(hit):
     nodes = [hit.node] + hit.children
+    nodes = dedupe_preserve_order(nodes)
     nodes.sort(key= lambda x: x if type(x) is int else int(x.split("_")[0]))
     return "&&".join(map(str, nodes))
 
@@ -542,6 +543,57 @@ def normalize_node_key(node: str) -> str:
     if "&&" in node:
         return node
     return re.sub(r"_\d+$", "", node)
+
+
+def dedupe_preserve_order(items: list) -> list:
+    seen = set()
+    out = []
+    for item in items:
+        if item in seen:
+            continue
+        seen.add(item)
+        out.append(item)
+    return out
+
+
+def collapse_duplicate_nodes(
+    hits: list[Hit],
+    change_log: list[str] | None = None,
+    stage: str = "dedupe",
+) -> list[Hit]:
+    grouped = defaultdict(list)
+    for hit in hits:
+        key = (
+            hit.parent,
+            hit.strand,
+            hit.gene,
+            hit.node,
+            hit.frame,
+            hit.chomp_start,
+            hit.chomp_end,
+        )
+        grouped[key].append(hit)
+
+    if all(len(group) == 1 for group in grouped.values()):
+        return hits
+
+    collapsed = []
+    for key, group in grouped.items():
+        if len(group) == 1:
+            collapsed.append(group[0])
+            continue
+        best = max(group, key=hit_quality_key)
+        best.children = dedupe_preserve_order(
+            [child for hit in group for child in (hit.children or [])]
+        )
+        best.raw_children = dedupe_preserve_order(
+            [child for hit in group for child in (hit.raw_children or [])]
+        )
+        collapsed.append(best)
+        if change_log is not None:
+            change_log.append(f"{stage}: collapse_duplicate_nodes {key} {len(group)}->1")
+
+    return collapsed
 
 
 def make_nodes_globally_unique(hits: list[Hit]) -> None:
@@ -1155,6 +1207,9 @@ def main(args: Namespace):
 
     header_template = "{}|{}|{}|NODE_{}|{}|{}"
     for gene, hits in gene_to_hits.items():
+        before = len(hits)
+        hits = collapse_duplicate_nodes(hits, change_log=global_change_log, stage="recluster")
+        log_count_change(global_change_log, gene, "collapse duplicate nodes", before, len(hits))
         before = len(hits)
         hits, merge_log = merge_hits(hits)
         log_count_change(global_change_log, gene, "merge_hits after recluster", before, len(hits))
