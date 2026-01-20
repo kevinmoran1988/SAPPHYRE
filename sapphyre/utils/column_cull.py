@@ -171,6 +171,21 @@ def _codon_drops_from_mask(orig_seq: str, masked_columns: set[int]) -> set[int]:
     return drops
 
 
+def _count_edge_residue_trims_from_removed(orig_seq: str, removed_columns: set[int]):
+    kept_indices = [i for i, c in enumerate(orig_seq) if i not in removed_columns and c != "-"]
+    if not kept_indices:
+        return None
+    first_kept = kept_indices[0]
+    last_kept = kept_indices[-1]
+    left_trim = sum(
+        1 for i in range(0, first_kept) if orig_seq[i] != "-" and i in removed_columns
+    )
+    right_trim = sum(
+        1 for i in range(last_kept + 1, len(orig_seq)) if orig_seq[i] != "-" and i in removed_columns
+    )
+    return left_trim, right_trim
+
+
 def cull_columns(
     records: list[tuple[str, str]],
     ref_suffix: str = ".",
@@ -179,14 +194,38 @@ def cull_columns(
     anchor_run: int = 12,
     tail_max_data: int = 25,
     include_edge: bool = True,
+    min_seq_len: int = 15,
+    gap_cull_threshold: float = 0.99,
 ):
     if not records:
         return [], {}, {}
 
     normalized = _normalize_records(records)
+    normalized_original = normalized
+    orig_seq_map = {header: seq for header, seq in normalized_original}
     aln_len = len(normalized[0][1])
     if any(len(seq) != aln_len for _, seq in normalized):
         raise SystemExit("ERROR: alignment records not the same length")
+
+    gap_cull_columns = set()
+    if gap_cull_threshold is not None:
+        total = len(normalized)
+        for i in range(aln_len):
+            gap_count = 0
+            for _, seq in normalized:
+                if seq[i] == "-":
+                    gap_count += 1
+            if total and (gap_count / total) >= gap_cull_threshold:
+                gap_cull_columns.add(i)
+
+    orig_index_map = None
+    if gap_cull_columns:
+        orig_index_map = [i for i in range(aln_len) if i not in gap_cull_columns]
+        normalized = [
+            (header, "".join(seq[i] for i in orig_index_map))
+            for header, seq in normalized
+        ]
+        aln_len = len(normalized[0][1])
 
     ref_seqs = [seq for header, seq in normalized if header.endswith(ref_suffix)]
     edge_columns = set()
@@ -215,7 +254,7 @@ def cull_columns(
     nt_trim_map = {}
     gff_trim_map = {}
 
-    for (header, orig_seq), (_, seq) in zip(records, normalized):
+    for (header, _), (_, seq) in zip(records, normalized):
         edge_masked = _mask_columns(seq, edge_columns)
         to_trim = set(edge_columns)
 
@@ -242,16 +281,31 @@ def cull_columns(
                 to_trim.update(range(right_trim_point, end))
 
         final_seq = _mask_columns(edge_masked, to_trim)
+
+        if not header.endswith(ref_suffix) and min_seq_len:
+            if (len(final_seq) - final_seq.count("-")) < min_seq_len:
+                continue
+
         trimmed_records.append((header, final_seq))
 
         if header.endswith(ref_suffix):
             continue
 
-        drops = _codon_drops_from_mask(seq, to_trim)
+        to_trim_original = set()
+        if orig_index_map is not None:
+            to_trim_original.update(orig_index_map[i] for i in to_trim if i < len(orig_index_map))
+        else:
+            to_trim_original.update(to_trim)
+
+        removed_original = set(gap_cull_columns)
+        removed_original.update(to_trim_original)
+
+        drops = _codon_drops_from_mask(orig_seq_map.get(header, seq), removed_original)
         if drops:
             nt_trim_map[header] = drops
 
-        trims = _count_edge_residue_trims(seq, final_seq)
+        orig_seq = orig_seq_map.get(header, seq)
+        trims = _count_edge_residue_trims_from_removed(orig_seq, removed_original)
         if trims is not None and (trims[0] or trims[1]):
             gff_trim_map[header] = trims
 

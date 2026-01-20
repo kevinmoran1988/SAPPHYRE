@@ -137,9 +137,18 @@ class Aligner:
             nt_path += ".gz"
         nt_out = nt_output_path.format(gene)
         nt_path_for_codon = nt_path
-        if self.is_genome and nt_cull_map:
+        if self.is_genome:
+            kept_headers = {header for header, _ in culled_records}
+            needs_filtered_nt = nt_cull_map or (len(culled_records) != len(references + output))
+        else:
+            kept_headers = set()
+            needs_filtered_nt = False
+
+        if needs_filtered_nt:
             adjusted_nt = []
             for header, seq in parse_fasta(nt_path):
+                if header not in kept_headers:
+                    continue
                 drops = nt_cull_map.get(header)
                 if drops:
                     codons = [seq[i:i + 3] for i in range(0, len(seq), 3)]
