@@ -49,19 +49,6 @@ def get_merge_header(hit):
     nodes = [hit.node] + hit.children
     nodes.sort(key= lambda x: x if type(x) is int else int(x.split("_")[0]))
     return "&&".join(map(str, nodes))
-    
-def dump_hits_tsv(hits, out_fp):
-    import csv
-    with open(out_fp, "w", newline="") as f:
-        w = csv.writer(f, delimiter="\t")
-        w.writerow(["node","gene","frame","score","evalue","parent","strand","chomp_start","chomp_end","qstart","qend","query"])
-        for h in hits:
-            w.writerow([
-                h.node, h.gene, h.frame, h.score, h.evalue,
-                h.parent, h.strand, h.chomp_start, h.chomp_end,
-                getattr(h, "qstart", None), getattr(h, "qend", None),
-                getattr(h, "query", None),
-            ])
 
 def get_hmmresults(
     rocks_hits_db: RocksDB,
@@ -317,7 +304,7 @@ def filter_multi_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> list[
                     if hit_b.chomp_start > hit_a.chomp_end:
                         break
                     continue
-                best = max((hit_a, hit_b), key=lambda h: (-get_hit_evalue(h), h.score, get_hit_length(h)))
+                best = max((hit_a, hit_b), key=hit_quality_key)
                 if best is hit_a:
                     kicked.add(j)
                 else:
@@ -1124,17 +1111,9 @@ def main(args: Namespace):
         global_merge_log.extend(merge_log)
 
     all_hits = [hit for hits in gene_to_hits.values() for hit in hits]
-
-    if args.debug:
-        dump_hits_tsv(all_hits, path.join(coords_path, "hits_pre_multi_overlap.tsv"))
-
     before = len(all_hits)
     all_hits = filter_multi_overlaps(all_hits)
     log_count_change(global_change_log, "ALL", "multi overlap filter", before, len(all_hits))
-
-    if args.debug:
-        dump_hits_tsv(all_hits, path.join(coords_path, "hits_post_multi_overlap.tsv"))
-
 
     before_nodes = {id(hit): hit.node for hit in all_hits}
     make_nodes_globally_unique(all_hits)
