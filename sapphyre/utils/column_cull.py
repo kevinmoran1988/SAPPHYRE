@@ -195,7 +195,7 @@ def cull_columns(
     tail_max_data: int = 25,
     include_edge: bool = True,
     min_seq_len: int = 15,
-    gap_cull_threshold: float = 0.99,
+    gap_cull_threshold: float = 1.0,
 ):
     if not records:
         return [], {}, {}
@@ -209,13 +209,8 @@ def cull_columns(
 
     gap_cull_columns = set()
     if gap_cull_threshold is not None:
-        total = len(normalized)
         for i in range(aln_len):
-            gap_count = 0
-            for _, seq in normalized:
-                if seq[i] == "-":
-                    gap_count += 1
-            if total and (gap_count / total) >= gap_cull_threshold:
+            if all(seq[i] == "-" for _, seq in normalized):
                 gap_cull_columns.add(i)
 
     orig_index_map = None
