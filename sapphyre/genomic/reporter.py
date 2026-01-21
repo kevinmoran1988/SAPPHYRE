@@ -528,9 +528,7 @@ def cluster_correct_hits(
             continue
 
         candidates = [gene for gene in score_by_gene if normalize_gene_name(gene) == winning_norm]
-        winning_gene = next((gene for gene in candidates if gene == winning_norm), None)
-        if winning_gene is None:
-            winning_gene = max(candidates, key=lambda gene: (score_by_gene[gene], gene))
+        winning_gene = max(candidates, key=lambda gene: (score_by_gene[gene], gene))
 
         winning_queries = [hit.query for hit in cluster if hit.gene == winning_gene]
         if winning_queries:
@@ -1261,30 +1259,6 @@ def main(args: Namespace):
     header_template = "{}|{}|{}|NODE_{}|{}|{}"
     if not args.skip_recluster:
         all_hits = cluster_correct_hits(all_hits, cluster_gap_bp=1500, change_log=global_change_log)
-
-        normalized_groups = defaultdict(list)
-        normalized_names = defaultdict(set)
-        for hit in all_hits:
-            norm = normalize_gene_name(hit.gene)
-            normalized_groups[norm].append(hit)
-            normalized_names[norm].add(hit.gene)
-
-        for norm in sorted(normalized_groups.keys()):
-            hits = normalized_groups[norm]
-            canonical = pick_canonical_gene_name(normalized_names[norm], norm)
-            gene_changes = 0
-            query_changes = 0
-            for hit in hits:
-                if hit.gene != canonical:
-                    hit.gene = canonical
-                    gene_changes += 1
-                if hit.query and normalize_gene_name(hit.query) == norm and hit.query != canonical:
-                    hit.query = canonical
-                    query_changes += 1
-            if (gene_changes or query_changes) and global_change_log is not None:
-                global_change_log.append(
-                    f"recluster_canonicalize: {norm}->{canonical} (genes {gene_changes}, queries {query_changes})"
-                )
 
         gene_to_hits = defaultdict(list)
         for hit in all_hits:
