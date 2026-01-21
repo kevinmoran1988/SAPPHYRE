@@ -243,42 +243,95 @@ def iterate(folder, args):
         gene_path = os.path.join(orthoset_raw_path, gene)
         shutil.copy(gene_path, os.path.join(new_orthoset_input, gene))
     
+    SMALL_GROUP_THRESHOLD = 10
+
     for group, sequences in seq_groups.items():
-        new_gene_name = f"iteration{this_index}_{group}"
+        # group looks like "HEX_group0" -> base_gene "HEX"
+        base_gene = re.sub(r"_group\d+$", "", group)
+
+        small_group = len(sequences) <= SMALL_GROUP_THRESHOLD
+
+        if small_group:
+            candidates = [
+                os.path.join(new_orthoset_input, base_gene + ".fa"),
+                os.path.join(new_orthoset_input, base_gene + ".fa.gz"),
+                os.path.join(new_orthoset_input, base_gene + ".faa"),
+                os.path.join(new_orthoset_input, base_gene + ".faa.gz"),
+            ]
+            new_file = next((p for p in candidates if os.path.exists(p)), None)
+
+            write_mode = "a"
+            pub_og_id_value = base_gene
+
+            if new_file is None:
+                print(f"WARNING: no base file found for {base_gene} (tried .fa/.faa and .gz), "
+                      f"falling back to separate aux file")
+                small_group = False
+
+
+        if not small_group:
+            # original behavior: create separate aux file
+            new_gene_name = f"iteration{this_index}_{group}"
+            new_file = os.path.join(new_orthoset_input, new_gene_name + ".fa")
+            write_mode = "w"
+            pub_og_id_value = new_gene_name
 
         new_sequences = []
         current_headers = set()
-        
+
+        # If appending, preload current_headers so we don't reuse organism_name values
+        if write_mode == "a":
+            opener = igzip.open if new_file.endswith(".gz") else open
+            mode = "rt" if new_file.endswith(".gz") else "r"
+            with opener(new_file, mode) as fp:
+                for line in fp:
+                    if line.startswith(">"):
+                        parts = line[1:].strip().split(" ", 1)
+                        if len(parts) == 2:
+                            try:
+                                meta = json.loads(parts[1])
+                                if "organism_name" in meta:
+                                    current_headers.add(meta["organism_name"])
+                            except Exception:
+                                pass
+
+
         this_id = 1
         for header, seq, rank in sequences:
             fields = header.split("|")
-            gene = fields[0]
-            taxa = fields[2]
-            
-            exclusive = rank == "silver"
-            
-            organism_name = f'{taxa}_{this_id}'
-            data = {"organism_name": organism_name, "exclusive": exclusive, "pub_og_id": new_gene_name}
-            data_str = json.dumps(data)
-            new_header = f'{new_gene_name}_{organism_name} '+ data_str
+            taxa = fields[2]  # matches existing code path :contentReference[oaicite:1]{index=1}
+            exclusive = (rank == "silver")
+
+            organism_name = f"{taxa}_{this_id}"
             while organism_name in current_headers:
                 this_id += 1
-                organism_name = f'{taxa}_{this_id}'
-                data = {"organism_name": organism_name, "exclusive": exclusive, "pub_og_id": new_gene_name}
-                data_str = json.dumps(data)
-                new_header = f'{new_gene_name}_{organism_name} '+ data_str
-                
+                organism_name = f"{taxa}_{this_id}"
+
+            data = {"organism_name": organism_name, "exclusive": exclusive, "pub_og_id": pub_og_id_value}
+            data_str = json.dumps(data)
+
+            # keep header style consistent with existing writer :contentReference[oaicite:2]{index=2}
+            prefix = (base_gene if write_mode == "a" else f"iteration{this_index}_{group}")
+            new_header = f"{prefix}_{organism_name} " + data_str
+
             current_headers.add(organism_name)
             new_sequences.append((new_header, seq))
-            
-        new_file = os.path.join(new_orthoset_input, new_gene_name+".fa")
-            
+
         if new_sequences:
-            with open(new_file, "w") as fp:
-                for header, seq in new_sequences:
-                    if seq == "":
-                        continue# TODO IDK IF THIS IS RIGHT REMOVE X CHECK HERE
-                    fp.write(f">{header}\n{seq.replace('X', 'N')}\n")
+            if new_file.endswith(".gz"):
+                opener = igzip.open
+                mode = "at" if write_mode == "a" else "wt"
+            else:
+                opener = open
+                mode = write_mode
+
+            with opener(new_file, mode) as fp:
+                for h, s in new_sequences:
+                    if s == "":
+                        continue
+                    fp.write(f">{h}\n{s.replace('X', 'N')}\n")
+
+
                 
     print(f"Moving current run to iteration{this_index}")
                 
