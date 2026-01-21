@@ -294,6 +294,12 @@ def reporter_args(par):
         action="store_true",
         help="Disable GFF overlap filtering in reporter.",
     )
+    par.add_argument(
+        "--skip-recluster",
+        dest="skip_recluster",
+        action="store_true",
+        help="Skip reclustering stage in reporter.",
+    )
 
 def subcmd_hmmsearch(subparsers):
     par = subparsers.add_parser(

@@ -1258,59 +1258,61 @@ def main(args: Namespace):
     all_hits = []
     for gene in sorted(gene_to_hits.keys()):
         all_hits.extend(gene_to_hits[gene])
-    all_hits = cluster_correct_hits(all_hits, cluster_gap_bp=1500, change_log=global_change_log)
 
-    normalized_groups = defaultdict(list)
-    normalized_names = defaultdict(set)
-    for hit in all_hits:
-        norm = normalize_gene_name(hit.gene)
-        normalized_groups[norm].append(hit)
-        normalized_names[norm].add(hit.gene)
+    if not args.skip_recluster:
+        all_hits = cluster_correct_hits(all_hits, cluster_gap_bp=1500, change_log=global_change_log)
 
-    for norm in sorted(normalized_groups.keys()):
-        hits = normalized_groups[norm]
-        canonical = pick_canonical_gene_name(normalized_names[norm], norm)
-        gene_changes = 0
-        query_changes = 0
-        for hit in hits:
-            if hit.gene != canonical:
-                hit.gene = canonical
-                gene_changes += 1
-            if hit.query and normalize_gene_name(hit.query) == norm and hit.query != canonical:
-                hit.query = canonical
-                query_changes += 1
-        if (gene_changes or query_changes) and global_change_log is not None:
-            global_change_log.append(
-                f"recluster_canonicalize: {norm}->{canonical} (genes {gene_changes}, queries {query_changes})"
-            )
+        normalized_groups = defaultdict(list)
+        normalized_names = defaultdict(set)
+        for hit in all_hits:
+            norm = normalize_gene_name(hit.gene)
+            normalized_groups[norm].append(hit)
+            normalized_names[norm].add(hit.gene)
 
-    gene_to_hits = defaultdict(list)
-    for hit in all_hits:
-        gene_to_hits[hit.gene].append(hit)
+        for norm in sorted(normalized_groups.keys()):
+            hits = normalized_groups[norm]
+            canonical = pick_canonical_gene_name(normalized_names[norm], norm)
+            gene_changes = 0
+            query_changes = 0
+            for hit in hits:
+                if hit.gene != canonical:
+                    hit.gene = canonical
+                    gene_changes += 1
+                if hit.query and normalize_gene_name(hit.query) == norm and hit.query != canonical:
+                    hit.query = canonical
+                    query_changes += 1
+            if (gene_changes or query_changes) and global_change_log is not None:
+                global_change_log.append(
+                    f"recluster_canonicalize: {norm}->{canonical} (genes {gene_changes}, queries {query_changes})"
+                )
 
-    header_template = "{}|{}|{}|NODE_{}|{}|{}"
-    for gene in sorted(gene_to_hits.keys()):
-        hits = gene_to_hits[gene]
-        before = len(hits)
-        hits = collapse_duplicate_nodes(hits, change_log=global_change_log, stage="recluster")
-        log_count_change(global_change_log, gene, "collapse duplicate nodes", before, len(hits))
-        before = len(hits)
-        hits, merge_log = merge_hits(hits)
-        log_count_change(global_change_log, gene, "merge_hits after recluster", before, len(hits))
-        if not args.disable_internal_overlap_filter:
+        gene_to_hits = defaultdict(list)
+        for hit in all_hits:
+            gene_to_hits[hit.gene].append(hit)
+
+        header_template = "{}|{}|{}|NODE_{}|{}|{}"
+        for gene in sorted(gene_to_hits.keys()):
+            hits = gene_to_hits[gene]
             before = len(hits)
-            hits = filter_internal_overlaps(hits)
-            log_count_change(global_change_log, gene, "internal overlap after recluster", before, len(hits))
-        update_hit_frame_and_header(hits, header_template, taxa_id)
-        translate_sequences(hits, args.table)
-        for hit in hits:
-            hit.coords = [(hit.chomp_start, hit.chomp_end)]
-        gene_to_hits[gene] = hits
-        global_merge_log.extend(merge_log)
+            hits = collapse_duplicate_nodes(hits, change_log=global_change_log, stage="recluster")
+            log_count_change(global_change_log, gene, "collapse duplicate nodes", before, len(hits))
+            before = len(hits)
+            hits, merge_log = merge_hits(hits)
+            log_count_change(global_change_log, gene, "merge_hits after recluster", before, len(hits))
+            if not args.disable_internal_overlap_filter:
+                before = len(hits)
+                hits = filter_internal_overlaps(hits)
+                log_count_change(global_change_log, gene, "internal overlap after recluster", before, len(hits))
+            update_hit_frame_and_header(hits, header_template, taxa_id)
+            translate_sequences(hits, args.table)
+            for hit in hits:
+                hit.coords = [(hit.chomp_start, hit.chomp_end)]
+            gene_to_hits[gene] = hits
+            global_merge_log.extend(merge_log)
 
-    all_hits = []
-    for gene in sorted(gene_to_hits.keys()):
-        all_hits.extend(gene_to_hits[gene])
+        all_hits = []
+        for gene in sorted(gene_to_hits.keys()):
+            all_hits.extend(gene_to_hits[gene])
     if args.debug:
         dump_hits_tsv(all_hits, path.join(coords_path, "hits_pre_multi_overlap.tsv"))
     if not args.disable_multi_overlap_filter:
