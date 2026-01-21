@@ -330,6 +330,12 @@ def iterate(folder, args):
         item_path = os.path.join(folder, item)
         new_path = os.path.join(new_folder, item)
         if not item.startswith("iteration"):
+            if item == "rocksdb":
+                hits_folder = os.path.join(item_path, "hits")
+                shutil.copytree(hits_folder, os.path.join(new_folder, "rocksdb", "hits"))
+                rmtree(hits_folder)
+                # Only copy hits
+                continue
             if os.path.isfile(item_path):
                 shutil.copy(item_path, new_path)
                 os.remove(item_path)

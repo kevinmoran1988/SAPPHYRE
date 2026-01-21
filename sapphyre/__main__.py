@@ -125,6 +125,12 @@ def prepare_args(par):
         default="datasets",
         help="Output directory for processed inputs.",
     )
+    par.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        help="Force prepare generation in iterate mode.",
+    )
 
 
 

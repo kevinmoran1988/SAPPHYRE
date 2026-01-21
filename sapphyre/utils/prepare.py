@@ -342,6 +342,8 @@ def map_taxa_runs(
     gene_finding_mode,
     processes,
     input_type,
+    is_iterate,
+    force_overwrite,
 ):
     """
     Removes duplicate sequences, renames them and inserts them into the taxa database.
@@ -364,6 +366,13 @@ def map_taxa_runs(
     nt_db_path = sequences_folder.joinpath(NT_DB_NAME)
 
     if rocksdb_path.exists():
+        if is_iterate:   
+            if not force_overwrite:
+                printv(
+                    f"Prepared DB already exists from previous iterate run. Continuing without reprocessing. Use -f to force a new db",
+                    verbose,
+                )
+                return
         printv("Clearing old database", verbose)
         rmtree(rocksdb_path)
 
@@ -544,6 +553,8 @@ def main(args):
             args.gene_finding_mode,
             args.processes,
             args.input_type,
+            args.orthoset_input == "iterate",
+            args.force,
         )
 
     printv(
