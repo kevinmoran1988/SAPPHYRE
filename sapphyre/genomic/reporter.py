@@ -1295,6 +1295,7 @@ def main(args: Namespace):
     for gene in sorted(gene_to_hits.keys()):
         all_hits.extend(gene_to_hits[gene])
 
+    header_template = "{}|{}|{}|NODE_{}|{}|{}"
     if not args.skip_recluster:
         all_hits = cluster_correct_hits(all_hits, cluster_gap_bp=1500, change_log=global_change_log)
 
@@ -1326,7 +1327,6 @@ def main(args: Namespace):
         for hit in all_hits:
             gene_to_hits[hit.gene].append(hit)
 
-        header_template = "{}|{}|{}|NODE_{}|{}|{}"
         for gene in sorted(gene_to_hits.keys()):
             hits = gene_to_hits[gene]
             before = len(hits)
