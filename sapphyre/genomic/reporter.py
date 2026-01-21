@@ -326,7 +326,11 @@ def update_hit_frame_and_header(hits: list[Hit], header_template: str, taxa_id: 
         hit.header = header_template.format(hit.gene, hit.query, taxa_id, get_merge_header(hit), hit.frame, 1)
 
 
-def filter_multi_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> list[Hit]:
+def filter_multi_overlaps(
+    hits: list[Hit],
+    minimum_bp_overlap: int = 1,
+    debug_log: list[str] | None = None,
+) -> list[Hit]:
     grouped = defaultdict(list)
     passthrough = []
     for hit in hits:
@@ -335,7 +339,8 @@ def filter_multi_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> list[
         if hit.chomp_start is None or hit.chomp_end is None:
             passthrough.append(hit)
             continue
-        grouped[(hit.parent, hit.strand)].append(hit)
+        base_node = normalize_node_key(str(hit.node))
+        grouped[(hit.parent, hit.strand, base_node)].append(hit)
 
     survivors = []
     for group_hits in grouped.values():
@@ -349,16 +354,39 @@ def filter_multi_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> list[
                 if j in kicked:
                     continue
                 hit_b = group_hits[j]
-                if get_overlap(hit_a.chomp_start, hit_a.chomp_end, hit_b.chomp_start, hit_b.chomp_end, minimum_bp_overlap) is None:
+                if hit_a.gene == hit_b.gene:
+                    continue
+                overlap = get_overlap(
+                    hit_a.chomp_start,
+                    hit_a.chomp_end,
+                    hit_b.chomp_start,
+                    hit_b.chomp_end,
+                    minimum_bp_overlap,
+                )
+                if overlap is None:
                     if hit_b.chomp_start > hit_a.chomp_end:
                         break
                     continue
+                overlap_bp = max(overlap[1] - overlap[0], 0)
+                score_diff = abs((hit_a.score or 0) - (hit_b.score or 0))
                 best = max((hit_a, hit_b), key=hit_quality_tiebreak_key)
                 if best is hit_a:
                     kicked.add(j)
+                    if debug_log is not None:
+                        debug_log.append(
+                            f"multi_overlap_kick\toverlap_bp={overlap_bp}\tscore_diff={score_diff}\t"
+                            f"keep={hit_a.node}|{hit_a.gene}|{hit_a.parent}|{hit_a.chomp_start}-{hit_a.chomp_end}|{hit_a.score}|{hit_a.evalue}\t"
+                            f"drop={hit_b.node}|{hit_b.gene}|{hit_b.parent}|{hit_b.chomp_start}-{hit_b.chomp_end}|{hit_b.score}|{hit_b.evalue}"
+                        )
                 else:
                     kicked.add(i)
                     hit_a = hit_b
+                    if debug_log is not None:
+                        debug_log.append(
+                            f"multi_overlap_kick\toverlap_bp={overlap_bp}\tscore_diff={score_diff}\t"
+                            f"keep={hit_b.node}|{hit_b.gene}|{hit_b.parent}|{hit_b.chomp_start}-{hit_b.chomp_end}|{hit_b.score}|{hit_b.evalue}\t"
+                            f"drop={hit_a.node}|{hit_a.gene}|{hit_a.parent}|{hit_a.chomp_start}-{hit_a.chomp_end}|{hit_a.score}|{hit_a.evalue}"
+                        )
         survivors.extend([hit for i, hit in enumerate(group_hits) if i not in kicked])
     survivors.extend(passthrough)
     return survivors
@@ -1284,8 +1312,13 @@ def main(args: Namespace):
         dump_hits_tsv(all_hits, path.join(coords_path, "hits_pre_multi_overlap.tsv"))
     if not args.disable_multi_overlap_filter:
         before = len(all_hits)
-        all_hits = filter_multi_overlaps(all_hits)
+        multi_overlap_log = [] if args.debug else None
+        all_hits = filter_multi_overlaps(all_hits, debug_log=multi_overlap_log)
         log_count_change(global_change_log, "ALL", "multi overlap filter", before, len(all_hits))
+        if multi_overlap_log:
+            log_path = path.join(coords_path, "multi_overlap.log")
+            with open(log_path, "w") as fp:
+                fp.write("\n".join(multi_overlap_log))
     if args.debug:
         dump_hits_tsv(all_hits, path.join(coords_path, "hits_post_multi_overlap.tsv"))
 
@@ -1445,14 +1478,17 @@ def main(args: Namespace):
                         next_start, next_end, next_line = rows[i]
                         
                         # Check for overlap
-                        if next_start < curr_end:
+                        overlap_len = min(curr_end, next_end) - max(curr_start, next_start)
+                        min_len = min(curr_end - curr_start, next_end - next_start)
+                        overlap_ratio = (overlap_len / min_len) if min_len > 0 else 0
+                        if next_start < curr_end and overlap_ratio >= 0.33:
                             # Keep the longer sequence
                             if (next_end - next_start) > (curr_end - curr_start):
-                                log_fp.write(curr_line+'\n')
+                                log_fp.write(curr_line + f"\tKickedBy={extract_gff_info(next_line)}\n")
                                 removed_gff_tuples.add(extract_gff_info(curr_line))
                                 curr_start, curr_end, curr_line = next_start, next_end, next_line
                             else:
-                                log_fp.write(next_line+'\n')
+                                log_fp.write(next_line + f"\tKickedBy={extract_gff_info(curr_line)}\n")
                                 removed_gff_tuples.add(extract_gff_info(next_line))
                         else:
                             filtered_rows.append(curr_line)
