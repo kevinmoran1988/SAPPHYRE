@@ -248,9 +248,7 @@ def main(args):
                 elif script == "iterate":
                     if iteration_count > 1 and iteration_i != iteration_count - 1:
                         print("Executing: Iteration")
-                        start_script = "prepare"
-                        this_args.orthoset_input = "orthosets"
-                        
+                        start_script = "prepare"                        
                         if not iterate.main(this_args):
                             print("Error in Iterate.")
             
