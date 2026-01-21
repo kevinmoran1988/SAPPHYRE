@@ -9,6 +9,7 @@ from os import makedirs, path, system
 import re
 from shutil import rmtree
 import subprocess
+import csv
 from tempfile import NamedTemporaryFile
 
 from msgspec import json
@@ -52,7 +53,6 @@ def get_merge_header(hit):
     return "&&".join(map(str, nodes))
 
 def dump_hits_tsv(hits, out_fp):
-    import csv
     with open(out_fp, "w", newline="") as f:
         w = csv.writer(f, delimiter="\t")
         w.writerow(["node","gene","frame","score","evalue","parent","strand","chomp_start","chomp_end","qstart","qend","query"])
@@ -65,6 +65,45 @@ def dump_hits_tsv(hits, out_fp):
                 getattr(h, "qstart", None), getattr(h, "qend", None),
                 getattr(h, "query", None),
             ])
+
+def dump_recluster_tsv(
+    hits: list[Hit],
+    out_fp: str,
+    cluster_meta_by_id: dict[int, dict] | None = None,
+) -> None:
+    cluster_meta_by_id = cluster_meta_by_id or {}
+    with open(out_fp, "w", newline="") as f:
+        w = csv.writer(f, delimiter="\t")
+        w.writerow([
+            "node","raw_node","parent","strand","frame",
+            "chomp_start","chomp_end","qstart","qend",
+            "score","evalue","query","gene","normalized_gene",
+            "cluster_id","cluster_winning_norm","cluster_winning_gene",
+        ])
+        for h in hits:
+            if h is None:
+                continue
+            meta = cluster_meta_by_id.get(id(h), {})
+            w.writerow([
+                h.node,
+                getattr(h, "raw_node", None),
+                h.parent,
+                h.strand,
+                h.frame,
+                h.chomp_start,
+                h.chomp_end,
+                getattr(h, "qstart", None),
+                getattr(h, "qend", None),
+                h.score,
+                h.evalue,
+                getattr(h, "query", None),
+                h.gene,
+                normalize_gene_name(h.gene),
+                meta.get("cluster_id"),
+                meta.get("winning_norm"),
+                meta.get("winning_gene"),
+            ])
+
 
 def get_hmmresults(
     rocks_hits_db: RocksDB,
@@ -1258,7 +1297,14 @@ def main(args: Namespace):
 
     header_template = "{}|{}|{}|NODE_{}|{}|{}"
     if not args.skip_recluster:
+        if args.debug:
+            dump_recluster_tsv(all_hits, path.join(coords_path, "recluster_pre.tsv"))
+
         all_hits = cluster_correct_hits(all_hits, cluster_gap_bp=1500, change_log=global_change_log)
+
+        if args.debug:
+            dump_recluster_tsv(all_hits, path.join(coords_path, "recluster_post.tsv"))
+
 
         gene_to_hits = defaultdict(list)
         for hit in all_hits:
