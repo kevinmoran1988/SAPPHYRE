@@ -57,6 +57,8 @@ def dump_hits_tsv(hits, out_fp):
         w = csv.writer(f, delimiter="\t")
         w.writerow(["node","gene","frame","score","evalue","parent","strand","chomp_start","chomp_end","qstart","qend","query"])
         for h in hits:
+            if h is None:
+                continue
             w.writerow([
                 h.node, h.gene, h.frame, h.score, h.evalue,
                 h.parent, h.strand, h.chomp_start, h.chomp_end,
@@ -324,10 +326,16 @@ def update_hit_frame_and_header(hits: list[Hit], header_template: str, taxa_id: 
         hit.header = header_template.format(hit.gene, hit.query, taxa_id, get_merge_header(hit), hit.frame, 1)
 
 
-def filter_internal_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> list[Hit]:
+def filter_internal_overlaps(
+    hits: list[Hit],
+    minimum_bp_overlap: int = 1,
+    debug_log: list[str] | None = None,
+) -> list[Hit]:
     grouped = defaultdict(list)
     passthrough = []
     for hit in hits:
+        if hit is None:
+            continue
         if hit.chomp_start is None or hit.chomp_end is None:
             passthrough.append(hit)
             continue
@@ -342,12 +350,33 @@ def filter_internal_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> li
                 kept.append(hit)
                 continue
             last = kept[-1]
-            if get_overlap(last.chomp_start, last.chomp_end, hit.chomp_start, hit.chomp_end, minimum_bp_overlap) is None:
+            overlap = get_overlap(
+                last.chomp_start,
+                last.chomp_end,
+                hit.chomp_start,
+                hit.chomp_end,
+                minimum_bp_overlap,
+            )
+            if overlap is None:
                 kept.append(hit)
                 continue
+            overlap_bp = max(overlap[1] - overlap[0], 0)
+            score_diff = abs((hit.score or 0) - (last.score or 0))
             best = max((last, hit), key=hit_quality_tiebreak_key)
             if best is hit:
+                if debug_log is not None:
+                    debug_log.append(
+                        f"internal_overlap_kick\toverlap_bp={overlap_bp}\tscore_diff={score_diff}\t"
+                        f"keep={hit.node}|{hit.parent}|{hit.chomp_start}-{hit.chomp_end}|{hit.score}|{hit.evalue}\t"
+                        f"drop={last.node}|{last.parent}|{last.chomp_start}-{last.chomp_end}|{last.score}|{last.evalue}"
+                    )
                 kept[-1] = hit
+            elif debug_log is not None:
+                debug_log.append(
+                    f"internal_overlap_kick\toverlap_bp={overlap_bp}\tscore_diff={score_diff}\t"
+                    f"keep={last.node}|{last.parent}|{last.chomp_start}-{last.chomp_end}|{last.score}|{last.evalue}\t"
+                    f"drop={hit.node}|{hit.parent}|{hit.chomp_start}-{hit.chomp_end}|{hit.score}|{hit.evalue}"
+                )
         filtered.extend(kept)
     filtered.extend(passthrough)
     return filtered
@@ -357,6 +386,8 @@ def filter_multi_overlaps(hits: list[Hit], minimum_bp_overlap: int = 1) -> list[
     grouped = defaultdict(list)
     passthrough = []
     for hit in hits:
+        if hit is None:
+            continue
         if hit.chomp_start is None or hit.chomp_end is None:
             passthrough.append(hit)
             continue
@@ -1038,8 +1069,13 @@ class Reporter:
 
         if not self.disable_internal_overlap_filter:
             before = len(this_hits)
-            this_hits = filter_internal_overlaps(this_hits)
+            internal_overlap_log = [] if self.debug else None
+            this_hits = filter_internal_overlaps(this_hits, debug_log=internal_overlap_log)
             log_count_change(change_log, gene, "internal overlap filter", before, len(this_hits))
+            if internal_overlap_log:
+                log_path = path.join(self.debug_path, f"{gene}_internal_overlap.log")
+                with open(log_path, "w") as fp:
+                    fp.write("\n".join(internal_overlap_log))
         update_hit_frame_and_header(this_hits, header_template, self.taxa_id)
 
         # Refresh translation
@@ -1167,7 +1203,7 @@ def main(args: Namespace):
 
     makedirs(coords_path, exist_ok=True)
 
-    debug_path = path.join(taxa_path, "pairwise_debug")
+    debug_path = path.join(taxa_path, "internal_debug")
     if path.exists(debug_path):
         rmtree(debug_path)
     if args.debug:
@@ -1299,10 +1335,15 @@ def main(args: Namespace):
             before = len(hits)
             hits, merge_log = merge_hits(hits)
             log_count_change(global_change_log, gene, "merge_hits after recluster", before, len(hits))
-            if not args.disable_internal_overlap_filter:
-                before = len(hits)
-                hits = filter_internal_overlaps(hits)
-                log_count_change(global_change_log, gene, "internal overlap after recluster", before, len(hits))
+        if not args.disable_internal_overlap_filter:
+            before = len(hits)
+            internal_overlap_log = [] if args.debug else None
+            hits = filter_internal_overlaps(hits, debug_log=internal_overlap_log)
+            log_count_change(global_change_log, gene, "internal overlap after recluster", before, len(hits))
+            if internal_overlap_log:
+                log_path = path.join(coords_path, f"{gene}_internal_overlap_recluster.log")
+                with open(log_path, "w") as fp:
+                    fp.write("\n".join(internal_overlap_log))
             update_hit_frame_and_header(hits, header_template, taxa_id)
             translate_sequences(hits, args.table)
             for hit in hits:
