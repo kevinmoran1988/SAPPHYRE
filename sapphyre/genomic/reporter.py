@@ -456,9 +456,12 @@ def cluster_correct_hits(
         hit_to_genes[f"{hit.node}|{hit.frame}"].add(normalize_gene_name(hit.gene))
 
     hits_by_node = defaultdict(list)
+    raw_node_to_hits = defaultdict(list)
     wall_positions = defaultdict(lambda: {"+": [], "-": []})
     for hit in hits:
         hits_by_node[get_primary_node_int(hit)].append(hit)
+        for node in get_raw_nodes(hit):
+            raw_node_to_hits[node].append(hit)
         if hit.chomp_start is not None:
             wall_positions[hit.parent][hit.strand].append(hit.chomp_start)
 
@@ -633,19 +636,30 @@ def cluster_correct_hits(
         if winning_count < 2:
             continue
 
-        for hit in cluster:
-            if hit.evalue is not None and hit.evalue <= keep_threshold:
-                if winning_norm not in hit_to_genes[f"{hit.node}|{hit.frame}"]:
-                    continue
-            if hit.gene != winning_gene:
-                old_gene = hit.gene
-                old_query = hit.query
-                hit.gene = winning_gene
-                hit.query = winning_query
+        def apply_winner(target_hit: Hit) -> None:
+            if target_hit.evalue is not None and target_hit.evalue <= keep_threshold:
+                if (
+                    winning_norm not in hit_to_genes[f"{target_hit.node}|{target_hit.frame}"]
+                    and normalize_gene_name(target_hit.gene) != winning_norm
+                ):
+                    return
+            if target_hit.gene != winning_gene:
+                old_gene = target_hit.gene
+                old_query = target_hit.query
+                target_hit.gene = winning_gene
+                target_hit.query = winning_query
                 if change_log is not None:
                     change_log.append(
-                        f"cluster_correct_hits: {hit.node} {old_gene}->{winning_gene} ({old_query}->{winning_query})"
+                        f"cluster_correct_hits: {target_hit.node} {old_gene}->{winning_gene} ({old_query}->{winning_query})"
                     )
+
+        for hit in cluster:
+            apply_winner(hit)
+            for node in get_raw_nodes(hit):
+                for sibling in raw_node_to_hits.get(node, []):
+                    if sibling is hit:
+                        continue
+                    apply_winner(sibling)
 
     if cluster_meta_by_id is not None and raw_node_meta:
         for hit in hits:
