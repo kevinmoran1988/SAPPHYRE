@@ -253,27 +253,27 @@ def cull_columns(
         edge_masked = _mask_columns(seq, edge_columns)
         to_trim = set(edge_columns)
 
-        if not header.endswith(ref_suffix) and ref_seqs:
-            start, end = find_index_pair(edge_masked, "-")
-            left_trim_point = pick_final_block_start(
-                edge_masked,
-                ref_has_data=ref_has_data,
-                min_ref_supported_gap=min_ref_supported_gap,
-                anchor_run=anchor_run,
-                tail_max_data=tail_max_data,
-            )
-            right_trim_point = trim_sparse_tail_end(
-                edge_masked,
-                ref_has_data=ref_has_data,
-                start=left_trim_point,
-                min_ref_supported_gap=min_ref_supported_gap,
-                anchor_run=anchor_run,
-                tail_max_data=tail_max_data,
-            )
-            if left_trim_point is not None:
-                to_trim.update(range(start, left_trim_point))
-            if right_trim_point is not None:
-                to_trim.update(range(right_trim_point, end))
+        # if not header.endswith(ref_suffix) and ref_seqs:
+        #     start, end = find_index_pair(edge_masked, "-")
+        #     left_trim_point = pick_final_block_start(
+        #         edge_masked,
+        #         ref_has_data=ref_has_data,
+        #         min_ref_supported_gap=min_ref_supported_gap,
+        #         anchor_run=anchor_run,
+        #         tail_max_data=tail_max_data,
+        #     )
+        #     right_trim_point = trim_sparse_tail_end(
+        #         edge_masked,
+        #         ref_has_data=ref_has_data,
+        #         start=left_trim_point,
+        #         min_ref_supported_gap=min_ref_supported_gap,
+        #         anchor_run=anchor_run,
+        #         tail_max_data=tail_max_data,
+        #     )
+        #     if left_trim_point is not None:
+        #         to_trim.update(range(start, left_trim_point))
+        #     if right_trim_point is not None:
+        #         to_trim.update(range(right_trim_point, end))
 
         final_seq = _mask_columns(edge_masked, to_trim)
 
