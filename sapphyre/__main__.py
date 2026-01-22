@@ -725,6 +725,12 @@ def align_args(par, second_run_default=False, align_method_default="profile"):
         action="store_true",
         help="Overwrite existing files.",
     )
+    par.add_argument(
+        "--no-column-cull",
+        dest="disable_column_cull",
+        action="store_true",
+        help="Disable silent column culling in aligner output.",
+    )
 
 
 def align(args):
@@ -1426,6 +1432,12 @@ def subcmd_auto(subparsers):
         type=str,
         default=None,
         help="Overwrites the merge cluster log file with the specified path for all taxa.",
+    )
+    par.add_argument(
+        "--no-column-cull",
+        dest="disable_column_cull",
+        action="store_true",
+        help="Disable silent column culling in aligner output.",
     )
     par.add_argument(
         "-it",

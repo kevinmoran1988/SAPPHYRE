@@ -125,6 +125,9 @@ def main(args):
             if args.aligner_threads:
                 if 'aligner_threads' in this_args:
                     this_args['aligner_threads'] = args.aligner_threads
+            if args.disable_column_cull:
+                if 'disable_column_cull' in this_args:
+                    this_args['disable_column_cull'] = True
 
             if args.blacklist:
                 if 'blacklist' in this_args:

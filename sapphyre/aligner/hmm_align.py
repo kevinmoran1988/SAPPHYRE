@@ -2,6 +2,10 @@ import subprocess
 from tempfile import NamedTemporaryFile
 from ..utils.parsers import parse_fasta, write_fasta
 
+def clean_sequences(recs):
+    for header, sequence in recs:
+        yield header, sequence.replace(".", "-").upper()
+
 def align(
     sequences: list[tuple[str, str]],
     reference_sequences: list[tuple[str, str]],
@@ -26,4 +30,4 @@ def align(
             temp_candidates.name
         ])
         recs = list(parse_fasta(temp_result.name, True))
-    return recs, {}
+    return clean_sequences(recs)

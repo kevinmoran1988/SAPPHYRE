@@ -31,6 +31,7 @@ class Aligner:
         compress,
         verbose,
         table,
+        disable_column_cull,
         ):
         self.aa_path = aa_path
         self.nt_path = nt_path
@@ -51,6 +52,7 @@ class Aligner:
         self.tmpdir = tmpdir
         self.verbose = verbose
         self.table = table
+        self.disable_column_cull = disable_column_cull
 
     def calculate_threads(self, gene):
         """
@@ -126,10 +128,11 @@ class Aligner:
         result_path = aa_output_path.format(gene)
         nt_cull_map = {}
         gff_cull_map = {}
-        if self.is_genome:
+        if self.is_genome and not self.disable_column_cull:
             culled_records, nt_cull_map, gff_cull_map = column_cull.cull_columns(references + output)
             write_fasta(aa_output_path.format(gene), culled_records, self.compress)
         else:
+            culled_records = references + output
             write_fasta(aa_output_path.format(gene), references + output, self.compress)
 
         nt_path = nt_source_path.format(gene)
@@ -137,7 +140,7 @@ class Aligner:
             nt_path += ".gz"
         nt_out = nt_output_path.format(gene)
         nt_path_for_codon = nt_path
-        if self.is_genome:
+        if self.is_genome and not self.disable_column_cull:
             kept_headers = {header for header, _ in culled_records}
             needs_filtered_nt = nt_cull_map or (len(culled_records) != len(references + output))
         else:
@@ -164,7 +167,7 @@ class Aligner:
 
         codon_map_nt.align_nt(result_path, nt_path_for_codon, nt_out, self.table, self.verbose, self.compress)
 
-        if not self.is_genome:
+        if not self.is_genome or self.disable_column_cull:
             return True, {}
 
         gff_culls = {}
@@ -295,7 +298,7 @@ class Aligner:
                 target_dict,
             )
         elif self.candidate_align_method == "hmmalign":
-            aligned_sequences, _ = hmm_align.align(
+            aligned_sequences = hmm_align.align(
                 candidates,
                 reference_alignment,
                 self.tmpdir,
@@ -392,6 +395,7 @@ def main(args, is_genome, is_second_run):
         compress=args.compress,
         verbose=args.verbose,
         table=args.table,
+        disable_column_cull=args.disable_column_cull,
     )
 
     genes = [
