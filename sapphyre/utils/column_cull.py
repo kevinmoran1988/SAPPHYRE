@@ -18,6 +18,12 @@ def _mask_columns(seq, columns):
     return "".join(seq_list)
 
 
+def _delete_columns(seq, columns):
+    if not columns:
+        return seq
+    return "".join(c for i, c in enumerate(seq) if i not in columns)
+
+
 def _scan_gap_run(seq: str, ref_has_data: list, i: int) -> tuple:
     n = len(seq)
     j = i
@@ -39,8 +45,12 @@ def pick_final_block_start(
     min_ref_supported_gap: int,
     anchor_run: int,
     tail_max_data: int,
+    max_gap_search: int | None = None,
 ) -> int:
     n = len(seq)
+    scan_limit = n
+    if max_gap_search is not None:
+        scan_limit = max(0, min(n, max_gap_search))
     block_start = 0
     total_res = 0
     contig = 0
@@ -52,6 +62,8 @@ def pick_final_block_start(
 
     i = 0
     while i < n:
+        if i >= scan_limit:
+            break
         c = seq[i]
         if c == "-":
             contig = 0
@@ -77,6 +89,15 @@ def pick_final_block_start(
         if contig > best_contig:
             best_contig = contig
         i += 1
+
+    if i >= scan_limit and total_res > 0:
+        if total_res > best_nonempty_res:
+            best_nonempty_res = total_res
+            best_nonempty_start = block_start
+        if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
+            if total_res > best_real_res:
+                best_real_res = total_res
+                best_real_start = block_start
 
     if total_res > 0:
         if total_res > best_nonempty_res:
@@ -203,7 +224,8 @@ def cull_columns(
     normalized = _normalize_records(records)
     normalized_original = normalized
     orig_seq_map = {header: seq for header, seq in normalized_original}
-    aln_len = len(normalized[0][1])
+    orig_aln_len = len(normalized[0][1])
+    aln_len = orig_aln_len
     if any(len(seq) != aln_len for _, seq in normalized):
         raise SystemExit("ERROR: alignment records not the same length")
 
@@ -221,6 +243,8 @@ def cull_columns(
             for header, seq in normalized
         ]
         aln_len = len(normalized[0][1])
+
+    current_to_orig = orig_index_map if orig_index_map is not None else list(range(aln_len))
 
     ref_seqs = [seq for header, seq in normalized if header.endswith(ref_suffix)]
     edge_columns = set()
@@ -245,7 +269,8 @@ def cull_columns(
         ref_gap_percent.get(i, 1.0) < max_allowed_gaps_in_ref for i in range(aln_len)
     ]
 
-    trimmed_records = []
+    masked_records = []
+    trim_sets = {}
     nt_trim_map = {}
     gff_trim_map = {}
 
@@ -255,12 +280,16 @@ def cull_columns(
 
         if not header.endswith(ref_suffix) and ref_seqs:
             start, end = find_index_pair(edge_masked, "-")
+            effective_len = max(0, end - start)
+            limit_len = min(int(effective_len * 0.15), 40)
+            max_gap_search = min(len(edge_masked), start + limit_len)
             left_trim_point = pick_final_block_start(
                 edge_masked,
                 ref_has_data=ref_has_data,
                 min_ref_supported_gap=min_ref_supported_gap,
                 anchor_run=anchor_run,
                 tail_max_data=tail_max_data,
+                max_gap_search=max_gap_search,
             )
             right_trim_point = trim_sparse_tail_end(
                 edge_masked,
@@ -275,25 +304,45 @@ def cull_columns(
             if right_trim_point is not None:
                 to_trim.update(range(right_trim_point, end))
 
-        final_seq = _mask_columns(edge_masked, to_trim)
+        masked_seq = _mask_columns(edge_masked, to_trim)
 
         if not header.endswith(ref_suffix) and min_seq_len:
-            if (len(final_seq) - final_seq.count("-")) < min_seq_len:
+            if (len(masked_seq) - masked_seq.count("-")) < min_seq_len:
                 continue
 
-        trimmed_records.append((header, final_seq))
+        masked_records.append((header, masked_seq))
+        trim_sets[header] = set(to_trim)
 
+    if not masked_records:
+        return [], {}, {}
+
+    global_empty_columns = set()
+    masked_len = len(masked_records[0][1])
+    for i in range(masked_len):
+        if all(seq[i] == "-" for _, seq in masked_records):
+            global_empty_columns.add(i)
+
+    trimmed_records = []
+    for header, seq in masked_records:
+        trimmed_records.append((header, _delete_columns(seq, global_empty_columns)))
+
+    global_empty_original = set()
+    if global_empty_columns:
+        global_empty_original.update(
+            current_to_orig[i] for i in global_empty_columns if i < len(current_to_orig)
+        )
+
+    for header, seq in masked_records:
         if header.endswith(ref_suffix):
             continue
 
+        to_trim = trim_sets.get(header, set())
         to_trim_original = set()
-        if orig_index_map is not None:
-            to_trim_original.update(orig_index_map[i] for i in to_trim if i < len(orig_index_map))
-        else:
-            to_trim_original.update(to_trim)
+        to_trim_original.update(current_to_orig[i] for i in to_trim if i < len(current_to_orig))
 
         removed_original = set(gap_cull_columns)
         removed_original.update(to_trim_original)
+        removed_original.update(global_empty_original)
 
         drops = _codon_drops_from_mask(orig_seq_map.get(header, seq), removed_original)
         if drops:
