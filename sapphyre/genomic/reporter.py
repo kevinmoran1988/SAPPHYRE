@@ -1,4 +1,5 @@
 from argparse import Namespace
+import bisect
 from collections import Counter, defaultdict, namedtuple
 from decimal import Decimal
 from itertools import combinations, groupby, product
@@ -78,11 +79,17 @@ def dump_recluster_tsv(
             "node","raw_node","parent","strand","frame",
             "chomp_start","chomp_end","qstart","qend",
             "score","evalue","query","gene","normalized_gene",
-            "cluster_id","cluster_winning_norm","cluster_winning_gene",
+            "cluster_id","cluster_uid","cluster_winning_norm","cluster_winning_gene",
         ])
-        for h in hits:
-            if h is None:
-                continue
+        sorted_hits = sorted(
+            (h for h in hits if h is not None),
+            key=lambda h: (
+                str(h.parent),
+                h.chomp_start if h.chomp_start is not None else float("inf"),
+                node_sort_key(h.node),
+            ),
+        )
+        for h in sorted_hits:
             meta = cluster_meta_by_id.get(id(h), {})
             w.writerow([
                 h.node,
@@ -100,6 +107,7 @@ def dump_recluster_tsv(
                 h.gene,
                 normalize_gene_name(h.gene),
                 meta.get("cluster_id"),
+                meta.get("cluster_uid"),
                 meta.get("winning_norm"),
                 meta.get("winning_gene"),
             ])
@@ -436,6 +444,7 @@ def cluster_correct_hits(
     cluster_max_distance: int = 100,
     cluster_gap_bp: int | None = None,
     change_log: list[str] | None = None,
+    cluster_meta_by_id: dict[int, dict] | None = None,
 ) -> list[Hit]:
     if not hits:
         return hits
@@ -447,8 +456,15 @@ def cluster_correct_hits(
         hit_to_genes[f"{hit.node}|{hit.frame}"].add(normalize_gene_name(hit.gene))
 
     hits_by_node = defaultdict(list)
+    wall_positions = defaultdict(lambda: {"+": [], "-": []})
     for hit in hits:
         hits_by_node[get_primary_node_int(hit)].append(hit)
+        if hit.chomp_start is not None:
+            wall_positions[hit.parent][hit.strand].append(hit.chomp_start)
+
+    for parent in wall_positions:
+        for strand in wall_positions[parent]:
+            wall_positions[parent][strand].sort()
 
     target_clusters = []
     for node_hits in hits_by_node.values():
@@ -482,6 +498,16 @@ def cluster_correct_hits(
     current_parent = None
     current_strand = None
 
+    def _has_wall_between(walls, left, right) -> bool:
+        if not walls:
+            return False
+        if left is None or right is None:
+            return False
+        if left >= right:
+            left, right = right, left
+        i = bisect.bisect_right(walls, left)
+        return i < len(walls) and walls[i] < right
+
     gap_limit = cluster_max_distance
     if cluster_gap_bp is not None:
         gap_limit = max(cluster_max_distance, cluster_gap_bp)
@@ -506,6 +532,17 @@ def cluster_correct_hits(
             current_direction = "reverse" if sign == -1 else "forward"
             current_parent = hit.parent
             current_strand = hit.strand
+            cluster_nodes = {get_primary_node_int(hit)}
+            continue
+
+        opposite = "-" if current_strand == "+" else "+"
+        walls = wall_positions.get(current_parent, {}).get(opposite, [])
+        if _has_wall_between(walls, last_cluster_from, hit.chomp_start):
+            clusters.append(current_cluster)
+            current_cluster = [hit]
+            last_cluster_from = hit.chomp_start
+            last_cluster_to = hit.chomp_end
+            current_direction = "reverse" if sign == -1 else "forward"
             cluster_nodes = {get_primary_node_int(hit)}
             continue
 
@@ -551,7 +588,8 @@ def cluster_correct_hits(
         clusters.append(current_cluster)
 
     keep_threshold = Decimal("0.1") ** Decimal(10)
-    for cluster in clusters:
+    raw_node_meta = {} if cluster_meta_by_id is not None else None
+    for cluster_id, cluster in enumerate(clusters, 1):
         if not cluster:
             continue
         score_by_norm = defaultdict(float)
@@ -563,8 +601,6 @@ def cluster_correct_hits(
 
         winning_norm = max(score_by_norm, key=score_by_norm.get)
         winning_count = sum(1 for hit in cluster if normalize_gene_name(hit.gene) == winning_norm)
-        if winning_count < 2:
-            continue
 
         candidates = [gene for gene in score_by_gene if normalize_gene_name(gene) == winning_norm]
         winning_gene = max(candidates, key=lambda gene: (score_by_gene[gene], gene))
@@ -576,6 +612,26 @@ def cluster_correct_hits(
             winning_query = pick_most_common_value(
                 [hit.query for hit in cluster if normalize_gene_name(hit.gene) == winning_norm]
             )
+
+        if cluster_meta_by_id is not None:
+            cluster_uid = f"{cluster_id}|{cluster[0].parent}|{cluster[0].strand}"
+            for hit in cluster:
+                cluster_meta_by_id[id(hit)] = {
+                    "cluster_id": cluster_id,
+                    "cluster_uid": cluster_uid,
+                    "winning_norm": winning_norm,
+                    "winning_gene": winning_gene,
+                }
+                for node in get_raw_nodes(hit):
+                    raw_node_meta[(hit.parent, hit.strand, node)] = {
+                        "cluster_id": cluster_id,
+                        "cluster_uid": cluster_uid,
+                        "winning_norm": winning_norm,
+                        "winning_gene": winning_gene,
+                    }
+
+        if winning_count < 2:
+            continue
 
         for hit in cluster:
             if hit.evalue is not None and hit.evalue <= keep_threshold:
@@ -590,6 +646,16 @@ def cluster_correct_hits(
                     change_log.append(
                         f"cluster_correct_hits: {hit.node} {old_gene}->{winning_gene} ({old_query}->{winning_query})"
                     )
+
+    if cluster_meta_by_id is not None and raw_node_meta:
+        for hit in hits:
+            if id(hit) in cluster_meta_by_id:
+                continue
+            for node in get_raw_nodes(hit):
+                meta = raw_node_meta.get((hit.parent, hit.strand, node))
+                if meta:
+                    cluster_meta_by_id[id(hit)] = meta
+                    break
 
     return hits
 
@@ -1300,10 +1366,20 @@ def main(args: Namespace):
         if args.debug:
             dump_recluster_tsv(all_hits, path.join(coords_path, "recluster_pre.tsv"))
 
-        all_hits = cluster_correct_hits(all_hits, cluster_gap_bp=1500, change_log=global_change_log)
+        cluster_meta_by_id = {} if args.debug else None
+        all_hits = cluster_correct_hits(
+            all_hits,
+            cluster_gap_bp=1500,
+            change_log=global_change_log,
+            cluster_meta_by_id=cluster_meta_by_id,
+        )
 
         if args.debug:
-            dump_recluster_tsv(all_hits, path.join(coords_path, "recluster_post.tsv"))
+            dump_recluster_tsv(
+                all_hits,
+                path.join(coords_path, "recluster_post.tsv"),
+                cluster_meta_by_id=cluster_meta_by_id,
+            )
 
 
         gene_to_hits = defaultdict(list)
