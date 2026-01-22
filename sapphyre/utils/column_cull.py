@@ -215,6 +215,7 @@ def cull_columns(
     anchor_run: int = 12,
     tail_max_data: int = 25,
     include_edge: bool = True,
+    edge_ref_data_fraction: float = 0.5,
     min_seq_len: int = 15,
     gap_cull_threshold: float = 1.0,
 ):
@@ -249,12 +250,23 @@ def cull_columns(
     ref_seqs = [seq for header, seq in normalized if header.endswith(ref_suffix)]
     edge_columns = set()
     if include_edge and ref_seqs:
+        # Trim alignment columns on both ends until at least a given fraction
+        # of reference sequences have non-gap data in the column.
+        # Example: edge_ref_data_fraction=0.5 means stop trimming once >=50% of refs are not "-".
         left = 0
-        while left < aln_len and all(s[left] == "-" for s in ref_seqs):
+        while left < aln_len:
+            non_gap = sum(1 for s in ref_seqs if s[left] != "-")
+            if (non_gap / len(ref_seqs)) >= edge_ref_data_fraction:
+                break
             left += 1
+
         right = aln_len - 1
-        while right >= 0 and all(s[right] == "-" for s in ref_seqs):
+        while right >= 0:
+            non_gap = sum(1 for s in ref_seqs if s[right] != "-")
+            if (non_gap / len(ref_seqs)) >= edge_ref_data_fraction:
+                break
             right -= 1
+
         if left <= right:
             edge_columns.update(range(0, left))
             edge_columns.update(range(right + 1, aln_len))
