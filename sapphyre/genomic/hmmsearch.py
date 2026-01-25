@@ -1,5 +1,4 @@
 from decimal import Decimal
-import re
 from time import time
 import math
 import uuid
@@ -22,15 +21,8 @@ from ..utils.directional_cluster import determine_direction
 from .diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
 
-class SubHit(Struct):
-    node: int
-    gene: str
-    chomp_start: int
-    chomp_end: int
-    uid: str
-    score: float
-
 class Cluster(Struct):
+    """Container for clustered hits and their inferred direction."""
     hits: list[Hit]
     direction: str
     sign: int
@@ -55,6 +47,7 @@ def add_new_result(
     hmm_log_template,
     debug,
 ):
+    """Convert HMM results into HmmHit records and append them to output."""
     node, frame = query.split("|")
     id = int(node)
 
@@ -128,6 +121,7 @@ def add_new_result(
             end *= 3
 
             if map_full_sequence:
+                # Use full sequence for frame/coordinate remap when requested.
                 sequence = nt_sequences[query]
                 if len(sequence) % 3 != 0:
                     sequence += ("N" * (3 - len(sequence) % 3))
@@ -181,6 +175,7 @@ def add_new_result(
         end *= 3
 
         if map_full_sequence:
+            # Preserve full sequence for mapping when requested.
             sequence = nt_sequences[query]
             if len(sequence) % 3 != 0:
                 sequence += ("N" * (3 - len(sequence) % 3))
@@ -217,7 +212,9 @@ def add_new_result(
 
 
 def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f, hit_to_genes):
+    """Resolve a cluster into a dominant gene, track viable ranges, and log discrepancies."""
     hits = cluster.hits
+    # Select the most likely gene based on cumulative score across hits.
     genes_present = {hit.gene: 0 for hit in hits}
     for hit in hits:
         genes_present[hit.gene] += hit.score
@@ -244,6 +241,7 @@ def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f, hit_to_gene
     keep_set = set()
     keep_threshold = Decimal("0.1") ** Decimal(10)
     for hit in hits:
+        # Preserve ultra-significant hits even if they disagree with the cluster gene.
         if hit.evalue <= keep_threshold and most_common_gene not in hit_to_genes[f"{hit.node}|{hit.frame}"]:
             keep_set.add(hit.uid)
             viable_targets[f"{hit.node}|{hit.frame}"] = idx, hit.gene, hit.query
@@ -269,58 +267,8 @@ def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f, hit_to_gene
 
 
 
-def gff_overlap_filter(hits, debug):
-    hits.sort(key=lambda hit: hit.node)
-
-    OVERLAP_PERCENT = 0.33
-
-    log = []
-    kicked_indices = set()
-    kicked_uids = set()
-    for i in range(len(hits) - 1):
-        if i in kicked_indices:
-            continue
-        hit_a = hits[i]
-        for j in range(i + 1, len(hits)):
-            if j in kicked_indices:
-                continue
-            hit_b = hits[j]
-
-            if hit_a.node == hit_b.node:
-                continue
-
-            distance = abs(hit_a.node - hit_b.node)
-            if distance > 1:
-                break
-
-            if hit_a.gene == hit_b.gene:
-                continue
-
-            hit_a_start = hit_a.chomp_start
-            hit_a_end = hit_a.chomp_end
-            hit_b_start = hit_b.chomp_start
-            hit_b_end = hit_b.chomp_end
-
-            amount_of_overlap = get_overlap_amount(
-                hit_a_start,
-                hit_a_end,
-                hit_b_start,
-                hit_b_end,
-            )
-            percentage_of_overlap = amount_of_overlap / min(hit_a_end - hit_a_start, hit_b_end - hit_b_start)
-
-            if percentage_of_overlap >= OVERLAP_PERCENT:
-                kicked_indices.add(j)
-                kicked_uids.add(hit_b.uid)
-                if debug:
-                    log.append(f"{hit_b.gene},{hit_b.node},{hit_b.score},{hit_a_start},{hit_a_end},Kicked By,{hit_a.gene},{hit_a.node},{hit_a.score},{hit_b_start},{hit_b_end}")
-            else:
-                break
-    return kicked_uids, len(kicked_uids), log
-
-
-
 def shift(frame, by):
+    """Shift a reading frame by 1 or 2, preserving strand sign."""
     coeff = 1
     if frame <= 0:
         coeff = -1
@@ -337,6 +285,7 @@ def shift(frame, by):
 
 def shift_targets(query_template, nodes_in_gene, cluster_full, fallback, unaligned_sequences,
                  nt_sequences, parents, children, required_frames, this_seqs, bio_revcomp):
+    """Populate per-frame sequences and child mappings for HMM search."""
     for node in nodes_in_gene:
         parent_seq = this_seqs.get(node)
         if isinstance(parent_seq, bytes):
@@ -351,7 +300,7 @@ def shift_targets(query_template, nodes_in_gene, cluster_full, fallback, unalign
 
         unaligned_sequences.append((node, parent_seq))
 
-        # Pre-fetch fallback hit if it exists (only true for hit-derived nodes)
+        # Pre-fetch fallback hit if it exists (only true for hit-derived nodes).
         fb = fallback.get(node)
 
         if "+" in strands_present:
@@ -398,6 +347,7 @@ def shift_targets(query_template, nodes_in_gene, cluster_full, fallback, unalign
 
 
 def add_full_cluster_search(clusters, edge_margin, source_clusters, cluster_full, nodes_in_gene, cluster_dict):
+    """Expand a cluster's edge margin and include any nodes in the search range."""
     for cluster in clusters:
         for i in range(cluster[0][0] - edge_margin, cluster[0][1] + edge_margin + 1):
             header = i
@@ -415,6 +365,7 @@ def add_full_cluster_search(clusters, edge_margin, source_clusters, cluster_full
 
 class Hmmsearch:
     def __init__(self, source_seqs, map_full_sequence, hmm_output_folder, aln_ref_location, overwrite, debug, verbose, evalue_threshold, cluster_max_distance, edge_margin, force, exhaustive=True):
+        """Initialize a search runner with configuration and dependencies."""
         self.source_seqs = source_seqs
         self.map_full_sequence = map_full_sequence
         self.hmm_output_folder = hmm_output_folder
@@ -431,6 +382,7 @@ class Hmmsearch:
         self.exhaustive = exhaustive
 
     def search_jobs(self, index):
+        """Worker loop for multiprocessing to consume jobs and emit results."""
         warnings.filterwarnings("ignore", category=BiopythonWarning)
         start = time()
         while True:
@@ -444,17 +396,16 @@ class Hmmsearch:
         return index, (end - start)
 
     def search(self, gene, raw_hits):
+        """Run hmmsearch for one gene and return processed HmmHit results."""
         diamond_hits = json.decode(raw_hits, type=list[Hit])
         printv(f"Processing: {gene}", self.verbose, 2)
         aligned_sequences = []
         this_hmm_output = path.join(self.hmm_output_folder, f"{gene}.hmmout")
 
 
-        hits_have_frames_already = defaultdict(set)
         diamond_ids = []
         for hit in diamond_hits:
             diamond_ids.append((hit.node, hit.frame))
-            hits_have_frames_already[hit.node].add(hit.frame)
 
         diamond_ids.sort()
         clusters = []
@@ -469,6 +420,7 @@ class Hmmsearch:
                 strand = "+" if frame > 0 else "-"
                 strands_present.add(strand)
             else:
+                # Group nearby hits into candidate clusters.
                 if child_index - current_index <= self.cluster_max_distance:
                     current_cluster.append(child_index)
                     current_index = child_index
@@ -525,20 +477,20 @@ class Hmmsearch:
             if clusters:
                 add_full_cluster_search(clusters, self.edge_margin, source_clusters, cluster_full, nodes_in_gene, cluster_dict)
 
+        # Pick the best (lowest e-value) query per cluster range.
         cluster_queries = {k : min(v, key=lambda x: x[1])[0] for k, v in cluster_queries.items()}
 
         shift_targets(query_template, nodes_in_gene, cluster_full, fallback, unaligned_sequences, nt_sequences, parents, children, required_frames, self.source_seqs, bio_revcomp)
-        del hits_have_frames_already
         aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa")
         if not path.exists(aln_file):
             aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa.gz")
         output = []
-        new_outs = []
         parents_done = set()
         passed_ids = set()
         hmm_log = []
         hmm_log_template = "{},{},{},{}"
         queries = None
+        # Reuse prior hmmsearch results when possible.
         if self.debug <= 2 and not self.overwrite and (path.exists(this_hmm_output+".gz") or path.exists(this_hmm_output)):
             queries = get_results(this_hmm_output)
 
@@ -555,6 +507,7 @@ class Hmmsearch:
                         frame = -frame
                     node = int(header.split(" ", 1)[0])
                     if frame in required_frames[node]:
+                        # Preserve the correct reading frame after translation.
                         frame = int(header[header.find("slate(")+6]) * frame
                         query = query_template.format(node, frame)
                         aligned_sequences.append((query, seq))
@@ -595,6 +548,7 @@ class Hmmsearch:
         diamond_kicks = []
         for hit in diamond_hits:
             if not query_template.format(hit.node, hit.frame) in parents_done:
+                # Rescue diamond hits when nearby HMM hits suggest a valid region.
                 if self.force or (hit.evalue > 0 and math.floor(math.log10(abs(hit.evalue))) <= -self.evalue_threshold):
                     this_id = hit.node
                     has_neighbour = False
@@ -632,15 +586,23 @@ class Hmmsearch:
 
         cluster_to_genes_recovered = {k: list(v)[0] for k, v in cluster_to_genes_recovered.items() if len(v) == 1}
 
-        return gene, output, cluster_to_genes_recovered, new_outs, hmm_log, diamond_kicks
+        return gene, output, cluster_to_genes_recovered, hmm_log, diamond_kicks
 
 
 
 def main(args):
+    """Entry point for HMM-based hit refinement and clustering."""
     input_folder = args.INPUT
 
     printv(f"Processing {input_folder}", args.verbose, 1)
-    hits_db = RocksDB(path.join(input_folder, "rocksdb", "hits"))
+    hits_db_path = path.join(input_folder, "rocksdb", "hits")
+    
+    if not path.exists(hits_db_path):
+        printv("Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.", args.verbose, 0)
+        raise FileNotFoundError(hits_db_path)
+    
+    hits_db = RocksDB(hits_db_path)
+    
     tk = TimeKeeper(KeeperMode.DIRECT)
     diamond_genes, transcripts_mapped_to = get_diamondhits(
         hits_db
@@ -651,14 +613,13 @@ def main(args):
 
     transcripts_mapped_to.reverse()
 
-    seq_source = None
-    temp_source_file = None
     seq_db = RocksDB(path.join(input_folder, "rocksdb", "sequences", "nt"), read_only=True)
     map_full_sequence = args.map_full_sequence
     seq_source = get_node_to_seq(seq_db)
 
     hmm_output_folder = path.join(input_folder, "hmmsearch")
 
+    # Reset HMM outputs when forcing overwrite or deep debug output.
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):
         rmtree(hmm_output_folder, ignore_errors=True)
     if not path.exists(hmm_output_folder):
@@ -704,7 +665,6 @@ def main(args):
 
     printv("Running miniscule score filter", args.verbose, 1)
 
-    log = ["Gene,Node,Frame"]
     klog = ["Gene,Node,Frame"]
     kick_log = ["Gene,Node,Frame"]
     multi_causing_log = ["Gene,Node,Frame,Evalue,Master Gene"]
@@ -719,7 +679,7 @@ def main(args):
     if raw_data:
         original_coords = json.decode(raw_data, type = dict[str, tuple[str, int, int, int, int]])
 
-    for gene, hits, clusters_to_genes, logs, klogs, dkicks in all_hits:
+    for gene, hits, clusters_to_genes, klogs, dkicks in all_hits:
         if not gene:
             continue
 
@@ -745,7 +705,6 @@ def main(args):
             gene_based_results[gene].append(hit)
             header_based_results[hit.node].append(hit)
 
-        log.extend(logs)
         klog.extend(klogs)
         kick_log.extend(dkicks)
 
@@ -791,7 +750,7 @@ def main(args):
     if not args.skip_recluster:
         cluster_id = 0
         current_cluster = None
-        target_clusters.sort(key=lambda x: (x.node, x.chomp_start, -x.score, hit.evalue))
+        target_clusters.sort(key=lambda x: (x.node, x.chomp_start, -x.score, x.evalue))
 
         for hit in target_clusters:
             sign = hit.frame // abs(hit.frame)
@@ -864,6 +823,7 @@ def main(args):
             correct_hmmhit_added = False
             for hit in hits:
                 if hit.hmm_start is None:
+                    # Rescue-only hits must be consistent with cluster viability.
                     if args.force_rescue:
                         new_out.append(hit)
                         continue
@@ -892,6 +852,7 @@ def main(args):
                                     assignment_debug.write(f"Removed {hit.gene}|{hit.node}|{hit.frame} in {hit.gene} as {correct_gene} is the correct gene for this cluster\n")
                                 cluster_corrections += 1
                         elif not correct_hmmhit_added:
+                            # Insert an inferred hit for the correct gene if absent.
                             new_hit = HmmHit(node=hit.node, score=hit.score, frame=hit.frame, evalue=hit.evalue, qstart=hit.qstart, qend=hit.qend, chomp_start=hit.chomp_start, chomp_end=hit.chomp_end, hmm_start=None, hmm_end=None, gene=correct_gene, query=cluster_query, uid=uuid.uuid4().hex, seq=hit.seq, parent=hit.parent, raw_node=hit.raw_node, strand=hit.strand)
                             new_out.append(new_hit)
                             correct_hmmhit_added = True
@@ -902,31 +863,7 @@ def main(args):
                         new_out.append(hit) # Let multi deal with it
             header_based_results[header] = new_out
 
-    parent_based_reuslts = defaultdict(list)
-    for hits in header_based_results.values():
-        for hit in hits:
-            parent_based_reuslts[hit.parent].append(hit)
-
-    gff_filter_args = []
-    for parent, hits in parent_based_reuslts.items():
-        if len(hits) > 1:
-            sub_hits = [SubHit(hit.node, hit.gene, hit.chomp_start, hit.chomp_end, hit.uid, hit.score) for hit in hits]
-            gff_filter_args.append((sub_hits, args.debug))
-    # if args.processes <= 1:
-    #     result = []
-    #     for hits, debug in gff_filter_args:
-    #         result.append(gff_overlap_filter(hits, debug))
-    # else:
-    #     with Pool(args.processes) as p:
-    #         result = p.starmap(gff_overlap_filter, gff_filter_args)
-
     gff_kicked_uids = set()
-    # for kicked_hits, kicked_count, this_log in result:
-    #     if kicked_count:
-    #         gff_kicks += kicked_count
-    #         gff_kicked_uids.update(kicked_hits)
-    #     if args.debug:
-    #         gff_log.extend(this_log)
 
     gene_based_results = defaultdict(list)
     for hits in header_based_results.values():
@@ -940,37 +877,7 @@ def main(args):
     mlog = ["Gene,Node,Score,Start,End,Reason,Master Gene,Header,Score,Start,End"]
     mkicks = 0
 
-    multi_filter_args = []
-    is_iterate = args.orthoset_input == "iterate"
-
-    for hits in header_based_results.values():
-        genes_present = {hit.gene for hit in hits}
-
-        if len(genes_present) > 1:
-            multi_filter_args.append((hits, args.debug, genes_present, global_cluster_genes, is_iterate))
-
-
     del header_based_results
-    # if args.processes <= 1:
-    #     result = []
-    #     for hits, debug, genes_present, cgenes, this_is_iterate in multi_filter_args: #TODO remove constants and make module
-    #         result.append(miniscule_multi_filter(hits, debug, genes_present, cgenes, this_is_iterate))
-    # else:
-    #     with Pool(args.processes) as p:
-    #         result = p.starmap(miniscule_multi_filter, multi_filter_args)
-
-    global_kicked_uids = set()
-    global_genes_affected = set()
-    # for kicked_uids, genes_affected, kicked_count, this_log, edge_log in result:
-    #     mlog.extend(this_log)
-    #     multi_causing_log.extend(edge_log)
-    #     if kicked_count:
-    #         mkicks += kicked_count
-    #         global_genes_affected.update(genes_affected)
-    #         global_kicked_uids.update(kicked_uids)
-
-    for gene in global_genes_affected:
-        gene_based_results[gene] = [hit for hit in gene_based_results[gene] if hit.uid not in global_kicked_uids]
 
     if args.debug:
         printv(f"Kicked {mkicks} hits due to multi-filter. Kicked {gff_kicks} due to multi overlapping chomp coords. Corrected {cluster_corrections} hits during global cluster check", args.verbose, 1)
@@ -981,7 +888,6 @@ def main(args):
     for gene, hits in gene_based_results.items():
         hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
 
-    del temp_source_file
     hits_db.flush()
     del hits_db
     if args.debug:

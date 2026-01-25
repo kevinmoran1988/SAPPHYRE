@@ -50,8 +50,7 @@ def group_balanced_mix(clusters, target=200):
     return groups
 
 def iterate(folder, args):
-    #TODO Make all printv
-    print("Processing:", folder)
+    printv(f"Processing: {folder}", args.verbose, 0)
     # Extract and score existing
     output_folder = os.path.join(folder, "iterate")
     os.makedirs(output_folder, exist_ok=True)
@@ -74,9 +73,9 @@ def iterate(folder, args):
     diamond_cluster_path = os.path.join(output_folder, "diamond_cluster.csv")
     
     if not os.path.exists(merge_cluster_expected):
-        print("WARNING: Can't find merge cluster was looking at",merge_cluster_expected)
+        printv(f"WARNING: Can't find merge cluster was looking at {merge_cluster_expected}", args.verbose, 0)
     
-    print("Extracting Clusters...")
+    printv("Extracting Clusters...", args.verbose, 1)
     
     with open(merge_cluster_expected) as csv:
         clusters = defaultdict(dict)
@@ -98,13 +97,13 @@ def iterate(folder, args):
               
     out = defaultdict(list)
     seq_groups = defaultdict(list)
-    print("Generating HMM Scores...")
+    printv("Generating HMM Scores...", args.verbose, 1)
     with NamedTemporaryFile() as temp_to_diamond, NamedTemporaryFile() as temp_db_path, open(temp_to_diamond.name, "w") as temp_fp:
         for gene, cluster_sets in clusters.items():
             gene_name = gene.split(".")[0]
             expected_merge_gene = os.path.join(folder, "merge", "aa", gene)
             if not os.path.exists(expected_merge_gene):
-                print("Skipping",gene)
+                printv(f"Skipping {gene}", args.verbose, 1)
                 continue
             
             if gene.endswith(".gz"):
@@ -217,7 +216,7 @@ def iterate(folder, args):
                         seq_groups[group_name].append((header, seq, rank))
                 
                 
-    print("Grabbing existing orthoset")
+    printv("Grabbing existing orthoset", args.verbose, 1)
     # Rename and temp ref
     # # Copy folder to iteration 1
     this_index = 1
@@ -225,11 +224,11 @@ def iterate(folder, args):
         if item.startswith("iteration") and os.path.exists(os.path.join(folder, item, "iterate", args.orthoset)):
             this_index = max(int(item.lstrip("iteration")) + 1, this_index)
     
-    print("Creating iteration",this_index)
+    printv(f"Creating iteration {this_index}", args.verbose, 1)
     orthoset_raw_path = os.path.join("orthosets", args.orthoset, "raw")
     
     if not os.path.exists(orthoset_raw_path):
-        print(f"WARNING: Orthoset input not found looked at: {orthoset_raw_path}")
+        printv(f"WARNING: Orthoset input not found looked at: {orthoset_raw_path}", args.verbose, 0)
     
     new_orthoset_input = os.path.join(output_folder,"new")
     
@@ -237,7 +236,7 @@ def iterate(folder, args):
         rmtree(new_orthoset_input)
     os.makedirs(new_orthoset_input, exist_ok=True)
     
-    print("Creating new genes...")
+    printv("Creating new genes...", args.verbose, 1)
     
     for gene in os.listdir(orthoset_raw_path):
         gene_path = os.path.join(orthoset_raw_path, gene)
@@ -264,8 +263,12 @@ def iterate(folder, args):
             pub_og_id_value = base_gene
 
             if new_file is None:
-                print(f"WARNING: no base file found for {base_gene} (tried .fa/.faa and .gz), "
-                      f"falling back to separate aux file")
+                printv(
+                    f"WARNING: no base file found for {base_gene} (tried .fa/.faa and .gz), "
+                    f"falling back to separate aux file",
+                    args.verbose,
+                    0,
+                )
                 small_group = False
 
 
@@ -333,7 +336,7 @@ def iterate(folder, args):
 
 
                 
-    print(f"Moving current run to iteration{this_index}")
+    printv(f"Moving current run to iteration{this_index}", args.verbose, 1)
                 
     # Run orthoset
     current_orthoset = args.orthoset

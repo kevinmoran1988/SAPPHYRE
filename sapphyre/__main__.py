@@ -36,6 +36,8 @@ def iterate_args_per_input(args):
 
         if not os.path.exists(path):
             printv(f"Path does not exist: {path}, skipping.\n", args.verbose, 0)
+            continue
+            
         is_genome = is_genome_by_flag(path)
 
         if dbis_genome and not is_genome:
@@ -143,7 +145,7 @@ def prepare(args):
 
 def subcmd_diamond(subparsers):
     par = subparsers.add_parser(
-        "Diamond",
+        "diamond",
         help="Uses Diamond to score sequences against a reference orthoset.",
     )
     par.add_argument(
@@ -229,7 +231,7 @@ def diamond_args(par):
 def diamond(args):
     from .genomic import diamond as genome_diamond
     from .reads import diamond as reads_diamond
-
+    
     for this_diamond_args, is_genome in iterate_args_per_input(args):
         if is_genome:
             if not genome_diamond.main(this_diamond_args):

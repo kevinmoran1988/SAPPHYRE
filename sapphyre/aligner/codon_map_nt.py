@@ -6,8 +6,15 @@ from sapphyre_tools import find_index_pair
 from pr2codon import pn2codon
 
 def _original_order_sort(order: list, sequences: list) -> list:
-    """Accepts a list of headers and a list of Records. Returns a list of
-    Records in the order of the original list.
+    """Return sequence records in the order of the provided headers.
+
+    Args:
+    ----
+        order (list): List of headers in desired order
+        sequences (list): List of (header, sequence) tuples
+    Returns:
+    -------
+        list: Records sorted to match the original header order
     """
     candidates = {header: (header, seq) for header, seq in sequences}
     output = [candidates.get(header, False) for header in order]
@@ -21,7 +28,7 @@ def _read_and_convert_fasta_files(
     verbose: bool,
 ) -> dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]]:
     """
-    Grabs the aa and nt sequence pairs while also checking whether the NT file has refs or if any of the headers are missing in either files
+    Load AA/NT sequence pairs while checking for missing headers and refs.
 
     Args:
     ----
@@ -31,7 +38,7 @@ def _read_and_convert_fasta_files(
         verbose (int): Verbosity level
     Returns:
     -------
-        dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]]: Dictionary of headers to tuples of (AA header, AA sequence) and (NT header, NT sequence)
+        dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]]: Mapping of headers to ((AA header, AA sequence), (index, NT header, NT sequence))
     """
     aas = []
     nts = {}
@@ -96,44 +103,47 @@ def align_nt(
     verbose: bool,
     compress: bool,
 ) -> bool:
-    """
-    Runs pr2codon on a single gene and writes the result to a file
+    """Run pr2codon on a single gene and write the aligned NT output.
 
     Args:
     ----
         aa_file (str): Path to amino acid file
         nt_file (str): Path to nucleotide file
-        out_file (Path): Path to output file
-        specified_dna_table (dict): DNA table to use
+        out_file (str): Path to output file
+        specified_dna_table (int): DNA table to use
         verbose (int): Verbosity level
         compress (bool): Whether to compress output
     Returns:
     -------
         bool: Whether the gene was processed successfully
     """
-    # TODO clean up docstring and add type hints, add error handling for file not found and further logging/debug
+    def _resolve_fasta_path(file_path: str, label: str) -> str | None:
+        if path.exists(file_path):
+            return file_path
+        if file_path.endswith(".gz"):
+            alt_path = file_path[:-3]
+        else:
+            alt_path = file_path + ".gz"
+        if path.exists(alt_path):
+            printv(f"{label} file resolved to: {alt_path}", verbose, 3)
+            return alt_path
+        printv(f"ERROR CAUGHT in {gene}: {label} file does not exist", verbose, 0)
+        return None
 
     gene = path.basename(aa_file).split(".")[0]
     printv(f"Doing: {gene}", verbose, 2)
-    if not path.exists(aa_file):
-        if path.exists(aa_file + ".gz"):
-            aa_file += ".gz"
-        else:
-            if path.exists(aa_file.replace(".gz", "")):
-                aa_file = aa_file.replace(".gz", "")
-            else:
-                printv(f"ERROR CAUGHT in {gene}: AA file does not exist", verbose, 0)
-                return False
-    if not path.exists(nt_file):
-        if path.exists(nt_file + ".gz"):
-            nt_file += ".gz"
-        else:
-            if path.exists(nt_file.replace(".gz", "")):
-                nt_file = nt_file.replace(".gz", "")
-            else:
-                printv(f"ERROR CAUGHT in {gene}: NT file does not exist", verbose, 0)
-                return False
-    seqs, order = _read_and_convert_fasta_files(gene, aa_file, nt_file, verbose)
+    aa_file = _resolve_fasta_path(aa_file, "AA")
+    if aa_file is None:
+        return False
+    nt_file = _resolve_fasta_path(nt_file, "NT")
+    if nt_file is None:
+        return False
+    try:
+        seqs, order = _read_and_convert_fasta_files(gene, aa_file, nt_file, verbose)
+    except FileNotFoundError as exc:
+        printv(f"ERROR CAUGHT in {gene}: file not found: {exc}", verbose, 0)
+        return False
+    printv(f"{gene}: AA/NT pairs={len(seqs)} order={len(order)}", verbose, 3)
     if seqs is False:
         return False
 

@@ -114,7 +114,7 @@ def get_orthoset(orthoset_input, orthoset, input_dir = None):
             if folder.startswith("iteration") and os.path.exists(os.path.join(input_dir, folder, "iterate", orthoset)):
                 this_index = max(int(folder.lstrip("iteration")) + 1, this_index)
         
-        if orthoset_input == "iterate" and this_index != 1:
+        if orthoset_input == "iterate" and this_index > 1:
             orthoset_input = os.path.join(input_dir, f"iteration{this_index - 1}", "iterate")
         else:
             orthoset_input = "orthosets"

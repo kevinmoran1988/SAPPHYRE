@@ -277,11 +277,6 @@ def main(args: Namespace) -> bool:
     taxa = path.basename(input_path)
     printv(f"Processing: {taxa}", args.verbose, 0)
     printv("Grabbing necessary directories.", args.verbose)
-    # make dirs
-    diamond_path = path.join(input_path, "diamond")
-    if args.overwrite and path.exists(diamond_path):
-        rmtree(diamond_path)
-    makedirs(diamond_path, exist_ok=True)
     num_threads = args.processes
     post_threads = args.processes if args.processes < THREAD_CAP else THREAD_CAP
     if post_threads > 1:
@@ -311,6 +306,19 @@ def main(args: Namespace) -> bool:
         if not gen:
             print("Aborting")
             return False
+        
+    nt_db_path = path.join(input_path, "rocksdb", "sequences", "nt")
+
+    if not path.exists(nt_db_path):
+        printv("Could not find NT database. Either your dataset is corrupt or Prepare has failed to run.", args.verbose, 0)
+        raise FileNotFoundError(nt_db_path)
+    
+        # make dirs
+    diamond_path = path.join(input_path, "diamond")
+    if args.overwrite and path.exists(diamond_path):
+        rmtree(diamond_path)
+    makedirs(diamond_path, exist_ok=True)    
+    
     printv(
         f"Done! Took: {time_keeper.lap():.2f}s. Grabbing reference data from Orthoset DB",
         args.verbose,
@@ -341,12 +349,6 @@ def main(args: Namespace) -> bool:
         f"Got reference data. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Grabbing NT sequences",
         args.verbose,
     )
-
-    nt_db_path = path.join(input_path, "rocksdb", "sequences", "nt")
-
-    if not path.exists(nt_db_path):
-        msg = "Could not find NT database. Either your dataset is corrupt or Prepare has failed to run."
-        raise ValueError(msg)
 
     nt_db = RocksDB(nt_db_path)
 

@@ -427,7 +427,15 @@ def miniscule_multi_filter(hits, debug, genes_present):
 def main(args):
     input_folder = args.INPUT
     printv(f"Processing {input_folder}", args.verbose, 1)
-    hits_db = RocksDB(path.join(input_folder, "rocksdb", "hits"))
+    
+    hits_db_path = path.join(input_folder, "rocksdb", "hits")
+    
+    if not path.exists(hits_db_path):
+        printv("Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.", args.verbose, 0)
+        raise FileNotFoundError(hits_db_path)
+    
+    hits_db = RocksDB(hits_db_path)
+    
     tk = TimeKeeper(KeeperMode.DIRECT)
     diamond_genes, transcripts_mapped_to = get_diamondhits(
         hits_db
