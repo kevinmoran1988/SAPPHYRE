@@ -556,9 +556,9 @@ def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_pr
     for taxon in taxons_present:
         this_line = [taxon_to_taxa.get(taxon,""), taxon]
         for gene in genes_present:
-            this_line.append(str(counter_dict[gene][taxon]))
-            taxon_totals[taxon] += counter_dict[gene][taxon]
-            gene_totals[gene] += counter_dict[gene][taxon]
+            this_line.append(str(counter_dict.get(gene, {}).get(taxon, 0)))
+            taxon_totals[taxon] += counter_dict.get(gene, {}).get(taxon, 0)
+            gene_totals[gene] += counter_dict.get(gene, {}).get(taxon, 0)
         this_stats.append(this_line + [str(taxon_totals[taxon]), str(codon_dict[taxon]), str(kick_dict[taxon])])
 
     this_stats.append(["", "Total"] + [str(gene_totals[gene]) for gene in genes_present] + [str(sum(gene_totals.values())), str(sum(codon_dict.values())), str(sum(kick_dict.values()))])
