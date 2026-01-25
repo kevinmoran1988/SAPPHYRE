@@ -15,6 +15,15 @@ from ..utils import column_cull
 from . import addfrags, clustalo, cluster_profile_align, codon_map_nt, famsa, mafft, hmm_align
 from sapphyre_tools import find_index_pair
 
+
+def has_non_refrence_entry(sequences):
+    for header, _ in sequences:
+        if not header.endswith("."):
+            return True
+        
+    return False
+
+
 class Aligner:
     def __init__(
         self,
@@ -129,61 +138,57 @@ class Aligner:
         nt_cull_map = {}
         gff_cull_map = {}
         if self.is_genome and not self.disable_column_cull:
-            culled_records, nt_cull_map, gff_cull_map = column_cull.cull_columns(references + output)
-            write_fasta(aa_output_path.format(gene), culled_records, self.compress)
+            final_records, nt_cull_map, gff_cull_map = column_cull.cull_columns(references + output)
         else:
-            culled_records = references + output
-            write_fasta(aa_output_path.format(gene), references + output, self.compress)
-
-        nt_path = nt_source_path.format(gene)
-        if not path.exists(nt_path) and path.exists(nt_path + ".gz"):
-            nt_path += ".gz"
-        nt_out = nt_output_path.format(gene)
-        nt_path_for_codon = nt_path
-        if self.is_genome and not self.disable_column_cull:
-            kept_headers = {header for header, _ in culled_records}
-            needs_filtered_nt = nt_cull_map or (len(culled_records) != len(references + output))
-        else:
-            kept_headers = set()
-            needs_filtered_nt = False
-
-        if needs_filtered_nt:
-            adjusted_nt = []
-            for header, seq in parse_fasta(nt_path):
-                if header not in kept_headers:
-                    continue
-                drops = nt_cull_map.get(header)
-                if drops:
-                    codons = [seq[i:i + 3] for i in range(0, len(seq), 3)]
-                    for idx in sorted(set(drops), reverse=True):
-                        if 0 <= idx < len(codons):
-                            codons.pop(idx)
-                    seq = "".join(codons)
-                adjusted_nt.append((header, seq))
-
-            with NamedTemporaryFile(dir=self.tmpdir, delete=False) as temp_nt:
-                nt_path_for_codon = temp_nt.name
-            write_fasta(nt_path_for_codon, adjusted_nt, False)
-
-        codon_map_nt.align_nt(result_path, nt_path_for_codon, nt_out, self.table, self.verbose, self.compress)
-
-        if not self.is_genome or self.disable_column_cull:
-            return True, {}
-
+            final_records = references + output
+            
         gff_culls = {}
-        for header, _ in culled_records:
-            if header.endswith("."):
-                continue
-            culls = gff_cull_map.get(header)
-            if not culls:
-                continue
-            parts = header.split("|")
-            if len(parts) < 5:
-                continue
-            gene_name = parts[0]
-            node_name = parts[3].replace("NODE_", "")
-            frame = parts[4]
-            gff_culls[(gene_name, node_name, frame)] = culls
+        if has_non_refrence_entry(final_records):
+            write_fasta(aa_output_path.format(gene), final_records, self.compress)
+
+            nt_path = nt_source_path.format(gene)
+            if not path.exists(nt_path) and path.exists(nt_path + ".gz"):
+                nt_path += ".gz"
+            nt_out = nt_output_path.format(gene)
+            nt_path_for_codon = nt_path
+            if self.is_genome and not self.disable_column_cull:
+                kept_headers = {header for header, _ in final_records}
+
+                adjusted_nt = []
+                for header, seq in parse_fasta(nt_path):
+                    if header not in kept_headers:
+                        continue
+                    drops = nt_cull_map.get(header)
+                    if drops:
+                        codons = [seq[i:i + 3] for i in range(0, len(seq), 3)]
+                        for idx in sorted(set(drops), reverse=True):
+                            if 0 <= idx < len(codons):
+                                codons.pop(idx)
+                        seq = "".join(codons)
+                    adjusted_nt.append((header, seq))
+
+                with NamedTemporaryFile(dir=self.tmpdir, delete=False) as temp_nt:
+                    nt_path_for_codon = temp_nt.name
+                write_fasta(nt_path_for_codon, adjusted_nt, False)
+
+            codon_map_nt.align_nt(result_path, nt_path_for_codon, nt_out, self.table, self.verbose, self.compress)
+
+            if not self.is_genome or self.disable_column_cull:
+                return True, {}
+
+            for header, _ in final_records:
+                if header.endswith("."):
+                    continue
+                culls = gff_cull_map.get(header)
+                if not culls:
+                    continue
+                parts = header.split("|")
+                if len(parts) < 5:
+                    continue
+                gene_name = parts[0]
+                node_name = parts[3].replace("NODE_", "")
+                frame = parts[4]
+                gff_culls[(gene_name, node_name, frame)] = culls
 
         return True, gff_culls
 
