@@ -377,7 +377,7 @@ def clean_gene(gene_config: GeneConfig):
     candidate_count = 0
 
     if not gene_config.target or gene_config.gene in gene_config.target:
-        if gene_config.count_taxa:
+        if gene_config.count_taxa or gene_config.generating_names:
             taxon_count, gene_taxon_to_taxa, gene_taxa_present = taxon_present(
                 aa_content
             )
@@ -775,7 +775,7 @@ def process_folder(args, input_path):
 
             for component in scrape_components:
                 scrape.update(json.loads(component))
-
+        
         with open(taxa_folder.joinpath("names.csv"), "w") as fp:
             writer = csv.writer(fp)
             for taxa in to_scrape:
