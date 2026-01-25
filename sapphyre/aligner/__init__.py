@@ -7,21 +7,13 @@ from shutil import rmtree
 from tempfile import NamedTemporaryFile
 
 from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.common import delete_empty_columns, get_orthoset
+from ..utils.common import delete_empty_columns, get_orthoset, has_non_refrence_entry
 from xxhash import xxh3_64
 from ..utils.core import get_temp_dir, iter_queue, printv
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils import column_cull
 from . import addfrags, clustalo, cluster_profile_align, codon_map_nt, famsa, mafft, hmm_align
 from sapphyre_tools import find_index_pair
-
-
-def has_non_refrence_entry(sequences):
-    for header, _ in sequences:
-        if not header.endswith("."):
-            return True
-        
-    return False
 
 
 class Aligner:
@@ -144,6 +136,7 @@ class Aligner:
             final_records = references + output
             
         gff_culls = {}
+        temp_nt = None
         if has_non_refrence_entry(final_records):
             write_fasta(aa_output_path.format(gene), final_records, self.compress)
 
@@ -173,7 +166,7 @@ class Aligner:
                 write_fasta(nt_path_for_codon, adjusted_nt, False)
 
             codon_map_nt.align_nt(result_path, nt_path_for_codon, nt_out, self.table, self.verbose, self.compress)
-
+        
             if not self.is_genome or self.disable_column_cull:
                 return True, {}
 
@@ -191,6 +184,9 @@ class Aligner:
                 frame = parts[4]
                 gff_culls[(gene_name, node_name, frame)] = culls
 
+        if temp_nt:
+            del temp_nt
+            
         return True, gff_culls
 
     def align(self, gene, assigned_threads=None):

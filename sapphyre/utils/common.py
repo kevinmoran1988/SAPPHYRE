@@ -3,6 +3,24 @@ from msgspec import json
 import sapphyre_tools
 
 
+def has_non_refrence_entry(
+        sequences: list[tuple],
+    ):
+    """Returns true if a header in a list of sequence tuples does not contain the reference tag
+
+    Args:
+        sequences (list[tuple]): a tuple containing header, sequences
+
+    Returns:
+        bool: non reference entry found
+    """
+    for header, _ in sequences:
+        if not header.endswith("."):
+            return True
+        
+    return False
+
+
 def find_gap_regions(consensus: str, gap="-", min_length=6) -> str:
     start = None
     indices = []

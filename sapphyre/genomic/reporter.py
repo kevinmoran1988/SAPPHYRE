@@ -14,6 +14,7 @@ import csv
 from tempfile import NamedTemporaryFile
 
 from msgspec import json
+from ..utils.common import has_non_refrence_entry
 from wrap_rocks import RocksDB
 from xxhash import xxh3_64
 from sapphyre_tools import (
@@ -1639,7 +1640,7 @@ def main(args: Namespace):
             len(filtered_aa_out),
         )
 
-        if filtered_aa_out:
+        if has_non_refrence_entry(filtered_aa_out):
             write_fasta(aa_output_path, filtered_aa_out, args.compress)
 
             filtered_nt_out = []
