@@ -87,7 +87,7 @@ class Aligner:
             return max(1, min(self.available_processes, 4))
 
 
-    def output_sequences(self, aa_output_path, nt_source_path, nt_output_path, aligned_sequences, reinsertions, gene, original_headers, targets):
+    def output_sequences(self, align_method_used, aa_output_path, nt_source_path, nt_output_path, aligned_sequences, reinsertions, gene, original_headers, targets):
         output = []
         references = []
         for header, seq in aligned_sequences:
@@ -137,7 +137,8 @@ class Aligner:
         result_path = aa_output_path.format(gene)
         nt_cull_map = {}
         gff_cull_map = {}
-        if self.is_genome and not self.disable_column_cull:
+        column_cull_ran = align_method_used in ("hmmalign", "frags") and not self.disable_column_cull
+        if column_cull_ran:
             final_records, nt_cull_map, gff_cull_map = column_cull.cull_columns(references + output)
         else:
             final_records = references + output
@@ -151,7 +152,7 @@ class Aligner:
                 nt_path += ".gz"
             nt_out = nt_output_path.format(gene)
             nt_path_for_codon = nt_path
-            if self.is_genome and not self.disable_column_cull:
+            if column_cull_ran:
                 kept_headers = {header for header, _ in final_records}
 
                 adjusted_nt = []
@@ -252,6 +253,7 @@ class Aligner:
             famsa_runner = famsa.FamsaAligner(1)
             aligned_sequences = famsa_runner.align(sequences)
             return self.output_sequences(
+                self.candidate_align_method,
                 self.aa_result_path,
                 self.nt_path,
                 self.nt_result_path,
@@ -311,6 +313,7 @@ class Aligner:
             )
 
         return self.output_sequences(
+            self.candidate_align_method,
             self.aa_result_path,
             self.nt_path,
             self.nt_result_path,
