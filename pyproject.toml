@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sapphyre"                       # from setup.py
-version = "0.7.3"                       # from setup.py
+version = "0.7.4"                       # from setup.py
 description = "An assembly-less solution for processing high-throughput sequencing reads for phylogenetics"
 readme = "README.md"
 requires-python = ">=3.9"               # matches classifiers (3.9–3.12)
@@ -58,7 +58,7 @@ dependencies = [
   "pr2codon>=1.1.18",
   "psutil>=5.9.8",
   "pyarrow>=17.0.0",
-  "pyfamsa>=0.4.0",
+  "pyfamsa>=0.5.3",
   "requests>=2.32.3",
   "sapphyre_tools>=0.9.2",
   "tqdm>=4.66.2",
@@ -68,9 +68,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Thernn88/SAPPHYRE"
-Repository = "https://github.com/Thernn88/SAPPHYRE"
-Issues = "https://github.com/Thernn88/SAPPHYRE/issues"
+Homepage = "https://github.com/kevinmoran1988/SAPPHYRE"
+Repository = "https://github.com/kevinmoran1988/SAPPHYRE"
+Issues = "https://github.com/kevinmoran1988/SAPPHYRE/issues"
 
 [project.scripts]
 sapphyre = "sapphyre.__main__:main"

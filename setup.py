@@ -2,11 +2,11 @@ from setuptools import find_packages, setup
 
 setup(
     name="sapphyre",
-    version="0.7.3",
+    version="0.7.4",
     description="An assembly-less solution for processing high-throughput sequencing reads for phylogenetics",
     long_description=open("README.md").read(),
     long_description_content_type="text/markdown",
-    url="https://github.com/Thernn88/SAPPHYRE",
+    url="https://github.com/kevinmoran1988/SAPPHYRE",
     author="Kevin Moran",
     author_email="thernn8891@gmail.com",
     maintainer="Ashton Pooley",
