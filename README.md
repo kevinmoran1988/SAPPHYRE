@@ -25,11 +25,11 @@ Sapphyre is an assembly-less solution for processing high-throughput sequencing 
 			psutil>=5.9.8
 			pyfastx>=2.1.0
 			Requests>=2.31.0
-			sapphyre_tools>=0.8.3
+			sapphyre_tools>=0.9.2
 			setuptools>=69.5.1
 			setuptools>=59.6.0
 			tqdm>=4.66.2
-			wrap_rocks>=0.3.8
+			wrap_rocks>=0.6.3
 			xxhash>=3.4.1
 			
 ## Usage
