@@ -33,6 +33,41 @@ def get_args(arg_function):
     return variables
 
 
+def _scan_iteration_root(root_path, orthoset):
+    if not os.path.isdir(root_path):
+        return 0
+    current = 0
+    for folder in os.listdir(root_path):
+        if folder.startswith("iteration"):
+            suffix = folder[len("iteration"):]
+            if suffix.isdigit() and os.path.exists(os.path.join(root_path, folder, "iterate", orthoset)):
+                current = max(current, int(suffix))
+    return current
+
+
+def get_current_iteration(input_path, orthoset, in_folder=None):
+    base_name = os.path.basename(input_path)
+    candidates = [
+        os.path.join(in_folder, base_name) if in_folder else None,
+        input_path,
+    ]
+
+    current = 0
+    for candidate in candidates:
+        if not candidate or not os.path.isdir(candidate):
+            continue
+
+        # Iterations may live directly under the candidate
+        current = max(current, _scan_iteration_root(candidate, orthoset))
+
+        # Or under per-taxon subfolders (e.g., datasets/<input>/<taxon>/iterationN)
+        for item in os.listdir(candidate):
+            subdir = os.path.join(candidate, item)
+            if os.path.isdir(subdir):
+                current = max(current, _scan_iteration_root(subdir, orthoset))
+
+    return current
+
 def main(args):
     gfm = args.gene_finding_mode
     default_config = {
@@ -79,10 +114,24 @@ def main(args):
     time = TimeKeeper(KeeperMode.DIRECT)
     
     iteration_count = 1
+    iteration_rounds = 0
+    iteration_remaining = None
     if args.iterate > 0 and args.gene_finding_mode != "normal":
-        iteration_count = args.iterate
+        iteration_remaining = {
+            input_path: max(0, args.iterate - get_current_iteration(input_path, args.orthoset, args.in_folder))
+            for input_path in args.INPUT
+        }
+        iteration_rounds = max(iteration_remaining.values(), default=0)
+        iteration_count = iteration_rounds + 1
     
     for iteration_i in range(iteration_count):
+        is_final_iteration = iteration_i >= iteration_rounds
+        if iteration_remaining is None:
+            active_inputs = args.INPUT
+        elif is_final_iteration:
+            active_inputs = args.INPUT
+        else:
+            active_inputs = [p for p, remaining in iteration_remaining.items() if remaining > 0]
         
         scripts_to_run = scripts[scripts.index(start_script.lower()) :]
         
@@ -102,6 +151,7 @@ def main(args):
                 print(f"\nExecuting: {script.title()}")
             this_args = global_args.copy()
             this_args.update(sargs)
+            this_args["INPUT"] = list(active_inputs)
             
             if args.iterate > 0:
                 args.orthoset_input = "iterate" # Dynamic
@@ -249,11 +299,15 @@ def main(args):
                     gc.collect()
                     
                 elif script == "iterate":
-                    if iteration_count > 1 and iteration_i != iteration_count - 1:
+                    if iteration_remaining is not None and not is_final_iteration:
                         print("Executing: Iteration")
-                        start_script = "prepare"                        
+                        start_script = "prepare"
                         if not iterate.main(this_args):
                             print("Error in Iterate.")
+                        else:
+                            for input_path in active_inputs:
+                                if iteration_remaining.get(input_path, 0) > 0:
+                                    iteration_remaining[input_path] -= 1
             
 
     time = time.differential()
