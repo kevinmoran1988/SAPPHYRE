@@ -243,7 +243,7 @@ class GenomicProcessor:
                     next(self.current_count)
 
                     if self.current_count.x > BATCH_SIZE:
-                        self.final += 1
+                        self.final += self.current_count.x
                         self.current_count = IndexIter()
                         next(recipe_index)
                         recipe.append(str(recipe_index.x))
@@ -257,6 +257,7 @@ class GenomicProcessor:
                     next(self.this_index)
 
         self.file_index += 1
+        self.final += self.current_count.x
     
 
 
@@ -451,14 +452,13 @@ def map_taxa_runs(
         for file in components:
             processor.process_as_genomic(recipe, recipe_index, current_batch, nt_db, file)
             
-        final = processor.final * BATCH_SIZE
-            
         if current_batch:
-            final += len(current_batch)
             next(recipe_index)
             recipe.append(str(recipe_index.x))
 
             nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
+            
+        final = processor.final
             
         recipe_data = ",".join(recipe)
         nt_db.put("getall:batches", recipe_data)
