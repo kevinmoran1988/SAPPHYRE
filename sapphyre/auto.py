@@ -154,7 +154,7 @@ def main(args):
             this_args["INPUT"] = list(active_inputs)
             
             if args.iterate > 0:
-                args.orthoset_input = "iterate" # Dynamic
+                this_args["orthoset_input"] = "iterate" # Dynamic
 
             if args.overwrite:
                 if 'overwrite' in this_args:
