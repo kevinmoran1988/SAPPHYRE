@@ -543,6 +543,25 @@ def main(args: Namespace) -> bool:
     df = df[df["ref_taxa"].isin(quick_top_ref)] # Quickly filter out hits that are not in the top refs
     headers = df["header"].unique()
 
+    def _find_header_end_index(
+        df: DataFrame,
+        start_index: int,
+        last_header: str,
+        fallback_end: int,
+    ) -> int:
+        matches = where(df[start_index:]["header"].values == last_header)[0]
+        if len(matches) > 0:
+            return matches[-1] + start_index
+
+        # Fallback: find last occurrence at/after start_index, or advance by fallback_end.
+        all_matches = where(df["header"].values == last_header)[0]
+        if len(all_matches) > 0:
+            after = all_matches[all_matches >= start_index]
+            if len(after) > 0:
+                return after[-1]
+
+        return min(fallback_end, len(df) - 1)
+
     if len(headers) > 0:
         per_thread = ceil(len(headers) / post_threads)
         if per_thread <= MINIMUM_CHUNKSIZE:
@@ -553,19 +572,18 @@ def main(args: Namespace) -> bool:
 
         arguments = []
         if len(headers) < MINIMUM_HEADERS:
+            estimated_end = ceil(len(df) / chunks)
             indices = []
             for x, i in enumerate(range(0, len(headers), per_thread), 1):
                 start_index = 0 if x == 1 else end_index + 1
 
                 if x != chunks:
                     last_header = headers[i + per_thread - 1]
-                    end_index = (
-                        where(
-                            df[start_index:]["header"].values == last_header,
-                        )[
-                            0
-                        ][-1]
-                        + start_index
+                    end_index = _find_header_end_index(
+                        df,
+                        start_index,
+                        last_header,
+                        start_index + estimated_end - 1,
                     )
 
                 else:
@@ -581,26 +599,12 @@ def main(args: Namespace) -> bool:
 
                 if x != chunks:
                     last_header = headers[i + per_thread - 1]
-                    try:
-                        end_index = (
-                            where(
-                                df[start_index : (start_index + estimated_end)][
-                                    "header"
-                                ].values
-                                == last_header,
-                            )[0][-1]
-                            + start_index
-                        )
-                    except IndexError:
-                        # Outliers cause our estimation to go whack.
-                        end_index = (
-                            where(
-                                df[start_index:]["header"].values == last_header,
-                            )[
-                                0
-                            ][-1]
-                            + start_index
-                        )
+                    end_index = _find_header_end_index(
+                        df,
+                        start_index,
+                        last_header,
+                        start_index + estimated_end - 1,
+                    )
 
                 else:
                     end_index = len(df) - 1
