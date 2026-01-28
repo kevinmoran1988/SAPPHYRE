@@ -7,6 +7,7 @@ from pathlib import Path
 from shutil import move, rmtree
 from typing import Any
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from multiprocessing.pool import Pool
 from isal import igzip as isal_gzip
 from tqdm import tqdm
 
@@ -511,6 +512,41 @@ def map_taxa_runs(
         verbose,
     )
 
+def _prepare_taxa_job(job):
+    (
+        formatted_taxa_out,
+        components,
+        secondary_directory,
+        verbose,
+        minimum_sequence_length,
+        overlap_length,
+        rename,
+        keep_prepared,
+        map_mode,
+        purge,
+        gene_finding_mode,
+        processes,
+        input_type,
+        is_iterate,
+        force_overwrite,
+    ) = job
+    map_taxa_runs(
+        formatted_taxa_out,
+        secondary_directory,
+        verbose,
+        minimum_sequence_length,
+        overlap_length,
+        rename,
+        components,
+        keep_prepared,
+        map_mode,
+        purge,
+        gene_finding_mode,
+        processes,
+        input_type,
+        is_iterate,
+        force_overwrite,
+    )
 
 def main(args):
     input_path = Path(args.INPUT)
@@ -534,28 +570,43 @@ def main(args):
     globbed.sort()
     taxa_runs = group_taxa_in_glob(globbed)
 
+    jobs = []
     for formatted_taxa_out, components in taxa_runs.items():
-        components = [i for i in components]# if gz_size(i) > 0]
+        components = [i for i in components]  # if gz_size(i) > 0]
         if not components:
             printv(f"Skipping {formatted_taxa_out} due to empty files.", args.verbose)
             continue
-        map_taxa_runs(
-            formatted_taxa_out,
-            secondary_directory,
-            args.verbose,
-            minimum_sequence_length,
-            args.overlap_length,
-            not args.no_rename,
-            components,
-            args.keep_prepared,
-            args.gene_finding_mode in {"map", "mapmulti"},
-            args.purge,
-            args.gene_finding_mode,
-            args.processes,
-            args.input_type,
-            args.orthoset_input == "iterate",
-            args.force,
+        jobs.append(
+            (
+                formatted_taxa_out,
+                components,
+                secondary_directory,
+                args.verbose,
+                minimum_sequence_length,
+                args.overlap_length,
+                not args.no_rename,
+                args.keep_prepared,
+                args.gene_finding_mode in {"map", "mapmulti"},
+                args.purge,
+                args.gene_finding_mode,
+                args.processes,
+                args.input_type,
+                args.orthoset_input == "iterate",
+                args.force,
+            )
         )
+
+    if args.processes > 1 and len(jobs) > 1:
+        pool_size = min(args.processes, len(jobs))
+        printv(
+            f"Preparing {len(jobs)} taxa in parallel using {pool_size} processes.",
+            args.verbose,
+        )
+        with Pool(pool_size) as pool:
+            pool.map(_prepare_taxa_job, jobs)
+    else:
+        for job in jobs:
+            _prepare_taxa_job(job)
 
     printv(
         f"Finished! Took {global_time_keeper.differential():.2f}s overall.",
