@@ -1,7 +1,7 @@
 from collections import defaultdict
 import re
 
-from sapphyre_tools import find_index_pair
+# from sapphyre_tools import find_index_pair
 
 
 def _normalize_records(records):
@@ -45,71 +45,65 @@ def pick_final_block_start(
     min_ref_supported_gap: int,
     anchor_run: int,
     tail_max_data: int,
-    max_gap_search: int | None = None,
+    max_gap_search: int | None = None,  # unused now, kept for API compatibility
 ) -> int:
+    """Find the start of the first 'real' block of sequence data.
+    
+    Scans left-to-right, splitting on ref-supported gaps. Returns the start
+    of the first block that meets the 'real' criteria (sufficient contiguous
+    run or total residues). If no real block is found, returns the start of
+    the largest non-empty block.
+    """
     n = len(seq)
-    scan_limit = n
-    if max_gap_search is not None:
-        scan_limit = max(0, min(n, max_gap_search))
     block_start = 0
     total_res = 0
     contig = 0
     best_contig = 0
+    
+    # Track best non-real block in case we never find a real one
     best_nonempty_start = None
     best_nonempty_res = -1
-    best_real_start = None
-    best_real_res = -1
 
     i = 0
     while i < n:
-        if i >= scan_limit:
-            break
         c = seq[i]
         if c == "-":
             contig = 0
             j, ref_supported = _scan_gap_run(seq, ref_has_data, i)
+            
             if ref_supported >= min_ref_supported_gap:
+                # This gap is a block boundary
                 if total_res > 0:
+                    if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
+                        # Found first real block - return its start
+                        return block_start
+                    # Not real, but track it as fallback
                     if total_res > best_nonempty_res:
                         best_nonempty_res = total_res
                         best_nonempty_start = block_start
-
-                    if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
-                        if total_res > best_real_res:
-                            best_real_res = total_res
-                            best_real_start = block_start
+                
+                # Start new block after gap
                 block_start = j
                 total_res = 0
                 best_contig = 0
-                contig = 0
+            
             i = j
             continue
+        
         total_res += 1
         contig += 1
         if contig > best_contig:
             best_contig = contig
         i += 1
 
-    if i >= scan_limit and total_res > 0:
-        if total_res > best_nonempty_res:
-            best_nonempty_res = total_res
-            best_nonempty_start = block_start
-        if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
-            if total_res > best_real_res:
-                best_real_res = total_res
-                best_real_start = block_start
-
+    # Check final block
     if total_res > 0:
-        if total_res > best_nonempty_res:
-            best_nonempty_res = total_res
-            best_nonempty_start = block_start
         if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
-            if total_res > best_real_res:
-                best_real_res = total_res
-                best_real_start = block_start
+            return block_start
+        if total_res > best_nonempty_res:
+            best_nonempty_start = block_start
 
-    if best_real_start is not None:
-        return best_real_start
+    # No real block found - return best non-empty, or 0
     if best_nonempty_start is not None:
         return best_nonempty_start
     return 0
@@ -222,6 +216,9 @@ def cull_columns(
     if not records:
         return [], {}, {}
 
+    # Collect gap cull debug info
+    gap_cull_log = []
+
     normalized = _normalize_records(records)
     normalized_original = normalized
     orig_seq_map = {header: seq for header, seq in normalized_original}
@@ -291,10 +288,23 @@ def cull_columns(
         to_trim = set(edge_columns)
 
         if not header.endswith(ref_suffix) and ref_seqs:
-            start, end = find_index_pair(edge_masked, "-")
-            effective_len = max(0, end - start)
+            first_data = next((i for i, c in enumerate(edge_masked) if c != "-"), None)
+            if first_data is None:
+                # sequence is all gaps; keep behavior simple (it will likely be filtered by min_seq_len anyway)
+                start, end_data = 0, 0
+            else:
+                last_data = len(edge_masked) - 1 - next(i for i, c in enumerate(reversed(edge_masked)) if c != "-")
+                start, end_data = first_data, last_data + 1  # end of data region
+
+            # ALWAYS trim outside the data region (this is the "force" behavior)
+            to_trim.update(range(0, start))
+            to_trim.update(range(end_data, len(edge_masked)))
+
+            # keep effective_len based on data span (not including trailing gaps)
+            effective_len = max(0, end_data - start)
             limit_len = min(int(effective_len * 0.15), 40)
             max_gap_search = min(len(edge_masked), start + limit_len)
+
             left_trim_point = pick_final_block_start(
                 edge_masked,
                 ref_has_data=ref_has_data,
@@ -303,6 +313,7 @@ def cull_columns(
                 tail_max_data=tail_max_data,
                 max_gap_search=max_gap_search,
             )
+
             right_trim_point = trim_sparse_tail_end(
                 edge_masked,
                 ref_has_data=ref_has_data,
@@ -311,10 +322,19 @@ def cull_columns(
                 anchor_run=anchor_run,
                 tail_max_data=tail_max_data,
             )
+
+            # Count AA trimmed by gap cull (left and right sparse trimming)
+            left_aa_trimmed = sum(1 for i in range(start, left_trim_point) if edge_masked[i] != "-") if left_trim_point else 0
+            right_aa_trimmed = sum(1 for i in range(right_trim_point, end_data) if edge_masked[i] != "-") if right_trim_point else 0
+            if left_aa_trimmed or right_aa_trimmed:
+                gap_cull_log.append((header, left_aa_trimmed, right_aa_trimmed))
+
             if left_trim_point is not None:
                 to_trim.update(range(start, left_trim_point))
+
+            # IMPORTANT: trim tail relative to full seq length, not "end_data"
             if right_trim_point is not None:
-                to_trim.update(range(right_trim_point, end))
+                to_trim.update(range(right_trim_point, len(edge_masked)))
 
         masked_seq = _mask_columns(edge_masked, to_trim)
 
@@ -364,6 +384,15 @@ def cull_columns(
         trims = _count_edge_residue_trims_from_removed(orig_seq, removed_original)
         if trims is not None and (trims[0] or trims[1]):
             gff_trim_map[header] = trims
+
+    # Write gap cull debug CSV
+    if gap_cull_log:
+        with open("gap_cull_debug.csv", 'w') as f:
+            f.write("header,left_aa_trimmed,right_aa_trimmed\n")
+            for header, left, right in gap_cull_log:
+                # Escape commas in header by quoting
+                safe_header = f'"{header}"' if ',' in header else header
+                f.write(f"{safe_header},{left},{right}\n")
 
     return trimmed_records, nt_trim_map, gff_trim_map
 
