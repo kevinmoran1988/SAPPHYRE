@@ -794,7 +794,11 @@ def cluster_correct_hits(
             last_cluster_to,
             1,
         )
-        gap = hit.chomp_start - last_cluster_to
+        # Direction-aware gap so reverse strand doesn't create negative "gaps".
+        if current_direction == "reverse":
+            gap = last_cluster_from - hit.chomp_end
+        else:
+            gap = hit.chomp_start - last_cluster_to
         node_id = get_primary_node_int(hit)
         node_distance = min(abs(node_id - n) for n in cluster_nodes) if cluster_nodes else 0
 
