@@ -678,7 +678,7 @@ def cluster_correct_hits(
 
     hit_to_genes = defaultdict(set)
     for hit in hits:
-        hit_to_genes[f"{hit.node}|{hit.frame}"].add(normalize_gene_name(hit.gene))
+        hit_to_genes[f"{hit.node}|{hit.parent}"].add(normalize_gene_name(hit.gene))
 
     hits_by_node = defaultdict(list)
     raw_node_to_hits = defaultdict(list)
@@ -870,7 +870,7 @@ def cluster_correct_hits(
         def apply_winner(target_hit: Hit) -> None:
             if target_hit.evalue is not None and target_hit.evalue <= keep_threshold:
                 if (
-                    winning_norm not in hit_to_genes[f"{target_hit.node}|{target_hit.frame}"]
+                    winning_norm not in hit_to_genes[f"{target_hit.node}|{target_hit.parent}"]
                     and normalize_gene_name(target_hit.gene) != winning_norm
                 ):
                     return
