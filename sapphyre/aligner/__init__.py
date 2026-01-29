@@ -31,8 +31,10 @@ class Aligner:
         tmpdir,
         compress,
         verbose,
+        debug,
         table,
         disable_column_cull,
+        log_dir,
         ):
         self.aa_path = aa_path
         self.nt_path = nt_path
@@ -52,8 +54,10 @@ class Aligner:
         self.compress = compress
         self.tmpdir = tmpdir
         self.verbose = verbose
+        self.debug = debug
         self.table = table
         self.disable_column_cull = disable_column_cull
+        self.log_dir = log_dir
 
     def calculate_threads(self, gene):
         """
@@ -131,7 +135,11 @@ class Aligner:
         gff_cull_map = {}
         column_cull_ran = align_method_used in ("hmmalign", "frags") and not self.disable_column_cull
         if column_cull_ran:
-            final_records, nt_cull_map, gff_cull_map = column_cull.cull_columns(references + output)
+            final_records, nt_cull_map, gff_cull_map = column_cull.cull_columns(
+                references + output,
+                debug=self.debug,
+                log_dir=self.log_dir,
+            )
         else:
             final_records = references + output
             
@@ -398,8 +406,10 @@ def main(args, is_genome, is_second_run):
         tmpdir=get_temp_dir(),
         compress=args.compress,
         verbose=args.verbose,
+        debug=args.debug,
         table=args.table,
         disable_column_cull=args.disable_column_cull,
+        log_dir=input_folder,
     )
 
     genes = [

@@ -1,4 +1,5 @@
 from collections import defaultdict
+from os import path
 import re
 
 # from sapphyre_tools import find_index_pair
@@ -212,6 +213,8 @@ def cull_columns(
     edge_ref_data_fraction: float = 0.5,
     min_seq_len: int = 15,
     gap_cull_threshold: float = 1.0,
+    debug: int = 0,
+    log_dir: str | None = None,
 ):
     if not records:
         return [], {}, {}
@@ -386,9 +389,12 @@ def cull_columns(
             gff_trim_map[header] = trims
 
     # Write gap cull debug CSV
-    if gap_cull_log:
-        with open("gap_cull_debug.csv", 'w') as f:
-            f.write("header,left_aa_trimmed,right_aa_trimmed\n")
+    if gap_cull_log and debug >= 1:
+        log_path = path.join(log_dir, "gap_cull_debug.csv") if log_dir else "gap_cull_debug.csv"
+        write_header = not path.exists(log_path)
+        with open(log_path, "a") as f:
+            if write_header:
+                f.write("header,left_aa_trimmed,right_aa_trimmed\n")
             for header, left, right in gap_cull_log:
                 # Escape commas in header by quoting
                 safe_header = f'"{header}"' if ',' in header else header
