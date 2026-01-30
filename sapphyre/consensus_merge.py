@@ -729,7 +729,7 @@ def do_folder(input_folder, args):
                 
                 if alternative_gene_finding_mode:
                     gff_data[name] = parent, int(start), int(end), frame
-                    gff_result[parent].append((int(start), line))
+                    gff_result[parent].append((int(start), line.strip()))
 
                     # Detect gene change
                     if gene != current_gene:
@@ -834,7 +834,7 @@ def do_folder(input_folder, args):
                 
                 for node in nodes:
                     gff_parent, gff_start, gff_end, gff_frame = gff_data[node]
-                    gff_result[gff_parent].append((gff_start, f"{gff_parent}	Sapphyre	gene	{gff_start}	{gff_end}	.	{gff_frame}	. ID={cluster_name};Name={cluster_name};\n"))
+                    gff_result[gff_parent].append((gff_start, f"{gff_parent}	Sapphyre	gene	{gff_start}	{gff_end}	.	{gff_frame}	. ID={cluster_name};Name={cluster_name};"))
                     
                     if this_parent is None:
                         this_parent = gff_parent
@@ -854,7 +854,7 @@ def do_folder(input_folder, args):
         for parent, lines in gff_result.items():
             gff_fp.write(gff_parents[parent])
             lines.sort(key = lambda x: x[0])
-            gff_fp.writelines(i[1] for i in lines)
+            gff_fp.write("\n".join([i[1] for i in lines]))
     
 
 
