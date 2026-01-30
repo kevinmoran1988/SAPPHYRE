@@ -35,6 +35,9 @@ def get_target_col(row, column_name, verbose, is_xlsx=False):
     if target_col is None:
         printv(f"Could not find organism column, tried [{', '.join(column_names)}]", verbose, 1)
         exit(1)
+        
+    else:
+        printv(f"Found target column: {target_col}", verbose, 1)
 
     return target_col
 
@@ -60,7 +63,7 @@ def do_scrape(query, verbose):
 
     worked = False
     for a in soup.find_all("a"):
-        if "wwwtax.cgi?mode=Undef" in a["href"]:
+        if "command=show" in a["href"]:
             if a.get("title", ""):
                 field = a.get("title", "").title()
                 done.append(field)
@@ -68,7 +71,6 @@ def do_scrape(query, verbose):
                     field = f"{field}_{done.count(field)}"
                 this_out[field.lower()] = a.contents[0]
                 worked = True
-
     return this_out, worked
 
 def scrape(organisms, verbose):
