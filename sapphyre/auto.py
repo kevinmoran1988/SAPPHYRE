@@ -243,7 +243,7 @@ def main(args):
 
                     current_orthoset = ""
                     for this_reporter_args, is_genome in iterate_args_per_input(this_args):
-                        orthoset_path = get_orthoset(args.orthoset_input, args.orthoset, this_reporter_args.INPUT)
+                        orthoset_path = get_orthoset(this_reporter_args.orthoset_input, this_reporter_args.orthoset, this_reporter_args.INPUT)
 
                         if orthoset_path != current_orthoset:
                             if rocky.get_pointer("rocks_orthoset_db"):
