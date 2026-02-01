@@ -678,7 +678,9 @@ def cluster_correct_hits(
 
     hit_to_genes = defaultdict(set)
     for hit in hits:
-        hit_to_genes[f"{hit.node}|{hit.parent}"].add(normalize_gene_name(hit.gene))
+        base = get_primary_node_int(hit)
+        hit_to_genes[f"{base}|{hit.parent}"].add(normalize_gene_name(hit.gene))
+
 
     hits_by_node = defaultdict(list)
     raw_node_to_hits = defaultdict(list)
@@ -822,10 +824,23 @@ def cluster_correct_hits(
         clusters.append(current_cluster)
 
     keep_threshold = Decimal("0.1") ** Decimal(10)
-    raw_node_meta = {} if cluster_meta_by_id is not None else None
-    for cluster_id, cluster in enumerate(clusters, 1):
-        if not cluster:
-            continue
+
+    def is_evalue_guarded(target_hit: Hit, winning_norm: str) -> bool:
+        if target_hit.evalue is None or target_hit.evalue > keep_threshold:
+            return False
+        base = get_primary_node_int(target_hit)
+        parent = target_hit.parent
+
+        nearby_genes = set()
+        for n in (base - 1, base, base + 1):
+            nearby_genes |= hit_to_genes.get(f"{n}|{parent}", set())
+
+        return (
+            winning_norm not in nearby_genes
+            and normalize_gene_name(target_hit.gene) != winning_norm
+        )
+
+    def summarize_cluster(cluster: list[Hit]) -> tuple[str, str, str, int]:
         score_by_norm = defaultdict(float)
         score_by_gene = defaultdict(float)
         for hit in cluster:
@@ -846,6 +861,43 @@ def cluster_correct_hits(
             winning_query = pick_most_common_value(
                 [hit.query for hit in cluster if normalize_gene_name(hit.gene) == winning_norm]
             )
+
+        return winning_norm, winning_gene, winning_query, winning_count
+
+    # Split clusters on guarded hits to avoid winner propagation across strong off-target walls.
+    refined_clusters = []
+    for cluster in clusters:
+        if not cluster:
+            continue
+        winning_norm, _, _, _ = summarize_cluster(cluster)
+        guard_ids = {id(hit) for hit in cluster if is_evalue_guarded(hit, winning_norm)}
+        if not guard_ids:
+            refined_clusters.append(cluster)
+            continue
+        ordered = sorted(
+            cluster,
+            key=lambda hit: (
+                hit.chomp_start if hit.chomp_start is not None else float("inf"),
+                hit.chomp_end if hit.chomp_end is not None else float("inf"),
+                get_primary_node_int(hit),
+                str(hit.node),
+            ),
+        )
+        current = []
+        for hit in ordered:
+            current.append(hit)
+            if id(hit) in guard_ids:
+                refined_clusters.append(current)
+                current = []
+        if current:
+            refined_clusters.append(current)
+
+    clusters = refined_clusters
+    raw_node_meta = {} if cluster_meta_by_id is not None else None
+    for cluster_id, cluster in enumerate(clusters, 1):
+        if not cluster:
+            continue
+        winning_norm, winning_gene, winning_query, winning_count = summarize_cluster(cluster)
 
         if cluster_meta_by_id is not None:
             cluster_uid = f"{cluster_id}|{cluster[0].parent}|{cluster[0].strand}"
@@ -868,12 +920,9 @@ def cluster_correct_hits(
             continue
 
         def apply_winner(target_hit: Hit) -> None:
-            if target_hit.evalue is not None and target_hit.evalue <= keep_threshold:
-                if (
-                    winning_norm not in hit_to_genes[f"{target_hit.node}|{target_hit.parent}"]
-                    and normalize_gene_name(target_hit.gene) != winning_norm
-                ):
-                    return
+            if is_evalue_guarded(target_hit, winning_norm):
+                return
+
             if target_hit.gene != winning_gene:
                 old_gene = target_hit.gene
                 old_query = target_hit.query
