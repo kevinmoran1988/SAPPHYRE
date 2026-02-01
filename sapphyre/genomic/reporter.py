@@ -678,9 +678,7 @@ def cluster_correct_hits(
 
     hit_to_genes = defaultdict(set)
     for hit in hits:
-        base = get_primary_node_int(hit)
-        hit_to_genes[f"{base}|{hit.parent}"].add(normalize_gene_name(hit.gene))
-
+        hit_to_genes[f"{hit.node}|{hit.parent}"].add(normalize_gene_name(hit.gene))
 
     hits_by_node = defaultdict(list)
     raw_node_to_hits = defaultdict(list)
@@ -825,7 +823,9 @@ def cluster_correct_hits(
 
     keep_threshold = Decimal("0.1") ** Decimal(10)
     raw_node_meta = {} if cluster_meta_by_id is not None else None
-    def compute_winner(cluster: list[Hit]):
+    for cluster_id, cluster in enumerate(clusters, 1):
+        if not cluster:
+            continue
         score_by_norm = defaultdict(float)
         score_by_gene = defaultdict(float)
         for hit in cluster:
@@ -846,70 +846,6 @@ def cluster_correct_hits(
             winning_query = pick_most_common_value(
                 [hit.query for hit in cluster if normalize_gene_name(hit.gene) == winning_norm]
             )
-
-        return winning_norm, winning_count, winning_gene, winning_query
-
-    def is_evalue_guard_blocked(target_hit: Hit, winning_norm: str) -> bool:
-        if target_hit.evalue is None or target_hit.evalue > keep_threshold:
-            return False
-
-        base = get_primary_node_int(target_hit)
-        parent = target_hit.parent
-
-        nearby_genes = set()
-        for n in (base - 1, base, base + 1):
-            nearby_genes |= hit_to_genes.get(f"{n}|{parent}", set())
-
-        return (
-            winning_norm not in nearby_genes
-            and normalize_gene_name(target_hit.gene) != winning_norm
-        )
-
-    def split_cluster_on_evalue_guard(cluster: list[Hit]) -> list[list[Hit]]:
-        pending = [cluster]
-        resolved = []
-
-        while pending:
-            cand = pending.pop(0)
-            if len(cand) < 2:
-                resolved.append(cand)
-                continue
-
-            winning_norm, winning_count, _, _ = compute_winner(cand)
-            if winning_count < 2:
-                resolved.append(cand)
-                continue
-
-            wall_index = None
-            for idx, hit in enumerate(cand):
-                if is_evalue_guard_blocked(hit, winning_norm):
-                    if idx == 0:
-                        continue
-                    wall_index = idx
-                    break
-
-            if wall_index is None:
-                resolved.append(cand)
-                continue
-
-            left = cand[:wall_index]
-            right = cand[wall_index:]
-            if left:
-                pending.append(left)
-            if right:
-                pending.append(right)
-
-        return resolved
-
-    expanded_clusters = []
-    for cluster in clusters:
-        expanded_clusters.extend(split_cluster_on_evalue_guard(cluster))
-
-    for cluster_id, cluster in enumerate(expanded_clusters, 1):
-        if not cluster:
-            continue
-
-        winning_norm, winning_count, winning_gene, winning_query = compute_winner(cluster)
 
         if cluster_meta_by_id is not None:
             cluster_uid = f"{cluster_id}|{cluster[0].parent}|{cluster[0].strand}"
@@ -932,9 +868,12 @@ def cluster_correct_hits(
             continue
 
         def apply_winner(target_hit: Hit) -> None:
-            if is_evalue_guard_blocked(target_hit, winning_norm):
-                return
-
+            if target_hit.evalue is not None and target_hit.evalue <= keep_threshold:
+                if (
+                    winning_norm not in hit_to_genes[f"{target_hit.node}|{target_hit.parent}"]
+                    and normalize_gene_name(target_hit.gene) != winning_norm
+                ):
+                    return
             if target_hit.gene != winning_gene:
                 old_gene = target_hit.gene
                 old_query = target_hit.query
