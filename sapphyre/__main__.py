@@ -325,6 +325,12 @@ def subcmd_hmmsearch(subparsers):
 
 def hmmsearch_args(par):
     par.add_argument(
+        "--mode",
+        choices=["normal", "exhaustive", "global_windows"],
+        default="exhaustive",
+        help="Genome hmmsearch mode only. {DEFAULT: exhaustive}",
+    )
+    par.add_argument(
         "-ovw",
         "--overwrite",
         action="store_true",
@@ -363,8 +369,8 @@ def hmmsearch_args(par):
     )
 
 def hmmsearch(args):
-    from .genomic import hmmsearch as genome_hmmsearch
-    from .reads import hmmsearch as reads_hmmsearch
+    from .hmmsearch import genomic_base as genome_hmmsearch
+    from .hmmsearch import reads as reads_hmmsearch
 
     for this_hmm_args, is_genome in iterate_args_per_input(args):
         if is_genome:
@@ -720,6 +726,12 @@ def align_args(par, second_run_default=False, align_method_default="profile"):
         "--purge",
         action="store_true",
         help="Purge chromosomes from coverage files.",
+    )
+    par.add_argument(
+        "--mode",
+        choices=["normal", "exhaustive", "global_windows"],
+        default="exhaustive",
+        help="Genome hmmsearch mode only. {DEFAULT: exhaustive}",
     )
     par.add_argument(
         "-ovw",
