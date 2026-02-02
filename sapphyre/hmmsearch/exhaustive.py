@@ -753,51 +753,60 @@ def main(args):
     if aln_ref_location is None:
         printv("ERROR: Could not find alignment reference", args.verbose, 0)
         return False
-    all_nodes_aa = path.join(hmm_output_folder, "hmmsearch_all_nodes_aa.fa")
-    rebuild_all_nodes = args.overwrite or args.debug > 1 or not path.exists(all_nodes_aa)
-    if rebuild_all_nodes:
-        _build_all_nodes_aa(all_nodes_aa, seq_source)
-
-    hmmsearch_wrapper = Hmmsearch(
-        seq_source,
-        map_full_sequence,
-        hmm_output_folder,
-        aln_ref_location,
-        args.overwrite,
-        args.debug,
-        args.verbose,
-        args.evalue_threshold,
-        args.cluster_max_distance,
-        args.edge_margin,
-        args.force_rescue,
-        translated_fasta_path=all_nodes_aa,
+    aa_tmp = NamedTemporaryFile(
+        dir=get_temp_dir(),
+        prefix="hmmsearch_all_nodes_",
+        suffix=".aa.fa",
+        delete=False,
     )
+    aa_tmp_path = aa_tmp.name
+    aa_tmp.close()
+    try:
+        _build_all_nodes_aa(aa_tmp_path, seq_source)
 
-    printv("Running hmmsearch", args.verbose, 1)
-    all_hits = []
-    if args.processes <= 1:
-        for gene, transcripts in transcripts_mapped_to:
-            all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
-    else:
-        manager = Manager()
-        job_queue = manager.Queue()
-        results_queue = manager.Queue()
+        hmmsearch_wrapper = Hmmsearch(
+            seq_source,
+            map_full_sequence,
+            hmm_output_folder,
+            aln_ref_location,
+            args.overwrite,
+            args.debug,
+            args.verbose,
+            args.evalue_threshold,
+            args.cluster_max_distance,
+            args.edge_margin,
+            args.force_rescue,
+            translated_fasta_path=aa_tmp_path,
+        )
 
-        hmmsearch_wrapper.job_queue = job_queue
-        hmmsearch_wrapper.results_queue = results_queue
+        printv("Running hmmsearch", args.verbose, 1)
+        all_hits = []
+        if args.processes <= 1:
+            for gene, transcripts in transcripts_mapped_to:
+                all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
+        else:
+            manager = Manager()
+            job_queue = manager.Queue()
+            results_queue = manager.Queue()
 
-        for gene, transcripts in transcripts_mapped_to:
-            job_queue.put((gene, transcripts))
+            hmmsearch_wrapper.job_queue = job_queue
+            hmmsearch_wrapper.results_queue = results_queue
 
-        for _ in range(args.processes + 1):
-            job_queue.put(None)
+            for gene, transcripts in transcripts_mapped_to:
+                job_queue.put((gene, transcripts))
 
-        process_index = list(range(args.processes))
+            for _ in range(args.processes + 1):
+                job_queue.put(None)
 
-        with Pool(args.processes) as p:
-            p.map(hmmsearch_wrapper.search_jobs, process_index)
+            process_index = list(range(args.processes))
 
-        all_hits = iter_queue(results_queue)
+            with Pool(args.processes) as p:
+                p.map(hmmsearch_wrapper.search_jobs, process_index)
+
+            all_hits = iter_queue(results_queue)
+    finally:
+        if path.exists(aa_tmp_path):
+            remove(aa_tmp_path)
     klog = ["Gene,Node,Frame"]
     kick_log = ["Gene,Node,Frame"]
     gene_based_results = {gene: [] for gene in diamond_genes}
