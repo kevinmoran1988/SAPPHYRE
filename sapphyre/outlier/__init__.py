@@ -2,7 +2,7 @@ import argparse
 import os
 from shutil import rmtree
 
-from . import blosum, cluster_consensus, hmmfilter, internal, read_assembly, splice, recover
+from . import blosum, cluster_consensus, genome_resolve, hmmfilter, internal, reads_resolve, recover
 from ..utils.common import is_genome_by_flag
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import printv
@@ -36,8 +36,8 @@ def main(argsobj):
                 "blosum": ("align" if argsobj.gene_finding_mode in {"map", "multi", "exonfinder"} else "trimmed", blosum.main),
                 "hmmfilter": ("blosum", hmmfilter.main),
                 "clusters": ("blosum", cluster_consensus.main),
-                "splice": ("blosum" if argsobj.gene_finding_mode == "multi" else "clusters", splice.main),
-                "assembly": ("blosum", read_assembly.main),
+                "splice": ("blosum" if argsobj.gene_finding_mode == "multi" else "clusters", genome_resolve.main),
+                "assembly": ("blosum", reads_resolve.main),
                 "internal": ("excise", internal.main),
                 "recover": ("internal", recover.main),
             }
@@ -90,15 +90,15 @@ def main(argsobj):
                         return
                     from_folder = "clusters"
 
-                printv("Identifying Gene Clusters.", argsobj.verbose)
-                excise_passed = splice.main(this_args, from_folder)
+                printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
+                excise_passed = genome_resolve.main(this_args, from_folder)
                 if not excise_passed:
                     print()
                     print(argsobj.formathelp())
                 from_folder = "excise"
             else:
-                printv("Detecting and Removing Ambiguous Regions.", argsobj.verbose)
-                excise_passed = read_assembly.main(this_args, from_folder)
+                printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
+                excise_passed = reads_resolve.main(this_args, from_folder)
                 if not excise_passed:
                     print()
                     print(argsobj.formathelp())
