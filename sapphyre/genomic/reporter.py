@@ -1888,6 +1888,7 @@ def main(args: Namespace):
     original_parents = []
     input_tags = {}
     n_data = {}
+    gff_score_by_key = {}
     raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
     raw_n_data = rocky.get_rock("rocks_nt_db").get("getall:n_coords")
     raw_tags = rocky.get_rock("rocks_nt_db").get("getall:input_tags")
@@ -1917,6 +1918,11 @@ def main(args: Namespace):
         gene_nodes = []
         for hit in hits:
             gene_nodes.extend(get_raw_nodes(hit))
+            key = (hit.gene, get_merge_header(hit), str(hit.frame))
+            if key not in gff_score_by_key:
+                gff_score_by_key[key] = hit.score
+            else:
+                gff_score_by_key[key] = max(gff_score_by_key[key], hit.score)
 
         aa_core_sequences = []
         aa_out = []
@@ -2018,8 +2024,12 @@ def main(args: Namespace):
                         min_len = min(curr_end - curr_start, next_end - next_start)
                         overlap_ratio = (overlap_len / min_len) if min_len > 0 else 0
                         if next_start < curr_end and overlap_ratio >= 0.33:
-                            # Keep the longer sequence
-                            if (next_end - next_start) > (curr_end - curr_start):
+                            # Keep the higher score (tie-break on length).
+                            curr_info = extract_gff_info(curr_line)
+                            next_info = extract_gff_info(next_line)
+                            curr_score = gff_score_by_key.get(curr_info, float("-inf"))
+                            next_score = gff_score_by_key.get(next_info, float("-inf"))
+                            if (next_score, next_end - next_start) > (curr_score, curr_end - curr_start):
                                 log_fp.write(curr_line + f"\tKickedBy={extract_gff_info(next_line)}\n")
                                 removed_gff_tuples.add(extract_gff_info(curr_line))
                                 curr_start, curr_end, curr_line = next_start, next_end, next_line
