@@ -124,6 +124,7 @@ def dump_recluster_tsv(
         w.writerow([
             "node","raw_node","parent","strand","frame",
             "chomp_start","chomp_end","qstart","qend",
+            "hmm_start","hmm_end",
             "score","evalue","query","gene","normalized_gene",
             "cluster_id","cluster_uid","cluster_winning_norm","cluster_winning_gene",
         ])
@@ -147,6 +148,8 @@ def dump_recluster_tsv(
                 h.chomp_end,
                 getattr(h, "qstart", None),
                 getattr(h, "qend", None),
+                getattr(h, "hmm_start", None),
+                getattr(h, "hmm_end", None),
                 h.score,
                 h.evalue,
                 getattr(h, "query", None),
@@ -741,8 +744,50 @@ def cluster_correct_hits(
     if cluster_gap_bp is not None:
         gap_limit = max(cluster_max_distance, cluster_gap_bp)
 
+    def _get_hmm_start(h: Hit) -> int | None:
+        return getattr(h, "hmm_start", None)
+
+    def _is_hmm_backtrack(
+        new_hmm_start: int | None,
+        cluster_hmm_max: int | None,
+        threshold: int = 100,
+    ) -> bool:
+        """Detect if new_hmm_start represents a backtrack indicating a new gene copy.
+        
+        As we iterate through hits, HMM coordinates should generally INCREASE
+        as we move through a gene from one end to the other.
+        
+        A "backtrack" occurs when HMM coords drop significantly below where we've
+        progressed to (the cluster max), indicating we've jumped to a new gene 
+        copy starting fresh from its beginning.
+        
+        Example: If we've progressed to hmm_start=300, and suddenly see hmm_start=10,
+        that's a drop of 290, well above the threshold, indicating a new gene copy.
+        
+        NOTE: This should only be called when the new hit does NOT overlap with 
+        the current cluster's genomic coordinates, to avoid false positives from
+        multiple query hits to the same genomic region.
+        """
+        if new_hmm_start is None or cluster_hmm_max is None:
+            return False
+        
+        # A significant drop from where we've progressed indicates a new gene copy.
+        # If we've reached hmm position X and suddenly see something much lower,
+        # we've likely jumped to a new gene's starting region.
+        if cluster_hmm_max - new_hmm_start > threshold:
+            return True
+        return False
+
+    # Track the genomic extent of the cluster for HMM backtrack detection
+    cluster_hmm_min = None
+    cluster_hmm_max = None
+    cluster_genomic_min = None
+    cluster_genomic_max = None
+
     for hit in target_clusters:
         sign = hit.frame // abs(hit.frame)
+        hit_hmm_start = _get_hmm_start(hit)
+        
         if current_cluster is None:
             current_cluster = [hit]
             last_cluster_from = hit.chomp_start
@@ -751,6 +796,10 @@ def cluster_correct_hits(
             current_parent = hit.parent
             current_strand = hit.strand
             cluster_nodes = {get_primary_node_int(hit)}
+            cluster_hmm_min = hit_hmm_start
+            cluster_hmm_max = hit_hmm_start
+            cluster_genomic_min = hit.chomp_start
+            cluster_genomic_max = hit.chomp_end
             continue
 
         if hit.parent != current_parent or hit.strand != current_strand:
@@ -762,6 +811,10 @@ def cluster_correct_hits(
             current_parent = hit.parent
             current_strand = hit.strand
             cluster_nodes = {get_primary_node_int(hit)}
+            cluster_hmm_min = hit_hmm_start
+            cluster_hmm_max = hit_hmm_start
+            cluster_genomic_min = hit.chomp_start
+            cluster_genomic_max = hit.chomp_end
             continue
 
         opposite = "-" if current_strand == "+" else "+"
@@ -774,6 +827,32 @@ def cluster_correct_hits(
             last_cluster_to = hit.chomp_end
             current_direction = "reverse" if sign == -1 else "forward"
             cluster_nodes = {get_primary_node_int(hit)}
+            cluster_hmm_min = hit_hmm_start
+            cluster_hmm_max = hit_hmm_start
+            cluster_genomic_min = hit.chomp_start
+            cluster_genomic_max = hit.chomp_end
+            continue
+        
+        # Check for HMM coordinate backtracking indicating a new gene copy.
+        # Only check when the hit does NOT overlap with the cluster's genomic extent,
+        # to avoid false positives from multiple query hits to the same genomic region.
+        hit_overlaps_cluster = (
+            cluster_genomic_min is not None and 
+            cluster_genomic_max is not None and
+            hit.chomp_start <= cluster_genomic_max and 
+            hit.chomp_end >= cluster_genomic_min
+        )
+        if not hit_overlaps_cluster and _is_hmm_backtrack(hit_hmm_start, cluster_hmm_max):
+            clusters.append(current_cluster)
+            current_cluster = [hit]
+            last_cluster_from = hit.chomp_start
+            last_cluster_to = hit.chomp_end
+            current_direction = "reverse" if sign == -1 else "forward"
+            cluster_nodes = {get_primary_node_int(hit)}
+            cluster_hmm_min = hit_hmm_start
+            cluster_hmm_max = hit_hmm_start
+            cluster_genomic_min = hit.chomp_start
+            cluster_genomic_max = hit.chomp_end
             continue
 
         if current_cluster[0].frame // abs(current_cluster[0].frame) != sign:
@@ -808,6 +887,25 @@ def cluster_correct_hits(
             last_cluster_to = hit.chomp_end
             current_direction = direction
             cluster_nodes.add(node_id)
+            # Update HMM coordinate bounds for the cluster
+            if hit_hmm_start is not None:
+                if cluster_hmm_min is None:
+                    cluster_hmm_min = hit_hmm_start
+                else:
+                    cluster_hmm_min = min(cluster_hmm_min, hit_hmm_start)
+                if cluster_hmm_max is None:
+                    cluster_hmm_max = hit_hmm_start
+                else:
+                    cluster_hmm_max = max(cluster_hmm_max, hit_hmm_start)
+            # Update genomic extent for HMM backtrack detection
+            if cluster_genomic_min is None:
+                cluster_genomic_min = hit.chomp_start
+            else:
+                cluster_genomic_min = min(cluster_genomic_min, hit.chomp_start)
+            if cluster_genomic_max is None:
+                cluster_genomic_max = hit.chomp_end
+            else:
+                cluster_genomic_max = max(cluster_genomic_max, hit.chomp_end)
         else:
             clusters.append(current_cluster)
             current_cluster = [hit]
@@ -817,6 +915,10 @@ def cluster_correct_hits(
             current_parent = hit.parent
             current_strand = hit.strand
             cluster_nodes = {node_id}
+            cluster_hmm_min = hit_hmm_start
+            cluster_hmm_max = hit_hmm_start
+            cluster_genomic_min = hit.chomp_start
+            cluster_genomic_max = hit.chomp_end
 
     if current_cluster:
         clusters.append(current_cluster)
