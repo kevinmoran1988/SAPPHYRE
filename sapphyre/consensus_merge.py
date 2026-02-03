@@ -360,8 +360,36 @@ class Consensus_merge:
             )
 
             if clusters:
-                cluster_coords = [i[1] for i in clusters]
-                clusters = [cluster[0] for cluster in clusters if cluster[2] > self.req_seq_coverage]
+                # Apply post-clustering coverage filter (-cmc). `cluster_ids` has returned
+                # different tuple shapes across versions. Common shapes include:
+                #   (nodes, coords, coverage)
+                #   (nodes, coords, total_nodes, coverage)
+                # This script should filter by the *coverage* field, so we defensively extract it.
+                def _cluster_cov(c):
+                    # Prefer the 4th element if present (nodes, coords, total_nodes, coverage)
+                    if isinstance(c, (list, tuple)):
+                        if len(c) >= 4:
+                            try:
+                                return float(c[3])
+                            except Exception:
+                                pass
+                        # Otherwise try the 3rd element (nodes, coords, coverage)
+                        if len(c) >= 3:
+                            try:
+                                return float(c[2])
+                            except Exception:
+                                pass
+                        # Fallback: scan from the end for a float-like value
+                        for v in reversed(c):
+                            try:
+                                return float(v)
+                            except Exception:
+                                continue
+                    return 0.0
+
+                filtered_clusters = [c for c in clusters if _cluster_cov(c) >= self.req_seq_coverage]
+                cluster_coords = [c[1] for c in filtered_clusters]
+                clusters = [c[0] for c in filtered_clusters]
                 final_clusters = []
                 for cluster in clusters:
                     sub_cluster = set()
@@ -807,6 +835,14 @@ def do_folder(input_folder, args):
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
+                # Filter CSV to POST -cmc clusters in GFM
+                if alternative_gene_finding_mode:
+                    try:
+                        cov = float(as_fields[3])
+                    except Exception:
+                        cov = 0.0
+                    if cov < args.cluster_min_coverage:
+                        continue
                 nodes = [n.replace("NODE_", "").strip() for n in as_fields[-1].split("; ") if n.strip()]
                 gene = as_fields[0].split(".")[0]
                 cluster_index = as_fields[1]
