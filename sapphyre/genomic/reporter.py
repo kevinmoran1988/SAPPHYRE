@@ -704,7 +704,8 @@ def cluster_correct_hits(
         for hit in node_hits:
             if hit.chomp_start is None or hit.chomp_end is None:
                 continue
-            key = (hit.frame, hit.gene)
+            normalized = normalize_gene_name(hit.gene)
+            key = (hit.frame, normalized)  # Uses normalized gene name
             prev = best_hits.get(key)
             if prev is None or hit_quality_tiebreak_key(hit) > hit_quality_tiebreak_key(prev):
                 best_hits[key] = hit
