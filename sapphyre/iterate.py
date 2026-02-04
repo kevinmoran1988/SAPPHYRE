@@ -134,7 +134,10 @@ def iterate(folder, args):
             if this_seqs:
                 top_path = os.path.join(folder, "top", gene.replace(".aa",".aln"))
                 if not os.path.exists(top_path):
-                    top_path = top_path.strip(".gz")
+                    if top_path.endswith(".gz"):
+                        top_path = top_path.strip(".gz")
+                    else:
+                        top_path += ".gz"
                 
                 hmm_result = os.path.join(hmm_out, gene_name+".hmmout")
                 if not args.read_existing or (args.read_existing and not os.path.exists(hmm_result)):
