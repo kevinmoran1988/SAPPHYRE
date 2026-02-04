@@ -336,14 +336,19 @@ def clean_gene(gene_config: GeneConfig):
         nt_content = kick_taxa(nt_content, gene_config.to_kick, gene_config.is_gfm, gene_config.prefix)
 
     if gene_config.kick_columns:
+        denom_taxa_count = (
+            get_taxon_total(aa_content) if gene_config.is_gfm else gene_config.global_taxa_count
+        )
+
         aa_content, aa_kicks, cols_to_kick = kick_empty_columns(
             aa_content,
             gene_config.kick_columns,
             gene_config.minimum_bp,
-            gene_config.global_taxa_count,
+            denom_taxa_count,
         )
 
         nt_content = align_kick_nt(nt_content, cols_to_kick, aa_kicks)
+
 
     coverage_kicks = []
     if gene_config.coverage:
