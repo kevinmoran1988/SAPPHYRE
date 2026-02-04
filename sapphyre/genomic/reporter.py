@@ -704,8 +704,7 @@ def cluster_correct_hits(
         for hit in node_hits:
             if hit.chomp_start is None or hit.chomp_end is None:
                 continue
-            normalized = normalize_gene_name(hit.gene)
-            key = (hit.frame, normalized)  # Uses normalized gene name
+            key = (hit.frame, hit.gene)
             prev = best_hits.get(key)
             if prev is None or hit_quality_tiebreak_key(hit) > hit_quality_tiebreak_key(prev):
                 best_hits[key] = hit
@@ -931,13 +930,20 @@ def cluster_correct_hits(
             continue
         score_by_norm = defaultdict(float)
         score_by_gene = defaultdict(float)
+        best_by_norm_frame: dict[tuple[str, int], Hit] = {}
         for hit in cluster:
             norm = normalize_gene_name(hit.gene)
-            score_by_norm[norm] += hit.score
             score_by_gene[hit.gene] += hit.score
+            key = (norm, hit.frame)
+            prev = best_by_norm_frame.get(key)
+            if prev is None or hit_quality_tiebreak_key(hit) > hit_quality_tiebreak_key(prev):
+                best_by_norm_frame[key] = hit
+
+        for (norm, _frame), best_hit in best_by_norm_frame.items():
+            score_by_norm[norm] += best_hit.score
 
         winning_norm = max(score_by_norm, key=score_by_norm.get)
-        winning_count = sum(1 for hit in cluster if normalize_gene_name(hit.gene) == winning_norm)
+        winning_count = sum(1 for (norm, _frame) in best_by_norm_frame if norm == winning_norm)
 
         candidates = [gene for gene in score_by_gene if normalize_gene_name(gene) == winning_norm]
         winning_gene = max(candidates, key=lambda gene: (score_by_gene[gene], gene))
