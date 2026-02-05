@@ -466,7 +466,7 @@ def main(args, is_genome, is_second_run):
                 
                 if can_run:
                     prioritized_jobs.pop(0) # Remove from queue
-                    print(f"Adding {next_gene} with {next_req_threads} threads to queue.")
+                    printv(f"Adding {next_gene} with {next_req_threads} threads to queue.", args.verbose, 2)
                     # Launch Process
                     p = Process(target=run_alignment_wrapper, args=(aligner, next_gene, next_req_threads, results_queue))
                     p.start()
