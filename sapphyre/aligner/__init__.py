@@ -1,6 +1,6 @@
 import time
 from collections import defaultdict
-from multiprocessing import Manager, Process, cpu_count
+from multiprocessing import Manager, Process, connection as mp_connection, cpu_count
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
 from shutil import rmtree
@@ -448,35 +448,36 @@ def main(args, is_genome, is_second_run):
         current_core_usage = 0
         
         while prioritized_jobs or active_processes:
-            
+
             for p, p_threads in active_processes[:]:
                 if not p.is_alive():
                     p.join()
                     active_processes.remove((p, p_threads))
                     current_core_usage -= p_threads
-            
+
             if prioritized_jobs:
                 next_gene, next_req_threads = prioritized_jobs[0]
-                
+
                 can_run = False
                 if current_core_usage == 0:
                     can_run = True
                 elif (current_core_usage + next_req_threads) <= available_processes:
                     can_run = True
-                
+
                 if can_run:
                     prioritized_jobs.pop(0) # Remove from queue
                     printv(f"Adding {next_gene} with {next_req_threads} threads to queue.", args.verbose, 2)
                     # Launch Process
                     p = Process(target=run_alignment_wrapper, args=(aligner, next_gene, next_req_threads, results_queue))
                     p.start()
-                    
+
                     active_processes.append((p, next_req_threads))
                     current_core_usage += next_req_threads
-                else:
-                    time.sleep(0.15) 
-            else:
-                time.sleep(0.15)
+                    continue
+
+            if active_processes:
+                # Block until any active process finishes instead of polling.
+                mp_connection.wait([p.sentinel for p, _ in active_processes])
 
         cluster_logs = list(iter_queue(results_queue))
     else:

@@ -369,12 +369,12 @@ def hmmsearch_args(par):
     )
 
 def hmmsearch(args):
-    from .hmmsearch import genomic_base as genome_hmmsearch
+    from .hmmsearch import main as hmm_main
     from .hmmsearch import reads as reads_hmmsearch
 
     for this_hmm_args, is_genome in iterate_args_per_input(args):
         if is_genome:
-            if not genome_hmmsearch.main(this_hmm_args):
+            if not hmm_main(this_hmm_args):
                 print(args.formathelp())
         else:
             if not reads_hmmsearch.main(this_hmm_args):
@@ -730,7 +730,7 @@ def align_args(par, second_run_default=False, align_method_default="profile"):
     par.add_argument(
         "--mode",
         choices=["normal", "exhaustive", "global_windows"],
-        default="exhaustive",
+        default="normal",
         help="Genome hmmsearch mode only. {DEFAULT: exhaustive}",
     )
     par.add_argument(

@@ -226,12 +226,12 @@ def main(args):
                                 print(this_args.formathelp())
                     gc.collect()
                 elif script == "hmmsearch":
-                    from .hmmsearch import genomic_base as genome_hmmsearch
+                    from .hmmsearch import main as hmm_main
                     from .hmmsearch import reads as reads_hmmsearch
 
                     for this_hmm_args, is_genome in iterate_args_per_input(this_args):
                         if is_genome:
-                            if not genome_hmmsearch.main(this_hmm_args):
+                            if not hmm_main(this_hmm_args):
                                 print(this_args.formathelp())
                         else:
                             if not reads_hmmsearch.main(this_hmm_args):
