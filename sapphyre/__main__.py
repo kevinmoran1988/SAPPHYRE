@@ -327,8 +327,8 @@ def hmmsearch_args(par):
     par.add_argument(
         "--mode",
         choices=["normal", "exhaustive", "global_windows"],
-        default="exhaustive",
-        help="Genome hmmsearch mode only. {DEFAULT: exhaustive}",
+        default="normal",
+        help="Genome hmmsearch mode only. {DEFAULT: normal}",
     )
     par.add_argument(
         "-ovw",
@@ -421,7 +421,7 @@ def outlier_args(par):
     general_args = par.add_argument_group("General arguments")
     general_args.add_argument(
         "-s", "--solo",
-        choices=["blosum", "resolve", "assembly", "hmmfilter", "internal", "cluster", "recover"],
+        choices=["blosum", "splice", "assembly", "hmmfilter", "internal", "cluster", "recover"],
         help="Run a specific outlier submodule.",
     )
     general_args.add_argument(
@@ -726,12 +726,6 @@ def align_args(par, second_run_default=False, align_method_default="profile"):
         "--purge",
         action="store_true",
         help="Purge chromosomes from coverage files.",
-    )
-    par.add_argument(
-        "--mode",
-        choices=["normal", "exhaustive", "global_windows"],
-        default="normal",
-        help="Genome hmmsearch mode only. {DEFAULT: exhaustive}",
     )
     par.add_argument(
         "-ovw",
@@ -1141,10 +1135,10 @@ def subcmd_makeref(sp):
     )
     par.add_argument(
         "-ss",
-        "--skip_resolve",
+        "--skip_splice",
         default=False,
         action="store_true",
-        help="Skip resolve. Useful for non-orthodb inputs.",
+        help="Skip splice. Useful for non-orthodb inputs.",
     )
     par.add_argument(
         "-smh",

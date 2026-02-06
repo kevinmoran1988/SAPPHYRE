@@ -1,5 +1,6 @@
-def main(args, gene_finding_mode):
+def main(args):
     mode = args.mode
+    gene_finding_mode = args.gene_finding_mode
     
     if gene_finding_mode == "multi":
         mode = "exhaustive" # overwrite mode
