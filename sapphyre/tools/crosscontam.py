@@ -1,10 +1,9 @@
-from collections import defaultdict
+from collections import defaultdict, Counter
 from multiprocessing import Pool
 import os
 from shutil import rmtree
 import subprocess
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Counter
 from openpyxl import load_workbook
 from ..utils.parsers import parse_fasta, write_fasta
 
@@ -70,7 +69,7 @@ def filter_gene(gene_file, blast_db_path, full_data, whitelist, nt_raw_input, nt
     gene_path = os.path.join(nt_raw_input, gene_file)
     gene_db_path = os.path.join(blast_db_path, gene_file)
     os.makedirs(gene_db_path, exist_ok=True)
-    kick_stats = defaultdict(dict)
+    kick_stats = defaultdict(Counter)
 
     tax_ids = set()
 
@@ -140,12 +139,12 @@ def filter_gene(gene_file, blast_db_path, full_data, whitelist, nt_raw_input, nt
                         continue
 
                 if len(sequences[id_a]) > len(sequences[id_b]):
-                    kick_stats[taxa_b].setdefault(taxa_a, 0) += 1
+                    kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
                     to_kick.add(header_b)
                     taxa_kicks[taxa_b] += 1
                     filtered_results.append(f"{header_a}\n{sequences[id_a]}\nKicked ({identity}% Identity between ({start_a}, {end_a}) and ({start_b}, {end_b}))\n{header_b}\n{sequences[id_b]}\n\n")
                 else:
-                    kick_stats[taxa_a].setdefault(taxa_b, 0) += 1
+                    kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
                     to_kick.add(header_a)
                     taxa_kicks[taxa_a] += 1
                     filtered_results.append(f"{header_b}\n{sequences[id_b]}\nKicked ({identity}% Identity between ({start_b}, {end_b}) and ({start_a}, {end_a}))\n{header_a}\n{sequences[id_a]}\n\n")
@@ -211,7 +210,7 @@ def main(args):
             )
 
         all_taxa_kicks = Counter()
-        total_kick_stats = defaultdict(dict)
+        total_kick_stats = defaultdict(Counter)
         all_tax_ids = set()
 
         with open(os.path.join(input_folder, "99perc_similarity.txt"), 'w') as outfile:
@@ -223,8 +222,6 @@ def main(args):
 
                 for kicked_taxa, kicked_counter in kick_stats.items():
                     for kicking_taxa, count in kicked_counter.items():
-                        if kicking_taxa not in total_kick_stats[kicked_taxa]:
-                            total_kick_stats[kicked_taxa][kicking_taxa] = 0
                         total_kick_stats[kicked_taxa][kicking_taxa] += count
 
                 if filtered_results:
@@ -239,7 +236,7 @@ def main(args):
         with open(os.path.join(input_folder, "kick_stats.csv"), 'w') as outfile2:
             outfile2.write("Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n")
             for kicking_taxa, kicked_counter in total_kick_stats.items():
-                most_frequently_kicked = kicked_counter.most_common(1)[0]
+                most_frequently_kicked = kicked_counter.most_common(1)[0] if kicked_counter else ("", 0)
                 total = sum(kicked_counter.values())
                 outfile2.write(f"{kicking_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n")
 
@@ -255,7 +252,7 @@ def filter_gene_global(gene_file, input_folders, blast_db_path, full_data, white
     to_kick = set()
     taxa_kicks = Counter()
     filtered_results = []
-    kick_stats = defaultdict(dict)
+    kick_stats = defaultdict(Counter)
     tax_ids = set()
 
     sequences = {}
@@ -335,7 +332,7 @@ def filter_gene_global(gene_file, input_folders, blast_db_path, full_data, white
                         continue
 
                 if len(sequences[id_a]) > len(sequences[id_b]):
-                    kick_stats[taxa_b].setdefault(taxa_a, 0) += 1
+                    kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
                     to_kick.add(header_b)
                     taxa_kicks[taxa_b] += 1
                     filtered_results.append(
@@ -343,7 +340,7 @@ def filter_gene_global(gene_file, input_folders, blast_db_path, full_data, white
                         f"{header_b}\n{sequences[id_b]}\n\n"
                     )
                 else:
-                    kick_stats[taxa_a].setdefault(taxa_b, 0) += 1
+                    kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
                     to_kick.add(header_a)
                     taxa_kicks[taxa_a] += 1
                     filtered_results.append(
@@ -438,7 +435,7 @@ def global_main(args):
     # Aggregate stats once globally and write to first folder
     out_root = args.INPUT[0]
     all_taxa_kicks = Counter()
-    total_kick_stats = defaultdict(dict)
+    total_kick_stats = defaultdict(Counter)
 
     with open(os.path.join(out_root, "99perc_similarity.global.txt"), 'w') as outfile:
         for filtered_results, kick_counts, kick_stats, tax_ids in thread_results:
@@ -446,11 +443,8 @@ def global_main(args):
                 all_taxa_kicks[taxa] += count
 
             for kicked_taxa, kicked_counter in kick_stats.items():
-                for kicking_taxa, count in kicked_counter.items():
-                    if kicking_taxa not in total_kick_stats[kicked_taxa]:
-                        total_kick_stats[kicked_taxa][kicking_taxa] = 0
-                        
-                    total_kick_stats[kicked_taxa][kicking_taxa] += count
+                    for kicking_taxa, count in kicked_counter.items():
+                        total_kick_stats[kicked_taxa][kicking_taxa] += count
 
             if filtered_results:
                 outfile.write("".join(filtered_results))
@@ -464,7 +458,7 @@ def global_main(args):
     with open(os.path.join(out_root, "kick_stats.global.csv"), 'w') as outfile2:
         outfile2.write("Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n")
         for kicking_taxa, kicked_counter in total_kick_stats.items():
-            most_frequently_kicked = kicked_counter.most_common(1)[0]
+            most_frequently_kicked = kicked_counter.most_common(1)[0] if kicked_counter else ("", 0)
             total = sum(kicked_counter.values())
             outfile2.write(f"{kicking_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n")
 
