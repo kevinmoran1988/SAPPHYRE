@@ -12,7 +12,7 @@ def main(argsobj):
     timer = TimeKeeper(KeeperMode.DIRECT)
     debug = 0 if argsobj.debug is None else argsobj.debug
     if debug > 1:
-        printv("Debug Mode Enabled, Skipping final Excise.", argsobj.verbose, 0)
+        printv("Debug Mode Enabled, Skipping final resolve.", argsobj.verbose, 0)
     for folder in argsobj.INPUT:
         if not os.path.exists(folder):
             printv(
@@ -36,9 +36,9 @@ def main(argsobj):
                 "blosum": ("align" if argsobj.gene_finding_mode in {"map", "multi", "exonfinder"} else "trimmed", blosum.main),
                 "hmmfilter": ("blosum", hmmfilter.main),
                 "clusters": ("blosum", cluster_consensus.main),
-                "splice": ("blosum" if argsobj.gene_finding_mode == "multi" else "clusters", genome_resolve.main),
+                "resolve": ("blosum" if argsobj.gene_finding_mode == "multi" else "clusters", genome_resolve.main),
                 "assembly": ("blosum", reads_resolve.main),
-                "internal": ("excise", internal.main),
+                "internal": ("resolve", internal.main),
                 "recover": ("internal", recover.main),
             }
             from_folder, script = default_path[script_name]
@@ -91,18 +91,18 @@ def main(argsobj):
                     from_folder = "clusters"
 
                 printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
-                excise_passed = genome_resolve.main(this_args, from_folder)
-                if not excise_passed:
+                resolve_passed = genome_resolve.main(this_args, from_folder)
+                if not resolve_passed:
                     print()
                     print(argsobj.formathelp())
-                from_folder = "excise"
+                from_folder = "resolve"
             else:
                 printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
-                excise_passed = reads_resolve.main(this_args, from_folder)
-                if not excise_passed:
+                resolve_passed = reads_resolve.main(this_args, from_folder)
+                if not resolve_passed:
                     print()
                     print(argsobj.formathelp())
-                from_folder = "excise"
+                from_folder = "resolve"
 
                 printv("Removing Gross Consensus Disagreements.", argsobj.verbose)
                 if not internal.main(this_args, from_folder):

@@ -472,7 +472,7 @@ def get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, lo
 
     return with_identity
 
-def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, excise_consensus, region_min_ambig, debug):
+def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, resolve_consensus, region_min_ambig, debug):
     warnings.filterwarnings("ignore", category=BiopythonWarning)
 
     # --- Tunables / constants (kept same as existing defaults) ---
@@ -499,7 +499,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
     raw_nodes = list(parse_fasta(path.join(nt_input, nt_gene)))
 
     # --- Early exit if no ambiguous region in consensus ---
-    gene_has_mismatch = get_regions(raw_nodes, None, excise_consensus, no_dupes, region_min_ambig, False)
+    gene_has_mismatch = get_regions(raw_nodes, None, resolve_consensus, no_dupes, region_min_ambig, False)
     if not gene_has_mismatch:
         write_fasta(path.join(aa_output, gene), parse_fasta(aa_gene), compress)
         write_fasta(path.join(nt_output, nt_gene), raw_nodes, compress)
@@ -533,7 +533,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
 
     # --- Recursive ambiguous-region resolution ---
     recursion_limit = 5
-    regions, consensus_seq = get_regions([(i.header, i.nt_sequence) for i in nodes], nodes, excise_consensus, no_dupes, region_min_ambig, True)
+    regions, consensus_seq = get_regions([(i.header, i.nt_sequence) for i in nodes], nodes, resolve_consensus, no_dupes, region_min_ambig, True)
     changes_made = True
     had_region = False
 
@@ -772,7 +772,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
         if not nodes:
             regions = [(None, None)]
             break
-        regions, consensus_seq = get_regions([(i.header, i.nt_sequence) for i in nodes], nodes, excise_consensus, no_dupes, region_min_ambig, True)
+        regions, consensus_seq = get_regions([(i.header, i.nt_sequence) for i in nodes], nodes, resolve_consensus, no_dupes, region_min_ambig, True)
 
     if regions[0][0] is not None:
         unresolved.append(f"Unresolved region in {gene} - {regions}")
@@ -817,7 +817,7 @@ def main(args, sub_dir):
 
     printv(f"Processing: {folder}", args.verbose)
 
-    output_folder = Path(folder, "outlier", "excise")
+    output_folder = Path(folder, "outlier", "resolve")
 
     aa_output = output_folder.joinpath("aa")
     nt_output = output_folder.joinpath("nt")
@@ -830,7 +830,7 @@ def main(args, sub_dir):
 
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 
-    arguments = [(gene, aa_input, nt_input, aa_output, nt_output, not args.use_dupes, args.compress, args.excise_consensus, args.excise_minimum_ambig, args.debug) for gene in genes]
+    arguments = [(gene, aa_input, nt_input, aa_output, nt_output, not args.use_dupes, args.compress, args.resolve_consensus, args.resolve_minimum_ambig, args.debug) for gene in genes]
     if args.processes > 1:
         with Pool(args.processes) as pool:
             results = pool.starmap(do_gene, arguments)
@@ -857,7 +857,7 @@ def main(args, sub_dir):
     printv(f"{folder}: {ambig_count} ambiguous loci found. Kicked {total_kicks} sequences total. {len(total_unresolved)} unresolved ambiguous", args.verbose)
 
     if args.debug:
-        with open(output_folder.joinpath("excise.log"), "w") as log_file:
+        with open(output_folder.joinpath("resolve.log"), "w") as log_file:
             for line in log_final:
                 log_file.write(line+"\n")
         with open(output_folder.joinpath("unresolved.log"), "w") as log_file:
@@ -870,7 +870,7 @@ def main(args, sub_dir):
 
 
 if __name__ == "__main__":
-    MSG = "Cannot be called directly, please use the module:\nsapphyre excise"
+    MSG = "Cannot be called directly, please use the module:\nsapphyre resolve"
     raise RuntimeError(
         MSG,
     )

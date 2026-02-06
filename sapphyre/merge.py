@@ -716,7 +716,7 @@ def do_folder(folder: Path, args):
             nt_input = Path(str(folder), "align", "nt")
     else:
         input_path = None
-        for subfolder in ["internal", "excise", "clusters", "hmmfilter", "blosum"]:
+        for subfolder in ["internal", "excise", "resolve", "clusters", "hmmfilter", "blosum"]:
             if Path(folder, "outlier", subfolder).exists():
                 input_path = Path(str(folder), "outlier", subfolder)
                 break

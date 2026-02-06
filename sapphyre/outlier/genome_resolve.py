@@ -344,7 +344,7 @@ def calculate_split(node_a, node_b, overlapping_coords: tuple, ref_consensus: di
 
     total_b = pref_b[L]
 
-    # Scan splice positions
+    # Scan resolve positions
     highest_score = -1
     highest_scoring_pos = overlap_start
 
@@ -364,17 +364,17 @@ def calculate_split(node_a, node_b, overlapping_coords: tuple, ref_consensus: di
 
 
 # TODO Make this a module
-def log_excised_consensus(
+def log_resolved_consensus(
     gene: str,
     input_path: Path,
     output_path: Path,
     compress: bool,
-    excise_overlap_merge,
-    excise_overlap_ambig,
-    excise_region_overlap,
-    excise_consensus,
-    excise_maximum_depth,
-    excise_minimum_ambig,
+    resolve_overlap_merge,
+    resolve_overlap_ambig,
+    resolve_region_overlap,
+    resolve_consensus,
+    resolve_maximum_depth,
+    resolve_minimum_ambig,
     allowed_distance,
     no_dupes,
     node_to_gff_data,
@@ -390,11 +390,11 @@ def log_excised_consensus(
     the default in outlier.py, set this to 0.65
 
     After the consensus sequence is made, the tail is checked for excessive X placeholder characters.
-    Excise_threshold is a value between 0.0 and 1.0, which represents the maximum allowable ratio of X/total_characters.
+    resolve_threshold is a value between 0.0 and 1.0, which represents the maximum allowable ratio of X/total_characters.
     The tail is checked in blocks of 16 characters. The block checks are cumulative, so the percentage at each block is
     affected directly by all the preceding blocks. For example, if there are 8 X in the first block, and 10 X in the
     second block, the percentage at the second block is calculated as (10+8)/(16+16) = 18/32 = 0.5625 .
-    Lowering this value makes the check more strict. Small changes in the excise_threshold can result in
+    Lowering this value makes the check more strict. Small changes in the resolve_threshold can result in
     disproportionately large increases in truncation. My best results happen around 0.40 so far.
 
     The first field in the log file is the gene name.
@@ -520,13 +520,13 @@ def log_excised_consensus(
             if not no_dupes:
                 nt_sequences = [(node.header, node.nt_sequence) for node in aa_subset]
                 consensus_seq = make_duped_consensus(
-                    nt_sequences, excise_consensus
+                    nt_sequences, resolve_consensus
                 )
             else:
-                consensus_seq = dumb_consensus(sequences, excise_consensus, 0)
+                consensus_seq = dumb_consensus(sequences, resolve_consensus, 0)
 
             consensus_seq = convert_consensus(sequences, consensus_seq)
-            region_start, region_end = check_covered_bad_regions(consensus_seq, excise_minimum_ambig)
+            region_start, region_end = check_covered_bad_regions(consensus_seq, resolve_minimum_ambig)
             if region_start == last_region.get(cluster_i, -1):
                 recursion_max -= 1
                 if recursion_max <= 0:
@@ -549,12 +549,12 @@ def log_excised_consensus(
                     if overlap_coords:
                         overlap_amount = overlap_coords[1] - overlap_coords[0]
                         overlap_percent = overlap_amount / (node.end - node.start)
-                        if overlap_percent >= excise_region_overlap: # Adjustable percent
+                        if overlap_percent >= resolve_region_overlap: # Adjustable percent
                             sequences_in_region.append(aa_subset[i])
                         else:
                             sequences_out_of_region.append(aa_subset[i])
 
-                if len(sequences_in_region) > excise_maximum_depth:
+                if len(sequences_in_region) > resolve_maximum_depth:
                     continue
 
                 cluster_resolve_failed = True
@@ -576,23 +576,23 @@ def log_excised_consensus(
                         if is_same_kmer(kmer, prev_kmer):
                             continue
 
-                        splice_index = calculate_split(prev_node, node, overlapping_coords, ref_consensus)
+                        resolve_index = calculate_split(prev_node, node, overlapping_coords, ref_consensus)
                         prev_positions = set()
                         node_positions = set()
 
                         consecutive_match = True
-                        for x in range(splice_index - 1, node.start - 1, -1):
+                        for x in range(resolve_index - 1, node.start - 1, -1):
                             if consecutive_match and node.sequence[x] == prev_node.sequence[x]:
                                 continue
 
                             consecutive_match = False
                             node_positions.add(x)
 
-                        for x in range(splice_index, prev_node.end):
+                        for x in range(resolve_index, prev_node.end):
                             prev_positions.add(x)
 
                         log_output.append(f">{prev_node.header} vs {node.header}")
-                        log_output.append(f"Split at {splice_index}")
+                        log_output.append(f"Split at {resolve_index}")
 
                         prev_node.sequence = del_cols(prev_node.sequence, prev_positions)
                         node.sequence = del_cols(node.sequence, node_positions)
@@ -600,12 +600,12 @@ def log_excised_consensus(
                         cluster_resolve_failed = False
 
                         if len(prev_node.sequence) - prev_node.sequence.count("-") < 15:
-                            log_output.append(f"Kicking {prev_node.header} due to < 15 bp after splice")
+                            log_output.append(f"Kicking {prev_node.header} due to < 15 bp after resolve")
                             kicked_headers.add(prev_node.header)
 
 
                         if len(node.sequence) - node.sequence.count("-") < 15:
-                            log_output.append(f"Kicking {node.header} due to < 15 bp after splice")
+                            log_output.append(f"Kicking {node.header} due to < 15 bp after resolve")
                             kicked_headers.add(node.header)
 
 
@@ -620,9 +620,9 @@ def log_excised_consensus(
 
                 if cluster_resolve_failed:
                     sequences_in_region = copy.deepcopy(sequences_in_region)
-                    nodes_in_region = simple_assembly(sequences_in_region, excise_overlap_ambig)
+                    nodes_in_region = simple_assembly(sequences_in_region, resolve_overlap_ambig)
 
-                    node_indices = indices_that_resolve(nodes_in_region, sequences_out_of_region, excise_overlap_merge)
+                    node_indices = indices_that_resolve(nodes_in_region, sequences_out_of_region, resolve_overlap_merge)
 
                     keep_indices = set()
                     if node_indices:
@@ -703,33 +703,33 @@ def log_excised_consensus(
 
 def main(args, sub_dir):
     timer = TimeKeeper(KeeperMode.DIRECT)
-    if args.excise_overlap_merge > 1.0:
-        if 0 < args.excise_overlap_merge <= 100:
-            args.excise_overlap_merge = args.excise_overlap_merge / 100
+    if args.resolve_overlap_merge > 1.0:
+        if 0 < args.resolve_overlap_merge <= 100:
+            args.resolve_overlap_merge = args.resolve_overlap_merge / 100
         else:
             raise ValueError(
-                "Cannot convert excise_overlap_merge to a percent. Use a decimal or a whole number between 0 and 100"
+                "Cannot convert resolve_overlap_merge to a percent. Use a decimal or a whole number between 0 and 100"
             )
-    if args.excise_overlap_ambig > 1.0:
-        if 0 < args.excise_overlap_ambig <= 100:
-            args.excise_overlap_ambig = args.excise_overlap_ambig / 100
+    if args.resolve_overlap_ambig > 1.0:
+        if 0 < args.resolve_overlap_ambig <= 100:
+            args.resolve_overlap_ambig = args.resolve_overlap_ambig / 100
         else:
             raise ValueError(
-                "Cannot convert excise_overlap_ambig to a percent. Use a decimal or a whole number between 0 and 100"
+                "Cannot convert resolve_overlap_ambig to a percent. Use a decimal or a whole number between 0 and 100"
             )
-    if args.excise_consensus > 1.0:
-        if 0 < args.excise_consensus <= 100:
-            args.excise_consensus = args.excise_consensus / 100
+    if args.resolve_consensus > 1.0:
+        if 0 < args.resolve_consensus <= 100:
+            args.resolve_consensus = args.resolve_consensus / 100
         else:
             raise ValueError(
-                "Cannot convert excise_consensus to a percent. Use a decimal or a whole number between 0 and 100"
+                "Cannot convert resolve_consensus to a percent. Use a decimal or a whole number between 0 and 100"
             )
-    if args.excise_region_overlap > 1.0:
-        if 0 < args.excise_region_overlap <= 100:
-            args.excise_region_overlap = args.excise_region_overlap / 100
+    if args.resolve_region_overlap > 1.0:
+        if 0 < args.resolve_region_overlap <= 100:
+            args.resolve_region_overlap = args.resolve_region_overlap / 100
         else:
             raise ValueError(
-                "Cannot convert excise_region_overlap to a percent. Use a decimal or a whole number between 0 and 100"
+                "Cannot convert resolve_region_overlap to a percent. Use a decimal or a whole number between 0 and 100"
             )
 
     folder = args.INPUT
@@ -737,7 +737,7 @@ def main(args, sub_dir):
     if not input_folder.exists():
         input_folder = Path(folder, sub_dir)
 
-    output_folder = Path(folder, "outlier", "excise")
+    output_folder = Path(folder, "outlier", "resolve")
 
     output_aa_folder = output_folder.joinpath("aa")
     output_nt_folder = output_folder.joinpath("nt")
@@ -769,8 +769,8 @@ def main(args, sub_dir):
                 node_to_gff_data[name] = parent, start
 
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
-    log_path = Path(output_folder, "excise_regions.txt")
-    gene_log_path = Path(output_folder, "excise_genes.txt")
+    log_path = Path(output_folder, "resolve_regions.txt")
+    gene_log_path = Path(output_folder, "resolve_genes.txt")
     if args.processes > 1:
         arguments = [
             (
@@ -778,36 +778,36 @@ def main(args, sub_dir):
                 input_folder,
                 output_folder,
                 compress,
-                args.excise_overlap_merge,
-                args.excise_overlap_ambig,
-                args.excise_region_overlap,
-                args.excise_consensus,
-                args.excise_maximum_depth,
-                args.excise_minimum_ambig,
-                args.excise_allowed_distance,
+                args.resolve_overlap_merge,
+                args.resolve_overlap_ambig,
+                args.resolve_region_overlap,
+                args.resolve_consensus,
+                args.resolve_maximum_depth,
+                args.resolve_minimum_ambig,
+                args.resolve_allowed_distance,
                 no_dupes,
                 node_to_gff_data,
             )
             for gene in genes
         ]
         with Pool(args.processes) as pool:
-            results = pool.starmap(log_excised_consensus, arguments)
+            results = pool.starmap(log_resolved_consensus, arguments)
     else:
         results = []
         for gene in genes:
             results.append(
-                log_excised_consensus(
+                log_resolved_consensus(
                     gene,
                     input_folder,
                     output_folder,
                     compress,
-                    args.excise_overlap_merge,
-                    args.excise_overlap_ambig,
-                    args.excise_region_overlap,
-                    args.excise_consensus,
-                    args.excise_maximum_depth,
-                    args.excise_minimum_ambig,
-                    args.excise_allowed_distance,
+                    args.resolve_overlap_merge,
+                    args.resolve_overlap_ambig,
+                    args.resolve_region_overlap,
+                    args.resolve_consensus,
+                    args.resolve_maximum_depth,
+                    args.resolve_minimum_ambig,
+                    args.resolve_allowed_distance,
                     no_dupes,
                     node_to_gff_data,
                 )
@@ -850,12 +850,12 @@ def main(args, sub_dir):
 
     
     if csv_log:
-        with output_folder.joinpath("splice_clusters.csv").open("w") as csv_fp:
+        with output_folder.joinpath("resolve_clusters.csv").open("w") as csv_fp:
             csv_fp.write("gene,cluster_index,total_nodes_in_cluster,cluster_coverage,ambiguous_positions,ambiguous_fraction,nodes_in_cluster\n")
             csv_fp.write("\n".join(csv_log))
 
     if path.exists(expected_gff_path) and kept_nodes:
-        splice_gff_path = output_folder.joinpath(f"{args.orthoset}_splice_coords.gff")
+        resolve_gff_path = output_folder.joinpath(f"{args.orthoset}_resolve_coords.gff")
         gff_lines = []
         with open(expected_gff_path) as fp:
             for line in fp:
@@ -896,7 +896,7 @@ def main(args, sub_dir):
                 gff_lines.append("\t".join(fields))
 
         if gff_lines:
-            with splice_gff_path.open("w") as fp:
+            with resolve_gff_path.open("w") as fp:
                 fp.write("\n".join(gff_lines))
 
     printv(
@@ -933,7 +933,7 @@ def main(args, sub_dir):
 
 
 if __name__ == "__main__":
-    MSG = "Cannot be called directly, please use the module:\nsapphyre excise"
+    MSG = "Cannot be called directly, please use the module:\nsapphyre resolve"
     raise RuntimeError(
         MSG,
     )

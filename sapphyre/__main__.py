@@ -421,7 +421,7 @@ def outlier_args(par):
     general_args = par.add_argument_group("General arguments")
     general_args.add_argument(
         "-s", "--solo",
-        choices=["blosum", "splice", "assembly", "hmmfilter", "internal", "cluster", "recover"],
+        choices=["blosum", "resolve", "assembly", "hmmfilter", "internal", "cluster", "recover"],
         help="Run a specific outlier submodule.",
     )
     general_args.add_argument(
@@ -466,45 +466,45 @@ def outlier_args(par):
     cluster_args.add_argument("-cor", "--cluster-overlap-requirement", type=float, default=0.5,
                                help="Overlap requirement to compare clusters. {DEFAULT: 0.5}")
 
-    # Excise-specific arguments
-    excise_args = par.add_argument_group("Excise-specific arguments")
-    excise_args.add_argument("-alm", "--align_method", choices=["clustal", "mafft", "famsa"], default="mafft",
-                             help="Alignment method for excise. {DEFAULT: mafft}")
-    excise_args.add_argument("-ec", "--excise-consensus", type=float, default=0.75,
-                              help="Consensus threshold for assembly and excise. {DEFAULT: 0.75}")
-    excise_args.add_argument("-ead", "--excise-allowed-distance", type=int, default=0,
+    # resolve-specific arguments
+    resolve_args = par.add_argument_group("resolve-specific arguments")
+    resolve_args.add_argument("-alm", "--align_method", choices=["clustal", "mafft", "famsa"], default="mafft",
+                             help="Alignment method for resolve. {DEFAULT: mafft}")
+    resolve_args.add_argument("-ec", "--resolve-consensus", type=float, default=0.75,
+                              help="Consensus threshold for assembly and resolve. {DEFAULT: 0.75}")
+    resolve_args.add_argument("-ead", "--resolve-allowed-distance", type=int, default=0,
                               help="BP deviation allowed for sequences (Genome only). {DEFAULT: 0}")
-    excise_args.add_argument("-ema", "--excise-minimum-ambig", type=int, default=7,
+    resolve_args.add_argument("-ema", "--resolve-minimum-ambig", type=int, default=7,
                               help="Min ambiguous characters for region assembly. {DEFAULT: 7}")
-    excise_args.add_argument(
+    resolve_args.add_argument(
         "-eom",
-        "--excise_overlap_merge",
+        "--resolve_overlap_merge",
         default=0.25,
         type=float,
         help="Minimum overlap percent for merging non-ambig sequences into ambig sequences",
     )
-    excise_args.add_argument(
+    resolve_args.add_argument(
         "-eoa",
-        "--excise_overlap_ambig",
+        "--resolve_overlap_ambig",
         default=0.025,
         type=float,
         help="Minimum overlap percent for merging ambigous sequences together",
     )
-    excise_args.add_argument(
+    resolve_args.add_argument(
         "-ero",
-        "--excise_region_overlap",
+        "--resolve_region_overlap",
         default=0.25,
         type=float,
         help="Minimum overlap percent for sequences and ambigous regions",
     )
-    excise_args.add_argument(
+    resolve_args.add_argument(
         "-emd",
-        "--excise_maximum_depth",
+        "--resolve_maximum_depth",
         default=100000,
         type=int,
-        help="Maximum depth for excise assembly",
+        help="Maximum depth for resolve assembly",
     )
-    excise_args.add_argument(
+    resolve_args.add_argument(
         "-ud",
         "--use_dupes",
         action="store_true",
@@ -1141,10 +1141,10 @@ def subcmd_makeref(sp):
     )
     par.add_argument(
         "-ss",
-        "--skip_splice",
+        "--skip_resolve",
         default=False,
         action="store_true",
-        help="Skip splice. Useful for non-orthodb inputs.",
+        help="Skip resolve. Useful for non-orthodb inputs.",
     )
     par.add_argument(
         "-smh",

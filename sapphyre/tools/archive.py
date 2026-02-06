@@ -45,6 +45,7 @@ def process_folder(args, superfolder_path):
             "hmmfilter",
             "clusters",
             "excise",
+            "resolve",
             "internal",
             "recovered",
             "trimmed",

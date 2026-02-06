@@ -673,7 +673,7 @@ def do_folder(input_folder, args):
             aa_gene_input = path.join(input_folder, "align")
             nt_gene_input = path.join(input_folder, "nt_aligned")
     else:
-        for p_folder in ["recovered", "internal", "excise", "clusters", "hmmfilter", "blosum"]:
+        for p_folder in ["recovered", "internal", "excise", "resolve", "clusters", "hmmfilter", "blosum"]:
             p_path = path.join(input_folder, "outlier", p_folder)
             if not path.exists(p_path):
                 p_path = None
@@ -721,9 +721,13 @@ def do_folder(input_folder, args):
     gff_consecutive_genes = defaultdict(dict)
     expected_gff_path = path.join(input_folder, "coords", args.orthoset+"_coords.gff")
     if alternative_gene_finding_mode:
-        splice_gff_path = path.join(input_folder, "outlier", "excise", f"{args.orthoset}_splice_coords.gff")
-        if path.exists(splice_gff_path):
-            expected_gff_path = splice_gff_path
+        resolve_gff_path = path.join(input_folder, "outlier", "resolve", f"{args.orthoset}_resolve_coords.gff")
+        if path.exists(resolve_gff_path):
+            expected_gff_path = resolve_gff_path
+        else:
+            resolve_gff_path = path.join(input_folder, "outlier", "excise", f"{args.orthoset}_splice_coords.gff") # TODO BANDAID REMOVE
+            if path.exists(resolve_gff_path):
+                expected_gff_path = resolve_gff_path
     gff_data = {}
     gff_parents = {}
     gff_result = defaultdict(list)

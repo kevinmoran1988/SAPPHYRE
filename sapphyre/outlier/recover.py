@@ -293,7 +293,7 @@ def main(args, sub_dir):
 
 
 if __name__ == "__main__":
-    MSG = "Cannot be called directly, please use the module:\nsapphyre excise"
+    MSG = "Cannot be called directly, please use the module:\nsapphyre outlier"
     raise RuntimeError(
         MSG,
     )
