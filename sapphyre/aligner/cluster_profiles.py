@@ -1,6 +1,6 @@
 from collections import defaultdict
 import os
-from subprocess import Popen, run
+from subprocess import Popen, run, TimeoutExpired
 from time import time
 from typing import List, Dict, Tuple
 from math import ceil
@@ -99,24 +99,24 @@ def generate_clusters(
         diamond_process = Process(diamond_run.pid)
         first_zero_time = None
         DIAMOND_WAIT = 10
+        # Prime cpu_percent so the next read is measured over a real interval.
+        diamond_process.cpu_percent(interval=None)
         while True:
             try:
-                cpu_percent = diamond_process.cpu_percent(interval=0.1)
-                if diamond_run.poll() is not None:  # if process has a finished, break
-                    break
-                if cpu_percent == 0.0:  # if process is not using cpu, break
+                # Block for DIAMOND_WAIT seconds instead of tight polling.
+                diamond_run.wait(timeout=DIAMOND_WAIT)
+                break
+            except TimeoutExpired:
+                cpu_percent = diamond_process.cpu_percent(interval=None)
+                if cpu_percent == 0.0:
                     if first_zero_time is None:
                         first_zero_time = time()
-                    else:
-                        if time() - first_zero_time > DIAMOND_WAIT:
-                            diamond_process.terminate()
-                            print(f"Zombie diamond process {diamond_run.pid} found. Breaking and rerunning")
-                            diamond_process.terminate()
-                            break
+                    elif time() - first_zero_time > DIAMOND_WAIT:
+                        print(f"Zombie diamond process {diamond_run.pid} found. Breaking and rerunning")
+                        diamond_process.terminate()
+                        break
                 else:
                     first_zero_time = None
-            except KeyboardInterrupt:
-                break
 
         if diamond_run.returncode != 0:
             print(f"Non-zero exit code for diamond, rerunning process {diamond_run.pid} on {input_fasta}")

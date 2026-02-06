@@ -1,6 +1,7 @@
 import time
+import queue as py_queue
 from collections import defaultdict
-from multiprocessing import Manager, Process, connection as mp_connection, cpu_count
+from multiprocessing import Process, SimpleQueue, connection as mp_connection, cpu_count
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
 from shutil import rmtree
@@ -9,11 +10,24 @@ from tempfile import NamedTemporaryFile
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.common import delete_empty_columns, get_orthoset, has_non_refrence_entry
 from xxhash import xxh3_64
-from ..utils.core import get_temp_dir, iter_queue, printv
+from ..utils.core import get_temp_dir, printv
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils import column_cull
 from . import addfrags, clustalo, cluster_profile_align, codon_map_nt, famsa, mafft, hmm_align
 from sapphyre_tools import find_index_pair
+
+_pool_aligner = None
+
+def _init_pool_worker(aligner_instance):
+    global _pool_aligner
+    _pool_aligner = aligner_instance
+
+def _pool_align_gene(gene):
+    try:
+        return _pool_aligner.align(gene, assigned_threads=1)
+    except Exception as e:
+        print(f"Error aligning {gene}: {e}")
+        return False
 
 
 class Aligner:
@@ -440,46 +454,64 @@ def main(args, is_genome, is_second_run):
 
         prioritized_jobs.sort(key=lambda x: x[1], reverse=True)
 
+        if not mafft_involved:
+            # Fast path: many small genes, fixed 1-thread cost.
+            chunk = max(1, min(100, len(jobs_to_run) // max(1, available_processes * 4)))
+            with Pool(processes=available_processes, initializer=_init_pool_worker, initargs=(aligner,)) as pool:
+                cluster_logs = list(pool.imap_unordered(_pool_align_gene, jobs_to_run, chunksize=chunk))
+        else:
+            results_queue = SimpleQueue()
+            
+            active_processes = [] 
+            current_core_usage = 0
+            cluster_logs = []
 
-        manager = Manager()
-        results_queue = manager.Queue()
-        
-        active_processes = [] 
-        current_core_usage = 0
-        
-        while prioritized_jobs or active_processes:
+            def _drain_results():
+                while True:
+                    try:
+                        cluster_logs.append(results_queue.get_nowait())
+                    except py_queue.Empty:
+                        break
+            
+            while prioritized_jobs or active_processes:
 
-            for p, p_threads in active_processes[:]:
-                if not p.is_alive():
-                    p.join()
-                    active_processes.remove((p, p_threads))
-                    current_core_usage -= p_threads
+                for p, p_threads in active_processes[:]:
+                    if not p.is_alive():
+                        p.join()
+                        active_processes.remove((p, p_threads))
+                        current_core_usage -= p_threads
 
-            if prioritized_jobs:
-                next_gene, next_req_threads = prioritized_jobs[0]
+                if prioritized_jobs:
+                    next_gene, next_req_threads = prioritized_jobs[0]
 
-                can_run = False
-                if current_core_usage == 0:
-                    can_run = True
-                elif (current_core_usage + next_req_threads) <= available_processes:
-                    can_run = True
+                    can_run = False
+                    if current_core_usage == 0:
+                        can_run = True
+                    elif (current_core_usage + next_req_threads) <= available_processes:
+                        can_run = True
 
-                if can_run:
-                    prioritized_jobs.pop(0) # Remove from queue
-                    printv(f"Adding {next_gene} with {next_req_threads} threads to queue.", args.verbose, 2)
-                    # Launch Process
-                    p = Process(target=run_alignment_wrapper, args=(aligner, next_gene, next_req_threads, results_queue))
-                    p.start()
+                    if can_run:
+                        prioritized_jobs.pop(0) # Remove from queue
+                        printv(f"Adding {next_gene} with {next_req_threads} threads to queue.", args.verbose, 2)
+                        # Launch Process
+                        p = Process(target=run_alignment_wrapper, args=(aligner, next_gene, next_req_threads, results_queue))
+                        p.start()
 
-                    active_processes.append((p, next_req_threads))
-                    current_core_usage += next_req_threads
-                    continue
+                        active_processes.append((p, next_req_threads))
+                        current_core_usage += next_req_threads
+                        continue
 
-            if active_processes:
-                # Block until any active process finishes instead of polling.
-                mp_connection.wait([p.sentinel for p, _ in active_processes])
+                if active_processes:
+                    # Avoid indefinite hang if a worker wedges.
+                    mp_connection.wait([p.sentinel for p, _ in active_processes], timeout=1.0)
+                    _drain_results()
 
-        cluster_logs = list(iter_queue(results_queue))
+            _drain_results()
+            expected_results = len(ran_genes)
+            if len(cluster_logs) < expected_results:
+                missing = expected_results - len(cluster_logs)
+                printv(f"Warning: {missing} alignments missing results; marking as failed.", args.verbose, 1)
+                cluster_logs.extend([False] * missing)
     else:
         if candidate_align_method == "famsa":
             aligner.aligner = famsa.FamsaAligner(1)
