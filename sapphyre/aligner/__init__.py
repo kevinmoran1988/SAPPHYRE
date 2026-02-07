@@ -1,7 +1,7 @@
 import time
 import queue as py_queue
 from collections import defaultdict
-from multiprocessing import Process, SimpleQueue, connection as mp_connection, cpu_count
+from multiprocessing import Process, Queue, connection as mp_connection, cpu_count
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
 from shutil import rmtree
@@ -460,22 +460,10 @@ def main(args, is_genome, is_second_run):
             with Pool(processes=available_processes, initializer=_init_pool_worker, initargs=(aligner,)) as pool:
                 cluster_logs = list(pool.imap_unordered(_pool_align_gene, jobs_to_run, chunksize=chunk))
         else:
-            results_queue = SimpleQueue()
-            
             active_processes = [] 
             current_core_usage = 0
             cluster_logs = []
-
-            def _drain_results():
-                while True:
-                    try:
-                        try:
-                            result = results_queue.get_nowait()
-                        except AttributeError:
-                            result = results_queue.get(block=False)
-                        cluster_logs.append(result)
-                    except py_queue.Empty:
-                        break
+            results_queue = Queue()
             
             while prioritized_jobs or active_processes:
 
@@ -484,6 +472,7 @@ def main(args, is_genome, is_second_run):
                         p.join()
                         active_processes.remove((p, p_threads))
                         current_core_usage -= p_threads
+                        cluster_logs.append(results_queue.get())
 
                 if prioritized_jobs:
                     next_gene, next_req_threads = prioritized_jobs[0]
@@ -508,9 +497,6 @@ def main(args, is_genome, is_second_run):
                 if active_processes:
                     # Avoid indefinite hang if a worker wedges.
                     mp_connection.wait([p.sentinel for p, _ in active_processes], timeout=1.0)
-                    _drain_results()
-
-            _drain_results()
             expected_results = len(ran_genes)
             if len(cluster_logs) < expected_results:
                 missing = expected_results - len(cluster_logs)
