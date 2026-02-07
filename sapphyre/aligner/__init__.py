@@ -469,7 +469,11 @@ def main(args, is_genome, is_second_run):
             def _drain_results():
                 while True:
                     try:
-                        cluster_logs.append(results_queue.get_nowait())
+                        try:
+                            result = results_queue.get_nowait()
+                        except AttributeError:
+                            result = results_queue.get(block=False)
+                        cluster_logs.append(result)
                     except py_queue.Empty:
                         break
             
