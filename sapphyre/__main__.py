@@ -918,11 +918,25 @@ def subcmd_finalize(subparsers):
         nargs="+",
     )
     par.add_argument(
-        "-gk",
-        "--gene_kick",
+        "-tc",
+        "--taxacull",
         type=float,
         default=0,
-        help="Adjustable value for gene kick.",
+        help="Culls loci with a taxa count below the specified percentage of the global VALID taxa count. {DEFAULT: 0.0}",
+    )
+    par.add_argument(
+        "-lc",
+        "--localcull",
+        type=float,
+        default=0,
+        help="Float value of required minimum percentage of non-gap characters in a column. {DEFAULT: 0.0} ",
+    )
+    par.add_argument(
+        "-cc",
+        "--completeness",
+        type=float,
+        default=0,
+        help="Float value of required minimum percentage of non-gap characters in a column. {DEFAULT: 0.0} ",
     )
     par.add_argument(
         "-k",
@@ -949,16 +963,10 @@ def subcmd_finalize(subparsers):
         "--target_file",
         type=str,
         default="",
-        help="Target file for sorting output genes",
+        help="Only retain genes in a target list",
     )
     par.add_argument("-n", "--names_csv", type=str, default="names.csv", help="Percent")
-    par.add_argument(
-        "-kc",
-        "--kick_columns",
-        type=float,
-        default=0,
-        help="Float value of required minimum percentage of non-gap characters in a column. {DEFAULT: 0.5} ",
-    )
+    
     par.add_argument(
         "-ka",
         "--kick_ambiguities",
@@ -974,10 +982,10 @@ def subcmd_finalize(subparsers):
         help="Adjustable value for kick columns. Integer value of minimum base pairs {DEFAULT: 30}",
     )
     par.add_argument(
-        "-nr",
-        "-no-ref",
-        "--no-references",
-        action="store_true",
+        "-kr",
+        "-keep-ref",
+        "--keep-references",
+        action="store_false",
         help="Exclude reference sequences from output.",
     )
     par.add_argument(
@@ -1009,7 +1017,7 @@ def subcmd_finalize(subparsers):
         "-r",
         "--rename",
         action="store_true",
-        help="Rename reference taxa using names csv file provided.",
+        help="Rename candidate scaffold using names.csv file.",
     )
     par.add_argument(
         "-con",

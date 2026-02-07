@@ -30,7 +30,7 @@ AMBIG_OK = NUC_SET | {"-", "?"}
 @dataclass
 class GeneConfig:
     gene: str
-    kick_columns: float
+    localcull: float
     kick_ambiguities: float
     coverage: float
     minimum_bp: int
@@ -45,7 +45,7 @@ class GeneConfig:
     verbose: int
     count_taxa: bool
     generating_names: bool
-    no_references: bool
+    keep_references: bool
     compress: bool
     internal_char: str
     runcolumn_stats: bool
@@ -54,6 +54,142 @@ class GeneConfig:
     is_gfm: bool
     prefix: str
     suffix: str
+
+
+def normalize_percent(x):
+    """Accept 0-1 fractions or 0-100 percentages; return None if x is None."""
+    if x is None:
+        return None
+    return x if x <= 1 else (x / 100)
+
+
+def apply_global_completeness(
+    aa_content: list[tuple[str, str]],
+    nt_content: list[tuple[str, str]],
+    taxa_global: set,
+    completeness: float,
+    is_nt: bool,
+):
+    """Cull columns whose data-count is below completeness * |taxa_global|.
+
+    - Uses global denominator len(taxa_global)
+    - Missing/non-data characters are treated as: AA: {'-','?','X'}; NT: {'-','?','N','X'}
+    - For NT, removes full codons matching AA columns.
+    """
+    if not completeness:
+        return aa_content, nt_content
+
+    if not aa_content:
+        return aa_content, nt_content
+
+    cc = normalize_percent(completeness)
+    if cc is None or cc <= 0:
+        return aa_content, nt_content
+
+    # Build taxon -> seq maps
+    aa_by_taxon = {}
+    for h, s in aa_content:
+        taxon = h.split("|")[1]
+        aa_by_taxon[taxon] = s
+
+    gene_len = len(next(iter(aa_by_taxon.values())))
+
+    # For column completeness only true gaps count as non-data.
+    # X (unknown AA) and N (ambiguous NT) still represent real sequence
+    # at that position, so they must NOT be treated as gaps here.
+    nondata = {"-", "?"}
+
+    min_data = ceil(cc * len(taxa_global))
+
+    keep_cols = []
+    for i in range(gene_len):
+        data_count = 0
+        for taxon in taxa_global:
+            seq = aa_by_taxon.get(taxon)
+            if seq is None:
+                continue
+            if seq[i] not in nondata:
+                data_count += 1
+        if data_count >= min_data:
+            keep_cols.append(i)
+
+    if len(keep_cols) == gene_len:
+        return aa_content, nt_content
+
+    keep_set = set(keep_cols)
+
+    def filter_aa(seq: str) -> str:
+        return "".join(ch for j, ch in enumerate(seq) if j in keep_set)
+
+    def filter_nt(seq: str) -> str:
+        # Keep full codons for the AA columns retained
+        out = []
+        for j in keep_cols:
+            k = j * 3
+            out.append(seq[k : k + 3])
+        return "".join(out)
+
+    aa_out = [(h, filter_aa(s)) for h, s in aa_content]
+    nt_out = [(h, filter_nt(s)) for h, s in nt_content] if nt_content else nt_content
+
+    return aa_out, nt_out
+
+
+def finalize_gene_outputs(
+    aa_content: list[tuple[str, str]],
+    nt_content: list[tuple[str, str]],
+    minimum_bp: int,
+    rename: bool,
+    compress: bool,
+    path_to: tuple[str, str] | None = None,
+):
+    """Finalize per-gene outputs after any column-level filtering.
+
+    - Drops AA sequences that contain no data characters (data = not in {'-','?','X'}).
+    - Drops sequences whose NT has < minimum_bp canonical bases (A/T/C/G).
+    - If path_to is provided, overwrites FASTA outputs when non-empty; otherwise deletes stale files.
+    - Returns (aa_content_filtered, nt_content_filtered, kept_any).
+    """
+    aa_nondata = {"-", "?", "X"}
+    nt_by_header = {h: s for h, s in nt_content} if nt_content else {}
+
+    aa_out: list[tuple[str, str]] = []
+    nt_out: list[tuple[str, str]] = []
+
+    for h, aa_seq in aa_content:
+        # If AA has no usable data after filtering, drop
+        if all(ch in aa_nondata for ch in aa_seq):
+            continue
+
+        if nt_by_header:
+            nt_seq = nt_by_header.get(h, "")
+            nt_data = sum(1 for ch in nt_seq if ch in NUC_SET)
+            if nt_data < minimum_bp:
+                continue
+            nt_out.append((h, nt_seq))
+
+        aa_out.append((h, aa_seq))
+
+    kept_any = bool(nt_out) if nt_content else bool(aa_out)
+
+    if path_to is not None:
+        aa_path, nt_path = path_to
+        if kept_any:
+            aa_write = taxon_only(aa_out) if rename else aa_out
+            nt_write = taxon_only(nt_out) if rename else nt_out
+            write_fasta(aa_path, aa_write, compress)
+            if nt_content:
+                write_fasta(nt_path, nt_write, compress)
+        else:
+            # Remove stale files if previous steps already wrote them
+            for fasta in glob(aa_path.replace(".gz", "") + "*"):
+                os.remove(fasta)
+            if nt_content:
+                for fasta in glob(nt_path.replace(".gz", "") + "*"):
+                    os.remove(fasta)
+
+    return aa_out, nt_out, kept_any
+
 
 
 def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, prefix) -> list:
@@ -289,7 +425,7 @@ def kick_ambigs(aa_content, nt_content, kick_ambiguities):
 
 def clean_gene(gene_config: GeneConfig):
     printv(f"Doing: {gene_config.gene}", gene_config.verbose, 2)
-    if not gene_config.no_references:
+    if not gene_config.keep_references:
         aa_content = parse_fasta(str(gene_config.aa_file))
         nt_content = parse_fasta(str(gene_config.nt_file))
     else:
@@ -319,10 +455,10 @@ def clean_gene(gene_config: GeneConfig):
         aa_content = kick_taxa(aa_content, gene_config.to_kick, gene_config.is_gfm, gene_config.prefix)
         nt_content = kick_taxa(nt_content, gene_config.to_kick, gene_config.is_gfm, gene_config.prefix)
 
-    if gene_config.kick_columns:
+    if gene_config.localcull:
         aa_content, aa_kicks, cols_to_kick = kick_empty_columns(
             aa_content,
-            gene_config.kick_columns,
+            gene_config.localcull,
             gene_config.minimum_bp,
         )
         nt_content = align_kick_nt(nt_content, cols_to_kick, aa_kicks)
@@ -666,31 +802,31 @@ def process_folder(args, input_path):
         if coverage:
             coverage /= 100
         this_config = GeneConfig(
-            gene,
-            args.kick_columns if args.kick_columns <= 1 else args.kick_columns / 100,
-            args.kick_ambiguities if args.kick_ambiguities <= 1 else args.kick_ambiguities / 100,
-            coverage,
-            args.minimum_bp,
-            args.stopcodon,
-            args.rename,
-            taxa_folder,
-            aa_file,
-            nt_file,
-            to_kick,
-            taxa_to_taxon,
-            target,
-            args.verbose,
-            args.count,
-            generate_names,
-            args.no_references,
-            args.compress,
-            args.replace_internals,
-            args.column_stats,
-            args.root,
-            id_generation[gene] if id_generation is not None else None,
-            args.gene_finding_mode == "multi",
-            prefix,
-            args.suffix,
+            gene=gene,
+            localcull=(args.localcull if args.localcull <= 1 else args.localcull / 100),
+            kick_ambiguities=(args.kick_ambiguities if args.kick_ambiguities <= 1 else args.kick_ambiguities / 100),
+            coverage=coverage,
+            minimum_bp=args.minimum_bp,
+            stopcodon=args.stopcodon,
+            rename=args.rename,
+            taxa_folder=taxa_folder,
+            aa_file=aa_file,
+            nt_file=nt_file,
+            to_kick=to_kick,
+            taxa_to_taxon=taxa_to_taxon,
+            target=target,
+            verbose=args.verbose,
+            count_taxa=args.count,
+            generating_names=generate_names,
+            keep_references=args.keep_references,
+            compress=args.compress,
+            internal_char=args.replace_internals,
+            runcolumn_stats=args.column_stats,
+            root_taxa=args.root,
+            id_for_rename=(id_generation[gene] if id_generation is not None else None),
+            is_gfm=(args.gene_finding_mode == "multi"),
+            prefix=prefix,
+            suffix=args.suffix,
         )
 
         arguments.append((this_config,))
@@ -759,7 +895,7 @@ def process_folder(args, input_path):
                     )
                 writer.writerow([taxa, organism_name])
 
-    gene_kick = args.gene_kick if args.gene_kick <= 1 else (args.gene_kick / 100)
+    taxacull = args.taxacull if args.taxacull <= 1 else (args.taxacull / 100)
 
     sequences = {"aa": defaultdict(dict), "nt": defaultdict(dict)}
     gene_lengths = defaultdict(dict)
@@ -791,7 +927,7 @@ def process_folder(args, input_path):
     column_stats_res = []
     MISMATCHES = 2
 
-    gene_kicks = Counter()
+    taxaculls = Counter()
     gene_recovered = defaultdict(dict)
     gene_cluster_with_codons = Counter()
     taxons_present = set()
@@ -814,8 +950,8 @@ def process_folder(args, input_path):
         ambig_kicks,
     ) in to_write:
         ambig_global.extend(ambig_kicks)
-        if args.gene_kick:
-            if kick_gene(taxa_local, gene_kick, taxa_global):
+        if args.taxacull:
+            if kick_gene(taxa_local, taxacull, taxa_global):
                 aa_path, nt_path = path_to
                 aa_glob = aa_path.replace(".gz", "") + "*"
                 nt_glob = nt_path.replace(".gz", "") + "*"
@@ -823,6 +959,31 @@ def process_folder(args, input_path):
                     os.remove(fasta)
                 for fasta in glob(nt_glob):
                     os.remove(fasta)
+                continue
+
+        # Optional global completeness cull applied to each gene BEFORE concatenation.
+        # This cleans the individual gene FASTAs and ensures concat partitions reflect the same columns.
+        cc = normalize_percent(getattr(args, "completeness", None))
+        if cc is not None and cc > 0:
+            aa_content, nt_content = apply_global_completeness(
+                aa_content=aa_content,
+                nt_content=nt_content,
+                taxa_global=taxa_global,
+                completeness=cc,
+                is_nt=False,
+            )
+
+            # Drop empty/too-short sequences created by completeness-cull and
+            # overwrite (or delete) per-gene outputs accordingly.
+            aa_content, nt_content, kept_any = finalize_gene_outputs(
+                aa_content=aa_content,
+                nt_content=nt_content,
+                minimum_bp=args.minimum_bp,
+                rename=args.rename,
+                compress=args.compress,
+                path_to=path_to,
+            )
+            if not kept_any:
                 continue
 
         for (header, seq) in aa_content:
@@ -839,7 +1000,7 @@ def process_folder(args, input_path):
 
         for header in coverage_kicks:
             taxon = header.split("|")[1].split(prefix)[0] #TODO HANDLE THIS BETTER?
-            gene_kicks[taxon] += 1
+            taxaculls[taxon] += 1
 
         # --- per-gene tallies (classification) ---
         this_lax = 0
@@ -1000,7 +1161,7 @@ def process_folder(args, input_path):
                 fp.write("end;\n")
 
     if args.rename and id_generation is not None and not generate_names:
-        ors_stats = generate_stats(names_taxon_to_taxa, gene_recovered, gene_cluster_with_codons, gene_kicks, taxons_present)
+        ors_stats = generate_stats(names_taxon_to_taxa, gene_recovered, gene_cluster_with_codons, taxaculls, taxons_present)
 
         # Define the file path
         excel_path = str(processed_folder.joinpath("OrsStats.xlsx"))
