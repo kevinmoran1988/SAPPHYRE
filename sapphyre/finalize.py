@@ -950,16 +950,6 @@ def process_folder(args, input_path):
         ambig_kicks,
     ) in to_write:
         ambig_global.extend(ambig_kicks)
-        if args.taxacull:
-            if kick_gene(taxa_local, taxacull, taxa_global):
-                aa_path, nt_path = path_to
-                aa_glob = aa_path.replace(".gz", "") + "*"
-                nt_glob = nt_path.replace(".gz", "") + "*"
-                for fasta in glob(aa_glob):
-                    os.remove(fasta)
-                for fasta in glob(nt_glob):
-                    os.remove(fasta)
-                continue
 
         # Optional global completeness cull applied to each gene BEFORE concatenation.
         # This cleans the individual gene FASTAs and ensures concat partitions reflect the same columns.
@@ -984,6 +974,20 @@ def process_folder(args, input_path):
                 path_to=path_to,
             )
             if not kept_any:
+                continue
+
+            # Completeness cull can drop taxa entirely; update taxa_local before taxacull.
+            taxa_local = get_taxa_local(aa_content)
+
+        if args.taxacull:
+            if kick_gene(taxa_local, taxacull, taxa_global):
+                aa_path, nt_path = path_to
+                aa_glob = aa_path.replace(".gz", "") + "*"
+                nt_glob = nt_path.replace(".gz", "") + "*"
+                for fasta in glob(aa_glob):
+                    os.remove(fasta)
+                for fasta in glob(nt_glob):
+                    os.remove(fasta)
                 continue
 
         for (header, seq) in aa_content:
