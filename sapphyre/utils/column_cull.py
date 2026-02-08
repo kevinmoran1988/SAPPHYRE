@@ -232,9 +232,12 @@ def cull_columns(
 
     gap_cull_columns = set()
     if gap_cull_threshold is not None:
-        for i in range(aln_len):
-            if all(seq[i] == "-" for _, seq in normalized):
-                gap_cull_columns.add(i)
+        col_non_gap = [0] * aln_len
+        for _, seq in normalized:
+            for i, ch in enumerate(seq):
+                if ch != "-":
+                    col_non_gap[i] += 1
+        gap_cull_columns = {i for i, cnt in enumerate(col_non_gap) if cnt == 0}
 
     orig_index_map = None
     if gap_cull_columns:
@@ -250,20 +253,23 @@ def cull_columns(
     ref_seqs = [seq for header, seq in normalized if header.endswith(ref_suffix)]
     edge_columns = set()
     if include_edge and ref_seqs:
+        ref_non_gap = [0] * aln_len
+        for seq in ref_seqs:
+            for i, ch in enumerate(seq):
+                if ch != "-":
+                    ref_non_gap[i] += 1
         # Trim alignment columns on both ends until at least a given fraction
         # of reference sequences have non-gap data in the column.
         # Example: edge_ref_data_fraction=0.5 means stop trimming once >=50% of refs are not "-".
         left = 0
         while left < aln_len:
-            non_gap = sum(1 for s in ref_seqs if s[left] != "-")
-            if (non_gap / len(ref_seqs)) >= edge_ref_data_fraction:
+            if (ref_non_gap[left] / len(ref_seqs)) >= edge_ref_data_fraction:
                 break
             left += 1
 
         right = aln_len - 1
         while right >= 0:
-            non_gap = sum(1 for s in ref_seqs if s[right] != "-")
-            if (non_gap / len(ref_seqs)) >= edge_ref_data_fraction:
+            if (ref_non_gap[right] / len(ref_seqs)) >= edge_ref_data_fraction:
                 break
             right -= 1
 
@@ -271,15 +277,18 @@ def cull_columns(
             edge_columns.update(range(0, left))
             edge_columns.update(range(right + 1, aln_len))
 
-    ref_gap_percent = {}
     if ref_seqs:
-        for i in range(aln_len):
-            col = [s[i] for s in ref_seqs]
-            if col:
-                ref_gap_percent[i] = col.count("-") / len(col)
-    ref_has_data = [
-        ref_gap_percent.get(i, 1.0) < max_allowed_gaps_in_ref for i in range(aln_len)
-    ]
+        ref_non_gap = [0] * aln_len
+        for seq in ref_seqs:
+            for i, ch in enumerate(seq):
+                if ch != "-":
+                    ref_non_gap[i] += 1
+        ref_has_data = [
+            (1.0 - (ref_non_gap[i] / len(ref_seqs))) < max_allowed_gaps_in_ref
+            for i in range(aln_len)
+        ]
+    else:
+        ref_has_data = [False] * aln_len
 
     masked_records = []
     trim_sets = {}
@@ -353,13 +362,20 @@ def cull_columns(
 
     global_empty_columns = set()
     masked_len = len(masked_records[0][1])
-    for i in range(masked_len):
-        if all(seq[i] == "-" for _, seq in masked_records):
-            global_empty_columns.add(i)
+    masked_non_gap = [0] * masked_len
+    for _, seq in masked_records:
+        for i, ch in enumerate(seq):
+            if ch != "-":
+                masked_non_gap[i] += 1
+    global_empty_columns = {i for i, cnt in enumerate(masked_non_gap) if cnt == 0}
 
     trimmed_records = []
-    for header, seq in masked_records:
-        trimmed_records.append((header, _delete_columns(seq, global_empty_columns)))
+    if global_empty_columns:
+        keep_indices = [i for i in range(masked_len) if i not in global_empty_columns]
+        for header, seq in masked_records:
+            trimmed_records.append((header, "".join(seq[i] for i in keep_indices)))
+    else:
+        trimmed_records = list(masked_records)
 
     global_empty_original = set()
     if global_empty_columns:
