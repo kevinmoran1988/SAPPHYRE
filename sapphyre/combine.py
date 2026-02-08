@@ -92,10 +92,14 @@ def main(args):
             all_aa_paths.extend(aa_path.iterdir())
             all_nt_paths.extend(nt_path.iterdir())
 
-    # Process all AA and NT paths in parallel
-    with Pool(args.processes) as pool:
-        aa_result = pool.map(parse_gene, all_aa_paths, chunksize=8)
-        nt_result = pool.map(parse_gene, all_nt_paths, chunksize=8)
+    # Process all AA and NT paths (avoid a pool when processes <= 1)
+    if args.processes <= 1:
+        aa_result = list(map(parse_gene, all_aa_paths))
+        nt_result = list(map(parse_gene, all_nt_paths))
+    else:
+        with Pool(args.processes) as pool:
+            aa_result = pool.map(parse_gene, all_aa_paths, chunksize=8)
+            nt_result = pool.map(parse_gene, all_nt_paths, chunksize=8)
 
     # Process AA results with optimized 'already_grabbed' checks
     for path, out_tuple in aa_result:
@@ -170,8 +174,12 @@ def main(args):
             for i in range(0, len(aa_sequences), per_thread)
         ]
 
-        with Pool(args.processes) as pool:
-            pool.starmap(write_gene, aa_arguments)
+        if args.processes <= 1:
+            for aa_arg in aa_arguments:
+                write_gene(*aa_arg)
+        else:
+            with Pool(args.processes) as pool:
+                pool.starmap(write_gene, aa_arguments)
 
         nt_arguments = [
             (
@@ -183,8 +191,12 @@ def main(args):
             for i in range(0, len(nt_sequences), per_thread)
         ]
 
-        with Pool(args.processes) as pool:
-            pool.starmap(write_gene, nt_arguments)
+        if args.processes <= 1:
+            for nt_arg in nt_arguments:
+                write_gene(*nt_arg)
+        else:
+            with Pool(args.processes) as pool:
+                pool.starmap(write_gene, nt_arguments)
 
     printv(
         f"Finished took {main_keeper.differential():.2f}s overall.",

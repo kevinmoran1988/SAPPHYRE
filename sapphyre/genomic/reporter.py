@@ -1650,6 +1650,7 @@ def get_raw_nodes(hit: Hit) -> list[int]:
 
 
 def main(args: Namespace):
+    print(args)
     """Main function for processing a given taxa.
 
     Args:

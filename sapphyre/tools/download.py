@@ -105,7 +105,11 @@ def main(args):
             acession = fields[0]
             arguments.append((cmd, acession, path_to_download, args.verbose, wgs_flag))
 
-    with ThreadPoolExecutor(args.processes) as pool:
-        pool.map(search_and_download, arguments, chunksize=1)
+    if args.processes <= 1:
+        for arg in arguments:
+            search_and_download(arg)
+    else:
+        with ThreadPoolExecutor(args.processes) as pool:
+            pool.map(search_and_download, arguments, chunksize=1)
 
     return True

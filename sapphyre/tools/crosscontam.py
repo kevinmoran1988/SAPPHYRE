@@ -199,15 +199,46 @@ def main(args):
         blast_db_path = os.path.join(input_folder, "blast_dbs")
         os.makedirs(blast_db_path, exist_ok=True)
 
-        with Pool(args.processes) as pool:
-            thread_results = pool.starmap(
-                filter_gene,
-                [
-                    (gene, blast_db_path, taxonomy_data, whitelist, nt_raw_input, nt_input, aa_input,
-                     aa_align_input, nt_align_input, nt_output, aa_output, args.compress)
-                    for gene in genes
-                ],
-            )
+        if args.processes <= 1:
+            thread_results = [
+                filter_gene(
+                    gene,
+                    blast_db_path,
+                    taxonomy_data,
+                    whitelist,
+                    nt_raw_input,
+                    nt_input,
+                    aa_input,
+                    aa_align_input,
+                    nt_align_input,
+                    nt_output,
+                    aa_output,
+                    args.compress,
+                )
+                for gene in genes
+            ]
+        else:
+            with Pool(args.processes) as pool:
+                thread_results = pool.starmap(
+                    filter_gene,
+                    [
+                        (
+                            gene,
+                            blast_db_path,
+                            taxonomy_data,
+                            whitelist,
+                            nt_raw_input,
+                            nt_input,
+                            aa_input,
+                            aa_align_input,
+                            nt_align_input,
+                            nt_output,
+                            aa_output,
+                            args.compress,
+                        )
+                        for gene in genes
+                    ],
+                )
 
         all_taxa_kicks = Counter()
         total_kick_stats = defaultdict(Counter)
@@ -426,11 +457,27 @@ def global_main(args):
     blast_db_path = os.path.join(args.INPUT[0], "blast_dbs_global")
     os.makedirs(blast_db_path, exist_ok=True)
 
-    with Pool(args.processes) as pool:
-        thread_results = pool.starmap(
-            filter_gene_global,
-            [(gene, args.INPUT, blast_db_path, taxonomy_data, whitelist, args.compress) for gene in sorted(all_genes)],
-        )
+    if args.processes <= 1:
+        thread_results = [
+            filter_gene_global(
+                gene,
+                args.INPUT,
+                blast_db_path,
+                taxonomy_data,
+                whitelist,
+                args.compress,
+            )
+            for gene in sorted(all_genes)
+        ]
+    else:
+        with Pool(args.processes) as pool:
+            thread_results = pool.starmap(
+                filter_gene_global,
+                [
+                    (gene, args.INPUT, blast_db_path, taxonomy_data, whitelist, args.compress)
+                    for gene in sorted(all_genes)
+                ],
+            )
 
     # Aggregate stats once globally and write to first folder
     out_root = args.INPUT[0]

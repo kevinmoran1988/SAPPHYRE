@@ -269,7 +269,7 @@ def do_folder(args, folder: str, from_folder: str):
         arguments.append((gene, aa_gene_input_path, nt_gene_input_path, aa_gene_output_path, nt_gene_output_path, args.verbose, args.cluster_overlap_requirement, args.cluster_max_distance))
 
 
-    if args.processes >= 1:
+    if args.processes > 1:
         with Pool(args.processes) as p:
             logs = p.starmap(do_gene, arguments)
     else:

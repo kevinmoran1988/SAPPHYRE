@@ -140,8 +140,12 @@ def main(args):
         printv(f"Found {len(arguments)} directories to unarchive", args.verbose, 0)
     else:
         printv(f"Found {len(arguments)} directories to archive", args.verbose, 0)
-    with Pool(args.processes) as pool:
-        pool.starmap(command, arguments)
+    if args.processes <= 1:
+        for arg in arguments:
+            command(*arg)
+    else:
+        with Pool(args.processes) as pool:
+            pool.starmap(command, arguments)
 
     printv(f"Done! Took {global_time.differential():.2f}s overall.", args.verbose, 0)
     return True

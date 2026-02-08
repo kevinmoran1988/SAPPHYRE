@@ -284,46 +284,51 @@ def main(args, from_folder):
     if args.internal_distance_threshold_nt > 1:
         args.internal_distance_threshold_nt = args.internal_distance_threshold_nt / 100
 
-    with Pool(args.processes) as pool:
-        folder = args.INPUT
+    folder = args.INPUT
 
-        aa_input = Path(folder, "outlier", from_folder, "aa")
-        nt_input = Path(folder, "outlier", from_folder, "nt")
+    aa_input = Path(folder, "outlier", from_folder, "aa")
+    nt_input = Path(folder, "outlier", from_folder, "nt")
 
-        file_inputs = [
-            gene
-            for gene in aa_input.iterdir()
-            if ".aa" in gene.suffixes and gene.suffix in ALLOWED_EXTENSIONS
-        ]
+    file_inputs = [
+        gene
+        for gene in aa_input.iterdir()
+        if ".aa" in gene.suffixes and gene.suffix in ALLOWED_EXTENSIONS
+    ]
 
-        output_path = Path(folder, "outlier", "internal")
-        nt_output_path = path.join(output_path, "nt")
-        aa_log_path, nt_log_path = folder_check(output_path)
-        file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)
-        arguments = []
+    output_path = Path(folder, "outlier", "internal")
+    nt_output_path = path.join(output_path, "nt")
+    aa_log_path, nt_log_path = folder_check(output_path)
+    file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)
+    arguments = []
 
-        for gene in file_inputs:
-            arguments.append(
-                (
-                    gene,
-                    nt_input,
-                    output_path,
-                    nt_output_path,
-                    args.internal_consensus_threshold,
-                    args.internal_distance_threshold,
-                    args.internal_consensus_threshold_nt,
-                    args.internal_distance_threshold_nt,
-                    args.no_dupes,
-                    args.compress,
-                    aa_log_path,
-                    nt_log_path,
-                    args.minimum_depth,
-                    args.minimum_candidate_length,
-                    args.minimum_candidate_overlap,
-                    args.debug,
-                ),
-            )
-        pool.starmap(run_internal, arguments, chunksize=1)
+    for gene in file_inputs:
+        arguments.append(
+            (
+                gene,
+                nt_input,
+                output_path,
+                nt_output_path,
+                args.internal_consensus_threshold,
+                args.internal_distance_threshold,
+                args.internal_consensus_threshold_nt,
+                args.internal_distance_threshold_nt,
+                args.no_dupes,
+                args.compress,
+                aa_log_path,
+                nt_log_path,
+                args.minimum_depth,
+                args.minimum_candidate_length,
+                args.minimum_candidate_overlap,
+                args.debug,
+            ),
+        )
+
+    if args.processes <= 1:
+        for argument in arguments:
+            run_internal(*argument)
+    else:
+        with Pool(args.processes) as pool:
+            pool.starmap(run_internal, arguments, chunksize=1)
     printv(f"Done! Took {timer.differential():.2f}s", args.verbose)
     return True
 
