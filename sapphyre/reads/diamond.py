@@ -4,13 +4,13 @@ from decimal import Decimal
 
 from math import ceil
 from multiprocessing.pool import Pool
-from os import listdir, makedirs, path, remove, sep, stat, system
+from os import listdir, makedirs, path, remove, stat, system
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from msgspec import Struct, json
 from numpy import where
-from pandas import DataFrame, read_csv
-from sapphyre_tools import bio_revcomp, get_overlap
+from pandas import DataFrame
+from sapphyre_tools import bio_revcomp
 
 from ..utils.common import get_orthoset
 from wrap_rocks import RocksDB

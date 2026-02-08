@@ -185,16 +185,6 @@ def parse_fasta_file(fasta_path: str) -> tuple[list[tuple[str, str]], list[tuple
     return references, candidates
 
 
-def get_internal_gaps(input_string):
-    positions = []
-
-    for i in range(*find_index_pair(input_string, "-")):
-        if input_string[i] == "-":
-            positions.append(i)
-
-    return positions
-
-
 def insert_gaps(input_string, positions):
     input_string = list(input_string)
     for coord in positions:

@@ -364,16 +364,6 @@ def rename_taxon(aa_content: list, nt_content: list, generating_names: bool, tax
     return new_aa_content, new_nt_content
 
 
-def get_taxon_total(aa_content):
-    taxon_set = set()
-    for header, _ in aa_content:
-        if not header.endswith("."):
-            taxon = header.split("|")[1]
-            taxon_set.add(taxon)
-
-    return len(taxon_set)
-
-
 def taxon_only(content):
     return [(header.split("|")[1], sequence) for header, sequence in content]
 

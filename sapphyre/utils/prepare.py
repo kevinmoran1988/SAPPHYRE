@@ -1,10 +1,10 @@
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Generator
 import os
 import re
 from itertools import count
 from pathlib import Path
-from shutil import move, rmtree
+from shutil import rmtree
 from typing import Any
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from multiprocessing.pool import Pool
@@ -13,7 +13,6 @@ from tqdm import tqdm
 
 import sapphyre_tools
 import wrap_rocks
-import xxhash
 from msgspec import json
 from needletail import NeedletailError
 

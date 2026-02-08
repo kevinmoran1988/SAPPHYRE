@@ -73,17 +73,6 @@ def get_data_path(gene: Path) -> list:
     return [Record(header, seq) for header, seq in parse_fasta(str(gene))]
 
 
-def has_candidates(records: list) -> bool:
-    """
-    Checks if there are any candidates in a list of sequences. If a candidate header is
-    found, returns True. Otherwise, returns False.
-    """
-    for rec in records:
-        if rec.id[-1] != ".":
-            return True
-    return False
-
-
 def do_internal(
     gene: str,
     consensus_threshold,
@@ -159,25 +148,6 @@ def do_internal(
     # failed records are represented by None values, so filter them from candidates
     candidates = [cand for cand in candidates if cand is not None]
     return candidates, failing, references, failing_dict, consensus
-
-
-def mirror_nt(input_path, output_path, failing, gene, compression):
-    """
-    Mirrors aa kicks in the appropriate nt file.
-    """
-    output_path = Path(output_path, gene)
-    input_path = Path(input_path, gene)
-    if not path.exists(input_path):
-        return
-
-    records = get_data_path(input_path)
-    records = [rec for rec in records if rec.id not in failing]
-    # if no candidates are left after the internal check, don't make an output file
-    if not has_candidates(records):
-        return
-    write_fasta(
-        str(output_path), [rec.get_pair() for rec in records], compress=compression
-    )
 
 
 def run_internal(

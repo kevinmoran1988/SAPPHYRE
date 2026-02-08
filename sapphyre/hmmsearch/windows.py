@@ -19,7 +19,6 @@ from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv, get_temp_dir, iter_queue
 from ..utils.common import get_node_to_seq, get_orthoset
 from ..utils.hmmsearch_utils import *
-from ..utils.directional_cluster import determine_direction
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
 

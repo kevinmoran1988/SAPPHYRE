@@ -9,12 +9,10 @@ from shutil import rmtree
 import shutil
 from tempfile import NamedTemporaryFile
 from isal import igzip
-from distutils.dir_util import copy_tree
 
 from .utils.core import printv
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from . import makeref
-from .utils.parsers import parse_fasta
 
 def clean(string):
     return string.split("_")[0]

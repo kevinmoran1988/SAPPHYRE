@@ -1,7 +1,5 @@
-import time
-import queue as py_queue
 from collections import defaultdict
-from multiprocessing import Process, Queue, connection as mp_connection, cpu_count
+from multiprocessing import Process, Queue, connection as mp_connection
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
 from shutil import rmtree

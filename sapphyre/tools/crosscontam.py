@@ -3,7 +3,7 @@ from multiprocessing import Pool
 import os
 from shutil import rmtree
 import subprocess
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile
 from openpyxl import load_workbook
 from ..utils.parsers import parse_fasta, write_fasta
 

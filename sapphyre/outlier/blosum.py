@@ -14,8 +14,7 @@ from sapphyre_tools import (
     blosum62_candidate_to_reference,
     blosum62_distance,
     # delete_empty_columns,
-    find_index_pair,
-    get_overlap
+    find_index_pair
 )
 from wrap_rocks import RocksDB
 
@@ -347,10 +346,6 @@ def align_col_removal(raw_fed_sequences: list, positions_to_keep: list) -> list:
     return result
 
 
-def aa_to_nt(index: int):
-    return [index * 3, index * 3 + 1, index * 3 + 2]
-
-
 def remove_excluded_sequences(lines: list, excluded: set) -> list:
     """Given a list of fasta lines and a set of headers to be excluded from output,
     returns a list of all valid headers and sequences. Use before the delete_column
@@ -372,11 +367,6 @@ def original_order_sort(original: list, candidate_records: list) -> list:
     output = [candidates.get(header, False) for header in original]
     return [x for x in output if x]
 
-
-
-def find_ref_len(ref: str) -> int:
-    start, stop = find_index_pair(ref, '-')
-    return stop - start
 
 
 def cull_reference_outliers(reference_records: list) -> list:
@@ -422,33 +412,6 @@ def cull_reference_outliers(reference_records: list) -> list:
     # get all remaining records
     output = [reference_records[i] for i in range(len(reference_records)) if distances_by_index[i] is not None]
     return output, filtered, total_mean
-
-
-def report_overlaps(records, true_cluster_headers):
-    THRESHOLD = 0
-    true, not_true = [], []
-    reported = []
-
-    for rec in records:
-        if rec.id in true_cluster_headers:
-            true.append((rec, *find_index_pair(rec.sequence, "-")))
-        else:
-            not_true.append((rec, *find_index_pair(rec.sequence, "-")))
-
-    for node_2, start_2, end_2 in not_true:
-        for node, start, end in true:
-            overlap_coords = get_overlap(
-                start_2, end_2, start, end, 1
-            )
-            if overlap_coords:
-                overlap_amount = overlap_coords[1] - overlap_coords[0]
-                percent = overlap_amount / min((end_2 - start_2), (end - start))
-
-                if percent > THRESHOLD:
-                    reported.append(f"{node.id},{node_2.id},{percent}")
-                    break
-
-    return reported
 
 
 def do_cluster(ids, ref_coords, max_distance=100):

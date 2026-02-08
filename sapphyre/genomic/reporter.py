@@ -1,36 +1,27 @@
 from argparse import Namespace
 import bisect
-from collections import Counter, defaultdict, namedtuple
+from collections import Counter, defaultdict
 from decimal import Decimal
-from itertools import combinations, groupby, product
+from itertools import combinations, product
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
-from operator import itemgetter
-from os import makedirs, path, system
+from os import makedirs, path
 import re
 from shutil import rmtree
-import subprocess
 import csv
-from tempfile import NamedTemporaryFile
 
 from msgspec import json
 from ..utils.common import has_non_refrence_entry
 from wrap_rocks import RocksDB
-from xxhash import xxh3_64
-from sapphyre_tools import (
-    find_index_pair,
-    get_overlap
-)
+from sapphyre_tools import get_overlap
 from ..utils.directional_cluster import determine_direction, node_to_ids
 from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
 from ..utils.diamond_utils import ReporterHit
 from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.core import get_temp_dir, printv
+from ..utils.core import printv
 from ..utils.reporter_utils import *
-from ..utils.parsers import parse_fasta, write_fasta
-from Bio.Seq import Seq
-from parasail import blosum62, sw_trace_scan_profile_16, profile_create_16
+from ..utils.parsers import write_fasta
 from openpyxl.utils.cell import get_column_letter # Borrow the get col letter function from excel
 
 # Extend hit with new functions
@@ -331,45 +322,6 @@ def normalize_gene_name(gene: str) -> str:
     return re.sub(r"(_group\d+)+$", "", gene)
 
 
-def get_iteration_index(gene: str) -> int | None:
-    """Return the iteration index for iteration-prefixed gene names.
-
-    Args:
-    ----
-        gene (str): Gene name with optional iteration prefix.
-    Returns:
-        int | None: Parsed iteration index.
-    """
-    match = re.match(r"^iteration(\d+)_", gene or "")
-    if not match:
-        return None
-    try:
-        return int(match.group(1))
-    except Exception:
-        return None
-
-
-def pick_canonical_gene_name(genes: set[str], normalized: str) -> str:
-    """Pick the canonical gene name from a set, preferring non-iteration names.
-
-    Args:
-    ----
-        genes (set[str]): Candidate gene names.
-        normalized (str): Preferred normalized name if present.
-    Returns:
-        str: Canonical gene name.
-    """
-    if normalized in genes:
-        return normalized
-
-    def sort_key(gene: str) -> tuple[int, int, str]:
-        iteration = get_iteration_index(gene)
-        # Prefer non-iteration names, then lowest iteration, then lexicographic.
-        return (0 if iteration is None else 1, iteration if iteration is not None else 0, gene)
-
-    return sorted(genes, key=sort_key)[0]
-
-
 def get_hit_length(hit: Hit) -> int:
     """Return the best-available hit length in bp.
 
@@ -397,17 +349,6 @@ def get_hit_evalue(hit: Hit) -> float:
     """
     return hit.evalue if hit.evalue is not None else float("inf")
 
-
-def hit_quality_key(hit: Hit) -> tuple[float, float, int]:
-    """Sort key for hit quality (score, evalue, length).
-
-    Args:
-    ----
-        hit (Hit): Hit to evaluate.
-    Returns:
-        tuple[float, float, int]: Comparable quality key.
-    """
-    return (hit.score, -get_hit_evalue(hit), get_hit_length(hit))
 
 def hit_quality_tiebreak_key(hit: Hit) -> tuple[float, float, int, int, str]:
     """Quality key with stable tiebreaks by node ordering.
@@ -1195,203 +1136,6 @@ def make_nodes_globally_unique(hits: list[Hit]) -> None:
                 seen.add(candidate)
                 next_index[base_node] = idx
                 break
-
-
-def pairwise_sequences(hits, debug_fp, ref_seqs, min_gaps=10):
-    """Detect internal introns by aligning hits to reference sequences.
-
-    Args:
-    ----
-        hits (list[Hit]): Hits to inspect.
-        debug_fp (IO | None): Debug file handle for alignments.
-        ref_seqs (list[tuple[str, str, str]]): Reference sequences.
-        min_gaps (int): Minimum gap length to consider.
-    Returns:
-        tuple[list[str], dict]: Intron removal log and intron coordinates.
-    """
-    ref_dict = {taxa: seq for taxa, _, seq in ref_seqs}
-    internal_introns_removed = []
-    intron_coordinates = defaultdict(list)
-
-    # aligner = pyfamsa.Aligner(threads=1)
-    hits_to_check = [hit for hit in hits if "*" in hit.aa_sequence]
-    for hit in hits_to_check:
-
-        ref_seq = ref_dict[hit.query]
-        # this_aa = hit.aa_sequence
-        # profile = profile_create_16(this_aa, blosum62)
-        # result = sw_trace_scan_profile_16(
-        #     profile,
-        #     ref_seq,
-        #     2,
-        #     1,
-        # )
-        # if not hasattr(result, "traceback"):
-        #     continue #alignment failed, to investigate
-        # this_aa, ref_seq = result.traceback.query, result.traceback.ref
-        to_remove_final = set()
-        # Run two aligners to increase confidence in gap patterns.
-        for alignment_method in ["clustalo", "mafft"]:
-            with NamedTemporaryFile("w", dir=get_temp_dir()) as in_file,  NamedTemporaryFile("w", dir=get_temp_dir()) as out_file:
-                in_file.write(f">hit\n{hit.aa_sequence}\n>query\n{ref_seq}\n")
-                in_file.flush()
-
-                if alignment_method == "clustalo":
-                    cmd = ["clustalo", "-i", in_file.name, "-o", out_file.name, "--thread=1", "--force"]
-                    subprocess.run(cmd, stdout=subprocess.DEVNULL)
-                else:
-                    system(
-                        f"mafft --localpair --quiet --thread 1 --anysymbol '{in_file.name}' > '{out_file.name}'"
-                    )
-
-                aligned_seqs = dict(parse_fasta(out_file.name, True))
-
-            ref_seq = aligned_seqs["query"]
-            this_aa = aligned_seqs["hit"]
-
-            if debug_fp:
-                debug_fp.write(f">{alignment_method}: {hit.header}\n{this_aa}\n>{hit.query}\n{ref_seq}\n\n")
-
-            ref_start, ref_end = find_index_pair(ref_seq, "-")
-            internal_ref_gaps = [i for i in range(ref_start, ref_end) if ref_seq[i] == "-"]
-
-            # Group consecutive gap runs to detect candidate introns.
-            to_remove = {}
-
-            groups = [(id, list(map(int,map(itemgetter(1),g)))) for id, g in groupby(enumerate(internal_ref_gaps),lambda x:x[0]-x[1])]
-            merge_occured = True
-            while merge_occured:
-
-                merge_occured = False
-                for i in range(len(groups)-1):
-                    if groups[i] is None or groups[i+1] is None:
-                        continue
-
-                    key_a, group_a = groups[i]
-                    group_b = groups[i+1][1]
-                    if min(group_b) - max(group_a) > 10:
-                        continue
-
-                    groups[i] = (key_a, list(range(min(group_a), max(group_b))))
-                    groups[i+1] = None
-                    merge_occured = True
-                    break
-
-                groups = [i for i in groups if i is not None]
-            for k, group in groups:
-                if len(group) >= min_gaps:
-                    for i in group:
-                        to_remove[i] = k
-
-            current_non_aligned = 0
-            to_remove_unaligned = defaultdict(list)
-            for i, let in enumerate(this_aa):
-                if let != "-":
-                    current_non_aligned += 1
-
-                if i in to_remove:
-                    group = to_remove[i]
-                    to_remove_unaligned[group].append(current_non_aligned)
-
-            for group in to_remove_unaligned.values():
-
-                # Search for splice-like GT/AG boundaries near the gap.
-                left_stops = []
-                right_stops = []
-                for i in range(0, max(group) + 1):
-                    if hit.aa_sequence[i] == "*":
-                        left_stops.append(i * 3)
-
-                for i in range(min(group) - 1, len(hit.aa_sequence)):
-                    if hit.aa_sequence[i] == "*":
-                        right_stops.append(i * 3)
-
-                middle_of_gap = group[len(group) // 2] * 3
-                left_most_codon = [i for i in left_stops if max(i, middle_of_gap) - min(i, middle_of_gap) <= 30 + len(group)] # Within 30 bp of middle
-
-                start_left_scan = left_most_codon[0] if left_most_codon else max(group) * 3
-
-                right_most_codon = [i for i in right_stops if max(i, middle_of_gap) - min(i, middle_of_gap) <= 30 + len(group)] # Within 30 bp of middle
-
-                start_right_scan = right_most_codon[-1] if right_most_codon else min(group) * 3
-
-                gt_coords = []
-                ag_coords = []
-                for i in range(0, start_left_scan):
-                    if hit.seq[i:i+2] == "GT":
-                        gt_coords.append(i)
-
-                for i in range(start_right_scan, len(hit.seq) - 2):
-                    if hit.seq[i:i+2] == "AG":
-                        ag_coords.append(i + 2)
-
-                gt_coords.reverse()
-
-                intron = ""
-                for gt_coord, ag_coord in product(gt_coords, ag_coords):
-                    intron = hit.seq[gt_coord:ag_coord]
-                    if gt_coord >= ag_coord:
-                        continue
-
-                    if (ag_coord - gt_coord) % 3 != 0:
-                        continue
-
-                    if ag_coord - gt_coord < 30:
-                        continue
-
-                    this_to_remove = set(range(gt_coord, ag_coord))
-                    if this_to_remove.intersection(to_remove_final):
-                        continue
-
-                    phase = (gt_coord) % 3
-                    internal_introns_removed.append(f"{hit.header}\n{hit.seq}\nPhase {phase} ({intron})")
-                    to_remove_final.update(this_to_remove)
-                    break
-
-            nt_seq = "".join([let for i, let in enumerate(hit.seq) if i not in to_remove_final])
-
-            triplets = {nt_seq[i:i+3] for i in range(0, len(nt_seq), 3)}
-            if not "TAG" in triplets and not "TAA" in triplets  and not "TGA" in triplets:
-                break
-
-        consecutive_groups = [
-            list(map(int, map(itemgetter(1), g)))
-            for _, g in groupby(enumerate(sorted(to_remove_final)), lambda x: x[0] - x[1])
-        ]
-        exons = []
-        if not consecutive_groups:
-            exons = [(hit.chomp_start, hit.chomp_end)]
-        else:
-            if hit.frame < 0:
-                seq_len = hit.chomp_end - hit.chomp_start
-                consecutive_groups.reverse()
-                for i in range(len(consecutive_groups)):
-                    if i == 0:
-                        exons.append((hit.chomp_start, hit.chomp_start + (seq_len - consecutive_groups[i][-1]) - 1))
-                    else:
-                        exons.append((hit.chomp_start + (len(hit.seq) - consecutive_groups[i-1][0]), hit.chomp_start + (len(hit.seq) - consecutive_groups[i][-1]) - 2))
-                exons.append((hit.chomp_start + (len(hit.seq) - consecutive_groups[-1][0]), hit.chomp_end))
-            else:
-
-                for i in range(len(consecutive_groups)):
-                    if i == 0:
-                        exons.append((hit.chomp_start, hit.chomp_start + consecutive_groups[i][0] - 1))
-                    else:
-                        exons.append((hit.chomp_start + consecutive_groups[i-1][-1] + 1, hit.chomp_start + consecutive_groups[i][0] - 1))
-                exons.append((hit.chomp_start + consecutive_groups[-1][-1] + 1, hit.chomp_end))
-
-        hit.coords = exons
-
-        to_remove_parent = set()
-        for i in to_remove_final:
-            to_remove_parent.add(i + hit.chomp_start)
-
-        if to_remove_final:
-            intron_coordinates[hit.header] = (hit.chomp_start - 1, hit.chomp_end, to_remove_final)
-
-        hit.seq = nt_seq
-
-    return internal_introns_removed, intron_coordinates
 
 
 def detect_repeat_nucleotides(hits: list[Hit], debug, verbose) -> list[Hit]:

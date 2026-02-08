@@ -1,4 +1,3 @@
-from collections import defaultdict
 from os import path
 import re
 
@@ -17,12 +16,6 @@ def _mask_columns(seq, columns):
         if 0 <= i < len(seq_list):
             seq_list[i] = "-"
     return "".join(seq_list)
-
-
-def _delete_columns(seq, columns):
-    if not columns:
-        return seq
-    return "".join(c for i, c in enumerate(seq) if i not in columns)
 
 
 def _scan_gap_run(seq: str, ref_has_data: list, i: int) -> tuple:

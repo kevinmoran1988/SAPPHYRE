@@ -1,18 +1,16 @@
 from argparse import Namespace
 from collections import Counter, defaultdict
 from decimal import Decimal
-import shutil
 
 from numpy import where
-from isal import igzip as isal_gzip
 from math import ceil
 from multiprocessing.pool import Pool
-from os import listdir, makedirs, path, remove, sep, stat, system
+from os import listdir, makedirs, path, remove, stat, system
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from msgspec import Struct, json
-from pandas import DataFrame, read_csv
-from sapphyre_tools import bio_revcomp, get_overlap
+from pandas import DataFrame
+from sapphyre_tools import bio_revcomp
 
 from ..utils.common import get_orthoset
 from wrap_rocks import RocksDB

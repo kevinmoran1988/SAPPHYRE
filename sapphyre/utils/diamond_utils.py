@@ -12,7 +12,6 @@ from sapphyre_tools import get_overlap
 from numpy import float32, float64, int16, int8, uint32
 from isal import igzip as isal_gzip
 
-from .common import delete_empty_columns
 from .core import get_temp_dir
 from .parsers import parse_fasta, write_fasta
 

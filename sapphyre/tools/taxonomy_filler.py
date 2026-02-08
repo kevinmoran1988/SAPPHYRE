@@ -3,8 +3,6 @@ from math import ceil
 import time
 import openpyxl
 import requests
-import json
-import argparse
 from bs4 import BeautifulSoup
 from multiprocessing.pool import ThreadPool as Pool
 from ..utils.core import printv

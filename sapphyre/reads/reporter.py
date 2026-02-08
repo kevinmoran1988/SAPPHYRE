@@ -3,12 +3,10 @@ from collections import Counter, defaultdict, namedtuple
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import makedirs, path
-import re
 from shutil import rmtree
 from msgspec import json
 from wrap_rocks import RocksDB
 from xxhash import xxh3_64
-from Bio.Seq import Seq
 from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
 from ..utils.diamond_utils import ReporterHit
@@ -16,8 +14,6 @@ from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import iter_queue, printv
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
-from Bio.Seq import Seq
-from parasail import blosum62, sw_trace_scan_profile_16, profile_create_16
 
 MainArgs = namedtuple(
     "MainArgs",
