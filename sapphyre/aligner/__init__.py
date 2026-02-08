@@ -405,8 +405,6 @@ def main(args, is_genome, is_second_run):
     
     # We no longer strictly divide processes by threads.
     # We allow the scheduler to fit blocks of threads into the available_processes space.
-    printv(f"Aligning using dynamic threads on {available_processes} total cores.", args.verbose, 0)
-
     aligner = Aligner(
         is_genome=is_genome,
         reference_align_method=reference_align_method,
@@ -434,6 +432,7 @@ def main(args, is_genome, is_second_run):
     ran_genes = []
 
     if args.processes > 1:
+        printv(f"Aligning using dynamic threads on {available_processes} total cores.", args.verbose, 2)
         jobs_to_run = []
         for gene in genes:
             if not args.overwrite and (path.exists(aa_result_path.format(gene)) or path.exists(aa_result_path.format(gene) + ".gz")):
