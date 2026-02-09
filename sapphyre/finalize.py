@@ -89,7 +89,7 @@ def apply_global_completeness(
     # For column completeness only true gaps count as non-data.
     # X (unknown AA) and N (ambiguous NT) still represent real sequence
     # at that position, so they must NOT be treated as gaps here.
-    nondata = {"-", "?"}
+    nondata = {"-", "?", "X"}
 
     min_data = ceil(completeness * len(taxa_global))
 
