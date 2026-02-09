@@ -68,7 +68,6 @@ def apply_global_completeness(
     nt_content: list[tuple[str, str]],
     taxa_global: set,
     completeness: float,
-    is_nt: bool,
 ):
     """Cull columns whose data-count is below completeness * |taxa_global|.
 
@@ -76,21 +75,14 @@ def apply_global_completeness(
     - Missing/non-data characters are treated as: AA: {'-','?','X'}; NT: {'-','?','N','X'}
     - For NT, removes full codons matching AA columns.
     """
-    if not completeness:
-        return aa_content, nt_content
-
     if not aa_content:
-        return aa_content, nt_content
-
-    cc = normalize_percent(completeness)
-    if cc is None or cc <= 0:
         return aa_content, nt_content
 
     # Build taxon -> seq maps
     aa_by_taxon = {}
-    for h, s in aa_content:
-        taxon = h.split("|")[1]
-        aa_by_taxon[taxon] = s
+    for header, seq in aa_content:
+        taxon = header.split("|")[1]
+        aa_by_taxon[taxon] = seq
 
     gene_len = len(next(iter(aa_by_taxon.values())))
 
@@ -99,7 +91,7 @@ def apply_global_completeness(
     # at that position, so they must NOT be treated as gaps here.
     nondata = {"-", "?"}
 
-    min_data = ceil(cc * len(taxa_global))
+    min_data = ceil(completeness * len(taxa_global))
 
     keep_cols = []
     for i in range(gene_len):
@@ -141,13 +133,11 @@ def finalize_gene_outputs(
     minimum_bp: int,
     rename: bool,
     compress: bool,
-    path_to: tuple[str, str] | None = None,
 ):
     """Finalize per-gene outputs after any column-level filtering.
 
     - Drops AA sequences that contain no data characters (data = not in {'-','?','X'}).
     - Drops sequences whose NT has < minimum_bp canonical bases (A/T/C/G).
-    - If path_to is provided, overwrites FASTA outputs when non-empty; otherwise deletes stale files.
     - Returns (aa_content_filtered, nt_content_filtered, kept_any).
     """
     aa_nondata = {"-", "?", "X"}
@@ -171,23 +161,6 @@ def finalize_gene_outputs(
         aa_out.append((h, aa_seq))
 
     kept_any = bool(nt_out) if nt_content else bool(aa_out)
-
-    if path_to is not None:
-        aa_path, nt_path = path_to
-        if kept_any:
-            aa_write = taxon_only(aa_out) if rename else aa_out
-            nt_write = taxon_only(nt_out) if rename else nt_out
-            write_fasta(aa_path, aa_write, compress)
-            if nt_content:
-                write_fasta(nt_path, nt_write, compress)
-        else:
-            # Remove stale files if previous steps already wrote them
-            for fasta in glob(aa_path.replace(".gz", "") + "*"):
-                os.remove(fasta)
-            if nt_content:
-                for fasta in glob(nt_path.replace(".gz", "") + "*"):
-                    os.remove(fasta)
-
     return aa_out, nt_out, kept_any
 
 
@@ -548,14 +521,6 @@ def clean_gene(gene_config: GeneConfig):
         aa_path = str(off_target_aa.joinpath(gene_config.aa_file.name))
         nt_path = str(off_target_nt.joinpath(gene_config.nt_file.name))
 
-    if gene_config.rename:
-        aa_content = taxon_only(aa_content)
-        nt_content = taxon_only(nt_content)
-
-    if nt_content:
-        write_fasta(aa_path, aa_content, gene_config.compress)
-        write_fasta(nt_path, nt_content, gene_config.compress)
-
     path_to = (aa_path, nt_path)
 
     taxa_local = get_taxa_local(aa_target_content)
@@ -793,8 +758,8 @@ def process_folder(args, input_path):
             coverage /= 100
         this_config = GeneConfig(
             gene=gene,
-            localcull=(args.localcull if args.localcull <= 1 else args.localcull / 100),
-            kick_ambiguities=(args.kick_ambiguities if args.kick_ambiguities <= 1 else args.kick_ambiguities / 100),
+            localcull= normalize_percent(args.localcull),
+            kick_ambiguities= normalize_percent(args.kick_ambiguities),
             coverage=coverage,
             minimum_bp=args.minimum_bp,
             stopcodon=args.stopcodon,
@@ -885,8 +850,6 @@ def process_folder(args, input_path):
                     )
                 writer.writerow([taxa, organism_name])
 
-    taxacull = args.taxacull if args.taxacull <= 1 else (args.taxacull / 100)
-
     sequences = {"aa": defaultdict(dict), "nt": defaultdict(dict)}
     gene_lengths = defaultdict(dict)
     total = defaultdict({"p": 0, "bp": 0}.copy)
@@ -924,6 +887,8 @@ def process_folder(args, input_path):
 
     ambig_global = []
 
+    column_completeness = normalize_percent(args.completeness)
+    taxacull = normalize_percent(args.taxacull)
 
     for (
         gene,
@@ -943,42 +908,38 @@ def process_folder(args, input_path):
 
         # Optional global completeness cull applied to each gene BEFORE concatenation.
         # This cleans the individual gene FASTAs and ensures concat partitions reflect the same columns.
-        cc = normalize_percent(getattr(args, "completeness", None))
-        if cc is not None and cc > 0:
+        if column_completeness:
             aa_content, nt_content = apply_global_completeness(
                 aa_content=aa_content,
                 nt_content=nt_content,
                 taxa_global=taxa_global,
-                completeness=cc,
-                is_nt=False,
+                completeness=column_completeness,
             )
 
-            # Drop empty/too-short sequences created by completeness-cull and
-            # overwrite (or delete) per-gene outputs accordingly.
-            aa_content, nt_content, kept_any = finalize_gene_outputs(
-                aa_content=aa_content,
-                nt_content=nt_content,
-                minimum_bp=args.minimum_bp,
-                rename=args.rename,
-                compress=args.compress,
-                path_to=path_to,
-            )
-            if not kept_any:
-                continue
+        # Drop empty/too-short sequences BEFORE taxacull (no writing yet).
+        aa_content, nt_content, kept_any = finalize_gene_outputs(
+            aa_content=aa_content,
+            nt_content=nt_content,
+            minimum_bp=args.minimum_bp,
+            rename=args.rename,
+            compress=args.compress,
+        )
+        if not kept_any:
+            continue
 
-            # Completeness cull can drop taxa entirely; update taxa_local before taxacull.
-            taxa_local = get_taxa_local(aa_content)
+        # Completeness/min-bp culls can drop taxa entirely; update taxa_local before taxacull.
+        taxa_local = get_taxa_local(aa_content)
 
-        if args.taxacull:
-            if kick_gene(taxa_local, taxacull, taxa_global):
-                aa_path, nt_path = path_to
-                aa_glob = aa_path.replace(".gz", "") + "*"
-                nt_glob = nt_path.replace(".gz", "") + "*"
-                for fasta in glob(aa_glob):
-                    os.remove(fasta)
-                for fasta in glob(nt_glob):
-                    os.remove(fasta)
-                continue
+        if taxacull and kick_gene(taxa_local, taxacull, taxa_global):
+            continue
+
+        # Write final per-gene outputs after taxacull (no further kicks).
+        aa_path, nt_path = path_to
+        aa_write = taxon_only(aa_content) if args.rename else aa_content
+        nt_write = taxon_only(nt_content) if args.rename else nt_content
+        write_fasta(aa_path, aa_write, args.compress)
+        if nt_content:
+            write_fasta(nt_path, nt_write, args.compress)
 
         for (header, seq) in aa_content:
             taxon = header.split("|")[1]
