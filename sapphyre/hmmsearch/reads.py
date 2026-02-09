@@ -361,7 +361,7 @@ def gff_overlap_filter(hits, debug):
                 break
     return kicked_uids, len(kicked_uids), log
 
-def miniscule_multi_filter(hits, debug, genes_present):
+def reads_miniscule_multi_filter(hits, debug, genes_present):
     hits.sort(key=lambda hit: (-hit.score, hit.evalue, hit.gene, hit.qstart))
 
     MULTI_PERCENTAGE_OF_OVERLAP = 0.3
@@ -529,11 +529,11 @@ def main(args):
     del header_based_results
     if args.processes <= 1:
         result = []
-        for hits, debug, genes_present, cgenes in multi_filter_args:
-            result.append(miniscule_multi_filter(hits, debug, genes_present, cgenes))
+        for hits, debug, genes_present in multi_filter_args:
+            result.append(reads_miniscule_multi_filter(hits, debug, genes_present))
     else:
         with Pool(args.processes) as p:
-            result = p.starmap(miniscule_multi_filter, multi_filter_args)
+            result = p.starmap(reads_miniscule_multi_filter, multi_filter_args)
 
     global_kicked_uids = set()
     global_genes_affected = set()
