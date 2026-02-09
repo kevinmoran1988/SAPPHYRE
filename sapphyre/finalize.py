@@ -68,6 +68,7 @@ def apply_global_completeness(
     nt_content: list[tuple[str, str]],
     taxa_global: set,
     completeness: float,
+    minimum_bp: int,
 ):
     """Cull columns whose data-count is below completeness * |taxa_global|.
 
@@ -123,46 +124,22 @@ def apply_global_completeness(
 
     aa_out = [(h, filter_aa(s)) for h, s in aa_content]
     nt_out = [(h, filter_nt(s)) for h, s in nt_content] if nt_content else nt_content
+    # Minimum bp
+    nt_final = []
+    headers_with_minimum = set()
+    for head, seq in nt_out:
+        nt_data = sum(1 for ch in seq if ch in NUC_SET)
+        if nt_data >= minimum_bp:
+            nt_final.append((head, seq))
+            headers_with_minimum.add(head)
+    aa_final = [(head, seq) for head, seq in aa_out if head in headers_with_minimum]
+    taxa_local = get_taxa_local(aa_final)
+    # Minimum taxa count
+    
+    if kick_gene(taxa_local, completeness, taxa_global):
+        return [], []
 
-    return aa_out, nt_out
-
-
-def finalize_gene_outputs(
-    aa_content: list[tuple[str, str]],
-    nt_content: list[tuple[str, str]],
-    minimum_bp: int,
-    rename: bool,
-    compress: bool,
-):
-    """Finalize per-gene outputs after any column-level filtering.
-
-    - Drops AA sequences that contain no data characters (data = not in {'-','?','X'}).
-    - Drops sequences whose NT has < minimum_bp canonical bases (A/T/C/G).
-    - Returns (aa_content_filtered, nt_content_filtered, kept_any).
-    """
-    aa_nondata = {"-", "?", "X"}
-    nt_by_header = {h: s for h, s in nt_content} if nt_content else {}
-
-    aa_out: list[tuple[str, str]] = []
-    nt_out: list[tuple[str, str]] = []
-
-    for h, aa_seq in aa_content:
-        # If AA has no usable data after filtering, drop
-        if all(ch in aa_nondata for ch in aa_seq):
-            continue
-
-        if nt_by_header:
-            nt_seq = nt_by_header.get(h, "")
-            nt_data = sum(1 for ch in nt_seq if ch in NUC_SET)
-            if nt_data < minimum_bp:
-                continue
-            nt_out.append((h, nt_seq))
-
-        aa_out.append((h, aa_seq))
-
-    kept_any = bool(nt_out) if nt_content else bool(aa_out)
-    return aa_out, nt_out, kept_any
-
+    return aa_final, nt_final
 
 
 def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, prefix) -> list:
@@ -914,17 +891,10 @@ def process_folder(args, input_path):
                 nt_content=nt_content,
                 taxa_global=taxa_global,
                 completeness=column_completeness,
+                minimum_bp=args.minimum_bp,
             )
-
-        # Drop empty/too-short sequences BEFORE taxacull (no writing yet).
-        aa_content, nt_content, kept_any = finalize_gene_outputs(
-            aa_content=aa_content,
-            nt_content=nt_content,
-            minimum_bp=args.minimum_bp,
-            rename=args.rename,
-            compress=args.compress,
-        )
-        if not kept_any:
+            
+        if not nt_content:
             continue
 
         # Completeness/min-bp culls can drop taxa entirely; update taxa_local before taxacull.
