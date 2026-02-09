@@ -39,6 +39,7 @@ def parse_fasta_headers(path: str, has_interleave=False) -> Generator[str, None,
                 if line.startswith(">"):
                     yield line.lstrip(">").strip()
 
+HEADER_TEMPLATE = ">{}\n{}\n"
 def write_fasta(path: str, records: tuple[str, str], compress=False):
     """Writes sequence records to a Fasta format file."""
     func = open
@@ -51,8 +52,8 @@ def write_fasta(path: str, records: tuple[str, str], compress=False):
         path = path.rstrip(".gz")
 
     with func(path, "wb") as fp:
-        data = [f">{header}\n{sequence}\n" for header, sequence in records]
-        fp.write("".join(data).encode())
+        for header, sequence in records:
+            fp.write(HEADER_TEMPLATE.format(header, sequence).encode())
 
 def write_two_line_fasta(path: str, records: list[str], compress=False):
     func = open
