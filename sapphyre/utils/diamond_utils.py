@@ -13,7 +13,7 @@ from numpy import float32, float64, int16, int8, uint32
 from isal import igzip as isal_gzip
 
 from .core import get_temp_dir
-from .parsers import parse_fasta, write_fasta
+from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 
 class Hit(Struct, frozen=True):
     node: int
@@ -140,20 +140,21 @@ def top_reference_realign(exclusive_refs, compress, gfm, ortho_path, suffix, mos
         print("ERROR: Could not find gene path for", gene)
         return gene, []
 
-    source = sorted(parse_fasta(gene_path, True))
+    source = list(parse_fasta(gene_path, True))
     top_chosen = []
-    header_set = set()
     ref_to_seq = defaultdict(list)
     special_logic_for = {"normal", "exonfinder", "prokka", "multi", "mapmulti", "mapreads"}
     out_path = path.join(top_path, gene+".aln.fa")
+    valid_variants_set = set(valid_variants)
+    target_to_taxon_get = target_to_taxon.get
 
     for header, seq in source:
         header = header.split(" ", 1)[0]
         if header in exclusive_refs:
             continue
         key = f"{gene}|{header}"
-        taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
-        if not key in valid_variants and not header in valid_variants:
+        taxon = target_to_taxon_get(header) or target_to_taxon_get(key)
+        if key not in valid_variants_set and header not in valid_variants_set:
             continue
         if not taxon:
             continue
@@ -177,7 +178,7 @@ def top_reference_realign(exclusive_refs, compress, gfm, ortho_path, suffix, mos
         for header, seq in source:
             header = header.split(" ", 1)[0]
             key = f"{gene}|{header}"
-            taxon = target_to_taxon.get(header) or target_to_taxon.get(key)
+            taxon = target_to_taxon_get(header) or target_to_taxon_get(key)
             if not taxon:
                 continue
             top_chosen.append(taxon)
@@ -199,14 +200,14 @@ def top_reference_realign(exclusive_refs, compress, gfm, ortho_path, suffix, mos
         return gene, top_chosen
 
     if path.exists(out_path):
-        if header_set == set(header for header, _ in parse_fasta(out_path, True)):
+        if header_set == set(parse_fasta_headers(out_path, True)):
             if compress:
                 write_fasta(out_path, out, compress)
             return gene, top_chosen
     else:
         compressed_path = out_path + ".gz"
         if path.exists(compressed_path):
-            if header_set == set(header for header, _ in parse_fasta(compressed_path, True)):
+            if header_set == set(parse_fasta_headers(compressed_path, True)):
                 return gene, top_chosen
 
     if method == "famsa":

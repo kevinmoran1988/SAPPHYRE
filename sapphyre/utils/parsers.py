@@ -24,6 +24,21 @@ def parse_fasta(
                         yield header, line.strip()
                         header = None
 
+
+def parse_fasta_headers(path: str, has_interleave=False) -> Generator[str, None, None]:
+    """Iterate over a Fasta file returning only headers.
+    Designed in order to handle .gz and .fasta files with potential interleave.
+    """
+    if has_interleave or str(path).rsplit(".", maxsplit=1)[-1] in {"fastq", "fq", "gz"}:
+        fa = parse_fastx_file(str(path))
+        for entry in fa:
+            yield entry.id
+    else:
+        with open(path) as fp:
+            for line in fp:
+                if line.startswith(">"):
+                    yield line.lstrip(">").strip()
+
 def write_fasta(path: str, records: tuple[str, str], compress=False):
     """Writes sequence records to a Fasta format file."""
     func = open
