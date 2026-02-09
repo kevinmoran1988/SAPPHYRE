@@ -265,6 +265,7 @@ def process_as_reads(components, recipe_index, prepared_file, duplicates, minimu
     CHUNK_SIZE = 1_000_000
     
     with TemporaryDirectory(dir=get_temp_dir()) as temp_dir, NamedTemporaryFile(dir=temp_dir) as temp_file:
+        printv("Running fast dedupe on sequences...", verbose)
         sapphyre_tools.fast_dedupe(list(map(str, components)), temp_file.name, True, 1)
         source = temp_file.name
         
@@ -278,9 +279,10 @@ def process_as_reads(components, recipe_index, prepared_file, duplicates, minimu
         
             for header, seq in processed_chunk:
                 
-                this_header, this_dupes = header.split("|", 1)
-                duplicates[this_header] = int(this_dupes) - 1
-                dupes += int(this_dupes) - 1
+                this_header, occurences = header.split("|", 1)
+                this_dupes = int(occurences) - 1
+                duplicates[this_header] = this_dupes
+                dupes += this_dupes
                 current_batch.append(SEQUENCE_TEMPLATE.format(this_header, seq))
                 if prepared_file:
                     prepared_file.write(SEQUENCE_TEMPLATE.format(this_header, seq))
@@ -548,6 +550,7 @@ def _prepare_taxa_job(job):
     )
 
 def main(args):
+    print(args)
     input_path = Path(args.INPUT)
 
     if not input_path.exists():
