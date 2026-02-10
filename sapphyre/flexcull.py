@@ -929,11 +929,11 @@ def align_to_aa_order(nt_out, aa_content):
     -------
         list: An aligned list of tuples containing header and sequence
     """
-    headers = [header for header, _ in aa_content if not header.endswith(".")]
+    nt_out_map = dict(nt_out)
+    for header, _ in aa_content:
+        if not header.endswith("."):
+            yield header, nt_out_map[header]
 
-    nt_out = dict(nt_out)
-    for header in headers:
-        yield (header, nt_out[header])
 
 
 def do_cluster(ids, ref_coords, id_chomp_distance=100):
