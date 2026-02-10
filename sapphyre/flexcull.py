@@ -9,10 +9,8 @@ from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
 from shutil import rmtree
-import warnings
 from statistics import median
 from numpy import percentile
-from Bio import BiopythonWarning
 from blosum import BLOSUM
 from sapphyre_tools import (
     find_index_pair,
@@ -1164,7 +1162,6 @@ class Flexcull:
 
     def do_gene(self, aa_file, is_ncg) -> None:
         """FlexCull main function. Culls input aa and nt using specified amount of matches."""
-        warnings.filterwarnings("ignore", category=BiopythonWarning)
         gene_path = path.join(self.aa_input, aa_file)
         this_gene = aa_file.split(".")[0]
 

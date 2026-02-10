@@ -5,7 +5,6 @@ from multiprocessing import Pool
 from os import listdir, makedirs, path
 from pathlib import Path
 import copy
-import warnings
 from msgspec import Struct
 from sapphyre_tools import (
     convert_consensus,
@@ -18,7 +17,6 @@ from sapphyre_tools import (
     join_with_exclusions,
     join_triplets_with_exclusions,
 )
-from Bio import BiopythonWarning
 from collections import defaultdict
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
@@ -473,8 +471,6 @@ def get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, lo
     return with_identity
 
 def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, resolve_consensus, region_min_ambig, debug):
-    warnings.filterwarnings("ignore", category=BiopythonWarning)
-
     # --- Tunables / constants (kept same as existing defaults) ---
     kicks = 0
     max_score = 8                  # scoring cap per column

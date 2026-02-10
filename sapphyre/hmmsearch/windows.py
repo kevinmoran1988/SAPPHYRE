@@ -4,7 +4,6 @@ from decimal import Decimal
 from time import time
 import math
 import uuid
-import warnings
 import subprocess
 from collections import Counter, defaultdict
 from shutil import rmtree
@@ -14,7 +13,6 @@ from multiprocessing import Manager, Pool
 from wrap_rocks import RocksDB
 from msgspec import Struct, json
 from sapphyre_tools import bio_revcomp
-from Bio import BiopythonWarning
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv, get_temp_dir, iter_queue
 from ..utils.common import get_node_to_seq, get_orthoset
@@ -363,7 +361,6 @@ class Hmmsearch:
 
     def search_jobs(self, index):
         """Worker loop for multiprocessing to consume jobs and emit results."""
-        warnings.filterwarnings("ignore", category=BiopythonWarning)
         start = time()
         while True:
             queue_entry = self.job_queue.get()

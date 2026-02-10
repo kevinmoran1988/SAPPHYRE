@@ -3,6 +3,16 @@ from msgspec import json
 import sapphyre_tools
 
 
+def trim_to_codon(seq: str) -> str:
+    """Trim trailing bases so sequence length is divisible by 3."""
+    if not seq:
+        return seq
+    remainder = len(seq) % 3
+    if remainder:
+        return seq[:-remainder]
+    return seq
+
+
 def has_non_refrence_entry(
         sequences: list[tuple],
     ):

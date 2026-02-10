@@ -5,17 +5,15 @@ from os import listdir, makedirs, path
 from shutil import rmtree
 from statistics import median
 from tempfile import NamedTemporaryFile
-import warnings
 from msgspec import Struct
 from sapphyre_tools import (
     find_index_pair,
     get_overlap,
     bio_revcomp,
 )
-from .utils.common import is_genome_by_flag
+from .utils.common import is_genome_by_flag, trim_to_codon
 from wrap_rocks import RocksDB
 from Bio.Seq import Seq
-from Bio import BiopythonWarning
 from .utils.directional_cluster import cluster_ids, node_to_ids, quick_rec
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
@@ -238,7 +236,8 @@ def scan_kmer(amount, log_output, splice_region, skips_cols, flex, this_consensu
         highest_possible_score += min(max_count, max_score)
 
     for frame in range(3):
-        protein_seq = str(Seq(splice_region[frame:]).translate())
+        trimmed_nt = trim_to_codon(splice_region[frame:])
+        protein_seq = str(Seq(trimmed_nt).translate())
         log_output.append(protein_seq)
         for i in range(0, len(protein_seq) - kmer_size):
             kmer = protein_seq[i: i + kmer_size]
@@ -575,7 +574,6 @@ def reverse_pwm_splice(aa_nodes, cluster_sets, ref_consensus, head_to_seq, log_o
 
 
 def do_genes(genes, input_aa, input_nt, seq_source, out_aa_path, out_nt_path, verbosity, compress):
-    warnings.filterwarnings("ignore", category=BiopythonWarning)
     batch_result = []
     head_to_seq = {int(head): seq for head, seq in parse_fasta(seq_source)}
     for gene in genes:

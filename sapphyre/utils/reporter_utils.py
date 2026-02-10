@@ -3,6 +3,7 @@ import re
 from Bio.Seq import Seq
 from msgspec import json
 from .core import printv
+from .common import trim_to_codon
 from wrap_rocks import RocksDB
 
 
@@ -16,9 +17,10 @@ def translate_cdna(cdna_seq, translate_table, verbose=1):
     Returns:
         str: Amino acid sequence
     """
-    if len(cdna_seq) % 3 != 0:
-        printv("WARNING: NT Sequence length is not divisible by 3", verbose, 0)
-    return str(Seq(cdna_seq).translate(table=translate_table))
+    trimmed = trim_to_codon(cdna_seq)
+    if len(trimmed) != len(cdna_seq):
+        printv("WARNING: NT sequence length is not divisible by 3; trimming trailing bases", verbose, 0)
+    return str(Seq(trimmed).translate(table=translate_table))
 
 
 def translate_sequences(hits, table):

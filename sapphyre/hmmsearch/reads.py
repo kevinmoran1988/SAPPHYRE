@@ -1,8 +1,6 @@
-from ..utils.core import printv
 from time import time
 from isal import igzip
 import uuid
-import warnings
 import subprocess
 from collections import defaultdict
 from shutil import rmtree
@@ -13,9 +11,9 @@ from isal import igzip
 from wrap_rocks import RocksDB
 from msgspec import json
 from sapphyre_tools import get_overlap
-from Bio import BiopythonWarning
 from Bio.Seq import Seq
 from ..utils.parsers import write_fasta
+from ..utils.common import trim_to_codon
 from ..utils.core import printv, get_temp_dir, iter_queue
 from ..utils.hmmsearch_utils import *
 from ..reads.diamond import ReporterHit as Hit
@@ -217,7 +215,6 @@ class Hmmsearch:
         self.results_queue = None
 
     def search_jobs(self, index):
-        warnings.filterwarnings("ignore", category=BiopythonWarning)
         start = time()
         while True:
             queue_entry = self.job_queue.get()
@@ -267,7 +264,8 @@ class Hmmsearch:
         if queries is None:
             for header, seq in unaligned_sequences:
                 nt_sequences[header] = seq
-                aligned_sequences.append((header, str(Seq(seq).translate())))
+                trimmed_seq = trim_to_codon(seq)
+                aligned_sequences.append((header, str(Seq(trimmed_seq).translate())))
 
 
             with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:

@@ -4,6 +4,7 @@ import os
 import subprocess
 from tempfile import NamedTemporaryFile
 from ..utils.parsers import parse_fasta, write_fasta
+from ..utils.common import trim_to_codon
 from Bio.Seq import Seq
 from xxhash import xxh3_64
 from multiprocessing import Pool
@@ -50,7 +51,8 @@ def worker(
         description = json_data["description"]
 
         if "isoform" in description:
-            sequences.append(("isoform_///"+pub_gene_id+"///"+description, str(Seq(json_data["genome_sequence"]).translate()).strip("*")))
+            genome_seq = trim_to_codon(json_data["genome_sequence"])
+            sequences.append(("isoform_///"+pub_gene_id+"///"+description, str(Seq(genome_seq).translate()).strip("*")))
             # pub_to_transcripts[pub_gene_id].append((description, json_data["genome_sequence"]))
     if align_method == "famsa":
         sequences = [Sequence(header.encode(),  seq.encode()) for header, seq in sequences]
