@@ -864,28 +864,10 @@ def motif(args):
 def flexcull(args):
     from . import flexcull
 
-    flexargs = flexcull.MainArgs(
-        args.verbose,
-        args.processes,
-        args.debug,
-        args.INPUT,
-        args.output,
-        args.matches,
-        args.base_pair,
-        args.compress,
-        args.gap_threshold,
-        args.mismatches,
-        args.column_cull,
-        args.blosum_strictness,
-        args.orthoset,
-        args.orthoset_input,
-        args.keep_codons,
-        args.blosum_max_percent,
-        args.gene_finding_mode,
-    )
-    if not flexcull.main(flexargs):
-        print()
-        print(args.formathelp())
+    for this_flex_args, is_genome in iterate_args_per_input(args):
+        if not flexcull.main(this_flex_args, is_genome):
+            print()
+            print(args.formathelp())
 
 
 def finalize(args):

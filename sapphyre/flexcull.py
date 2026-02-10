@@ -4,7 +4,7 @@ PyLint 9.81/10
 """
 from __future__ import annotations
 
-from collections import Counter, defaultdict, namedtuple
+from collections import Counter, defaultdict
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
@@ -25,53 +25,6 @@ from wrap_rocks import RocksDB
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.core import iter_queue, printv
 from .utils.parsers import parse_fasta, write_fasta
-
-MainArgs = namedtuple(
-    "MainArgs",
-    [
-        "verbose",
-        "processes",
-        "debug",
-        "INPUT",
-        "output",
-        "matches",
-        "base_pair",
-        "compress",
-        "gap_threshold",
-        "mismatches",
-        "column_cull",
-        "blosum_strictness",
-        "orthoset",
-        "orthoset_input",
-        "keep_codons",
-        "blosum_max_percent",
-        "gene_finding_mode",
-    ],
-)
-
-FlexcullArgs = namedtuple(
-    "FlexcullArgs",
-    [
-        "aa_input",
-        "nt_input",
-        "output",
-        "amt_matches",
-        "aa_file",
-        "debug",
-        "bp",
-        "verbosity",
-        "compress",
-        "gap_threshold",
-        "mismatches",
-        "column_cull_percent",
-        "filtered_mat",
-        "is_genome",
-        "is_ncg",  # non coding gene
-        "keep_codons",
-        "blosum_max_percent",
-    ],
-)
-
 
 def align_col_removal(raw_fed_sequences: list, positions_to_keep: list) -> list:
     """Iterates over each sequence and deletes columns
@@ -1439,7 +1392,8 @@ class Flexcull:
         return log, culled_references, codon_log
 
 
-def do_folder(folder, args: MainArgs):
+def main(args, is_genome):
+    folder = args.INPUT
     folder_time = TimeKeeper(KeeperMode.DIRECT)
     printv(f"Processing: {folder}", args.verbose, 0)
     
@@ -1471,8 +1425,6 @@ def do_folder(folder, args: MainArgs):
             args.verbose,
         )
         return
-
-    is_genome = is_genome_by_flag(folder)
 
     folder_check(output_path)
     file_inputs = [
@@ -1578,18 +1530,6 @@ def do_folder(folder, args: MainArgs):
         f"Done! Took {folder_time.differential():.2f}s.",
         args.verbose,
     )
-
-
-def main(args):
-    global_time = TimeKeeper(KeeperMode.DIRECT)
-    if not all(path.exists(i) for i in args.INPUT):
-        printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
-        return False
-    
-    for folder in args.INPUT:
-        do_folder(folder, args)
-    if len(args.INPUT) > 1 or not args.verbose:
-        printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)
     return True
 
 
