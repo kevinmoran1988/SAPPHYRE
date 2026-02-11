@@ -5,9 +5,10 @@ PyLint 9.81/10
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import os
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
-from os import listdir, makedirs, path
+from os import makedirs, path
 from shutil import rmtree
 from statistics import median
 from numpy import percentile
@@ -19,12 +20,45 @@ from sapphyre_tools import (
     join_with_exclusions,
     blosum62_distance,
 )
-from .utils.common import get_orthoset, is_genome_by_flag
+from .utils.common import get_orthoset
 from wrap_rocks import RocksDB
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.core import iter_queue, printv
 from .utils.parsers import parse_fasta, write_fasta
+
+FASTA_EXTENSIONS = {"fa", "gz", "fq", "fastq", "fasta"}
+
+
+def _write_lines(out_path: str, lines: list[str]) -> None:
+    with open(out_path, "w") as handle:
+        handle.writelines(lines)
+
+
+def _sorted_gene_inputs(aa_path: str) -> list[str]:
+    file_inputs = []
+    with os.scandir(aa_path) as entries:
+        for entry in entries:
+            if not entry.is_file():
+                continue
+            name = entry.name
+            if name.split(".")[-1] not in FASTA_EXTENSIONS:
+                continue
+            file_inputs.append((name, entry.stat().st_size))
+    file_inputs.sort(key=lambda x: x[1], reverse=True)
+    return [name for name, _ in file_inputs]
+
+
+def _blosum_mode_threshold(strictness: str) -> int:
+    if strictness == "lax":
+        return -1
+    if strictness == "strict":
+        return 0
+    return 999999
+
+
+def _extract_node_id(header: str) -> str:
+    return header.split("|")[3].replace("NODE_", "")
 
 def align_col_removal(raw_fed_sequences: list, positions_to_keep: list) -> list:
     """Iterates over each sequence and deletes columns
@@ -136,14 +170,6 @@ def parse_fasta_file(fasta_path: str) -> tuple[list[tuple[str, str]], list[tuple
     return references, candidates
 
 
-def insert_gaps(input_string, positions):
-    input_string = list(input_string)
-    for coord in positions:
-        input_string.insert(coord, "-")
-
-    return ''.join(input_string)
-
-
 def trim_around(
     starting_index: int,
     lower_limit: int,
@@ -177,11 +203,15 @@ def trim_around(
 
     offset = amt_matches + 1
     cull_end = upper_limit
+    seq = sequence
+    all_dashes = all_dashes_by_index
+    char_at = character_at_each_pos
+    gap_thresh = gap_present_threshold
 
     # Trim to the right
-    for i in range(starting_index, len(sequence) - 1):
+    for i in range(starting_index, len(seq) - 1):
         skip_first = 0
-        char = sequence[i]
+        char = seq[i]
         mismatch = mismatches
 
         # If current index will look beyond the length of the sequence, skip
@@ -189,11 +219,11 @@ def trim_around(
             break
 
         # If candidate is a gap or all references are dashes at this index, skip
-        if char == "-" or all_dashes_by_index[i]:
+        if char == "-" or all_dashes[i]:
             continue
 
         # Allow first position to be a mismatch
-        if char not in character_at_each_pos[i]:
+        if char not in char_at[i]:
             skip_first = 1
             mismatch -= 1
 
@@ -212,15 +242,15 @@ def trim_around(
                 pass_all = False
                 break
 
-            next_char = sequence[i + match_i]
+            next_char = seq[i + match_i]
 
             if next_char == "-":
                 # References don't contain gap at this index, fail
-                if gap_present_threshold[i + match_i]:
+                if gap_thresh[i + match_i]:
                     pass_all = False
                     break
                 match_i += 1
-            elif next_char not in character_at_each_pos[i + match_i]:
+            elif next_char not in char_at[i + match_i]:
                 mismatch -= 1
                 # Mismatch exhausted, fail
                 if mismatch < 0:
@@ -244,18 +274,18 @@ def trim_around(
         mismatch = mismatches
         skip_last = 0
 
-        char = sequence[i]
+        char = seq[i]
 
         # Scan will extend beyond the start of the sequence
         if i < lower_limit + offset:
             break
 
         # If candidate is a gap or all references are dashes at this index, skip
-        if char == "-" or all_dashes_by_index[i]:
+        if char == "-" or all_dashes[i]:
             continue
 
         # Allow first position to be a mismatch
-        if char not in character_at_each_pos[i]:
+        if char not in char_at[i]:
             skip_last += 1
             mismatch -= 1
 
@@ -274,15 +304,15 @@ def trim_around(
                 pass_all = False
                 break
 
-            prev_char = sequence[i - match_i]
+            prev_char = seq[i - match_i]
 
             if prev_char == "-":
                 # References don't contain gap at this index, fail
-                if gap_present_threshold[i - match_i]:
+                if gap_thresh[i - match_i]:
                     pass_all = False
                     break
                 match_i += 1
-            elif prev_char not in character_at_each_pos[i - match_i]:
+            elif prev_char not in char_at[i - match_i]:
                 mismatch -= 1
                 # Mismatch exhausted, fail
                 if mismatch < 0:
@@ -356,11 +386,17 @@ def do_cull(
     cull_start = None
     cull_end = None
     kick = False
-    for i, char in enumerate(sequence):
+    seq = sequence
+    seq_len = sequence_length
+    all_dashes = all_dashes_by_index
+    char_at = character_at_each_pos
+    blosum_at = blosum_at_each_pos
+    gap_thresh = gap_present_threshold
+    for i, char in enumerate(seq):
         mismatch = mismatches
         skip_first = 0
         # Scan will extend beyond the end of the sequence
-        if i == sequence_length - offset:
+        if i == seq_len - offset:
             kick = True
             break
 
@@ -371,11 +407,11 @@ def do_cull(
         window_start = i
 
         # Don't allow cull to point of all dashes in references
-        if all_dashes_by_index[i]:
+        if all_dashes[i]:
             continue
 
         # Allow first position to be a mismatch
-        if char not in character_at_each_pos[i]:
+        if char not in char_at[i]:
             skip_first = 1
             if window_start == i:
                 continue
@@ -387,7 +423,7 @@ def do_cull(
 
         blosum_matches = 0
 
-        if char in blosum_at_each_pos[i]:
+        if char in blosum_at[i]:
             blosum_matches += 1
 
         pass_all = True
@@ -397,29 +433,29 @@ def do_cull(
         # Scan until amt_matches is reached, end of sequence is reached or mismatch is exhausted
         while checks > 0:
             # Scan will extend beyond the end of the sequence
-            if i + match_i + 1 >= len(sequence):
+            if i + match_i + 1 >= seq_len:
                 pass_all = False
                 break
 
-            if sequence[i + match_i] == "-":
+            if seq[i + match_i] == "-":
                 # References don't contain gap at this index, fail
-                if gap_present_threshold[i + match_i] and gap_present_threshold[i + match_i + 1]:
+                if gap_thresh[i + match_i] and gap_thresh[i + match_i + 1]:
                     pass_all = False
                     break
                 # Skip if references also have gap
                 match_i += 1
 
             # If candidate is a mismatch, decrement mismatch. If mismatch exhausted, fail.
-            elif sequence[i + match_i] not in character_at_each_pos[i + match_i]:
+            elif seq[i + match_i] not in char_at[i + match_i]:
                 mismatch -= 1
-                if mismatch < 0 or sequence[i + match_i] == "*":
+                if mismatch < 0 or seq[i + match_i] == "*":
                     pass_all = False
                     break
                 match_i += 1
                 checks -= 1
             else:
                 # Match, move right by one and decrement checks
-                if sequence[i + match_i] in blosum_at_each_pos[i + match_i]:
+                if seq[i + match_i] in blosum_at[i + match_i]:
                     blosum_matches += 1
                 match_i += 1
                 checks -= 1
@@ -435,11 +471,11 @@ def do_cull(
     if not kick:
         # If not kicked from Cull Start Calc. Continue
         window_end = -1
-        for i in range(len(sequence) - 1, -1, -1):
+        for i in range(seq_len - 1, -1, -1):
             mismatch = mismatches
             skip_last = 0
 
-            char = sequence[i]
+            char = seq[i]
             # Scan will extend beyond the previous cull position
             if i < cull_start + offset:
                 kick = True
@@ -451,11 +487,11 @@ def do_cull(
             window_end = i
 
             # Don't allow cull to point of all dashes
-            if all_dashes_by_index[i]:
+            if all_dashes[i]:
                 continue
 
             # Allow mismatch
-            if char not in character_at_each_pos[i]:
+            if char not in char_at[i]:
                 skip_last += 1
                 if window_end == i:
                     continue
@@ -467,7 +503,7 @@ def do_cull(
 
             blosum_matches = 0
 
-            if char in blosum_at_each_pos[i]:
+            if char in blosum_at[i]:
                 blosum_matches += 1
 
             pass_all = True
@@ -479,22 +515,22 @@ def do_cull(
                     pass_all = False
                     break
 
-                if sequence[i - match_i] == "-":
+                if seq[i - match_i] == "-":
                     # References don't contain gap at this index, fail
-                    if gap_present_threshold[i - match_i]and gap_present_threshold[i - match_i - 1]:
+                    if gap_thresh[i - match_i] and gap_thresh[i - match_i - 1]:
                         pass_all = False
                         break
                     match_i += 1
-                elif sequence[i - match_i] not in character_at_each_pos[i - match_i]:
+                elif seq[i - match_i] not in char_at[i - match_i]:
                     mismatch -= 1
                     # Don't allow mismatch to be a stop codon
-                    if mismatch < 0 or sequence[i - match_i] == "*":
+                    if mismatch < 0 or seq[i - match_i] == "*":
                         pass_all = False
                         break
                     match_i += 1
                     checks -= 1
                 else:
-                    if sequence[i - match_i] in blosum_at_each_pos[i - match_i]:
+                    if seq[i - match_i] in blosum_at[i - match_i]:
                         blosum_matches += 1
                     # Match, move left by one and decrement checks
                     match_i += 1
@@ -1154,15 +1190,13 @@ class Flexcull:
         aa_out = references.copy()
         this_seqs = []
 
-        get_id = lambda header: header.split("|")[3].replace("NODE_","")
-
         flattened_set = set()
         if self.is_genome:
             ids = []
             for header, raw_sequence in candidates:
                 start, end = find_index_pair(raw_sequence, "-")
                 data_cols = {i for i, let in enumerate(raw_sequence[start:end], start) if let != "-"}
-                ids.append((get_id(header), data_cols, start, end))
+                ids.append((_extract_node_id(header), data_cols, start, end))
 
             ref_coords = set()
             for header, sequence in references:
@@ -1178,6 +1212,7 @@ class Flexcull:
 
         for header, raw_sequence in candidates:
             sequence = list(raw_sequence)
+            node_id = _extract_node_id(header)
 
 
             kick = False
@@ -1234,7 +1269,7 @@ class Flexcull:
                 data_length = cull_end - cull_start
                 bp_after_cull = len(out_line) - out_line.count("-")
 
-                if get_id(header) in flattened_set or bp_after_cull >= self.bp:
+                if node_id in flattened_set or bp_after_cull >= self.bp:
                     follow_through[header] = (
                         False,
                         cull_start,
@@ -1246,7 +1281,7 @@ class Flexcull:
 
                     # Log removed data
                     if self.debug:
-                        rescued = " - Rescued" if get_id(header) in flattened_set and bp_after_cull < self.bp else ""
+                        rescued = " - Rescued" if node_id in flattened_set and bp_after_cull < self.bp else ""
                         removed_section = sequence[:cull_start] + sequence[cull_end:]
                         data_removed = len(removed_section) - removed_section.count("-")
                         log.append(
@@ -1427,23 +1462,9 @@ def main(args, is_genome):
         return
 
     folder_check(output_path)
-    file_inputs = [
-        input_gene
-        for input_gene in listdir(aa_path)
-        if input_gene.split(".")[-1] in {"fa", "gz", "fq", "fastq", "fasta"}
-    ]
-    file_inputs.sort(
-        key=lambda x: path.getsize(path.join(aa_path, x)),
-        reverse=True,
-    )
+    file_inputs = _sorted_gene_inputs(aa_path)
 
-    blosum_mode_lower_threshold = (
-        -1
-        if args.blosum_strictness == "lax"
-        else 0
-        if args.blosum_strictness == "strict"
-        else 999999
-    )
+    blosum_mode_lower_threshold = _blosum_mode_threshold(args.blosum_strictness)
 
     mat = BLOSUM(62)
     filtered_mat = {
@@ -1511,20 +1532,17 @@ def main(args, is_genome):
             "Gene,Header,Cull To Start,Cull To End,Data Length,Data Removed\n",
         )
         log_out = path.join(output_path, "Culls.csv")
-        with open(log_out, "w") as fp:
-            fp.writelines(log_global)
+        _write_lines(log_out, log_global)
 
         ref_log_global.insert(0, "Header,Median\n")
 
         ref_log_out = path.join(output_path, "Reference_culls.csv")
-        with open(ref_log_out, "w") as fp:
-            fp.writelines(ref_log_global)
+        _write_lines(ref_log_out, ref_log_global)
 
         codon_log_global.insert(0, "Header,Index\n")
 
         codon_log_out = path.join(output_path, "Codon_culls.csv")
-        with open(codon_log_out, "w") as fp:
-            fp.writelines(codon_log_global)
+        _write_lines(codon_log_out, codon_log_global)
 
     printv(
         f"Done! Took {folder_time.differential():.2f}s.",

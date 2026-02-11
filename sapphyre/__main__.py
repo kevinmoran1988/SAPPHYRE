@@ -21,29 +21,51 @@ from . import rocky
 from .utils.core import printv
 from .utils.common import get_orthoset, is_genome_by_flag
 
+_ITERATE_ARG_EXCLUDE = {"func", "formathelp", "INPUT", "is_genome"}
+
+
+def _show_format_help(args, add_blank_line=False):
+    if add_blank_line:
+        print()
+    print(args.formathelp())
+
+
+def _is_genome_in_nt_db(path):
+    nt_db_path = os.path.join(path, "rocksdb", "sequences", "nt")
+    if not os.path.exists(nt_db_path):
+        return False
+
+    nt_db = RocksDB(nt_db_path, read_only=True)
+    is_genome = nt_db.get("get:isgenome") == "True"
+    del nt_db
+    return is_genome
+
+
+def _write_genome_flag(path):
+    flag_path = os.path.join(path, "rocksdb", "genomic.json")
+    with open(flag_path, "w") as handle:
+        handle.write('{"is_genome": true}')
+
+
+def _run_by_input_type(args, genome_runner, reads_runner):
+    for current_args, is_genome in iterate_args_per_input(args):
+        runner = genome_runner if is_genome else reads_runner
+        if not runner(current_args):
+            _show_format_help(args)
+
+
 def iterate_args_per_input(args):
-    base = {k: v for k, v in vars(args).items() if k not in {"func", "formathelp", "INPUT", "is_genome"}}
+    base = {k: v for k, v in vars(args).items() if k not in _ITERATE_ARG_EXCLUDE}
     for path in args.INPUT:
-        # DEBUG BANDAID
-        nt_db_path = os.path.join(path, "rocksdb", "sequences", "nt")
-        if os.path.exists(nt_db_path):
-            nt_db = RocksDB(nt_db_path, read_only=True)
-            dbis_genome = nt_db.get("get:isgenome") == "True"
-            del nt_db
-        else:
-            dbis_genome = False
-
-
         if not os.path.exists(path):
             printv(f"Path does not exist: {path}, skipping.\n", args.verbose, 0)
             continue
-            
+
+        dbis_genome = _is_genome_in_nt_db(path)
         is_genome = is_genome_by_flag(path)
 
         if dbis_genome and not is_genome:
-            flag_path = os.path.join(path, "rocksdb", "genomic.json")
-            with open(flag_path, "w") as f:
-                f.write('{"is_genome": true}')
+            _write_genome_flag(path)
 
         yield argparse.Namespace(**{**base, "INPUT": path, "is_genome": is_genome}), is_genome
 
@@ -139,8 +161,7 @@ def prepare_args(par):
 def prepare(args):
     from .utils import prepare
     if not prepare.main(args):
-        print()
-        print(args.formathelp())
+        _show_format_help(args, add_blank_line=True)
 
 
 def subcmd_diamond(subparsers):
@@ -231,14 +252,8 @@ def diamond_args(par):
 def diamond(args):
     from .genomic import diamond as genome_diamond
     from .reads import diamond as reads_diamond
-    
-    for this_diamond_args, is_genome in iterate_args_per_input(args):
-        if is_genome:
-            if not genome_diamond.main(this_diamond_args):
-                print(args.formathelp())
-        else:
-            if not reads_diamond.main(this_diamond_args):
-                print(args.formathelp())
+
+    _run_by_input_type(args, genome_diamond.main, reads_diamond.main)
 
 def subcmd_reporter(subparsers):
     par = subparsers.add_parser(
@@ -372,13 +387,7 @@ def hmmsearch(args):
     from .hmmsearch import main as hmm_main
     from .hmmsearch import reads as reads_hmmsearch
 
-    for this_hmm_args, is_genome in iterate_args_per_input(args):
-        if is_genome:
-            if not hmm_main(this_hmm_args):
-                print(args.formathelp())
-        else:
-            if not reads_hmmsearch.main(this_hmm_args):
-                print(args.formathelp())
+    _run_by_input_type(args, hmm_main, reads_hmmsearch.main)
 
 def reporter(args):
     from .genomic import reporter as genome_reporter
@@ -396,13 +405,14 @@ def reporter(args):
                 "rocks_orthoset_db",
                 os.path.join(orthoset_path, "rocksdb"),
             )
-            
+            current_orthoset = orthoset_path
+
         if is_genome:
             if not genome_reporter.main(this_reporter_args):
-                print(args.formathelp())
+                _show_format_help(args)
         else:
             if not reads_reporter.main(this_reporter_args):
-                print(args.formathelp())
+                _show_format_help(args)
 
     if rocky.get_pointer("rocks_orthoset_db"):
         rocky.close_pointer("rocks_orthoset_db")
@@ -531,8 +541,7 @@ def outlier(argsobj):
     from . import outlier
 
     if not outlier.main(argsobj):
-        print()
-        print(argsobj.formathelp())
+        _show_format_help(argsobj, add_blank_line=True)
 
 
 def subcmd_Merge(subparsers):
@@ -858,23 +867,21 @@ def motif(args):
     from . import motif
 
     if not motif.main(args):
-        print()
-        print(args.formathelp())
+        _show_format_help(args, add_blank_line=True)
 
 def flexcull(args):
     from . import flexcull
 
     for this_flex_args, is_genome in iterate_args_per_input(args):
         if not flexcull.main(this_flex_args, is_genome):
-            print()
-            print(args.formathelp())
+            _show_format_help(args, add_blank_line=True)
 
 
 def finalize(args):
     from . import finalize
 
     if not finalize.main(args):
-        print(args.formathelp())
+        _show_format_help(args)
 
 
 def subcmd_finalize(subparsers):
