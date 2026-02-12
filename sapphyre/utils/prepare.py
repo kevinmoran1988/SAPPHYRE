@@ -752,7 +752,6 @@ def main(args):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    print(args)
     input_path = Path(args.INPUT)
 
     if not input_path.exists():

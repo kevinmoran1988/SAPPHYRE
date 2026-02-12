@@ -1620,7 +1620,6 @@ def main(args: Namespace):
     -------
         Any: Status/result produced by the main workflow.
     """
-    print(args)
     """Main function for processing a given taxa.
 
     Args:
