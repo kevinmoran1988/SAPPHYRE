@@ -334,8 +334,9 @@ def main(args):
                 elif script == "flexcull":
                     from . import flexcull
 
-                    if not flexcull.main(this_args):
-                        print("Error in FlexCull.")
+                    for this_flex_args, is_genome in iterate_args_per_input(this_args):
+                        if not flexcull.main(this_flex_args, is_genome):
+                            print("Error in FlexCull.")
                     gc.collect()
                 # elif script == "motif":
                 #     if args.skip_motif:
