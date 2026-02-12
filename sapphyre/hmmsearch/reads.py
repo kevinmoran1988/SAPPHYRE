@@ -10,8 +10,7 @@ from multiprocessing import Manager, Pool
 from isal import igzip
 from wrap_rocks import RocksDB
 from msgspec import json
-from sapphyre_tools import get_overlap
-from Bio.Seq import Seq
+from sapphyre_tools import get_overlap, translate
 from ..utils.parsers import write_fasta
 from ..utils.common import trim_to_codon
 from ..utils.core import printv, get_temp_dir, iter_queue
@@ -311,6 +310,7 @@ class Hmmsearch:
         evalue_threshold,
         edge_margin,
         force,
+        table,
     ):
         """Initialize a Hmmsearch instance.
 
@@ -338,6 +338,7 @@ class Hmmsearch:
         self.evalue_threshold = evalue_threshold
         self.edge_margin = edge_margin
         self.force = force
+        self.table = table
         self.job_queue = None
         self.results_queue = None
 
@@ -421,7 +422,7 @@ class Hmmsearch:
             for header, seq in unaligned_sequences:
                 nt_sequences[header] = seq
                 trimmed_seq = trim_to_codon(seq)
-                aligned_sequences.append((header, str(Seq(trimmed_seq).translate())))
+                aligned_sequences.append((header, translate(trimmed_seq, self.table)))
 
             with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:
                 hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
@@ -734,6 +735,7 @@ def main(args):
         args.evalue_threshold,
         args.edge_margin,
         args.force_rescue,
+        args.table,
     )
 
     all_hits = []

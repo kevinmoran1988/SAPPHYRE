@@ -1,6 +1,6 @@
 from collections import namedtuple
 import re
-from Bio.Seq import Seq
+from sapphyre_tools import translate
 from msgspec import json
 from .core import printv
 from .common import trim_to_codon
@@ -24,7 +24,7 @@ def translate_cdna(cdna_seq, translate_table, verbose=1):
             verbose,
             0,
         )
-    return str(Seq(trimmed).translate(table=translate_table))
+    return translate(trimmed, translate_table)
 
 
 def translate_sequences(hits, table):

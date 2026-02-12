@@ -10,10 +10,10 @@ from sapphyre_tools import (
     find_index_pair,
     get_overlap,
     bio_revcomp,
+    translate,
 )
 from .utils.common import is_genome_by_flag, trim_to_codon
 from wrap_rocks import RocksDB
-from Bio.Seq import Seq
 from .utils.directional_cluster import cluster_ids, node_to_ids, quick_rec
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
@@ -327,6 +327,7 @@ def scan_kmer(
     gap_end,
     max_score,
     stop_penalty,
+    table,
 ):
     """Scan kmer.
 
@@ -382,7 +383,7 @@ def scan_kmer(
 
     for frame in range(3):
         trimmed_nt = trim_to_codon(splice_region[frame:])
-        protein_seq = str(Seq(trimmed_nt).translate())
+        protein_seq = translate(trimmed_nt, table)
         log_output.append(protein_seq)
         for i in range(0, len(protein_seq) - kmer_size):
             kmer = protein_seq[i : i + kmer_size]
@@ -564,6 +565,7 @@ def scan_last_node(
     flex,
     minimum_aa,
     required_end_data_cols,
+    table,
 ):
     """Scan last node.
 
@@ -661,6 +663,7 @@ def scan_last_node(
         gap_end,
         max_score,
         stop_penalty,
+        table,
     )
 
     if results:
@@ -712,6 +715,7 @@ def scan_first_node(
     flex,
     minimum_aa,
     required_end_data_cols,
+    table,
 ):
     """Scan first node.
 
@@ -806,6 +810,7 @@ def scan_first_node(
         gap_end,
         max_score,
         stop_penalty,
+        table,
     )
 
     if results:
@@ -895,6 +900,7 @@ def reverse_pwm_splice(
     ref_count,
     ref_median_start,
     ref_median_end,
+    table,
 ):
     """Attempt reverse-PWM gap filling for candidate node clusters.
 
@@ -979,6 +985,7 @@ def reverse_pwm_splice(
             flex,
             minimum_aa,
             required_end_data_cols,
+            table,
         )
 
         gap_start = last_node.end
@@ -1005,6 +1012,7 @@ def reverse_pwm_splice(
             flex,
             minimum_aa,
             required_end_data_cols,
+            table,
         )
 
         for i in range(1, len(aa_subset)):
@@ -1106,6 +1114,7 @@ def reverse_pwm_splice(
                 gap_end,
                 max_score,
                 stop_penalty,
+                table,
             )
 
             if results:
@@ -1134,7 +1143,16 @@ def reverse_pwm_splice(
 
 
 def do_genes(
-    genes, input_aa, input_nt, seq_source, out_aa_path, out_nt_path, verbosity, compress
+    genes,
+    input_aa,
+    input_nt,
+    seq_source,
+    out_aa_path,
+    out_nt_path,
+    verbosity,
+    compress,
+    cluster_max_distance,
+    table,
 ):
     """Run genes.
 
@@ -1165,6 +1183,8 @@ def do_genes(
                 out_aa_path,
                 out_nt_path,
                 compress,
+                cluster_max_distance,
+                table,
             )
         )
 
@@ -1180,6 +1200,7 @@ def do_gene(
     out_nt_path,
     compress,
     cluster_max_distance,
+    table,
 ):
     """Run gene.
 
@@ -1270,6 +1291,7 @@ def do_gene(
         ref_count,
         ref_median_start,
         ref_median_end,
+        table,
     )
 
     aa_seqs = raw_aa + new_aa
@@ -1345,6 +1367,7 @@ def do_folder(folder, args):
             args.verbose,
             args.compress,
             args.cluster_max_distance,
+            args.table,
         )
         for i in range(0, len(genes), per_batch)
     ]

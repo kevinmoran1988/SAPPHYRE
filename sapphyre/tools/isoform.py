@@ -3,9 +3,9 @@ import json
 import os
 import subprocess
 from tempfile import NamedTemporaryFile
+from sapphyre_tools import translate
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.common import trim_to_codon
-from Bio.Seq import Seq
 from xxhash import xxh3_64
 from multiprocessing import Pool
 from pyfamsa import Aligner, Sequence
@@ -36,6 +36,7 @@ def worker(
     out_path,
     sequence_data,
     align_method,
+    table,
 ):
     """Process one FASTA file and apply isoform replacements or insertions.
 
@@ -77,7 +78,7 @@ def worker(
             sequences.append(
                 (
                     "isoform_///" + pub_gene_id + "///" + description,
-                    str(Seq(genome_seq).translate()).strip("*"),
+                    translate(genome_seq, table).strip("*"),
                 )
             )
             # pub_to_transcripts[pub_gene_id].append((description, json_data["genome_sequence"]))
@@ -273,6 +274,7 @@ def main(args):
                     os.path.join(output, file),
                     data[gene_name],
                     args.align_method,
+                    args.table,
                 )
             )
         else:
@@ -282,6 +284,7 @@ def main(args):
                     os.path.join(output, file),
                     data[gene_name],
                     args.align_method,
+                    args.table,
                 )
             )
 
