@@ -13,12 +13,30 @@ from .utils.core import printv
 
 
 def delete_all_files(path: str) -> None:
+    """Delete all files.
+
+    Args:
+    ----
+        path (str): Filesystem path.
+    Returns:
+    -------
+        None: None.
+    """
     fastas = [os.path.join(path, x) for x in os.listdir(path) if ".fa" in x]
     for fasta in fastas:
         os.remove(fasta)
 
 
 def parse_gene(path):
+    """Parse gene.
+
+    Args:
+    ----
+        path (Any): Filesystem path.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     this_out = []
     this_refs = {}
     already_grabbed_references = set()
@@ -39,11 +57,33 @@ def parse_gene(path):
 
 
 def write_gene(path, gene_sequences, extension, compress):
+    """Write gene.
+
+    Args:
+    ----
+        path (Any): Filesystem path.
+        gene_sequences (Any): Value for gene sequences.
+        extension (Any): Value for extension.
+        compress (Any): Whether to gzip-compress output files.
+    Returns:
+    -------
+        None: None.
+    """
     for gene, sequences in gene_sequences:
         gene_out = Path(path, gene + extension)
         write_fasta(gene_out, sequences, compress)
 
+
 def main(args):
+    """Run the combine entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     main_keeper = TimeKeeper(KeeperMode.DIRECT)
     inputs = [Path(i) for i in args.INPUT]
 
@@ -51,7 +91,7 @@ def main(args):
     if args.blacklist:
         with open(args.blacklist) as f:
             for line in f:
-                blacklist.add(line.strip().lower().replace(".fa",""))
+                blacklist.add(line.strip().lower().replace(".fa", ""))
 
     aa_out = {}
     nt_out = {}
@@ -70,9 +110,15 @@ def main(args):
                 printv(f"Skipping {taxa.name} due to blacklist.", args.verbose, 0)
                 continue
             elif taxa_name_trimmed.startswith(("gca_", "gcf_")):
-                trimmed_id = "_".join(taxa_name_trimmed.split("_")[:2])  # Extract ID before the second '_'
+                trimmed_id = "_".join(
+                    taxa_name_trimmed.split("_")[:2]
+                )  # Extract ID before the second '_'
                 if trimmed_id in blacklist:
-                    printv(f"Skipping {taxa.name} due to blacklist (matched ID: {trimmed_id}).", args.verbose, 0)
+                    printv(
+                        f"Skipping {taxa.name} due to blacklist (matched ID: {trimmed_id}).",
+                        args.verbose,
+                        0,
+                    )
                     continue
             if not taxa.is_dir():
                 continue

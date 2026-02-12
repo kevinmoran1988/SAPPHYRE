@@ -1,4 +1,5 @@
 """Outlier Check."""
+
 from __future__ import annotations
 
 from collections import defaultdict
@@ -9,12 +10,12 @@ from pathlib import Path
 from sys import exit
 
 from msgspec import Struct
-from numpy import float16, isnan, nan, nanpercentile,nanmedian
+from numpy import float16, isnan, nan, nanpercentile, nanmedian
 from sapphyre_tools import (
     blosum62_candidate_to_reference,
     blosum62_distance,
     # delete_empty_columns,
-    find_index_pair
+    find_index_pair,
 )
 from wrap_rocks import RocksDB
 
@@ -35,9 +36,27 @@ class Record(Struct):
     grade: str = None
 
     def __str__(self) -> str:
+        """Return a string representation of this object.
+
+        Args:
+        ----
+            None
+        Returns:
+        -------
+            str: Computed result for   str  .
+        """
         return self.sequence
 
     def get_result(self):
+        """Return result.
+
+        Args:
+        ----
+            None
+        Returns:
+        -------
+            Any: Computed result for get result.
+        """
         return (
             self.id
             + ", "
@@ -54,13 +73,28 @@ class Record(Struct):
 
 def nan_check(iterable) -> bool:
     """Checks elements in iterable for numeric values.
-    Returns True if numeric value is found. Otherwise returns False.
+
+    Args:
+    ----
+        iterable (Any): Value for iterable.
+    Returns:
+    -------
+        bool: Computed result for nan check.
     """
     return any(not isnan(element) for element in iterable)
 
 
 def folder_check(taxa_path: Path, debug: bool) -> None:
-    """Create subfolders 'aa' and 'nt' to given path."""
+    """Create subfolders 'aa' and 'nt' to given path.
+
+    Args:
+    ----
+        taxa_path (Path): Path to taxa.
+        debug (bool): Debug level.
+    Returns:
+    -------
+        None: None.
+    """
     aa_folder = Path(taxa_path, "aa")
     nt_folder = Path(taxa_path, "nt")
 
@@ -74,8 +108,13 @@ def folder_check(taxa_path: Path, debug: bool) -> None:
 
 def split_sequences(gene_path: str) -> tuple:
     """Reads over a fasta record in the given list and returns a tuple of two smaller lists.
-    The first returned list is the reference sequences found, the second returned list
-    is the candidate sequences found.
+
+    Args:
+    ----
+        gene_path (str): Path to gene.
+    Returns:
+    -------
+        tuple: Tuple containing computed output values.
     """
     references = []
     candidates = []
@@ -84,7 +123,7 @@ def split_sequences(gene_path: str) -> tuple:
     try:
         for header, sequence in parse_fasta(gene_path):
             header = ">" + header
-            start, end = find_index_pair(sequence, '-')
+            start, end = find_index_pair(sequence, "-")
             if end_of_references is False:
                 # The reference header identifier is present in the header
                 if header[-1] == ".":
@@ -107,14 +146,26 @@ def split_sequences(gene_path: str) -> tuple:
 
 
 def find_index_groups(candidates: list) -> dict:
-    """Iterate over a list of candidate fastas as lines of text and finds their start
-    and stop indices. Makes a tuple out of the pairs, then uses the
-    tuple as a key in two dictionaries. One dictionary stores lists of
-    candidates with identical indices, and the other dictionary stores
-    the ref set after constraining to those indices.
+    """Iterate over a list of candidate fastas as lines of text and finds their start.
+
+    Args:
+    ----
+        candidates (list): list value for candidates.
+    Returns:
+    -------
+        dict: Computed result for find index groups.
     """
 
     def lst():
+        """Return a new empty list for defaultdict values.
+
+        Args:
+        ----
+            None
+        Returns:
+        -------
+            list: List containing computed output values.
+        """
         return []
 
     candidate_dict = defaultdict(lst)
@@ -125,17 +176,40 @@ def find_index_groups(candidates: list) -> dict:
         candidate_dict[(start, stop)].append(candidate)
     return candidate_dict
 
+
 def candidate_pairwise_calls(candidate: Record, refs: list) -> list:
     """Calls calc._pairwise on a candidate and each ref sequence in the list.
-    Returns the distances as list. Used to avoid recalculating the ref distances
-    for any given candidate index.
+
+    Args:
+    ----
+        candidate (Record): Record value for candidate.
+        refs (list): list value for refs.
+    Returns:
+    -------
+        list: Computed result for candidate pairwise calls.
     """
-    return [blosum62_candidate_to_reference(candidate.sequence, ref.sequence) for ref in refs]
+    return [
+        blosum62_candidate_to_reference(candidate.sequence, ref.sequence)
+        for ref in refs
+    ]
 
 
 def has_minimum_data(
     seq: str, cand_rejected_indices: set, min_data: float, start_offset: int, gap="-"
 ):
+    """Return whether minimum data.
+
+    Args:
+    ----
+        seq (str): str value for seq.
+        cand_rejected_indices (set): set value for cand rejected indices.
+        min_data (float): float value for min data.
+        start_offset (int): int value for start offset.
+        gap (Any): Value for gap.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     data_chars = []
     for raw_i, character in enumerate(seq):
         i = raw_i + start_offset
@@ -149,10 +223,32 @@ def has_minimum_data(
 
 
 def is_same_variant(header1, header2) -> bool:
+    """Return whether same variant.
+
+    Args:
+    ----
+        header1 (Any): Value for header1.
+        header2 (Any): Value for header2.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     return header1[0:-8] == header2[0:-8]
 
 
 def calc_ref_distance(ref1, ref2, start, stop) -> float:
+    """Compute constrained BLOSUM distance between two references.
+
+    Args:
+    ----
+        ref1 (Any): Value for ref1.
+        ref2 (Any): Value for ref2.
+        start (Any): Value for start.
+        stop (Any): Value for stop.
+    Returns:
+    -------
+        float: Computed result for calc ref distance.
+    """
     if ref1.start > start:
         start = ref1.start
     if ref2.start > start:
@@ -180,14 +276,30 @@ def compare_means(
     filename: str,
     debug: int,
 ) -> tuple:
-    """For each candidate record, finds the index of the first non-gap bp and makes
-    matching cuts in the reference sequences. Afterwards finds the mean of the trimmed
-    data.
+    """For each candidate record, finds the index of the first non-gap bp and makes.
+
+    Args:
+    ----
+        references (list): list value for references.
+        regulars (list): list value for regulars.
+        candidates_dict (dict): dict value for candidates dict.
+        threshold (float): Threshold used for threshold.
+        refs_in_file (int): File path for refs in.
+        rejected_indices (set): set value for rejected indices.
+        index_group_min_bp (int): int value for index group min bp.
+        ref_gap_percent (float): Fraction/ratio used for ref gap percent.
+        ref_min_percent (float): Fraction/ratio used for ref min percent.
+        top_refs (set): set value for top refs.
+        filename (str): str value for filename.
+        debug (int): Debug level.
+    Returns:
+    -------
+        tuple: Tuple containing computed output values.
     """
     dist_dir_path = None
     dist_log = None
     if debug > 1:
-        dist_dir_path = Path('distance_logs', filename)
+        dist_dir_path = Path("distance_logs", filename)
         makedirs(dist_dir_path, exist_ok=True)
 
     passing = []
@@ -195,7 +307,7 @@ def compare_means(
     for index_pair, candidates_at_index in candidates_dict.items():
         if dist_dir_path:
             dist_log_path = Path(dist_dir_path, f"{index_pair[0]}-{index_pair[1]}.csv")
-            dist_log = open(dist_log_path, 'w')
+            dist_log = open(dist_log_path, "w")
         # constrain refs here to avoid deepcopy
         for ref in references:
             ref.sequence = ref.raw[index_pair[0] : index_pair[1]]
@@ -231,8 +343,10 @@ def compare_means(
             )
         ]
         if dist_log:
-            dist_log.write(f"index, header, {','.join(ref.id for ref in ref_alignments)}")
-            dist_log.write('\n')
+            dist_log.write(
+                f"index, header, {','.join(ref.id for ref in ref_alignments)}"
+            )
+            dist_log.write("\n")
         ref_distances = []
         # find number of unique ref variants remaining after bp kick
         if references[0].id[-9] == ":":
@@ -249,11 +363,17 @@ def compare_means(
         else:
             ref_distances = [0] * len(ref_alignments)
             for i, ref1 in enumerate(ref_alignments):
-                rd = [calc_ref_distance(ref1, ref2, index_pair[0], index_pair[1]) for j, ref2 in enumerate(ref_alignments) if j != i and not is_same_variant(ref1.id, ref2.id)]
+                rd = [
+                    calc_ref_distance(ref1, ref2, index_pair[0], index_pair[1])
+                    for j, ref2 in enumerate(ref_alignments)
+                    if j != i and not is_same_variant(ref1.id, ref2.id)
+                ]
                 ref_distances[i] = nanmedian(rd) if rd else nan
                 rd.insert(i, "Self")
                 if dist_log:
-                    dist_log.write(f"{i}, {ref1.id}, {','.join((str(dist) for dist in rd))}\n")
+                    dist_log.write(
+                        f"{i}, {ref1.id}, {','.join((str(dist) for dist in rd))}\n"
+                    )
             has_ref_distances = nan_check(ref_distances)
 
         if dist_log:
@@ -288,8 +408,8 @@ def compare_means(
             # Interquartile range (IQR)
             IQR = Q3 - Q1
             # margin = 0.02
-            #if IQR <= .2: margin = .025
-            #if IQR <= .1: margin = .05
+            # if IQR <= .2: margin = .025
+            # if IQR <= .1: margin = .05
             IQR = max(IQR, 0.02)
             upper_bound = Q3 + (threshold * IQR)
         else:  # if no ref_distances, reject
@@ -325,8 +445,15 @@ def compare_means(
 
 
 def align_col_removal(raw_fed_sequences: list, positions_to_keep: list) -> list:
-    """Iterates over each sequence and deletes columns
-    that were removed in the empty column removal.
+    """Iterates over each sequence and deletes columns.
+
+    Args:
+    ----
+        raw_fed_sequences (list): list value for raw fed sequences.
+        positions_to_keep (list): list value for positions to keep.
+    Returns:
+    -------
+        list: Computed result for align col removal.
     """
     raw_sequences = [
         i.replace("\n", "") for i in raw_fed_sequences if i.replace("\n", "") != ""
@@ -347,9 +474,15 @@ def align_col_removal(raw_fed_sequences: list, positions_to_keep: list) -> list:
 
 
 def remove_excluded_sequences(lines: list, excluded: set) -> list:
-    """Given a list of fasta lines and a set of headers to be excluded from output,
-    returns a list of all valid headers and sequences. Use before the delete_column
-    call in the nt portion.
+    """Given a list of fasta lines and a set of headers to be excluded from output,.
+
+    Args:
+    ----
+        lines (list): list value for lines.
+        excluded (set): set value for excluded.
+    Returns:
+    -------
+        list: Computed result for remove excluded sequences.
     """
     output = []
     for i in range(0, len(lines), 2):
@@ -360,29 +493,41 @@ def remove_excluded_sequences(lines: list, excluded: set) -> list:
 
 
 def original_order_sort(original: list, candidate_records: list) -> list:
-    """Accepts a list of headers and a list of Records. Returns a list of
-    Records in the order of the original list.
+    """Accepts a list of headers and a list of Records. Returns a list of.
+
+    Args:
+    ----
+        original (list): list value for original.
+        candidate_records (list): list value for candidate records.
+    Returns:
+    -------
+        list: Computed result for original order sort.
     """
     candidates = {cand.id: cand for cand in candidate_records}
     output = [candidates.get(header, False) for header in original]
     return [x for x in output if x]
 
 
-
 def cull_reference_outliers(reference_records: list) -> list:
-    """
-    Removes reference sequences which have an unusually large mean
-    blosum distance. Finds the constrained blosum distance between
-    each reference pull any reference with a mean 1.5x higher than
-    the group mean. Returns the remaining references in a list.
+    """Removes reference sequences which have an unusually large mean.
+
+    Args:
+    ----
+        reference_records (list): list value for reference records.
+    Returns:
+    -------
+        list: Tuple containing computed output values.
     """
     distances_by_index = defaultdict(list)
     all_distances = []
-    indices = {i:find_index_pair(reference_records[i].raw, '-') for i in range(len(reference_records))}
+    indices = {
+        i: find_index_pair(reference_records[i].raw, "-")
+        for i in range(len(reference_records))
+    }
     # generate reference distances
     for i, ref1 in enumerate(reference_records[:-1]):
         start1, stop1 = indices[i]
-        for j, ref2 in enumerate(reference_records[i+1:],i+1):
+        for j, ref2 in enumerate(reference_records[i + 1 :], i + 1):
             start2, stop2 = indices[j]
             start = max(start1, start2)
             stop = min(stop1, stop2)
@@ -406,17 +551,32 @@ def cull_reference_outliers(reference_records: list) -> list:
         mean = sum(distances) / len(distances)
         if mean > allowable:
             distances_by_index[index] = None
-            filtered.append( (reference_records[index], mean) )
+            filtered.append((reference_records[index], mean))
         # else:
         #     distances_by_index[index] = mean
     # get all remaining records
-    output = [reference_records[i] for i in range(len(reference_records)) if distances_by_index[i] is not None]
+    output = [
+        reference_records[i]
+        for i in range(len(reference_records))
+        if distances_by_index[i] is not None
+    ]
     return output, filtered, total_mean
 
 
 def do_cluster(ids, ref_coords, max_distance=100):
+    """Run cluster.
+
+    Args:
+    ----
+        ids (Any): Value for ids.
+        ref_coords (Any): Value for ref coords.
+        max_distance (Any): Value for max distance.
+    Returns:
+    -------
+        Any: Computed result for do cluster.
+    """
     clusters = []
-    ids.sort(key = lambda x: x[0])
+    ids.sort(key=lambda x: x[0])
 
     req_seq_coverage = 0.5
 
@@ -424,7 +584,6 @@ def do_cluster(ids, ref_coords, max_distance=100):
     for i, (child_index, seq_coords, passed) in enumerate(ids):
 
         coverage = len(seq_coords.intersection(ref_coords)) / len(ref_coords)
-
 
         if not current_cluster:
             current_cluster.append((child_index, coverage, i, passed))
@@ -440,13 +599,29 @@ def do_cluster(ids, ref_coords, max_distance=100):
                     for _, _, index, _ in current_cluster:
                         cluster_data_cols.update(ids[index][1])
 
-                    cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / len(ref_coords)
+                    cluster_coverage = len(
+                        cluster_data_cols.intersection(ref_coords)
+                    ) / len(ref_coords)
 
-                    clusters.append((current_cluster[0][0], current_cluster[-1][0], cluster_coverage, amt_passed / len(current_cluster)))
+                    clusters.append(
+                        (
+                            current_cluster[0][0],
+                            current_cluster[-1][0],
+                            cluster_coverage,
+                            amt_passed / len(current_cluster),
+                        )
+                    )
                 elif len(current_cluster) == 1:
                     if current_cluster[0][1] > req_seq_coverage:
                         cluster_coverage = current_cluster[0][1]
-                        clusters.append((current_cluster[0][0], current_cluster[0][0], cluster_coverage, amt_passed / len(current_cluster)))
+                        clusters.append(
+                            (
+                                current_cluster[0][0],
+                                current_cluster[0][0],
+                                cluster_coverage,
+                                amt_passed / len(current_cluster),
+                            )
+                        )
 
                 current_cluster = [(child_index, coverage, i, passed)]
                 current_index = child_index
@@ -458,15 +633,32 @@ def do_cluster(ids, ref_coords, max_distance=100):
             for _, _, index, _ in current_cluster:
                 cluster_data_cols.update(ids[index][1])
 
-            cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / len(ref_coords)
+            cluster_coverage = len(cluster_data_cols.intersection(ref_coords)) / len(
+                ref_coords
+            )
 
-            clusters.append((current_cluster[0][0], current_cluster[-1][0], cluster_coverage, amt_passed / len(current_cluster)))
+            clusters.append(
+                (
+                    current_cluster[0][0],
+                    current_cluster[-1][0],
+                    cluster_coverage,
+                    amt_passed / len(current_cluster),
+                )
+            )
         elif len(current_cluster) == 1:
             if current_cluster[0][1] > req_seq_coverage:
                 cluster_coverage = current_cluster[0][1]
-                clusters.append((current_cluster[0][0], current_cluster[0][0], cluster_coverage, amt_passed / len(current_cluster)))
+                clusters.append(
+                    (
+                        current_cluster[0][0],
+                        current_cluster[0][0],
+                        cluster_coverage,
+                        amt_passed / len(current_cluster),
+                    )
+                )
 
     return clusters
+
 
 # def do_cluster(ids, ref_coords, id_chomp_distance=100, max_distance=120):
 #     clusters = []
@@ -524,8 +716,6 @@ def do_cluster(ids, ref_coords, max_distance=100):
 #                         break
 
 
-
-
 #             if passed:
 #                 current_cluster.extend([(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i, cpassed) for i, _, seq_coords, _, _, cpassed in seq_list])
 #                 current_index = id
@@ -571,9 +761,51 @@ def do_cluster(ids, ref_coords, max_distance=100):
 
 
 class Blosum:
-    def __init__(self, nt_input, output, threshold, nt_output, debug, verbose, compress, true_cluster_threshold,
-                 col_cull_percent, index_group_min_bp, ref_gap_percent, ref_min_percent, is_genome, top_refs,
-                 passing_rescue_percent, rescue_consensus_percent, gene_finding_mode):
+    def __init__(
+        self,
+        nt_input,
+        output,
+        threshold,
+        nt_output,
+        debug,
+        verbose,
+        compress,
+        true_cluster_threshold,
+        col_cull_percent,
+        index_group_min_bp,
+        ref_gap_percent,
+        ref_min_percent,
+        is_genome,
+        top_refs,
+        passing_rescue_percent,
+        rescue_consensus_percent,
+        gene_finding_mode,
+    ):
+        """Initialize a Blosum instance.
+
+        Args:
+        ----
+            nt_input (Any): Value for nt input.
+            output (Any): Output collection populated by this function.
+            threshold (Any): Threshold used for threshold.
+            nt_output (Any): Value for nt output.
+            debug (Any): Debug level.
+            verbose (Any): Verbosity level.
+            compress (Any): Whether to gzip-compress output files.
+            true_cluster_threshold (Any): Threshold used for true cluster threshold.
+            col_cull_percent (Any): Fraction/ratio used for col cull percent.
+            index_group_min_bp (Any): Value for index group min bp.
+            ref_gap_percent (Any): Fraction/ratio used for ref gap percent.
+            ref_min_percent (Any): Fraction/ratio used for ref min percent.
+            is_genome (Any): Boolean flag controlling whether to genome.
+            top_refs (Any): Value for top refs.
+            passing_rescue_percent (Any): Fraction/ratio used for passing rescue percent.
+            rescue_consensus_percent (Any): Fraction/ratio used for rescue consensus percent.
+            gene_finding_mode (Any): Value for gene finding mode.
+        Returns:
+        -------
+            None: None.
+        """
         self.nt_input = nt_input
         self.output = output
         self.threshold = threshold
@@ -596,6 +828,15 @@ class Blosum:
         self.results_queue = None
 
     def process_threaded(self, _):
+        """Process threaded.
+
+        Args:
+        ----
+            _ (Any): Value for  .
+        Returns:
+        -------
+            None: None.
+        """
         while True:
             queue_entry = self.jobs_queue.get()
             if queue_entry is None:
@@ -607,6 +848,15 @@ class Blosum:
         self,
         args_input,
     ):
+        """Run BLOSUM outlier filtering for one gene file.
+
+        Args:
+        ----
+            args_input (Any): Value for args input.
+        Returns:
+        -------
+            Any: Tuple containing computed output values.
+        """
         file_input = args_input
         filename = path.basename(file_input)
 
@@ -630,7 +880,9 @@ class Blosum:
         # ref_seqs = reference_sequences[1::2]
         ref_seqs = [ref.raw for ref in reference_records]
         for i in range(len(ref_seqs[0])):
-            percent_of_non_dash = len([ref[i] for ref in ref_seqs if ref[i] != "-"]) / len(
+            percent_of_non_dash = len(
+                [ref[i] for ref in ref_seqs if ref[i] != "-"]
+            ) / len(
                 ref_seqs,
             )
             if percent_of_non_dash <= self.col_cull_percent:
@@ -659,17 +911,19 @@ class Blosum:
             self.top_refs,
             filename,
             self.debug,
-    )
+        )
         logs = []
         ids = []
         cluster_out = None
         saved_fails = set()
         save_data_cols = {}
-        if self.is_genome and self.gene_finding_mode: # Rescue
+        if self.is_genome and self.gene_finding_mode:  # Rescue
             passed = {candidate.id for candidate in passing}
             ref_coords = set()
             # get_id = lambda header: header.split("|")[3].replace("NODE_","")
-            get_id = lambda header: int(header.split("|")[3].split("&&")[0].split("_")[1])
+            get_id = lambda header: int(
+                header.split("|")[3].split("&&")[0].split("_")[1]
+            )
             for ref in reference_records:
                 start, end = find_index_pair(ref.raw, "-")
                 for i, let in enumerate(ref.raw[start:end], start):
@@ -678,7 +932,9 @@ class Blosum:
             candidate_flex_consensus = defaultdict(set)
             for candidate in candidate_records:
                 data_cols = set()
-                for i, let in enumerate(candidate.raw[candidate.start:candidate.end], candidate.start):
+                for i, let in enumerate(
+                    candidate.raw[candidate.start : candidate.end], candidate.start
+                ):
                     if let != "-":
                         if candidate.id in passed:
                             candidate_flex_consensus[i].add(let)
@@ -691,7 +947,11 @@ class Blosum:
             cluster_sets = set()
             if ids:
                 clusters = do_cluster(ids, ref_coords, self.true_cluster_threshold)
-                cluster_sets = [set(range(start, end+1)) for start, end, _, perc_passed in clusters if perc_passed > self.passing_rescue_percent]
+                cluster_sets = [
+                    set(range(start, end + 1))
+                    for start, end, _, perc_passed in clusters
+                    if perc_passed > self.passing_rescue_percent
+                ]
                 if cluster_sets:
                     flattened_set = set.union(*cluster_sets)
 
@@ -700,11 +960,20 @@ class Blosum:
                     if get_id(candidate.id) in flattened_set:
 
                         matches = 0
-                        for x, let in enumerate(candidate.raw[candidate.start:candidate.end], candidate.start):
-                            if not candidate_flex_consensus[x] or let in candidate_flex_consensus[x]:
+                        for x, let in enumerate(
+                            candidate.raw[candidate.start : candidate.end],
+                            candidate.start,
+                        ):
+                            if (
+                                not candidate_flex_consensus[x]
+                                or let in candidate_flex_consensus[x]
+                            ):
                                 matches += 1
 
-                        if matches / (candidate.end - candidate.start) < self.rescue_consensus_percent:
+                        if (
+                            matches / (candidate.end - candidate.start)
+                            < self.rescue_consensus_percent
+                        ):
                             continue
 
                         candidate.grade = "Saved By Cluster / " + candidate.grade
@@ -720,9 +989,11 @@ class Blosum:
             logs = [candidate.get_result() for candidate in failing]
 
         if saved_fails:
-            failing = [candidate for i, candidate in enumerate(failing) if i not in saved_fails]
+            failing = [
+                candidate for i, candidate in enumerate(failing) if i not in saved_fails
+            ]
 
-        #update cluster
+        # update cluster
         if self.is_genome and self.gene_finding_mode:
             ids = []
             for candidate in passing:
@@ -732,7 +1003,12 @@ class Blosum:
 
             clusters = do_cluster(ids, ref_coords, self.true_cluster_threshold)
 
-            cluster_string = ", ".join([f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%" for cluster in clusters])
+            cluster_string = ", ".join(
+                [
+                    f"{cluster[0]}-{cluster[1]} {(cluster[2]*100):.2f}%"
+                    for cluster in clusters
+                ]
+            )
             gene = filename.split(".")[0]
             cluster_out = (gene, f"{gene},{len(ids)},{len(clusters)},{cluster_string}")
 
@@ -764,12 +1040,22 @@ class Blosum:
 
             write_two_line_fasta(nt_output_path, non_empty_lines, self.compress)
 
-
-
         return logs, cluster_out
 
 
 def do_folder(folder, args, is_genome, gene_source):
+    """Run folder.
+
+    Args:
+    ----
+        folder (Any): Value for folder.
+        args (Any): Parsed command-line arguments.
+        is_genome (Any): Boolean flag controlling whether to genome.
+        gene_source (Any): Value for gene source.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     ALLOWED_EXTENSIONS = {".fa", ".fas", ".fasta", ".gz", ".fq", ".fastq"}
     reference_kick_path = Path(folder, "reference_kicks.log")
     if path.exists(reference_kick_path):
@@ -881,9 +1167,7 @@ def do_folder(folder, args, is_genome, gene_source):
     else:
         process_data = []
         for gene in file_inputs:
-            process_data.append(
-                blosum.main_process(gene)
-                )
+            process_data.append(blosum.main_process(gene))
     if args.debug:
         log_folder_path = path.join(output_path, "logs")
         global_csv_path = path.join(log_folder_path, "outliers_global.csv")
@@ -911,10 +1195,24 @@ def do_folder(folder, args, is_genome, gene_source):
     return True
 
 
-def main(args, is_genome = False, gene_source = "trimmed"):
+def main(args, is_genome=False, gene_source="trimmed"):
+    """Run the blosum entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+        is_genome (Any): Boolean flag controlling whether to genome.
+        gene_source (Any): Value for gene source.
+    Returns:
+    -------
+        Any: Status/result produced by the main workflow.
+    """
     success = False
     if isinstance(args.INPUT, list):
-        success = all(do_folder(Path(folder), args, is_genome, gene_source)[0] for folder in args.INPUT)
+        success = all(
+            do_folder(Path(folder), args, is_genome, gene_source)[0]
+            for folder in args.INPUT
+        )
     elif isinstance(args.INPUT, str):
         success = do_folder(Path(args.INPUT), args, is_genome, gene_source)
     return success

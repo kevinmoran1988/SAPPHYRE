@@ -61,7 +61,19 @@ class NODE(Struct):
     saves: list
     has_been_saved: bool
 
+
 def do_consensus(nodes, threshold, dupes):
+    """Run consensus.
+
+    Args:
+    ----
+        nodes (Any): Value for nodes.
+        threshold (Any): Threshold used for threshold.
+        dupes (Any): Value for dupes.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     if not nodes:
         return "", False
 
@@ -91,11 +103,32 @@ class Leaf:
     __slots__ = "children", "length"
 
     def __init__(self, length):
+        """Initialize a Leaf instance.
+
+        Args:
+        ----
+            length (Any): Value for length.
+        Returns:
+        -------
+            None: None.
+        """
         self.children = []
         self.length = length
 
 
 def process_kicks(nodes, debug, gene, filtered_sequences_log):
+    """Process kicks.
+
+    Args:
+    ----
+        nodes (Any): Value for nodes.
+        debug (Any): Debug level.
+        gene (Any): Gene identifier.
+        filtered_sequences_log (Any): Value for filtered sequences log.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     kicks = set()
     for hit_a in nodes:
         if hit_a is None:
@@ -124,11 +157,20 @@ def process_kicks(nodes, debug, gene, filtered_sequences_log):
     return [node for node in nodes if node], kicks, filtered_sequences_log
 
 
-
-
-
 # def compare_hit_to_leaf(hit_a, targets, overlap, score_diff, kicks, safe, debug, gene, filtered_sequences_log) -> None:
 def compare_hit_to_leaf(hit_a, targets, overlap, score_diff) -> None:
+    """Compare one hit to overlapping targets and mark kicks or saves.
+
+    Args:
+    ----
+        hit_a (Any): Value for hit a.
+        targets (Any): Value for targets.
+        overlap (Any): Value for overlap.
+        score_diff (Any): Value for score diff.
+    Returns:
+    -------
+        None: None.
+    """
     for hit_b in targets:
         # if hit_b is None:
         #     continue
@@ -146,8 +188,8 @@ def compare_hit_to_leaf(hit_a, targets, overlap, score_diff) -> None:
             continue
         if hit_a.score / hit_b.score < score_diff:
             continue
-        kmer_a = hit_a.sequence[overlap[0]:overlap[1]]
-        kmer_b = hit_b.sequence[overlap[0]:overlap[1]]
+        kmer_a = hit_a.sequence[overlap[0] : overlap[1]]
+        kmer_b = hit_b.sequence[overlap[0] : overlap[1]]
         if not is_same_kmer(kmer_b, kmer_a):
             hit_a.kicks.append(hit_b.index)
             # if debug:
@@ -158,7 +200,22 @@ def compare_hit_to_leaf(hit_a, targets, overlap, score_diff) -> None:
             hit_a.saves.append(hit_b.index)
 
 
-def internal_filter_gene2(nodes, debug, gene, min_overlap_hmmfilter, score_diff_internal):
+def internal_filter_gene2(
+    nodes, debug, gene, min_overlap_hmmfilter, score_diff_internal
+):
+    """Filter internal overlaps using overlap-tree acceleration.
+
+    Args:
+    ----
+        nodes (Any): Value for nodes.
+        debug (Any): Debug level.
+        gene (Any): Gene identifier.
+        min_overlap_hmmfilter (Any): Value for min overlap hmmfilter.
+        score_diff_internal (Any): Value for score diff internal.
+    Returns:
+    -------
+        Any: Computed result for internal filter gene2.
+    """
     intervals = {(node.start, node.end) for node in nodes}
     intervals = {tup: Leaf(tup[1] - tup[0]) for tup in intervals}
     tree = OverlapTree()
@@ -190,9 +247,11 @@ def internal_filter_gene2(nodes, debug, gene, min_overlap_hmmfilter, score_diff_
                 else:
                     length = node_length
                 length = length + 1
-                coords = get_overlap(node.start, node.end, interval_start, interval_end, 0)
+                coords = get_overlap(
+                    node.start, node.end, interval_start, interval_end, 0
+                )
                 start, end = coords
-                if (end - start)/length < min_overlap_hmmfilter:
+                if (end - start) / length < min_overlap_hmmfilter:
                     continue
                 working.append(((interval[0], interval[1]), coords))
                 memoize[(node.start, node.end)] = working
@@ -200,21 +259,38 @@ def internal_filter_gene2(nodes, debug, gene, min_overlap_hmmfilter, score_diff_
         #     print(f"hit for ({node.start}, {node.end})")
         score_target = node.score / score_diff_internal
         for interval, coords in memoize[(node.start, node.end)]:
-            targets = (hit_b for hit_b in intervals[(interval[0], interval[1])].children if
-                hit_b.score <= score_target)
+            targets = (
+                hit_b
+                for hit_b in intervals[(interval[0], interval[1])].children
+                if hit_b.score <= score_target
+            )
 
-                # hit_b.score <= score_target and
-                # hit_b.index not in kicks and
-                # hit_b.index not in safe)
+            # hit_b.score <= score_target and
+            # hit_b.index not in kicks and
+            # hit_b.index not in safe)
             # compare_hit_to_leaf(node, targets, coords, score_diff_internal, kicks, safe, debug, gene, filtered_sequence_log)
             compare_hit_to_leaf(node, targets, coords, score_diff_internal)
-
 
     # return [node for node in nodes if node.index not in kicks], [node.header for node in nodes if node.index in kicks], filtered_sequence_log
     return process_kicks(nodes, debug, gene, filtered_sequence_log)
 
 
-def internal_filter_gene(nodes, debug, gene, min_overlap_hmmfilter, score_diff_internal):
+def internal_filter_gene(
+    nodes, debug, gene, min_overlap_hmmfilter, score_diff_internal
+):
+    """Filter lower-scoring internal overlaps by score and kmer mismatch.
+
+    Args:
+    ----
+        nodes (Any): Value for nodes.
+        debug (Any): Debug level.
+        gene (Any): Gene identifier.
+        min_overlap_hmmfilter (Any): Value for min overlap hmmfilter.
+        score_diff_internal (Any): Value for score diff internal.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     nodes.sort(key=lambda hit: hit.score, reverse=True)
     filtered_sequences_log = []
     kicks = set()
@@ -245,14 +321,18 @@ def internal_filter_gene(nodes, debug, gene, min_overlap_hmmfilter, score_diff_i
                 hit_b.end,
                 1,
             )
-            amount_of_overlap = 0 if overlap_coords is None else overlap_coords[1] - overlap_coords[0]
+            amount_of_overlap = (
+                0 if overlap_coords is None else overlap_coords[1] - overlap_coords[0]
+            )
 
-            length = min((hit_b.end - hit_b.start), (hit_a.end - hit_a.start)) + 1  # Inclusive
+            length = (
+                min((hit_b.end - hit_b.start), (hit_a.end - hit_a.start)) + 1
+            )  # Inclusive
             percentage_of_overlap = amount_of_overlap / length
             if percentage_of_overlap >= min_overlap_hmmfilter:
 
-                kmer_a = hit_a.sequence[overlap_coords[0]: overlap_coords[1]]
-                kmer_b = hit_b.sequence[overlap_coords[0]: overlap_coords[1]]
+                kmer_a = hit_a.sequence[overlap_coords[0] : overlap_coords[1]]
+                kmer_b = hit_b.sequence[overlap_coords[0] : overlap_coords[1]]
 
                 if not is_same_kmer(kmer_a, kmer_b):
                     kicks.add(hit_b.header)
@@ -264,8 +344,11 @@ def internal_filter_gene(nodes, debug, gene, min_overlap_hmmfilter, score_diff_i
                 else:
                     safe.add(j)
 
-
-    return [node for i, node in enumerate(nodes) if not i in kicked_indices], filtered_sequences_log, kicks
+    return (
+        [node for i, node in enumerate(nodes) if not i in kicked_indices],
+        filtered_sequences_log,
+        kicks,
+    )
 
 
 def kick_read_consensus(
@@ -353,6 +436,7 @@ def average_match(seq_a, consensus, start, end):
 
     return match / total
 
+
 def process_batch(
     batch_args: BatchArgs,
 ):
@@ -378,7 +462,7 @@ def process_batch(
     internal_kicks = []
 
     for input_gene in batch_args.genes:
-        gene = input_gene.split('.')[0]
+        gene = input_gene.split(".")[0]
         kicked_headers = set()
         printv(f"Doing: {gene}", args.verbose, 2)
 
@@ -407,7 +491,7 @@ def process_batch(
             aa_count += 1
 
             start, end = find_index_pair(sequence, "-")
-            base = header.split("|")[3].replace("NODE_","")
+            base = header.split("|")[3].replace("NODE_", "")
             score_key = "_".join(base.split("_")[0:2])
             nodes.append(
                 NODE(
@@ -420,7 +504,7 @@ def process_batch(
                     index=0,
                     kicks=[],
                     saves=[],
-                    has_been_saved=False
+                    has_been_saved=False,
                 )
             )
 
@@ -438,14 +522,14 @@ def process_batch(
             ref_average_data_length.append(len(seq) - seq.count("-"))
 
         nodes = kick_read_consensus(
-                ref_consensus,
-                args.matching_consensus_percent,
-                nodes,
-                kicked_headers,
-                consensus_kicks,
-                args.debug,
-                gene,
-            )
+            ref_consensus,
+            args.matching_consensus_percent,
+            nodes,
+            kicked_headers,
+            consensus_kicks,
+            args.debug,
+            gene,
+        )
 
         # Calculate the average amount of data characters in the reference sequences
         ref_average_data_length = sum(ref_average_data_length) / len(
@@ -460,8 +544,14 @@ def process_batch(
         for node, hits in header_to_hits.items():
             for hit, hit_b in combinations(hits, 2):
 
-                overlap_coords = get_overlap(hit.start, hit.end, hit_b.start, hit_b.end, 1)
-                amount_of_overlap = 0 if overlap_coords is None else overlap_coords[1] - overlap_coords[0]
+                overlap_coords = get_overlap(
+                    hit.start, hit.end, hit_b.start, hit_b.end, 1
+                )
+                amount_of_overlap = (
+                    0
+                    if overlap_coords is None
+                    else overlap_coords[1] - overlap_coords[0]
+                )
                 distance = (hit_b.end - hit_b.start) + 1
                 percentage_of_overlap = amount_of_overlap / distance
                 if percentage_of_overlap >= 0.8:
@@ -473,21 +563,27 @@ def process_batch(
 
         nodes = [i for i in nodes if i.header not in kicked_headers]
         # nodes, internal_header_kicks, internal_log = internal_filter_gene2(nodes.copy(), args.debug, gene, args.min_overlap_hmmfilter, args.score_diff_internal)
-        nodes, internal_log, internal_header_kicks = internal_filter_gene(nodes, args.debug, gene, args.min_overlap_hmmfilter, args.score_diff_internal)
+        nodes, internal_log, internal_header_kicks = internal_filter_gene(
+            nodes,
+            args.debug,
+            gene,
+            args.min_overlap_hmmfilter,
+            args.score_diff_internal,
+        )
         # assert nodes == nodes2, "nodes have changed"
         # assert internal_header_kicks == internal_header_kicks2, "kicks have changed"
         kicked_headers.update(internal_header_kicks)
         internal_kicks.extend(internal_log)
 
-        x_cand_consensus, _ = do_consensus(
-            nodes, args.consensus, batch_args.has_dupes
-        )
+        x_cand_consensus, _ = do_consensus(nodes, args.consensus, batch_args.has_dupes)
 
         for i, let in enumerate(x_cand_consensus):
             if let == "X":
                 reported_regions.append(f"{gene},{i}")
 
-        aa_output = [(header, seq) for header, seq in aa_output if header not in kicked_headers]
+        aa_output = [
+            (header, seq) for header, seq in aa_output if header not in kicked_headers
+        ]
         # aa_output = [(header, _del_cols(seq, x_positions[header])) for header, seq in aa_output if header not in kicked_headers]
         # assert aa_output == aa_output2, "aa_output has changed"
         # Align kicks to the NT
@@ -507,13 +603,13 @@ def process_batch(
             write_fasta(aa_out, aa_output, batch_args.compress)
             write_fasta(nt_out, nt_sequences, batch_args.compress)
 
-
     return (
         consensus_kicks,
         internal_kicks,
         reported_regions,
         overlap_kicks,
     )
+
 
 def do_folder(args: HmmfilterArgs, input_path: str):
     """
@@ -542,7 +638,9 @@ def do_folder(args: HmmfilterArgs, input_path: str):
     has_dupes = not args.no_dupes
     if path.exists(nt_db_path):
         nt_db = RocksDB(nt_db_path, read_only=True)
-        gene_scores = json.decode(nt_db.get("getall:hmm_gene_scores"), type=dict[str, dict[str, float]])
+        gene_scores = json.decode(
+            nt_db.get("getall:hmm_gene_scores"), type=dict[str, dict[str, float]]
+        )
         del nt_db
 
     if args.from_folder == "align":
@@ -574,7 +672,8 @@ def do_folder(args: HmmfilterArgs, input_path: str):
             gene = raw_gene.split(".")[0]
             this_batch_scores[gene] = gene_scores.get(gene, {})
 
-        batched_arguments.append(BatchArgs(
+        batched_arguments.append(
+            BatchArgs(
                 args,
                 this_batch_genes,
                 nt_input_path,
@@ -584,8 +683,8 @@ def do_folder(args: HmmfilterArgs, input_path: str):
                 args.compress,
                 this_batch_scores,
                 has_dupes,
-            ))
-
+            )
+        )
 
     if args.processes <= 1:
         results = []
@@ -617,7 +716,9 @@ def do_folder(args: HmmfilterArgs, input_path: str):
             fp.write("\n".join(reported_regions))
 
         with open(path.join(hmmfilter_path, "internal_kicks.txt"), "w") as fp:
-            fp.write("Kicked Gene,Header,Frame,Score,Start,End,Reason,Master Gene,Header,Frame,Score,Start,End\n")
+            fp.write(
+                "Kicked Gene,Header,Frame,Score,Start,End,Reason,Master Gene,Header,Frame,Score,Start,End\n"
+            )
             fp.write("\n".join(internal_log))
 
         with open(path.join(hmmfilter_path, "overlap_kicks.txt"), "w") as fp:
@@ -630,6 +731,16 @@ def do_folder(args: HmmfilterArgs, input_path: str):
 
 
 def main(args, from_folder):
+    """Run the hmmfilter entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+        from_folder (Any): Directory containing from.
+    Returns:
+    -------
+        Any: Status/result produced by the main workflow.
+    """
     if not (0 < args.matching_consensus_percent < 1.0):
         if 0 < args.matching_consensus_percent <= 100:
             args.matching_consensus_percent = args.matching_consensus_percent / 100
@@ -644,10 +755,10 @@ def main(args, from_folder):
         debug=args.debug,
         consensus=args.hmmfilter_consensus,
         from_folder=from_folder,
-        min_overlap_hmmfilter = args.min_overlap_hmmfilter,
-        score_diff_internal = args.score_diff_internal,
-        matching_consensus_percent = args.matching_consensus_percent,
-        no_dupes = args.no_dupes,
+        min_overlap_hmmfilter=args.min_overlap_hmmfilter,
+        score_diff_internal=args.score_diff_internal,
+        matching_consensus_percent=args.matching_consensus_percent,
+        no_dupes=args.no_dupes,
     )
     return do_folder(this_args, args.INPUT)
 

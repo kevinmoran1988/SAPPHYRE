@@ -42,6 +42,16 @@ class KeeperMode(IntFlag):
 
 class TimeKeeper:
     def __init__(self, mode: KeeperMode, auto_t1=True) -> None:
+        """Initialize a TimeKeeper instance.
+
+        Args:
+        ----
+            mode (KeeperMode): KeeperMode value for mode.
+            auto_t1 (Any): Value for auto t1.
+        Returns:
+        -------
+            None: None.
+        """
         if not isinstance(mode, IntFlag) or mode not in KeeperMode:
             raise KeeperBadMode
         self.mode = mode
@@ -53,19 +63,55 @@ class TimeKeeper:
 
     @property
     def time1(self):
+        """Return the primary timer value for the current mode.
+
+        Args:
+        ----
+            None
+        Returns:
+        -------
+            Any: Computed result for time1.
+        """
         if self.mode is KeeperMode.SUM:
             return sum(self._t1[1::])
         return self._t1
 
     @time1.setter
     def time1(self, t1):
+        """Set the primary timer value.
+
+        Args:
+        ----
+            t1 (Any): Value for t1.
+        Returns:
+        -------
+            None: None.
+        """
         self.timer1(t1)
 
     @time1.deleter
     def time1(self):
+        """Delete the primary timer value.
+
+        Args:
+        ----
+            None
+        Returns:
+        -------
+            None: None.
+        """
         del self._t1
 
     def timer1(self, t1):
+        """Set or advance the primary timer timestamp.
+
+        Args:
+        ----
+            t1 (Any): Value for t1.
+        Returns:
+        -------
+            None: None.
+        """
         if t1 == "now":
             if self.mode is KeeperMode.SUM:
                 try:
@@ -83,11 +129,29 @@ class TimeKeeper:
             raise KeeperBadTime(msg)
 
     def lap(self):
+        """Return elapsed time since the previous lap checkpoint.
+
+        Args:
+        ----
+            None
+        Returns:
+        -------
+            Any: Computed result for lap.
+        """
         t2 = self._t2
         self._t2 = time()
         return self._t2 - t2
 
     def differential(self, t2=None):
+        """Return elapsed time from `time1` to now or `t2`.
+
+        Args:
+        ----
+            t2 (Any): Value for t2.
+        Returns:
+        -------
+            Any: Computed result for differential.
+        """
         if self.mode is KeeperMode.SUM:
             return self.time1
         if not t2:
@@ -101,11 +165,27 @@ class TimeKeeper:
         return t2 - self.time1
 
     def format(self, string):
-        """Format and return a string containing {total}."""
+        """Format and return a string containing {total}.
+
+        Args:
+        ----
+            string (Any): Value for string.
+        Returns:
+        -------
+            Any: Computed result for format.
+        """
         return string.format(total=self.differential())
 
     def format2(self, string):
-        """Format and return a string containing {total} and {lap}."""
+        """Format and return a string containing {total} and {lap}.
+
+        Args:
+        ----
+            string (Any): Value for string.
+        Returns:
+        -------
+            Any: Computed result for format2.
+        """
         return string.format(total=self.differential(), lap=self.lap())
 
 

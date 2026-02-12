@@ -12,6 +12,7 @@ from sapphyre_tools import (
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
+
 ALLOWED_EXTENSIONS = (".fa", ".fas", ".fasta", ".fa", ".gz", ".fq", ".fastq")
 
 
@@ -20,14 +21,40 @@ class Record(Struct):
     seq: str
 
     def __str__(self):
+        """Return a string representation of this object.
+
+        Args:
+        ----
+            None
+        Returns:
+        -------
+            Any: Computed result for   str  .
+        """
         return f">{self.id}\n{self.seq}\n"
 
     def get_pair(self):
+        """Return pair.
+
+        Args:
+        ----
+            None
+        Returns:
+        -------
+            Any: Tuple containing computed output values.
+        """
         return (self.id, self.seq)
 
 
 def folder_check(taxa_path: Path) -> Path:
-    """Create subfolders 'aa' and 'nt' to given path."""
+    """Create subfolders 'aa' and 'nt' to given path.
+
+    Args:
+    ----
+        taxa_path (Path): Path to taxa.
+    Returns:
+    -------
+        Path: Tuple containing computed output values.
+    """
     aa_folder = Path(taxa_path, "aa")
     nt_folder = Path(taxa_path, "nt")
 
@@ -47,11 +74,16 @@ def folder_check(taxa_path: Path) -> Path:
     # else:
     #     return None
 
+
 def bundle_seqs_and_dupes(sequences: list):
-    """
-    Pairs each record object with its dupe count from prepare and reporter databases.
-    Given dupe count dictionaries and a list of Record objects, makes tuples of the records
-    and their dupe counts. Returns the tuples in a list.
+    """Pairs each record object with its dupe count from prepare and reporter databases.
+
+    Args:
+    ----
+        sequences (list): Sequence records to process.
+    Returns:
+    -------
+        Any: Computed result for bundle seqs and dupes.
     """
     output = []
     for rec in sequences:
@@ -59,11 +91,16 @@ def bundle_seqs_and_dupes(sequences: list):
         output.append((rec.seq, dupe_count))
     return output
 
+
 def get_data_path(gene: Path) -> list:
-    """
-    Turn the given path of a collapsed file into an equivalent path in the excise folder.
-    If the excise path exists, read it and replace any candidate sequences with the version
-    from the excise file.
+    """Turn the given path of a collapsed file into an equivalent path in the excise folder.
+
+    Args:
+    ----
+        gene (Path): Gene identifier.
+    Returns:
+    -------
+        list: Computed result for get data path.
     """
     if "hmmfilter" in str(gene):
         excise_path = str(gene).replace("/hmmfilter/", "/hmmfilter/")
@@ -81,25 +118,23 @@ def do_internal(
     minimum_depth,
     minimum_length,
     minimum_overlap,
-    existing_fails = set(),
+    existing_fails=set(),
 ):
-    """
-    Compares the candidate sequences to their consensus sequence. If the hamming distance between
-    a candidate and the consesnus seq is too high, kicks the candidate.
-    Returns a tuple containing a list of passing candidates, a set of failing seqs, and a list of
-    reference seqs.
+    """Compares the candidate sequences to their consensus sequence. If the hamming distance between.
 
-    Gene is the path to the input file.
-
-    Consensus threshold is a float between 0.0 and 1.0 that represents the minimum
-    ratio a character must reach to become the consensus character at that location.
-
-    Distance threshold is a float between 0.0 and 1.0 that represesnts the maximum allowable
-    ratio between hamming distance and the length of candidate data region.
-
-    No dupes is a flag that enables or disables use of dupe counts from prepare and reporter.
-
-    Prepare Dupes and Reporter Dupes are dictionaries that map node names to their duplicate counts.
+    Args:
+    ----
+        gene (str): Gene identifier.
+        consensus_threshold (Any): Threshold used for consensus threshold.
+        distance_threshold (Any): Threshold used for distance threshold.
+        no_dupes (Any): Boolean flag controlling whether to dupes.
+        minimum_depth (Any): Value for minimum depth.
+        minimum_length (Any): Value for minimum length.
+        minimum_overlap (Any): Value for minimum overlap.
+        existing_fails (Any): Value for existing fails.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
     """
     failing = set()
     failing_dict = {}
@@ -135,15 +170,23 @@ def do_internal(
     # divides by length of the candidate's data region to adjust for length
     for i, candidate in enumerate(candidates):
         # start, stop = find_index_pair(candidate.seq, "-")
-        total_distance, total_length = consensus_distance(consensus, candidate.seq, minimum_length, minimum_overlap)
+        total_distance, total_length = consensus_distance(
+            consensus, candidate.seq, minimum_length, minimum_overlap
+        )
         if not total_length:
             continue
         distance = total_distance / total_length
         # if the ratio of hamming_distance to length is too high, kick the candidate
         if distance >= distance_threshold:
             failing.add(candidate.id)
-            start, stop = find_index_pair(candidate.seq, '-')
-            failing_dict[candidate.id] = (candidate, start, stop, distance, distance_threshold)
+            start, stop = find_index_pair(candidate.seq, "-")
+            failing_dict[candidate.id] = (
+                candidate,
+                start,
+                stop,
+                distance,
+                distance_threshold,
+            )
             candidates[i] = None
     # failed records are represented by None values, so filter them from candidates
     candidates = [cand for cand in candidates if cand is not None]
@@ -168,9 +211,29 @@ def run_internal(
     minimum_overlap,
     debug,
 ):
-    """
-    Given a gene, reads the aa file and compares the candidates to their consensus sequence.
-    If a candidate has too many locations that disagree with the consensus, kicks the sequence.
+    """Given a gene, reads the aa file and compares the candidates to their consensus sequence.
+
+    Args:
+    ----
+        gene (str): Gene identifier.
+        nt_input (str): str value for nt input.
+        output_path (Any): Output path.
+        nt_output_path (Any): Destination path template for nucleotide outputs.
+        consensus_threshold (Any): Threshold used for consensus threshold.
+        distance_threshold (Any): Threshold used for distance threshold.
+        consensus_threshold_nt (Any): Threshold used for consensus threshold nt.
+        distance_threshold_nt (Any): Threshold used for distance threshold nt.
+        no_dupes (Any): Boolean flag controlling whether to dupes.
+        compression (Any): Value for compression.
+        aa_log_path (Any): Path to aa log.
+        nt_log_path (Any): Path to nt log.
+        minimum_depth (Any): Value for minimum depth.
+        minimum_length (Any): Value for minimum length.
+        minimum_overlap (Any): Value for minimum overlap.
+        debug (Any): Debug level.
+    Returns:
+    -------
+        None: None.
     """
     aa_passing, aa_failing, aa_references, aa_fail_dict, aa_consensus = do_internal(
         gene,
@@ -183,37 +246,42 @@ def run_internal(
     )
 
     nt_passing, nt_failing, nt_references, nt_fail_dict, nt_consensus = do_internal(
-        Path(nt_input, gene .name.replace(".aa.", ".nt.")),
+        Path(nt_input, gene.name.replace(".aa.", ".nt.")),
         consensus_threshold_nt,
         distance_threshold_nt,
         no_dupes,
         minimum_depth,
         minimum_length,
         minimum_overlap,
-        existing_fails = aa_failing
+        existing_fails=aa_failing,
     )
 
     aa_passing = [rec for rec in aa_passing if rec.id not in nt_failing]
     # log_path = Path(log_folder_path, "fail.log")
     if debug:
         if aa_fail_dict:
-            with open(aa_log_path, 'a+') as f:
+            with open(aa_log_path, "a+") as f:
                 f.write(f"{gene.name}\n")
                 for tup in aa_fail_dict.values():
                     candidate, start, stop, distance, threshold = tup
-                    f.write(f'{candidate.id}\tstart:{start}\tstop:{stop}distance:{distance}\tthreshold:{threshold}\n')
-                    f.write(f'cand seq:{candidate.seq}\ncons seq:{aa_consensus}\n')
+                    f.write(
+                        f"{candidate.id}\tstart:{start}\tstop:{stop}distance:{distance}\tthreshold:{threshold}\n"
+                    )
+                    f.write(f"cand seq:{candidate.seq}\ncons seq:{aa_consensus}\n")
         if nt_fail_dict:
-            with open(nt_log_path, 'a+') as f:
+            with open(nt_log_path, "a+") as f:
                 f.write(f"{gene.name}\n")
                 for tup in nt_fail_dict.values():
                     candidate, start, stop, distance, threshold = tup
-                    f.write(f'{candidate.id}\tstart:{start}\tstop:{stop}\tdistance:{distance}\tthreshold:{threshold}\n')
-                    f.write(f'cand seq:{candidate.seq[start:stop]}\ncons seq:{nt_consensus[start:stop]}\n')
+                    f.write(
+                        f"{candidate.id}\tstart:{start}\tstop:{stop}\tdistance:{distance}\tthreshold:{threshold}\n"
+                    )
+                    f.write(
+                        f"cand seq:{candidate.seq[start:stop]}\ncons seq:{nt_consensus[start:stop]}\n"
+                    )
 
     if not aa_passing:  # if no eligible candidates, don't create the output file
         return
-
 
     aa_out = [rec.get_pair() for rec in aa_references + aa_passing]
     nt_out = [rec.get_pair() for rec in nt_references + nt_passing]
@@ -233,6 +301,16 @@ def run_internal(
 
 
 def main(args, from_folder):
+    """Run the internal entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+        from_folder (Any): Directory containing from.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     timer = TimeKeeper(KeeperMode.DIRECT)
     if (
         args.internal_consensus_threshold > 100
@@ -245,11 +323,17 @@ def main(args, from_folder):
         raise ValueError("cannot express given distance threshold as a percent")
     if args.internal_distance_threshold > 1:
         args.internal_distance_threshold = args.internal_distance_threshold / 100
-    if args.internal_consensus_threshold_nt > 100 or args.internal_consensus_threshold_nt <= 0:
+    if (
+        args.internal_consensus_threshold_nt > 100
+        or args.internal_consensus_threshold_nt <= 0
+    ):
         raise ValueError("cannot express given consensus threshold as a percent")
     if args.internal_consensus_threshold_nt > 1:
         args.internal_consensus_threshold_nt = args.consensus_thesold_nt / 100
-    if args.internal_distance_threshold_nt > 100 or args.internal_distance_threshold_nt <= 0:
+    if (
+        args.internal_distance_threshold_nt > 100
+        or args.internal_distance_threshold_nt <= 0
+    ):
         raise ValueError("cannot express given distance threshold as a percent")
     if args.internal_distance_threshold_nt > 1:
         args.internal_distance_threshold_nt = args.internal_distance_threshold_nt / 100

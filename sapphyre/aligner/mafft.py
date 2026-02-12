@@ -36,7 +36,8 @@ def align(
             "--localpair",
             "--quiet",
             "--anysymbol",
-            "--thread", str(aligner_threads),
+            "--thread",
+            str(aligner_threads),
             temp_file,
         ]
 

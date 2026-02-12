@@ -13,6 +13,15 @@ from ..utils.core import printv
 
 
 def download_parallel_srr(arguments):
+    """Download parallel srr.
+
+    Args:
+    ----
+        arguments (Any): Value for arguments.
+    Returns:
+    -------
+        None: None.
+    """
     command, srr_acession, path_to_download, verbose = arguments
     printv(f"Attempting to download: {srr_acession}", verbose)
     printv(f"Download {srr_acession} to {path_to_download}...", verbose)
@@ -32,6 +41,15 @@ def download_parallel_srr(arguments):
 
 
 def download_parallel_wgs(arguments):
+    """Download parallel wgs.
+
+    Args:
+    ----
+        arguments (Any): Value for arguments.
+    Returns:
+    -------
+        None: None.
+    """
     download_link, prefix, path_to_download, verbose = arguments
     printv(f"Attempting to download: {prefix}", verbose)
 
@@ -46,6 +64,15 @@ def download_parallel_wgs(arguments):
 
 
 def search_and_download(arguments):
+    """Look up an accession page and download matching run files.
+
+    Args:
+    ----
+        arguments (Any): Value for arguments.
+    Returns:
+    -------
+        None: None.
+    """
     cmd, acession, path_to_download, verbose, wgs_flag = arguments
     if wgs_flag:
         url = f"https://www.ncbi.nlm.nih.gov/Traces/wgs/{acession}"
@@ -74,6 +101,15 @@ def search_and_download(arguments):
 
 
 def main(args):
+    """Run the download entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     cmd = "fastq-dump --split-3 --gzip"
     if args.bin:
         cmd = Path(args.bin, cmd)
@@ -96,7 +132,9 @@ def main(args):
                     continue
                 acession = fields[0]
 
-                arguments.append((cmd, acession, path_to_download, args.verbose, wgs_flag))
+                arguments.append(
+                    (cmd, acession, path_to_download, args.verbose, wgs_flag)
+                )
     elif "xls" in this_suffix:
         workbook = openpyxl.load_workbook(csvfile)
         sheet = workbook.active

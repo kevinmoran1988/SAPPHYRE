@@ -8,18 +8,33 @@ from ..utils.core import printv
 
 
 def archive_worker(folder_to_archive, verbosity, keep_original) -> None:
+    """Archive worker.
+
+    Args:
+    ----
+        folder_to_archive (Any): Value for folder to archive.
+        verbosity (Any): Verbosity level.
+        keep_original (Any): Boolean flag controlling whether to original.
+    Returns:
+    -------
+        None: None.
+    """
     if os.path.isdir(folder_to_archive) or os.path.isfile(folder_to_archive):
         printv(f"Archiving {folder_to_archive}", verbosity, 1)
         tar_path = str(folder_to_archive) + ".tar.gz"
         try:
             with tarfile.open(tar_path, "w:gz") as tf:
-                tf.add(str(folder_to_archive), arcname=os.path.split(folder_to_archive)[-1])
+                tf.add(
+                    str(folder_to_archive), arcname=os.path.split(folder_to_archive)[-1]
+                )
         except:
             printv(f"Failed to archive {folder_to_archive}, retrying", verbosity, 0)
             if os.path.exists(tar_path):
                 os.remove(tar_path)
             with tarfile.open(tar_path, "w:gz") as tf:
-                tf.add(str(folder_to_archive), arcname=os.path.split(folder_to_archive)[-1])
+                tf.add(
+                    str(folder_to_archive), arcname=os.path.split(folder_to_archive)[-1]
+                )
 
         if not keep_original:
             if os.path.isdir(folder_to_archive):
@@ -29,6 +44,17 @@ def archive_worker(folder_to_archive, verbosity, keep_original) -> None:
 
 
 def unarchive_worker(file_to_unarchive, verbosity, keep_original) -> None:
+    """Extract one archive file and optionally delete the archive.
+
+    Args:
+    ----
+        file_to_unarchive (Any): Value for file to unarchive.
+        verbosity (Any): Verbosity level.
+        keep_original (Any): Boolean flag controlling whether to original.
+    Returns:
+    -------
+        None: None.
+    """
     if os.path.exists(file_to_unarchive):
         printv(f"Unarchiving {file_to_unarchive}", verbosity, 1)
         with tarfile.open(file_to_unarchive) as tf:
@@ -37,7 +63,18 @@ def unarchive_worker(file_to_unarchive, verbosity, keep_original) -> None:
         if not keep_original:
             os.remove(file_to_unarchive)
 
+
 def process_folder(args, superfolder_path):
+    """Process folder.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+        superfolder_path (Any): Path to superfolder.
+    Returns:
+    -------
+        Any: Computed result for process folder.
+    """
     if not args.specific_directories:
         sub_folders = {
             "blosum",
@@ -59,8 +96,7 @@ def process_folder(args, superfolder_path):
             "trimmed",
             "aa_merged",
             "nt_merged",
-            "merge"
-            "hmmsearch",
+            "merge" "hmmsearch",
             "rocksdb",
             "motif",
             "miniprot",
@@ -127,6 +163,15 @@ def process_folder(args, superfolder_path):
 
 
 def main(args):
+    """Run the archive entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     global_time = TimeKeeper(KeeperMode.DIRECT)
     if not all(os.path.exists(i) for i in args.INPUT):
         printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)

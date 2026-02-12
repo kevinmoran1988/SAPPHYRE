@@ -2,5 +2,13 @@
 
 
 def main(_args):
-    raise NotImplementedError("global_windows hmmsearch is not implemented yet.")
+    """Run the global windows entry point.
 
+    Args:
+    ----
+        _args (Any): Value for  args.
+    Returns:
+    -------
+        None: None.
+    """
+    raise NotImplementedError("global_windows hmmsearch is not implemented yet.")

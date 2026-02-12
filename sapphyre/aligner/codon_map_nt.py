@@ -5,6 +5,7 @@ from ..utils.core import printv
 from sapphyre_tools import find_index_pair
 from pr2codon import pn2codon
 
+
 def _original_order_sort(order: list, sequences: list) -> list:
     """Return sequence records in the order of the provided headers.
 
@@ -95,6 +96,7 @@ def _read_and_convert_fasta_files(
             return False, []
     return result, aa_order
 
+
 def align_nt(
     aa_file: str,
     nt_file: str,
@@ -117,7 +119,18 @@ def align_nt(
     -------
         bool: Whether the gene was processed successfully
     """
+
     def _resolve_fasta_path(file_path: str, label: str) -> str | None:
+        """Resolve FASTA path.
+
+        Args:
+        ----
+            file_path (str): Path to file.
+            label (str): str value for label.
+        Returns:
+        -------
+            str | None: Computed result for  resolve fasta path.
+        """
         if path.exists(file_path):
             return file_path
         if file_path.endswith(".gz"):

@@ -36,16 +36,18 @@ MainArgs = namedtuple(
 
 
 # Extend hit with new functions
-class Hit(HmmHit):#, frozen=True):
+class Hit(HmmHit):  # , frozen=True):
     header: str = None
     coords: list[tuple[int, int]] = None
     base_header: str = None
     aa_sequence: str = None
 
+
 class MapHit(ReporterHit):
     header: str = None
     base_header: str = None
     aa_sequence: str = None
+
 
 def get_hmmresults(
     rocks_hits_db: RocksDB,
@@ -74,7 +76,9 @@ def get_hmmresults(
     genes_to_process = present_genes.split(",")
 
     if list_of_wanted_genes:
-        genes_to_process = [gene for gene in genes_to_process if gene in list_of_wanted_genes]
+        genes_to_process = [
+            gene for gene in genes_to_process if gene in list_of_wanted_genes
+        ]
     if blacklist:
         genes_to_process = [gene for gene in genes_to_process if gene not in blacklist]
 
@@ -95,7 +99,11 @@ def get_hmmresults(
     return gene_based_results
 
 
-def tag(sequences: list[tuple[str, str]], prepare_dupes: dict[str, dict[str, int]], reporter_dupes: dict[str, list[str]]) -> list[tuple[str, str]]:
+def tag(
+    sequences: list[tuple[str, str]],
+    prepare_dupes: dict[str, dict[str, int]],
+    reporter_dupes: dict[str, list[str]],
+) -> list[tuple[str, str]]:
     """Tags the output with the prepare dupes and the dupes.
 
     Args:
@@ -108,9 +116,16 @@ def tag(sequences: list[tuple[str, str]], prepare_dupes: dict[str, dict[str, int
     """
     output = []
     for header, sequence in sequences:
-        this_node = header.split("|")[3].replace("NODE_","")
+        this_node = header.split("|")[3].replace("NODE_", "")
         nodes = list(map(lambda x: int(x.split("_")[0]), this_node.split("&&")))
-        dupes = 1 + sum(prepare_dupes.get(node, 0) for node in nodes) + sum(prepare_dupes.get(child, 1) for child in reporter_dupes.get(this_node, []))
+        dupes = (
+            1
+            + sum(prepare_dupes.get(node, 0) for node in nodes)
+            + sum(
+                prepare_dupes.get(child, 1)
+                for child in reporter_dupes.get(this_node, [])
+            )
+        )
         header = f"{header}|{dupes}"
         output.append((header, sequence))
 
@@ -118,6 +133,18 @@ def tag(sequences: list[tuple[str, str]], prepare_dupes: dict[str, dict[str, int
 
 
 def do_dupe_check(hits, header_template, taxa_id, mapmodes):
+    """Run dupe check.
+
+    Args:
+    ----
+        hits (Any): Collection of hits to process.
+        header_template (Any): Value for header template.
+        taxa_id (Any): Value for taxa id.
+        mapmodes (Any): Value for mapmodes.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     base_header_template = "{}_{}"
     header_mapped_x_times = Counter()
     base_header_mapped_already = {}
@@ -127,7 +154,9 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
 
     for i, hit in enumerate(hits):
         base_header = str(hit.node)
-        hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame)
+        hit.header = header_template.format(
+            hit.gene, hit.query, taxa_id, hit.node, hit.frame
+        )
         unique_hit = None
         if not mapmodes:
             # Hash the NT sequence and the AA sequence + base header
@@ -165,14 +194,17 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
                     # Make header unique
                     current_count = header_mapped_x_times[base_header]
                     header_mapped_x_times[base_header] += 1
-                    modified_header = base_header_template.format(base_header, current_count)
+                    modified_header = base_header_template.format(
+                        base_header, current_count
+                    )
                     hit.node = modified_header
-                    hit.header = header_template.format(hit.gene, hit.query, taxa_id, hit.node, hit.frame)
+                    hit.header = header_template.format(
+                        hit.gene, hit.query, taxa_id, hit.node, hit.frame
+                    )
 
                     header_mapped_x_times[base_header] += 1
             else:
                 base_header_mapped_already[base_header] = i, hit
-
 
             if base_header not in header_mapped_x_times:
                 header_mapped_x_times[base_header] = 1
@@ -182,7 +214,43 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
 
 
 class Reporter:
-    def __init__(self, aa_out_path, debug_path, taxa_id, nt_out_path, verbose, compress, minimum_bp, debug, table, gene_finding_mode, map_modes, list_of_wanted_genes, blacklist):
+    def __init__(
+        self,
+        aa_out_path,
+        debug_path,
+        taxa_id,
+        nt_out_path,
+        verbose,
+        compress,
+        minimum_bp,
+        debug,
+        table,
+        gene_finding_mode,
+        map_modes,
+        list_of_wanted_genes,
+        blacklist,
+    ):
+        """Initialize a Reporter instance.
+
+        Args:
+        ----
+            aa_out_path (Any): Path to aa out.
+            debug_path (Any): Path to debug.
+            taxa_id (Any): Value for taxa id.
+            nt_out_path (Any): Path to nt out.
+            verbose (Any): Verbosity level.
+            compress (Any): Whether to gzip-compress output files.
+            minimum_bp (Any): Minimum number of non-gap bases/residues required.
+            debug (Any): Debug level.
+            table (Any): Value for table.
+            gene_finding_mode (Any): Value for gene finding mode.
+            map_modes (Any): Value for map modes.
+            list_of_wanted_genes (Any): Value for list of wanted genes.
+            blacklist (Any): Value for blacklist.
+        Returns:
+        -------
+            None: None.
+        """
         self.aa_out_path = aa_out_path
         self.debug_path = debug_path
         self.taxa_id = taxa_id
@@ -202,20 +270,46 @@ class Reporter:
         self.results_queue = None
 
     def report_hits_threads(self, index):
+        """Report hits threads.
+
+        Args:
+        ----
+            index (Any): Worker index used for tracking progress.
+        Returns:
+        -------
+            Any: Computed result for report hits threads.
+        """
         while True:
             queue_entry = self.jobs_queue.get()
             if queue_entry is None:
                 break
             gene, list_of_hits, target_taxon, prepare_dupes, top_refs = queue_entry
-            self.results_queue.put(self.report_hits(gene, list_of_hits, target_taxon, prepare_dupes, top_refs))
+            self.results_queue.put(
+                self.report_hits(
+                    gene, list_of_hits, target_taxon, prepare_dupes, top_refs
+                )
+            )
         return index
 
     def report_hits(self, gene, list_of_hits, target_taxon, prepare_dupes, top_refs):
+        """Report hits.
+
+        Args:
+        ----
+            gene (Any): Gene identifier.
+            list_of_hits (Any): Value for list of hits.
+            target_taxon (Any): Value for target taxon.
+            prepare_dupes (Any): Value for prepare dupes.
+            top_refs (Any): Value for top refs.
+        Returns:
+        -------
+            Any: Tuple containing computed output values.
+        """
         t_gene_start = TimeKeeper(KeeperMode.DIRECT)
         printv(f"Doing output for: {gene}", self.verbose, 2)
 
         # Unpack the hits
-        if self.gene_finding_mode in {"mapreads","mapmulti"}:
+        if self.gene_finding_mode in {"mapreads", "mapmulti"}:
             this_hits = json.decode(list_of_hits, type=list[MapHit])
         else:
             this_hits = json.decode(list_of_hits, type=list[Hit])
@@ -230,7 +324,7 @@ class Reporter:
             gene,
             rocky.get_rock("rocks_orthoset_db"),
             self.verbose,
-    )
+        )
 
         this_aa_path = path.join(self.aa_out_path, gene + ".aa.fa")
         header_template = "{}|{}|{}|NODE_{}|{}"
@@ -241,14 +335,25 @@ class Reporter:
 
         this_hits = check_minimum_bp(this_hits, self.minimum_bp)
 
-        this_hits, this_gene_dupes = do_dupe_check(this_hits, header_template, self.taxa_id, self.gene_finding_mode in self.map_modes)
+        this_hits, this_gene_dupes = do_dupe_check(
+            this_hits,
+            header_template,
+            self.taxa_id,
+            self.gene_finding_mode in self.map_modes,
+        )
 
         header_to_score = {}
         if self.gene_finding_mode == "map":
             for hit in this_hits:
-                header_to_score[hit.node] = max(header_to_score.get(hit.node, 0), hit.score)
+                header_to_score[hit.node] = max(
+                    header_to_score.get(hit.node, 0), hit.score
+                )
 
-        if (self.list_of_wanted_genes and gene in self.list_of_wanted_genes) or (self.blacklist and gene not in self.blacklist) or (not self.list_of_wanted_genes and not self.blacklist):
+        if (
+            (self.list_of_wanted_genes and gene in self.list_of_wanted_genes)
+            or (self.blacklist and gene not in self.blacklist)
+            or (not self.list_of_wanted_genes and not self.blacklist)
+        ):
             # Trim and save the sequences
             aa_output, nt_output = print_unmerged_sequences(
                 this_hits,
@@ -278,14 +383,23 @@ class Reporter:
             )
 
         return (
-                gene,
-                len(this_hits),
-                header_to_score,
-                gene_nodes,
-            )
+            gene,
+            len(this_hits),
+            header_to_score,
+            gene_nodes,
+        )
 
 
 def get_prepare_dupes(rocks_nt_db: RocksDB) -> dict[str, dict[str, int]]:
+    """Return prepare dupes.
+
+    Args:
+    ----
+        rocks_nt_db (RocksDB): RocksDB value for rocks nt db.
+    Returns:
+    -------
+        dict[str, dict[str, int]]: Computed result for get prepare dupes.
+    """
     prepare_dupe_counts = json.decode(
         rocks_nt_db.get("getall:gene_dupes"), type=dict[str, dict[int, int]]
     )
@@ -311,7 +425,9 @@ def main(args: Namespace):
         path.join(rocks_db_path, "sequences", "nt"),
     )
 
-    rocky.create_pointer("rocks_hits_db", path.join(rocks_db_path, "hits"), read_only=True)
+    rocky.create_pointer(
+        "rocks_hits_db", path.join(rocks_db_path, "hits"), read_only=True
+    )
 
     printv(f"Processing: {taxa_id}", args.verbose, 0)
     time_keeper = TimeKeeper(KeeperMode.DIRECT)
@@ -439,7 +555,9 @@ def main(args: Namespace):
             job_queue.put(None)
 
         with Pool(num_threads) as pool:
-            pool.map(reporter.report_hits_threads, list(range(num_threads)), chunksize=1)
+            pool.map(
+                reporter.report_hits_threads, list(range(num_threads)), chunksize=1
+            )
 
         recovered = iter_queue(results_queue)
     else:
@@ -460,7 +578,9 @@ def main(args: Namespace):
         raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
 
         if raw_data:
-            original_coords = json.decode(raw_data, type = dict[str, tuple[str, int, int, int, int]])
+            original_coords = json.decode(
+                raw_data, type=dict[str, tuple[str, int, int, int, int]]
+            )
 
     for gene, amount, scores, nodes in recovered:
         out_data = defaultdict(list)
@@ -475,7 +595,7 @@ def main(args: Namespace):
             if out_data:
                 global_out.append(f"### {gene} ###")
                 for og, data in out_data.items():
-                    data.sort(key = lambda x: (x[1]))
+                    data.sort(key=lambda x: (x[1]))
                     global_out.append(f">{og}\n")
                     for node, start, end in data:
                         global_out.append(f"{node}\t{start}-{end}\n")

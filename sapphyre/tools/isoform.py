@@ -10,7 +10,17 @@ from xxhash import xxh3_64
 from multiprocessing import Pool
 from pyfamsa import Aligner, Sequence
 
+
 def dedupe(sequences):
+    """Remove duplicate sequences while preserving first occurrence.
+
+    Args:
+    ----
+        sequences (Any): Sequence records to process.
+    Returns:
+    -------
+        Any: Computed result for dedupe.
+    """
     dupes = set()
     out_sequences = []
     for header, sequence in sequences:
@@ -20,12 +30,25 @@ def dedupe(sequences):
         out_sequences.append((header, sequence))
     return out_sequences
 
+
 def worker(
     fasta_file,
     out_path,
     sequence_data,
     align_method,
 ):
+    """Process one FASTA file and apply isoform replacements or insertions.
+
+    Args:
+    ----
+        fasta_file (Any): File path for fasta.
+        out_path (Any): Path to output file.
+        sequence_data (Any): Value for sequence data.
+        align_method (Any): Value for align method.
+    Returns:
+    -------
+        Any: Computed result for worker.
+    """
     print(fasta_file)
     og_hashes = {}
     og_pubs = {}
@@ -45,39 +68,69 @@ def worker(
 
         out_sequences.append((header, seq))
 
-
     for json_data in sequence_data:
         pub_gene_id = json_data["pub_gene_id"]
         description = json_data["description"]
 
         if "isoform" in description:
             genome_seq = trim_to_codon(json_data["genome_sequence"])
-            sequences.append(("isoform_///"+pub_gene_id+"///"+description, str(Seq(genome_seq).translate()).strip("*")))
+            sequences.append(
+                (
+                    "isoform_///" + pub_gene_id + "///" + description,
+                    str(Seq(genome_seq).translate()).strip("*"),
+                )
+            )
             # pub_to_transcripts[pub_gene_id].append((description, json_data["genome_sequence"]))
     if align_method == "famsa":
-        sequences = [Sequence(header.encode(),  seq.encode()) for header, seq in sequences]
+        sequences = [
+            Sequence(header.encode(), seq.encode()) for header, seq in sequences
+        ]
         aligner = Aligner(threads=1)
         msa = aligner.align(sequences)
 
-        aligned_sequences = [(sequence.id.decode(), sequence.sequence.decode()) for sequence in msa]
+        aligned_sequences = [
+            (sequence.id.decode(), sequence.sequence.decode()) for sequence in msa
+        ]
     else:
-        with NamedTemporaryFile(mode="w") as raw_fa_file, NamedTemporaryFile(mode="w") as aln_file:
+        with (
+            NamedTemporaryFile(mode="w") as raw_fa_file,
+            NamedTemporaryFile(mode="w") as aln_file,
+        ):
 
             short_to_full = {}
-            for header, _ in out_sequences+sequences:
+            for header, _ in out_sequences + sequences:
                 short_to_full[header[:128]] = header
 
-            write_fasta(raw_fa_file.name, out_sequences+sequences)
+            write_fasta(raw_fa_file.name, out_sequences + sequences)
             if align_method == "clustal":
                 subprocess.run(
-                    ["clustalo", "-i", raw_fa_file.name, "-o", aln_file.name, "--threads=1", "--force"]
+                    [
+                        "clustalo",
+                        "-i",
+                        raw_fa_file.name,
+                        "-o",
+                        aln_file.name,
+                        "--threads=1",
+                        "--force",
+                    ]
                 )
             elif align_method == "mafft":
                 subprocess.run(
-                    ["mafft", "--thread", "1", "--quiet", "--anysymbol", "--legacygappenalty", raw_fa_file.name],
-                    stdout=aln_file
+                    [
+                        "mafft",
+                        "--thread",
+                        "1",
+                        "--quiet",
+                        "--anysymbol",
+                        "--legacygappenalty",
+                        raw_fa_file.name,
+                    ],
+                    stdout=aln_file,
                 )
-            aligned_sequences = [(short_to_full[header[:128]], sequence) for header, sequence in parse_fasta(aln_file.name, True)]
+            aligned_sequences = [
+                (short_to_full[header[:128]], sequence)
+                for header, sequence in parse_fasta(aln_file.name, True)
+            ]
 
     this_consensus = defaultdict(list)
     for header, sequence in aligned_sequences:
@@ -99,7 +152,9 @@ def worker(
         highest_score = -1
 
         for i, (_, sequence) in enumerate(aligned_sequences):
-            score = sum(this_consensus[j].count(sequence[j]) for j in range(len(sequence)))
+            score = sum(
+                this_consensus[j].count(sequence[j]) for j in range(len(sequence))
+            )
             if score > highest_score:
                 highest_score = score
                 highest_scoring_index = i
@@ -112,10 +167,12 @@ def worker(
                 i = og_pubs[pub_gene_id][2]
                 # insertions.append((i, (best_head, best_seq), pub_gene_id))
                 replacements.append((i, (best_head, best_seq), pub_gene_id))
-                log.append("Replaced: "+og_pubs[pub_gene_id][0]+" with "+best_head)
+                log.append(
+                    "Replaced: " + og_pubs[pub_gene_id][0] + " with " + best_head
+                )
         else:
             insertions.append((0, (best_head, best_seq), pub_gene_id))
-            log.append("Inserted: "+best_head)
+            log.append("Inserted: " + best_head)
 
     for i, (header, seq), pub_gene_id in replacements:
         out_sequences[i] = (og_pubs[pub_gene_id][0], seq)
@@ -123,21 +180,34 @@ def worker(
     insertions.sort(key=lambda x: x[0])
     inserted = 0
     for i, (header, seq), pub_gene_id in insertions:
-        out_sequences.insert(i + inserted, (header+" - "+og_pubs[pub_gene_id][0], seq))
+        out_sequences.insert(
+            i + inserted, (header + " - " + og_pubs[pub_gene_id][0], seq)
+        )
         inserted += 1
 
-    with NamedTemporaryFile(mode="w") as raw_fa_file, NamedTemporaryFile(mode="w") as aln_file:
+    with (
+        NamedTemporaryFile(mode="w") as raw_fa_file,
+        NamedTemporaryFile(mode="w") as aln_file,
+    ):
         for header, _ in out_sequences:
             short_to_full[header[:128]] = header
         write_fasta(raw_fa_file.name, out_sequences)
         if align_method == "clustal":
             subprocess.run(
-                ["clustalo", "-i", raw_fa_file.name, "-o", aln_file.name, "--threads=1", "--force"]
+                [
+                    "clustalo",
+                    "-i",
+                    raw_fa_file.name,
+                    "-o",
+                    aln_file.name,
+                    "--threads=1",
+                    "--force",
+                ]
             )
         else:
             subprocess.run(
                 ["mafft", "--thread", "1", "--quiet", "--anysymbol", raw_fa_file.name],
-                stdout=aln_file
+                stdout=aln_file,
             )
         out = []
         for header, sequence in parse_fasta(aln_file.name, True):
@@ -146,7 +216,17 @@ def worker(
 
     return log
 
+
 def main(args):
+    """Run the isoform entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        None: None.
+    """
     print("Begin")
     folder = args.INPUT
     output = args.OUTPUT
@@ -160,16 +240,25 @@ def main(args):
     data = defaultdict(list)
     with open(tsv_path, "r") as f:
         for line in f:
-            #pub_og_id,organism_name,pub_gene_id,description,assembly_accession,genome_sequence
-            pub_og_id,organism_name,pub_gene_id,description,assembly_accession,genome_sequence = line.strip().split("\t")
-            data[pub_og_id].append({
-                "pub_og_id": pub_og_id,
-                "organism_name": organism_name,
-                "pub_gene_id": pub_gene_id,
-                "description": description,
-                "assembly_accession": assembly_accession,
-                "genome_sequence": genome_sequence
-            })
+            # pub_og_id,organism_name,pub_gene_id,description,assembly_accession,genome_sequence
+            (
+                pub_og_id,
+                organism_name,
+                pub_gene_id,
+                description,
+                assembly_accession,
+                genome_sequence,
+            ) = line.strip().split("\t")
+            data[pub_og_id].append(
+                {
+                    "pub_og_id": pub_og_id,
+                    "organism_name": organism_name,
+                    "pub_gene_id": pub_gene_id,
+                    "description": description,
+                    "assembly_accession": assembly_accession,
+                    "genome_sequence": genome_sequence,
+                }
+            )
 
     arguments = []
     logs = []
@@ -178,9 +267,23 @@ def main(args):
         fasta_file = os.path.join(folder, file)
         gene_name = file.split(".")[0]
         if args.processes <= 1:
-            logs.append(worker(fasta_file, os.path.join(output, file), data[gene_name], args.align_method))
+            logs.append(
+                worker(
+                    fasta_file,
+                    os.path.join(output, file),
+                    data[gene_name],
+                    args.align_method,
+                )
+            )
         else:
-            arguments.append((fasta_file, os.path.join(output, file), data[gene_name], args.align_method))
+            arguments.append(
+                (
+                    fasta_file,
+                    os.path.join(output, file),
+                    data[gene_name],
+                    args.align_method,
+                )
+            )
 
     if args.processes > 1:
         with Pool(args.processes) as p:
@@ -189,6 +292,6 @@ def main(args):
     with open(os.path.join(output, "log.txt"), "w") as f:
         for log in logs:
             for line in log:
-                f.write(line+"\n")
+                f.write(line + "\n")
 
     print("Done!")

@@ -22,6 +22,7 @@ from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
 
+
 class NODE(Struct):
     header: str
     sequence: str
@@ -50,7 +51,7 @@ class NODE(Struct):
         # If node_2 is contained inside self
         if node_2.start >= self.start and node_2.end <= self.end:
             self.sequence = (
-                self.sequence[:overlap_coord // 3]
+                self.sequence[: overlap_coord // 3]
                 + node_2.sequence[overlap_coord // 3 : node_2.end]
                 + self.sequence[node_2.end :]
             )
@@ -64,7 +65,7 @@ class NODE(Struct):
         # If node_2 contains self
         elif self.start >= node_2.start and self.end <= node_2.end:
             self.sequence = (
-                node_2.sequence[:overlap_coord // 3]
+                node_2.sequence[: overlap_coord // 3]
                 + self.sequence[overlap_coord // 3 : self.end]
                 + node_2.sequence[self.end :]
             )
@@ -80,7 +81,8 @@ class NODE(Struct):
         # If node_2 is to the right of self
         elif node_2.start >= self.start:
             self.sequence = (
-                self.sequence[:overlap_coord // 3] + node_2.sequence[overlap_coord // 3:]
+                self.sequence[: overlap_coord // 3]
+                + node_2.sequence[overlap_coord // 3 :]
             )
 
             self.nt_sequence = (
@@ -91,7 +93,8 @@ class NODE(Struct):
         # If node_2 is to the left of self
         else:
             self.sequence = (
-                node_2.sequence[:overlap_coord // 3] + self.sequence[overlap_coord // 3:]
+                node_2.sequence[: overlap_coord // 3]
+                + self.sequence[overlap_coord // 3 :]
             )
 
             self.nt_sequence = (
@@ -107,47 +110,70 @@ class NODE(Struct):
             self.is_contig = True
 
     def get_children(self):
-        """
-        Returns the children of the current node
+        """Returns the children of the current node.
 
+        Args:
+        ----
+            None
         Returns:
         -------
-            list: The children of the current node
+            Any: Computed result for get children.
         """
         return [self.header.split("|")[3]] + [i.split("|")[3] for i in self.children]
 
     def contig_header(self):
-        """
-        Generates a header containg the contig node and all children nodes for debug
+        """Generates a header containg the contig node and all children nodes for debug.
 
+        Args:
+        ----
+            None
         Returns:
         -------
-            str: The contig header
+            Any: Computed result for contig header.
         """
         contig_node = self.header.split("|")[3]
         children_nodes = "|".join([i.split("|")[3] for i in self.children])
         return f"CONTIG_{contig_node}|{children_nodes}"
 
-def make_duped_consensus(
-    raw_sequences: list, threshold: float
-) -> str:
-    bundled_seqs = [(seq, int(header.split("|")[5])) for header, seq in raw_sequences if header[-1] != "."]
+
+def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
+    """Build duped consensus.
+
+    Args:
+    ----
+        raw_sequences (list): list value for raw sequences.
+        threshold (float): Threshold used for threshold.
+    Returns:
+    -------
+        str: Computed result for make duped consensus.
+    """
+    bundled_seqs = [
+        (seq, int(header.split("|")[5]))
+        for header, seq in raw_sequences
+        if header[-1] != "."
+    ]
     return dumb_consensus_dupe(bundled_seqs, threshold, 0)
 
+
 def extend_contigs_with_flanks(contigs, flanking_reads, log_output=None, debug=0):
-    """
-    For each contig, greedily merge LEFT flanks first, then RIGHT flanks, using
-    the same merge logic as scan_extend() (nt overlap + can_merge() + extend()).
-    - Flanks are *not* globally consumed (every contig can try every flank).
-    - Within one contig's pass on a given side, a flank is merged at most once.
-    - No sorting; preserves the order of `flanking_reads`.
+    """For each contig, greedily merge LEFT flanks first, then RIGHT flanks, using.
+
+    Args:
+    ----
+        contigs (Any): Value for contigs.
+        flanking_reads (Any): Value for flanking reads.
+        log_output (Any): Value for log output.
+        debug (Any): Debug level.
+    Returns:
+    -------
+        Any: Computed result for extend contigs with flanks.
     """
     for contig in contigs:
         if contig is None:
             continue
 
         for side in ("left", "right"):
-            used_local = set()   # indices of flanks merged for THIS contig on THIS side
+            used_local = set()  # indices of flanks merged for THIS contig on THIS side
             merged_count = 0
             local_logs = []
 
@@ -168,7 +194,9 @@ def extend_contigs_with_flanks(contigs, flanking_reads, log_output=None, debug=0
                             continue
 
                     # same nt-overlap convention as scan_extend()
-                    ov = get_overlap(contig.start * 3, contig.end * 3, r.start * 3, r.end * 3, 1)
+                    ov = get_overlap(
+                        contig.start * 3, contig.end * 3, r.start * 3, r.end * 3, 1
+                    )
                     if not ov:
                         continue
 
@@ -204,10 +232,22 @@ def extend_contigs_with_flanks(contigs, flanking_reads, log_output=None, debug=0
     return contigs
 
 
+def check_covered_bad_regions(
+    nodes, consensus, min_ambiguous, max_distance, ambig_char
+):
+    """Check covered bad regions.
 
-
-
-def check_covered_bad_regions(nodes, consensus, min_ambiguous, max_distance, ambig_char):
+    Args:
+    ----
+        nodes (Any): Value for nodes.
+        consensus (Any): Value for consensus.
+        min_ambiguous (Any): Value for min ambiguous.
+        max_distance (Any): Value for max distance.
+        ambig_char (Any): Value for ambig char.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     x_indices = []
     current_group = []
     regions = []
@@ -237,9 +277,15 @@ def check_covered_bad_regions(nodes, consensus, min_ambiguous, max_distance, amb
     while merge_occured:
         merge_occured = False
         for (i, region_a), (j, region_b) in combinations(enumerate(regions), 2):
-            #gap_between = region_a[1], region_b[0]
+            # gap_between = region_a[1], region_b[0]
             aa_gap_region = floor(region_a[1] / 3), ceil(region_b[0] / 3)
-            seqs_in_gap = [(node.start, node.end) for node in nodes if get_overlap(node.start, node.end, aa_gap_region[0], aa_gap_region[1], 1)]
+            seqs_in_gap = [
+                (node.start, node.end)
+                for node in nodes
+                if get_overlap(
+                    node.start, node.end, aa_gap_region[0], aa_gap_region[1], 1
+                )
+            ]
             if seqs_in_gap:
                 all_overlap = True
                 cr_start, cr_end = seqs_in_gap[0]
@@ -264,12 +310,16 @@ def check_covered_bad_regions(nodes, consensus, min_ambiguous, max_distance, amb
 
 
 def can_merge(overlap_nt: int, a: str, b: str) -> tuple[bool, int, int]:
-    """
-    Returns (ok, distance, allowed). Distance is 0 for perfect case.
-    Rule:
-        - Perfect match allowed if overlap >= 10 nt
-        - Else if overlap > 15 nt, allow up to min(5, floor(0.125 * overlap)) mismatches
-        - Otherwise, reject
+    """Returns (ok, distance, allowed). Distance is 0 for perfect case.
+
+    Args:
+    ----
+        overlap_nt (int): int value for overlap nt.
+        a (str): str value for a.
+        b (str): str value for b.
+    Returns:
+    -------
+        tuple[bool, int, int]: True when the operation succeeds or condition is met; otherwise False.
     """
     # Case 1: perfect match with >=10 nt
     if overlap_nt >= 10 and is_same_kmer(a, b):
@@ -286,13 +336,22 @@ def can_merge(overlap_nt: int, a: str, b: str) -> tuple[bool, int, int]:
     return False
 
 
-def scan_extend(node,
-                nodes,
-                i,
-                merged,
-                log_output=None,
-                debug=0,
-                record_merges=False):
+def scan_extend(node, nodes, i, merged, log_output=None, debug=0, record_merges=False):
+    """Scan extend.
+
+    Args:
+    ----
+        node (Any): Value for node.
+        nodes (Any): Value for nodes.
+        i (Any): Index/value used in scan_extend.
+        merged (Any): Value for merged.
+        log_output (Any): Value for log output.
+        debug (Any): Debug level.
+        record_merges (Any): Value for record merges.
+    Returns:
+    -------
+        Any: Computed result for scan extend.
+    """
     merge_occured = True
     merged_count = 0
 
@@ -301,28 +360,29 @@ def scan_extend(node,
     while merge_occured:
         merge_occured = False
 
-        for j, node_b in enumerate(nodes):  # When merge occurs start again at the beginning with highest count
+        for j, node_b in enumerate(
+            nodes
+        ):  # When merge occurs start again at the beginning with highest count
             if j in merged:
                 continue
             if i == j:
                 continue
-            overlap_coords = get_overlap(node.start * 3, node.end * 3, node_b.start * 3, node_b.end * 3, 1)
-
+            overlap_coords = get_overlap(
+                node.start * 3, node.end * 3, node_b.start * 3, node_b.end * 3, 1
+            )
 
             if overlap_coords:
                 overlap_amount = overlap_coords[1] - overlap_coords[0]
 
-                kmer_a = node.nt_sequence[overlap_coords[0]:overlap_coords[1]]
-                kmer_b = node_b.nt_sequence[overlap_coords[0]:overlap_coords[1]]
+                kmer_a = node.nt_sequence[overlap_coords[0] : overlap_coords[1]]
+                kmer_b = node_b.nt_sequence[overlap_coords[0] : overlap_coords[1]]
 
                 ok_merge = can_merge(overlap_amount, kmer_a, kmer_b)
                 if not ok_merge:
                     continue
 
-
                 merged.add(j)
                 merged_count += 1
-
 
                 overlap_coord = overlap_coords[0]
                 merge_occured = True
@@ -330,7 +390,11 @@ def scan_extend(node,
 
                 nodes[j] = None
                 if record_merges and log_output is not None:
-                    tag = node.codename if getattr(node, "codename", None) else node.header
+                    tag = (
+                        node.codename
+                        if getattr(node, "codename", None)
+                        else node.header
+                    )
                     local_logs.append(
                         f"   - merged {node_b.header} into {tag} "
                         f"(overlap {overlap_amount} nt; perfect k-mer)"
@@ -346,7 +410,31 @@ def scan_extend(node,
 
     return node
 
-def _kick_contributors(contigs, protected_headers, kicked_nodes, changes_made_ref, log_output=None, debug=0, reason=""):
+
+def _kick_contributors(
+    contigs,
+    protected_headers,
+    kicked_nodes,
+    changes_made_ref,
+    log_output=None,
+    debug=0,
+    reason="",
+):
+    """Remove contributors.
+
+    Args:
+    ----
+        contigs (Any): Value for contigs.
+        protected_headers (Any): Value for protected headers.
+        kicked_nodes (Any): Value for kicked nodes.
+        changes_made_ref (Any): Value for changes made ref.
+        log_output (Any): Value for log output.
+        debug (Any): Debug level.
+        reason (Any): Value for reason.
+    Returns:
+    -------
+        None: None.
+    """
     for c in contigs:
         for h in [c.header, *c.children]:
             if h in protected_headers:
@@ -359,6 +447,15 @@ def _kick_contributors(contigs, protected_headers, kicked_nodes, changes_made_re
 
 
 def simple_assembly(nodes):
+    """Greedily merge contigs by extending high-count seed nodes.
+
+    Args:
+    ----
+        nodes (Any): Value for nodes.
+    Returns:
+    -------
+        Any: Computed result for simple assembly.
+    """
     nodes.sort(key=lambda x: x.count, reverse=True)
     merged = set()
     for i, node in enumerate(nodes):
@@ -370,19 +467,35 @@ def simple_assembly(nodes):
 
     return nodes
 
-def contigs_that_resolve(possible_contigs, nodes_out_of_region, min_overlap = 0.25):
+
+def contigs_that_resolve(possible_contigs, nodes_out_of_region, min_overlap=0.25):
+    """Select contigs that can resolve out-of-region nodes.
+
+    Args:
+    ----
+        possible_contigs (Any): Value for possible contigs.
+        nodes_out_of_region (Any): Value for nodes out of region.
+        min_overlap (Any): Value for min overlap.
+    Returns:
+    -------
+        Any: Computed result for contigs that resolve.
+    """
     contigs = []
     for contig in possible_contigs:
-         # Check if contig is longer than 200bp and immediately pass it if so
+        # Check if contig is longer than 200bp and immediately pass it if so
         if (contig.end - contig.start) * 3 > 200:
             contigs.append(contig)
             continue
         for node in nodes_out_of_region:
-            overlap_coords = get_overlap(contig.start, contig.end, node.start, node.end, 1)
+            overlap_coords = get_overlap(
+                contig.start, contig.end, node.start, node.end, 1
+            )
             if overlap_coords is None:
                 continue
 
-            percent = (overlap_coords[1] - overlap_coords[0]) / min(contig.end - contig.start, node.end - node.start)
+            percent = (overlap_coords[1] - overlap_coords[0]) / min(
+                contig.end - contig.start, node.end - node.start
+            )
             if percent < min_overlap:
                 continue
 
@@ -397,23 +510,60 @@ def contigs_that_resolve(possible_contigs, nodes_out_of_region, min_overlap = 0.
     return contigs
 
 
-def get_regions(seqeunces, nodes, threshold, no_dupes, minimum_ambig, return_regions, minimum_distance=15, ambig_char='X'):
+def get_regions(
+    seqeunces,
+    nodes,
+    threshold,
+    no_dupes,
+    minimum_ambig,
+    return_regions,
+    minimum_distance=15,
+    ambig_char="X",
+):
+    """Return regions.
+
+    Args:
+    ----
+        seqeunces (Any): Value for seqeunces.
+        nodes (Any): Value for nodes.
+        threshold (Any): Threshold used for threshold.
+        no_dupes (Any): Boolean flag controlling whether to dupes.
+        minimum_ambig (Any): Value for minimum ambig.
+        return_regions (Any): Value for return regions.
+        minimum_distance (Any): Value for minimum distance.
+        ambig_char (Any): Value for ambig char.
+    Returns:
+    -------
+        Any: Computed result for get regions.
+    """
     sequences = [x[1] for x in seqeunces]
     if no_dupes:
         consensus_seq = dumb_consensus(sequences, threshold, 0)
     else:
-        consensus_seq = make_duped_consensus(
-            seqeunces, threshold
-        )
+        consensus_seq = make_duped_consensus(seqeunces, threshold)
 
     consensus_seq = convert_consensus(sequences, consensus_seq)
     if return_regions:
-        return check_covered_bad_regions(nodes, consensus_seq, minimum_ambig, minimum_distance, ambig_char)
+        return check_covered_bad_regions(
+            nodes, consensus_seq, minimum_ambig, minimum_distance, ambig_char
+        )
     else:
         rstart, rend = find_index_pair(consensus_seq, "X")
         return consensus_seq[rstart:rend].find("X") != -1
 
+
 def del_cols(sequence, columns, nt=False):
+    """Remove selected AA columns or NT codons from a sequence.
+
+    Args:
+    ----
+        sequence (Any): Value for sequence.
+        columns (Any): Value for columns.
+        nt (Any): Value for nt.
+    Returns:
+    -------
+        Any: Computed result for del cols.
+    """
     if nt:
         return join_triplets_with_exclusions(sequence, set(), columns)
 
@@ -440,7 +590,24 @@ def get_score_difference(score_a: float, score_b: float) -> float:
     return max(score_a, score_b) / min(score_a, score_b)
 
 
-def get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, log_output, debug):
+def get_score(
+    contigs, flex_consensus, nodes, max_score, contig_depth_reward, log_output, debug
+):
+    """Return score.
+
+    Args:
+    ----
+        contigs (Any): Value for contigs.
+        flex_consensus (Any): Value for flex consensus.
+        nodes (Any): Value for nodes.
+        max_score (Any): Value for max score.
+        contig_depth_reward (Any): Value for contig depth reward.
+        log_output (Any): Value for log output.
+        debug (Any): Debug level.
+    Returns:
+    -------
+        Any: Computed result for get score.
+    """
     with_identity = []
     for node in contigs:
         matches = 0
@@ -449,10 +616,12 @@ def get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, lo
 
         score = matches * (1 + (len(node.children) * contig_depth_reward))
 
-        length = (node.end - node.start)
+        length = node.end - node.start
         children = node.get_children()
         if debug:
-            log_output.append(f"{node.codename} with ({len(children)}: {', '.join(children)})\nhas a score of {score} over {length} AA\n{node.nt_sequence}\n")
+            log_output.append(
+                f"{node.codename} with ({len(children)}: {', '.join(children)})\nhas a score of {score} over {length} AA\n{node.nt_sequence}\n"
+            )
 
         consists_of = []
         if debug > 1:
@@ -470,22 +639,56 @@ def get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, lo
 
     return with_identity
 
-def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, resolve_consensus, region_min_ambig, debug):
+
+def do_gene(
+    gene,
+    aa_input,
+    nt_input,
+    aa_output,
+    nt_output,
+    no_dupes,
+    compress,
+    resolve_consensus,
+    region_min_ambig,
+    debug,
+):
     # --- Tunables / constants (kept same as existing defaults) ---
+    """Run gene.
+
+    Args:
+    ----
+        gene (Any): Gene identifier.
+        aa_input (Any): Value for aa input.
+        nt_input (Any): Value for nt input.
+        aa_output (Any): Value for aa output.
+        nt_output (Any): Value for nt output.
+        no_dupes (Any): Boolean flag controlling whether to dupes.
+        compress (Any): Whether to gzip-compress output files.
+        resolve_consensus (Any): Value for resolve consensus.
+        region_min_ambig (Any): Value for region min ambig.
+        debug (Any): Debug level.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     kicks = 0
-    max_score = 8                  # scoring cap per column
-    min_children = 4               # minimum children for a contig to be considered
-    contig_depth_reward = 0.001    # score bonus per child
-    tie_breaker_percent = 1.10     # 1.15x window for tiebreak decisions :contentReference[oaicite:2]{index=2}
-    min_contig_bp = 100            # minimum contig length in bp
-    tiebreak_min_score = 150   # Only keep best-set contigs if the top post-tiebreak score >= this
-    contig_read_overlap = 0.1      # min contig/read overlap to judge a read
-    min_ambig_overlap_chars = 10   # min overlap chars into ambiguous regions
-    region_overlap = 0.15          # min overlap percent into ambiguous regions
+    max_score = 8  # scoring cap per column
+    min_children = 4  # minimum children for a contig to be considered
+    contig_depth_reward = 0.001  # score bonus per child
+    tie_breaker_percent = 1.10  # 1.15x window for tiebreak decisions :contentReference[oaicite:2]{index=2}
+    min_contig_bp = 100  # minimum contig length in bp
+    tiebreak_min_score = (
+        150  # Only keep best-set contigs if the top post-tiebreak score >= this
+    )
+    contig_read_overlap = 0.1  # min contig/read overlap to judge a read
+    min_ambig_overlap_chars = 10  # min overlap chars into ambiguous regions
+    region_overlap = 0.15  # min overlap percent into ambiguous regions
 
     # --- State / outputs ---
     kicked_nodes = set()
-    protected_headers = set()  # anything added here will never be kicked later (throughout recursion)
+    protected_headers = (
+        set()
+    )  # anything added here will never be kicked later (throughout recursion)
     unresolved = []
     log_output = []
 
@@ -495,7 +698,9 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
     raw_nodes = list(parse_fasta(path.join(nt_input, nt_gene)))
 
     # --- Early exit if no ambiguous region in consensus ---
-    gene_has_mismatch = get_regions(raw_nodes, None, resolve_consensus, no_dupes, region_min_ambig, False)
+    gene_has_mismatch = get_regions(
+        raw_nodes, None, resolve_consensus, no_dupes, region_min_ambig, False
+    )
     if not gene_has_mismatch:
         write_fasta(path.join(aa_output, gene), parse_fasta(aa_gene), compress)
         write_fasta(path.join(nt_output, nt_gene), raw_nodes, compress)
@@ -506,7 +711,9 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
 
     # --- Build NODEs map (header->NODE) ---
     nodes = {
-        header: NODE(header, "", int(header.split("|")[5]), sequence, None, None, [], None, False)
+        header: NODE(
+            header, "", int(header.split("|")[5]), sequence, None, None, [], None, False
+        )
         for header, sequence in raw_nodes
     }
 
@@ -529,7 +736,14 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
 
     # --- Recursive ambiguous-region resolution ---
     recursion_limit = 5
-    regions, consensus_seq = get_regions([(i.header, i.nt_sequence) for i in nodes], nodes, resolve_consensus, no_dupes, region_min_ambig, True)
+    regions, consensus_seq = get_regions(
+        [(i.header, i.nt_sequence) for i in nodes],
+        nodes,
+        resolve_consensus,
+        no_dupes,
+        region_min_ambig,
+        True,
+    )
     changes_made = True
     had_region = False
 
@@ -549,33 +763,44 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
             for node in nodes:
                 coords = get_overlap(node.start * 3, node.end * 3, start, end, 1)
                 overlap_amount = 0 if coords is None else coords[1] - coords[0]
-                percent = 0 if coords is None else overlap_amount / ((node.end - node.start) * 3)
-                if percent < region_overlap and overlap_amount < min_ambig_overlap_chars:
+                percent = (
+                    0
+                    if coords is None
+                    else overlap_amount / ((node.end - node.start) * 3)
+                )
+                if (
+                    percent < region_overlap
+                    and overlap_amount < min_ambig_overlap_chars
+                ):
                     nodes_out_of_region.append(node)
                 else:
                     nodes_in_region.append(node)
 
-
             # Try to assemble contigs inside the region
             merged_nodes = simple_assembly(copy.deepcopy(nodes_in_region))
-            possible_contigs = [
-                node for node in merged_nodes if node.is_contig
-            ]
+            possible_contigs = [node for node in merged_nodes if node.is_contig]
 
             # Keep only contigs that can help resolve (overlap outside region)
             contigs = contigs_that_resolve(possible_contigs, nodes_out_of_region)
             for i, node in enumerate(contigs):
                 node.codename = f"Contig{i}"
 
-
             # If we couldn’t resolve this region at all: mass-kick UNLESS protected
             # >>> NEW: extend kept contigs into the flanks BEFORE scoring <<<
-            contigs = extend_contigs_with_flanks(contigs, nodes_out_of_region, log_output=log_output, debug=debug)
+            contigs = extend_contigs_with_flanks(
+                contigs, nodes_out_of_region, log_output=log_output, debug=debug
+            )
             # Candidate contigs that actually look like contigs
             contigs = [
-                contig for contig in contigs
-                if (len(contig.children) >= min_children and
-                    (len(contig.nt_sequence) - contig.nt_sequence.count("-") >= min_contig_bp))
+                contig
+                for contig in contigs
+                if (
+                    len(contig.children) >= min_children
+                    and (
+                        len(contig.nt_sequence) - contig.nt_sequence.count("-")
+                        >= min_contig_bp
+                    )
+                )
             ]
 
             if not contigs:
@@ -583,24 +808,36 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                 for read in nodes_in_region:
                     if read.header in protected_headers:
                         if debug:
-                            log_output.append(f"Skipped kick of >{read.header} (protected; no-contig resolution)")
+                            log_output.append(
+                                f"Skipped kick of >{read.header} (protected; no-contig resolution)"
+                            )
                         continue
                     kicked_nodes.add(read.header)
                     if debug:
-                        log_output.append(f"Kicked >{read.header} due to no contig resolution in gene\n")
+                        log_output.append(
+                            f"Kicked >{read.header} due to no contig resolution in gene\n"
+                        )
                         if debug > 1:
                             log_output.append(f"{read.nt_sequence}\n")
                 continue
 
             # Score contigs (tie-aware: only apply floor if there’s a real tie)
-            with_identity = get_score(contigs, flex_consensus, nodes, max_score, contig_depth_reward, log_output, debug)  # :contentReference[oaicite:2]{index=2}
+            with_identity = get_score(
+                contigs,
+                flex_consensus,
+                nodes,
+                max_score,
+                contig_depth_reward,
+                log_output,
+                debug,
+            )  # :contentReference[oaicite:2]{index=2}
             with_identity.sort(key=lambda x: x[1], reverse=True)
             best_contig, best_score, _ = with_identity[0]
 
-
             # 1) Build the tie cohort by PERCENT ONLY (no floor yet)
             tiebreak_cohort = [
-                (contig, score, meta) for (contig, score, meta) in with_identity
+                (contig, score, meta)
+                for (contig, score, meta) in with_identity
                 if get_score_difference(best_score, score) < tie_breaker_percent
             ]
 
@@ -610,7 +847,7 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                 # (A) Kick anything outside the tie window immediately
                 inside_headers = {c.header for (c, _, _) in tiebreak_cohort}
                 outside_headers = set()
-                for (contig, _, _) in with_identity:
+                for contig, _, _ in with_identity:
                     if contig.header not in inside_headers:
                         outside_headers.add(contig.header)
                         outside_headers.update(contig.children)
@@ -625,7 +862,11 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                             )
 
                 # (B) Apply the FLOOR within the tied cohort
-                best_set = [contig for (contig, score, _) in tiebreak_cohort if score >= tiebreak_min_score]
+                best_set = [
+                    contig
+                    for (contig, score, _) in tiebreak_cohort
+                    if score >= tiebreak_min_score
+                ]
 
                 if not best_set:
                     # Best < floor ⇒ everyone < floor → nuke all contig contributors for this region
@@ -659,7 +900,9 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
 
                 # Log the losers that failed the floor individually
                 losers = [
-                    (contig, score) for (contig, score, _) in tiebreak_cohort if score < tiebreak_min_score
+                    (contig, score)
+                    for (contig, score, _) in tiebreak_cohort
+                    if score < tiebreak_min_score
                 ]
                 if debug and losers:
                     log_output.append(
@@ -680,14 +923,18 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                         changes_made_box,
                         log_output=log_output,
                         debug=debug,
-                        reason=f"failed tiebreak floor < {tiebreak_min_score}"
+                        reason=f"failed tiebreak floor < {tiebreak_min_score}",
                     )
                     changes_made = changes_made_box[0]
                 # Choose representative = highest-scoring among winners
                 best_headers = {c.header for c in best_set}
                 best_contig = max(
-                    ((c, s) for (c, s, _) in tiebreak_cohort if c.header in best_headers),
-                    key=lambda x: x[1]
+                    (
+                        (c, s)
+                        for (c, s, _) in tiebreak_cohort
+                        if c.header in best_headers
+                    ),
+                    key=lambda x: x[1],
                 )[0]
 
             else:
@@ -707,36 +954,47 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                         changes_made_box,
                         log_output=log_output,
                         debug=debug,
-                        reason="non-winning contig (no-tie)"
+                        reason="non-winning contig (no-tie)",
                     )
                     changes_made = changes_made_box[0]
 
-
-
-
             if debug:
-                log_output.append(f"\nBest contig: {best_contig.codename}\n\nComparing against reads")
+                log_output.append(
+                    f"\nBest contig: {best_contig.codename}\n\nComparing against reads"
+                )
 
             # Compare reads in-region against the chosen best contig
             for i, read in enumerate(nodes_in_region):
                 # Never kick protected reads (e.g., best-set contributors)
                 if read.header in protected_headers:
                     if debug > 1:
-                        log_output.append(f"Kept >{read.header} (protected from distance-kick)")
+                        log_output.append(
+                            f"Kept >{read.header} (protected from distance-kick)"
+                        )
                     continue
 
                 # Compute overlap coords safely before use (avoids NameError) :contentReference[oaicite:4]{index=4}
-                overlap_coords = get_overlap(best_contig.start * 3, best_contig.end * 3, read.start * 3, read.end * 3, 1)
+                overlap_coords = get_overlap(
+                    best_contig.start * 3,
+                    best_contig.end * 3,
+                    read.start * 3,
+                    read.end * 3,
+                    1,
+                )
                 if overlap_coords is None:
                     continue
 
                 overlap_amount = overlap_coords[1] - overlap_coords[0]
-                overlap_percent = overlap_amount / (min(best_contig.end - best_contig.start, read.end - read.start) * 3)
+                overlap_percent = overlap_amount / (
+                    min(best_contig.end - best_contig.start, read.end - read.start) * 3
+                )
                 if overlap_percent < contig_read_overlap:
                     continue
 
-                kmer_node = read.nt_sequence[overlap_coords[0]:overlap_coords[1]]
-                kmer_best = best_contig.nt_sequence[overlap_coords[0]:overlap_coords[1]]
+                kmer_node = read.nt_sequence[overlap_coords[0] : overlap_coords[1]]
+                kmer_best = best_contig.nt_sequence[
+                    overlap_coords[0] : overlap_coords[1]
+                ]
                 distance = constrained_distance(kmer_node, kmer_best)
 
                 allowed = 2 if overlap_amount > 15 else 0
@@ -751,7 +1009,9 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
                 # Kick only if not protected
                 if read.header in protected_headers:
                     if debug:
-                        log_output.append(f"Skipped kick of >{read.header} (protected; would have kicked on distance)")
+                        log_output.append(
+                            f"Skipped kick of >{read.header} (protected; would have kicked on distance)"
+                        )
                 else:
                     changes_made = True
                     kicked_nodes.add(read.header)
@@ -768,7 +1028,14 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
         if not nodes:
             regions = [(None, None)]
             break
-        regions, consensus_seq = get_regions([(i.header, i.nt_sequence) for i in nodes], nodes, resolve_consensus, no_dupes, region_min_ambig, True)
+        regions, consensus_seq = get_regions(
+            [(i.header, i.nt_sequence) for i in nodes],
+            nodes,
+            resolve_consensus,
+            no_dupes,
+            region_min_ambig,
+            True,
+        )
 
     if regions[0][0] is not None:
         unresolved.append(f"Unresolved region in {gene} - {regions}")
@@ -794,8 +1061,17 @@ def do_gene(gene, aa_input, nt_input, aa_output, nt_output, no_dupes, compress, 
     return log_output, had_region, kicks, unresolved
 
 
-
 def main(args, sub_dir):
+    """Run the reads resolve entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+        sub_dir (Any): Directory containing sub.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     timer = TimeKeeper(KeeperMode.DIRECT)
 
     folder = args.INPUT
@@ -822,22 +1098,30 @@ def main(args, sub_dir):
         makedirs(str(aa_output), exist_ok=True)
         makedirs(str(nt_output), exist_ok=True)
 
-
-
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 
-    arguments = [(gene, aa_input, nt_input, aa_output, nt_output, not args.use_dupes, args.compress, args.resolve_consensus, args.resolve_minimum_ambig, args.debug) for gene in genes]
+    arguments = [
+        (
+            gene,
+            aa_input,
+            nt_input,
+            aa_output,
+            nt_output,
+            not args.use_dupes,
+            args.compress,
+            args.resolve_consensus,
+            args.resolve_minimum_ambig,
+            args.debug,
+        )
+        for gene in genes
+    ]
     if args.processes > 1:
         with Pool(args.processes) as pool:
             results = pool.starmap(do_gene, arguments)
     else:
         results = []
         for arg in arguments:
-            results.append(
-                do_gene(
-                    *arg
-                )
-            )
+            results.append(do_gene(*arg))
 
     log_final = []
     ambig_count = 0
@@ -850,15 +1134,18 @@ def main(args, sub_dir):
         if len(log) > 1:
             log_final.extend(log)
 
-    printv(f"{folder}: {ambig_count} ambiguous loci found. Kicked {total_kicks} sequences total. {len(total_unresolved)} unresolved ambiguous", args.verbose)
+    printv(
+        f"{folder}: {ambig_count} ambiguous loci found. Kicked {total_kicks} sequences total. {len(total_unresolved)} unresolved ambiguous",
+        args.verbose,
+    )
 
     if args.debug:
         with open(output_folder.joinpath("resolve.log"), "w") as log_file:
             for line in log_final:
-                log_file.write(line+"\n")
+                log_file.write(line + "\n")
         with open(output_folder.joinpath("unresolved.log"), "w") as log_file:
             for line in total_unresolved:
-                log_file.write(line+"\n")
+                log_file.write(line + "\n")
 
     printv(f"Done! Took {timer.differential():.2f} seconds", args.verbose)
 

@@ -6,10 +6,10 @@ from ..utils.parsers import parse_fasta, write_fasta
 
 
 def align(
-        sequences: list[tuple[str, str]],
-        aligner_threads: int,
-        tmpdir: str,
-    ):
+    sequences: list[tuple[str, str]],
+    aligner_threads: int,
+    tmpdir: str,
+):
     """Aligns sequences using clustalo.
     This function takes a list of sequences and performs
     multiple sequence alignment using the clustalo algorithm. The aligned sequences
@@ -39,7 +39,7 @@ def align(
             result_file,
             f"--thread={aligner_threads}",
             "--full",
-            "--force"
+            "--force",
         ]
 
         # Run alignment

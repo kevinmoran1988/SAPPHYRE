@@ -2,6 +2,7 @@
 
 PyLint 9.81/10
 """
+
 from __future__ import annotations
 
 from collections import Counter, defaultdict
@@ -31,11 +32,30 @@ FASTA_EXTENSIONS = {"fa", "gz", "fq", "fastq", "fasta"}
 
 
 def _write_lines(out_path: str, lines: list[str]) -> None:
+    """Write lines.
+
+    Args:
+    ----
+        out_path (str): Path to output file.
+        lines (list[str]): list[str] value for lines.
+    Returns:
+    -------
+        None: None.
+    """
     with open(out_path, "w") as handle:
         handle.writelines(lines)
 
 
 def _sorted_gene_inputs(aa_path: str) -> list[str]:
+    """Return gene input filenames sorted by descending file size.
+
+    Args:
+    ----
+        aa_path (str): Path to amino-acid FASTA data.
+    Returns:
+    -------
+        list[str]: Computed result for  sorted gene inputs.
+    """
     file_inputs = []
     with os.scandir(aa_path) as entries:
         for entry in entries:
@@ -50,6 +70,15 @@ def _sorted_gene_inputs(aa_path: str) -> list[str]:
 
 
 def _blosum_mode_threshold(strictness: str) -> int:
+    """Translate BLOSUM strictness mode to a score threshold.
+
+    Args:
+    ----
+        strictness (str): str value for strictness.
+    Returns:
+    -------
+        int: Computed result for  blosum mode threshold.
+    """
     if strictness == "lax":
         return -1
     if strictness == "strict":
@@ -58,7 +87,17 @@ def _blosum_mode_threshold(strictness: str) -> int:
 
 
 def _extract_node_id(header: str) -> str:
+    """Extract the numeric node identifier from a FASTA header.
+
+    Args:
+    ----
+        header (str): str value for header.
+    Returns:
+    -------
+        str: Computed result for  extract node id.
+    """
     return header.split("|")[3].replace("NODE_", "")
+
 
 def align_col_removal(raw_fed_sequences: list, positions_to_keep: list) -> list:
     """Iterates over each sequence and deletes columns
@@ -139,7 +178,9 @@ def folder_check(output_target_path: str) -> None:
     makedirs(output_nt_path, exist_ok=True)
 
 
-def parse_fasta_file(fasta_path: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+def parse_fasta_file(
+    fasta_path: str,
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Parses fasta file into header and sequences.
 
     Args:
@@ -462,7 +503,10 @@ def do_cull(
 
         if pass_all:
             # 40% of matches are blosum matches
-            if blosum_max_percent != -1 and blosum_matches / match_i > blosum_max_percent:
+            if (
+                blosum_max_percent != -1
+                and blosum_matches / match_i > blosum_max_percent
+            ):
                 continue
             cull_start = i + skip_first
 
@@ -537,7 +581,10 @@ def do_cull(
                     checks -= 1
 
             if pass_all:
-                if blosum_max_percent != -1 and blosum_matches / match_i > blosum_max_percent:
+                if (
+                    blosum_max_percent != -1
+                    and blosum_matches / match_i > blosum_max_percent
+                ):
                     continue
                 cull_end = i - skip_last + 1  # Inclusive
                 break
@@ -586,15 +633,23 @@ def process_refs(
                 character_at_each_pos[i].append(char)
 
     for i, chars in list(character_at_each_pos.items()):
-        gap_present = (chars.count("-") + chars.count("#")) / len(chars) # Inlusive of leading and trailing gaps
-        data_present = 1 - (chars.count("-") / (len(chars)-chars.count("#"))) if (len(chars)-chars.count("#")) > 0 else 0 # Exclusive of leading and trailing gaps
+        gap_present = (chars.count("-") + chars.count("#")) / len(
+            chars
+        )  # Inlusive of leading and trailing gaps
+        data_present = (
+            1 - (chars.count("-") / (len(chars) - chars.count("#")))
+            if (len(chars) - chars.count("#")) > 0
+            else 0
+        )  # Exclusive of leading and trailing gaps
         all_dashes_by_index[i] = gap_present >= 0.85
         gap_present_threshold[i] = data_present >= gap_threshold
         if data_present < column_cull_percent:
             column_cull.add(i * 3)
 
         # Include all blosum subsitutions for each character in the column
-        blosum_chars = {blosum_sub for char in chars for blosum_sub in mat.get(char, {}).keys()}
+        blosum_chars = {
+            blosum_sub for char in chars for blosum_sub in mat.get(char, {}).keys()
+        }
         chars = set(chars)
         character_at_each_pos[i] = chars.union(blosum_chars)
         blosum_at_each_pos[i] = blosum_chars - chars
@@ -611,6 +666,17 @@ def process_refs(
 def column_cull_seqs(
     this_seqs: list[tuple], column_cull: set, minimum_bp: int
 ) -> tuple[list[tuple], list[str], set]:
+    """Cull weak columns and kick sequences that fall below minimum bp.
+
+    Args:
+    ----
+        this_seqs (list[tuple]): list[tuple] value for this seqs.
+        column_cull (set): set value for column cull.
+        minimum_bp (int): Minimum number of non-gap bases/residues required.
+    Returns:
+    -------
+        tuple[list[tuple], list[str], set]: Tuple containing computed output values.
+    """
     aa_out = []
     kicks = []
 
@@ -658,6 +724,22 @@ def cull_codons(
     character_at_each_pos: dict,
     gap_present_threshold: dict,
 ):
+    """Cull codons.
+
+    Args:
+    ----
+        out_line (str): str value for out line.
+        cull_start (int): int value for cull start.
+        cull_end (int): int value for cull end.
+        amt_matches (int): int value for amt matches.
+        mismatches (int): int value for mismatches.
+        all_dashes_by_index (dict): dict value for all dashes by index.
+        character_at_each_pos (dict): dict value for character at each pos.
+        gap_present_threshold (dict): Threshold used for gap present threshold.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     positions_to_trim = set()
     codons = []
     # Save index of all codons
@@ -737,8 +819,8 @@ def cull_codons(
         # If the difference between the amount of data columns in the candidate and
         # the reference is less than 55%, cull the remainder side
         if (
-            left_highest_consecutive < 30 and
-            get_data_difference(
+            left_highest_consecutive < 30
+            and get_data_difference(
                 left_of_trim_data_columns,
                 left_side_ref_data_columns,
             )
@@ -749,8 +831,8 @@ def cull_codons(
                 out_line[x] = "-"
 
         if (
-            right_highest_consecutive < 30 and
-            get_data_difference(
+            right_highest_consecutive < 30
+            and get_data_difference(
                 right_of_trim_data_columns,
                 right_side_ref_data_columns,
             )
@@ -971,17 +1053,26 @@ def align_to_aa_order(nt_out, aa_content):
             yield header, nt_out_map[header]
 
 
-
 def do_cluster(ids, ref_coords, id_chomp_distance=100):
+    """Run cluster.
+
+    Args:
+    ----
+        ids (Any): Value for ids.
+        ref_coords (Any): Value for ref coords.
+        id_chomp_distance (Any): Value for id chomp distance.
+    Returns:
+    -------
+        Any: Computed result for do cluster.
+    """
     clusters = []
-    ids.sort(key = lambda x: x[0])
+    ids.sort(key=lambda x: x[0])
     grouped_ids = defaultdict(list)
     for i, (child_index, seq_coords, start, end) in enumerate(ids):
         id = int(child_index.split("&&")[0].split("_")[0])
         grouped_ids[id].append((i, child_index, seq_coords, start, end))
 
     ids_ascending = sorted(grouped_ids.keys())
-
 
     req_seq_coverage = 0.5
 
@@ -990,7 +1081,10 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
     for id in ids_ascending:
         seq_list = grouped_ids[id]
         if not current_cluster:
-            current_cluster = [(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i) for i, _, seq_coords, _, _ in seq_list]
+            current_cluster = [
+                (id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i)
+                for i, _, seq_coords, _, _ in seq_list
+            ]
             current_index = id
             current_seqs = seq_list
             current_direction = "bi"
@@ -1016,7 +1110,11 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
                                 else:
                                     this_direction = "reverse"
 
-                        if current_direction == "bi" or this_direction == "bi" or this_direction == current_direction:
+                        if (
+                            current_direction == "bi"
+                            or this_direction == "bi"
+                            or this_direction == current_direction
+                        ):
                             passing_direction = this_direction
                             passed = True
                             break
@@ -1024,7 +1122,16 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
                         break
 
             if passed:
-                current_cluster.extend([(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i) for i, _, seq_coords, _, _ in seq_list])
+                current_cluster.extend(
+                    [
+                        (
+                            id,
+                            len(seq_coords.intersection(ref_coords)) / len(ref_coords),
+                            i,
+                        )
+                        for i, _, seq_coords, _, _ in seq_list
+                    ]
+                )
                 current_index = id
                 current_seqs = seq_list
                 if passing_direction != "bi":
@@ -1036,7 +1143,10 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
                     if current_cluster[0][1] > req_seq_coverage:
                         clusters.append((current_cluster[0][0], current_cluster[0][0]))
 
-                current_cluster = [(id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i) for i, _, seq_coords, _, _ in seq_list]
+                current_cluster = [
+                    (id, len(seq_coords.intersection(ref_coords)) / len(ref_coords), i)
+                    for i, _, seq_coords, _, _ in seq_list
+                ]
                 current_index = id
                 current_seqs = seq_list
                 current_direction = "bi"
@@ -1053,11 +1163,15 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
 
 
 def cull_reference_outliers(reference_records: list, debug: int) -> list:
-    """
-    Removes reference sequences which have an unusually large mean
-    blosum distance. Finds the constrained blosum distance between
-    each reference pull any reference with a mean 1.5x higher than
-    the group mean. Returns the remaining references in a list.
+    """Removes reference sequences which have an unusually large mean.
+
+    Args:
+    ----
+        reference_records (list): list value for reference records.
+        debug (int): Debug level.
+    Returns:
+    -------
+        list: Tuple containing computed output values.
     """
     needs_to_check = True
     filtered = []
@@ -1067,11 +1181,14 @@ def cull_reference_outliers(reference_records: list, debug: int) -> list:
         needs_to_check = False
         distances_by_index = defaultdict(list)
         all_distances = []
-        indices = {i:find_index_pair(reference_records[i][1], '-') for i in range(len(reference_records))}
+        indices = {
+            i: find_index_pair(reference_records[i][1], "-")
+            for i in range(len(reference_records))
+        }
         # generate reference distances
         for i, ref1 in enumerate(reference_records[:-1]):
             start1, stop1 = indices[i]
-            for j, ref2 in enumerate(reference_records[i+1:],i+1):
+            for j, ref2 in enumerate(reference_records[i + 1 :], i + 1):
                 start2, stop2 = indices[j]
                 start = max(start1, start2)
                 stop = min(stop1, stop2)
@@ -1102,25 +1219,72 @@ def cull_reference_outliers(reference_records: list, debug: int) -> list:
         # if a record's mean is too high, cull it
         for index, distances in distances_by_index.items():
             this_median = median(distances)
-            if this_median > allowable:# or mean > 1:
+            if this_median > allowable:  # or mean > 1:
                 distances_by_index[index] = None
-                filtered.append( (reference_records[index], this_median, "kicked") )
+                filtered.append((reference_records[index], this_median, "kicked"))
                 needs_to_check = True
 
             if debug == 2:
-                filtered.append( (reference_records[index], this_median, "") )
-        reference_records = [reference_records[i] for i in range(len(reference_records)) if distances_by_index[i] is not None]
-            # else:
-            #     distances_by_index[index] = mean
-# get all remaining records
-    output = [reference_records[i] for i in range(len(reference_records)) if distances_by_index[i] is not None]
+                filtered.append((reference_records[index], this_median, ""))
+        reference_records = [
+            reference_records[i]
+            for i in range(len(reference_records))
+            if distances_by_index[i] is not None
+        ]
+        # else:
+        #     distances_by_index[index] = mean
+    # get all remaining records
+    output = [
+        reference_records[i]
+        for i in range(len(reference_records))
+        if distances_by_index[i] is not None
+    ]
 
     return output, filtered, total_median, allowable, iqr
 
 
 class Flexcull:
-    def __init__(self, aa_path, nt_path, output_path, amt_matches, debug, bp, verbose, compress, gap_threshold, mismatches,
-                 column_cull_percent, filtered_mat, is_genome, keep_codons, blosum_max_percent) -> None:
+    def __init__(
+        self,
+        aa_path,
+        nt_path,
+        output_path,
+        amt_matches,
+        debug,
+        bp,
+        verbose,
+        compress,
+        gap_threshold,
+        mismatches,
+        column_cull_percent,
+        filtered_mat,
+        is_genome,
+        keep_codons,
+        blosum_max_percent,
+    ) -> None:
+        """Initialize a Flexcull instance.
+
+        Args:
+        ----
+            aa_path (Any): Path to amino-acid FASTA data.
+            nt_path (Any): Path to nucleotide FASTA data.
+            output_path (Any): Output path.
+            amt_matches (Any): Value for amt matches.
+            debug (Any): Debug level.
+            bp (Any): Value for bp.
+            verbose (Any): Verbosity level.
+            compress (Any): Whether to gzip-compress output files.
+            gap_threshold (Any): Threshold used for gap threshold.
+            mismatches (Any): Value for mismatches.
+            column_cull_percent (Any): Fraction/ratio used for column cull percent.
+            filtered_mat (Any): Value for filtered mat.
+            is_genome (Any): Boolean flag controlling whether to genome.
+            keep_codons (Any): Boolean flag controlling whether to codons.
+            blosum_max_percent (Any): Fraction/ratio used for blosum max percent.
+        Returns:
+        -------
+            None: None.
+        """
         self.aa_input = aa_path
         self.nt_input = nt_path
         self.output = output_path
@@ -1141,6 +1305,15 @@ class Flexcull:
         self.results_queue = None
 
     def do_threaded(self, index):
+        """Run threaded.
+
+        Args:
+        ----
+            index (Any): Worker index used for tracking progress.
+        Returns:
+        -------
+            Any: Computed result for do threaded.
+        """
         while True:
             queue_item = self.jobs_queue.get()
             if queue_item is None:
@@ -1150,7 +1323,16 @@ class Flexcull:
         return index
 
     def do_gene(self, aa_file, is_ncg) -> None:
-        """FlexCull main function. Culls input aa and nt using specified amount of matches."""
+        """FlexCull main function. Culls input aa and nt using specified amount of matches.
+
+        Args:
+        ----
+            aa_file (Any): File path for aa.
+            is_ncg (Any): Boolean flag controlling whether to ncg.
+        Returns:
+        -------
+            None: None.
+        """
         gene_path = path.join(self.aa_input, aa_file)
         this_gene = aa_file.split(".")[0]
 
@@ -1195,7 +1377,11 @@ class Flexcull:
             ids = []
             for header, raw_sequence in candidates:
                 start, end = find_index_pair(raw_sequence, "-")
-                data_cols = {i for i, let in enumerate(raw_sequence[start:end], start) if let != "-"}
+                data_cols = {
+                    i
+                    for i, let in enumerate(raw_sequence[start:end], start)
+                    if let != "-"
+                }
                 ids.append((_extract_node_id(header), data_cols, start, end))
 
             ref_coords = set()
@@ -1207,13 +1393,12 @@ class Flexcull:
 
             clusters = do_cluster(ids, ref_coords)
             if clusters:
-                cluster_sets = [set(range(start, end+1)) for start, end in clusters]
+                cluster_sets = [set(range(start, end + 1)) for start, end in clusters]
                 flattened_set = set.union(*cluster_sets)
 
         for header, raw_sequence in candidates:
             sequence = list(raw_sequence)
             node_id = _extract_node_id(header)
-
 
             kick = False
             data_removed = 0
@@ -1277,17 +1462,24 @@ class Flexcull:
                         positions_to_trim,
                     )
 
-                    this_seqs.append((header, out_line, *find_index_pair(out_line, "-")))
+                    this_seqs.append(
+                        (header, out_line, *find_index_pair(out_line, "-"))
+                    )
 
                     # Log removed data
                     if self.debug:
-                        rescued = " - Rescued" if node_id in flattened_set and bp_after_cull < self.bp else ""
+                        rescued = (
+                            " - Rescued"
+                            if node_id in flattened_set and bp_after_cull < self.bp
+                            else ""
+                        )
                         removed_section = sequence[:cull_start] + sequence[cull_end:]
                         data_removed = len(removed_section) - removed_section.count("-")
                         log.append(
                             this_gene
                             + ","
-                            + header + rescued
+                            + header
+                            + rescued
                             + ","
                             + str(cull_start)
                             + ","
@@ -1313,7 +1505,9 @@ class Flexcull:
                 follow_through[header] = True, 0, 0, []
 
                 if self.debug:
-                    log.append(this_gene + "," + header + ",Kicked,Zero Data After Cull,0,\n")
+                    log.append(
+                        this_gene + "," + header + ",Kicked,Zero Data After Cull,0,\n"
+                    )
 
         # If sequences still present after cull
         if this_seqs:
@@ -1325,7 +1519,9 @@ class Flexcull:
                 follow_through[header] = True, 0, 0, []
 
             # Remove empty columns from refs and candidates
-            aa_out, aa_positions_to_keep = delete_empty_columns(aa_out + this_seqs, False)
+            aa_out, aa_positions_to_keep = delete_empty_columns(
+                aa_out + this_seqs, False
+            )
             if len(aa_out) == len(references):
                 return log, culled_references, codon_log  # Only refs
 
@@ -1379,7 +1575,9 @@ class Flexcull:
                 nt_out_path = path.join(self.output, "nt", nt_file_name.rstrip(".gz"))
                 nt_out = references.copy()
                 for header, sequence in candidates:
-                    kick, cull_start, cull_end, positions_to_trim = follow_through[header]
+                    kick, cull_start, cull_end, positions_to_trim = follow_through[
+                        header
+                    ]
 
                     if not kick:
                         cull_start_adjusted = cull_start * 3
@@ -1428,15 +1626,25 @@ class Flexcull:
 
 
 def main(args, is_genome):
+    """Run the flexcull entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+        is_genome (Any): Boolean flag controlling whether to genome.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     folder = args.INPUT
     folder_time = TimeKeeper(KeeperMode.DIRECT)
     printv(f"Processing: {folder}", args.verbose, 0)
-    
+
     orthoset = args.orthoset
     orthosets_dir = args.orthoset_input
-    
+
     orthoset_path = get_orthoset(orthosets_dir, orthoset, folder)
-    
+
     orthoset_db_path = path.join(orthoset_path, "rocksdb")
     orthoset_db = RocksDB(orthoset_db_path, read_only=True)
     orthoset_non_coding_genes = orthoset_db.get("get:nc_genes")
@@ -1445,7 +1653,7 @@ def main(args, is_genome):
         if orthoset_non_coding_genes
         else set()
     )
-    
+
     if args.gene_finding_mode in {"map", "mapmulti"}:
         aa_path = path.join(folder, "coverage", "pass", "aa")
         nt_path = path.join(folder, "coverage", "pass", "nt")
@@ -1476,21 +1684,23 @@ def main(args, is_genome):
         for key, sub_dict in mat.items()
     }
 
-    flexcull = Flexcull(aa_path,
-                    nt_path,
-                    output_path,
-                    args.matches,
-                    args.debug,
-                    args.base_pair,
-                    args.verbose,
-                    args.compress,
-                    args.gap_threshold,
-                    args.mismatches,
-                    args.column_cull,
-                    filtered_mat,
-                    is_genome,
-                    args.keep_codons,
-                    args.blosum_max_percent)
+    flexcull = Flexcull(
+        aa_path,
+        nt_path,
+        output_path,
+        args.matches,
+        args.debug,
+        args.base_pair,
+        args.verbose,
+        args.compress,
+        args.gap_threshold,
+        args.mismatches,
+        args.column_cull,
+        filtered_mat,
+        is_genome,
+        args.keep_codons,
+        args.blosum_max_percent,
+    )
 
     manager = None
     if args.processes > 1:
@@ -1514,7 +1724,9 @@ def main(args, is_genome):
     else:
         log_components = []
         for input_gene in file_inputs:
-            log_components.append(flexcull.do_gene(input_gene, input_gene in non_coding_gene))
+            log_components.append(
+                flexcull.do_gene(input_gene, input_gene in non_coding_gene)
+            )
 
     if args.debug:
         log_global = []

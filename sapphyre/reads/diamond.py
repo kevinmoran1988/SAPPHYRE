@@ -21,23 +21,32 @@ from ..utils.diamond_utils import *
 
 def count_taxa(df):
     # Initialize structures
+    """Count taxa.
+
+    Args:
+    ----
+        df (Any): Value for df.
+    Returns:
+    -------
+        Any: Computed result for count taxa.
+    """
     combined_count = Counter()
 
     # Average length abs(qend - qstart)
-    average_length = (df['qend'] - df['qstart']).abs().mean()
+    average_length = (df["qend"] - df["qstart"]).abs().mean()
     print("Average length: ", average_length)
 
     # Apply score filter
     top_25_percent_count = int(len(df) * 0.25)
-    filtered_df = df.nlargest(top_25_percent_count, 'score')
+    filtered_df = df.nlargest(top_25_percent_count, "score")
 
     print("Hits after filter:", len(filtered_df))
 
     # 2. Drop duplicates to keep only unique (header, ref_taxa) pairs
-    unique_pairs = filtered_df[['header', 'ref_taxa']].drop_duplicates()
+    unique_pairs = filtered_df[["header", "ref_taxa"]].drop_duplicates()
 
     # 3. Efficiently count occurrences of each 'ref_taxa'
-    ref_taxa_counts = unique_pairs['ref_taxa'].value_counts()
+    ref_taxa_counts = unique_pairs["ref_taxa"].value_counts()
 
     # 4. Update the combined count dictionary
     combined_count.update(ref_taxa_counts.to_dict())
@@ -105,7 +114,7 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
 
             # Get the gene and taxon from the target orthoset data
             if has_gene_key:
-                target = key.split("|",1)[1]
+                target = key.split("|", 1)[1]
             else:
                 target = key
 
@@ -130,7 +139,6 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
                 match,
             )
 
-
             # Used to calculate the sum of each targets' individual scores
             if target not in pool_scores:
                 pool_scores[target] = this_hit.score
@@ -140,7 +148,6 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
             # Add the hit to a dict based on target
             target_to_hits[target].append(len(hits))
             hits.append(this_hit)
-
 
         if pool_scores:
             pool_filtered_hits = []
@@ -161,7 +168,9 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
         # Run multi filter if hits map to multiple genes
         kicks = set()
         if len(genes_present) > 1:
-            result = multi_filter(MultiArgs([hits[i] for i in pool_filtered_hits], pargs.debug))
+            result = multi_filter(
+                MultiArgs([hits[i] for i in pool_filtered_hits], pargs.debug)
+            )
             kicks = result.this_kicks
             multi_kicks += result.kick_count
             if pargs.debug:
@@ -181,7 +190,6 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
     log_result = "\n".join([",".join([str(i) for i in line]) for line in this_log])
 
     return log_result, multi_kicks, output
-
 
 
 def main(args: Namespace) -> bool:
@@ -207,7 +215,7 @@ def main(args: Namespace) -> bool:
 
     input_path = args.INPUT
 
-    move_dir = "duds" # Subfolder to move taxa to if they have no hits
+    move_dir = "duds"  # Subfolder to move taxa to if they have no hits
     gfm = args.gene_finding_mode
 
     json_encoder = json.Encoder()
@@ -256,19 +264,23 @@ def main(args: Namespace) -> bool:
             if not path.exists(orthoset_db_path):
                 raise FileNotFoundError(orthoset_db_path)
             raise FileNotFoundError(diamond_db_path)
-        
+
     nt_db_path = path.join(input_path, "rocksdb", "sequences", "nt")
-    
+
     if not path.exists(nt_db_path):
-        printv("Could not find NT database. Either your dataset is corrupt or Prepare has failed to run.", args.verbose, 0)
+        printv(
+            "Could not find NT database. Either your dataset is corrupt or Prepare has failed to run.",
+            args.verbose,
+            0,
+        )
         raise FileNotFoundError(nt_db_path)
-    
+
     # make dirs
     diamond_path = path.join(input_path, "diamond")
     if args.overwrite and path.exists(diamond_path):
         rmtree(diamond_path)
-    makedirs(diamond_path, exist_ok=True)   
-    
+    makedirs(diamond_path, exist_ok=True)
+
     printv(
         f"Done! Took: {time_keeper.lap():.2f}s. Grabbing reference data from Orthoset DB",
         args.verbose,
@@ -336,14 +348,21 @@ def main(args: Namespace) -> bool:
         try:
             df = parse_csv(out_path)
         except EOFError as e:
-            printv("Failed to read csv due to EOFError. Diamond will now regenerate", args.verbose, 0)
+            printv(
+                "Failed to read csv due to EOFError. Diamond will now regenerate",
+                args.verbose,
+                0,
+            )
             if args.verbose > 1:
                 print(e)
 
     if df is None or stat(out_path).st_size == 0:
-        with TemporaryDirectory(dir=get_temp_dir()) as dir, NamedTemporaryFile(
-            dir=dir,
-        ) as input_file:
+        with (
+            TemporaryDirectory(dir=get_temp_dir()) as dir,
+            NamedTemporaryFile(
+                dir=dir,
+            ) as input_file,
+        ):
             for i in recipe:
                 input_file.write(nt_db.get_bytes(f"ntbatch:{i}"))
             input_file.flush()
@@ -365,7 +384,9 @@ def main(args: Namespace) -> bool:
             system(
                 f"diamond blastx -d {diamond_db_path} -q {input_file.name} -o {out_path} --{sensitivity} --masking 0 -e {precise_diamond_threshold} --compress 1 --outfmt 6 qseqid sseqid qframe evalue bitscore qstart qend sstart send scovhsp {quiet}{top_arg}--min-orf 15 --max-hsps 0 -p {num_threads}",
             )
-            if not path.exists(path.join(out_path)) and path.exists(path.join(out_path+".gz")):
+            if not path.exists(path.join(out_path)) and path.exists(
+                path.join(out_path + ".gz")
+            ):
                 out_path += ".gz"
 
             input_file.seek(0)
@@ -399,10 +420,14 @@ def main(args: Namespace) -> bool:
 
     # Assuming df is your DataFrame
     # 1. Create a Series for vectorized mapping from target_to_taxon dictionary
-    target_taxon_df = DataFrame.from_dict({k: v[1] for k, v in target_to_taxon.items()}, orient='index', columns=['ref_taxa'])
+    target_taxon_df = DataFrame.from_dict(
+        {k: v[1] for k, v in target_to_taxon.items()},
+        orient="index",
+        columns=["ref_taxa"],
+    )
 
     # 2. Map 'target' column to 'ref_taxa'
-    df = df.merge(target_taxon_df, left_on='target', right_index=True, how='left')
+    df = df.merge(target_taxon_df, left_on="target", right_index=True, how="left")
 
     # Total Hits
     print("Total hits: ", len(df))
@@ -445,7 +470,12 @@ def main(args: Namespace) -> bool:
 
     ortho_path = orthoset_raw_path
     suffix = ".fa"
-    for possible_path in [orthoset_final_path, orthoset_clean_path, orthoset_trimmed_path, orthoset_aln_path]:
+    for possible_path in [
+        orthoset_final_path,
+        orthoset_clean_path,
+        orthoset_trimmed_path,
+        orthoset_aln_path,
+    ]:
         if path.exists(possible_path):
             ortho_path = possible_path
             suffix = ".aln.fa"
@@ -454,8 +484,23 @@ def main(args: Namespace) -> bool:
     arguments = []
     most_common_lookup = dict(most_common)
     for gene in present_genes:
-        arguments.append( #TODO get rid of the set here
-            (set(), args.compress, gfm, ortho_path, suffix, most_common_lookup, gene_target_to_taxa[gene], valid_variants[gene], top_path, gene, args.top_ref_min, args.top_ref_max, args.top_ref_limit, args.align_method)
+        arguments.append(  # TODO get rid of the set here
+            (
+                set(),
+                args.compress,
+                gfm,
+                ortho_path,
+                suffix,
+                most_common_lookup,
+                gene_target_to_taxa[gene],
+                valid_variants[gene],
+                top_path,
+                gene,
+                args.top_ref_min,
+                args.top_ref_max,
+                args.top_ref_limit,
+                args.align_method,
+            )
         )
 
     # Delete any existing files that are not in the present genes
@@ -482,7 +527,9 @@ def main(args: Namespace) -> bool:
         df = df[df["evalue"] <= precise_hit_threshold]
     else:
         df = df[df["evalue"] <= precise_diamond_threshold]
-    df = df[df["ref_taxa"].isin(quick_top_ref)] # Quickly filter out hits that are not in the top refs
+    df = df[
+        df["ref_taxa"].isin(quick_top_ref)
+    ]  # Quickly filter out hits that are not in the top refs
     headers = df["header"].unique()
 
     def _find_header_end_index(
@@ -491,6 +538,18 @@ def main(args: Namespace) -> bool:
         last_header: str,
         fallback_end: int,
     ) -> int:
+        """Find header end index.
+
+        Args:
+        ----
+            df (DataFrame): DataFrame value for df.
+            start_index (int): int value for start index.
+            last_header (str): str value for last header.
+            fallback_end (int): int value for fallback end.
+        Returns:
+        -------
+            int: Computed result for  find header end index.
+        """
         matches = where(df[start_index:]["header"].values == last_header)[0]
         if len(matches) > 0:
             return matches[-1] + start_index
@@ -596,7 +655,6 @@ def main(args: Namespace) -> bool:
             args.verbose,
         )
 
-
         requires_internal = defaultdict(dict)
         internal_order = []
         nodes_present = set()
@@ -686,11 +744,15 @@ def main(args: Namespace) -> bool:
 
             clusters.sort(key=lambda x: x[1], reverse=True)
 
-            cluster_string = ", ".join([f"{cluster[0]-cluster[1]}" for cluster in clusters])
-            cluster_out.append((gene, f"{gene},{len(ids)},{len(clusters)},{cluster_string}"))
+            cluster_string = ", ".join(
+                [f"{cluster[0]-cluster[1]}" for cluster in clusters]
+            )
+            cluster_out.append(
+                (gene, f"{gene},{len(ids)},{len(clusters)},{cluster_string}")
+            )
 
         if args.debug:
-            cluster_out.sort(key=lambda x: x[0] )
+            cluster_out.sort(key=lambda x: x[0])
             with open(path.join(input_path, "diamond_clusters.csv"), "w") as fp:
                 fp.write("Gene,Seq count,Cluster count,Cluster ranges\n")
                 for line in cluster_out:
@@ -724,7 +786,7 @@ def main(args: Namespace) -> bool:
                         this_seq = bio_revcomp(this_seq)
                     this_seq = this_seq[abs(hit.frame) - 1 :]
                     if len(this_seq) % 3 != 0:
-                        this_seq = this_seq[:-1 * (len(this_seq) % 3)]
+                        this_seq = this_seq[: -1 * (len(this_seq) % 3)]
                     hit.seq = this_seq
                 else:
                     hit.seq = this_seq[hit.qstart - 1 : hit.qend].decode()
@@ -742,7 +804,6 @@ def main(args: Namespace) -> bool:
         if post_threads > 1:
             pool.close()
             pool.terminate()
-
 
         if global_log:
             with open(path.join(input_path, "multi.log"), "w") as fp:
@@ -772,7 +833,7 @@ def main(args: Namespace) -> bool:
         db.put("getall:presentgenes", ",".join(present_genes))
 
         if len(head_to_seq) > 500000:
-            #Batch
+            # Batch
             # Splitting into 500000s
             head_to_seq = list(head_to_seq.items())
             batches = []
@@ -782,12 +843,18 @@ def main(args: Namespace) -> bool:
                 current_count += 1
                 current_head[head] = seq
                 if current_count >= 500000:
-                    nt_db.put_bytes(f"getall:nodetoseq:{len(batches)}", json_encoder.encode(current_head))
+                    nt_db.put_bytes(
+                        f"getall:nodetoseq:{len(batches)}",
+                        json_encoder.encode(current_head),
+                    )
                     batches.append(str(len(batches)))
                     current_count = 0
                     current_head = {}
             if current_head:
-                nt_db.put_bytes(f"getall:nodetoseq:{len(batches)}", json_encoder.encode(current_head))
+                nt_db.put_bytes(
+                    f"getall:nodetoseq:{len(batches)}",
+                    json_encoder.encode(current_head),
+                )
                 batches.append(str(len(batches)))
 
             nt_db.put(f"getall:filtered_batches", ",".join(batches))

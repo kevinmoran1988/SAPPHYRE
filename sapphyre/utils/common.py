@@ -4,7 +4,15 @@ import sapphyre_tools
 
 
 def trim_to_codon(seq: str) -> str:
-    """Trim trailing bases so sequence length is divisible by 3."""
+    """Trim trailing bases so sequence length is divisible by 3.
+
+    Args:
+    ----
+        seq (str): str value for seq.
+    Returns:
+    -------
+        str: Computed result for trim to codon.
+    """
     if not seq:
         return seq
     remainder = len(seq) % 3
@@ -14,8 +22,8 @@ def trim_to_codon(seq: str) -> str:
 
 
 def has_non_refrence_entry(
-        sequences: list[tuple],
-    ):
+    sequences: list[tuple],
+):
     """Returns true if a header in a list of sequence tuples does not contain the reference tag
 
     Args:
@@ -27,11 +35,22 @@ def has_non_refrence_entry(
     for header, _ in sequences:
         if not header.endswith("."):
             return True
-        
+
     return False
 
 
 def find_gap_regions(consensus: str, gap="-", min_length=6) -> str:
+    """Find gap regions.
+
+    Args:
+    ----
+        consensus (str): str value for consensus.
+        gap (Any): Value for gap.
+        min_length (Any): Value for min length.
+    Returns:
+    -------
+        str: Computed result for find gap regions.
+    """
     start = None
     indices = []
     for i, letter in enumerate(consensus):
@@ -41,7 +60,7 @@ def find_gap_regions(consensus: str, gap="-", min_length=6) -> str:
                 continue
         else:
             if start:
-                if i - start + 1> min_length:
+                if i - start + 1 > min_length:
                     indices.extend(range(start, i))
                 start = None
     if start:
@@ -50,13 +69,27 @@ def find_gap_regions(consensus: str, gap="-", min_length=6) -> str:
     return indices
 
 
-def cull_columns(sequences: list[str], consensus_threshold: 0.6, min_length=6) -> list[str]:
+def cull_columns(
+    sequences: list[str], consensus_threshold: 0.6, min_length=6
+) -> list[str]:
+    """Cull columns.
+
+    Args:
+    ----
+        sequences (list[str]): Sequence records to process.
+        consensus_threshold (0.6): Threshold used for consensus threshold.
+        min_length (Any): Value for min length.
+    Returns:
+    -------
+        list[str]: Computed result for cull columns.
+    """
     unmasked = sapphyre_tools.dumb_consensus(sequences, consensus_threshold, 0)
     mask = set(find_gap_regions(unmasked, gap="-", min_length=min_length))
     output = []
     for seq in sequences:
         output.append("".join(seq[i] for i in range(len(unmasked)) if i not in mask))
     return output
+
 
 def get_node_to_seq(nt_db):
     """Get a dictionary of headers to sequences.
@@ -71,18 +104,37 @@ def get_node_to_seq(nt_db):
 
     batches = nt_db.get("getall:filtered_batches")
     if batches is None:
-        head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes])
+        head_to_seq = json.decode(
+            nt_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes]
+        )
     else:
         if batches == "1":
-            head_to_seq = json.decode(nt_db.get_bytes("getall:nodetoseq:1"), type=dict[int, bytes])
+            head_to_seq = json.decode(
+                nt_db.get_bytes("getall:nodetoseq:1"), type=dict[int, bytes]
+            )
         else:
             head_to_seq = {}
             for batch in batches.split(","):
-                head_to_seq.update(json.decode(nt_db.get_bytes(f"getall:nodetoseq:{batch}"), type=dict[int, bytes]))
+                head_to_seq.update(
+                    json.decode(
+                        nt_db.get_bytes(f"getall:nodetoseq:{batch}"),
+                        type=dict[int, bytes],
+                    )
+                )
 
     return head_to_seq
 
+
 def is_genome_by_flag(path):
+    """Return whether genome by flag.
+
+    Args:
+    ----
+        path (Any): Filesystem path.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     flag_path = os.path.join(path, "rocksdb", "genomic.json")
     if os.path.exists(flag_path):
         with open(flag_path, "r") as f:
@@ -114,19 +166,36 @@ def delete_empty_columns(records):
             keep_indices.add(i)
 
     # Create a list of the filtered sequences
-    return [(header, "".join([seq[i] for i in keep_indices])) for header, seq in records]
+    return [
+        (header, "".join([seq[i] for i in keep_indices])) for header, seq in records
+    ]
 
 
-def get_orthoset(orthoset_input, orthoset, input_dir = None):
+def get_orthoset(orthoset_input, orthoset, input_dir=None):
+    """Return orthoset.
+
+    Args:
+    ----
+        orthoset_input (Any): Value for orthoset input.
+        orthoset (Any): Value for orthoset.
+        input_dir (Any): Directory containing input.
+    Returns:
+    -------
+        Any: Computed result for get orthoset.
+    """
     if orthoset_input == "iterate" and input_dir:
         this_index = 1
         for folder in os.listdir(input_dir):
-            if folder.startswith("iteration") and os.path.exists(os.path.join(input_dir, folder, "iterate", orthoset)):
+            if folder.startswith("iteration") and os.path.exists(
+                os.path.join(input_dir, folder, "iterate", orthoset)
+            ):
                 this_index = max(int(folder.lstrip("iteration")) + 1, this_index)
-        
+
         if orthoset_input == "iterate" and this_index > 1:
-            orthoset_input = os.path.join(input_dir, f"iteration{this_index - 1}", "iterate")
+            orthoset_input = os.path.join(
+                input_dir, f"iteration{this_index - 1}", "iterate"
+            )
         else:
             orthoset_input = "orthosets"
-        
+
     return os.path.join(orthoset_input, orthoset)

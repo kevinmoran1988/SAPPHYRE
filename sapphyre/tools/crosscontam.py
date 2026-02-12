@@ -7,16 +7,34 @@ from tempfile import NamedTemporaryFile
 from openpyxl import load_workbook
 from ..utils.parsers import parse_fasta, write_fasta
 
+
 def _load_whitelist(whitelist_file):
+    """Load whitelist.
+
+    Args:
+    ----
+        whitelist_file (Any): File path for whitelist.
+    Returns:
+    -------
+        Any: Computed result for  load whitelist.
+    """
     whitelist = set()
     if whitelist_file is not None:
-        with open(whitelist_file, 'r') as bf:
+        with open(whitelist_file, "r") as bf:
             whitelist = {line.strip() for line in bf if line.strip()}
     return whitelist
 
 
 def _load_taxonomy(names_file):
-    """Load taxonomy mapping TaxID -> SynName from CSV or Excel."""
+    """Load taxonomy mapping TaxID -> SynName from CSV or Excel.
+
+    Args:
+    ----
+        names_file (Any): File path for names.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     taxonomy_data = {}
     generate_names = False
     if names_file is None:
@@ -27,7 +45,7 @@ def _load_taxonomy(names_file):
         return taxonomy_data, generate_names
 
     if names_file.endswith(".csv"):
-        with open(names_file, 'r') as infile:
+        with open(names_file, "r") as infile:
             for line in infile:
                 cols = line.strip().split(",")
                 if not cols or cols[0] == "TaxID":
@@ -47,6 +65,15 @@ def _load_taxonomy(names_file):
 
 
 def _prepare_output_dirs(input_folder):
+    """Prepare output dirs.
+
+    Args:
+    ----
+        input_folder (Any): Directory containing input.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     nt_output = os.path.join(input_folder, "nt_blasted")
     aa_output = os.path.join(input_folder, "aa_blasted")
 
@@ -61,7 +88,40 @@ def _prepare_output_dirs(input_folder):
     return nt_output, aa_output
 
 
-def filter_gene(gene_file, blast_db_path, full_data, whitelist, nt_raw_input, nt_input, aa_input, aa_align_input, nt_align_input, nt_output, aa_output, compress):
+def filter_gene(
+    gene_file,
+    blast_db_path,
+    full_data,
+    whitelist,
+    nt_raw_input,
+    nt_input,
+    aa_input,
+    aa_align_input,
+    nt_align_input,
+    nt_output,
+    aa_output,
+    compress,
+):
+    """Filter gene.
+
+    Args:
+    ----
+        gene_file (Any): File path for gene.
+        blast_db_path (Any): Path to blast db.
+        full_data (Any): Value for full data.
+        whitelist (Any): Value for whitelist.
+        nt_raw_input (Any): Value for nt raw input.
+        nt_input (Any): Value for nt input.
+        aa_input (Any): Value for aa input.
+        aa_align_input (Any): Value for aa align input.
+        nt_align_input (Any): Value for nt align input.
+        nt_output (Any): Value for nt output.
+        aa_output (Any): Value for aa output.
+        compress (Any): Whether to gzip-compress output files.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     to_kick = set()
     taxa_kicks = Counter()
     filtered_results = []
@@ -95,28 +155,37 @@ def filter_gene(gene_file, blast_db_path, full_data, whitelist, nt_raw_input, nt
 
             # Run makeblastdb and blastn commands
             makeblastdb_command = [
-                'makeblastdb',
-                '-in', tmp_seqs.name,
-                '-dbtype', 'nucl',
-                '-out', db_path
+                "makeblastdb",
+                "-in",
+                tmp_seqs.name,
+                "-dbtype",
+                "nucl",
+                "-out",
+                db_path,
             ]
             subprocess.run(makeblastdb_command, check=True, stdout=subprocess.DEVNULL)
 
             blastp_command = [
-                'blastn',
-                '-query', tmp_seqs.name,
-                '-db', db_path,
-                '-out', blast_path,
-                '-outfmt', '6 qseqid sseqid pident qstart qend sstart send',
-                '-perc_identity', '99',
-                '-num_threads', '1'
+                "blastn",
+                "-query",
+                tmp_seqs.name,
+                "-db",
+                db_path,
+                "-out",
+                blast_path,
+                "-outfmt",
+                "6 qseqid sseqid pident qstart qend sstart send",
+                "-perc_identity",
+                "99",
+                "-num_threads",
+                "1",
             ]
             subprocess.run(blastp_command, check=True, stdout=subprocess.DEVNULL)
 
         # Parse BLAST results
-        with open(blast_path, 'r') as infile:
+        with open(blast_path, "r") as infile:
             for line in infile:
-                cols = line.strip().split('\t')
+                cols = line.strip().split("\t")
                 id_a, id_b = cols[0], cols[1]
                 identity = float(cols[2])
                 start_a, end_a = int(cols[3]), int(cols[4])
@@ -142,19 +211,30 @@ def filter_gene(gene_file, blast_db_path, full_data, whitelist, nt_raw_input, nt
                     kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
                     to_kick.add(header_b)
                     taxa_kicks[taxa_b] += 1
-                    filtered_results.append(f"{header_a}\n{sequences[id_a]}\nKicked ({identity}% Identity between ({start_a}, {end_a}) and ({start_b}, {end_b}))\n{header_b}\n{sequences[id_b]}\n\n")
+                    filtered_results.append(
+                        f"{header_a}\n{sequences[id_a]}\nKicked ({identity}% Identity between ({start_a}, {end_a}) and ({start_b}, {end_b}))\n{header_b}\n{sequences[id_b]}\n\n"
+                    )
                 else:
                     kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
                     to_kick.add(header_a)
                     taxa_kicks[taxa_a] += 1
-                    filtered_results.append(f"{header_b}\n{sequences[id_b]}\nKicked ({identity}% Identity between ({start_b}, {end_b}) and ({start_a}, {end_a}))\n{header_a}\n{sequences[id_a]}\n\n")
-
+                    filtered_results.append(
+                        f"{header_b}\n{sequences[id_b]}\nKicked ({identity}% Identity between ({start_b}, {end_b}) and ({start_a}, {end_a}))\n{header_a}\n{sequences[id_a]}\n\n"
+                    )
 
     # Write filtered NT output
     nt_out_path = os.path.join(nt_output, gene_file)
-    nt_final_path = os.path.join(nt_align_input, gene_file) if os.path.exists(os.path.join(nt_align_input, gene_file)) else os.path.join(nt_input, gene_file)
+    nt_final_path = (
+        os.path.join(nt_align_input, gene_file)
+        if os.path.exists(os.path.join(nt_align_input, gene_file))
+        else os.path.join(nt_input, gene_file)
+    )
 
-    nt_records = [(header, seq) for header, seq in parse_fasta(nt_final_path) if header not in to_kick]
+    nt_records = [
+        (header, seq)
+        for header, seq in parse_fasta(nt_final_path)
+        if header not in to_kick
+    ]
     if nt_records:
         write_fasta(nt_out_path, nt_records, compress)
     else:
@@ -165,9 +245,17 @@ def filter_gene(gene_file, blast_db_path, full_data, whitelist, nt_raw_input, nt
     # Write filtered AA output
     aa_gene_file = gene_file.replace(".nt.", ".aa.")
     aa_out_path = os.path.join(aa_output, aa_gene_file)
-    aa_in_path = os.path.join(aa_align_input, aa_gene_file) if os.path.exists(os.path.join(aa_align_input, aa_gene_file)) else os.path.join(aa_input, aa_gene_file)
+    aa_in_path = (
+        os.path.join(aa_align_input, aa_gene_file)
+        if os.path.exists(os.path.join(aa_align_input, aa_gene_file))
+        else os.path.join(aa_input, aa_gene_file)
+    )
 
-    aa_records = [(header, seq) for header, seq in parse_fasta(aa_in_path) if header not in to_kick]
+    aa_records = [
+        (header, seq)
+        for header, seq in parse_fasta(aa_in_path)
+        if header not in to_kick
+    ]
     if aa_records:
         write_fasta(aa_out_path, aa_records, compress)
     else:
@@ -178,7 +266,15 @@ def filter_gene(gene_file, blast_db_path, full_data, whitelist, nt_raw_input, nt
 
 
 def main(args):
-    """Per-folder mode: run contamination filtering independently within each input folder."""
+    """Per-folder mode: run contamination filtering independently within each input folder.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     whitelist = _load_whitelist(args.whitelist)
     taxonomy_data, generate_names = _load_taxonomy(args.names)
     names_file = args.names
@@ -194,7 +290,9 @@ def main(args):
 
         nt_output, aa_output = _prepare_output_dirs(input_folder)
 
-        genes = [i for i in os.listdir(nt_input) if i.endswith(".fa") or i.endswith(".fa.gz")]
+        genes = [
+            i for i in os.listdir(nt_input) if i.endswith(".fa") or i.endswith(".fa.gz")
+        ]
 
         blast_db_path = os.path.join(input_folder, "blast_dbs")
         os.makedirs(blast_db_path, exist_ok=True)
@@ -244,7 +342,7 @@ def main(args):
         total_kick_stats = defaultdict(Counter)
         all_tax_ids = set()
 
-        with open(os.path.join(input_folder, "99perc_similarity.txt"), 'w') as outfile:
+        with open(os.path.join(input_folder, "99perc_similarity.txt"), "w") as outfile:
             for filtered_results, kick_counts, kick_stats, tax_ids in thread_results:
                 for taxa, count in kick_counts.items():
                     all_taxa_kicks[taxa] += count
@@ -259,27 +357,48 @@ def main(args):
                     outfile.write("".join(filtered_results))
 
         if generate_names and names_file is not None:
-            with open(names_file, 'w') as nf:
+            with open(names_file, "w") as nf:
                 nf.write("TaxID,SynName\n")
                 for tax_id in sorted(all_tax_ids):
                     nf.write(f"{tax_id},\n")
 
-        with open(os.path.join(input_folder, "kick_stats.csv"), 'w') as outfile2:
-            outfile2.write("Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n")
+        with open(os.path.join(input_folder, "kick_stats.csv"), "w") as outfile2:
+            outfile2.write(
+                "Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n"
+            )
             for kicking_taxa, kicked_counter in total_kick_stats.items():
-                most_frequently_kicked = kicked_counter.most_common(1)[0] if kicked_counter else ("", 0)
+                most_frequently_kicked = (
+                    kicked_counter.most_common(1)[0] if kicked_counter else ("", 0)
+                )
                 total = sum(kicked_counter.values())
-                outfile2.write(f"{kicking_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n")
+                outfile2.write(
+                    f"{kicking_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n"
+                )
 
-        with open(os.path.join(input_folder, "99perc_kicks.txt"), 'w') as outfile:
+        with open(os.path.join(input_folder, "99perc_kicks.txt"), "w") as outfile:
             for taxa, count in all_taxa_kicks.most_common():
                 outfile.write(f"{taxa},{count}\n")
 
     return True
 
 
-def filter_gene_global(gene_file, input_folders, blast_db_path, full_data, whitelist, compress):
-    """Global mode worker: run one BLAST for this gene across all folders."""
+def filter_gene_global(
+    gene_file, input_folders, blast_db_path, full_data, whitelist, compress
+):
+    """Global mode worker: run one BLAST for this gene across all folders.
+
+    Args:
+    ----
+        gene_file (Any): File path for gene.
+        input_folders (Any): Value for input folders.
+        blast_db_path (Any): Path to blast db.
+        full_data (Any): Value for full data.
+        whitelist (Any): Value for whitelist.
+        compress (Any): Whether to gzip-compress output files.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     to_kick = set()
     taxa_kicks = Counter()
     filtered_results = []
@@ -320,27 +439,36 @@ def filter_gene_global(gene_file, input_folders, blast_db_path, full_data, white
             write_fasta(tmp_seqs.name, sequences.items())
 
             makeblastdb_command = [
-                'makeblastdb',
-                '-in', tmp_seqs.name,
-                '-dbtype', 'nucl',
-                '-out', db_path
+                "makeblastdb",
+                "-in",
+                tmp_seqs.name,
+                "-dbtype",
+                "nucl",
+                "-out",
+                db_path,
             ]
             subprocess.run(makeblastdb_command, check=True, stdout=subprocess.DEVNULL)
 
             blastp_command = [
-                'blastn',
-                '-query', tmp_seqs.name,
-                '-db', db_path,
-                '-out', blast_path,
-                '-outfmt', '6 qseqid sseqid pident qstart qend sstart send',
-                '-perc_identity', '99',
-                '-num_threads', '1'
+                "blastn",
+                "-query",
+                tmp_seqs.name,
+                "-db",
+                db_path,
+                "-out",
+                blast_path,
+                "-outfmt",
+                "6 qseqid sseqid pident qstart qend sstart send",
+                "-perc_identity",
+                "99",
+                "-num_threads",
+                "1",
             ]
             subprocess.run(blastp_command, check=True, stdout=subprocess.DEVNULL)
 
-        with open(blast_path, 'r') as infile:
+        with open(blast_path, "r") as infile:
             for line in infile:
-                cols = line.strip().split('\t')
+                cols = line.strip().split("\t")
                 id_a, id_b = cols[0], cols[1]
                 identity = float(cols[2])
                 start_a, end_a = int(cols[3]), int(cols[4])
@@ -390,13 +518,25 @@ def filter_gene_global(gene_file, input_folders, blast_db_path, full_data, white
         nt_align_input = os.path.join(folder, "align", "nt")
 
         nt_out_path = os.path.join(nt_output, gene_file)
-        nt_final_path = os.path.join(nt_align_input, gene_file) if os.path.exists(os.path.join(nt_align_input, gene_file)) else os.path.join(nt_input, gene_file)
+        nt_final_path = (
+            os.path.join(nt_align_input, gene_file)
+            if os.path.exists(os.path.join(nt_align_input, gene_file))
+            else os.path.join(nt_input, gene_file)
+        )
 
-        nt_records = [(header, seq) for header, seq in parse_fasta(nt_final_path) if header not in to_kick]
+        nt_records = [
+            (header, seq)
+            for header, seq in parse_fasta(nt_final_path)
+            if header not in to_kick
+        ]
 
         aa_gene_file = gene_file.replace(".nt.", ".aa.")
         aa_out_path = os.path.join(aa_output, aa_gene_file)
-        aa_in_path = os.path.join(aa_align_input, aa_gene_file) if os.path.exists(os.path.join(aa_align_input, aa_gene_file)) else os.path.join(aa_input, aa_gene_file)
+        aa_in_path = (
+            os.path.join(aa_align_input, aa_gene_file)
+            if os.path.exists(os.path.join(aa_align_input, aa_gene_file))
+            else os.path.join(aa_input, aa_gene_file)
+        )
 
         # If no NT survived for this folder+gene, remove BOTH outputs
         if not nt_records:
@@ -411,7 +551,11 @@ def filter_gene_global(gene_file, input_folders, blast_db_path, full_data, white
 
         # Write AA only if present and non-empty after kicks
         if os.path.exists(aa_in_path):
-            aa_records = [(header, seq) for header, seq in parse_fasta(aa_in_path) if header not in to_kick]
+            aa_records = [
+                (header, seq)
+                for header, seq in parse_fasta(aa_in_path)
+                if header not in to_kick
+            ]
             if aa_records:
                 write_fasta(aa_out_path, aa_records, compress)
             else:
@@ -421,12 +565,19 @@ def filter_gene_global(gene_file, input_folders, blast_db_path, full_data, white
             if os.path.exists(aa_out_path):
                 os.remove(aa_out_path)
 
-
     return filtered_results, taxa_kicks, kick_stats, tax_ids
 
 
 def global_main(args):
-    """Option A: one BLAST check per gene across all input folders."""
+    """Option A: one BLAST check per gene across all input folders.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     whitelist = _load_whitelist(args.whitelist)
     taxonomy_data, generate_names = _load_taxonomy(args.names)
     names_file = args.names
@@ -474,7 +625,14 @@ def global_main(args):
             thread_results = pool.starmap(
                 filter_gene_global,
                 [
-                    (gene, args.INPUT, blast_db_path, taxonomy_data, whitelist, args.compress)
+                    (
+                        gene,
+                        args.INPUT,
+                        blast_db_path,
+                        taxonomy_data,
+                        whitelist,
+                        args.compress,
+                    )
                     for gene in sorted(all_genes)
                 ],
             )
@@ -484,32 +642,36 @@ def global_main(args):
     all_taxa_kicks = Counter()
     total_kick_stats = defaultdict(Counter)
 
-    with open(os.path.join(out_root, "99perc_similarity.global.txt"), 'w') as outfile:
+    with open(os.path.join(out_root, "99perc_similarity.global.txt"), "w") as outfile:
         for filtered_results, kick_counts, kick_stats, tax_ids in thread_results:
             for taxa, count in kick_counts.items():
                 all_taxa_kicks[taxa] += count
 
             for kicked_taxa, kicked_counter in kick_stats.items():
-                    for kicking_taxa, count in kicked_counter.items():
-                        total_kick_stats[kicked_taxa][kicking_taxa] += count
+                for kicking_taxa, count in kicked_counter.items():
+                    total_kick_stats[kicked_taxa][kicking_taxa] += count
 
             if filtered_results:
                 outfile.write("".join(filtered_results))
 
     if generate_names and names_file is not None:
-        with open(names_file, 'w') as nf:
+        with open(names_file, "w") as nf:
             nf.write("TaxID,SynName\n")
             for tax_id in sorted(all_tax_ids):
                 nf.write(f"{tax_id},\n")
 
-    with open(os.path.join(out_root, "kick_stats.global.csv"), 'w') as outfile2:
+    with open(os.path.join(out_root, "kick_stats.global.csv"), "w") as outfile2:
         outfile2.write("Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n")
         for kicking_taxa, kicked_counter in total_kick_stats.items():
-            most_frequently_kicked = kicked_counter.most_common(1)[0] if kicked_counter else ("", 0)
+            most_frequently_kicked = (
+                kicked_counter.most_common(1)[0] if kicked_counter else ("", 0)
+            )
             total = sum(kicked_counter.values())
-            outfile2.write(f"{kicking_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n")
+            outfile2.write(
+                f"{kicking_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n"
+            )
 
-    with open(os.path.join(out_root, "99perc_kicks.global.txt"), 'w') as outfile:
+    with open(os.path.join(out_root, "99perc_kicks.global.txt"), "w") as outfile:
         for taxa, count in all_taxa_kicks.most_common():
             outfile.write(f"{taxa},{count}\n")
 

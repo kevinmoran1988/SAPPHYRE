@@ -14,14 +14,45 @@ from .utils.core import printv
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from . import makeref
 
+
 def clean(string):
+    """Return the prefix before the first underscore.
+
+    Args:
+    ----
+        string (Any): Value for string.
+    Returns:
+    -------
+        Any: Computed result for clean.
+    """
     return string.split("_")[0]
 
+
 def clean_bytes(bytes_like):
+    """Clean bytes.
+
+    Args:
+    ----
+        bytes_like (Any): Value for bytes like.
+    Returns:
+    -------
+        Any: Computed result for clean bytes.
+    """
     return bytes_like.split(b"_")[0]
+
 
 def group_balanced_mix(clusters, target=200):
     # Sort Largest -> Smallest ("big rocks first")
+    """Group balanced mix.
+
+    Args:
+    ----
+        clusters (Any): Value for clusters.
+        target (Any): Value for target.
+    Returns:
+    -------
+        Any: Computed result for group balanced mix.
+    """
     sorted_clusters = sorted(clusters, key=len, reverse=True)
 
     total = sum(len(c) for c in sorted_clusters)
@@ -47,107 +78,149 @@ def group_balanced_mix(clusters, target=200):
 
     return groups
 
+
 def iterate(folder, args):
+    """Iterate through iterations.
+
+    Args:
+    ----
+        folder (Any): Value for folder.
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     printv(f"Processing: {folder}", args.verbose, 0)
     # Extract and score existing
     output_folder = os.path.join(folder, "iterate")
     os.makedirs(output_folder, exist_ok=True)
-    
+
     aa_out = os.path.join(output_folder, "aa")
     hmm_out = os.path.join(output_folder, "hmmout")
-    
+
     if os.path.exists(aa_out):
         rmtree(aa_out)
-    
+
     if not args.read_existing:
         if os.path.exists(hmm_out):
             rmtree(hmm_out)
-    
+
     os.makedirs(aa_out, exist_ok=True)
     os.makedirs(hmm_out, exist_ok=True)
-    
+
     merge_cluster_expected = os.path.join(folder, "merge", "merge_cluster.csv")
-    
+
     diamond_cluster_path = os.path.join(output_folder, "diamond_cluster.csv")
-    
+
     if not os.path.exists(merge_cluster_expected):
-        printv(f"WARNING: Can't find merge cluster was looking at {merge_cluster_expected}", args.verbose, 0)
-    
+        printv(
+            f"WARNING: Can't find merge cluster was looking at {merge_cluster_expected}",
+            args.verbose,
+            0,
+        )
+
     printv("Extracting Clusters...", args.verbose, 1)
-    
+
     with open(merge_cluster_expected) as csv:
         clusters = defaultdict(dict)
         next(csv)
         for line in csv:
             fields = line.strip().split(",")
             gene = fields[0]
-            nodes_in_cluster = "+".join(map(clean, sorted(fields[6].replace("&&", "; ").split("; "))))
+            nodes_in_cluster = "+".join(
+                map(clean, sorted(fields[6].replace("&&", "; ").split("; ")))
+            )
             cluster_coverage = float(fields[3])
             ambiguous_fraction = float(fields[5])
-            
+
             rank = "subpar"
             if cluster_coverage >= 0.8 and ambiguous_fraction <= 0.025:
                 rank = "gold"
             elif cluster_coverage >= 0.33 and ambiguous_fraction <= 0.05:
                 rank = "silver"
-                
+
             clusters[gene][nodes_in_cluster.encode()] = rank
-              
+
     out = defaultdict(list)
     seq_groups = defaultdict(list)
     printv("Generating HMM Scores...", args.verbose, 1)
-    with NamedTemporaryFile() as temp_to_diamond, NamedTemporaryFile() as temp_db_path, open(temp_to_diamond.name, "w") as temp_fp:
+    with (
+        NamedTemporaryFile() as temp_to_diamond,
+        NamedTemporaryFile() as temp_db_path,
+        open(temp_to_diamond.name, "w") as temp_fp,
+    ):
         for gene, cluster_sets in clusters.items():
             gene_name = gene.split(".")[0]
             expected_merge_gene = os.path.join(folder, "merge", "aa", gene)
             if not os.path.exists(expected_merge_gene):
                 printv(f"Skipping {gene}", args.verbose, 1)
                 continue
-            
+
             if gene.endswith(".gz"):
                 func = igzip.open
             else:
                 func = open
-        
-        
+
             with func(expected_merge_gene, "rb") as gene_in_fp:
                 this_header = None
                 this_seqs = {}
-                
+
                 for line in gene_in_fp:
-                    if line.startswith(b">"):   
+                    if line.startswith(b">"):
                         this_header = line.strip()[1:]
-                        this_nodes = b"+".join(map(clean_bytes, sorted(this_header.split(b"|")[3].replace(b"NODE_", b"").split(b"&&"))))
+                        this_nodes = b"+".join(
+                            map(
+                                clean_bytes,
+                                sorted(
+                                    this_header.split(b"|")[3]
+                                    .replace(b"NODE_", b"")
+                                    .split(b"&&")
+                                ),
+                            )
+                        )
                     elif line.strip():
                         if this_nodes == b".":
                             continue
-                        this_seq = line.strip().upper().replace(b'-',b'').replace(b'X', b'N')
+                        this_seq = (
+                            line.strip().upper().replace(b"-", b"").replace(b"X", b"N")
+                        )
                         rank = cluster_sets.get(this_nodes, "UNKNOWN_CLUSTER")
-                        
+
                         if rank in ("subpar", "UNKNOWN_CLUSTER"):
                             continue
-                        
-                        this_seqs[len(this_seqs)] = (rank, this_header.decode()+"|"+rank, this_seq.decode())
+
+                        this_seqs[len(this_seqs)] = (
+                            rank,
+                            this_header.decode() + "|" + rank,
+                            this_seq.decode(),
+                        )
 
             if this_seqs:
-                top_path = os.path.join(folder, "top", gene.replace(".aa",".aln"))
+                top_path = os.path.join(folder, "top", gene.replace(".aa", ".aln"))
                 if not os.path.exists(top_path):
                     if top_path.endswith(".gz"):
                         top_path = top_path.strip(".gz")
                     else:
                         top_path += ".gz"
-                
-                hmm_result = os.path.join(hmm_out, gene_name+".hmmout")
-                if not args.read_existing or (args.read_existing and not os.path.exists(hmm_result)):
-                    with NamedTemporaryFile() as temp_hmm, NamedTemporaryFile() as temp_to_hmm:
+
+                hmm_result = os.path.join(hmm_out, gene_name + ".hmmout")
+                if not args.read_existing or (
+                    args.read_existing and not os.path.exists(hmm_result)
+                ):
+                    with (
+                        NamedTemporaryFile() as temp_hmm,
+                        NamedTemporaryFile() as temp_to_hmm,
+                    ):
                         os.system(f"hmmbuild {temp_hmm.name} {top_path} > /dev/null")
-                        
+
                         with open(temp_to_hmm.name, "w") as seq_fp:
                             for id, (_, _, seq) in this_seqs.items():
                                 seq_fp.write(f">{id}\n{seq}\n")
-                        
-                        os.system(f"hmmsearch --nobias --domtblout {hmm_result} --domT 10.0 {temp_hmm.name} {temp_to_hmm.name} > /dev/null")
-                
+
+                        os.system(
+                            f"hmmsearch --nobias --domtblout {hmm_result} --domT 10.0 {temp_hmm.name} {temp_to_hmm.name} > /dev/null"
+                        )
+
                 scores = {}
                 with open(hmm_result) as result_fp:
                     for line in result_fp:
@@ -157,92 +230,103 @@ def iterate(folder, args):
                             evalue = float(fields[6])
                             full_score = float(fields[7])
                             dom_score = float(fields[13])
-                            
+
                             if id not in scores:
                                 scores[id] = evalue, full_score, dom_score
                             else:
                                 if dom_score > scores[id][-1]:
                                     scores[id] = evalue, full_score, dom_score
-                           
-                
+
                     for id in this_seqs:
-                        evalue, full_score, dom_score = scores.get(id, ("NaN", "NaN", "NaN"))
-                        
+                        evalue, full_score, dom_score = scores.get(
+                            id, ("NaN", "NaN", "NaN")
+                        )
+
                         if args.filter_hmm_misses:
                             if any(x == "NaN" for x in [evalue, full_score, dom_score]):
                                 continue
-                            
+
                         if args.minimum_domain_score and dom_score != "NaN":
                             if dom_score < args.minimum_domain_score:
                                 continue
-                            
+
                         if args.minimum_full_score and full_score != "NaN":
                             if full_score < args.minimum_full_score:
                                 continue
-                            
+
                         if args.max_evalue and evalue != "NaN":
                             if evalue > args.max_evalue:
                                 continue
-                        
+
                         rank, header, seq = this_seqs[id]
-                        final = re.sub(r"iteration\d+_", '', header)+f"|evalue={evalue};full_score={full_score};dom_score={dom_score}"
-                        
+                        final = (
+                            re.sub(r"iteration\d+_", "", header)
+                            + f"|evalue={evalue};full_score={full_score};dom_score={dom_score}"
+                        )
+
                         out[final] = seq, rank
                         temp_fp.write(f">{final}\n{seq}\n")
-            
+
         os.system(f"diamond makedb --in {temp_to_diamond.name} -d {temp_db_path.name}")
-        os.system(f"diamond cluster --db {temp_db_path.name} --approx-id 30 --member-cover 70 --out {diamond_cluster_path} --threads {args.processes}")
-                
+        os.system(
+            f"diamond cluster --db {temp_db_path.name} --approx-id 30 --member-cover 70 --out {diamond_cluster_path} --threads {args.processes}"
+        )
+
         clusters = defaultdict(lambda: defaultdict(list))
         with open(diamond_cluster_path) as fp:
             for line in fp:
                 line = line.strip()
                 if not line:
                     continue
-                
+
                 fields = line.split("\t")
                 gene = fields[0].split("|")[0]
                 clusters[gene][fields[0]].append(fields[1])
-        
+
         for gene in clusters.keys():
             groups = group_balanced_mix(clusters[gene].values())
             for i, group in enumerate(groups):
                 base_gene = re.sub(r"(_group\d+)+$", "", gene)
                 group_name = base_gene + f"_group{i}"
-                output_gene = os.path.join(aa_out, group_name+".fa")
+                output_gene = os.path.join(aa_out, group_name + ".fa")
                 with open(output_gene, "w") as gene_fp:
                     for header in group:
                         seq, rank = out[header]
                         gene_fp.write(f">{header}\n{seq}\n")
                         seq_groups[group_name].append((header, seq, rank))
-                
-                
+
     printv("Grabbing existing orthoset", args.verbose, 1)
     # Rename and temp ref
     # # Copy folder to iteration 1
     this_index = 1
     for item in os.listdir(folder):
-        if item.startswith("iteration") and os.path.exists(os.path.join(folder, item, "iterate", args.orthoset)):
+        if item.startswith("iteration") and os.path.exists(
+            os.path.join(folder, item, "iterate", args.orthoset)
+        ):
             this_index = max(int(item.lstrip("iteration")) + 1, this_index)
-    
+
     printv(f"Creating iteration {this_index}", args.verbose, 1)
     orthoset_raw_path = os.path.join("orthosets", args.orthoset, "raw")
-    
+
     if not os.path.exists(orthoset_raw_path):
-        printv(f"WARNING: Orthoset input not found looked at: {orthoset_raw_path}", args.verbose, 0)
-    
-    new_orthoset_input = os.path.join(output_folder,"new")
-    
+        printv(
+            f"WARNING: Orthoset input not found looked at: {orthoset_raw_path}",
+            args.verbose,
+            0,
+        )
+
+    new_orthoset_input = os.path.join(output_folder, "new")
+
     if os.path.exists(new_orthoset_input):
         rmtree(new_orthoset_input)
     os.makedirs(new_orthoset_input, exist_ok=True)
-    
+
     printv("Creating new genes...", args.verbose, 1)
-    
+
     for gene in os.listdir(orthoset_raw_path):
         gene_path = os.path.join(orthoset_raw_path, gene)
         shutil.copy(gene_path, os.path.join(new_orthoset_input, gene))
-    
+
     SMALL_GROUP_THRESHOLD = 10
 
     for group, sequences in seq_groups.items():
@@ -272,7 +356,6 @@ def iterate(folder, args):
                 )
                 small_group = False
 
-
         if not small_group:
             # original behavior: create separate aux file
             new_gene_name = f"iteration{this_index}_{group}"
@@ -299,23 +382,30 @@ def iterate(folder, args):
                             except Exception:
                                 pass
 
-
         this_id = 1
         for header, seq, rank in sequences:
             fields = header.split("|")
-            taxa = fields[2]  # matches existing code path :contentReference[oaicite:1]{index=1}
-            exclusive = (rank == "silver")
+            taxa = fields[
+                2
+            ]  # matches existing code path :contentReference[oaicite:1]{index=1}
+            exclusive = rank == "silver"
 
             organism_name = f"{taxa}_{this_id}"
             while organism_name in current_headers:
                 this_id += 1
                 organism_name = f"{taxa}_{this_id}"
 
-            data = {"organism_name": organism_name, "exclusive": exclusive, "pub_og_id": pub_og_id_value}
+            data = {
+                "organism_name": organism_name,
+                "exclusive": exclusive,
+                "pub_og_id": pub_og_id_value,
+            }
             data_str = json.dumps(data)
 
             # keep header style consistent with existing writer :contentReference[oaicite:2]{index=2}
-            prefix = (base_gene if write_mode == "a" else f"iteration{this_index}_{group}")
+            prefix = (
+                base_gene if write_mode == "a" else f"iteration{this_index}_{group}"
+            )
             new_header = f"{prefix}_{organism_name} " + data_str
 
             current_headers.add(organism_name)
@@ -335,13 +425,11 @@ def iterate(folder, args):
                         continue
                     fp.write(f">{h}\n{s.replace('X', 'N')}\n")
 
-
-                
     printv(f"Moving current run to iteration{this_index}", args.verbose, 1)
-                
+
     # Run orthoset
     current_orthoset = args.orthoset
-    
+
     makeref_args = {
         "compress": args.compress,
         "gene_finding_mode": "normal",
@@ -375,11 +463,11 @@ def iterate(folder, args):
         "align_threads": 1,
         "set": current_orthoset,
         "orthoset_dir": output_folder,
-        "overwrite": False
+        "overwrite": False,
     }
-   
+
     makeref.main(argparse.Namespace(**makeref_args))
-    
+
     new_folder = os.path.join(folder, f"iteration{this_index}")
     os.makedirs(new_folder, exist_ok=True)
 
@@ -389,7 +477,9 @@ def iterate(folder, args):
         if not item.startswith("iteration"):
             if item == "rocksdb":
                 hits_folder = os.path.join(item_path, "hits")
-                shutil.copytree(hits_folder, os.path.join(new_folder, "rocksdb", "hits"))
+                shutil.copytree(
+                    hits_folder, os.path.join(new_folder, "rocksdb", "hits")
+                )
                 rmtree(hits_folder)
                 # Only copy hits
                 continue
@@ -399,15 +489,25 @@ def iterate(folder, args):
             else:
                 shutil.copytree(item_path, new_path)
                 rmtree(item_path)
-            
+
     return True
 
+
 def main(args):
+    """Run the iterate entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        Any: Status/result produced by the main workflow.
+    """
     global_time = TimeKeeper(KeeperMode.DIRECT)
     if not all(os.path.exists(i) for i in args.INPUT):
         printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
         return False
-    
+
     results = [iterate(folder, args) for folder in args.INPUT]
 
     printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)

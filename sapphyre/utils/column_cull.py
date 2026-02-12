@@ -5,10 +5,29 @@ import re
 
 
 def _normalize_records(records):
+    """Normalize records.
+
+    Args:
+    ----
+        records (Any): Sequence records to process.
+    Returns:
+    -------
+        Any: Computed result for  normalize records.
+    """
     return [(h, s.replace(".", "-").replace(" ", "").upper()) for h, s in records]
 
 
 def _mask_columns(seq, columns):
+    """Mask selected alignment columns with gap characters.
+
+    Args:
+    ----
+        seq (Any): Value for seq.
+        columns (Any): Value for columns.
+    Returns:
+    -------
+        Any: Computed result for  mask columns.
+    """
     if not columns:
         return seq
     seq_list = list(seq)
@@ -19,6 +38,17 @@ def _mask_columns(seq, columns):
 
 
 def _scan_gap_run(seq: str, ref_has_data: list, i: int) -> tuple:
+    """Scan gap run.
+
+    Args:
+    ----
+        seq (str): str value for seq.
+        ref_has_data (list): list value for ref has data.
+        i (int): Index/value used in _scan_gap_run.
+    Returns:
+    -------
+        tuple: Tuple containing computed output values.
+    """
     n = len(seq)
     j = i
     ref_supported = 0
@@ -29,7 +59,21 @@ def _scan_gap_run(seq: str, ref_has_data: list, i: int) -> tuple:
     return j, ref_supported
 
 
-def _block_is_real(total_res: int, best_contig: int, anchor_run: int, tail_max_data: int) -> bool:
+def _block_is_real(
+    total_res: int, best_contig: int, anchor_run: int, tail_max_data: int
+) -> bool:
+    """Return whether a block meets residue and contiguity thresholds.
+
+    Args:
+    ----
+        total_res (int): int value for total res.
+        best_contig (int): int value for best contig.
+        anchor_run (int): int value for anchor run.
+        tail_max_data (int): int value for tail max data.
+    Returns:
+    -------
+        bool: Computed result for  block is real.
+    """
     return best_contig >= anchor_run or total_res > tail_max_data
 
 
@@ -42,18 +86,25 @@ def pick_final_block_start(
     max_gap_search: int | None = None,  # unused now, kept for API compatibility
 ) -> int:
     """Find the start of the first 'real' block of sequence data.
-    
-    Scans left-to-right, splitting on ref-supported gaps. Returns the start
-    of the first block that meets the 'real' criteria (sufficient contiguous
-    run or total residues). If no real block is found, returns the start of
-    the largest non-empty block.
+
+    Args:
+    ----
+        seq (str): str value for seq.
+        ref_has_data (list): list value for ref has data.
+        min_ref_supported_gap (int): int value for min ref supported gap.
+        anchor_run (int): int value for anchor run.
+        tail_max_data (int): int value for tail max data.
+        max_gap_search (int | None): int | None value for max gap search.
+    Returns:
+    -------
+        int: Computed result for pick final block start.
     """
     n = len(seq)
     block_start = 0
     total_res = 0
     contig = 0
     best_contig = 0
-    
+
     # Track best non-real block in case we never find a real one
     best_nonempty_start = None
     best_nonempty_res = -1
@@ -64,26 +115,28 @@ def pick_final_block_start(
         if c == "-":
             contig = 0
             j, ref_supported = _scan_gap_run(seq, ref_has_data, i)
-            
+
             if ref_supported >= min_ref_supported_gap:
                 # This gap is a block boundary
                 if total_res > 0:
-                    if _block_is_real(total_res, best_contig, anchor_run, tail_max_data):
+                    if _block_is_real(
+                        total_res, best_contig, anchor_run, tail_max_data
+                    ):
                         # Found first real block - return its start
                         return block_start
                     # Not real, but track it as fallback
                     if total_res > best_nonempty_res:
                         best_nonempty_res = total_res
                         best_nonempty_start = block_start
-                
+
                 # Start new block after gap
                 block_start = j
                 total_res = 0
                 best_contig = 0
-            
+
             i = j
             continue
-        
+
         total_res += 1
         contig += 1
         if contig > best_contig:
@@ -111,6 +164,20 @@ def trim_sparse_tail_end(
     anchor_run: int,
     tail_max_data: int,
 ) -> int:
+    """Trim sparse tail end.
+
+    Args:
+    ----
+        seq (str): str value for seq.
+        ref_has_data (list): list value for ref has data.
+        start (int): int value for start.
+        min_ref_supported_gap (int): int value for min ref supported gap.
+        anchor_run (int): int value for anchor run.
+        tail_max_data (int): int value for tail max data.
+    Returns:
+    -------
+        int: Computed result for trim sparse tail end.
+    """
     n = len(seq)
     end = n
     total_res = 0
@@ -157,19 +224,43 @@ def trim_sparse_tail_end(
 
 
 def _count_edge_residue_trims(orig_seq: str, final_seq: str):
+    """Count edge residue trims.
+
+    Args:
+    ----
+        orig_seq (str): str value for orig seq.
+        final_seq (str): str value for final seq.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     first_kept = next((i for i, c in enumerate(final_seq) if c != "-"), None)
     if first_kept is None:
         return None
-    last_kept = len(final_seq) - 1 - next(
-        (i for i, c in enumerate(reversed(final_seq)) if c != "-"), None
+    last_kept = (
+        len(final_seq)
+        - 1
+        - next((i for i, c in enumerate(reversed(final_seq)) if c != "-"), None)
     )
 
     left_trim = sum(1 for i in range(0, first_kept) if orig_seq[i] != "-")
-    right_trim = sum(1 for i in range(last_kept + 1, len(orig_seq)) if orig_seq[i] != "-")
+    right_trim = sum(
+        1 for i in range(last_kept + 1, len(orig_seq)) if orig_seq[i] != "-"
+    )
     return left_trim, right_trim
 
 
 def _codon_drops_from_mask(orig_seq: str, masked_columns: set[int]) -> set[int]:
+    """Map masked AA columns to codon indices to drop.
+
+    Args:
+    ----
+        orig_seq (str): str value for orig seq.
+        masked_columns (set[int]): set[int] value for masked columns.
+    Returns:
+    -------
+        set[int]: Computed result for  codon drops from mask.
+    """
     drops = set()
     res_idx = 0
     for col, aa in enumerate(orig_seq):
@@ -181,7 +272,19 @@ def _codon_drops_from_mask(orig_seq: str, masked_columns: set[int]) -> set[int]:
 
 
 def _count_edge_residue_trims_from_removed(orig_seq: str, removed_columns: set[int]):
-    kept_indices = [i for i, c in enumerate(orig_seq) if i not in removed_columns and c != "-"]
+    """Count edge residue trims from removed.
+
+    Args:
+    ----
+        orig_seq (str): str value for orig seq.
+        removed_columns (set[int]): set[int] value for removed columns.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
+    kept_indices = [
+        i for i, c in enumerate(orig_seq) if i not in removed_columns and c != "-"
+    ]
     if not kept_indices:
         return None
     first_kept = kept_indices[0]
@@ -190,7 +293,9 @@ def _count_edge_residue_trims_from_removed(orig_seq: str, removed_columns: set[i
         1 for i in range(0, first_kept) if orig_seq[i] != "-" and i in removed_columns
     )
     right_trim = sum(
-        1 for i in range(last_kept + 1, len(orig_seq)) if orig_seq[i] != "-" and i in removed_columns
+        1
+        for i in range(last_kept + 1, len(orig_seq))
+        if orig_seq[i] != "-" and i in removed_columns
     )
     return left_trim, right_trim
 
@@ -209,6 +314,26 @@ def cull_columns(
     debug: int = 0,
     log_dir: str | None = None,
 ):
+    """Cull columns.
+
+    Args:
+    ----
+        records (list[tuple[str, str]]): Sequence records to process.
+        ref_suffix (str): str value for ref suffix.
+        max_allowed_gaps_in_ref (float): float value for max allowed gaps in ref.
+        min_ref_supported_gap (int): int value for min ref supported gap.
+        anchor_run (int): int value for anchor run.
+        tail_max_data (int): int value for tail max data.
+        include_edge (bool): bool value for include edge.
+        edge_ref_data_fraction (float): float value for edge ref data fraction.
+        min_seq_len (int): int value for min seq len.
+        gap_cull_threshold (float): Threshold used for gap cull threshold.
+        debug (int): Debug level.
+        log_dir (str | None): Directory containing log.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     if not records:
         return [], {}, {}
 
@@ -241,7 +366,9 @@ def cull_columns(
         ]
         aln_len = len(normalized[0][1])
 
-    current_to_orig = orig_index_map if orig_index_map is not None else list(range(aln_len))
+    current_to_orig = (
+        orig_index_map if orig_index_map is not None else list(range(aln_len))
+    )
 
     ref_seqs = [seq for header, seq in normalized if header.endswith(ref_suffix)]
     edge_columns = set()
@@ -298,7 +425,11 @@ def cull_columns(
                 # sequence is all gaps; keep behavior simple (it will likely be filtered by min_seq_len anyway)
                 start, end_data = 0, 0
             else:
-                last_data = len(edge_masked) - 1 - next(i for i, c in enumerate(reversed(edge_masked)) if c != "-")
+                last_data = (
+                    len(edge_masked)
+                    - 1
+                    - next(i for i, c in enumerate(reversed(edge_masked)) if c != "-")
+                )
                 start, end_data = first_data, last_data + 1  # end of data region
 
             # ALWAYS trim outside the data region (this is the "force" behavior)
@@ -329,8 +460,20 @@ def cull_columns(
             )
 
             # Count AA trimmed by gap cull (left and right sparse trimming)
-            left_aa_trimmed = sum(1 for i in range(start, left_trim_point) if edge_masked[i] != "-") if left_trim_point else 0
-            right_aa_trimmed = sum(1 for i in range(right_trim_point, end_data) if edge_masked[i] != "-") if right_trim_point else 0
+            left_aa_trimmed = (
+                sum(1 for i in range(start, left_trim_point) if edge_masked[i] != "-")
+                if left_trim_point
+                else 0
+            )
+            right_aa_trimmed = (
+                sum(
+                    1
+                    for i in range(right_trim_point, end_data)
+                    if edge_masked[i] != "-"
+                )
+                if right_trim_point
+                else 0
+            )
             if left_aa_trimmed or right_aa_trimmed:
                 gap_cull_log.append((header, left_aa_trimmed, right_aa_trimmed))
 
@@ -382,7 +525,9 @@ def cull_columns(
 
         to_trim = trim_sets.get(header, set())
         to_trim_original = set()
-        to_trim_original.update(current_to_orig[i] for i in to_trim if i < len(current_to_orig))
+        to_trim_original.update(
+            current_to_orig[i] for i in to_trim if i < len(current_to_orig)
+        )
 
         removed_original = set(gap_cull_columns)
         removed_original.update(to_trim_original)
@@ -399,20 +544,35 @@ def cull_columns(
 
     # Write gap cull debug CSV
     if gap_cull_log and debug >= 1:
-        log_path = path.join(log_dir, "gap_cull_debug.csv") if log_dir else "gap_cull_debug.csv"
+        log_path = (
+            path.join(log_dir, "gap_cull_debug.csv")
+            if log_dir
+            else "gap_cull_debug.csv"
+        )
         write_header = not path.exists(log_path)
         with open(log_path, "a") as f:
             if write_header:
                 f.write("header,left_aa_trimmed,right_aa_trimmed\n")
             for header, left, right in gap_cull_log:
                 # Escape commas in header by quoting
-                safe_header = f'"{header}"' if ',' in header else header
+                safe_header = f'"{header}"' if "," in header else header
                 f.write(f"{safe_header},{left},{right}\n")
 
     return trimmed_records, nt_trim_map, gff_trim_map
 
 
 def apply_gff_culls(source_gff_path: str, output_gff_path: str, culls: dict) -> bool:
+    """Apply GFF culls.
+
+    Args:
+    ----
+        source_gff_path (str): Path to source gff.
+        output_gff_path (str): Path to output gff.
+        culls (dict): dict value for culls.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     if not culls:
         return False
 

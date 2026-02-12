@@ -2,6 +2,7 @@
 
 PyLint 9.61/10
 """
+
 from __future__ import annotations
 
 from collections import Counter, defaultdict
@@ -23,11 +24,28 @@ from .utils.core import printv
 
 
 def make_nt_name(x):
+    """Build NT name.
+
+    Args:
+    ----
+        x (Any): Index/value used in make_nt_name.
+    Returns:
+    -------
+        Any: Computed result for make nt name.
+    """
     return str(x).replace(".aa.", ".nt.")
 
 
 def make_seq_dict(sequences: list) -> dict:
-    """Creates a dictionary of each sequence present at each coordinate of a list of sequences."""
+    """Creates a dictionary of each sequence present at each coordinate of a list of sequences.
+
+    Args:
+    ----
+        sequences (list): Sequence records to process.
+    Returns:
+    -------
+        dict: Tuple containing computed output values.
+    """
     seq_dict = {seq.header: seq.sequence for seq in sequences}
     cursor_dict = defaultdict(list)
 
@@ -37,8 +55,18 @@ def make_seq_dict(sequences: list) -> dict:
     return seq_dict, cursor_dict
 
 
-def parse_fasta_file(gene_path: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """Returns references from raw fasta text input."""
+def parse_fasta_file(
+    gene_path: str,
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Returns references from raw fasta text input.
+
+    Args:
+    ----
+        gene_path (str): Path to gene.
+    Returns:
+    -------
+        tuple[list[tuple[str, str]], list[tuple[str, str]]]: Tuple containing computed output values.
+    """
     references: list[tuple[str, str]] = []
     candidates: list[tuple[str, str]] = []
     end_of_references = False
@@ -60,7 +88,16 @@ def parse_fasta_file(gene_path: str) -> tuple[list[tuple[str, str]], list[tuple[
 
 
 def expand_region(original: tuple, expansion: tuple) -> tuple:
-    """Expands two (start, end) tuples to cover the entire region."""
+    """Expands two (start, end) tuples to cover the entire region.
+
+    Args:
+    ----
+        original (tuple): tuple value for original.
+        expansion (tuple): tuple value for expansion.
+    Returns:
+    -------
+        tuple: Tuple containing computed output values.
+    """
     start = min(original[0], expansion[0])
     end = max(original[1], expansion[1])
     return start, end
@@ -69,7 +106,12 @@ def expand_region(original: tuple, expansion: tuple) -> tuple:
 def disperse_into_overlap_groups(taxa_pair: list) -> list[tuple]:
     """Splits list of (header,sequence) into overlap based groups.
 
-    Returns (overlap region, sequences in overlap region)
+    Args:
+    ----
+        taxa_pair (list): list value for taxa pair.
+    Returns:
+    -------
+        list[tuple]: Computed result for disperse into overlap groups.
     """
     result = []
     current_group = []
@@ -99,15 +141,19 @@ def disperse_into_overlap_groups(taxa_pair: list) -> list[tuple]:
     return result
 
 
-def calculate_split(sequence_a: str, sequence_b: str, comparison_sequences: dict) -> int:
-    """Iterates over each position in the overlap range of sequence A and sequence B and
-    creates a frankenstein sequence of sequence A + Sequence B joined at each
-    position in the overlap.
+def calculate_split(
+    sequence_a: str, sequence_b: str, comparison_sequences: dict
+) -> int:
+    """Iterates over each position in the overlap range of sequence A and sequence B and.
 
-    Final split position = pos in overlap with the highest score.
-
-    Score is determined by the amount of characters that are the same between each
-    position in the frankenstein sequence and the comparison sequence.
+    Args:
+    ----
+        sequence_a (str): str value for sequence a.
+        sequence_b (str): str value for sequence b.
+        comparison_sequences (dict): dict value for comparison sequences.
+    Returns:
+    -------
+        int: Computed result for calculate split.
     """
     pair_a = find_index_pair(sequence_a, "-")
     pair_b = find_index_pair(sequence_b, "-")
@@ -137,8 +183,17 @@ def calculate_split(sequence_a: str, sequence_b: str, comparison_sequences: dict
             highest_scoring_pos = i
     return highest_scoring_pos
 
+
 def directory_check(target_output_path) -> str:
-    """Creates necessary directories for merge output."""
+    """Creates necessary directories for merge output.
+
+    Args:
+    ----
+        target_output_path (Any): Path to target output.
+    Returns:
+    -------
+        str: Computed result for directory check.
+    """
     tmp_path = None
     if path.exists("/run/shm"):
         tmp_path = "/run/shm"
@@ -160,7 +215,15 @@ def directory_check(target_output_path) -> str:
 
 
 def grab_merge_start_end(taxa_pair: list) -> list[tuple]:
-    """Grabs start and end of merge sequences."""
+    """Grabs start and end of merge sequences.
+
+    Args:
+    ----
+        taxa_pair (list): list value for taxa pair.
+    Returns:
+    -------
+        list[tuple]: Tuple containing computed output values.
+    """
     merge_start = min(seq.start for seq in taxa_pair)
     merge_end = max(seq.end for seq in taxa_pair)
 
@@ -175,7 +238,16 @@ class Sequence(Struct, frozen=True):
     header: str
     sequence: str
 
-    def get_count(self, second_run = False) -> str:
+    def get_count(self, second_run=False) -> str:
+        """Return count.
+
+        Args:
+        ----
+            second_run (Any): Value for second run.
+        Returns:
+        -------
+            str: Computed result for get count.
+        """
         if second_run:
             return int(self.header.split("|")[4])
 
@@ -184,8 +256,16 @@ class Sequence(Struct, frozen=True):
         return 1
 
 
-
 def non_overlap_chunks(sequence_list: list) -> list[Sequence]:
+    """Group sequences into non-overlapping coordinate chunks.
+
+    Args:
+    ----
+        sequence_list (list): list value for sequence list.
+    Returns:
+    -------
+        list[Sequence]: Computed result for non overlap chunks.
+    """
     current_region = None
     current_group = []
 
@@ -231,8 +311,31 @@ def do_protein(
     debug,
     min_count,
     second_run,
-    aa_order_feed = {},
+    aa_order_feed={},
 ):
+    """Run protein.
+
+    Args:
+    ----
+        protein (Literal['aa', 'nt']): Literal['aa', 'nt'] value for protein.
+        gene_path (Any): Path to gene.
+        output_dir (Path): Directory containing output.
+        ref_stats (Any): Value for ref stats.
+        already_calculated_splits (Any): Value for already calculated splits.
+        gene (Any): Gene identifier.
+        majority (Any): Value for majority.
+        minimum_mr_amount (Any): Value for minimum mr amount.
+        ignore_overlap_chunks (Any): Value for ignore overlap chunks.
+        special_merge (Any): Value for special merge.
+        DNA_CODONS (Any): Value for DNA CODONS.
+        debug (Any): Debug level.
+        min_count (Any): Count value for min count.
+        second_run (Any): Value for second run.
+        aa_order_feed (Any): Value for aa order feed.
+    Returns:
+    -------
+        Any: Computed result for do protein.
+    """
     references, candidates = parse_fasta_file(gene_path)
 
     gene_out = []
@@ -249,6 +352,15 @@ def do_protein(
     taxa_groups = {}
 
     def get_taxa(header: str) -> str:
+        """Return taxa.
+
+        Args:
+        ----
+            header (str): str value for header.
+        Returns:
+        -------
+            str: Computed result for get taxa.
+        """
         return header.split("|")[2]
 
     for header, sequence in candidates:
@@ -506,7 +618,8 @@ def do_protein(
                             candidate_chars_mapping_to_same_dna = [
                                 j
                                 for j in candidate_characters
-                                if DNA_CODONS.get(j, "X") == most_occuring_translated_char
+                                if DNA_CODONS.get(j, "X")
+                                == most_occuring_translated_char
                             ]
 
                             # Grab the most occurring NT that maps to that AA from the current seq
@@ -579,7 +692,28 @@ def do_gene(
     compress,
     min_count,
 ) -> None:
-    """Merge main loop. Opens fasta file, parses sequences and merges based on taxa."""
+    """Merge main loop. Opens fasta file, parses sequences and merges based on taxa.
+
+    Args:
+    ----
+        gene (Any): Gene identifier.
+        output_dir (Path): Directory containing output.
+        aa_path (Any): Path to amino-acid FASTA data.
+        nt_path (Any): Path to nucleotide FASTA data.
+        ref_stats (Any): Value for ref stats.
+        second_run (Any): Value for second run.
+        debug (Any): Debug level.
+        majority (Any): Value for majority.
+        minimum_mr_amount (Any): Value for minimum mr amount.
+        verbosity (Any): Verbosity level.
+        ignore_overlap_chunks (Any): Value for ignore overlap chunks.
+        special_merge (Any): Value for special merge.
+        compress (Any): Whether to gzip-compress output files.
+        min_count (Any): Count value for min count.
+    Returns:
+    -------
+        None: None.
+    """
     already_calculated_splits = {}
     printv(f"Doing: {gene}", verbosity, 2)
 
@@ -683,7 +817,7 @@ def do_gene(
         debug,
         min_count,
         second_run,
-        aa_order_feed = aa_order_feed,
+        aa_order_feed=aa_order_feed,
     )
 
     if nt_data:
@@ -695,6 +829,16 @@ def do_gene(
 
 
 def do_folder(folder: Path, args):
+    """Run folder.
+
+    Args:
+    ----
+        folder (Path): Path value for folder.
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        None: None.
+    """
     folder_time = TimeKeeper(KeeperMode.DIRECT)
 
     printv(f"Processing: {path.basename(folder)}", args.verbose, 0)
@@ -716,7 +860,14 @@ def do_folder(folder: Path, args):
             nt_input = Path(str(folder), "align", "nt")
     else:
         input_path = None
-        for subfolder in ["internal", "excise", "resolve", "clusters", "hmmfilter", "blosum"]:
+        for subfolder in [
+            "internal",
+            "excise",
+            "resolve",
+            "clusters",
+            "hmmfilter",
+            "blosum",
+        ]:
             if Path(folder, "outlier", subfolder).exists():
                 input_path = Path(str(folder), "outlier", subfolder)
                 break
@@ -788,6 +939,15 @@ def do_folder(folder: Path, args):
 
 
 def main(args):
+    """Run the merge entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     global_time = TimeKeeper(KeeperMode.DIRECT)
     if not all(path.exists(i) for i in args.INPUT):
         printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)

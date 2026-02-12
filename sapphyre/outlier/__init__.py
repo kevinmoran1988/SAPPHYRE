@@ -2,13 +2,30 @@ import argparse
 import os
 from shutil import rmtree
 
-from . import blosum, cluster_consensus, genome_resolve, hmmfilter, internal, reads_resolve, recover
+from . import (
+    blosum,
+    cluster_consensus,
+    genome_resolve,
+    hmmfilter,
+    internal,
+    reads_resolve,
+    recover,
+)
 from ..utils.common import is_genome_by_flag
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import printv
 
 
 def main(argsobj):
+    """Run the   init   entry point.
+
+    Args:
+    ----
+        argsobj (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     timer = TimeKeeper(KeeperMode.DIRECT)
     debug = 0 if argsobj.debug is None else argsobj.debug
     if debug > 1:
@@ -31,12 +48,25 @@ def main(argsobj):
 
         if argsobj.solo:
             script_name = argsobj.solo.lower()
-            printv(f"Processing: {folder}\nRunning {argsobj.solo} in isolation.", argsobj.verbose)
+            printv(
+                f"Processing: {folder}\nRunning {argsobj.solo} in isolation.",
+                argsobj.verbose,
+            )
             default_path = {
-                "blosum": ("align" if argsobj.gene_finding_mode in {"map", "multi", "exonfinder"} else "trimmed", blosum.main),
+                "blosum": (
+                    (
+                        "align"
+                        if argsobj.gene_finding_mode in {"map", "multi", "exonfinder"}
+                        else "trimmed"
+                    ),
+                    blosum.main,
+                ),
                 "hmmfilter": ("blosum", hmmfilter.main),
                 "clusters": ("blosum", cluster_consensus.main),
-                "resolve": ("blosum" if argsobj.gene_finding_mode == "multi" else "clusters", genome_resolve.main),
+                "resolve": (
+                    "blosum" if argsobj.gene_finding_mode == "multi" else "clusters",
+                    genome_resolve.main,
+                ),
                 "assembly": ("blosum", reads_resolve.main),
                 "internal": ("resolve", internal.main),
                 "recover": ("internal", recover.main),
@@ -60,7 +90,10 @@ def main(argsobj):
             else:
                 from_folder = "trimmed"
 
-            if not argsobj.skip_blosum and not argsobj.gene_finding_mode in {"exonfinder", "multi"}: # TODO Check exonfinder logic in here now that we exit early
+            if not argsobj.skip_blosum and not argsobj.gene_finding_mode in {
+                "exonfinder",
+                "multi",
+            }:  # TODO Check exonfinder logic in here now that we exit early
                 printv("Blosum62 Outlier Removal.", argsobj.verbose)
                 blosum_passed = blosum.main(this_args, is_genome, from_folder)
                 if not blosum_passed:

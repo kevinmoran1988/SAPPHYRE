@@ -80,41 +80,68 @@ class NODE(Struct):
             self.is_contig = True
 
     def get_children(self):
-        """
-        Returns the children of the current node
+        """Returns the children of the current node.
 
+        Args:
+        ----
+            None
         Returns:
         -------
-            list: The children of the current node
+            Any: Computed result for get children.
         """
         return [self.header.split("|")[3]] + [i.split("|")[3] for i in self.children]
 
     def contig_header(self):
-        """
-        Generates a header containg the contig node and all children nodes for debug
+        """Generates a header containg the contig node and all children nodes for debug.
 
+        Args:
+        ----
+            None
         Returns:
         -------
-            str: The contig header
+            Any: Computed result for contig header.
         """
         contig_node = self.header.split("|")[3]
         children_nodes = "|".join([i.split("|")[3] for i in self.children])
         return f"CONTIG_{contig_node}|{children_nodes}"
 
 
-def make_duped_consensus(
-    raw_sequences: list, threshold: float
-) -> str:
-    bundled_seqs = [(seq, int(header.split("|")[5])) for header, seq in raw_sequences if header[-1] != "."]
+def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
+    """Build duped consensus.
+
+    Args:
+    ----
+        raw_sequences (list): list value for raw sequences.
+        threshold (float): Threshold used for threshold.
+    Returns:
+    -------
+        str: Computed result for make duped consensus.
+    """
+    bundled_seqs = [
+        (seq, int(header.split("|")[5]))
+        for header, seq in raw_sequences
+        if header[-1] != "."
+    ]
     return dumb_consensus_dupe(bundled_seqs, threshold, 0)
 
+
 def find_non_depth_regions(sequence, buffer=10):
+    """Find non depth regions.
+
+    Args:
+    ----
+        sequence (Any): Value for sequence.
+        buffer (Any): Value for buffer.
+    Returns:
+    -------
+        Any: Computed result for find non depth regions.
+    """
     regions = []
     start = None  # To track the start of a region
 
     # First pass: Identify all regions of non-'X' and non-'?'
     for i, char in enumerate(sequence):
-        if char != 'X' and char != '?':
+        if char != "X" and char != "?":
             if start is None:
                 start = i  # Start of a new region
         else:
@@ -134,7 +161,9 @@ def find_non_depth_regions(sequence, buffer=10):
         if start <= current_end + buffer:
             current_end = max(current_end, end)  # Extend the current region
         else:
-            merged_regions.append((current_start, current_end))  # Finalize the current region
+            merged_regions.append(
+                (current_start, current_end)
+            )  # Finalize the current region
             current_start, current_end = start, end  # Start a new region
 
     # Add the last merged region
@@ -143,10 +172,37 @@ def find_non_depth_regions(sequence, buffer=10):
     return merged_regions
 
 
-def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_output, nt_output, verbose, compress):
+def do_gene(
+    gene,
+    blosum_nt_folder,
+    trimmed_folder,
+    aa_input,
+    nt_input,
+    aa_output,
+    nt_output,
+    verbose,
+    compress,
+):
+    """Run gene.
+
+    Args:
+    ----
+        gene (Any): Gene identifier.
+        blosum_nt_folder (Any): Directory containing blosum nt.
+        trimmed_folder (Any): Directory containing trimmed.
+        aa_input (Any): Value for aa input.
+        nt_input (Any): Value for nt input.
+        aa_output (Any): Value for aa output.
+        nt_output (Any): Value for nt output.
+        verbose (Any): Verbosity level.
+        compress (Any): Whether to gzip-compress output files.
+    Returns:
+    -------
+        Any: Computed result for do gene.
+    """
     printv(f"Processing: {gene}", verbose, 2)
 
-    min_overlap = 12 # Minimum overlap between read and consensus data
+    min_overlap = 12  # Minimum overlap between read and consensus data
 
     aa_gene = gene.replace(".nt.", ".aa.")
     no_dupes = False
@@ -155,9 +211,13 @@ def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_outpu
     blosum_seqs = list(parse_fasta(Path(blosum_nt_folder, gene)))
     trimmed_seqs = list(parse_fasta(Path(trimmed_folder, "nt", gene)))
 
-    kicked = ({header for header, _ in trimmed_seqs} - {header for header, _ in blosum_seqs}) -  {header for header, _ in internal_seqs}
+    kicked = (
+        {header for header, _ in trimmed_seqs} - {header for header, _ in blosum_seqs}
+    ) - {header for header, _ in internal_seqs}
 
-    kicked_sequences = [(header, sequence) for header, sequence in trimmed_seqs if header in kicked]
+    kicked_sequences = [
+        (header, sequence) for header, sequence in trimmed_seqs if header in kicked
+    ]
     recovered = []
     saved_headers = set()
 
@@ -169,11 +229,13 @@ def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_outpu
         if no_dupes:
             consensus_seq = dumb_consensus(internal_sequences, 0.5, 0)
         else:
-            consensus_seq = make_duped_consensus(
-                internal_seqs, 0.5
-            )
+            consensus_seq = make_duped_consensus(internal_seqs, 0.5)
 
-        kicked_sequences = [(header, sequence) for header, sequence in kicked_sequences if header not in saved_headers]
+        kicked_sequences = [
+            (header, sequence)
+            for header, sequence in kicked_sequences
+            if header not in saved_headers
+        ]
         if not kicked_sequences:
             break
 
@@ -195,7 +257,7 @@ def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_outpu
                         doesnt_overlap = False
                         break
 
-                    if amount >= best_small_overlap: # Greater than 12
+                    if amount >= best_small_overlap:  # Greater than 12
                         best_small_overlap = amount
                         bso_coords = overlap_coords
 
@@ -217,7 +279,7 @@ def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_outpu
     aa_references = []
     aa_candidates = []
     for header, sequence in parse_fasta(Path(aa_input, aa_gene)):
-        if header.endswith('.'):
+        if header.endswith("."):
             aa_references.append((header, sequence))
         else:
             aa_candidates.append((header, sequence))
@@ -231,14 +293,33 @@ def do_gene(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_outpu
         aa_candidates.sort(key=lambda x: find_index_pair(x[1], "-")[0])
         aa_order = [header for header, _ in aa_candidates]
         nt_sequences = dict(out_nt)
-        out_nt = [(header, nt_sequences[header]) for header in aa_order if not header.endswith('.')]
+        out_nt = [
+            (header, nt_sequences[header])
+            for header in aa_order
+            if not header.endswith(".")
+        ]
 
         write_fasta(Path(nt_output, gene), out_nt, compress)
-        write_fasta(Path(aa_output, gene.replace(".nt.",".aa.")), aa_references + aa_candidates, compress)
+        write_fasta(
+            Path(aa_output, gene.replace(".nt.", ".aa.")),
+            aa_references + aa_candidates,
+            compress,
+        )
 
     return recovered
 
+
 def main(args, sub_dir):
+    """Run the recover entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+        sub_dir (Any): Directory containing sub.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     timer = TimeKeeper(KeeperMode.DIRECT)
 
     folder = args.INPUT
@@ -265,18 +346,27 @@ def main(args, sub_dir):
 
     genes = [fasta for fasta in listdir(nt_input) if ".fa" in fasta]
 
-    arguments = [(gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input, aa_output, nt_output, args.verbose, args.compress) for gene in genes]
+    arguments = [
+        (
+            gene,
+            blosum_nt_folder,
+            trimmed_folder,
+            aa_input,
+            nt_input,
+            aa_output,
+            nt_output,
+            args.verbose,
+            args.compress,
+        )
+        for gene in genes
+    ]
     if args.processes > 1:
         with Pool(args.processes) as pool:
             results = pool.starmap(do_gene, arguments)
     else:
         results = []
         for arg in arguments:
-            results.append(
-                do_gene(
-                    *arg
-                )
-            )
+            results.append(do_gene(*arg))
 
     printv(f"Recovered {sum(len(i) for i in results)} sequences.", args.verbose)
 

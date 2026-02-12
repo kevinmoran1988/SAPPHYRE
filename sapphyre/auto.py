@@ -22,7 +22,17 @@ from .__main__ import (
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from . import iterate
 
+
 def get_args(arg_function):
+    """Register CLI arguments for get.
+
+    Args:
+    ----
+        arg_function (Any): Function that registers CLI arguments on a parser.
+    Returns:
+    -------
+        Any: Computed result for get args.
+    """
     parser = argparse.ArgumentParser()
     arg_function(parser)
     variables = {}
@@ -34,18 +44,41 @@ def get_args(arg_function):
 
 
 def _scan_iteration_root(root_path, orthoset):
+    """Scan iteration root.
+
+    Args:
+    ----
+        root_path (Any): Path to root.
+        orthoset (Any): Value for orthoset.
+    Returns:
+    -------
+        Any: Computed result for  scan iteration root.
+    """
     if not os.path.isdir(root_path):
         return 0
     current = 0
     for folder in os.listdir(root_path):
         if folder.startswith("iteration"):
-            suffix = folder[len("iteration"):]
-            if suffix.isdigit() and os.path.exists(os.path.join(root_path, folder, "iterate", orthoset)):
+            suffix = folder[len("iteration") :]
+            if suffix.isdigit() and os.path.exists(
+                os.path.join(root_path, folder, "iterate", orthoset)
+            ):
                 current = max(current, int(suffix))
     return current
 
 
 def get_current_iteration(input_path, orthoset, in_folder=None):
+    """Return current iteration.
+
+    Args:
+    ----
+        input_path (Any): Input path.
+        orthoset (Any): Value for orthoset.
+        in_folder (Any): Directory containing in.
+    Returns:
+    -------
+        Any: Computed result for get current iteration.
+    """
     base_name = os.path.basename(input_path)
     candidates = [
         os.path.join(in_folder, base_name) if in_folder else None,
@@ -68,7 +101,17 @@ def get_current_iteration(input_path, orthoset, in_folder=None):
 
     return current
 
+
 def main(args):
+    """Run the auto entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     gfm = args.gene_finding_mode
     default_config = {
         "prepare": get_args(prepare_args),
@@ -109,21 +152,24 @@ def main(args):
             f"{start_script} is not a valid start script. Please choose from: ({options})",
         )
         return False
-    
 
     time = TimeKeeper(KeeperMode.DIRECT)
-    
+
     iteration_count = 1
     iteration_rounds = 0
     iteration_remaining = None
     if args.iterate > 0 and args.gene_finding_mode != "normal":
         iteration_remaining = {
-            input_path: max(0, args.iterate - get_current_iteration(input_path, args.orthoset, args.in_folder))
+            input_path: max(
+                0,
+                args.iterate
+                - get_current_iteration(input_path, args.orthoset, args.in_folder),
+            )
             for input_path in args.INPUT
         }
         iteration_rounds = max(iteration_remaining.values(), default=0)
         iteration_count = iteration_rounds + 1
-    
+
     for iteration_i in range(iteration_count):
         is_final_iteration = iteration_i >= iteration_rounds
         if iteration_remaining is None:
@@ -131,10 +177,12 @@ def main(args):
         elif is_final_iteration:
             active_inputs = args.INPUT
         else:
-            active_inputs = [p for p, remaining in iteration_remaining.items() if remaining > 0]
-        
+            active_inputs = [
+                p for p, remaining in iteration_remaining.items() if remaining > 0
+            ]
+
         scripts_to_run = scripts[scripts.index(start_script.lower()) :]
-        
+
         for script in scripts_to_run:
             if gfm == "map" and (script == "merge" or script == "flexcull"):
                 continue
@@ -152,44 +200,46 @@ def main(args):
             this_args = global_args.copy()
             this_args.update(sargs)
             this_args["INPUT"] = list(active_inputs)
-            
+
             if args.iterate > 0:
-                this_args["orthoset_input"] = "iterate" # Dynamic
+                this_args["orthoset_input"] = "iterate"  # Dynamic
 
             if args.overwrite:
-                if 'overwrite' in this_args:
-                    this_args['overwrite'] = True
+                if "overwrite" in this_args:
+                    this_args["overwrite"] = True
 
             if args.purge:
-                if 'purge' in this_args:
-                    this_args['purge'] = True
+                if "purge" in this_args:
+                    this_args["purge"] = True
 
             if args.required_coverage_percent:
-                if 'required_coverage_percent' in this_args:
-                    this_args['required_coverage_percent'] = args.required_coverage_percent
+                if "required_coverage_percent" in this_args:
+                    this_args["required_coverage_percent"] = (
+                        args.required_coverage_percent
+                    )
 
             if args.merge_log:
-                if 'cluster_log_output' in this_args:
-                    this_args['cluster_log_output'] = args.merge_log
+                if "cluster_log_output" in this_args:
+                    this_args["cluster_log_output"] = args.merge_log
 
             if args.aligner_threads:
-                if 'aligner_threads' in this_args:
-                    this_args['aligner_threads'] = args.aligner_threads
+                if "aligner_threads" in this_args:
+                    this_args["aligner_threads"] = args.aligner_threads
             if args.disable_column_cull:
-                if 'disable_column_cull' in this_args:
-                    this_args['disable_column_cull'] = True
+                if "disable_column_cull" in this_args:
+                    this_args["disable_column_cull"] = True
 
             if args.blacklist:
-                if 'blacklist' in this_args:
-                    this_args['blacklist'] = args.blacklist
+                if "blacklist" in this_args:
+                    this_args["blacklist"] = args.blacklist
 
             if args.whitelist:
-                if 'whitelist' in this_args:
-                    this_args['whitelist'] = args.whitelist
-                    
+                if "whitelist" in this_args:
+                    this_args["whitelist"] = args.whitelist
+
             if args.input_type:
-                if 'input_type' in this_args:
-                    this_args['input_type'] = args.input_type
+                if "input_type" in this_args:
+                    this_args["input_type"] = args.input_type
 
             this_args = argparse.Namespace(**this_args)
             for input_path in this_args.INPUT:
@@ -203,7 +253,11 @@ def main(args):
                 else:
                     this_args.INPUT = sorted(
                         glob(
-                            os.path.join(args.in_folder, *os.path.normpath(input_path).split(os.sep)[1:], "*.fa"),
+                            os.path.join(
+                                args.in_folder,
+                                *os.path.normpath(input_path).split(os.sep)[1:],
+                                "*.fa",
+                            ),
                         ),
                     )
 
@@ -242,18 +296,24 @@ def main(args):
                     from .reads import reporter as reads_reporter
 
                     current_orthoset = ""
-                    for this_reporter_args, is_genome in iterate_args_per_input(this_args):
-                        orthoset_path = get_orthoset(this_reporter_args.orthoset_input, this_reporter_args.orthoset, this_reporter_args.INPUT)
+                    for this_reporter_args, is_genome in iterate_args_per_input(
+                        this_args
+                    ):
+                        orthoset_path = get_orthoset(
+                            this_reporter_args.orthoset_input,
+                            this_reporter_args.orthoset,
+                            this_reporter_args.INPUT,
+                        )
 
                         if orthoset_path != current_orthoset:
                             if rocky.get_pointer("rocks_orthoset_db"):
                                 rocky.close_pointer("rocks_orthoset_db")
-                            
+
                             rocky.create_pointer(
                                 "rocks_orthoset_db",
                                 os.path.join(orthoset_path, "rocksdb"),
                             )
-                                                    
+
                         if is_genome:
                             if not genome_reporter.main(this_reporter_args):
                                 print(args.formathelp())
@@ -297,7 +357,7 @@ def main(args):
                     if not consensus_merge.main(this_args):
                         print("Error in Merge.")
                     gc.collect()
-                    
+
                 elif script == "iterate":
                     if iteration_remaining is not None and not is_final_iteration:
                         print("Executing: Iteration")
@@ -308,7 +368,6 @@ def main(args):
                             for input_path in active_inputs:
                                 if iteration_remaining.get(input_path, 0) > 0:
                                     iteration_remaining[input_path] -= 1
-            
 
     time = time.differential()
     print(f"Took {time:.2f}s overall.")

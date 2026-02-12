@@ -23,7 +23,21 @@ from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
 
 
-def check_covered_bad_regions(consensus, min_ambiguous, ambig_char='X', max_distance=18):
+def check_covered_bad_regions(
+    consensus, min_ambiguous, ambig_char="X", max_distance=18
+):
+    """Check covered bad regions.
+
+    Args:
+    ----
+        consensus (Any): Value for consensus.
+        min_ambiguous (Any): Value for min ambiguous.
+        ambig_char (Any): Value for ambig char.
+        max_distance (Any): Value for max distance.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     x_indices = []
     current_group = []
 
@@ -47,13 +61,25 @@ def check_covered_bad_regions(consensus, min_ambiguous, ambig_char='X', max_dist
         if len(current_group) >= min_ambiguous:
             return (current_group[0], current_group[-1] + 1)
 
-
     return None, None
 
-def make_duped_consensus(
-    raw_sequences: list, threshold: float
-) -> str:
-    bundled_seqs = [(seq, int(header.split("|")[5])) for header, seq in raw_sequences if header[-1] != "."]
+
+def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
+    """Build duped consensus.
+
+    Args:
+    ----
+        raw_sequences (list): list value for raw sequences.
+        threshold (float): Threshold used for threshold.
+    Returns:
+    -------
+        str: Computed result for make duped consensus.
+    """
+    bundled_seqs = [
+        (seq, int(header.split("|")[5]))
+        for header, seq in raw_sequences
+        if header[-1] != "."
+    ]
     return dumb_consensus_dupe(bundled_seqs, threshold, 0)
 
 
@@ -82,13 +108,13 @@ class NODE(Struct):
         # If node_2 is contained inside self
         if node_2.start >= self.start and node_2.end <= self.end:
             self.sequence = (
-                self.sequence[:overlap_coord // 3]
+                self.sequence[: overlap_coord // 3]
                 + node_2.sequence[overlap_coord // 3 : node_2.end]
                 + self.sequence[node_2.end :]
             )
 
             self.nt_sequence = (
-                self.nt_sequence[:overlap_coord // 3]
+                self.nt_sequence[: overlap_coord // 3]
                 + node_2.nt_sequence[overlap_coord // 3 : node_2.end * 3]
                 + self.nt_sequence[node_2.end * 3 :]
             )
@@ -96,13 +122,13 @@ class NODE(Struct):
         # If node_2 contains self
         elif self.start >= node_2.start and self.end <= node_2.end:
             self.sequence = (
-                node_2.sequence[:overlap_coord // 3]
+                node_2.sequence[: overlap_coord // 3]
                 + self.sequence[overlap_coord // 3 : self.end]
                 + node_2.sequence[self.end :]
             )
 
             self.nt_sequence = (
-                node_2.nt_sequence[:overlap_coord // 3]
+                node_2.nt_sequence[: overlap_coord // 3]
                 + self.nt_sequence[overlap_coord // 3 : self.end * 3]
                 + node_2.nt_sequence[self.end * 3 :]
             )
@@ -112,22 +138,26 @@ class NODE(Struct):
         # If node_2 is to the right of self
         elif node_2.start >= self.start:
             self.sequence = (
-                self.sequence[:overlap_coord // 3] + node_2.sequence[overlap_coord // 3:]
+                self.sequence[: overlap_coord // 3]
+                + node_2.sequence[overlap_coord // 3 :]
             )
 
             self.nt_sequence = (
-                self.nt_sequence[:overlap_coord // 3] + node_2.nt_sequence[overlap_coord // 3:]
+                self.nt_sequence[: overlap_coord // 3]
+                + node_2.nt_sequence[overlap_coord // 3 :]
             )
 
             self.end = node_2.end
         # If node_2 is to the left of self
         else:
             self.sequence = (
-                node_2.sequence[:overlap_coord // 3] + self.sequence[overlap_coord // 3:]
+                node_2.sequence[: overlap_coord // 3]
+                + self.sequence[overlap_coord // 3 :]
             )
 
             self.nt_sequence = (
-                node_2.nt_sequence[:overlap_coord // 3] + self.nt_sequence[overlap_coord // 3:]
+                node_2.nt_sequence[: overlap_coord // 3]
+                + self.nt_sequence[overlap_coord // 3 :]
             )
 
             self.start = node_2.start
@@ -137,15 +167,34 @@ class NODE(Struct):
         self.children.extend(node_2.children)
 
     def clone(self):
-        return NODE(self.header, self.frame, self.sequence, self.nt_sequence, self.start, self.end, self.children)
+        """Return a copy of this node.
 
-    def contig_header(self):
-        """
-        Generates a header containg the contig node and all children nodes for debug
-
+        Args:
+        ----
+            None
         Returns:
         -------
-            str: The contig header
+            Any: Computed result for clone.
+        """
+        return NODE(
+            self.header,
+            self.frame,
+            self.sequence,
+            self.nt_sequence,
+            self.start,
+            self.end,
+            self.children,
+        )
+
+    def contig_header(self):
+        """Generates a header containg the contig node and all children nodes for debug.
+
+        Args:
+        ----
+            None
+        Returns:
+        -------
+            Any: Computed result for contig header.
         """
         contig_node = self.header.split("|")[3]
         children_nodes = "|".join([i.split("|")[3] for i in self.children])
@@ -153,6 +202,16 @@ class NODE(Struct):
 
 
 def simple_assembly(nodes, min_merge_overlap_percent):
+    """Greedily merge overlapping nodes with matching kmers.
+
+    Args:
+    ----
+        nodes (Any): Value for nodes.
+        min_merge_overlap_percent (Any): Fraction/ratio used for min merge overlap percent.
+    Returns:
+    -------
+        Any: Computed result for simple assembly.
+    """
     merged = set()
     for i, node in enumerate(nodes):
         if i in merged:
@@ -166,16 +225,17 @@ def simple_assembly(nodes, min_merge_overlap_percent):
                 if i == j:
                     continue
 
-                overlap_coords=  get_overlap(node.start*3, node.end*3, node_b.start*3, node_b.end*3, 1)
+                overlap_coords = get_overlap(
+                    node.start * 3, node.end * 3, node_b.start * 3, node_b.end * 3, 1
+                )
                 if overlap_coords:
                     overlap_amount = overlap_coords[1] - overlap_coords[0]
-                    overlap_percent = overlap_amount / ((node.end - node.start) * 3 )
+                    overlap_percent = overlap_amount / ((node.end - node.start) * 3)
                     if overlap_percent < min_merge_overlap_percent:
                         continue
 
-
-                    kmer_a = node.nt_sequence[overlap_coords[0]:overlap_coords[1]]
-                    kmer_b = node_b.nt_sequence[overlap_coords[0]:overlap_coords[1]]
+                    kmer_a = node.nt_sequence[overlap_coords[0] : overlap_coords[1]]
+                    kmer_b = node_b.nt_sequence[overlap_coords[0] : overlap_coords[1]]
 
                     if not is_same_kmer(kmer_a, kmer_b):
                         continue
@@ -194,17 +254,30 @@ def simple_assembly(nodes, min_merge_overlap_percent):
 
 
 def identity(nodes_in_region, best_index, allowed_mismatches):
+    """Return indices that closely match the best node in overlaps.
+
+    Args:
+    ----
+        nodes_in_region (Any): Value for nodes in region.
+        best_index (Any): Value for best index.
+        allowed_mismatches (Any): Value for allowed mismatches.
+    Returns:
+    -------
+        Any: Computed result for identity.
+    """
     indices = [i for i, node in enumerate(nodes_in_region) if i != best_index]
     best_node = nodes_in_region[best_index]
-    #best_length = len(best_node.sequence) - best_node.sequence.count("-")
+    # best_length = len(best_node.sequence) - best_node.sequence.count("-")
     extend_region = set()
     for i in indices:
         node = nodes_in_region[i]
-        overlap_coords = get_overlap(best_node.start, best_node.end, node.start, node.end, 1)
+        overlap_coords = get_overlap(
+            best_node.start, best_node.end, node.start, node.end, 1
+        )
         if overlap_coords is None:
             continue
-        kmer_node = node.sequence[overlap_coords[0]:overlap_coords[1]]
-        kmer_best = best_node.sequence[overlap_coords[0]:overlap_coords[1]]
+        kmer_node = node.sequence[overlap_coords[0] : overlap_coords[1]]
+        kmer_best = best_node.sequence[overlap_coords[0] : overlap_coords[1]]
         distance = constrained_distance(kmer_node, kmer_best)
         # node_length = len(node.sequence) - node.sequence.count("-")
 
@@ -218,17 +291,25 @@ def identity(nodes_in_region, best_index, allowed_mismatches):
 
 
 def indices_that_resolve(nodes, sequences_out_of_region, merge_percent):
-    """
-    This function is used to find the longest sequence in the list of sequences_out_of_region
-    that can be merged into the list of nodes. If a sequence is found that can be merged,
-    it is removed from the list of sequences_out_of_region and added to the list of nodes.
+    """This function is used to find the longest sequence in the list of sequences_out_of_region.
+
+    Args:
+    ----
+        nodes (Any): Value for nodes.
+        sequences_out_of_region (Any): Value for sequences out of region.
+        merge_percent (Any): Fraction/ratio used for merge percent.
+    Returns:
+    -------
+        Any: Computed result for indices that resolve.
     """
     indices = []
     for i, node in enumerate(nodes):
         this_seq_out = copy.deepcopy(sequences_out_of_region)
         has_unambig_overlap = False
         for node_b in this_seq_out:
-            overlap_coords = get_overlap(node.start, node.end, node_b.start, node_b.end, 1)
+            overlap_coords = get_overlap(
+                node.start, node.end, node_b.start, node_b.end, 1
+            )
 
             if overlap_coords:
                 overlap_amount = overlap_coords[1] - overlap_coords[0]
@@ -245,11 +326,16 @@ def indices_that_resolve(nodes, sequences_out_of_region, merge_percent):
 
 
 def del_cols(sequence, columns, nt=False):
-    """
-    Mask (do not remove) specified columns.
-    - AA mode: replace selected indices with '-'
-    - NT mode: replace selected codons with '---'
-    Keeps sequence length unchanged (required by downstream consensus code).
+    """Mask (do not remove) specified columns.
+
+    Args:
+    ----
+        sequence (Any): Value for sequence.
+        columns (Any): Value for columns.
+        nt (Any): Value for nt.
+    Returns:
+    -------
+        Any: Computed result for del cols.
     """
     if not columns:
         return sequence
@@ -265,7 +351,7 @@ def del_cols(sequence, columns, nt=False):
         if not cols:
             return sequence
 
-        codons = [sequence[i:i+3] for i in range(0, len(sequence), 3)]
+        codons = [sequence[i : i + 3] for i in range(0, len(sequence), 3)]
         for i in cols:
             codons[i] = "---"
         return "".join(codons)
@@ -281,7 +367,18 @@ def del_cols(sequence, columns, nt=False):
         seq[i] = "-"
     return "".join(seq)
 
+
 def get_coverage(aa_seqs, ref_avg_len):
+    """Return coverage.
+
+    Args:
+    ----
+        aa_seqs (Any): Value for aa seqs.
+        ref_avg_len (Any): Value for ref avg len.
+    Returns:
+    -------
+        Any: Computed result for get coverage.
+    """
     data_cols = 0
     for i in range(len(aa_seqs[0])):
         for seq in aa_seqs:
@@ -291,13 +388,26 @@ def get_coverage(aa_seqs, ref_avg_len):
 
     return data_cols / ref_avg_len
 
-def calculate_split(node_a, node_b, overlapping_coords: tuple, ref_consensus: dict) -> int:
-    """
-    O(L) version of calculate_split using prefix sums.
-    Preserves existing scoring rules and tie-breaking behavior.
+
+def calculate_split(
+    node_a, node_b, overlapping_coords: tuple, ref_consensus: dict
+) -> int:
+    """O(L) version of calculate_split using prefix sums.
+
+    Args:
+    ----
+        node_a (Any): Value for node a.
+        node_b (Any): Value for node b.
+        overlapping_coords (tuple): tuple value for overlapping coords.
+        ref_consensus (dict): dict value for ref consensus.
+    Returns:
+    -------
+        int: Computed result for calculate split.
     """
     overlap_start, overlap_end = overlapping_coords
-    L = overlap_end - overlap_start  # note: end is exclusive in the original slicing logic
+    L = (
+        overlap_end - overlap_start
+    )  # note: end is exclusive in the original slicing logic
 
     # Edge cases
     if L <= 0:
@@ -379,27 +489,26 @@ def log_resolved_consensus(
     no_dupes,
     node_to_gff_data,
 ):
-    """
-    By default, this does non-dupe consensus. If you pass "dupes=True", it will call
-    the dupe-weighted version of consensus. If dupes is enable, the program needs dupe counts
-    in the standard rocksDB location.
+    """By default, this does non-dupe consensus. If you pass "dupes=True", it will call.
 
-    Consensus_threshold is a value between 0.0 and 1.0 which represents a ratio.
-    At each location, a bp is chosen as the consensus bp if the ratio of occurrences/total_characters_at_location
-    exceeds the consensus_threshold. Raising this value makes the selection more strict. If you want this to match
-    the default in outlier.py, set this to 0.65
-
-    After the consensus sequence is made, the tail is checked for excessive X placeholder characters.
-    resolve_threshold is a value between 0.0 and 1.0, which represents the maximum allowable ratio of X/total_characters.
-    The tail is checked in blocks of 16 characters. The block checks are cumulative, so the percentage at each block is
-    affected directly by all the preceding blocks. For example, if there are 8 X in the first block, and 10 X in the
-    second block, the percentage at the second block is calculated as (10+8)/(16+16) = 18/32 = 0.5625 .
-    Lowering this value makes the check more strict. Small changes in the resolve_threshold can result in
-    disproportionately large increases in truncation. My best results happen around 0.40 so far.
-
-    The first field in the log file is the gene name.
-    The second field in the log file is the cut-index in regular slice notation. It starts at the index of the
-    first removed character, inclusive. The end is the length of the string, which is exclusive.
+    Args:
+    ----
+        gene (str): Gene identifier.
+        input_path (Path): Input path.
+        output_path (Path): Output path.
+        compress (bool): Whether to gzip-compress output files.
+        resolve_overlap_merge (Any): Value for resolve overlap merge.
+        resolve_overlap_ambig (Any): Value for resolve overlap ambig.
+        resolve_region_overlap (Any): Value for resolve region overlap.
+        resolve_consensus (Any): Value for resolve consensus.
+        resolve_maximum_depth (Any): Value for resolve maximum depth.
+        resolve_minimum_ambig (Any): Value for resolve minimum ambig.
+        allowed_distance (Any): Value for allowed distance.
+        no_dupes (Any): Boolean flag controlling whether to dupes.
+        node_to_gff_data (Any): Value for node to gff data.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
     """
     log_output = []
     this_rescues = []
@@ -423,7 +532,7 @@ def log_resolved_consensus(
     reference_cluster_data = set()
     ref_consensus = defaultdict(list)
     for header, seq in raw_aa:
-        if header.endswith('.'):
+        if header.endswith("."):
             start, end = find_index_pair(seq, "-")
             for i, bp in enumerate(seq[start:end], start):
                 if bp != "-":
@@ -433,32 +542,45 @@ def log_resolved_consensus(
             ref_lens.append(bp_count(seq))
             continue
 
-        aa_nodes.append(NODE(header, int(header.split("|")[4]), seq, None, *find_index_pair(seq, "-"), []))
+        aa_nodes.append(
+            NODE(
+                header,
+                int(header.split("|")[4]),
+                seq,
+                None,
+                *find_index_pair(seq, "-"),
+                [],
+            )
+        )
 
     ref_avg_len = sum(ref_lens) / len(ref_lens)
     kicked_headers = set()
 
     ids = []
-    
-    raw_sequences = {header: del_cols(seq, x_positions[header], True) for header, seq in parse_fasta(str(nt_in))}
+
+    raw_sequences = {
+        header: del_cols(seq, x_positions[header], True)
+        for header, seq in parse_fasta(str(nt_in))
+    }
     for node in aa_nodes:
         nt_seq = raw_sequences[node.header]
         node.nt_sequence = nt_seq
-    
 
     for node in aa_nodes:
-        node_kmer = node.sequence[node.start:node.end]
+        node_kmer = node.sequence[node.start : node.end]
         data_len = bp_count(node_kmer)
         if data_len < 15:
             log_output.append(f"Kicking {node.header} due to < 15 bp")
             kicked_headers.add(node.header)
             continue
-        
+
         if node.header in kicked_headers:
             continue
-        
+
         start, end = find_index_pair(node.sequence, "-")
-        parent, genomic_start = node_to_gff_data[node.header.split("|")[3].replace("NODE_","")]
+        parent, genomic_start = node_to_gff_data[
+            node.header.split("|")[3].replace("NODE_", "")
+        ]
         ids.append(
             quick_rec(
                 node.header,
@@ -488,11 +610,18 @@ def log_resolved_consensus(
         wall_positions[parent]["+"].sort()
         wall_positions[parent]["-"].sort()
 
-
-
-    max_gap_size = round(len(aa_nodes[0].sequence) * 0.3) # Half MSA length
+    max_gap_size = round(len(aa_nodes[0].sequence) * 0.3)  # Half MSA length
     # wall_positions = {}
-    clusters, _, cluster_csv_data = cluster_ids(gene, ids, 100, max_gap_size, reference_cluster_data, median(ref_lens), output_csv=True, wall_positions=wall_positions,) #TODO: Make distance an arg
+    clusters, _, cluster_csv_data = cluster_ids(
+        gene,
+        ids,
+        100,
+        max_gap_size,
+        reference_cluster_data,
+        median(ref_lens),
+        output_csv=True,
+        wall_positions=wall_positions,
+    )  # TODO: Make distance an arg
     cluster_sets = []
     if clusters:
         cluster_sets = [i[0] for i in clusters]
@@ -511,7 +640,12 @@ def log_resolved_consensus(
 
         for cluster_i, cluster_set in enumerate(cluster_sets):
 
-            aa_subset = [node for node in aa_nodes if node.header not in kicked_headers and node.header.split("|")[3] in cluster_set]
+            aa_subset = [
+                node
+                for node in aa_nodes
+                if node.header not in kicked_headers
+                and node.header.split("|")[3] in cluster_set
+            ]
 
             sequences = [node.nt_sequence for node in aa_subset]
             if not sequences:
@@ -519,14 +653,14 @@ def log_resolved_consensus(
 
             if not no_dupes:
                 nt_sequences = [(node.header, node.nt_sequence) for node in aa_subset]
-                consensus_seq = make_duped_consensus(
-                    nt_sequences, resolve_consensus
-                )
+                consensus_seq = make_duped_consensus(nt_sequences, resolve_consensus)
             else:
                 consensus_seq = dumb_consensus(sequences, resolve_consensus, 0)
 
             consensus_seq = convert_consensus(sequences, consensus_seq)
-            region_start, region_end = check_covered_bad_regions(consensus_seq, resolve_minimum_ambig)
+            region_start, region_end = check_covered_bad_regions(
+                consensus_seq, resolve_minimum_ambig
+            )
             if region_start == last_region.get(cluster_i, -1):
                 recursion_max -= 1
                 if recursion_max <= 0:
@@ -545,11 +679,15 @@ def log_resolved_consensus(
                     if node.header in kicked_headers:
                         continue
 
-                    overlap_coords = get_overlap(region_start, region_end, node.start * 3, node.end * 3, 1)
+                    overlap_coords = get_overlap(
+                        region_start, region_end, node.start * 3, node.end * 3, 1
+                    )
                     if overlap_coords:
                         overlap_amount = overlap_coords[1] - overlap_coords[0]
                         overlap_percent = overlap_amount / (node.end - node.start)
-                        if overlap_percent >= resolve_region_overlap: # Adjustable percent
+                        if (
+                            overlap_percent >= resolve_region_overlap
+                        ):  # Adjustable percent
                             sequences_in_region.append(aa_subset[i])
                         else:
                             sequences_out_of_region.append(aa_subset[i])
@@ -560,29 +698,45 @@ def log_resolved_consensus(
                 cluster_resolve_failed = True
                 nodes_in_region = None
 
-                log_output.append(f">{gene}_ambig_{region_start}:{region_end}\n{consensus_seq}")
-                
-                aa_subset.sort(key = lambda node: node.start)
+                log_output.append(
+                    f">{gene}_ambig_{region_start}:{region_end}\n{consensus_seq}"
+                )
+
+                aa_subset.sort(key=lambda node: node.start)
                 for (_, prev_node), (i, node) in combinations(enumerate(aa_subset), 2):
-                    
-                    if prev_node.header in kicked_headers or node.header in kicked_headers:
+
+                    if (
+                        prev_node.header in kicked_headers
+                        or node.header in kicked_headers
+                    ):
                         continue
-                    
-                    overlapping_coords = get_overlap(node.start, node.end, prev_node.start, prev_node.end, 1)
+
+                    overlapping_coords = get_overlap(
+                        node.start, node.end, prev_node.start, prev_node.end, 1
+                    )
                     if overlapping_coords:
-                        kmer = node.sequence[overlapping_coords[0]:overlapping_coords[1]]
-                        prev_kmer = prev_node.sequence[overlapping_coords[0]:overlapping_coords[1]]
+                        kmer = node.sequence[
+                            overlapping_coords[0] : overlapping_coords[1]
+                        ]
+                        prev_kmer = prev_node.sequence[
+                            overlapping_coords[0] : overlapping_coords[1]
+                        ]
 
                         if is_same_kmer(kmer, prev_kmer):
                             continue
 
-                        resolve_index = calculate_split(prev_node, node, overlapping_coords, ref_consensus)
+                        resolve_index = calculate_split(
+                            prev_node, node, overlapping_coords, ref_consensus
+                        )
                         prev_positions = set()
                         node_positions = set()
 
                         consecutive_match = True
                         for x in range(resolve_index - 1, node.start - 1, -1):
-                            if consecutive_match and node.sequence[x] == prev_node.sequence[x]:
+                            if (
+                                consecutive_match
+                                and node.sequence[x] == prev_node.sequence[x]
+                            ):
                                 continue
 
                             consecutive_match = False
@@ -594,42 +748,62 @@ def log_resolved_consensus(
                         log_output.append(f">{prev_node.header} vs {node.header}")
                         log_output.append(f"Split at {resolve_index}")
 
-                        prev_node.sequence = del_cols(prev_node.sequence, prev_positions)
+                        prev_node.sequence = del_cols(
+                            prev_node.sequence, prev_positions
+                        )
                         node.sequence = del_cols(node.sequence, node_positions)
 
                         cluster_resolve_failed = False
 
                         if len(prev_node.sequence) - prev_node.sequence.count("-") < 15:
-                            log_output.append(f"Kicking {prev_node.header} due to < 15 bp after resolve")
+                            log_output.append(
+                                f"Kicking {prev_node.header} due to < 15 bp after resolve"
+                            )
                             kicked_headers.add(prev_node.header)
 
-
                         if len(node.sequence) - node.sequence.count("-") < 15:
-                            log_output.append(f"Kicking {node.header} due to < 15 bp after resolve")
+                            log_output.append(
+                                f"Kicking {node.header} due to < 15 bp after resolve"
+                            )
                             kicked_headers.add(node.header)
 
-
-                        prev_node.nt_sequence = del_cols(prev_node.nt_sequence, prev_positions, True)
-                        node.nt_sequence = del_cols(node.nt_sequence, node_positions, True)
+                        prev_node.nt_sequence = del_cols(
+                            prev_node.nt_sequence, prev_positions, True
+                        )
+                        node.nt_sequence = del_cols(
+                            node.nt_sequence, node_positions, True
+                        )
 
                         node.start, node.end = find_index_pair(node.sequence, "-")
-                        prev_node.start, prev_node.end = find_index_pair(prev_node.sequence, "-")
+                        prev_node.start, prev_node.end = find_index_pair(
+                            prev_node.sequence, "-"
+                        )
 
                         x_positions[node.header].update(node_positions)
                         x_positions[prev_node.header].update(prev_positions)
 
                 if cluster_resolve_failed:
                     sequences_in_region = copy.deepcopy(sequences_in_region)
-                    nodes_in_region = simple_assembly(sequences_in_region, resolve_overlap_ambig)
+                    nodes_in_region = simple_assembly(
+                        sequences_in_region, resolve_overlap_ambig
+                    )
 
-                    node_indices = indices_that_resolve(nodes_in_region, sequences_out_of_region, resolve_overlap_merge)
+                    node_indices = indices_that_resolve(
+                        nodes_in_region, sequences_out_of_region, resolve_overlap_merge
+                    )
 
                     keep_indices = set()
                     if node_indices:
-                        best_index = max(node_indices, key=lambda x: len(nodes_in_region[x].sequence) - nodes_in_region[x].sequence.count("-"))
+                        best_index = max(
+                            node_indices,
+                            key=lambda x: len(nodes_in_region[x].sequence)
+                            - nodes_in_region[x].sequence.count("-"),
+                        )
                         keep_indices.update([best_index])
 
-                        similar_indices = identity(nodes_in_region, best_index, allowed_distance)
+                        similar_indices = identity(
+                            nodes_in_region, best_index, allowed_distance
+                        )
                         keep_indices.update(similar_indices)
 
                     for i, node in enumerate(nodes_in_region):
@@ -640,16 +814,32 @@ def log_resolved_consensus(
                         kicked_headers.update(node.children)
 
                 if sequences_in_region:
-                    log_output.append(f">{gene}_ambig_{region_start}:{region_end}\n{consensus_seq}")
+                    log_output.append(
+                        f">{gene}_ambig_{region_start}:{region_end}\n{consensus_seq}"
+                    )
                     if nodes_in_region:
-                        log_output.extend([f">{node.contig_header()}_{'kept' if i in keep_indices else 'kicked'}\n{node.nt_sequence}" for i, node in enumerate(nodes_in_region)])
+                        log_output.extend(
+                            [
+                                f">{node.contig_header()}_{'kept' if i in keep_indices else 'kicked'}\n{node.nt_sequence}"
+                                for i, node in enumerate(nodes_in_region)
+                            ]
+                        )
                     else:
-                        log_output.extend([f">{node.header}_{'kept' if node.header not in kicked_headers else 'kicked'}\n{node.nt_sequence}" for node in sequences_in_region])
+                        log_output.extend(
+                            [
+                                f">{node.header}_{'kept' if node.header not in kicked_headers else 'kicked'}\n{node.nt_sequence}"
+                                for node in sequences_in_region
+                            ]
+                        )
                     log_output.append("\n")
         if recursion_max <= 0:
             break
 
-    aa_output = [(header, del_cols(seq, x_positions[header])) for header, seq in raw_aa if header not in kicked_headers]
+    aa_output = [
+        (header, del_cols(seq, x_positions[header]))
+        for header, seq in raw_aa
+        if header not in kicked_headers
+    ]
 
     aa_has_candidate = False
     for header, _ in aa_output:
@@ -658,30 +848,73 @@ def log_resolved_consensus(
             break
 
     if aa_has_candidate:
-        gene_coverage = get_coverage([seq for header, seq in aa_output if header[-1] != "."], ref_avg_len)
+        gene_coverage = get_coverage(
+            [seq for header, seq in aa_output if header[-1] != "."], ref_avg_len
+        )
         req_coverage = 0.4
         if gene_coverage < req_coverage:
-            log_output.append(f">{gene}_kicked_coverage_{gene_coverage}_of_{req_coverage}\n{consensus_seq}")
-            return log_output, False, False, gene, False, len(aa_nodes), this_rescues, cluster_csv_data, trim_info, kept_nodes
+            log_output.append(
+                f">{gene}_kicked_coverage_{gene_coverage}_of_{req_coverage}\n{consensus_seq}"
+            )
+            return (
+                log_output,
+                False,
+                False,
+                gene,
+                False,
+                len(aa_nodes),
+                this_rescues,
+                cluster_csv_data,
+                trim_info,
+                kept_nodes,
+            )
 
         write_fasta(aa_out, aa_output, compress)
-        nt_output = [(header, del_cols(seq, x_positions[header], True)) for header, seq in raw_sequences.items() if header not in kicked_headers]
+        nt_output = [
+            (header, del_cols(seq, x_positions[header], True))
+            for header, seq in raw_sequences.items()
+            if header not in kicked_headers
+        ]
         write_fasta(nt_out, nt_output, compress)
 
         def count_trimmed_codons(raw_seq, final_seq):
-            raw_codons = [raw_seq[i:i + 3] for i in range(0, len(raw_seq), 3)]
-            final_codons = [final_seq[i:i + 3] for i in range(0, len(final_seq), 3)]
+            """Count trimmed codons.
 
-            first_kept = next((i for i, codon in enumerate(final_codons) if codon != "---"), None)
+            Args:
+            ----
+                raw_seq (Any): Value for raw seq.
+                final_seq (Any): Value for final seq.
+            Returns:
+            -------
+                Any: Tuple containing computed output values.
+            """
+            raw_codons = [raw_seq[i : i + 3] for i in range(0, len(raw_seq), 3)]
+            final_codons = [final_seq[i : i + 3] for i in range(0, len(final_seq), 3)]
+
+            first_kept = next(
+                (i for i, codon in enumerate(final_codons) if codon != "---"), None
+            )
             if first_kept is None:
                 return None
-            last_kept = len(final_codons) - 1 - next(
-                (i for i, codon in enumerate(reversed(final_codons)) if codon != "---"),
-                None,
+            last_kept = (
+                len(final_codons)
+                - 1
+                - next(
+                    (
+                        i
+                        for i, codon in enumerate(reversed(final_codons))
+                        if codon != "---"
+                    ),
+                    None,
+                )
             )
 
             left_trim = sum(1 for i in range(0, first_kept) if raw_codons[i] != "---")
-            right_trim = sum(1 for i in range(last_kept + 1, len(raw_codons)) if raw_codons[i] != "---")
+            right_trim = sum(
+                1
+                for i in range(last_kept + 1, len(raw_codons))
+                if raw_codons[i] != "---"
+            )
             return left_trim, right_trim
 
         for header, final_seq in nt_output:
@@ -697,11 +930,43 @@ def log_resolved_consensus(
             kept_nodes.add(node_name)
             kept_nodes.add(f"NODE_{node_name}")
 
-        return log_output, had_region, False, False, gene, len(kicked_headers), this_rescues, cluster_csv_data, trim_info, kept_nodes
-    return log_output, had_region, gene, False, None, len(kicked_headers), this_rescues, cluster_csv_data, trim_info, kept_nodes
+        return (
+            log_output,
+            had_region,
+            False,
+            False,
+            gene,
+            len(kicked_headers),
+            this_rescues,
+            cluster_csv_data,
+            trim_info,
+            kept_nodes,
+        )
+    return (
+        log_output,
+        had_region,
+        gene,
+        False,
+        None,
+        len(kicked_headers),
+        this_rescues,
+        cluster_csv_data,
+        trim_info,
+        kept_nodes,
+    )
 
 
 def main(args, sub_dir):
+    """Run the genome resolve entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+        sub_dir (Any): Directory containing sub.
+    Returns:
+    -------
+        Any: Status/result produced by the main workflow.
+    """
     timer = TimeKeeper(KeeperMode.DIRECT)
     if args.resolve_overlap_merge > 1.0:
         if 0 < args.resolve_overlap_merge <= 100:
@@ -750,10 +1015,12 @@ def main(args, sub_dir):
 
     compress = args.compress
     no_dupes = False
-    
+
     node_to_gff_data = {}
-    expected_gff_path = path.join(folder, "coords", args.orthoset+"_coords.gff")
-    column_cull_gff_path = path.join(folder, "coords", f"{args.orthoset}_column_cull_coords.gff")
+    expected_gff_path = path.join(folder, "coords", args.orthoset + "_coords.gff")
+    column_cull_gff_path = path.join(
+        folder, "coords", f"{args.orthoset}_column_cull_coords.gff"
+    )
     if path.exists(column_cull_gff_path):
         expected_gff_path = column_cull_gff_path
     if path.exists(expected_gff_path):
@@ -761,7 +1028,7 @@ def main(args, sub_dir):
             for line in fp:
                 if line.startswith("#"):
                     continue
-                
+
                 fields = line.split("\t")
                 parent = fields[0]
                 start = int(fields[3])
@@ -826,7 +1093,18 @@ def main(args, sub_dir):
     trim_info = {}
     kept_nodes = set()
 
-    for gene_log, gene_has_ambig, gene_has_no_resolution, gene_coverage_kick, gene_has_resolution, gene_kicked_seq, gene_rescues, gene_csv_data, gene_trim_info, gene_kept_nodes in results:
+    for (
+        gene_log,
+        gene_has_ambig,
+        gene_has_no_resolution,
+        gene_coverage_kick,
+        gene_has_resolution,
+        gene_kicked_seq,
+        gene_rescues,
+        gene_csv_data,
+        gene_trim_info,
+        gene_kept_nodes,
+    ) in results:
         log_output.extend(gene_log)
         rescues.extend(gene_rescues)
         if gene_trim_info:
@@ -848,10 +1126,11 @@ def main(args, sub_dir):
         if gene_csv_data:
             csv_log.extend(gene_csv_data)
 
-    
     if csv_log:
         with output_folder.joinpath("resolve_clusters.csv").open("w") as csv_fp:
-            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,cluster_coverage,ambiguous_positions,ambiguous_fraction,nodes_in_cluster\n")
+            csv_fp.write(
+                "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,ambiguous_positions,ambiguous_fraction,nodes_in_cluster\n"
+            )
             csv_fp.write("\n".join(csv_log))
 
     if path.exists(expected_gff_path) and kept_nodes:
@@ -909,7 +1188,9 @@ def main(args, sub_dir):
             f.write("Gene,Cut-Indices,Consensus Sequence\n")
             f.write("\n".join(log_output))
         with open(gene_log_path, "w") as f:
-            f.write(f"{len(kicked_no_resolve)} gene(s) kicked due to no seqs with resolution:\n")
+            f.write(
+                f"{len(kicked_no_resolve)} gene(s) kicked due to no seqs with resolution:\n"
+            )
             f.write("\n".join(kicked_no_resolve))
             f.write("\n\n")
             f.write(f"{len(kicked_coverage)} gene(s) kicked due to low coverage:\n")
@@ -923,7 +1204,6 @@ def main(args, sub_dir):
             f.write("\n\n")
         with open(Path(output_folder, "rescues.txt"), "w") as f:
             f.write("\n".join(rescues))
-
 
     printv(f"Done! Took {timer.differential():.2f} seconds", args.verbose)
     if len(genes) == 0:

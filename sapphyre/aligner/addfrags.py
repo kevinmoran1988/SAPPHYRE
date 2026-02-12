@@ -34,14 +34,16 @@ def align(
         write_fasta(fragments_file, fragments)
 
         # Build mafft command
-        cmd = ["mafft",
+        cmd = [
+            "mafft",
             "--anysymbol",
-                "--quiet",
-                "--legacygappenalty",
-                "--addfragments",
-                fragments_file,
-                "--thread", str(aligner_threads),
-                msa_file,
+            "--quiet",
+            "--legacygappenalty",
+            "--addfragments",
+            fragments_file,
+            "--thread",
+            str(aligner_threads),
+            msa_file,
         ]
 
         # Run alignment and capture output

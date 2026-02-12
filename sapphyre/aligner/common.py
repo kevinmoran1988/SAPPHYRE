@@ -10,12 +10,15 @@ from typing import List, Tuple, Dict, Set
 from sapphyre.utils.parsers import parse_fasta
 from sapphyre_tools import find_index_pair
 
+
 def get_insertions(
     parent_tmpdir: str,
     target_dict: Dict[str, str],
     ref_path: str,
-    candidate_headers: Set[str]
-) -> Tuple[List[int], List[Tuple[List[Tuple[str, str]], Counter]], List[Tuple[str, str]]]:
+    candidate_headers: Set[str],
+) -> Tuple[
+    List[int], List[Tuple[List[Tuple[str, str]], Counter]], List[Tuple[str, str]]
+]:
     """
     Identifies insertion coordinates introduced by candidate sequences
     across subalignments and generates data to reinsert them.
@@ -40,7 +43,7 @@ def get_insertions(
     for header, seq in parse_fasta(ref_path, True):
         if header in target_dict:
             refs.append((target_dict[header], seq))
-        elif header.endswith('.'):
+        elif header.endswith("."):
             refs.append((header, seq))
 
     # Process each part_*.fa file
@@ -105,7 +108,6 @@ def insert_gaps(input_string, positions, existing_gaps={}):
     return "".join(input_string)
 
 
-
 def insert_refs(refs, alignment_insertion_coords):
     """
     Inserts insertion gaps into the reference sequences at the given positions.
@@ -156,11 +158,12 @@ def insert_sequences(
 
     return out_seqs
 
+
 def postprocess_subalignments(
     parent_tmpdir: str,
     target_dict: Dict[str, str],
     ref_path: str,
-    candidate_headers: Set[str]
+    candidate_headers: Set[str],
 ) -> List[Tuple[str, str]]:
     """
     Postprocesses subalignments to insert gaps and restore headers.

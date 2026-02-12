@@ -11,7 +11,15 @@ from sapphyre_tools import sigclust  # or wherever sigclust is defined
 
 
 def _parse_diamond_output(cluster_file: str) -> List[List[str]]:
-    """Parses output from diamond cluster into a list of sequence header lists."""
+    """Parses output from diamond cluster into a list of sequence header lists.
+
+    Args:
+    ----
+        cluster_file (str): File path for cluster.
+    Returns:
+    -------
+        List[List[str]]: Computed result for  parse diamond output.
+    """
     cluster_children = defaultdict(list)
     with open(cluster_file) as f:
         for line in f:
@@ -26,10 +34,17 @@ def _split_large_clusters(
     subcluster_threshold: int,
     target_subcluster_size: int,
 ) -> List[List[str]]:
-    """
-    Subdivides clusters using sigclust if they exceed a size threshold.
+    """Subdivides clusters using sigclust if they exceed a size threshold.
 
-    Returns a flat list of header groups.
+    Args:
+    ----
+        clusters (List[List[str]]): List[List[str]] value for clusters.
+        sequence_data (Dict[str, str]): Dict[str, str] value for sequence data.
+        subcluster_threshold (int): Threshold used for subcluster threshold.
+        target_subcluster_size (int): int value for target subcluster size.
+    Returns:
+    -------
+        List[List[str]]: Computed result for  split large clusters.
     """
     output_clusters = []
 
@@ -88,13 +103,21 @@ def generate_clusters(
 
     # Run DIAMOND clustering
     terminal_args = [
-        "diamond", "cluster",
-        "-d", input_fasta,
-        "-o", cluster_output,
-        "--approx-id", str(approx_identity),
-        "--member-cover", str(minimum_member_coverage),
-        "--threads", str(threads),
-        "--ignore-warnings", "--quiet"]
+        "diamond",
+        "cluster",
+        "-d",
+        input_fasta,
+        "-o",
+        cluster_output,
+        "--approx-id",
+        str(approx_identity),
+        "--member-cover",
+        str(minimum_member_coverage),
+        "--threads",
+        str(threads),
+        "--ignore-warnings",
+        "--quiet",
+    ]
     with Popen(terminal_args) as diamond_run:
         diamond_process = Process(diamond_run.pid)
         first_zero_time = None
@@ -112,14 +135,18 @@ def generate_clusters(
                     if first_zero_time is None:
                         first_zero_time = time()
                     elif time() - first_zero_time > DIAMOND_WAIT:
-                        print(f"Zombie diamond process {diamond_run.pid} found. Breaking and rerunning")
+                        print(
+                            f"Zombie diamond process {diamond_run.pid} found. Breaking and rerunning"
+                        )
                         diamond_process.terminate()
                         break
                 else:
                     first_zero_time = None
 
         if diamond_run.returncode != 0:
-            print(f"Non-zero exit code for diamond, rerunning process {diamond_run.pid} on {input_fasta}")
+            print(
+                f"Non-zero exit code for diamond, rerunning process {diamond_run.pid} on {input_fasta}"
+            )
             run(terminal_args, check=False)
 
     # Parse clustering results and apply optional subclustering
@@ -134,7 +161,6 @@ def generate_clusters(
         i: [(header, sequence_dict[header]) for header in group]
         for i, group in enumerate(cluster_header_lists)
     }
-
 
     # Write debug output if requested
     # TODO Improve debug output to include more information

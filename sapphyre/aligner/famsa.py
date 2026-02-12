@@ -1,7 +1,17 @@
 from pyfamsa import Aligner, Sequence
 
+
 class FamsaAligner:
     def __init__(self, threads: int):
+        """Initialize a FamsaAligner instance.
+
+        Args:
+        ----
+            threads (int): Number of worker threads/processes to use.
+        Returns:
+        -------
+            None: None.
+        """
         self.aligner = Aligner(threads=threads)
 
     def align(
@@ -23,10 +33,12 @@ class FamsaAligner:
         """
         # TODO: Add debug logging for the alignment process with raw file output and printv
         # Combine sequences and references, removing gaps from the reference sequences
-        raw_seqs = [(header, seq.replace("-","")) for header, seq in sequences]
+        raw_seqs = [(header, seq.replace("-", "")) for header, seq in sequences]
 
         # Create FAMSA sequences
-        famsa_sequences = [Sequence(header.encode(),  seq.encode()) for header, seq in raw_seqs]
+        famsa_sequences = [
+            Sequence(header.encode(), seq.encode()) for header, seq in raw_seqs
+        ]
 
         # Perform alignment using FAMSA
         msa = self.aligner.align(famsa_sequences)

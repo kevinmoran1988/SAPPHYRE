@@ -1,4 +1,3 @@
-
 from collections import defaultdict
 from itertools import combinations, count
 from os import path, remove, sep, system
@@ -15,6 +14,7 @@ from isal import igzip as isal_gzip
 from .core import get_temp_dir
 from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 
+
 class Hit(Struct, frozen=True):
     node: int
     target: str
@@ -26,9 +26,10 @@ class Hit(Struct, frozen=True):
     sstart: int
     send: int
     gene: str
-    uid: str|int
+    uid: str | int
     ref: str
-    match: float|None
+    match: float | None
+
 
 class ReporterHit(Struct):
     node: int
@@ -38,8 +39,8 @@ class ReporterHit(Struct):
     qend: int
     gene: str
     query: str
-    score: float|None
-    uid: str|int
+    score: float | None
+    uid: str | int
     seq: str | None
 
 
@@ -79,7 +80,20 @@ class ConvertReturn(Struct, frozen=True):
     gene: str
     hits: list[ReporterHit]
 
+
 def get_valid_variants(df, gfm, target_to_taxon, present_genes):
+    """Return valid variants.
+
+    Args:
+    ----
+        df (Any): Value for df.
+        gfm (Any): Value for gfm.
+        target_to_taxon (Any): Value for target to taxon.
+        present_genes (Any): Value for present genes.
+    Returns:
+    -------
+        Any: Computed result for get valid variants.
+    """
     target_has_hit = set(df["target"].unique())
     gene_targets = defaultdict(list)
     valid_variants = defaultdict(list)
@@ -130,7 +144,44 @@ def get_valid_variants(df, gfm, target_to_taxon, present_genes):
     return valid_variants
 
 
-def top_reference_realign(exclusive_refs, compress, gfm, ortho_path, suffix, most_common_taxon, target_to_taxon, valid_variants, top_path, gene, top_ref_arg_min, top_ref_arg_max, top_ref_arg_limit, method):
+def top_reference_realign(
+    exclusive_refs,
+    compress,
+    gfm,
+    ortho_path,
+    suffix,
+    most_common_taxon,
+    target_to_taxon,
+    valid_variants,
+    top_path,
+    gene,
+    top_ref_arg_min,
+    top_ref_arg_max,
+    top_ref_arg_limit,
+    method,
+):
+    """Select top references for a gene, realign them, and write output.
+
+    Args:
+    ----
+        exclusive_refs (Any): Value for exclusive refs.
+        compress (Any): Whether to gzip-compress output files.
+        gfm (Any): Value for gfm.
+        ortho_path (Any): Path to ortho.
+        suffix (Any): Value for suffix.
+        most_common_taxon (Any): Value for most common taxon.
+        target_to_taxon (Any): Value for target to taxon.
+        valid_variants (Any): Value for valid variants.
+        top_path (Any): Path to top.
+        gene (Any): Gene identifier.
+        top_ref_arg_min (Any): Value for top ref arg min.
+        top_ref_arg_max (Any): Value for top ref arg max.
+        top_ref_arg_limit (Any): Value for top ref arg limit.
+        method (Any): Value for method.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     out = []
     gene_path = path.join(ortho_path, gene + suffix)
     if not path.exists(gene_path):
@@ -143,8 +194,15 @@ def top_reference_realign(exclusive_refs, compress, gfm, ortho_path, suffix, mos
     source = list(parse_fasta(gene_path, True))
     top_chosen = []
     ref_to_seq = defaultdict(list)
-    special_logic_for = {"normal", "exonfinder", "prokka", "multi", "mapmulti", "mapreads"}
-    out_path = path.join(top_path, gene+".aln.fa")
+    special_logic_for = {
+        "normal",
+        "exonfinder",
+        "prokka",
+        "multi",
+        "mapmulti",
+        "mapreads",
+    }
+    out_path = path.join(top_path, gene + ".aln.fa")
     valid_variants_set = set(valid_variants)
     target_to_taxon_get = target_to_taxon.get
 
@@ -161,7 +219,9 @@ def top_reference_realign(exclusive_refs, compress, gfm, ortho_path, suffix, mos
 
         ref_to_seq[taxon].append((header, seq.replace("-", "")))
 
-    this_ref_seqs = sorted(ref_to_seq.items(), key=lambda x: most_common_taxon.get(x[0], 0), reverse=True)
+    this_ref_seqs = sorted(
+        ref_to_seq.items(), key=lambda x: most_common_taxon.get(x[0], 0), reverse=True
+    )
 
     current_count = 0
     for taxon, this_seqs in this_ref_seqs:
@@ -192,7 +252,6 @@ def top_reference_realign(exclusive_refs, compress, gfm, ortho_path, suffix, mos
     if len(out) == 0:
         return gene, top_chosen
 
-
     header_set = set(header for header, _ in out)
 
     if len(out) == 1:
@@ -211,13 +270,16 @@ def top_reference_realign(exclusive_refs, compress, gfm, ortho_path, suffix, mos
                 return gene, top_chosen
 
     if method == "famsa":
-        sequences = [Sequence(header.encode(),  seq.encode()) for header, seq in out]
+        sequences = [Sequence(header.encode(), seq.encode()) for header, seq in out]
         aligner = Aligner(threads=1)
         msa = aligner.align(sequences)
 
         recs = [(sequence.id.decode(), sequence.sequence.decode()) for sequence in msa]
     else:
-        with NamedTemporaryFile(dir=get_temp_dir(), prefix=f"{gene}_") as tmp_prealign, NamedTemporaryFile(dir=get_temp_dir(), prefix=f"{gene}_") as tmp_result:
+        with (
+            NamedTemporaryFile(dir=get_temp_dir(), prefix=f"{gene}_") as tmp_prealign,
+            NamedTemporaryFile(dir=get_temp_dir(), prefix=f"{gene}_") as tmp_result,
+        ):
             tmp_prealign.write("\n".join([f">{i}\n{j}" for i, j in out]).encode())
             tmp_prealign.flush()
 
@@ -456,16 +518,16 @@ def get_head_to_seq(nt_db, recipe, nodes_present):
         start = 0
         while start < len(lines):
             # Find the end of the current header line
-            end = lines.find(b'\n', start)
+            end = lines.find(b"\n", start)
             if end == -1:
                 break
 
-            header = int(lines[start + 1:end])  # Skipping the '>'
+            header = int(lines[start + 1 : end])  # Skipping the '>'
 
             start = end + 1  # Move to the sequence line
 
             # Find the end of the current sequence line
-            end = lines.find(b'\n', start)
+            end = lines.find(b"\n", start)
             if end == -1:
                 break
 
@@ -478,6 +540,18 @@ def get_head_to_seq(nt_db, recipe, nodes_present):
 
 
 def empty_file(db, nt_db, input_folder, move_dir):
+    """Flush empty-run databases and optionally move the input folder.
+
+    Args:
+    ----
+        db (Any): Value for db.
+        nt_db (Any): Value for nt db.
+        input_folder (Any): Directory containing input.
+        move_dir (Any): Directory containing move.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     if db:
         db.put("getall:presentgenes", "")
         db.flush()
@@ -497,14 +571,24 @@ def empty_file(db, nt_db, input_folder, move_dir):
 
     return True
 
+
 def parse_csv(out_path: str) -> DataFrame:
 
     # Get amount of tabs in the first line
+    """Parse CSV.
+
+    Args:
+    ----
+        out_path (str): Path to output file.
+    Returns:
+    -------
+        DataFrame: Computed result for parse csv.
+    """
     if out_path.endswith(".gz"):
-        with isal_gzip.open(out_path, 'rt') as f:
+        with isal_gzip.open(out_path, "rt") as f:
             tabs = f.readline().count("\t") + 1
-        #with gzip.open(out_path, "rt") as f:
-            #tabs = f.readline().count("\t") + 1
+        # with gzip.open(out_path, "rt") as f:
+        # tabs = f.readline().count("\t") + 1
     else:
         with open(out_path, "r") as f:
             tabs = f.readline().count("\t") + 1
@@ -562,10 +646,10 @@ def parse_csv(out_path: str) -> DataFrame:
         }
 
     return read_csv(
-                out_path,
-                engine="pyarrow",
-                delimiter="\t",
-                header=None,
-                names=names,
-                dtype=dtype,
-            )
+        out_path,
+        engine="pyarrow",
+        delimiter="\t",
+        header=None,
+        names=names,
+        dtype=dtype,
+    )

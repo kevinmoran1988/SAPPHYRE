@@ -12,6 +12,7 @@ from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
 
+
 class cluster_obj(Struct):
     cluster_set: set
     start: int
@@ -21,8 +22,22 @@ class cluster_obj(Struct):
     seq_data_coords: set
 
 
-def within_highest_coverage(logs, clusters, overlap_perc, within=0.1): # kick 10% less coverage
-    highest_cluster = max(clusters, key = lambda x: x.coverage)
+def within_highest_coverage(
+    logs, clusters, overlap_perc, within=0.1
+):  # kick 10% less coverage
+    """Keep clusters that stay near the highest observed coverage.
+
+    Args:
+    ----
+        logs (Any): Value for logs.
+        clusters (Any): Value for clusters.
+        overlap_perc (Any): Value for overlap perc.
+        within (Any): Value for within.
+    Returns:
+    -------
+        Any: Computed result for within highest coverage.
+    """
+    highest_cluster = max(clusters, key=lambda x: x.coverage)
     highest_coverage_cluster = highest_cluster.coverage
 
     highest_data_coords = highest_cluster.seq_data_coords
@@ -39,12 +54,16 @@ def within_highest_coverage(logs, clusters, overlap_perc, within=0.1): # kick 10
         if overlap:
             amount = len(overlap)
             start, end = min(cluster_data_coords), max(cluster_data_coords)
-            highest_start, highest_end = min(highest_data_coords), max(highest_data_coords)
-            percent = amount / (min((end-start), (highest_end-highest_start)) + 1)
+            highest_start, highest_end = min(highest_data_coords), max(
+                highest_data_coords
+            )
+            percent = amount / (min((end - start), (highest_end - highest_start)) + 1)
 
         if percent >= overlap_perc:
             if cluster.coverage < req_coverage:
-                logs.append(f"Kicked due to not within 10% of max coverage:\n{cluster.start}-{cluster.end}\nOverlap percent: {percent:.2f}\nCluster coverage: {cluster.coverage:.2f}\nHighest coverage: {highest_coverage_cluster:.2f}")
+                logs.append(
+                    f"Kicked due to not within 10% of max coverage:\n{cluster.start}-{cluster.end}\nOverlap percent: {percent:.2f}\nCluster coverage: {cluster.coverage:.2f}\nHighest coverage: {highest_coverage_cluster:.2f}"
+                )
                 continue
 
         within.append(cluster)
@@ -52,7 +71,32 @@ def within_highest_coverage(logs, clusters, overlap_perc, within=0.1): # kick 10
     return within
 
 
-def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene_output_path: str, nt_gene_output_path: str, verbose: int, cluster_overlap_requirement: float, cluster_max_distance: int):
+def do_gene(
+    gene: str,
+    aa_gene_input_path: str,
+    nt_gene_input_path: str,
+    aa_gene_output_path: str,
+    nt_gene_output_path: str,
+    verbose: int,
+    cluster_overlap_requirement: float,
+    cluster_max_distance: int,
+):
+    """Run gene.
+
+    Args:
+    ----
+        gene (str): Gene identifier.
+        aa_gene_input_path (str): Path to aa gene input.
+        nt_gene_input_path (str): Path to nt gene input.
+        aa_gene_output_path (str): Path to aa gene output.
+        nt_gene_output_path (str): Path to nt gene output.
+        verbose (int): Verbosity level.
+        cluster_overlap_requirement (float): float value for cluster overlap requirement.
+        cluster_max_distance (int): int value for cluster max distance.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     printv(f"Processing {gene}", verbose, 2)
     reference_data_cols = set()
     ids = []
@@ -67,7 +111,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
         start, end = find_index_pair(seq, "-")
         if header.endswith("."):
             ref_lengths.append(len(seq) - seq.count("-"))
-            for i,let in enumerate(seq[start:end], start):
+            for i, let in enumerate(seq[start:end], start):
                 if let != "-":
                     ref_consensus[i].add(let)
                     reference_data_cols.add(i)
@@ -80,7 +124,16 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
         msa_length = len(seq)
 
     max_gap_size = round(msa_length * 0.3)
-    clusters, _, this_csv_data = cluster_ids(gene, ids, cluster_max_distance, max_gap_size, reference_data_cols, median(ref_lengths), output_csv=True, req_seq_coverage=0)
+    clusters, _, this_csv_data = cluster_ids(
+        gene,
+        ids,
+        cluster_max_distance,
+        max_gap_size,
+        reference_data_cols,
+        median(ref_lengths),
+        output_csv=True,
+        req_seq_coverage=0,
+    )
 
     final_clusters = []
     for cluster_set, cluster_range, cluster_coverage in clusters:
@@ -102,15 +155,25 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
 
         this_cluster_coords = set(range(cluster_min_start, cluster_min_end))
 
-        final_clusters.append(cluster_obj(cluster_set, cluster_range[0], cluster_range[1], cluster_coverage, this_cluster_seq, this_cluster_coords))
+        final_clusters.append(
+            cluster_obj(
+                cluster_set,
+                cluster_range[0],
+                cluster_range[1],
+                cluster_coverage,
+                this_cluster_seq,
+                this_cluster_coords,
+            )
+        )
 
     if not clusters:
         if logs:
             logs.insert(0, f"Log for {gene}")
         return logs, this_csv_data
 
-
-    final_clusters = within_highest_coverage(logs, final_clusters, cluster_overlap_requirement)
+    final_clusters = within_highest_coverage(
+        logs, final_clusters, cluster_overlap_requirement
+    )
 
     for i, cluster in enumerate(final_clusters):
         cluster_consensi[i] = None
@@ -136,7 +199,7 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
             percent = 0 if cluster_cols == 0 else cluster_match / cluster_cols
             cluster_percents.append((x, cluster.seq_data_coords, percent))
 
-        max_cluster = max(cluster_percents, key = lambda x: x[2])
+        max_cluster = max(cluster_percents, key=lambda x: x[2])
         max_percent = max_cluster[2]
         max_data_coords = max_cluster[1]
         max_end = max(max_data_coords)
@@ -153,19 +216,24 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
             if percent < cluster_overlap_requirement:
                 continue
 
-            if abs(cluster_percent - max_percent) > 0.1: # 10% difference to reference matching percent
-                logs.append(f"Kicked due to not within 10% of top reference match:\n{clusters[i][0]}-{clusters[i][1]}\nCluster coverage: {clusters[i][2]:.2f}\nHighest matching cluster to references: {max_percent:.2f}\nThis cluster matched by {cluster_percent:.2f}")
+            if (
+                abs(cluster_percent - max_percent) > 0.1
+            ):  # 10% difference to reference matching percent
+                logs.append(
+                    f"Kicked due to not within 10% of top reference match:\n{clusters[i][0]}-{clusters[i][1]}\nCluster coverage: {clusters[i][2]:.2f}\nHighest matching cluster to references: {max_percent:.2f}\nThis cluster matched by {cluster_percent:.2f}"
+                )
                 cluster_consensi.pop(i)
 
         cluster_percents = [i for i in cluster_percents if i[0] in cluster_consensi]
-        cluster_percents.sort(key = lambda x: x[1], reverse = True)
-
+        cluster_percents.sort(key=lambda x: x[1], reverse=True)
 
         if len(cluster_percents) > 1:
             kicked = True
             while kicked:
                 kicked = False
-                cluster_percents = [i for i in cluster_percents if i[0] in cluster_consensi]
+                cluster_percents = [
+                    i for i in cluster_percents if i[0] in cluster_consensi
+                ]
                 for cluster_a, cluster_b in combinations(cluster_percents, 2):
                     consensus_a = cluster_consensi[cluster_a[0]]
                     consensus_b = cluster_consensi[cluster_b[0]]
@@ -187,7 +255,9 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
                     end_b = max(data_cols_b)
 
                     amount_overlap = len(clusters_overlap)
-                    cluster_overlap_percent = amount_overlap / min((end_a - start_a), (end_b - start_b))
+                    cluster_overlap_percent = amount_overlap / min(
+                        (end_a - start_a), (end_b - start_b)
+                    )
 
                     if cluster_overlap_percent < cluster_overlap_requirement:
                         continue
@@ -205,8 +275,10 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
 
                     matching_percent = matching / checked
 
-                    if matching_percent <= (1 - 0.1): #Matching percent
-                        logs.append(f"Kicked due to cluster compare:\n{clusters[cluster_b[0]][0]}-{clusters[cluster_b[0]][1]}\nCluster coverage: {clusters[cluster_b[0]][2]:.2f}\nCluster Ref Match: {match_ref_b:.2f}\nKicked by:\n{clusters[cluster_a[0]][0]}-{clusters[cluster_a[0]][1]}\nCluster coverage: {clusters[cluster_a[0]][2]:.2f}\nCluster Ref Match: {match_ref_a:.2f}\nClusters matched by {matching_percent:.2f}")
+                    if matching_percent <= (1 - 0.1):  # Matching percent
+                        logs.append(
+                            f"Kicked due to cluster compare:\n{clusters[cluster_b[0]][0]}-{clusters[cluster_b[0]][1]}\nCluster coverage: {clusters[cluster_b[0]][2]:.2f}\nCluster Ref Match: {match_ref_b:.2f}\nKicked by:\n{clusters[cluster_a[0]][0]}-{clusters[cluster_a[0]][1]}\nCluster coverage: {clusters[cluster_a[0]][2]:.2f}\nCluster Ref Match: {match_ref_a:.2f}\nClusters matched by {matching_percent:.2f}"
+                        )
                         cluster_consensi.pop(cluster_b[0])
 
                         kicked = True
@@ -228,7 +300,9 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
         if header in allowed:
             aa_out.append((header, seq))
 
-    for header, seq in parse_fasta(path.join(nt_gene_input_path, gene.replace('.aa.','.nt.'))):
+    for header, seq in parse_fasta(
+        path.join(nt_gene_input_path, gene.replace(".aa.", ".nt."))
+    ):
         if header.endswith("."):
             nt_out.append((header, seq))
             continue
@@ -237,13 +311,25 @@ def do_gene(gene: str, aa_gene_input_path: str, nt_gene_input_path: str, aa_gene
             nt_out.append((header, seq))
 
     write_fasta(path.join(aa_gene_output_path, gene), aa_out)
-    write_fasta(path.join(nt_gene_output_path, gene.replace('.aa.','.nt.')), nt_out)
+    write_fasta(path.join(nt_gene_output_path, gene.replace(".aa.", ".nt.")), nt_out)
 
     if logs:
         logs.insert(0, f"Log for {gene}")
     return logs, this_csv_data
 
+
 def do_folder(args, folder: str, from_folder: str):
+    """Run folder.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+        folder (str): str value for folder.
+        from_folder (str): Directory containing from.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     arguments = []
 
     if from_folder == "align":
@@ -266,8 +352,18 @@ def do_folder(args, folder: str, from_folder: str):
     makedirs(nt_gene_output_path, exist_ok=True)
 
     for gene in listdir(aa_gene_input_path):
-        arguments.append((gene, aa_gene_input_path, nt_gene_input_path, aa_gene_output_path, nt_gene_output_path, args.verbose, args.cluster_overlap_requirement, args.cluster_max_distance))
-
+        arguments.append(
+            (
+                gene,
+                aa_gene_input_path,
+                nt_gene_input_path,
+                aa_gene_output_path,
+                nt_gene_output_path,
+                args.verbose,
+                args.cluster_overlap_requirement,
+                args.cluster_max_distance,
+            )
+        )
 
     if args.processes > 1:
         with Pool(args.processes) as p:
@@ -292,13 +388,25 @@ def do_folder(args, folder: str, from_folder: str):
     csv_output = path.join(gene_output_path, "cluster_consensus_clusters.csv")
     if final_cluster_csv:
         with open(csv_output, "w") as csv_fp:
-            csv_fp.write("gene,cluster_index,total_nodes_in_cluster,cluster_coverage,nodes_in_cluster\n")
+            csv_fp.write(
+                "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,nodes_in_cluster\n"
+            )
             csv_fp.write("\n".join(final_cluster_csv))
 
     return True
 
 
 def main(args, from_folder):
+    """Run the cluster consensus entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+        from_folder (Any): Directory containing from.
+    Returns:
+    -------
+        Any: Status/result produced by the main workflow.
+    """
     global_time = TimeKeeper(KeeperMode.DIRECT)
     # print(f"Processing: {path.basename(args.INPUT)}")
     success = do_folder(args, args.INPUT, from_folder)

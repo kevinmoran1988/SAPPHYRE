@@ -2,12 +2,20 @@ from collections.abc import Generator
 from isal import igzip as isal_gzip
 from needletail import parse_fastx_file
 
+
 def parse_fasta(
     path: str,
     has_interleave=False,
 ) -> Generator[tuple[str, str], None, None]:
     """Iterate over a Fasta file returning sequence records as string tuples.
-    Designed in order to handle .gz and .fasta files with potential interleave.
+
+    Args:
+    ----
+        path (str): Filesystem path.
+        has_interleave (Any): Boolean flag controlling whether to interleave.
+    Returns:
+    -------
+        Generator[tuple[str, str], None, None]: Generator yielding processed items.
     """
     if has_interleave or str(path).rsplit(".", maxsplit=1)[-1] in {"fastq", "fq", "gz"}:
         fa = parse_fastx_file(str(path))
@@ -27,7 +35,14 @@ def parse_fasta(
 
 def parse_fasta_headers(path: str, has_interleave=False) -> Generator[str, None, None]:
     """Iterate over a Fasta file returning only headers.
-    Designed in order to handle .gz and .fasta files with potential interleave.
+
+    Args:
+    ----
+        path (str): Filesystem path.
+        has_interleave (Any): Boolean flag controlling whether to interleave.
+    Returns:
+    -------
+        Generator[str, None, None]: Generator yielding processed items.
     """
     if has_interleave or str(path).rsplit(".", maxsplit=1)[-1] in {"fastq", "fq", "gz"}:
         fa = parse_fastx_file(str(path))
@@ -39,9 +54,22 @@ def parse_fasta_headers(path: str, has_interleave=False) -> Generator[str, None,
                 if line.startswith(">"):
                     yield line.lstrip(">").strip()
 
+
 HEADER_TEMPLATE = ">{}\n{}\n"
+
+
 def write_fasta(path: str, records: tuple[str, str], compress=False):
-    """Writes sequence records to a Fasta format file."""
+    """Writes sequence records to a Fasta format file.
+
+    Args:
+    ----
+        path (str): Filesystem path.
+        records (tuple[str, str]): Sequence records to process.
+        compress (Any): Whether to gzip-compress output files.
+    Returns:
+    -------
+        None: None.
+    """
     func = open
     path = str(path)
     if compress:
@@ -55,7 +83,19 @@ def write_fasta(path: str, records: tuple[str, str], compress=False):
         for header, sequence in records:
             fp.write(HEADER_TEMPLATE.format(header, sequence).encode())
 
+
 def write_two_line_fasta(path: str, records: list[str], compress=False):
+    """Write two line FASTA.
+
+    Args:
+    ----
+        path (str): Filesystem path.
+        records (list[str]): Sequence records to process.
+        compress (Any): Whether to gzip-compress output files.
+    Returns:
+    -------
+        None: None.
+    """
     func = open
     if compress:
         path += ".gz"

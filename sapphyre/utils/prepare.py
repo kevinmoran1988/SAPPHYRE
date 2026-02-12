@@ -25,7 +25,18 @@ from itertools import islice
 SEQUENCE_TEMPLATE = ">{}\n{}\n"
 BATCH_SIZE = 500_000
 
+
 def chunk_iterator(iterable, chunk_size):
+    """Yield fixed-size chunks from an iterable.
+
+    Args:
+    ----
+        iterable (Any): Value for iterable.
+        chunk_size (Any): Value for chunk size.
+    Returns:
+    -------
+        Generator: Generator of processed results.
+    """
     iterator = iter(iterable)
     while True:
         # Create a "slice" of the next N items
@@ -34,27 +45,55 @@ def chunk_iterator(iterable, chunk_size):
             break
         yield chunk
 
+
 class IndexIter:
     """
     Utilize the itertools count function but with the ability to call the index without incrementing it
     """
 
     def __init__(self) -> None:
+        """Initialize a IndexIter instance.
+
+        Args:
+        ----
+            None
+        Returns:
+        -------
+            None: None.
+        """
         self.counter = count(1)
         self.x = next(self.counter)
 
     def __next__(self):
+        """Return the next item from the iterator.
+
+        Args:
+        ----
+            None
+        Returns:
+        -------
+            None: None.
+        """
         self.x = next(self.counter)
 
 
 def truncate_taxa(taxa: str, extension=None) -> str:
     """Given a fasta header, checks the end for problematic tails.
-    If found, truncates the string.
-    Returns the string + suffix to check for name matches.
+
+    Args:
+    ----
+        taxa (str): str value for taxa.
+        extension (Any): Value for extension.
+    Returns:
+    -------
+        str: Computed result for truncate taxa.
     """
 
-    result = taxa#.rstrip("_001")
-    m = re.search(r"(_\d{1,2}\.(?:fa|fq))|(_R\d{1,2}\.(?:fa|fq))|(_I\d{1,2}\.(?:fa|fq))|(_part\d{1,2}\.(?:fa|fq))|(_L00\d{1,2}\.(?:fa|fq))", result + extension)
+    result = taxa  # .rstrip("_001")
+    m = re.search(
+        r"(_\d{1,2}\.(?:fa|fq))|(_R\d{1,2}\.(?:fa|fq))|(_I\d{1,2}\.(?:fa|fq))|(_part\d{1,2}\.(?:fa|fq))|(_L00\d{1,2}\.(?:fa|fq))",
+        result + extension,
+    )
 
     if m:
         tail_length = m.end() - m.start() - len(extension)
@@ -68,7 +107,15 @@ def truncate_taxa(taxa: str, extension=None) -> str:
 def group_taxa_in_glob(
     globbed: Generator[Path, Any, Any],
 ) -> dict[str, list[Path]]:
-    """Filters and truncates fasta files for processing. Returns a dict of taxa to files."""
+    """Filters and truncates fasta files for processing. Returns a dict of taxa to files.
+
+    Args:
+    ----
+        globbed (Generator[Path, Any, Any]): Generator[Path, Any, Any] value for globbed.
+    Returns:
+    -------
+        dict[str, list[Path]]: Computed result for group taxa in glob.
+    """
     ALLOWED_FILETYPES_NORMAL = [
         ".fa",
         ".fna",
@@ -92,13 +139,13 @@ def group_taxa_in_glob(
 
         if file_is_file and file_suffix_allowed:
             taxa = f.stem
-            
-            suffix_is_file_type = True # Check for multiple file types eg .fas.fa
+
+            suffix_is_file_type = True  # Check for multiple file types eg .fas.fa
             while suffix_is_file_type:
                 suffix_is_file_type = False
                 for file_type in ALLOWED_FILETYPES:
                     if taxa.endswith(file_type):
-                        taxa = taxa[0:-len(file_type)]
+                        taxa = taxa[0 : -len(file_type)]
                         suffix_is_file_type = True
                         break
             formatted_taxa = truncate_taxa(taxa, extension=".fa")
@@ -110,8 +157,17 @@ def group_taxa_in_glob(
 
 
 def gz_size(fname):
+    """Return uncompressed size for `.gz` files or file size otherwise.
+
+    Args:
+    ----
+        fname (Any): Value for fname.
+    Returns:
+    -------
+        Any: Computed result for gz size.
+    """
     if fname.suffix == ".gz":
-        with isal_gzip.open(fname, 'rb') as f:
+        with isal_gzip.open(fname, "rb") as f:
             return f.seek(0, whence=2)
     else:
         return fname.stat().st_size
@@ -128,7 +184,21 @@ class GenomicProcessor:
         map_mode,
         purge,
     ) -> None:
-        
+        """Initialize a GenomicProcessor instance.
+
+        Args:
+        ----
+            minimum_sequence_length (int): int value for minimum sequence length.
+            verbose (int): Verbosity level.
+            overlap_length (Any): Value for overlap length.
+            rename (Any): Value for rename.
+            prepared_output (Any): Value for prepared output.
+            map_mode (Any): Value for map mode.
+            purge (Any): Value for purge.
+        Returns:
+        -------
+            None: None.
+        """
         self.original_coords = {}
         self.n_coords = {}
         self.input_tags = {}
@@ -152,6 +222,19 @@ class GenomicProcessor:
         nt_db: wrap_rocks.RocksDB,
         fa_file_path: str,
     ):
+        """Process as genomic.
+
+        Args:
+        ----
+            recipe (list[str]): list[str] value for recipe.
+            recipe_index (IndexIter): IndexIter value for recipe index.
+            current_batch (list[str]): list[str] value for current batch.
+            nt_db (wrap_rocks.RocksDB): wrap_rocks.RocksDB value for nt db.
+            fa_file_path (str): Path to fa file.
+        Returns:
+        -------
+            bool: True when the operation succeeds or condition is met; otherwise False.
+        """
         CHOMP_LEN = 1494
         KICK_LEN = 1000000
 
@@ -165,19 +248,23 @@ class GenomicProcessor:
                     this_length = len(seq)
                     if this_length > largest_length:
                         largest_length = this_length
-                            
+
             except NeedletailError as e:
-                printv("Failed to parse {} with error:\n\t{}\n".format(fa_file_path, e), self.verbose, 0)
+                printv(
+                    "Failed to parse {} with error:\n\t{}\n".format(fa_file_path, e),
+                    self.verbose,
+                    0,
+                )
                 return False
-            
+
         # if self.purge:
         #     if largest_length < KICK_LEN:
         #         os.makedirs(fa_dud_path.parent, exist_ok=True)
         #         move(fa_file_path, fa_dud_path)
-        #         return False 
+        #         return False
 
         for_loop = parse_fasta(fa_file_path, True)
-        
+
         if self.verbose > 1:
             for_loop = tqdm(for_loop)
         else:
@@ -193,19 +280,23 @@ class GenomicProcessor:
                 this_mitochondria = True
             if "organelle: plasmid" in raw_header:
                 this_plasmid = True
-            
-            if '|' in raw_header:
-                delimiter = '|'
+
+            if "|" in raw_header:
+                delimiter = "|"
             else:
-                delimiter = ' '
-                
-            trimmed_header = raw_header.replace("\t"," ").split(delimiter)[0]
-            self.input_tags[trimmed_header] = (this_chromosone, this_mitochondria, this_plasmid)
+                delimiter = " "
+
+            trimmed_header = raw_header.replace("\t", " ").split(delimiter)[0]
+            self.input_tags[trimmed_header] = (
+                this_chromosone,
+                this_mitochondria,
+                this_plasmid,
+            )
             if len(parent_seq) < self.minimum_sequence_length:
                 continue
-            
+
             parent_len = len(parent_seq)
-            
+
             current_position = 0
             n_sequences = []
             if self.map_mode or "N" not in parent_seq:
@@ -218,28 +309,39 @@ class GenomicProcessor:
                         end_position = current_position + len(chunk)
                         n_sequences.append((start_position, end_position))
                     # Update the current position to account for the length of this chunk and the skipped 'N's
-                    current_position += len(chunk) + 1  # +1 to account for the 'N' that was removed in the split
+                    current_position += (
+                        len(chunk) + 1
+                    )  # +1 to account for the 'N' that was removed in the split
 
             if self.prepared_output is not None:
-                self.prepared_output.write(SEQUENCE_TEMPLATE.format(raw_header, parent_seq))
+                self.prepared_output.write(
+                    SEQUENCE_TEMPLATE.format(raw_header, parent_seq)
+                )
 
-            
             for start, end in n_sequences:
                 seq = parent_seq[start:end]
-                
+
                 for i in range(0, len(seq), CHOMP_LEN - self.overlap_length):
                     this_header = self.this_index.x
-                        
-                    this_chomp_seq = seq[i:i+CHOMP_LEN] 
+
+                    this_chomp_seq = seq[i : i + CHOMP_LEN]
                     if len(this_chomp_seq) < self.minimum_sequence_length:
                         continue
-                    
+
                     this_child_len = len(this_chomp_seq)
-                    self.original_coords[this_header] = (trimmed_header, start+i, start+i+CHOMP_LEN-1, parent_len, this_child_len - 1)
+                    self.original_coords[this_header] = (
+                        trimmed_header,
+                        start + i,
+                        start + i + CHOMP_LEN - 1,
+                        parent_len,
+                        this_child_len - 1,
+                    )
                     self.n_coords[this_header] = start, end
-                    
+
                     ##
-                    current_batch.append(SEQUENCE_TEMPLATE.format(this_header, this_chomp_seq))
+                    current_batch.append(
+                        SEQUENCE_TEMPLATE.format(this_header, this_chomp_seq)
+                    )
                     next(self.current_count)
 
                     if self.current_count.x > BATCH_SIZE:
@@ -251,34 +353,65 @@ class GenomicProcessor:
                         nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
                         current_batch = []
                     ##
-                    
+
                     if self.prepared_output is not None:
-                        self.prepared_output.write(SEQUENCE_TEMPLATE.format(this_header, this_chomp_seq))
+                        self.prepared_output.write(
+                            SEQUENCE_TEMPLATE.format(this_header, this_chomp_seq)
+                        )
                     next(self.this_index)
 
         self.file_index += 1
         self.final += self.current_count.x
-    
 
 
-def process_as_reads(components, recipe_index, prepared_file, duplicates, minimum_sequence_length, recipe, nt_db, verbose):
+def process_as_reads(
+    components,
+    recipe_index,
+    prepared_file,
+    duplicates,
+    minimum_sequence_length,
+    recipe,
+    nt_db,
+    verbose,
+):
+    """Process as reads.
+
+    Args:
+    ----
+        components (Any): Value for components.
+        recipe_index (Any): Value for recipe index.
+        prepared_file (Any): File path for prepared.
+        duplicates (Any): Value for duplicates.
+        minimum_sequence_length (Any): Value for minimum sequence length.
+        recipe (Any): Value for recipe.
+        nt_db (Any): Value for nt db.
+        verbose (Any): Verbosity level.
+    Returns:
+    -------
+        Any: Tuple containing computed output values.
+    """
     CHUNK_SIZE = 1_000_000
-    
-    with TemporaryDirectory(dir=get_temp_dir()) as temp_dir, NamedTemporaryFile(dir=temp_dir) as temp_file:
+
+    with (
+        TemporaryDirectory(dir=get_temp_dir()) as temp_dir,
+        NamedTemporaryFile(dir=temp_dir) as temp_file,
+    ):
         printv("Running fast dedupe on sequences...", verbose)
         sapphyre_tools.fast_dedupe(list(map(str, components)), temp_file.name, True, 1)
         source = temp_file.name
-        
+
         current_batch = []
         current_count = IndexIter()
         final = 0
         dupes = 0
-        
+
         for chunk in chunk_iterator(parse_fasta(source), CHUNK_SIZE):
-            processed_chunk = sapphyre_tools.preprocess_n_chunks(chunk, minimum_sequence_length)
-        
+            processed_chunk = sapphyre_tools.preprocess_n_chunks(
+                chunk, minimum_sequence_length
+            )
+
             for header, seq in processed_chunk:
-                
+
                 this_header, occurences = header.split("|", 1)
                 this_dupes = int(occurences) - 1
                 duplicates[this_header] = this_dupes
@@ -296,9 +429,9 @@ def process_as_reads(components, recipe_index, prepared_file, duplicates, minimu
 
                     nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
                     current_batch = []
-    
+
     final = final * BATCH_SIZE
-    
+
     if current_batch:
         final += len(current_batch)
         next(recipe_index)
@@ -310,11 +443,16 @@ def process_as_reads(components, recipe_index, prepared_file, duplicates, minimu
 
     return final, dupes
 
+
 def looks_like_fastq(path: Path) -> bool:
-    """
-    Minimal FASTQ signature check.
-    Reads first 4 lines only.
-    Works for plain text and .gz.
+    """Minimal FASTQ signature check.
+
+    Args:
+    ----
+        path (Path): Filesystem path.
+    Returns:
+    -------
+        bool: Computed result for looks like fastq.
     """
     try:
         opener = gzip.open if path.suffix == ".gz" else open
@@ -330,6 +468,7 @@ def looks_like_fastq(path: Path) -> bool:
         return False
 
     return l1.startswith("@") and l3.startswith("+")
+
 
 def map_taxa_runs(
     formatted_taxa_out,
@@ -348,8 +487,28 @@ def map_taxa_runs(
     is_iterate,
     force_overwrite,
 ):
-    """
-    Removes duplicate sequences, renames them and inserts them into the taxa database.
+    """Removes duplicate sequences, renames them and inserts them into the taxa database.
+
+    Args:
+    ----
+        formatted_taxa_out (Any): Value for formatted taxa out.
+        secondary_directory (Any): Value for secondary directory.
+        verbose (Any): Verbosity level.
+        minimum_sequence_length (Any): Value for minimum sequence length.
+        overlap_length (Any): Value for overlap length.
+        rename (Any): Value for rename.
+        components (Any): Value for components.
+        keep_prepared (Any): Boolean flag controlling whether to prepared.
+        map_mode (Any): Value for map mode.
+        purge (Any): Value for purge.
+        gene_finding_mode (Any): Value for gene finding mode.
+        processes (Any): Value for processes.
+        input_type (Any): Value for input type.
+        is_iterate (Any): Boolean flag controlling whether to iterate.
+        force_overwrite (Any): Value for force overwrite.
+    Returns:
+    -------
+        None: None.
     """
     ROCKSDB_FOLDER_NAME = "rocksdb"
     SEQUENCES_FOLDER_NAME = "sequences"
@@ -362,14 +521,14 @@ def map_taxa_runs(
     taxa_destination_directory = secondary_directory.joinpath(formatted_taxa_out)
 
     rocksdb_path = taxa_destination_directory.joinpath(ROCKSDB_FOLDER_NAME)
-    
+
     genomic_flag = rocksdb_path.joinpath("genomic.json")
-    
+
     sequences_folder = rocksdb_path.joinpath(SEQUENCES_FOLDER_NAME)
     nt_db_path = sequences_folder.joinpath(NT_DB_NAME)
 
     if rocksdb_path.exists():
-        if is_iterate:   
+        if is_iterate:
             if not force_overwrite:
                 printv(
                     f"Prepared DB already exists from previous iterate run. Continuing without reprocessing. Use -f to force a new db",
@@ -395,14 +554,14 @@ def map_taxa_runs(
         f"Got rocksdb database. Took {time_keeper.lap():.2f}s. Detecting input type",
         verbose,
     )
-    
+
     recipe = []
     recipe_index = IndexIter()
-    
+
     original_coords = {}
     n_coords = {}
     input_tags = {}
-    
+
     this_is_genome = False
 
     if input_type == "genomic":
@@ -437,50 +596,71 @@ def map_taxa_runs(
                     if this_is_genome:
                         break
                 except NeedletailError as e:
-                    printv("Failed to parse {} with error:\n\t{}\n".format(file, e), verbose, 0)
-        
+                    printv(
+                        "Failed to parse {} with error:\n\t{}\n".format(file, e),
+                        verbose,
+                        0,
+                    )
+
     type_here = "Genomic" if this_is_genome else "Reads"
-        
+
     printv(
         f"{type_here} input found. Took {time_keeper.lap():.2f}s. Processing sequences.",
         verbose,
     )
-    
+
     dupes = 0
     if this_is_genome:
-        processor = GenomicProcessor(minimum_sequence_length, verbose, overlap_length, rename, prepared_file, map_mode, purge)
-        
+        processor = GenomicProcessor(
+            minimum_sequence_length,
+            verbose,
+            overlap_length,
+            rename,
+            prepared_file,
+            map_mode,
+            purge,
+        )
+
         current_batch = []
         for file in components:
-            processor.process_as_genomic(recipe, recipe_index, current_batch, nt_db, file)
-            
+            processor.process_as_genomic(
+                recipe, recipe_index, current_batch, nt_db, file
+            )
+
         if current_batch:
             next(recipe_index)
             recipe.append(str(recipe_index.x))
 
             nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-            
+
         final = processor.final
-            
+
         recipe_data = ",".join(recipe)
         nt_db.put("getall:batches", recipe_data)
-        
+
         original_coords = processor.original_coords
         n_coords = processor.n_coords
         input_tags = processor.input_tags
 
-        
-    else:   
-        final, dupes = process_as_reads(components, recipe_index, prepared_file, duplicates, minimum_sequence_length, recipe, nt_db, verbose)
+    else:
+        final, dupes = process_as_reads(
+            components,
+            recipe_index,
+            prepared_file,
+            duplicates,
+            minimum_sequence_length,
+            recipe,
+            nt_db,
+            verbose,
+        )
 
     printv(
         f"Done! Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Inserting sequences into database.",
         verbose,
     )
-    
+
     if prepared_file:
         del prepared_file
-
 
     nt_db.put("get:isgenome", str(this_is_genome))
     if this_is_genome:
@@ -500,7 +680,9 @@ def map_taxa_runs(
 
     # Store the original positions
     if original_coords:
-        nt_db.put_bytes("getall:original_inputs", json.encode([str(i) for i in components]))
+        nt_db.put_bytes(
+            "getall:original_inputs", json.encode([str(i) for i in components])
+        )
         nt_db.put_bytes("getall:original_coords", json.encode(original_coords))
         nt_db.put_bytes("getall:input_tags", json.encode(input_tags))
         nt_db.put_bytes("getall:n_coords", json.encode(n_coords))
@@ -513,7 +695,17 @@ def map_taxa_runs(
         verbose,
     )
 
+
 def _prepare_taxa_job(job):
+    """Prepare taxa job.
+
+    Args:
+    ----
+        job (Any): Value for job.
+    Returns:
+    -------
+        None: None.
+    """
     (
         formatted_taxa_out,
         components,
@@ -549,7 +741,17 @@ def _prepare_taxa_job(job):
         force_overwrite,
     )
 
+
 def main(args):
+    """Run the prepare entry point.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        bool: True when the operation succeeds or condition is met; otherwise False.
+    """
     print(args)
     input_path = Path(args.INPUT)
 

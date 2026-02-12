@@ -51,31 +51,39 @@ def align(
             cluster_aln = os.path.join(gene_tmpdir, f"cluster_{idx}.aln")
             part_output = os.path.join(gene_tmpdir, f"part_{idx}.fa")
 
-
-
             # Align cluster with Clustalo
             if len(cluster_seqs) == 1:
                 write_fasta(cluster_aln, cluster_seqs)
             else:
                 write_fasta(cluster_fa, cluster_seqs)
-                run([
-                    "clustalo",
-                    "--infile", cluster_fa,
-                    "--outfile", cluster_aln,
-                    "--threads", str(aligner_threads),
-                    "--full"
-                ], check=True)
+                run(
+                    [
+                        "clustalo",
+                        "--infile",
+                        cluster_fa,
+                        "--outfile",
+                        cluster_aln,
+                        "--threads",
+                        str(aligner_threads),
+                        "--full",
+                    ],
+                    check=True,
+                )
 
             # Merge with current reference using Clustal Omega
             command = [
                 "clustalo",
-                "--p1", ref_path,
-                "--p2", cluster_aln,
-                "-o", part_output,
-                "--threads", str(aligner_threads),
+                "--p1",
+                ref_path,
+                "--p2",
+                cluster_aln,
+                "-o",
+                part_output,
+                "--threads",
+                str(aligner_threads),
                 "--full",
                 "--force",
-                "--is-profile"
+                "--is-profile",
             ]
 
             run(command, check=True)
