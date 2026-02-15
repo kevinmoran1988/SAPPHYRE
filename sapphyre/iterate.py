@@ -365,6 +365,7 @@ def iterate(folder, args):
 
         new_sequences = []
         current_headers = set()
+        existing_organism_names = set()
 
         # If appending, preload current_headers so we don't reuse organism_name values
         if write_mode == "a":
@@ -378,7 +379,12 @@ def iterate(folder, args):
                             try:
                                 meta = json.loads(parts[1])
                                 if "organism_name" in meta:
-                                    current_headers.add(meta["organism_name"])
+                                    organism_name = meta["organism_name"]
+                                    current_headers.add(organism_name)
+                                    existing_organism_names.add(organism_name)
+                                    existing_organism_names.add(
+                                        re.sub(r"_\d+$", "", organism_name)
+                                    )
                             except Exception:
                                 pass
 
@@ -390,10 +396,15 @@ def iterate(folder, args):
             ]  # matches existing code path :contentReference[oaicite:1]{index=1}
             exclusive = rank == "silver"
 
-            organism_name = f"{taxa}_{this_id}"
-            while organism_name in current_headers:
-                this_id += 1
+            if write_mode == "a":
+                organism_name = taxa
+                if organism_name in existing_organism_names:
+                    continue
+            else:
                 organism_name = f"{taxa}_{this_id}"
+                while organism_name in current_headers:
+                    this_id += 1
+                    organism_name = f"{taxa}_{this_id}"
 
             data = {
                 "organism_name": organism_name,
@@ -409,6 +420,8 @@ def iterate(folder, args):
             new_header = f"{prefix}_{organism_name} " + data_str
 
             current_headers.add(organism_name)
+            if write_mode == "a":
+                existing_organism_names.add(organism_name)
             new_sequences.append((new_header, seq))
 
         if new_sequences:
