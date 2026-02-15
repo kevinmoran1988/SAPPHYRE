@@ -712,10 +712,11 @@ class Consensus_merge:
                             f"Gene {raw_gene}: {new_node} failed with {ambig_percent:.2%} ambig percent"
                         )
                     ambig_fails.add(new_node)
-                    for i in group:
-                        formatted_header = i.header.rsplit("|", 2)
-                        formatted_header = formatted_header[0]
-                        aa_out.append((formatted_header, i.sequence))
+                    if not self.is_gfm:
+                        for i in group:
+                            formatted_header = i.header.rsplit("|", 2)
+                            formatted_header = formatted_header[0]
+                            aa_out.append((formatted_header, i.sequence))
                     continue
 
                 aa_out.append((new_header, cand_seq))
@@ -734,10 +735,11 @@ class Consensus_merge:
                 new_node, new_ref, old_taxa = get_header_parts(merge_nodes)
 
                 if new_node in ambig_fails:
-                    for i in group:
-                        formatted_header = i.header.rsplit("|", 2)
-                        formatted_header = formatted_header[0]
-                        nt_out.append((formatted_header, i.sequence))
+                    if not self.is_gfm:
+                        for i in group:
+                            formatted_header = i.header.rsplit("|", 2)
+                            formatted_header = formatted_header[0]
+                            nt_out.append((formatted_header, i.sequence))
                     continue
 
                 if self.is_genome:
