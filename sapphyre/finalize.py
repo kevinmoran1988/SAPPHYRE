@@ -199,6 +199,71 @@ def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, prefix) -> list
     return out
 
 
+def coverage_kick_masked(
+    candidates: list[tuple[str, str]],
+    required_coverage: float,
+    min_col_occupancy: float = 0.10,
+) -> tuple[list[tuple[str, str]], list[str], list[int]]:
+    """
+    Coverage computed only over columns whose occupancy >= min_col_occupancy.
+
+    Returns:
+        passed (list[(header, seq)]),
+        kicks (list[header]),
+        keep_cols (list[int])  # columns counted toward coverage
+    """
+    NONDATA = {"-", "?", "X"}
+
+    # Exclude reference records if present (you use trailing '.' for those in other places)
+    seqs = [(h, s) for (h, s) in candidates if not h.endswith(".")]
+    if not seqs:
+        return candidates, [], []
+
+    n = len(seqs)
+    L = len(seqs[0][1])
+    # (Optional) sanity: assume all same length; if not, you may want to guard/skip.
+
+    # 1) Build keep_cols by column occupancy across taxa
+    keep_cols = []
+    min_data = max(1, int(ceil(min_col_occupancy * n)))  # >=10% of taxa, at least 1
+    for j in range(L):
+        data_count = 0
+        for _, s in seqs:
+            if s[j] not in NONDATA:
+                data_count += 1
+        if data_count >= min_data:
+            keep_cols.append(j)
+
+    # If everything is “globally gappy”, decide how you want to behave.
+    # Sensible default: keep all sequences (no meaningful columns to judge coverage).
+    if not keep_cols:
+        return candidates, [], []
+
+    keep_set = set(keep_cols)
+
+    # 2) Per-sequence coverage over keep_cols only
+    kicks = []
+    passed = []
+    for header, sequence in candidates:
+        if header.endswith("."):
+            # keep references untouched, or skip depending on your policy
+            passed.append((header, sequence))
+            continue
+
+        data = 0
+        for j in keep_cols:
+            if sequence[j] not in NONDATA:
+                data += 1
+        cov = data / len(keep_cols)
+
+        if cov < required_coverage:
+            kicks.append(header)
+        else:
+            passed.append((header, sequence))
+
+    return passed, kicks, keep_cols
+
+
 def coverage_kick(
     candidates: list[tuple[str, str]], required_coverage: float
 ) -> list[tuple[str, str]]:
@@ -603,8 +668,17 @@ def clean_gene(gene_config: GeneConfig):
 
     coverage_kicks = []
     if gene_config.coverage:
-        aa_content, coverage_kicks = coverage_kick(aa_content, gene_config.coverage)
-        nt_content, _ = coverage_kick(aa_content, gene_config.coverage)
+        aa_content, coverage_kicks, _keep_cols = coverage_kick_masked(
+            aa_content,
+            gene_config.coverage,
+            min_col_occupancy=0.10,
+        )
+        passed_headers = {h for h, _ in aa_content if not h.endswith(".")}
+        nt_content = [
+            (h, s) for (h, s) in nt_content
+            if h.endswith(".") or h in passed_headers
+        ]
+
 
     ambig_log = []
     if gene_config.kick_ambiguities:
