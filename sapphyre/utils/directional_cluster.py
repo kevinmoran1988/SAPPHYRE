@@ -454,6 +454,34 @@ def cluster_ids(
                         if overlap_frac >= conflict_overlap:
                             fail_coverage = True
 
+                    # Suppress high-coverage umbrella contigs that only weakly match
+                    # the immediately adjacent sequence in the current cluster.
+                    if not fail_coverage:
+                        current_seq_coverage = (
+                            len(current_rec.seq_data_coords.intersection(ref_coords))
+                            / median_ref_length
+                        )
+                        high_cov_pair = (
+                            seq_coverage >= high_coverage_seq
+                            or current_seq_coverage >= high_coverage_seq
+                        )
+                    else:
+                        high_cov_pair = False
+
+                    if high_cov_pair:
+                        shared_cols = current_rec.seq_data_coords.intersection(
+                            rec.seq_data_coords
+                        )
+                        if len(shared_cols) >= 5:
+                            matches = sum(
+                                1
+                                for col in shared_cols
+                                if rec.seq[col] == current_rec.seq[col]
+                            )
+                            overlap_identity = matches / len(shared_cols)
+                            if overlap_identity < 0.35:
+                                fail_coverage = True
+
                     # High overlap suppression for high coverage sequences
                     if seq_coverage >= high_coverage_seq:
                         denom = max(len(cluster_coords), len(rec.seq_data_coords))
