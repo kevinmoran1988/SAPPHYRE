@@ -2133,6 +2133,12 @@ def subcmd_cross_contam(subparser):
         action="store_true",
         help="Run one BLAST check per gene across all input folders.",
     )
+    parser.add_argument(
+        "--similarity_log_format",
+        choices=["txt", "csv"],
+        default="txt",
+        help="Output format for 99perc_similarity logs.",
+    )
     parser.set_defaults(func=cross_contam, formathelp=parser.format_help)
 
 

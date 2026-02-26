@@ -1,4 +1,5 @@
 from collections import defaultdict, Counter
+import csv
 from multiprocessing import Pool
 import os
 from shutil import rmtree
@@ -86,6 +87,122 @@ def _prepare_output_dirs(input_folder):
     os.makedirs(aa_output, exist_ok=True)
 
     return nt_output, aa_output
+
+
+SIMILARITY_LOG_FIELDS = [
+    "gene",
+    "identity_pct",
+    "kept_header",
+    "kept_taxa",
+    "kept_length_bp",
+    "kept_match_start",
+    "kept_match_end",
+    "kept_match_span_bp",
+    "kept_match_coverage_pct",
+    "kicked_header",
+    "kicked_taxa",
+    "kicked_length_bp",
+    "kicked_match_start",
+    "kicked_match_end",
+    "kicked_match_span_bp",
+    "kicked_match_coverage_pct",
+    "length_delta_bp",
+]
+
+
+def _extract_taxa(header):
+    """Extract taxa id from FASTA header."""
+    parts = header.split("|")
+    return parts[2] if len(parts) > 2 else ""
+
+
+def _build_filtered_result(
+    gene_file,
+    kept_header,
+    kept_seq,
+    kept_start,
+    kept_end,
+    kicked_header,
+    kicked_seq,
+    kicked_start,
+    kicked_end,
+    identity,
+):
+    """Build one structured kick entry.
+
+    Args:
+    ----
+        gene_file (Any): File path for gene.
+        kept_header (Any): Header for the retained sequence.
+        kept_seq (Any): Sequence retained after comparison.
+        kept_start (Any): Match start on retained sequence.
+        kept_end (Any): Match end on retained sequence.
+        kicked_header (Any): Header for the removed sequence.
+        kicked_seq (Any): Sequence removed after comparison.
+        kicked_start (Any): Match start on removed sequence.
+        kicked_end (Any): Match end on removed sequence.
+        identity (Any): BLAST percent identity.
+    Returns:
+    -------
+        Any: Computed result for  build filtered result.
+    """
+    kept_len = len(kept_seq)
+    kicked_len = len(kicked_seq)
+    kept_span = abs(kept_end - kept_start) + 1
+    kicked_span = abs(kicked_end - kicked_start) + 1
+    kept_coverage = (kept_span / kept_len * 100) if kept_len else 0.0
+    kicked_coverage = (kicked_span / kicked_len * 100) if kicked_len else 0.0
+
+    return {
+        "gene": gene_file,
+        "identity_pct": round(identity, 2),
+        "kept_header": kept_header,
+        "kept_taxa": _extract_taxa(kept_header),
+        "kept_length_bp": kept_len,
+        "kept_match_start": kept_start,
+        "kept_match_end": kept_end,
+        "kept_match_span_bp": kept_span,
+        "kept_match_coverage_pct": round(kept_coverage, 2),
+        "kicked_header": kicked_header,
+        "kicked_taxa": _extract_taxa(kicked_header),
+        "kicked_length_bp": kicked_len,
+        "kicked_match_start": kicked_start,
+        "kicked_match_end": kicked_end,
+        "kicked_match_span_bp": kicked_span,
+        "kicked_match_coverage_pct": round(kicked_coverage, 2),
+        "length_delta_bp": kept_len - kicked_len,
+    }
+
+
+def _format_filtered_result_txt(filtered_result):
+    """Build a readable txt log entry for one kick decision."""
+    return (
+        f"Gene: {filtered_result['gene']}\n"
+        f"Identity: {filtered_result['identity_pct']:.2f}%\n"
+        f"Kept Header: {filtered_result['kept_header']}\n"
+        f"Kept Taxa: {filtered_result['kept_taxa']}\n"
+        f"Kept Length: {filtered_result['kept_length_bp']} bp\n"
+        f"Kept Match: ({filtered_result['kept_match_start']}, {filtered_result['kept_match_end']}) "
+        f"[{filtered_result['kept_match_span_bp']} bp; {filtered_result['kept_match_coverage_pct']:.2f}% coverage]\n"
+        f"Kicked Header: {filtered_result['kicked_header']}\n"
+        f"Kicked Taxa: {filtered_result['kicked_taxa']}\n"
+        f"Kicked Length: {filtered_result['kicked_length_bp']} bp\n"
+        f"Kicked Match: ({filtered_result['kicked_match_start']}, {filtered_result['kicked_match_end']}) "
+        f"[{filtered_result['kicked_match_span_bp']} bp; {filtered_result['kicked_match_coverage_pct']:.2f}% coverage]\n"
+        f"Length Delta (Kept-Kicked): {filtered_result['length_delta_bp']} bp\n"
+        "\n"
+    )
+
+
+def _write_similarity_results(outfile, log_format, filtered_results, csv_writer=None):
+    """Write formatted similarity records to file."""
+    if not filtered_results:
+        return
+    if log_format == "csv":
+        csv_writer.writerows(filtered_results)
+        return
+    for filtered_result in filtered_results:
+        outfile.write(_format_filtered_result_txt(filtered_result))
 
 
 def filter_gene(
@@ -207,19 +324,44 @@ def filter_gene(
                     if highest_taxonomy_a == highest_taxonomy_b:
                         continue
 
-                if len(sequences[id_a]) > len(sequences[id_b]):
+                len_a = len(sequences[id_a])
+                len_b = len(sequences[id_b])
+
+                if len_a > len_b:
                     kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
                     to_kick.add(header_b)
                     taxa_kicks[taxa_b] += 1
                     filtered_results.append(
-                        f"{header_a}\n{sequences[id_a]}\nKicked ({identity}% Identity between ({start_a}, {end_a}) and ({start_b}, {end_b}))\n{header_b}\n{sequences[id_b]}\n\n"
+                        _build_filtered_result(
+                            gene_file,
+                            header_a,
+                            sequences[id_a],
+                            start_a,
+                            end_a,
+                            header_b,
+                            sequences[id_b],
+                            start_b,
+                            end_b,
+                            identity,
+                        )
                     )
                 else:
                     kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
                     to_kick.add(header_a)
                     taxa_kicks[taxa_a] += 1
                     filtered_results.append(
-                        f"{header_b}\n{sequences[id_b]}\nKicked ({identity}% Identity between ({start_b}, {end_b}) and ({start_a}, {end_a}))\n{header_a}\n{sequences[id_a]}\n\n"
+                        _build_filtered_result(
+                            gene_file,
+                            header_b,
+                            sequences[id_b],
+                            start_b,
+                            end_b,
+                            header_a,
+                            sequences[id_a],
+                            start_a,
+                            end_a,
+                            identity,
+                        )
                     )
 
     # Write filtered NT output
@@ -278,6 +420,7 @@ def main(args):
     whitelist = _load_whitelist(args.whitelist)
     taxonomy_data, generate_names = _load_taxonomy(args.names)
     names_file = args.names
+    similarity_log_format = getattr(args, "similarity_log_format", "txt")
 
     # Define the input folder
     for input_folder in args.INPUT:
@@ -341,8 +484,15 @@ def main(args):
         all_taxa_kicks = Counter()
         total_kick_stats = defaultdict(Counter)
         all_tax_ids = set()
-
-        with open(os.path.join(input_folder, "99perc_similarity.txt"), "w") as outfile:
+        similarity_log_path = os.path.join(
+            input_folder, f"99perc_similarity.{similarity_log_format}"
+        )
+        open_kwargs = {"newline": ""} if similarity_log_format == "csv" else {}
+        with open(similarity_log_path, "w", **open_kwargs) as outfile:
+            csv_writer = None
+            if similarity_log_format == "csv":
+                csv_writer = csv.DictWriter(outfile, fieldnames=SIMILARITY_LOG_FIELDS)
+                csv_writer.writeheader()
             for filtered_results, kick_counts, kick_stats, tax_ids in thread_results:
                 for taxa, count in kick_counts.items():
                     all_taxa_kicks[taxa] += count
@@ -353,8 +503,12 @@ def main(args):
                     for kicking_taxa, count in kicked_counter.items():
                         total_kick_stats[kicked_taxa][kicking_taxa] += count
 
-                if filtered_results:
-                    outfile.write("".join(filtered_results))
+                _write_similarity_results(
+                    outfile,
+                    similarity_log_format,
+                    filtered_results,
+                    csv_writer=csv_writer,
+                )
 
         if generate_names and names_file is not None:
             with open(names_file, "w") as nf:
@@ -490,21 +644,44 @@ def filter_gene_global(
                     if highest_taxonomy_a == highest_taxonomy_b:
                         continue
 
-                if len(sequences[id_a]) > len(sequences[id_b]):
+                len_a = len(sequences[id_a])
+                len_b = len(sequences[id_b])
+
+                if len_a > len_b:
                     kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
                     to_kick.add(header_b)
                     taxa_kicks[taxa_b] += 1
                     filtered_results.append(
-                        f"{header_a}\n{sequences[id_a]}\nKicked ({identity}% Identity between ({start_a}, {end_a}) and ({start_b}, {end_b}))\n"
-                        f"{header_b}\n{sequences[id_b]}\n\n"
+                        _build_filtered_result(
+                            gene_file,
+                            header_a,
+                            sequences[id_a],
+                            start_a,
+                            end_a,
+                            header_b,
+                            sequences[id_b],
+                            start_b,
+                            end_b,
+                            identity,
+                        )
                     )
                 else:
                     kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
                     to_kick.add(header_a)
                     taxa_kicks[taxa_a] += 1
                     filtered_results.append(
-                        f"{header_b}\n{sequences[id_b]}\nKicked ({identity}% Identity between ({start_b}, {end_b}) and ({start_a}, {end_a}))\n"
-                        f"{header_a}\n{sequences[id_a]}\n\n"
+                        _build_filtered_result(
+                            gene_file,
+                            header_b,
+                            sequences[id_b],
+                            start_b,
+                            end_b,
+                            header_a,
+                            sequences[id_a],
+                            start_a,
+                            end_a,
+                            identity,
+                        )
                     )
 
     # Write filtered outputs back into each folder
@@ -581,6 +758,7 @@ def global_main(args):
     whitelist = _load_whitelist(args.whitelist)
     taxonomy_data, generate_names = _load_taxonomy(args.names)
     names_file = args.names
+    similarity_log_format = getattr(args, "similarity_log_format", "txt")
 
     # Prepare output dirs in all folders
     for folder in args.INPUT:
@@ -641,8 +819,15 @@ def global_main(args):
     out_root = args.INPUT[0]
     all_taxa_kicks = Counter()
     total_kick_stats = defaultdict(Counter)
-
-    with open(os.path.join(out_root, "99perc_similarity.global.txt"), "w") as outfile:
+    similarity_log_path = os.path.join(
+        out_root, f"99perc_similarity.global.{similarity_log_format}"
+    )
+    open_kwargs = {"newline": ""} if similarity_log_format == "csv" else {}
+    with open(similarity_log_path, "w", **open_kwargs) as outfile:
+        csv_writer = None
+        if similarity_log_format == "csv":
+            csv_writer = csv.DictWriter(outfile, fieldnames=SIMILARITY_LOG_FIELDS)
+            csv_writer.writeheader()
         for filtered_results, kick_counts, kick_stats, tax_ids in thread_results:
             for taxa, count in kick_counts.items():
                 all_taxa_kicks[taxa] += count
@@ -651,8 +836,12 @@ def global_main(args):
                 for kicking_taxa, count in kicked_counter.items():
                     total_kick_stats[kicked_taxa][kicking_taxa] += count
 
-            if filtered_results:
-                outfile.write("".join(filtered_results))
+            _write_similarity_results(
+                outfile,
+                similarity_log_format,
+                filtered_results,
+                csv_writer=csv_writer,
+            )
 
     if generate_names and names_file is not None:
         with open(names_file, "w") as nf:
