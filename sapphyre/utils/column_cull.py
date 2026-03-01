@@ -307,8 +307,6 @@ def cull_columns(
     min_ref_supported_gap: int = 10,
     anchor_run: int = 12,
     tail_max_data: int = 25,
-    include_edge: bool = True,
-    edge_ref_data_fraction: float = 0.5,
     min_seq_len: int = 15,
     gap_cull_threshold: float = 1.0,
     debug: int = 0,
@@ -324,8 +322,6 @@ def cull_columns(
         min_ref_supported_gap (int): int value for min ref supported gap.
         anchor_run (int): int value for anchor run.
         tail_max_data (int): int value for tail max data.
-        include_edge (bool): bool value for include edge.
-        edge_ref_data_fraction (float): float value for edge ref data fraction.
         min_seq_len (int): int value for min seq len.
         gap_cull_threshold (float): Threshold used for gap cull threshold.
         debug (int): Debug level.
@@ -371,31 +367,6 @@ def cull_columns(
     )
 
     ref_seqs = [seq for header, seq in normalized if header.endswith(ref_suffix)]
-    edge_columns = set()
-    if include_edge and ref_seqs:
-        ref_non_gap = [0] * aln_len
-        for seq in ref_seqs:
-            for i, ch in enumerate(seq):
-                if ch != "-":
-                    ref_non_gap[i] += 1
-        # Trim alignment columns on both ends until at least a given fraction
-        # of reference sequences have non-gap data in the column.
-        # Example: edge_ref_data_fraction=0.5 means stop trimming once >=50% of refs are not "-".
-        left = 0
-        while left < aln_len:
-            if (ref_non_gap[left] / len(ref_seqs)) >= edge_ref_data_fraction:
-                break
-            left += 1
-
-        right = aln_len - 1
-        while right >= 0:
-            if (ref_non_gap[right] / len(ref_seqs)) >= edge_ref_data_fraction:
-                break
-            right -= 1
-
-        if left <= right:
-            edge_columns.update(range(0, left))
-            edge_columns.update(range(right + 1, aln_len))
 
     if ref_seqs:
         ref_non_gap = [0] * aln_len
@@ -416,33 +387,32 @@ def cull_columns(
     gff_trim_map = {}
 
     for (header, _), (_, seq) in zip(records, normalized):
-        edge_masked = _mask_columns(seq, edge_columns)
-        to_trim = set(edge_columns)
+        to_trim = set()
 
         if not header.endswith(ref_suffix) and ref_seqs:
-            first_data = next((i for i, c in enumerate(edge_masked) if c != "-"), None)
+            first_data = next((i for i, c in enumerate(seq) if c != "-"), None)
             if first_data is None:
                 # sequence is all gaps; keep behavior simple (it will likely be filtered by min_seq_len anyway)
                 start, end_data = 0, 0
             else:
                 last_data = (
-                    len(edge_masked)
+                    len(seq)
                     - 1
-                    - next(i for i, c in enumerate(reversed(edge_masked)) if c != "-")
+                    - next(i for i, c in enumerate(reversed(seq)) if c != "-")
                 )
                 start, end_data = first_data, last_data + 1  # end of data region
 
             # ALWAYS trim outside the data region (this is the "force" behavior)
             to_trim.update(range(0, start))
-            to_trim.update(range(end_data, len(edge_masked)))
+            to_trim.update(range(end_data, len(seq)))
 
             # keep effective_len based on data span (not including trailing gaps)
             effective_len = max(0, end_data - start)
             limit_len = min(int(effective_len * 0.15), 40)
-            max_gap_search = min(len(edge_masked), start + limit_len)
+            max_gap_search = min(len(seq), start + limit_len)
 
             left_trim_point = pick_final_block_start(
-                edge_masked,
+                seq,
                 ref_has_data=ref_has_data,
                 min_ref_supported_gap=min_ref_supported_gap,
                 anchor_run=anchor_run,
@@ -451,7 +421,7 @@ def cull_columns(
             )
 
             right_trim_point = trim_sparse_tail_end(
-                edge_masked,
+                seq,
                 ref_has_data=ref_has_data,
                 start=left_trim_point,
                 min_ref_supported_gap=min_ref_supported_gap,
@@ -461,7 +431,7 @@ def cull_columns(
 
             # Count AA trimmed by gap cull (left and right sparse trimming)
             left_aa_trimmed = (
-                sum(1 for i in range(start, left_trim_point) if edge_masked[i] != "-")
+                sum(1 for i in range(start, left_trim_point) if seq[i] != "-")
                 if left_trim_point
                 else 0
             )
@@ -469,7 +439,7 @@ def cull_columns(
                 sum(
                     1
                     for i in range(right_trim_point, end_data)
-                    if edge_masked[i] != "-"
+                    if seq[i] != "-"
                 )
                 if right_trim_point
                 else 0
@@ -482,9 +452,9 @@ def cull_columns(
 
             # IMPORTANT: trim tail relative to full seq length, not "end_data"
             if right_trim_point is not None:
-                to_trim.update(range(right_trim_point, len(edge_masked)))
+                to_trim.update(range(right_trim_point, len(seq)))
 
-        masked_seq = _mask_columns(edge_masked, to_trim)
+        masked_seq = _mask_columns(seq, to_trim)
 
         if not header.endswith(ref_suffix) and min_seq_len:
             if (len(masked_seq) - masked_seq.count("-")) < min_seq_len:
