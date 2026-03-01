@@ -23,12 +23,7 @@ def align(
     tmpdir: str,
     target_dict: dict,
 ):
-    """Align candidate sequences to a reference MSA via hmmalign.
-
-    Builds a profile HMM from the reference alignment, then aligns candidates
-    against it using ``hmmalign --trim --mapali``.  The ``--trim`` flag trims
-    non-homologous flanks relative to the profile, replacing the heuristic
-    edge-trimming previously performed in column_cull.
+    """Align sequences.
 
     Args:
     ----
@@ -54,11 +49,10 @@ def align(
         )
 
         write_fasta(temp_candidates.name, sequences)
-        # hmmalign --trim --mapali -> afa
+        # hmmalign --mapali -> afa
         subprocess.run(
             [
                 "hmmalign",
-                "--trim",
                 "--mapali",
                 temp_aln.name,
                 "--outformat",
