@@ -1,5 +1,4 @@
-from os import path, remove
-from tempfile import NamedTemporaryFile
+from os import path
 
 from ..utils.parsers import write_fasta, parse_fasta
 from ..utils.core import printv
@@ -163,32 +162,11 @@ def align_nt(
 
     outfile_stem = path.basename(out_file).split(".")[0]
     aligned_result = pn2codon(outfile_stem, specified_dna_table, seqs)
-    with NamedTemporaryFile(mode="w", suffix=".fa", delete=False) as tmp_fa:
-        tmp_fa.write(aligned_result)
-        tmp_path = tmp_fa.name
+    aligned_lines = aligned_result.splitlines()
 
-    try:
-        records = list(parse_fasta(tmp_path, has_interleave=True))
-        # Normalize any bytes to str
-        normalized = []
-        for header, seq in records:
-            if isinstance(header, (bytes, bytearray)):
-                header = header.decode()
-            if isinstance(seq, (bytes, bytearray)):
-                seq = seq.decode()
-            normalized.append((header, seq))
-        records = normalized
-    finally:
-        remove(tmp_path)
-
-    if records:
-        lengths = {len(seq) for _, seq in records}
-        if len(lengths) > 1:
-            printv(
-                f"WARNING in {gene}: pn2codon output has inconsistent lengths: {sorted(lengths)}",
-                verbose,
-                0,
-            )
+    records = []
+    for i in range(0, len(aligned_lines) - 1, 2):
+        records.append((aligned_lines[i].lstrip(">"), aligned_lines[i + 1]))
 
     records = _original_order_sort(order, records)
 
