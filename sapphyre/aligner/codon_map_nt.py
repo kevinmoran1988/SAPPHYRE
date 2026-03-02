@@ -1,99 +1,138 @@
 from os import path
 
-from ..utils.parsers import write_fasta, parse_fasta
 from ..utils.core import printv
+from ..utils.parsers import parse_fasta, write_fasta
 from sapphyre_tools import find_index_pair
+
 from pr2codon import pn2codon
 
 
-def _original_order_sort(order: list, sequences: list) -> list:
-    """Return sequence records in the order of the provided headers.
+AARecord = tuple[str, str]
+NTRecord = tuple[str, str]
+Pn2CodonSeq = tuple[AARecord, tuple[int, str, str]]
+Pn2CodonInput = dict[str, Pn2CodonSeq]
 
-    Args:
-    ----
-        order (list): List of headers in desired order
-        sequences (list): List of (header, sequence) tuples
-    Returns:
-    -------
-        list: Records sorted to match the original header order
-    """
-    candidates = {header: (header, seq) for header, seq in sequences}
-    output = [candidates.get(header, False) for header in order]
-    return [x for x in output if x]
+
+def _sort_records_by_original_order(
+    order: list[str],
+    records: list[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    """Return records in the same order as their original AA headers."""
+    records_by_header = dict(records)
+    return [
+        (header, records_by_header[header])
+        for header in order
+        if header in records_by_header
+    ]
+
+
+def _resolve_fasta_path(
+    file_path: str,
+    label: str,
+    gene: str,
+    verbose: int,
+) -> str | None:
+    """Resolve a FASTA path, allowing the .gz toggled variant."""
+    if path.exists(file_path):
+        return file_path
+
+    alt_path = file_path[:-3] if file_path.endswith(".gz") else f"{file_path}.gz"
+    if path.exists(alt_path):
+        printv(f"{label} file resolved to: {alt_path}", verbose, 3)
+        return alt_path
+
+    printv(f"ERROR CAUGHT in {gene}: {label} file does not exist", verbose, 0)
+    return None
+
+
+def _load_nt_records(nt_file: str) -> tuple[dict[str, NTRecord], bool]:
+    """Load NT records and detect whether the NT file starts with refs."""
+    nt_records: dict[str, NTRecord] = {}
+    nt_has_refs = False
+
+    for i, (nt_header, nt_seq) in enumerate(parse_fasta(nt_file)):
+        if i == 0 and nt_header.endswith("."):
+            nt_has_refs = True
+        nt_records[nt_header] = (nt_header, nt_seq)
+
+    return nt_records, nt_has_refs
+
+
+def _load_aa_records(aa_file: str) -> tuple[list[AARecord], list[AARecord], list[str]]:
+    """Load AA records split into refs and candidates plus the original order."""
+    aa_refs: list[AARecord] = []
+    aa_candidates: list[AARecord] = []
+    aa_order: list[str] = []
+
+    for aa_header, aa_seq in parse_fasta(aa_file, True):
+        clean_header = aa_header.strip()
+        clean_seq = aa_seq.strip()
+
+        if clean_header.endswith("."):
+            aa_refs.append((clean_header, clean_seq))
+            continue
+
+        aa_order.append(clean_header)
+        aa_candidates.append((clean_header, clean_seq))
+
+    # Sort candidates by first and last non-gap positions.
+    aa_candidates.sort(key=lambda record: find_index_pair(record[1], "-"))
+    return aa_refs, aa_candidates, aa_order
+
+
+def _parse_aligned_result(aligned_result: str) -> list[tuple[str, str]]:
+    """Parse pn2codon's two-line FASTA-style output into header/sequence records."""
+    aligned_lines = aligned_result.splitlines()
+    return [
+        (aligned_lines[i].lstrip(">"), aligned_lines[i + 1])
+        for i in range(0, len(aligned_lines) - 1, 2)
+    ]
 
 
 def _read_and_convert_fasta_files(
     gene: str,
     aa_file: str,
     nt_file: str,
-    verbose: bool,
-) -> dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]]:
-    """
-    Load AA/NT sequence pairs while checking for missing headers and refs.
+    verbose: int,
+) -> tuple[Pn2CodonInput | None, list[str]]:
+    """Load AA/NT pairs and convert them into pn2codon's expected input shape."""
+    nt_records, nt_has_refs = _load_nt_records(nt_file)
+    aa_refs, aa_candidates, aa_order = _load_aa_records(aa_file)
 
-    Args:
-    ----
-        gene (str): Name of gene
-        aa_file (str): Path to amino acid file
-        nt_file (str): Path to nucleotide file
-        verbose (int): Verbosity level
-    Returns:
-    -------
-        dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]]: Mapping of headers to ((AA header, AA sequence), (index, NT header, NT sequence))
-    """
-    aas = []
-    nts = {}
+    aa_final = aa_refs + aa_candidates if nt_has_refs else aa_candidates
 
-    aa_order = []
-
-    nt_has_refs = False
-    for i, (nt_header, nt_seq) in enumerate(parse_fasta(nt_file)):
-        if i == 0 and nt_header[-1] == ".":
-            nt_has_refs = True
-        nts[nt_header] = (nt_header, nt_seq)
-    # sort shouldn't affect refs, so they need a seperate list
-    aa_intermediate = []
-
-    for aa_header, aa_seq in parse_fasta(aa_file, True):
-        if aa_header[-1] == ".":
-            aas.append((aa_header.strip(), aa_seq.strip()))
-        else:
-            aa_order.append(aa_header)
-            aa_intermediate.append((aa_header.strip(), aa_seq.strip()))
-    # sort aa candidates by first and last data bp
-    aa_intermediate.sort(key=lambda x: find_index_pair(x[1], "-"))
-    # add candidates to references
-    aas.extend(aa_intermediate)
-
-    # if no nt refs found, do not process aa refs
-    aa_final = aas
-    if not nt_has_refs:
-        aa_final = aa_intermediate
-
-    # Nt has header AA doesn't
-    if len(nts) > len(aa_final):
+    if len(nt_records) > len(aa_final):
         printv(
-            f"ERROR CAUGHT in {gene}: There are more headers in NUC sequence FASTA ({len(nts)}) file than in PEP sequence FASTA file ({len(aa_final)})",
+            (
+                f"ERROR CAUGHT in {gene}: There are more headers in NUC sequence FASTA "
+                f"({len(nt_records)}) file than in PEP sequence FASTA file "
+                f"({len(aa_final)})"
+            ),
             verbose,
             0,
         )
-        return False, []
+        return None, []
 
-    result = {}
-    i = -1
-    for header, sequence in aa_final:
-        try:
-            if header not in result:
-                i += 1
-            result[header] = ((header, sequence), (i, *nts[header]))
-        except KeyError as e:
+    result: Pn2CodonInput = {}
+    index = -1
+    for header, aa_seq in aa_final:
+        if header not in nt_records:
             printv(
-                f"ERROR CAUGHT in {gene}: There is a single header in PEP sequence FASTA file that does not exist in NUC sequence FASTA file",
+                (
+                    f"ERROR CAUGHT in {gene}: There is a single header in PEP sequence "
+                    f"FASTA file that does not exist in NUC sequence FASTA file"
+                ),
                 verbose,
                 0,
             )
-            printv(f"SEQUENCE MISSING: {e}", verbose, 0)
-            return False, []
+            printv(f"SEQUENCE MISSING: {header!r}", verbose, 0)
+            return None, []
+
+        if header not in result:
+            index += 1
+        nt_header, nt_seq = nt_records[header]
+        result[header] = ((header, aa_seq), (index, nt_header, nt_seq))
+
     return result, aa_order
 
 
@@ -105,70 +144,46 @@ def align_nt(
     verbose: bool,
     compress: bool,
 ) -> bool:
-    """Run pr2codon on a single gene and write the aligned NT output.
-
-    Args:
-    ----
-        aa_file (str): Path to amino acid file
-        nt_file (str): Path to nucleotide file
-        out_file (str): Path to output file
-        specified_dna_table (int): DNA table to use
-        verbose (int): Verbosity level
-        compress (bool): Whether to compress output
-    Returns:
-    -------
-        bool: Whether the gene was processed successfully
-    """
-
-    def _resolve_fasta_path(file_path: str, label: str) -> str | None:
-        """Resolve FASTA path.
-
-        Args:
-        ----
-            file_path (str): Path to file.
-            label (str): str value for label.
-        Returns:
-        -------
-            str | None: Computed result for  resolve fasta path.
-        """
-        if path.exists(file_path):
-            return file_path
-        if file_path.endswith(".gz"):
-            alt_path = file_path[:-3]
-        else:
-            alt_path = file_path + ".gz"
-        if path.exists(alt_path):
-            printv(f"{label} file resolved to: {alt_path}", verbose, 3)
-            return alt_path
-        printv(f"ERROR CAUGHT in {gene}: {label} file does not exist", verbose, 0)
-        return None
+    """Run pn2codon on a single gene and write aligned NT output."""
 
     gene = path.basename(aa_file).split(".")[0]
     printv(f"Doing: {gene}", verbose, 2)
-    aa_file = _resolve_fasta_path(aa_file, "AA")
+
+    aa_file = _resolve_fasta_path(aa_file, "AA", gene, verbose)
     if aa_file is None:
         return False
-    nt_file = _resolve_fasta_path(nt_file, "NT")
+
+    nt_file = _resolve_fasta_path(nt_file, "NT", gene, verbose)
     if nt_file is None:
         return False
+
     try:
         seqs, order = _read_and_convert_fasta_files(gene, aa_file, nt_file, verbose)
     except FileNotFoundError as exc:
         printv(f"ERROR CAUGHT in {gene}: file not found: {exc}", verbose, 0)
         return False
-    printv(f"{gene}: AA/NT pairs={len(seqs)} order={len(order)}", verbose, 3)
-    if seqs is False:
+
+    if seqs is None:
         return False
 
+    printv(f"{gene}: AA/NT pairs={len(seqs)} order={len(order)}", verbose, 3)
+
     outfile_stem = path.basename(out_file).split(".")[0]
-    aligned_result = pn2codon(outfile_stem, specified_dna_table, seqs)
-    aligned_lines = aligned_result.splitlines()
+    try:
+        aligned_result = pn2codon(
+            outfile_stem,
+            aa_file,
+            nt_file,
+            specified_dna_table,
+            seqs,
+        )
+    except ValueError as exc:
+        # pn2codon now raises ValueError with a formatted error block.
+        printv(str(exc), verbose, 0)
+        return False
 
-    records = []
-    for i in range(0, len(aligned_lines) - 1, 2):
-        records.append((aligned_lines[i].lstrip(">"), aligned_lines[i + 1]))
-
-    records = _original_order_sort(order, records)
+    records = _parse_aligned_result(aligned_result)
+    records = _sort_records_by_original_order(order, records)
 
     write_fasta(str(out_file), records, compress)
 
