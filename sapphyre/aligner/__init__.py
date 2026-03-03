@@ -60,6 +60,7 @@ class Aligner:
     def __init__(
         self,
         is_genome,
+        gene_finding_mode,
         reference_align_method,
         candidate_align_method,
         aa_path,
@@ -106,6 +107,7 @@ class Aligner:
         self.aa_result_path = aa_result_path
         self.nt_result_path = nt_result_path
 
+        self.gene_finding_mode = gene_finding_mode
         self.reference_align_method = reference_align_method
         self.candidate_align_method = candidate_align_method
 
@@ -191,6 +193,7 @@ class Aligner:
                 header = targets[header]
                 references.append((header, seq))
                 continue
+            
             if header in original_headers:
                 header = original_headers[header]
             else:
@@ -364,6 +367,9 @@ class Aligner:
                 continue
 
             if header not in target_dict:
+                if self.gene_finding_mode != "multi":
+                    # For non-multi GFM, only retain references already present in input.
+                    continue
                 # TODO do this better>6TM|EproGR7|6TM_EproGR7|.
                 base_name = header.replace(gene + "_", "")
                 new_header = f"{gene}|{base_name}|{header}|."
@@ -543,6 +549,7 @@ def main(args, is_genome, is_second_run):
     # We allow the scheduler to fit blocks of threads into the available_processes space.
     aligner = Aligner(
         is_genome=is_genome,
+        gene_finding_mode=args.gene_finding_mode,
         reference_align_method=reference_align_method,
         candidate_align_method=candidate_align_method,
         aa_path=aa_path,
