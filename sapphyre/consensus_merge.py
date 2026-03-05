@@ -162,6 +162,75 @@ def get_header_parts(nodes):
     return node_part, ref_part, nodes[0].header.split("|")[2]
 
 
+def get_node_gff_info(node: str, node_to_gff_data: dict):
+    """Return `(parent, start, end, strand)` for a node, with fallbacks.
+
+    Args:
+    ----
+        node (str): Node header token (with or without `NODE_`).
+        node_to_gff_data (dict): Mapping from node ids to gff tuple data.
+    Returns:
+    -------
+        tuple: Parent, start, end, strand (or None values if missing).
+    """
+    normalized = node.replace("NODE_", "").strip()
+    lookup_keys = [normalized]
+    if "&&" in normalized:
+        lookup_keys.extend(part.strip() for part in normalized.split("&&") if part.strip())
+
+    seen = set()
+    for key in lookup_keys:
+        if key in seen:
+            continue
+        seen.add(key)
+        gff_data = node_to_gff_data.get(key)
+        if gff_data is None and "_" in key:
+            gff_data = node_to_gff_data.get(key.split("_", 1)[0])
+        if gff_data is None:
+            continue
+        parent = gff_data[0]
+        start = int(gff_data[1])
+        end = int(gff_data[2]) if len(gff_data) >= 3 else None
+        strand = gff_data[3] if len(gff_data) >= 4 else None
+        return parent, start, end, strand
+
+    return None, None, None, None
+
+
+def get_group_gff_coords_and_strand(nodes: list[Node], node_to_gff_data: dict) -> tuple[str, str]:
+    """Compute merged genomic coordinate span and strand from grouped nodes.
+
+    Args:
+    ----
+        nodes (list[Node]): Nodes participating in a merge.
+        node_to_gff_data (dict): Mapping from node ids to gff tuple data.
+    Returns:
+    -------
+        tuple[str, str]: `start-end` span and strand symbol.
+    """
+    starts = []
+    ends = []
+    strands = Counter()
+
+    for node in nodes:
+        _, start, end, strand = get_node_gff_info(node.node, node_to_gff_data)
+        if start is None:
+            continue
+        starts.append(start)
+        if end is not None:
+            ends.append(end)
+        if strand in {"+", "-"}:
+            strands[strand] += 1
+
+    if not starts:
+        return "0-0", "+"
+
+    gff_start = min(starts)
+    gff_end = max(ends) if ends else max(starts)
+    gff_strand = "+" if strands["+"] >= strands["-"] else "-"
+    return f"{gff_start}-{gff_end}", gff_strand
+
+
 def do_consensus(nodes, threshold):
     """Run consensus.
 
@@ -449,9 +518,11 @@ class Consensus_merge:
         else:
             ids = []
             for node in aa_candidates:
-                parent, genomic_start = self.node_to_gff_data[
-                    node.node.replace("NODE_", "")
-                ]
+                parent, genomic_start, _, _ = get_node_gff_info(
+                    node.node, self.node_to_gff_data
+                )
+                if parent is None or genomic_start is None:
+                    raise KeyError(f"Missing GFF data for node: {node.node}")
                 ids.append(
                     quick_rec(
                         node.header,
@@ -474,7 +545,9 @@ class Consensus_merge:
 
             # walls per strand: for '+' clustering, anything NOT hit on '+' is a wall (including '-' hits)
             wall_positions = defaultdict(lambda: {"+": [], "-": []})
-            for node, (parent, start) in self.node_to_gff_data.items():
+            for node, gff_info in self.node_to_gff_data.items():
+                parent = gff_info[0]
+                start = gff_info[1]
                 if node not in joining_nodes_by_strand["+"]:
                     wall_positions[parent]["+"].append(start)
                 if node not in joining_nodes_by_strand["-"]:
@@ -692,7 +765,12 @@ class Consensus_merge:
 
                 new_node, new_ref, old_taxa = get_header_parts(merge_nodes)
                 if self.is_genome:
-                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}"
+                    coords, strand = get_group_gff_coords_and_strand(
+                        merge_nodes, self.node_to_gff_data
+                    )
+                    new_header = (
+                        f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{coords}|{strand}"
+                    )
                 else:
                     total = sum(node.count for node in group)
 
@@ -741,7 +819,12 @@ class Consensus_merge:
                     continue
 
                 if self.is_genome:
-                    new_header = f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}"
+                    coords, strand = get_group_gff_coords_and_strand(
+                        merge_nodes, self.node_to_gff_data
+                    )
+                    new_header = (
+                        f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{coords}|{strand}"
+                    )
                 else:
                     total = sum(node.count for node in group)
 
@@ -908,7 +991,7 @@ def do_folder(input_folder, args):
                 if len(fields) < 9:
                     continue
                 attributes = fields[8]
-                frame = fields[6]
+                strand = fields[6]
 
                 # Extract Name (group ID) and Parent (gene)
                 name = attributes.split("Name=")[1].split(";")[0]
@@ -918,10 +1001,10 @@ def do_folder(input_folder, args):
                 start = fields[3]
                 end = fields[4]
 
-                node_to_gff_data[name] = parent, int(start)
+                node_to_gff_data[name] = parent, int(start), int(end), strand
 
                 if alternative_gene_finding_mode:
-                    gff_data[name] = parent, int(start), int(end), frame
+                    gff_data[name] = parent, int(start), int(end), strand
                     gff_result[parent].append((int(start), line.strip()))
 
                     # Detect gene change

@@ -25,6 +25,35 @@ from sapphyre_tools import find_index_pair
 _pool_aligner = None
 
 
+def _is_coord_span(token: str) -> bool:
+    """Return True when token matches genomic span format `start-end`."""
+    left, sep, right = token.partition("-")
+    return bool(sep) and left.isdigit() and right.isdigit()
+
+
+def _candidate_header_fields(header: str) -> list[str]:
+    """Return header fields with optional genomic coord/strand suffix removed."""
+    fields = header.split("|")
+    if len(fields) >= 6 and _is_coord_span(fields[-2]) and fields[-1] in {"+", "-"}:
+        return fields[:-2]
+    return fields
+
+
+def _candidate_strand(header: str):
+    """Return candidate strand as '+'/'-' when present, else None."""
+    fields = header.split("|")
+    if len(fields) >= 2 and _is_coord_span(fields[-2]) and fields[-1] in {"+", "-"}:
+        return fields[-1]
+
+    fields = _candidate_header_fields(header)
+    if len(fields) > 4:
+        try:
+            return "-" if int(fields[4]) < 0 else "+"
+        except ValueError:
+            return None
+    return None
+
+
 def _init_pool_worker(aligner_instance):
     """Initialize a pool worker with a shared aligner instance.
 
@@ -208,9 +237,10 @@ class Aligner:
             reordered = []
             group = defaultdict(list)
             for header, seq in output:
+                header_fields = _candidate_header_fields(header)
                 try:
                     group[
-                        int(header.split("|")[3].split("&&")[0].split("_")[1])
+                        int(header_fields[3].split("&&")[0].split("_")[1])
                     ].append((header, seq))
                 except (IndexError, ValueError):
                     reordered.append((header, seq))
@@ -220,12 +250,9 @@ class Aligner:
                 if len(seqs) == 1:
                     reordered.append(seqs[0])
                 else:
-                    try:
-                        strand = int(seqs[0][0].split("|")[4])
-                        if strand < 0:
-                            seqs.reverse()
-                    except (IndexError, ValueError):
-                        pass
+                    strand = _candidate_strand(seqs[0][0])
+                    if strand == "-":
+                        seqs.reverse()
                     reordered.extend(seqs)
             output = reordered
         else:
@@ -294,12 +321,14 @@ class Aligner:
                 culls = gff_cull_map.get(header)
                 if not culls:
                     continue
-                parts = header.split("|")
+                parts = _candidate_header_fields(header)
                 if len(parts) < 5:
                     continue
                 gene_name = parts[0]
                 node_name = parts[3].replace("NODE_", "")
                 frame = parts[4]
+                if not frame.lstrip("-").isdigit():
+                    continue
                 gff_culls[(gene_name, node_name, frame)] = culls
 
         if temp_nt:
@@ -335,7 +364,7 @@ class Aligner:
         sequence_index = 0
         for header, seq in parse_fasta(this_aa_path):
             if header.endswith("."):
-                target_dict[header.split("|")[2]] = header
+                target_dict[_candidate_header_fields(header)[2]] = header
                 continue
 
             seqhash = xxh3_64(seq)

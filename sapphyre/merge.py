@@ -36,6 +36,20 @@ def make_nt_name(x):
     return str(x).replace(".aa.", ".nt.")
 
 
+def _is_coord_span(token: str) -> bool:
+    """Return True when token matches genomic span format `start-end`."""
+    left, sep, right = token.partition("-")
+    return bool(sep) and left.isdigit() and right.isdigit()
+
+
+def candidate_header_fields(header: str) -> list[str]:
+    """Return candidate header fields without optional genomic coord/strand suffix."""
+    fields = header.split("|")
+    if len(fields) >= 6 and _is_coord_span(fields[-2]) and fields[-1] in {"+", "-"}:
+        return fields[:-2]
+    return fields
+
+
 def make_seq_dict(sequences: list) -> dict:
     """Creates a dictionary of each sequence present at each coordinate of a list of sequences.
 
@@ -248,11 +262,20 @@ class Sequence(Struct, frozen=True):
         -------
             str: Computed result for get count.
         """
+        fields = candidate_header_fields(self.header)
         if second_run:
-            return int(self.header.split("|")[4])
+            if len(fields) > 4:
+                try:
+                    return int(fields[4])
+                except ValueError:
+                    return 1
+            return 1
 
-        if self.header.count("|") == 5:
-            return int(self.header.split("|")[5])
+        if len(fields) > 5:
+            try:
+                return int(fields[5])
+            except ValueError:
+                return 1
         return 1
 
 
@@ -361,16 +384,20 @@ def do_protein(
         -------
             str: Computed result for get taxa.
         """
-        return header.split("|")[2]
+        return candidate_header_fields(header)[2]
 
     for header, sequence in candidates:
         start, end = find_index_pair(sequence, "-")
         this_object = Sequence(start, end, header, sequence)
 
         if second_run:
-            if header.count("|") == 4:
-                if int(header.split("|")[4]) < min_count:
-                    continue
+            fields = candidate_header_fields(header)
+            if len(fields) > 4:
+                try:
+                    if int(fields[4]) < min_count:
+                        continue
+                except ValueError:
+                    pass
 
         taxa = get_taxa(header)
         taxa_groups.setdefault(taxa, []).append(this_object)
@@ -397,26 +424,25 @@ def do_protein(
         for overlap_region, this_sequences in overlap_groups:
             # Use the header of the sequence that starts first as the base
             base_header = this_sequences[0].header
-
-            try:
-                this_gene, _, this_taxa_id, node, frame = base_header.split("|")
-            except ValueError:
-                this_gene, _, this_taxa_id, node = base_header.split("|")
+            base_fields = candidate_header_fields(base_header)
+            if len(base_fields) < 4:
+                continue
+            this_gene, _, this_taxa_id, node = base_fields[:4]
 
             # Create a list of each header and sequence that is present in this overlap region
             consists_of = []
 
             for sequence in this_sequences:
                 # if protein == "aa":
-                count = sequence.get_count()
+                count = sequence.get_count(second_run=second_run)
                 consists_of.append((sequence.header, sequence.sequence, count))
 
             # Gets last pipe of each component of a merge
             stitch = "&&".join(
-                [sequence.header.split("|")[3] for sequence in this_sequences[1:]],
+                [candidate_header_fields(sequence.header)[3] for sequence in this_sequences[1:]],
             )
 
-            taxons = [i.header.split("|")[1] for i in this_sequences]
+            taxons = [candidate_header_fields(i.header)[1] for i in this_sequences]
             taxons_filtered = [i for i in taxons if i in ref_stats]
             if not taxons_filtered:
                 this_taxa = taxons[0]
@@ -646,12 +672,9 @@ def do_protein(
                     ),
                 )
                 for header, sequence, count in consists_of:
-                    if "NODE" in header.split("|")[-1]:
-                        node = header.split("|")[-1]
-                        frame = ""
-                    else:
-                        node = header.split("|")[3]
-                        frame = header.split("|")[4]
+                    fields = candidate_header_fields(header)
+                    node = fields[3] if len(fields) > 3 else header
+                    frame = fields[4] if len(fields) > 4 else ""
                     gene_out.append((f"{node}|{frame}|{count}", sequence))
 
     # if protein == "nt" and gene_out:  # Remove empty columns
@@ -822,8 +845,8 @@ def do_gene(
 
     if nt_data:
         if ignore_overlap_chunks:
-            aa_data.sort(key=lambda x: x[0].split("|")[2])
-            nt_data.sort(key=lambda x: x[0].split("|")[2])
+            aa_data.sort(key=lambda x: candidate_header_fields(x[0])[2])
+            nt_data.sort(key=lambda x: candidate_header_fields(x[0])[2])
         write_fasta(aa_out_path, aa_data, compress)
         write_fasta(nt_out_path, nt_data, compress)
 
