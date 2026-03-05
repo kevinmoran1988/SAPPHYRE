@@ -86,7 +86,7 @@ def expand_region(original: tuple, expansion: tuple) -> tuple:
     return start, end
 
 
-def disperse_into_overlap_groups(taxa_pair: list) -> list[tuple]:
+def disperse_into_overlap_groups(taxa_pair: list, min_overlap: int = 3) -> list[tuple]:
     """Splits list of (header,sequence) into overlap based groups.
 
     Args:
@@ -104,7 +104,7 @@ def disperse_into_overlap_groups(taxa_pair: list) -> list[tuple]:
         if (
             current_region is None
             or get_overlap(
-                sequence.start, sequence.end, current_region[0], current_region[1], 0
+                sequence.start, sequence.end, current_region[0], current_region[1], min_overlap
             )
             is None
         ):
@@ -679,7 +679,7 @@ class Consensus_merge:
             if self.is_gfm:
                 nt_overlap_groups = [candidates_subset]
             else:
-                nt_overlap_groups = disperse_into_overlap_groups(candidates_subset)
+                nt_overlap_groups = disperse_into_overlap_groups(candidates_subset, 9)
 
             final_nt_overlap_groups = [(group, "") for group in nt_overlap_groups]
 
