@@ -19,6 +19,37 @@ from ..reads.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
 
 
+def _shift_from_parent_frame(parent_frame: int, query_frame: int) -> int:
+    """Return frame delta in codons between parent and query frame."""
+    if (parent_frame < 0) != (query_frame < 0):
+        return 0
+    return (abs(query_frame) - abs(parent_frame)) % 3
+
+
+def _get_query_sequence(query, parents, children, cache):
+    """Resolve a query NT sequence lazily from parent/child metadata."""
+    if query in cache:
+        return cache[query]
+
+    hit = parents.get(query)
+    if hit is None:
+        hit = children.get(query)
+    if hit is None:
+        return None
+
+    parent_seq = hit.seq
+    if isinstance(parent_seq, bytes):
+        parent_seq = parent_seq.decode()
+
+    query_frame = int(query.split("|")[1])
+    shift_by = _shift_from_parent_frame(hit.frame, query_frame)
+    if shift_by:
+        parent_seq = parent_seq[shift_by:]
+
+    cache[query] = parent_seq
+    return parent_seq
+
+
 def shift(frame, by):
     """Shift positions.
 
@@ -138,7 +169,7 @@ def shift_targets(
     query_template,
     diamond_hits,
     hits_have_frames_already,
-    unaligned_sequences,
+    queries_for_search,
     parents,
     children,
 ):
@@ -149,7 +180,7 @@ def shift_targets(
         query_template (Any): Value for query template.
         diamond_hits (Any): Value for diamond hits.
         hits_have_frames_already (Any): Value for hits have frames already.
-        unaligned_sequences (Any): Value for unaligned sequences.
+        queries_for_search (Any): Ordered query ids to include in HMM input.
         parents (Any): Mapping of query IDs to parent hit objects.
         children (Any): Mapping of synthetic shifted-query IDs to parent hit objects.
     Returns:
@@ -160,14 +191,14 @@ def shift_targets(
         raw_sequence = hit.seq
         frame = hit.frame
         query = query_template.format(hit.node, frame)
-        unaligned_sequences.append((query, raw_sequence))
+        queries_for_search.append(query)
         parents[query] = hit
 
         for shift_by in [1, 2]:
             shifted = shift(frame, shift_by)
             if not shifted in hits_have_frames_already[hit.node]:
                 new_query = query_template.format(hit.node, shifted)
-                unaligned_sequences.append((new_query, raw_sequence[shift_by:]))
+                queries_for_search.append(new_query)
                 hits_have_frames_already[hit.node].add(shifted)
                 children[new_query] = hit
 
@@ -244,7 +275,7 @@ def add_new_result(
         map_full_sequence (Any): Whether to emit full NT sequences instead of sliced hit windows.
         query (Any): Query identifier from HMM output.
         results (Any): Parsed hit rows for a single query.
-        nt_sequences (Any): Value for nt sequences.
+        nt_sequences (Any): Callable returning NT sequence by query id.
         parents (Any): Mapping of query IDs to parent hit objects.
         children (Any): Mapping of synthetic shifted-query IDs to parent hit objects.
         parents_done (Any): Set tracking parent/frame pairs already emitted.
@@ -265,18 +296,21 @@ def add_new_result(
         else:
             hit = children[query]
             frame = int(query.split("|")[1])
+        query_sequence = nt_sequences(query)
+        if query_sequence is None:
+            return
         for result in results:
             start, end, score, hmm_start, hmm_end, evalue = result
             start = start * 3
             end = end * 3
 
             if map_full_sequence:
-                sequence = nt_sequences[query]
+                sequence = query_sequence
                 if len(sequence) % 3 != 0:
                     sequence += "N" * (3 - len(sequence) % 3)
                 start = 0
             else:
-                sequence = nt_sequences[query][start:end]
+                sequence = query_sequence[start:end]
 
             new_qstart = hit.qstart + start
             passed_ids.add(hit.node)
@@ -296,6 +330,18 @@ def add_new_result(
                 seq=sequence,
             )
             output.append(new_hit)
+
+
+def _iter_translated_queries(query_ids, nt_sequences, table):
+    """Yield translated query sequences for hmmsearch input."""
+    for query in query_ids:
+        nt_sequence = nt_sequences(query)
+        if nt_sequence is None:
+            continue
+        trimmed = trim_to_codon(nt_sequence)
+        if not trimmed:
+            continue
+        yield (query, translate(trimmed, table))
 
 
 class Hmmsearch:
@@ -376,31 +422,31 @@ class Hmmsearch:
         """
         diamond_hits = json.decode(raw_hits, type=list[Hit])
         printv(f"Processing: {gene}", self.verbose, 2)
-        aligned_sequences = []
         this_hmm_output = path.join(self.hmm_output_folder, f"{gene}.hmmout")
 
         hits_have_frames_already = defaultdict(set)
-        diamond_ids = []
         for hit in diamond_hits:
-            diamond_ids.append((hit.node, hit.frame))
             hits_have_frames_already[hit.node].add(hit.frame)
 
-        nt_sequences = {}
         parents = {}
 
         children = {}
-        unaligned_sequences = []
+        queries_for_search = []
         query_template = "{}|{}"
 
         shift_targets(
             query_template,
             diamond_hits,
             hits_have_frames_already,
-            unaligned_sequences,
+            queries_for_search,
             parents,
             children,
         )
         del hits_have_frames_already
+        nt_sequences_cache = {}
+        nt_sequences = lambda query: _get_query_sequence(
+            query, parents, children, nt_sequences_cache
+        )
         aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa")
         if not path.exists(aln_file):
             aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa.gz")
@@ -419,11 +465,6 @@ class Hmmsearch:
             queries = get_results(this_hmm_output)
 
         if queries is None:
-            for header, seq in unaligned_sequences:
-                nt_sequences[header] = seq
-                trimmed_seq = trim_to_codon(seq)
-                aligned_sequences.append((header, translate(trimmed_seq, self.table)))
-
             with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:
                 hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
                 subprocess.run(
@@ -433,13 +474,23 @@ class Hmmsearch:
 
                 if self.debug > 2:
                     this_hmm_in = path.join(self.hmm_output_folder, f"{gene}_input.fa")
-                    write_fasta(this_hmm_in, aligned_sequences)
+                    write_fasta(
+                        this_hmm_in,
+                        _iter_translated_queries(
+                            queries_for_search, nt_sequences, self.table
+                        ),
+                    )
                     system(
                         f"hmmsearch -o {this_hmm_output} --nobias --domT 10.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
                     )
                 else:
                     with NamedTemporaryFile(dir=get_temp_dir()) as aligned_files:
-                        write_fasta(aligned_files.name, aligned_sequences)
+                        write_fasta(
+                            aligned_files.name,
+                            _iter_translated_queries(
+                                queries_for_search, nt_sequences, self.table
+                            ),
+                        )
                         aligned_files.flush()
                         hmms = [
                             "hmmsearch",
@@ -455,11 +506,8 @@ class Hmmsearch:
                         # system(
                         # f"hmmsearch --nobias --domtblout {this_hmm_output} --domT 10.0 {hmm_temp_file.name} {aligned_files.name} > /dev/null",
                         # )
-        else:
-            for header, seq in unaligned_sequences:
-                nt_sequences[header] = seq
 
-        del (unaligned_sequences, aligned_sequences, diamond_ids)
+        del queries_for_search
         if self.debug > 2:
             return "", [], [], [], []
 

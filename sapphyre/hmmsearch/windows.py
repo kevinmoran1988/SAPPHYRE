@@ -5,16 +5,17 @@ from time import time
 import math
 import uuid
 import subprocess
+from functools import lru_cache
 from collections import Counter, defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from os import path, system
-from multiprocessing import Manager, Pool
+from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
 from msgspec import Struct, json
 from sapphyre_tools import bio_revcomp
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import printv, get_temp_dir, iter_queue
+from ..utils.core import printv, get_temp_dir
 from ..utils.common import get_node_to_seq, get_orthoset
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
@@ -27,6 +28,29 @@ class Cluster(Struct):
     hits: list[Hit]
     direction: str
     sign: int
+
+
+def _get_nt_sequence(source_seqs, query):
+    """Return frame-shifted NT sequence for a query id."""
+    node_str, frame_str = query.split("|")
+    node = int(node_str)
+    frame = int(frame_str)
+    seq = source_seqs.get(node)
+    if isinstance(seq, bytes):
+        seq = seq.decode()
+    if seq is None:
+        return None
+
+    if frame < 0:
+        seq = bio_revcomp(seq)
+        shift_by = abs(frame) - 1
+    else:
+        shift_by = frame - 1
+
+    if shift_by:
+        seq = seq[shift_by:]
+
+    return seq
 
 
 def add_new_result(
@@ -58,7 +82,7 @@ def add_new_result(
         cluster_full (Any): Value for cluster full.
         cluster_queries (Any): Value for cluster queries.
         source_clusters (Any): Value for source clusters.
-        nt_sequences (Any): Value for nt sequences.
+        nt_sequences (Any): Callable returning NT sequence by query id.
         parents (Any): Mapping of query IDs to parent hit objects.
         children (Any): Mapping of synthetic shifted-query IDs to parent hit objects.
         parents_done (Any): Set tracking parent/frame pairs already emitted.
@@ -82,12 +106,15 @@ def add_new_result(
             return
 
         frame = int(frame)
+        query_sequence = nt_sequences(query)
+        if query_sequence is None:
+            return
         for result in results:
             start, end, score, hmm_start, hmm_end, evalue = result
             start *= 3
             end *= 3
 
-            sequence = nt_sequences[query][start:end]
+            sequence = query_sequence[start:end]
 
             new_qstart = start
             if frame < 0:
@@ -139,6 +166,9 @@ def add_new_result(
             hit = children[query]
             frame = int(query.split("|")[1])
 
+        query_sequence = nt_sequences(query)
+        if query_sequence is None:
+            return
         for result in results:
             start, end, score, hmm_start, hmm_end, evalue = result
             start *= 3
@@ -146,12 +176,12 @@ def add_new_result(
 
             if map_full_sequence:
                 # Use full sequence for frame/coordinate remap when requested.
-                sequence = nt_sequences[query]
+                sequence = query_sequence
                 if len(sequence) % 3 != 0:
                     sequence += "N" * (3 - len(sequence) % 3)
                 start = 0
             else:
-                sequence = nt_sequences[query][start:end]
+                sequence = query_sequence[start:end]
 
             new_qstart = start
             if frame < 0:
@@ -295,12 +325,10 @@ def shift_targets(
     cluster_full,
     fallback,
     unaligned_sequences,
-    nt_sequences,
     parents,
     children,
     required_frames,
     this_seqs,
-    bio_revcomp,
 ):
     """Populate per-frame sequences and child mappings for HMM search.
 
@@ -311,12 +339,10 @@ def shift_targets(
         cluster_full (Any): Value for cluster full.
         fallback (Any): Value for fallback.
         unaligned_sequences (Any): Value for unaligned sequences.
-        nt_sequences (Any): Value for nt sequences.
         parents (Any): Mapping of query IDs to parent hit objects.
         children (Any): Mapping of synthetic shifted-query IDs to parent hit objects.
         required_frames (Any): Value for required frames.
         this_seqs (Any): Value for this seqs.
-        bio_revcomp (Any): Value for bio revcomp.
     Returns:
     -------
         None: None.
@@ -341,7 +367,6 @@ def shift_targets(
         if "+" in strands_present:
             # Forward frame 1
             query = query_template.format(node, 1)
-            nt_sequences[query] = parent_seq
             required_frames[node].add(1)
             if fb is not None and query not in parents and node not in cluster_full:
                 children[query] = fb
@@ -350,7 +375,6 @@ def shift_targets(
             for shift_by in [1, 2]:
                 shifted = shift(1, shift_by)
                 new_query = query_template.format(node, shifted)
-                nt_sequences[new_query] = parent_seq[shift_by:]
                 if new_query in parents:
                     continue
                 if node in cluster_full:
@@ -360,9 +384,7 @@ def shift_targets(
 
         if "-" in strands_present:
             # Reversed frame 1
-            bio_revcomp_seq = bio_revcomp(parent_seq)
             query = query_template.format(node, -1)
-            nt_sequences[query] = bio_revcomp_seq
             required_frames[node].add(-1)
             if fb is not None and query not in parents and node not in cluster_full:
                 children[query] = fb
@@ -371,7 +393,6 @@ def shift_targets(
             for shift_by in [1, 2]:
                 shifted = shift(-1, shift_by)
                 new_query = query_template.format(node, shifted)
-                nt_sequences[new_query] = bio_revcomp_seq[shift_by:]
                 if new_query in parents:
                     continue
                 if node in cluster_full:
@@ -544,7 +565,9 @@ class Hmmsearch:
             ):
                 cluster_dict[i] = (cluster, strands_present)
 
-        nt_sequences = {}
+        @lru_cache(maxsize=16384)
+        def nt_sequences(query):
+            return _get_nt_sequence(self.source_seqs, query)
         parents = {}
 
         cluster_full = {}
@@ -591,12 +614,10 @@ class Hmmsearch:
             cluster_full,
             fallback,
             unaligned_sequences,
-            nt_sequences,
             parents,
             children,
             required_frames,
             self.source_seqs,
-            bio_revcomp,
         )
         aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa")
         if not path.exists(aln_file):
@@ -847,25 +868,10 @@ def main(args):
         for gene, transcripts in transcripts_mapped_to:
             all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
     else:
-        manager = Manager()
-        job_queue = manager.Queue()
-        results_queue = manager.Queue()
-
-        hmmsearch_wrapper.job_queue = job_queue
-        hmmsearch_wrapper.results_queue = results_queue
-
-        for gene, transcripts in transcripts_mapped_to:
-            job_queue.put((gene, transcripts))
-
-        for _ in range(args.processes + 1):
-            job_queue.put(None)
-
-        process_index = list(range(args.processes))
-
-        with Pool(args.processes) as p:
-            p.map(hmmsearch_wrapper.search_jobs, process_index)
-
-        all_hits = iter_queue(results_queue)
+        # Keep one in-process seq_source dict shared across workers.
+        # Threaded fanout avoids process-level duplication of sequence memory.
+        with ThreadPool(args.processes) as p:
+            all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to)
     klog = ["Gene,Node,Frame"]
     kick_log = ["Gene,Node,Frame"]
     gene_based_results = {gene: [] for gene in diamond_genes}

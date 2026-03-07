@@ -5,16 +5,17 @@ from time import time
 import math
 import uuid
 import subprocess
+from functools import lru_cache
 from collections import Counter, defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
-from os import path, system
-from multiprocessing import Manager, Pool
+from os import path, remove, system
+from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
 from msgspec import Struct, json
 from sapphyre_tools import bio_revcomp
 from ..utils.parsers import parse_fasta
-from ..utils.core import printv, get_temp_dir, iter_queue
+from ..utils.core import printv, get_temp_dir
 from ..utils.common import get_node_to_seq, get_orthoset
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
@@ -70,21 +71,17 @@ def _build_all_nodes_aa(out_path, seq_source):
                     out_fp.write(f">{node}|{frame}\n{seq}\n".encode())
 
 
-def _get_nt_sequence(source_seqs, query, cache):
+def _get_nt_sequence(source_seqs, query):
     """Return NT sequence.
 
     Args:
     ----
         source_seqs (Any): Value for source seqs.
         query (Any): Query identifier from HMM output.
-        cache (Any): Value for cache.
     Returns:
     -------
         Any: Computed result for  get nt sequence.
     """
-    if query in cache:
-        return cache[query]
-
     node_str, frame_str = query.split("|")
     node = int(node_str)
     frame = int(frame_str)
@@ -103,7 +100,6 @@ def _get_nt_sequence(source_seqs, query, cache):
     if shift_by:
         seq = seq[shift_by:]
 
-    cache[query] = seq
     return seq
 
 
@@ -144,7 +140,7 @@ def add_new_result(
         cluster_full (Any): Value for cluster full.
         cluster_queries (Any): Value for cluster queries.
         source_clusters (Any): Value for source clusters.
-        nt_sequences (Any): Value for nt sequences.
+        nt_sequences (Any): Callable returning NT sequence by query id.
         parents (Any): Mapping of query IDs to parent hit objects.
         children (Any): Mapping of synthetic shifted-query IDs to parent hit objects.
         parents_done (Any): Set tracking parent/frame pairs already emitted.
@@ -168,15 +164,15 @@ def add_new_result(
             return
 
         frame = int(frame)
+        query_sequence = nt_sequences(query)
+        if query_sequence is None:
+            return
         for result in results:
             start, end, score, hmm_start, hmm_end, evalue = result
             start *= 3
             end *= 3
 
-            sequence = nt_sequences(query)
-            if sequence is None:
-                continue
-            sequence = sequence[start:end]
+            sequence = query_sequence[start:end]
 
             new_qstart = start
             if frame < 0:
@@ -228,6 +224,9 @@ def add_new_result(
             hit = children[query]
             frame = int(query.split("|")[1])
 
+        query_sequence = nt_sequences(query)
+        if query_sequence is None:
+            return
         for result in results:
             start, end, score, hmm_start, hmm_end, evalue = result
             start *= 3
@@ -235,17 +234,12 @@ def add_new_result(
 
             if map_full_sequence:
                 # Use full sequence for frame/coordinate remap when requested.
-                sequence = nt_sequences(query)
-                if sequence is None:
-                    continue
+                sequence = query_sequence
                 if len(sequence) % 3 != 0:
                     sequence += "N" * (3 - len(sequence) % 3)
                 start = 0
             else:
-                sequence = nt_sequences(query)
-                if sequence is None:
-                    continue
-                sequence = sequence[start:end]
+                sequence = query_sequence[start:end]
 
             new_qstart = start
             if frame < 0:
@@ -287,6 +281,9 @@ def add_new_result(
     except Exception:
         return
 
+    query_sequence = nt_sequences(query)
+    if query_sequence is None:
+        return
     for result in results:
         start, end, score, hmm_start, hmm_end, evalue = result
         start *= 3
@@ -294,17 +291,12 @@ def add_new_result(
 
         if map_full_sequence:
             # Preserve full sequence for mapping when requested.
-            sequence = nt_sequences(query)
-            if sequence is None:
-                continue
+            sequence = query_sequence
             if len(sequence) % 3 != 0:
                 sequence += "N" * (3 - len(sequence) % 3)
             start = 0
         else:
-            sequence = nt_sequences(query)
-            if sequence is None:
-                continue
-            sequence = sequence[start:end]
+            sequence = query_sequence[start:end]
 
         new_qstart = start
         if frame < 0:
@@ -647,7 +639,6 @@ class Hmmsearch:
         """
         diamond_hits = json.decode(raw_hits, type=list[Hit])
         printv(f"Processing: {gene}", self.verbose, 2)
-        aligned_sequences = []
         this_hmm_output = path.join(self.hmm_output_folder, f"{gene}.hmmout")
 
         diamond_ids = []
@@ -697,10 +688,9 @@ class Hmmsearch:
             ):
                 cluster_dict[i] = (cluster, strands_present)
 
-        nt_sequences_cache = {}
-        nt_sequences = lambda query: _get_nt_sequence(
-            self.source_seqs, query, nt_sequences_cache
-        )
+        @lru_cache(maxsize=16384)
+        def nt_sequences(query):
+            return _get_nt_sequence(self.source_seqs, query)
         parents = {}
 
         cluster_full = {}
@@ -768,7 +758,7 @@ class Hmmsearch:
                     # f"hmmsearch --nobias --domtblout {this_hmm_output} --domT 10.0 {hmm_temp_file.name} {aligned_files.name} > /dev/null",
                     # )
 
-        del (aligned_sequences, diamond_ids)
+        del diamond_ids
         if self.debug > 2:
             return "", [], [], [], []
 
@@ -959,25 +949,10 @@ def main(args):
             for gene, transcripts in transcripts_mapped_to:
                 all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
         else:
-            manager = Manager()
-            job_queue = manager.Queue()
-            results_queue = manager.Queue()
-
-            hmmsearch_wrapper.job_queue = job_queue
-            hmmsearch_wrapper.results_queue = results_queue
-
-            for gene, transcripts in transcripts_mapped_to:
-                job_queue.put((gene, transcripts))
-
-            for _ in range(args.processes + 1):
-                job_queue.put(None)
-
-            process_index = list(range(args.processes))
-
-            with Pool(args.processes) as p:
-                p.map(hmmsearch_wrapper.search_jobs, process_index)
-
-            all_hits = iter_queue(results_queue)
+            # Keep one in-process seq_source dict shared across workers.
+            # Threaded fanout avoids process-level duplication of sequence memory.
+            with ThreadPool(args.processes) as p:
+                all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to)
     finally:
         if path.exists(aa_tmp_path):
             remove(aa_tmp_path)
