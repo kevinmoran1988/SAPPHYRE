@@ -313,11 +313,6 @@ class GenomicProcessor:
                         len(chunk) + 1
                     )  # +1 to account for the 'N' that was removed in the split
 
-            if self.prepared_output is not None:
-                self.prepared_output.write(
-                    SEQUENCE_TEMPLATE.format(raw_header, parent_seq)
-                )
-
             for start, end in n_sequences:
                 seq = parent_seq[start:end]
 
@@ -351,7 +346,7 @@ class GenomicProcessor:
                         recipe.append(str(recipe_index.x))
 
                         nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-                        current_batch = []
+                        current_batch.clear()
                     ##
 
                     if self.prepared_output is not None:
