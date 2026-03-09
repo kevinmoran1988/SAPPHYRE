@@ -652,7 +652,10 @@ class Consensus_merge:
             if self.is_gfm:
                 aa_overlap_groups = [aa_subset]
             else:
-                aa_overlap_groups = disperse_into_overlap_groups(aa_subset)
+                aa_min_overlap = 0 if self.is_genome else 3
+                aa_overlap_groups = disperse_into_overlap_groups(
+                    aa_subset, aa_min_overlap
+                )
 
             final_aa_overlap_groups = [(group, "") for group in aa_overlap_groups]
             move_record = defaultdict(list)
@@ -752,7 +755,10 @@ class Consensus_merge:
             if self.is_gfm:
                 nt_overlap_groups = [candidates_subset]
             else:
-                nt_overlap_groups = disperse_into_overlap_groups(candidates_subset, 9)
+                nt_min_overlap = 0 if self.is_genome else 9
+                nt_overlap_groups = disperse_into_overlap_groups(
+                    candidates_subset, nt_min_overlap
+                )
 
             final_nt_overlap_groups = [(group, "") for group in nt_overlap_groups]
 
