@@ -665,7 +665,7 @@ class Hmmsearch:
                     strand = "+" if frame > 0 else "-"
                     strands_present.add(strand)
                 else:
-                    if len(current_cluster) > 2:
+                    if current_cluster:
                         clusters.append(
                             ((current_cluster[0], current_cluster[-1]), strands_present)
                         )
@@ -675,7 +675,7 @@ class Hmmsearch:
                     current_index = child_index
 
         if current_cluster:
-            if len(current_cluster) > 2:
+            if current_cluster:
                 clusters.append(
                     ((current_cluster[0], current_cluster[-1]), strands_present)
                 )
