@@ -71,7 +71,6 @@ class MultiReturn(Struct, frozen=True):
 class ConvertArgs(Struct, frozen=True):
     hits: list[Hit]
     gene: str
-    clusters: list[tuple[int, int]]
     evalue: float
     gfm: str
 

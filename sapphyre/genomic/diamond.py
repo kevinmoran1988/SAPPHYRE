@@ -215,15 +215,8 @@ def convert_and_cull(this_args: ConvertArgs) -> ConvertReturn:
     """
     output = []
     for hit in this_args.hits:
-        if this_args.gfm == "multi":
-            if hit.evalue > this_args.evalue:
-                has_cluster = False
-                for cluster in this_args.clusters:
-                    if hit.node >= cluster[0] and hit.node <= cluster[1]:
-                        has_cluster = True
-                        break
-                if not has_cluster:
-                    continue
+        if this_args.gfm == "multi" and hit.evalue > this_args.evalue:
+            continue
         output.append(
             ReporterHit(
                 hit.node,
@@ -785,53 +778,12 @@ def main(args: Namespace) -> bool:
 
         head_to_seq = get_head_to_seq(nt_db, recipe, nodes_present)
 
-        cluster_out = []
-        for gene, hits in output:
-            ids = [hit.node for hit in hits if hit.evalue <= precise_hit_threshold]
-            ids.sort()
-            clusters = []
-
-            current_cluster = []
-            for node in ids:
-                if not current_cluster:
-                    current_cluster.append(node)
-                    current_index = node
-                else:
-                    if node - current_index <= args.cluster_max_distance:
-                        current_cluster.append(node)
-                        current_index = node
-                    else:
-                        clusters.append((current_cluster[0], current_cluster[-1]))
-
-                        current_cluster = [node]
-                        current_index = node
-
-            if current_cluster:
-                clusters.append((current_cluster[0], current_cluster[-1]))
-
-            clusters.sort(key=lambda x: x[1], reverse=True)
-
-            cluster_string = ", ".join(
-                [f"{cluster[0]-cluster[1]}" for cluster in clusters]
-            )
-            cluster_out.append(
-                (gene, f"{gene},{len(ids)},{len(clusters)},{cluster_string}")
-            )
-
-        if args.debug:
-            cluster_out.sort(key=lambda x: x[0])
-            with open(path.join(input_path, "diamond_clusters.csv"), "w") as fp:
-                fp.write("Gene,Seq count,Cluster count,Cluster ranges\n")
-                for line in cluster_out:
-                    fp.write(line[1] + "\n")
-
         arguments = []
         for gene, hits in output:
             arguments.append(
                 ConvertArgs(
                     hits,
                     gene,
-                    clusters,
                     precise_hit_threshold,
                     gfm,
                 ),
