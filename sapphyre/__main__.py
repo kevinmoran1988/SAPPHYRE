@@ -1101,7 +1101,7 @@ def subcmd_align(subparsers):
     par.set_defaults(func=align, formathelp=par.format_help)
 
 
-def align_args(par, second_run_default=False, align_method_default="profile"):
+def align_args(par, second_run_default=False, align_method_default="hmmalign"):
     """Register CLI arguments for align.
 
     Args:
@@ -1132,7 +1132,7 @@ def align_args(par, second_run_default=False, align_method_default="profile"):
         "--candidate_align_method",
         choices=["frags", "profile", "hmmalign", "famsa"],
         default=align_method_default,
-        help="Alignment method to use. {DEFAULT: profile}",
+        help=f"Alignment method to use. {{DEFAULT: {align_method_default}}}",
     )
     par.add_argument(
         "-at",
@@ -1851,7 +1851,7 @@ def subcmd_wrap_final(sp):
     )
     par.add_argument("INPUT", help="Paths of directories.", action="extend", nargs="+")
     combine_args(par)
-    align_args(par, True, "frags")
+    align_args(par, True, "hmmalign")
     merge_args(par, True, True, True)
     par.set_defaults(func=wrap_final, formathelp=par.format_help)
 

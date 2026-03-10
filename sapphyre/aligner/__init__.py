@@ -523,12 +523,8 @@ def main(args, is_genome, is_second_run):
     reference_align_method = args.ref_align_method
     candidate_align_method = args.candidate_align_method
 
-    if args.gene_finding_mode in {"prokka", "multi", "exonfinder"}:
-        candidate_align_method = "hmmalign"
-
     if is_second_run:
         reference_align_method = "mafft"
-        candidate_align_method = "hmmalign"
 
     orthoset_input = args.orthoset_input
     chosen_orthoset = args.orthoset
