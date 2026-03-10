@@ -528,6 +528,7 @@ def main(args, is_genome, is_second_run):
 
     if is_second_run:
         reference_align_method = "mafft"
+        candidate_align_method = "hmmalign"
 
     orthoset_input = args.orthoset_input
     chosen_orthoset = args.orthoset
