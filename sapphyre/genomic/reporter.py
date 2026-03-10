@@ -80,7 +80,7 @@ def get_merge_header(hit):
 
 
 def dump_hits_tsv(hits, out_fp):
-    """Write a compact TSV dump of hits for debugging.
+    """Write a compact CSV dump of hits for debugging.
 
     Args:
     ----
@@ -90,7 +90,7 @@ def dump_hits_tsv(hits, out_fp):
         None
     """
     with open(out_fp, "w", newline="") as f:
-        w = csv.writer(f, delimiter="\t")
+        w = csv.writer(f)
         w.writerow(
             [
                 "node",
@@ -133,7 +133,7 @@ def dump_recluster_tsv(
     out_fp: str,
     cluster_meta_by_id: dict[int, dict] | None = None,
 ) -> None:
-    """Write a TSV dump of hits with recluster metadata.
+    """Write a CSV dump of hits with recluster metadata.
 
     Args:
     ----
@@ -145,7 +145,7 @@ def dump_recluster_tsv(
     """
     cluster_meta_by_id = cluster_meta_by_id or {}
     with open(out_fp, "w", newline="") as f:
-        w = csv.writer(f, delimiter="\t")
+        w = csv.writer(f)
         w.writerow(
             [
                 "node",
@@ -1804,7 +1804,7 @@ def main(args: Namespace):
     if not args.skip_recluster:
         # Recluster and merge to resolve overlapping/duplicate hits.
         if args.debug:
-            dump_recluster_tsv(all_hits, path.join(coords_path, "recluster_pre.tsv"))
+            dump_recluster_tsv(all_hits, path.join(coords_path, "recluster_pre.csv"))
 
         cluster_meta_by_id = {} if args.debug else None
         all_hits = cluster_correct_hits(
@@ -1817,7 +1817,7 @@ def main(args: Namespace):
         if args.debug:
             dump_recluster_tsv(
                 all_hits,
-                path.join(coords_path, "recluster_post.tsv"),
+                path.join(coords_path, "recluster_post.csv"),
                 cluster_meta_by_id=cluster_meta_by_id,
             )
 
@@ -1851,7 +1851,7 @@ def main(args: Namespace):
             all_hits.extend(gene_to_hits[gene])
     # Filter multi-gene overlaps on the same parent/strand/node.
     if args.debug:
-        dump_hits_tsv(all_hits, path.join(coords_path, "hits_pre_multi_overlap.tsv"))
+        dump_hits_tsv(all_hits, path.join(coords_path, "hits_pre_multi_overlap.csv"))
     if not args.disable_multi_overlap_filter:
         before = len(all_hits)
         multi_overlap_log = [] if args.debug else None
@@ -1864,7 +1864,7 @@ def main(args: Namespace):
             with open(log_path, "w") as fp:
                 fp.write("\n".join(multi_overlap_log))
     if args.debug:
-        dump_hits_tsv(all_hits, path.join(coords_path, "hits_post_multi_overlap.tsv"))
+        dump_hits_tsv(all_hits, path.join(coords_path, "hits_post_multi_overlap.csv"))
 
     before_nodes = {id(hit): hit.node for hit in all_hits}
     make_nodes_globally_unique(all_hits)

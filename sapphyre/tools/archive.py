@@ -105,6 +105,13 @@ def process_folder(args, superfolder_path):
             "aa",
             "nt",
             "top",
+            "very.csv",
+            "fast.csv",
+            "sensitive.csv",
+            "mid.csv",
+            "more.csv",
+            "ultra.csv",
+            # Backward compatibility with legacy runs.
             "very.tsv",
             "fast.tsv",
             "sensitive.tsv",
@@ -125,7 +132,7 @@ def process_folder(args, superfolder_path):
         #  unarchive logic
         if args.unarchive:
             for file in files:
-                if file in directories_to_archive and ".tsv" not in file:
+                if file in directories_to_archive:
                     arguments.append(
                         (
                             os.path.join(root, file),
