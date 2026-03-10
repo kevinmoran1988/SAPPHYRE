@@ -4,7 +4,6 @@ from multiprocessing import Pool
 from os import listdir, makedirs, path
 from pathlib import Path
 import re
-import copy
 from statistics import median
 from msgspec import Struct
 from sapphyre_tools import (
@@ -14,7 +13,6 @@ from sapphyre_tools import (
     get_overlap,
     find_index_pair,
     is_same_kmer,
-    constrained_distance,
 )
 from ..utils.directional_cluster import cluster_ids, quick_rec
 
@@ -199,130 +197,6 @@ class NODE(Struct):
         contig_node = self.header.split("|")[3]
         children_nodes = "|".join([i.split("|")[3] for i in self.children])
         return f"CONTIG_{contig_node}|{children_nodes}"
-
-
-def simple_assembly(nodes, min_merge_overlap_percent):
-    """Greedily merge overlapping nodes with matching kmers.
-
-    Args:
-    ----
-        nodes (Any): Value for nodes.
-        min_merge_overlap_percent (Any): Fraction/ratio used for min merge overlap percent.
-    Returns:
-    -------
-        Any: Computed result for simple assembly.
-    """
-    merged = set()
-    for i, node in enumerate(nodes):
-        if i in merged:
-            continue
-        merge_occured = True
-        while merge_occured:
-            merge_occured = False
-            for j, node_b in enumerate(nodes):
-                if j in merged:
-                    continue
-                if i == j:
-                    continue
-
-                overlap_coords = get_overlap(
-                    node.start * 3, node.end * 3, node_b.start * 3, node_b.end * 3, 1
-                )
-                if overlap_coords:
-                    overlap_amount = overlap_coords[1] - overlap_coords[0]
-                    overlap_percent = overlap_amount / ((node.end - node.start) * 3)
-                    if overlap_percent < min_merge_overlap_percent:
-                        continue
-
-                    kmer_a = node.nt_sequence[overlap_coords[0] : overlap_coords[1]]
-                    kmer_b = node_b.nt_sequence[overlap_coords[0] : overlap_coords[1]]
-
-                    if not is_same_kmer(kmer_a, kmer_b):
-                        continue
-
-                    merged.add(j)
-
-                    overlap_coord = overlap_coords[0]
-                    merge_occured = True
-                    node.extend(node_b, overlap_coord)
-
-                    nodes[j] = None
-
-    nodes = [node for node in nodes if node is not None]
-
-    return nodes
-
-
-def identity(nodes_in_region, best_index, allowed_mismatches):
-    """Return indices that closely match the best node in overlaps.
-
-    Args:
-    ----
-        nodes_in_region (Any): Value for nodes in region.
-        best_index (Any): Value for best index.
-        allowed_mismatches (Any): Value for allowed mismatches.
-    Returns:
-    -------
-        Any: Computed result for identity.
-    """
-    indices = [i for i, node in enumerate(nodes_in_region) if i != best_index]
-    best_node = nodes_in_region[best_index]
-    # best_length = len(best_node.sequence) - best_node.sequence.count("-")
-    extend_region = set()
-    for i in indices:
-        node = nodes_in_region[i]
-        overlap_coords = get_overlap(
-            best_node.start, best_node.end, node.start, node.end, 1
-        )
-        if overlap_coords is None:
-            continue
-        kmer_node = node.sequence[overlap_coords[0] : overlap_coords[1]]
-        kmer_best = best_node.sequence[overlap_coords[0] : overlap_coords[1]]
-        distance = constrained_distance(kmer_node, kmer_best)
-        # node_length = len(node.sequence) - node.sequence.count("-")
-
-        # if node_length < best_length * (1 - length_percentage):
-        #     continue
-
-        if distance < allowed_mismatches:
-            extend_region.add(i)
-
-    return extend_region
-
-
-def indices_that_resolve(nodes, sequences_out_of_region, merge_percent):
-    """This function is used to find the longest sequence in the list of sequences_out_of_region.
-
-    Args:
-    ----
-        nodes (Any): Value for nodes.
-        sequences_out_of_region (Any): Value for sequences out of region.
-        merge_percent (Any): Fraction/ratio used for merge percent.
-    Returns:
-    -------
-        Any: Computed result for indices that resolve.
-    """
-    indices = []
-    for i, node in enumerate(nodes):
-        this_seq_out = copy.deepcopy(sequences_out_of_region)
-        has_unambig_overlap = False
-        for node_b in this_seq_out:
-            overlap_coords = get_overlap(
-                node.start, node.end, node_b.start, node_b.end, 1
-            )
-
-            if overlap_coords:
-                overlap_amount = overlap_coords[1] - overlap_coords[0]
-                overlap_percent = overlap_amount / (node.end - node.start)
-
-                if overlap_percent > merge_percent:
-                    has_unambig_overlap = True
-                    break
-
-        if has_unambig_overlap:
-            indices.append(i)
-
-    return indices
 
 
 def del_cols(sequence, columns, nt=False):
@@ -695,9 +569,6 @@ def log_resolved_consensus(
                 if len(sequences_in_region) > resolve_maximum_depth:
                     continue
 
-                cluster_resolve_failed = True
-                nodes_in_region = None
-
                 log_output.append(
                     f">{gene}_ambig_{region_start}:{region_end}\n{consensus_seq}"
                 )
@@ -753,8 +624,6 @@ def log_resolved_consensus(
                         )
                         node.sequence = del_cols(node.sequence, node_positions)
 
-                        cluster_resolve_failed = False
-
                         if len(prev_node.sequence) - prev_node.sequence.count("-") < 15:
                             log_output.append(
                                 f"Kicking {prev_node.header} due to < 15 bp after resolve"
@@ -782,55 +651,16 @@ def log_resolved_consensus(
                         x_positions[node.header].update(node_positions)
                         x_positions[prev_node.header].update(prev_positions)
 
-                if cluster_resolve_failed:
-                    sequences_in_region = copy.deepcopy(sequences_in_region)
-                    nodes_in_region = simple_assembly(
-                        sequences_in_region, resolve_overlap_ambig
-                    )
-
-                    node_indices = indices_that_resolve(
-                        nodes_in_region, sequences_out_of_region, resolve_overlap_merge
-                    )
-
-                    keep_indices = set()
-                    if node_indices:
-                        best_index = max(
-                            node_indices,
-                            key=lambda x: len(nodes_in_region[x].sequence)
-                            - nodes_in_region[x].sequence.count("-"),
-                        )
-                        keep_indices.update([best_index])
-
-                        similar_indices = identity(
-                            nodes_in_region, best_index, allowed_distance
-                        )
-                        keep_indices.update(similar_indices)
-
-                    for i, node in enumerate(nodes_in_region):
-                        if i in keep_indices:
-                            continue
-
-                        kicked_headers.add(node.header)
-                        kicked_headers.update(node.children)
-
                 if sequences_in_region:
                     log_output.append(
                         f">{gene}_ambig_{region_start}:{region_end}\n{consensus_seq}"
                     )
-                    if nodes_in_region:
-                        log_output.extend(
-                            [
-                                f">{node.contig_header()}_{'kept' if i in keep_indices else 'kicked'}\n{node.nt_sequence}"
-                                for i, node in enumerate(nodes_in_region)
-                            ]
-                        )
-                    else:
-                        log_output.extend(
-                            [
-                                f">{node.header}_{'kept' if node.header not in kicked_headers else 'kicked'}\n{node.nt_sequence}"
-                                for node in sequences_in_region
-                            ]
-                        )
+                    log_output.extend(
+                        [
+                            f">{node.header}_{'kept' if node.header not in kicked_headers else 'kicked'}\n{node.nt_sequence}"
+                            for node in sequences_in_region
+                        ]
+                    )
                     log_output.append("\n")
         if recursion_max <= 0:
             break
