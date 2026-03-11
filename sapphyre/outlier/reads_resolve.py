@@ -514,7 +514,7 @@ def get_regions(
     seqeunces,
     nodes,
     threshold,
-    no_dupes,
+    use_dupes,
     minimum_ambig,
     return_regions,
     minimum_distance=15,
@@ -527,7 +527,7 @@ def get_regions(
         seqeunces (Any): Value for seqeunces.
         nodes (Any): Value for nodes.
         threshold (Any): Threshold used for threshold.
-        no_dupes (Any): Boolean flag controlling whether to dupes.
+        use_dupes (Any): Boolean flag controlling whether to use duplicate counts.
         minimum_ambig (Any): Value for minimum ambig.
         return_regions (Any): Value for return regions.
         minimum_distance (Any): Value for minimum distance.
@@ -537,10 +537,10 @@ def get_regions(
         Any: Computed result for get regions.
     """
     sequences = [x[1] for x in seqeunces]
-    if no_dupes:
-        consensus_seq = dumb_consensus(sequences, threshold, 0)
-    else:
+    if use_dupes:
         consensus_seq = make_duped_consensus(seqeunces, threshold)
+    else:
+        consensus_seq = dumb_consensus(sequences, threshold, 0)
 
     consensus_seq = convert_consensus(sequences, consensus_seq)
     if return_regions:
@@ -646,7 +646,7 @@ def do_gene(
     nt_input,
     aa_output,
     nt_output,
-    no_dupes,
+    use_dupes,
     compress,
     resolve_consensus,
     region_min_ambig,
@@ -662,7 +662,7 @@ def do_gene(
         nt_input (Any): Value for nt input.
         aa_output (Any): Value for aa output.
         nt_output (Any): Value for nt output.
-        no_dupes (Any): Boolean flag controlling whether to dupes.
+        use_dupes (Any): Boolean flag controlling whether to use duplicate counts.
         compress (Any): Whether to gzip-compress output files.
         resolve_consensus (Any): Value for resolve consensus.
         region_min_ambig (Any): Value for region min ambig.
@@ -699,7 +699,7 @@ def do_gene(
 
     # --- Early exit if no ambiguous region in consensus ---
     gene_has_mismatch = get_regions(
-        raw_nodes, None, resolve_consensus, no_dupes, region_min_ambig, False
+        raw_nodes, None, resolve_consensus, use_dupes, region_min_ambig, False
     )
     if not gene_has_mismatch:
         write_fasta(path.join(aa_output, gene), parse_fasta(aa_gene), compress)
@@ -740,7 +740,7 @@ def do_gene(
         [(i.header, i.nt_sequence) for i in nodes],
         nodes,
         resolve_consensus,
-        no_dupes,
+        use_dupes,
         region_min_ambig,
         True,
     )
@@ -1032,7 +1032,7 @@ def do_gene(
             [(i.header, i.nt_sequence) for i in nodes],
             nodes,
             resolve_consensus,
-            no_dupes,
+            use_dupes,
             region_min_ambig,
             True,
         )
@@ -1107,7 +1107,7 @@ def main(args, sub_dir):
             nt_input,
             aa_output,
             nt_output,
-            not args.use_dupes,
+            args.use_dupes,
             args.compress,
             args.resolve_consensus,
             args.resolve_minimum_ambig,

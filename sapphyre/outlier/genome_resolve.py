@@ -360,10 +360,10 @@ def log_resolved_consensus(
     resolve_maximum_depth,
     resolve_minimum_ambig,
     allowed_distance,
-    no_dupes,
+    use_dupes,
     node_to_gff_data,
 ):
-    """By default, this does non-dupe consensus. If you pass "dupes=True", it will call.
+    """Use non-dupe consensus by default; set ``use_dupes=True`` to use duplicate counts.
 
     Args:
     ----
@@ -378,7 +378,7 @@ def log_resolved_consensus(
         resolve_maximum_depth (Any): Value for resolve maximum depth.
         resolve_minimum_ambig (Any): Value for resolve minimum ambig.
         allowed_distance (Any): Value for allowed distance.
-        no_dupes (Any): Boolean flag controlling whether to dupes.
+        use_dupes (Any): Boolean flag controlling whether to use duplicate counts.
         node_to_gff_data (Any): Value for node to gff data.
     Returns:
     -------
@@ -525,7 +525,7 @@ def log_resolved_consensus(
             if not sequences:
                 break
 
-            if not no_dupes:
+            if use_dupes:
                 nt_sequences = [(node.header, node.nt_sequence) for node in aa_subset]
                 consensus_seq = make_duped_consensus(nt_sequences, resolve_consensus)
             else:
@@ -844,7 +844,7 @@ def main(args, sub_dir):
     aa_input = input_folder.joinpath("aa")
 
     compress = args.compress
-    no_dupes = False
+    use_dupes = args.use_dupes
 
     node_to_gff_data = {}
     expected_gff_path = path.join(folder, "coords", args.orthoset + "_coords.gff")
@@ -882,7 +882,7 @@ def main(args, sub_dir):
                 args.resolve_maximum_depth,
                 args.resolve_minimum_ambig,
                 args.resolve_allowed_distance,
-                no_dupes,
+                use_dupes,
                 node_to_gff_data,
             )
             for gene in genes
@@ -905,7 +905,7 @@ def main(args, sub_dir):
                     args.resolve_maximum_depth,
                     args.resolve_minimum_ambig,
                     args.resolve_allowed_distance,
-                    no_dupes,
+                    use_dupes,
                     node_to_gff_data,
                 )
             )
