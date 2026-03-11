@@ -326,13 +326,27 @@ def cluster_ids(
     output_csv=False,
     req_seq_coverage=0.5,
     forced_pairs=None,
-    high_coverage_seq=0.66,
-    high_overlap=0.9,
+    max_candidate_overlap=0.50,
+    min_new_fraction=0.20,
+    min_new_coverage=0.03,
     fragment_ratio=0.90,
-    conflict_overlap=0.70,
     wall_positions=None,
 ):
     """Cluster ids by overlap/direction/id distance rules.
+
+    Overlap logic uses a unified new-contribution check:
+    1. If the candidate's overlap with the cluster (measured against whichever
+       is larger -- the candidate or the cluster) exceeds max_candidate_overlap,
+       the candidate is rejected as a likely separate gene copy.
+    2. Otherwise, the candidate must contribute sufficient new aligned positions:
+       at least min_new_fraction of its own columns must be new to the cluster,
+       AND at least min_new_coverage of the reference model must be newly covered.
+    3. If the candidate passes the aggregate check but the cluster contains
+       multiple members, it is additionally checked against each individual
+       member. If the candidate heavily overlaps any single member (exceeding
+       max_candidate_overlap), it is rejected. This prevents paralogs from
+       slipping through when non-overlapping exons in the cluster dilute the
+       aggregate overlap.
 
     Args:
     ----
@@ -345,10 +359,14 @@ def cluster_ids(
         output_csv (Any): Value for output csv.
         req_seq_coverage (Any): Fraction/ratio used for req seq coverage.
         forced_pairs (Any): Value for forced pairs.
-        high_coverage_seq (Any): Fraction/ratio used for high coverage seq.
-        high_overlap (Any): Value for high overlap.
+        max_candidate_overlap (Any): Maximum allowed overlap fraction (measured
+            as the greater of overlap/candidate_size and overlap/cluster_size).
+            Default 0.50.
+        min_new_fraction (Any): Minimum fraction of candidate columns that must
+            be new to the cluster. Default 0.20.
+        min_new_coverage (Any): Minimum fraction of reference model that must be
+            newly covered by the candidate. Default 0.03.
         fragment_ratio (Any): Fraction/ratio used for fragment ratio.
-        conflict_overlap (Any): Value for conflict overlap.
         wall_positions (Any): Value for wall positions.
     Returns:
     -------
@@ -393,7 +411,7 @@ def cluster_ids(
             passed_direction = None
             current_rec = current_cluster[-1]
 
-            # ---- NEW: wall enforcement (hard break) ----
+            # ---- Wall enforcement (hard break) ----
             # Only meaningful if both sides have genomic_start.
             if (
                 wall_positions
@@ -440,58 +458,55 @@ def cluster_ids(
                 cluster_distance = get_min_distance(current_indices, rec.ids)
 
                 if cluster_distance <= max_id_distance:
-                    seq_coverage = (
-                        len(rec.seq_data_coords.intersection(ref_coords))
-                        / median_ref_length
-                    )
                     fail_coverage = False
 
+                    # ---- Overlap and new-contribution check ----
                     if cluster_coords and rec.seq_data_coords:
-                        intersection = cluster_coords.intersection(rec.seq_data_coords)
-                        denom = min(len(cluster_coords), len(rec.seq_data_coords))
-                        overlap_frac = len(intersection) / max(1, denom)
+                        new_cols = rec.seq_data_coords - cluster_coords
+                        overlap_cols = rec.seq_data_coords.intersection(cluster_coords)
+                        new_fraction = len(new_cols) / max(1, len(rec.seq_data_coords))
+                        new_coverage = len(new_cols) / median_ref_length
+                        overlap_vs_candidate = len(overlap_cols) / max(
+                            1, len(rec.seq_data_coords)
+                        )
+                        overlap_vs_cluster = len(overlap_cols) / max(
+                            1, len(cluster_coords)
+                        )
+                        candidate_overlap = max(
+                            overlap_vs_candidate, overlap_vs_cluster
+                        )
 
-                        if overlap_frac >= conflict_overlap:
+                        if candidate_overlap >= max_candidate_overlap:
                             fail_coverage = True
+                        elif (
+                            new_fraction < min_new_fraction
+                            or new_coverage < min_new_coverage
+                        ):
+                            fail_coverage = True
+                    # ---- end overlap check ----
 
-                    # Suppress high-coverage umbrella contigs that only weakly match
-                    # the immediately adjacent sequence in the current cluster.
-                    if not fail_coverage:
-                        current_seq_coverage = (
-                            len(current_rec.seq_data_coords.intersection(ref_coords))
-                            / median_ref_length
-                        )
-                        high_cov_pair = (
-                            seq_coverage >= high_coverage_seq
-                            or current_seq_coverage >= high_coverage_seq
-                        )
-                    else:
-                        high_cov_pair = False
-
-                    if high_cov_pair:
-                        shared_cols = current_rec.seq_data_coords.intersection(
-                            rec.seq_data_coords
-                        )
-                        if len(shared_cols) >= 5:
-                            matches = sum(
-                                1
-                                for col in shared_cols
-                                if rec.seq[col] == current_rec.seq[col]
+                    # ---- Pairwise member check ----
+                    # Even if the candidate looks acceptable against the
+                    # aggregate cluster, check whether it heavily overlaps any
+                    # individual member. This catches paralogs that slip through
+                    # when non-overlapping exons dilute the aggregate overlap.
+                    if not fail_coverage and len(current_cluster) > 1:
+                        for member in current_cluster:
+                            member_overlap = rec.seq_data_coords.intersection(
+                                member.seq_data_coords
                             )
-                            overlap_identity = matches / len(shared_cols)
-                            if overlap_identity < 0.35:
-                                fail_coverage = True
-
-                    # High overlap suppression for high coverage sequences
-                    if seq_coverage >= high_coverage_seq:
-                        denom = max(len(cluster_coords), len(rec.seq_data_coords))
-                        if denom:
-                            seq_cluster_overlap = (
-                                len(cluster_coords.intersection(rec.seq_data_coords))
-                                / denom
+                            if not member_overlap:
+                                continue
+                            ov_vs_rec = len(member_overlap) / max(
+                                1, len(rec.seq_data_coords)
                             )
-                            if seq_cluster_overlap > high_overlap:
+                            ov_vs_member = len(member_overlap) / max(
+                                1, len(member.seq_data_coords)
+                            )
+                            if max(ov_vs_rec, ov_vs_member) >= max_candidate_overlap:
                                 fail_coverage = True
+                                break
+                    # ---- end pairwise member check ----
 
                     if not fail_coverage:
                         cluster_overlap = get_overlap(
