@@ -378,8 +378,6 @@ def main(args: Namespace) -> bool:
         raise ValueError(
             msg,
         )
-    dupe_counts = json.decode(nt_db.get_bytes("getall:dupes"), type=dict[int, int])
-
     out_path = path.join(diamond_path, f"{sensitivity}")
     extension_found = False
     for extension in [".tsv.gz", ".tsv.tar.gz", ".tsv"]:
@@ -467,8 +465,6 @@ def main(args: Namespace) -> bool:
     multi_kicks = 0
 
     global_log = []
-    dupe_divy_headers = defaultdict(set)
-
     genome_score_filter = 200  # Default value for genome score filter
 
     # Assuming df is your DataFrame
@@ -822,7 +818,6 @@ def main(args: Namespace) -> bool:
                     if hit.frame < 0:
                         hit.seq = bio_revcomp(hit.seq)
                 out.append(hit)
-                dupe_divy_headers[gene].add(hit.node)
             present_genes.append((gene, len(out)))
 
             passes += len(out)
@@ -849,13 +844,6 @@ def main(args: Namespace) -> bool:
             f"Wrote {passes} results after {multi_kicks+internal_kicks} kicks.",
             args.verbose,
         )
-
-        gene_dupe_count = defaultdict(dict)
-        for gene, headers in dupe_divy_headers.items():
-            for base_header in headers:
-                header = int(base_header)
-                if header in dupe_counts:
-                    gene_dupe_count[gene][header] = dupe_counts[header]
 
         present_genes.sort(key=lambda x: x[1], reverse=True)
         present_genes = [i[0] for i in present_genes]
@@ -892,10 +880,6 @@ def main(args: Namespace) -> bool:
             nt_db.put_bytes("getall:nodetoseq:1", json_encoder.encode(head_to_seq))
 
         del head_to_seq
-
-        key = "getall:gene_dupes"
-        data = json_encoder.encode(gene_dupe_count)  # type=dict[str, dict[str, int]]
-        nt_db.put_bytes(key, data)
 
     else:
         printv("No hits in output.", args.verbose, 0)

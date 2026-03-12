@@ -817,7 +817,7 @@ def outlier_args(par):
         "-ud",
         "--use_dupes",
         action="store_true",
-        help="Use duplicate counts in resolve",
+        help="Use duplicate counts in resolve (reads only).",
     )
     # Internal-specific arguments
     internal_args = par.add_argument_group("Internal-specific arguments - Reads only!")

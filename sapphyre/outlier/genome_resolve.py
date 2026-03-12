@@ -9,7 +9,6 @@ from msgspec import Struct
 from sapphyre_tools import (
     convert_consensus,
     dumb_consensus,
-    dumb_consensus_dupe,
     get_overlap,
     find_index_pair,
     is_same_kmer,
@@ -60,25 +59,6 @@ def check_covered_bad_regions(
             return (current_group[0], current_group[-1] + 1)
 
     return None, None
-
-
-def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
-    """Build duped consensus.
-
-    Args:
-    ----
-        raw_sequences (list): list value for raw sequences.
-        threshold (float): Threshold used for threshold.
-    Returns:
-    -------
-        str: Computed result for make duped consensus.
-    """
-    bundled_seqs = [
-        (seq, int(header.split("|")[5]))
-        for header, seq in raw_sequences
-        if header[-1] != "."
-    ]
-    return dumb_consensus_dupe(bundled_seqs, threshold, 0)
 
 
 class NODE(Struct):
@@ -360,10 +340,9 @@ def log_resolved_consensus(
     resolve_maximum_depth,
     resolve_minimum_ambig,
     allowed_distance,
-    use_dupes,
     node_to_gff_data,
 ):
-    """Use non-dupe consensus by default; set ``use_dupes=True`` to use duplicate counts.
+    """Resolve ambiguous regions using consensus over cluster members.
 
     Args:
     ----
@@ -378,7 +357,6 @@ def log_resolved_consensus(
         resolve_maximum_depth (Any): Value for resolve maximum depth.
         resolve_minimum_ambig (Any): Value for resolve minimum ambig.
         allowed_distance (Any): Value for allowed distance.
-        use_dupes (Any): Boolean flag controlling whether to use duplicate counts.
         node_to_gff_data (Any): Value for node to gff data.
     Returns:
     -------
@@ -525,11 +503,7 @@ def log_resolved_consensus(
             if not sequences:
                 break
 
-            if use_dupes:
-                nt_sequences = [(node.header, node.nt_sequence) for node in aa_subset]
-                consensus_seq = make_duped_consensus(nt_sequences, resolve_consensus)
-            else:
-                consensus_seq = dumb_consensus(sequences, resolve_consensus, 0)
+            consensus_seq = dumb_consensus(sequences, resolve_consensus, 0)
 
             consensus_seq = convert_consensus(sequences, consensus_seq)
             region_start, region_end = check_covered_bad_regions(
@@ -844,7 +818,6 @@ def main(args, sub_dir):
     aa_input = input_folder.joinpath("aa")
 
     compress = args.compress
-    use_dupes = args.use_dupes
 
     node_to_gff_data = {}
     expected_gff_path = path.join(folder, "coords", args.orthoset + "_coords.gff")
@@ -882,7 +855,6 @@ def main(args, sub_dir):
                 args.resolve_maximum_depth,
                 args.resolve_minimum_ambig,
                 args.resolve_allowed_distance,
-                use_dupes,
                 node_to_gff_data,
             )
             for gene in genes
@@ -905,7 +877,6 @@ def main(args, sub_dir):
                     args.resolve_maximum_depth,
                     args.resolve_minimum_ambig,
                     args.resolve_allowed_distance,
-                    use_dupes,
                     node_to_gff_data,
                 )
             )
