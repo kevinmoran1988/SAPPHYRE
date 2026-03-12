@@ -557,6 +557,14 @@ def get_primary_node_int(hit: Hit) -> int:
         return 0
 
 
+def global_genomic_position_sort_key(hit: Hit):
+    """Sort hits by parent and raw chomp_start in ascending genomic order."""
+    return (
+        str(hit.parent),
+        hit.chomp_start if hit.chomp_start is not None else float("inf"),
+    )
+
+
 def log_count_change(
     log: list[str],
     gene: str,
@@ -1288,15 +1296,7 @@ def make_nodes_globally_unique(hits: list[Hit]) -> None:
     """
     seen = set()
     next_index = Counter()
-    hits.sort(
-        key=lambda hit: (
-            hit.parent,
-            hit.strand,
-            hit.chomp_start,
-            get_primary_node_int(hit),
-        )
-    )
-    for hit in hits:
+    for hit in sorted(hits, key=global_genomic_position_sort_key):
         node_str = str(hit.node)
         base_node = normalize_node_key(node_str)
         if node_str not in seen:
@@ -1873,12 +1873,14 @@ def main(args: Namespace):
         global_change_log.append(
             f"ALL: make_nodes_globally_unique renamed {renamed} nodes"
         )
+    all_hits.sort(key=global_genomic_position_sort_key)
 
     gene_to_hits = defaultdict(list)
     for hit in all_hits:
         gene_to_hits[hit.gene].append(hit)
 
     for hits in gene_to_hits.values():
+        hits.sort(key=global_genomic_position_sort_key)
         update_hit_frame_and_header(hits, header_template, taxa_id)
 
     printv(

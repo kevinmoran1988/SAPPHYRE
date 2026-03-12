@@ -39,19 +39,16 @@ def _candidate_header_fields(header: str) -> list[str]:
     return fields
 
 
-def _candidate_strand(header: str):
-    """Return candidate strand as '+'/'-' when present, else None."""
-    fields = header.split("|")
-    if len(fields) >= 2 and _is_coord_span(fields[-2]) and fields[-1] in {"+", "-"}:
-        return fields[-1]
-
-    fields = _candidate_header_fields(header)
-    if len(fields) > 4:
-        try:
-            return "-" if int(fields[4]) < 0 else "+"
-        except ValueError:
-            return None
-    return None
+def _sort_records_by_input_order(
+    records: list[tuple[str, str]],
+    input_order: dict[str, int],
+) -> list[tuple[str, str]]:
+    """Return records sorted by original input header order."""
+    indexed_records = list(enumerate(records))
+    indexed_records.sort(
+        key=lambda item: (input_order.get(item[1][0], float("inf")), item[0])
+    )
+    return [record for _, record in indexed_records]
 
 
 def _init_pool_worker(aligner_instance):
@@ -193,6 +190,7 @@ class Aligner:
         gene,
         original_headers,
         targets,
+        candidate_input_order,
     ):
         """Build and write final AA/NT outputs for one gene.
 
@@ -234,27 +232,7 @@ class Aligner:
             output.append((header, seq))
 
         if self.is_genome:
-            reordered = []
-            group = defaultdict(list)
-            for header, seq in output:
-                header_fields = _candidate_header_fields(header)
-                try:
-                    group[
-                        int(header_fields[3].split("&&")[0].split("_")[1])
-                    ].append((header, seq))
-                except (IndexError, ValueError):
-                    reordered.append((header, seq))
-
-            for key in sorted(group.keys()):
-                seqs = group[key]
-                if len(seqs) == 1:
-                    reordered.append(seqs[0])
-                else:
-                    strand = _candidate_strand(seqs[0][0])
-                    if strand == "-":
-                        seqs.reverse()
-                    reordered.extend(seqs)
-            output = reordered
+            output = _sort_records_by_input_order(output, candidate_input_order)
         else:
             output.sort(key=lambda x: find_index_pair(x[1], "-")[0])
 
@@ -359,14 +337,18 @@ class Aligner:
         original_headers = {}
         target_dict = {}
         reinsertions = defaultdict(list)
+        candidate_input_order = {}
 
         primary = {}
         sequence_index = 0
+        input_index = 0
         for header, seq in parse_fasta(this_aa_path):
             if header.endswith("."):
                 target_dict[_candidate_header_fields(header)[2]] = header
                 continue
 
+            input_index += 1
+            candidate_input_order[header] = input_index
             seqhash = xxh3_64(seq)
             if seqhash not in primary:
                 primary[seqhash] = header
@@ -421,6 +403,7 @@ class Aligner:
                 gene,
                 original_headers,
                 target_dict,
+                candidate_input_order,
             )
 
         if self.reference_align_method == "base":
@@ -481,6 +464,7 @@ class Aligner:
             gene,
             original_headers,
             target_dict,
+            candidate_input_order,
         )
 
 
