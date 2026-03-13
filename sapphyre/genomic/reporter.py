@@ -402,6 +402,18 @@ def normalize_gene_name(gene: str) -> str:
     return re.sub(r"(_group\d+)+$", "", gene)
 
 
+def get_hmm_model_key(hit: Hit) -> str:
+    """Return the raw HMM/model identifier used for coordinate comparisons.
+
+    Args:
+    ----
+        hit (Hit): Hit to inspect.
+    Returns:
+        str: Raw model identifier.
+    """
+    return str(getattr(hit, "query", None) or hit.gene)
+
+
 def get_hit_length(hit: Hit) -> int:
     """Return the best-available hit length in bp.
 
@@ -683,13 +695,14 @@ def filter_multi_overlaps(
                             f"drop={hit_b.node}|{hit_b.gene}|{hit_b.parent}|{hit_b.chomp_start}-{hit_b.chomp_end}|{hit_b.score}|{hit_b.evalue}"
                         )
                 else:
+                    dropped_hit = hit_a
                     kicked.add(i)
                     hit_a = hit_b
                     if debug_log is not None:
                         debug_log.append(
                             f"multi_overlap_kick\toverlap_bp={overlap_bp}\tscore_diff={score_diff}\t"
                             f"keep={hit_b.node}|{hit_b.gene}|{hit_b.parent}|{hit_b.chomp_start}-{hit_b.chomp_end}|{hit_b.score}|{hit_b.evalue}\t"
-                            f"drop={hit_a.node}|{hit_a.gene}|{hit_a.parent}|{hit_a.chomp_start}-{hit_a.chomp_end}|{hit_a.score}|{hit_a.evalue}"
+                            f"drop={dropped_hit.node}|{dropped_hit.gene}|{dropped_hit.parent}|{dropped_hit.chomp_start}-{dropped_hit.chomp_end}|{dropped_hit.score}|{dropped_hit.evalue}"
                         )
         survivors.extend([hit for i, hit in enumerate(group_hits) if i not in kicked])
     survivors.extend(passthrough)
@@ -841,30 +854,31 @@ def cluster_correct_hits(
     # models (fixes false splits when e.g. Novel vs Bitter coords are compared).
     # Global max provides a fallback for models never seen in the cluster
     # (catches distant orphan hits from unrelated gene families).
-    cluster_hmm_max_by_gene = {}
+    cluster_hmm_max_by_model = {}
     cluster_hmm_max_global = None
     cluster_genomic_min = None
     cluster_genomic_max = None
 
-    def _reset_cluster_hmm(hmm_start, gene):
-        """Return fresh (per_gene_dict, global_max) for a new cluster.
+    def _reset_cluster_hmm(hmm_start, model_key):
+        """Return fresh (per-model dict, global max) for a new cluster.
 
         Args:
         ----
             hmm_start (Any): Value for hmm start.
-            gene (Any): Gene identifier.
+            model_key (Any): HMM/model identifier.
         Returns:
         -------
             Any: Tuple containing computed output values.
         """
-        by_gene = {}
+        by_model = {}
         if hmm_start is not None:
-            by_gene[normalize_gene_name(gene)] = hmm_start
-        return by_gene, hmm_start
+            by_model[model_key] = hmm_start
+        return by_model, hmm_start
 
     for hit in target_clusters:
         sign = hit.frame // abs(hit.frame)
         hit_hmm_start = _get_hmm_start(hit)
+        hit_model_key = get_hmm_model_key(hit)
 
         if current_cluster is None:
             current_cluster = [hit]
@@ -874,8 +888,8 @@ def cluster_correct_hits(
             current_parent = hit.parent
             current_strand = hit.strand
             cluster_nodes = {get_primary_node_int(hit)}
-            cluster_hmm_max_by_gene, cluster_hmm_max_global = _reset_cluster_hmm(
-                hit_hmm_start, hit.gene
+            cluster_hmm_max_by_model, cluster_hmm_max_global = _reset_cluster_hmm(
+                hit_hmm_start, hit_model_key
             )
             cluster_genomic_min = hit.chomp_start
             cluster_genomic_max = hit.chomp_end
@@ -890,8 +904,8 @@ def cluster_correct_hits(
             current_parent = hit.parent
             current_strand = hit.strand
             cluster_nodes = {get_primary_node_int(hit)}
-            cluster_hmm_max_by_gene, cluster_hmm_max_global = _reset_cluster_hmm(
-                hit_hmm_start, hit.gene
+            cluster_hmm_max_by_model, cluster_hmm_max_global = _reset_cluster_hmm(
+                hit_hmm_start, hit_model_key
             )
             cluster_genomic_min = hit.chomp_start
             cluster_genomic_max = hit.chomp_end
@@ -907,8 +921,8 @@ def cluster_correct_hits(
             last_cluster_to = hit.chomp_end
             current_direction = "reverse" if sign == -1 else "forward"
             cluster_nodes = {get_primary_node_int(hit)}
-            cluster_hmm_max_by_gene, cluster_hmm_max_global = _reset_cluster_hmm(
-                hit_hmm_start, hit.gene
+            cluster_hmm_max_by_model, cluster_hmm_max_global = _reset_cluster_hmm(
+                hit_hmm_start, hit_model_key
             )
             cluster_genomic_min = hit.chomp_start
             cluster_genomic_max = hit.chomp_end
@@ -926,8 +940,7 @@ def cluster_correct_hits(
         # Use per-model comparison when the model has been seen in the cluster;
         # fall back to the global HMM max for models never seen (orphan hits
         # from unrelated gene families that should not be absorbed).
-        hit_norm = normalize_gene_name(hit.gene)
-        model_hmm_max = cluster_hmm_max_by_gene.get(hit_norm)
+        model_hmm_max = cluster_hmm_max_by_model.get(hit_model_key)
         backtrack_ref = (
             model_hmm_max if model_hmm_max is not None else cluster_hmm_max_global
         )
@@ -938,8 +951,8 @@ def cluster_correct_hits(
             last_cluster_to = hit.chomp_end
             current_direction = "reverse" if sign == -1 else "forward"
             cluster_nodes = {get_primary_node_int(hit)}
-            cluster_hmm_max_by_gene, cluster_hmm_max_global = _reset_cluster_hmm(
-                hit_hmm_start, hit.gene
+            cluster_hmm_max_by_model, cluster_hmm_max_global = _reset_cluster_hmm(
+                hit_hmm_start, hit_model_key
             )
             cluster_genomic_min = hit.chomp_start
             cluster_genomic_max = hit.chomp_end
@@ -985,9 +998,8 @@ def cluster_correct_hits(
             cluster_nodes.add(node_id)
             # Update HMM coordinate bounds for the cluster
             if hit_hmm_start is not None:
-                norm = normalize_gene_name(hit.gene)
-                cluster_hmm_max_by_gene[norm] = max(
-                    cluster_hmm_max_by_gene.get(norm, hit_hmm_start),
+                cluster_hmm_max_by_model[hit_model_key] = max(
+                    cluster_hmm_max_by_model.get(hit_model_key, hit_hmm_start),
                     hit_hmm_start,
                 )
                 if cluster_hmm_max_global is None:
@@ -1012,8 +1024,8 @@ def cluster_correct_hits(
             current_parent = hit.parent
             current_strand = hit.strand
             cluster_nodes = {node_id}
-            cluster_hmm_max_by_gene, cluster_hmm_max_global = _reset_cluster_hmm(
-                hit_hmm_start, hit.gene
+            cluster_hmm_max_by_model, cluster_hmm_max_global = _reset_cluster_hmm(
+                hit_hmm_start, hit_model_key
             )
             cluster_genomic_min = hit.chomp_start
             cluster_genomic_max = hit.chomp_end
