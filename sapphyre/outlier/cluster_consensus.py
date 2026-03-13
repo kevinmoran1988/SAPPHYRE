@@ -22,6 +22,11 @@ class cluster_obj(Struct):
     seq_data_coords: set
 
 
+def format_cluster_range(cluster: cluster_obj) -> str:
+    """Return a compact range label for cluster logs."""
+    return f"{cluster.start}-{cluster.end}"
+
+
 def within_highest_coverage(
     logs, clusters, overlap_perc, within=0.1
 ):  # kick 10% less coverage
@@ -197,21 +202,26 @@ def do_gene(
 
             cluster_consensi[x] = cluster_consensus
             percent = 0 if cluster_cols == 0 else cluster_match / cluster_cols
-            cluster_percents.append((x, cluster.seq_data_coords, percent))
+            cluster_percents.append((x, cluster, percent))
 
         max_cluster = max(cluster_percents, key=lambda x: x[2])
         max_percent = max_cluster[2]
-        max_data_coords = max_cluster[1]
+        max_data_coords = max_cluster[1].seq_data_coords
         max_end = max(max_data_coords)
         max_start = min(max_data_coords)
 
-        for i, data_coords, cluster_percent in cluster_percents:
+        for i, cluster, cluster_percent in cluster_percents:
+            data_coords = cluster.seq_data_coords
             cluster_overlap = max_data_coords.intersection(data_coords)
             if not cluster_overlap:
                 continue
 
             amount = len(cluster_overlap)
-            percent = amount / min((end - start), (max_end - max_start))
+            cluster_start = min(data_coords)
+            cluster_end = max(data_coords)
+            percent = amount / (
+                min((cluster_end - cluster_start), (max_end - max_start)) + 1
+            )
 
             if percent < cluster_overlap_requirement:
                 continue
@@ -220,12 +230,12 @@ def do_gene(
                 abs(cluster_percent - max_percent) > 0.1
             ):  # 10% difference to reference matching percent
                 logs.append(
-                    f"Kicked due to not within 10% of top reference match:\n{clusters[i][0]}-{clusters[i][1]}\nCluster coverage: {clusters[i][2]:.2f}\nHighest matching cluster to references: {max_percent:.2f}\nThis cluster matched by {cluster_percent:.2f}"
+                    f"Kicked due to not within 10% of top reference match:\n{format_cluster_range(cluster)}\nCluster coverage: {cluster.coverage:.2f}\nHighest matching cluster to references: {max_percent:.2f}\nThis cluster matched by {cluster_percent:.2f}"
                 )
                 cluster_consensi.pop(i)
 
         cluster_percents = [i for i in cluster_percents if i[0] in cluster_consensi]
-        cluster_percents.sort(key=lambda x: x[1], reverse=True)
+        cluster_percents.sort(key=lambda x: (x[1].start, x[1].end), reverse=True)
 
         if len(cluster_percents) > 1:
             kicked = True
@@ -238,8 +248,8 @@ def do_gene(
                     consensus_a = cluster_consensi[cluster_a[0]]
                     consensus_b = cluster_consensi[cluster_b[0]]
 
-                    data_cols_a = cluster_a[1]
-                    data_cols_b = cluster_b[1]
+                    data_cols_a = cluster_a[1].seq_data_coords
+                    data_cols_b = cluster_b[1].seq_data_coords
 
                     match_ref_a = cluster_a[2]
                     match_ref_b = cluster_b[2]
@@ -277,7 +287,7 @@ def do_gene(
 
                     if matching_percent <= (1 - 0.1):  # Matching percent
                         logs.append(
-                            f"Kicked due to cluster compare:\n{clusters[cluster_b[0]][0]}-{clusters[cluster_b[0]][1]}\nCluster coverage: {clusters[cluster_b[0]][2]:.2f}\nCluster Ref Match: {match_ref_b:.2f}\nKicked by:\n{clusters[cluster_a[0]][0]}-{clusters[cluster_a[0]][1]}\nCluster coverage: {clusters[cluster_a[0]][2]:.2f}\nCluster Ref Match: {match_ref_a:.2f}\nClusters matched by {matching_percent:.2f}"
+                            f"Kicked due to cluster compare:\n{format_cluster_range(cluster_b[1])}\nCluster coverage: {cluster_b[1].coverage:.2f}\nCluster Ref Match: {match_ref_b:.2f}\nKicked by:\n{format_cluster_range(cluster_a[1])}\nCluster coverage: {cluster_a[1].coverage:.2f}\nCluster Ref Match: {match_ref_a:.2f}\nClusters matched by {matching_percent:.2f}"
                         )
                         cluster_consensi.pop(cluster_b[0])
 
@@ -377,14 +387,14 @@ def do_folder(args, folder: str, from_folder: str):
     final_cluster_csv = []
     for log, cluster_csv in logs:
         if log:
-            final_merge_log.extend(log)
+            final_merge_log.append(log)
         if cluster_csv:
             final_cluster_csv.extend(cluster_csv)
     log_output = path.join(gene_output_path, "logs.txt")
     with open(log_output, "w") as f:
         f.write("Cluster Consensus Logs:\n")
-        for log in final_merge_log:
-            f.write("\n\n".join(log) + "\n#############\n")
+        for gene_logs in final_merge_log:
+            f.write("\n\n".join(gene_logs) + "\n#############\n")
     csv_output = path.join(gene_output_path, "cluster_consensus_clusters.csv")
     if final_cluster_csv:
         with open(csv_output, "w") as csv_fp:
