@@ -381,7 +381,7 @@ def cluster_ids(
         [x for x in ids if x.strand == "-"],
         key=lambda x: (
             x.get_first_id(),
-            (x.genomic_start if x.genomic_start is not None else x.start),
+            -(x.genomic_start if x.genomic_start is not None else x.start),
         ),
     )
     positive_ids = sorted(
