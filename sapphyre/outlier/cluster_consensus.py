@@ -10,6 +10,7 @@ from sapphyre_tools import (
 from ..utils.directional_cluster import cluster_ids, quick_rec
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
+from ..utils.cluster_consensus_report import render_cluster_analysis_report
 from ..utils.core import printv
 
 
@@ -28,13 +29,14 @@ def format_cluster_range(cluster: cluster_obj) -> str:
 
 
 def within_highest_coverage(
-    logs, clusters, overlap_perc, within=0.1
+    gene, events, clusters, overlap_perc, within=0.1
 ):  # kick 10% less coverage
     """Keep clusters that stay near the highest observed coverage.
 
     Args:
     ----
-        logs (Any): Value for logs.
+        gene (Any): Value for gene.
+        events (Any): Value for events.
         clusters (Any): Value for clusters.
         overlap_perc (Any): Value for overlap perc.
         within (Any): Value for within.
@@ -66,8 +68,20 @@ def within_highest_coverage(
 
         if percent >= overlap_perc:
             if cluster.coverage < req_coverage:
-                logs.append(
-                    f"Kicked due to not within 10% of max coverage:\n{cluster.start}-{cluster.end}\nOverlap percent: {percent:.2f}\nCluster coverage: {cluster.coverage:.2f}\nHighest coverage: {highest_coverage_cluster:.2f}"
+                events.append(
+                    {
+                        "gene": gene,
+                        "kind": "coverage",
+                        "range": format_cluster_range(cluster),
+                        "overlap": percent,
+                        "coverage": cluster.coverage,
+                        "highest": highest_coverage_cluster,
+                        "ratio": (
+                            cluster.coverage / highest_coverage_cluster
+                            if highest_coverage_cluster
+                            else 0
+                        ),
+                    }
                 )
                 continue
 
@@ -105,7 +119,7 @@ def do_gene(
     printv(f"Processing {gene}", verbose, 2)
     reference_data_cols = set()
     ids = []
-    logs = []
+    events = []
     cluster_consensi = {}
 
     ref_consensus = defaultdict(set)
@@ -172,12 +186,10 @@ def do_gene(
         )
 
     if not clusters:
-        if logs:
-            logs.insert(0, f"Log for {gene}")
-        return logs, this_csv_data
+        return events, this_csv_data
 
     final_clusters = within_highest_coverage(
-        logs, final_clusters, cluster_overlap_requirement
+        gene, events, final_clusters, cluster_overlap_requirement
     )
 
     for i, cluster in enumerate(final_clusters):
@@ -229,8 +241,16 @@ def do_gene(
             if (
                 abs(cluster_percent - max_percent) > 0.1
             ):  # 10% difference to reference matching percent
-                logs.append(
-                    f"Kicked due to not within 10% of top reference match:\n{format_cluster_range(cluster)}\nCluster coverage: {cluster.coverage:.2f}\nHighest matching cluster to references: {max_percent:.2f}\nThis cluster matched by {cluster_percent:.2f}"
+                events.append(
+                    {
+                        "gene": gene,
+                        "kind": "ref_match",
+                        "range": format_cluster_range(cluster),
+                        "coverage": cluster.coverage,
+                        "max_ref": max_percent,
+                        "this_ref": cluster_percent,
+                        "ref_drop": max_percent - cluster_percent,
+                    }
                 )
                 cluster_consensi.pop(i)
 
@@ -286,8 +306,18 @@ def do_gene(
                     matching_percent = matching / checked
 
                     if matching_percent <= (1 - 0.1):  # Matching percent
-                        logs.append(
-                            f"Kicked due to cluster compare:\n{format_cluster_range(cluster_b[1])}\nCluster coverage: {cluster_b[1].coverage:.2f}\nCluster Ref Match: {match_ref_b:.2f}\nKicked by:\n{format_cluster_range(cluster_a[1])}\nCluster coverage: {cluster_a[1].coverage:.2f}\nCluster Ref Match: {match_ref_a:.2f}\nClusters matched by {matching_percent:.2f}"
+                        events.append(
+                            {
+                                "gene": gene,
+                                "kind": "compare",
+                                "kicked_range": format_cluster_range(cluster_b[1]),
+                                "kicked_cov": cluster_b[1].coverage,
+                                "kicked_ref": match_ref_b,
+                                "kicker_range": format_cluster_range(cluster_a[1]),
+                                "kicker_cov": cluster_a[1].coverage,
+                                "kicker_ref": match_ref_a,
+                                "match_pct": matching_percent,
+                            }
                         )
                         cluster_consensi.pop(cluster_b[0])
 
@@ -323,9 +353,7 @@ def do_gene(
     write_fasta(path.join(aa_gene_output_path, gene), aa_out)
     write_fasta(path.join(nt_gene_output_path, gene.replace(".aa.", ".nt.")), nt_out)
 
-    if logs:
-        logs.insert(0, f"Log for {gene}")
-    return logs, this_csv_data
+    return events, this_csv_data
 
 
 def do_folder(args, folder: str, from_folder: str):
@@ -383,18 +411,18 @@ def do_folder(args, folder: str, from_folder: str):
         for arg in arguments:
             logs.append(do_gene(*arg))
 
-    final_merge_log = []
+    final_events = []
     final_cluster_csv = []
-    for log, cluster_csv in logs:
-        if log:
-            final_merge_log.append(log)
+    for events, cluster_csv in logs:
+        if events:
+            final_events.extend(events)
         if cluster_csv:
             final_cluster_csv.extend(cluster_csv)
-    log_output = path.join(gene_output_path, "logs.txt")
+    report_text = render_cluster_analysis_report(final_events)
+
+    log_output = path.join(gene_output_path, "Cluster_analysis_log.txt")
     with open(log_output, "w") as f:
-        f.write("Cluster Consensus Logs:\n")
-        for gene_logs in final_merge_log:
-            f.write("\n\n".join(gene_logs) + "\n#############\n")
+        f.write(report_text + "\n")
     csv_output = path.join(gene_output_path, "cluster_consensus_clusters.csv")
     if final_cluster_csv:
         with open(csv_output, "w") as csv_fp:
