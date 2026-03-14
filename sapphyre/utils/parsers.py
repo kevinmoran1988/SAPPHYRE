@@ -24,13 +24,28 @@ def parse_fasta(
     else:
         with open(path) as fp:
             header = None
+            sequence_lines = []
             for line in fp:
+                line = line.strip()
+                if not line:
+                    continue
+
                 if line.startswith(">"):
+                    if header is not None:
+                        yield header, "".join(sequence_lines)
                     header = line.lstrip(">").strip()
-                else:
-                    if line.strip():
-                        yield header, line.strip()
-                        header = None
+                    sequence_lines = []
+                    continue
+
+                if header is None:
+                    raise ValueError(
+                        f"Malformed FASTA in {path}: sequence data encountered before a header"
+                    )
+
+                sequence_lines.append(line)
+
+            if header is not None:
+                yield header, "".join(sequence_lines)
 
 
 def parse_fasta_headers(path: str, has_interleave=False) -> Generator[str, None, None]:
