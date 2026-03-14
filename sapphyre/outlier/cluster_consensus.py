@@ -96,6 +96,7 @@ def do_gene(
     nt_gene_input_path: str,
     aa_gene_output_path: str,
     nt_gene_output_path: str,
+    compress: bool,
     verbose: int,
     cluster_overlap_requirement: float,
     cluster_max_distance: int,
@@ -109,6 +110,7 @@ def do_gene(
         nt_gene_input_path (str): Path to nt gene input.
         aa_gene_output_path (str): Path to aa gene output.
         nt_gene_output_path (str): Path to nt gene output.
+        compress (bool): Whether to gzip-compress output files.
         verbose (int): Verbosity level.
         cluster_overlap_requirement (float): float value for cluster overlap requirement.
         cluster_max_distance (int): int value for cluster max distance.
@@ -350,8 +352,12 @@ def do_gene(
         if header in allowed:
             nt_out.append((header, seq))
 
-    write_fasta(path.join(aa_gene_output_path, gene), aa_out)
-    write_fasta(path.join(nt_gene_output_path, gene.replace(".aa.", ".nt.")), nt_out)
+    write_fasta(path.join(aa_gene_output_path, gene), aa_out, compress=compress)
+    write_fasta(
+        path.join(nt_gene_output_path, gene.replace(".aa.", ".nt.")),
+        nt_out,
+        compress=compress,
+    )
 
     return events, this_csv_data
 
@@ -397,6 +403,7 @@ def do_folder(args, folder: str, from_folder: str):
                 nt_gene_input_path,
                 aa_gene_output_path,
                 nt_gene_output_path,
+                args.compress,
                 args.verbose,
                 args.cluster_overlap_requirement,
                 args.cluster_max_distance,
@@ -420,7 +427,7 @@ def do_folder(args, folder: str, from_folder: str):
             final_cluster_csv.extend(cluster_csv)
     report_text = render_cluster_analysis_report(final_events)
 
-    log_output = path.join(gene_output_path, "Cluster_analysis_log.txt")
+    log_output = path.join(gene_output_path, "Cluster_log_analysis.txt")
     with open(log_output, "w") as f:
         f.write(report_text + "\n")
     csv_output = path.join(gene_output_path, "cluster_consensus_clusters.csv")
