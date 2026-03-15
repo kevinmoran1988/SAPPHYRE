@@ -1,3 +1,4 @@
+import os
 from functools import cached_property
 import bisect
 
@@ -605,3 +606,15 @@ def cluster_ids(
     if output_csv:
         return clusters, kicks, csv_data
     return clusters, kicks, None
+
+
+if os.getenv("SAPPHYRE_ALT_SPLICE_CLUSTER") == "1":
+    from . import alt_splice_cluster as _alt_splice_cluster
+
+    ClusterRec = _alt_splice_cluster.ClusterRec
+    determine_direction = _alt_splice_cluster.determine_direction
+    quick_rec = _alt_splice_cluster.quick_rec
+    node_to_components = _alt_splice_cluster.node_to_components
+    node_to_ids = _alt_splice_cluster.node_to_ids
+    get_min_distance = _alt_splice_cluster.get_min_distance
+    cluster_ids = _alt_splice_cluster.cluster_ids

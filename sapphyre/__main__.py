@@ -2422,6 +2422,12 @@ def main():
         help="Max id distance for merging cluster in directional clustering. {DEFAULT: 100}",
     )
     parser.add_argument(
+        "--alt-splice",
+        action="store_true",
+        default=False,
+        help="Use alt_splice_cluster.py instead of directional_cluster.py for clustering helpers.",
+    )
+    parser.add_argument(
         "-ol",
         "--overlap_length",
         type=int,
@@ -2465,6 +2471,10 @@ def main():
     if not hasattr(args, "func"):
         parser.print_help()
         parser.exit()
+    if args.alt_splice:
+        os.environ["SAPPHYRE_ALT_SPLICE_CLUSTER"] = "1"
+    else:
+        os.environ.pop("SAPPHYRE_ALT_SPLICE_CLUSTER", None)
     args.func(args)
 
 
