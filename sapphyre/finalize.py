@@ -71,48 +71,25 @@ def normalize_percent(x):
     return x if x <= 1 else (x / 100)
 
 
-def load_merge_subcluster_lookup(taxa_folder: Path) -> dict:
-    """Load `merge_coords.gff` cluster IDs keyed by `(gene, coords, strand)`."""
-    gff_path = taxa_folder.joinpath("merge", "merge_coords.gff")
-    if not gff_path.exists():
-        return {}
-
-    lookup = {}
-    with gff_path.open(encoding="utf-8") as fp:
-        for line in fp:
-            if line.startswith("#"):
-                continue
-            fields = line.rstrip().split("\t")
-            if len(fields) < 9 or fields[2] != "gene":
-                continue
-
-            cluster_name = None
-            for attribute in fields[8].split(";"):
-                if attribute.startswith("ID="):
-                    cluster_name = attribute[3:]
-                    break
-
-            if not cluster_name or "_clus_" not in cluster_name:
-                continue
-
-            gene, cluster_index = cluster_name.rsplit("_clus_", 1)
-            coords = f"{fields[3]}-{fields[4]}"
-            lookup[(gene, coords, fields[6])] = cluster_index
-
-    return lookup
+def gene_name_from_fasta_filename(filename: str) -> str:
+    """Return the gene name from a SAPPHYRE FASTA filename."""
+    for suffix in (".aa.fa.gz", ".nt.fa.gz", ".aa.fa", ".nt.fa", ".fa.gz", ".fa"):
+        if filename.endswith(suffix):
+            return filename[: -len(suffix)]
+    return filename
 
 
-def header_has_subcluster(header: str, subcluster_lookup: dict) -> bool:
-    """Return True when a merged header maps to a replay subcluster in the GFF."""
-    if header.endswith("."):
-        return False
-
-    fields = header.split("|")
-    if len(fields) < 6:
-        return False
-
-    cluster_index = subcluster_lookup.get((fields[0], fields[4], fields[5]))
-    return cluster_index is not None and bool(re.search(r"[._]\d+$", cluster_index))
+def split_gene_subclusters(gene_name: str) -> tuple[str, tuple[int, ...]]:
+    """Split trailing `_N` or `.N` suffixes from a gene name."""
+    subclusters = []
+    base_name = gene_name
+    while True:
+        match = re.search(r"[._](\d+)$", base_name)
+        if not match:
+            break
+        subclusters.append(int(match.group(1)))
+        base_name = base_name[: match.start()]
+    return base_name, tuple(reversed(subclusters))
 
 
 def apply_global_completeness(
@@ -942,14 +919,7 @@ def scrape_taxa(taxas):
     return json.dumps(result)
 
 
-def generate_stats(
-    taxon_to_taxa,
-    counter_dict,
-    codon_dict,
-    kick_dict,
-    subcluster_dict,
-    taxons_present,
-):
+def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_present):
     """Generate stats.
 
     Args:
@@ -958,7 +928,6 @@ def generate_stats(
         counter_dict (Any): Count value for counter dict.
         codon_dict (Any): Value for codon dict.
         kick_dict (Any): Value for kick dict.
-        subcluster_dict (Any): Count of replay subclusters per taxon.
         taxons_present (Any): Value for taxons present.
     Returns:
     -------
@@ -977,22 +946,19 @@ def generate_stats(
         -------
             Any: Tuple containing computed output values.
         """
-        match = re.match(r"([A-Za-z]+)(\d*)(_\d+)?", column_name)
+        base_name, subclusters = split_gene_subclusters(column_name)
+        match = re.match(r"([A-Za-z]+)(\d*)$", base_name)
         if match:
             letters = match.group(1)
             number = int(match.group(2)) if match.group(2) else 0
-            subset = (
-                int(match.group(3)[1:]) if match.group(3) else -1
-            )  # Parent comes before subsets
-            return (letters, number, subset)
-        return (column_name, float("inf"), -1)
+            subset_key = subclusters if subclusters else (-1,)
+            return (letters, number, subset_key, column_name)
+        return (base_name, float("inf"), subclusters if subclusters else (-1,), column_name)
 
     # genes_present = sorted(list(counter_dict.keys()))
     genes_present = sorted(list(counter_dict.keys()), key=custom_sort_key)
     this_stats = [
-        ["Taxa Id", "Organism name"]
-        + list(genes_present)
-        + ["Subclusters", "Total", "Stops", "Kicks"]
+        ["Taxa Id", "Organism name"] + list(genes_present) + ["Total", "Stops", "Kicks"]
     ]
     taxon_totals = Counter()
     gene_totals = Counter()
@@ -1005,19 +971,13 @@ def generate_stats(
             gene_totals[gene] += counter_dict.get(gene, {}).get(taxon, 0)
         this_stats.append(
             this_line
-            + [
-                str(subcluster_dict[taxon]),
-                str(taxon_totals[taxon]),
-                str(codon_dict[taxon]),
-                str(kick_dict[taxon]),
-            ]
+            + [str(taxon_totals[taxon]), str(codon_dict[taxon]), str(kick_dict[taxon])]
         )
 
     this_stats.append(
         ["", "Total"]
         + [str(gene_totals[gene]) for gene in genes_present]
         + [
-            str(sum(subcluster_dict.values())),
             str(sum(gene_totals.values())),
             str(sum(codon_dict.values())),
             str(sum(kick_dict.values())),
@@ -1147,7 +1107,7 @@ def process_folder(args, input_path):
         id_generation = defaultdict(dict)
         id_counter = defaultdict(dict)
         for aa_file in aa_folder.glob("*.fa*"):
-            gene = aa_file.name.split(".")[0]
+            gene = gene_name_from_fasta_filename(aa_file.name)
             for header, _ in parse_fasta(str(aa_file)):
                 if prefix:
                     id = header.split("|")[2] + "_" + gene  # Include gene
@@ -1169,7 +1129,7 @@ def process_folder(args, input_path):
 
     arguments = []
     for aa_file in aa_folder.glob("*.fa*"):
-        gene = aa_file.name.split(".")[0]
+        gene = gene_name_from_fasta_filename(aa_file.name)
         nt_file = nt_folder.joinpath(makent(gene, aa_file))
         coverage = args.coverage
         if coverage:
@@ -1307,9 +1267,7 @@ def process_folder(args, input_path):
     taxaculls = Counter()
     gene_recovered = defaultdict(dict)
     gene_cluster_with_codons = Counter()
-    gene_subclusters = Counter()
     taxons_present = set()
-    subcluster_lookup = load_merge_subcluster_lookup(taxa_folder)
 
     ambig_global = []
 
@@ -1371,8 +1329,6 @@ def process_folder(args, input_path):
             gene_recovered[gene][taxon] += 1
             if "*" in seq:
                 gene_cluster_with_codons[taxon] += 1
-            if header_has_subcluster(header, subcluster_lookup):
-                gene_subclusters[taxon] += 1
 
         for header in coverage_kicks:
             taxon = header.split("|")[1].split(prefix)[0]  # TODO HANDLE THIS BETTER?
@@ -1541,7 +1497,6 @@ def process_folder(args, input_path):
             gene_recovered,
             gene_cluster_with_codons,
             taxaculls,
-            gene_subclusters,
             taxons_present,
         )
 
