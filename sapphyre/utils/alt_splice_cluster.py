@@ -995,6 +995,28 @@ def cluster_ids(
                     # but this does NOT mean the cluster chain has ended.
                     # Defer this record for replay; add its IDs to bridge the
                     # distance chain so downstream records remain reachable.
+
+                    # If the cluster is a single record and the deferred
+                    # record covers nearly all of it while being strictly
+                    # larger, the cluster seed is a fragment.  Replace it
+                    # with the better record so the cluster can extend
+                    # properly.
+                    if (
+                        len(current_cluster) == 1
+                        and cluster_coords
+                        and len(rec.seq_data_coords) > len(cluster_coords)
+                    ):
+                        cluster_in_rec = len(
+                            cluster_coords.intersection(rec.seq_data_coords)
+                        )
+                        if cluster_in_rec / len(cluster_coords) >= 0.90:
+                            old_rec = current_cluster[0]
+                            current_cluster = [rec]
+                            current_indices = set(rec.ids)
+                            cluster_coords = set(rec.seq_data_coords)
+                            deferred.append((strand_i, old_rec))
+                            continue
+
                     deferred.append((strand_i, rec))
                     current_indices.update(rec.ids)
                     # If the deferred record's data is a superset of the
