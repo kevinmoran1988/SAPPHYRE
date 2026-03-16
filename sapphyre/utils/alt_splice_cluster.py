@@ -577,7 +577,13 @@ def _replay_deferred(
                                 passed = True
                                 passed_direction = this_direction
                 else:
-                    # Coverage fail during replay: bridge IDs but skip coords
+                    # Coverage fail during replay.
+                    # If scaffolds have already been found, a coverage-
+                    # failed record is a module from the next gene copy.
+                    # The scaffold region cannot extend through it.
+                    if found_scaffold:
+                        break
+                    # Bridge IDs but skip coords
                     replay_indices.update(rec.ids)
                     if rec.end > bridged_end:
                         bridged_end = rec.end
@@ -743,10 +749,7 @@ def cluster_ids(
                 fragment_cluster = False
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
-                # Track the leading edge of the cluster in alignment space.
-                # For reverse (neg strand) the frontier is the minimum start;
-                # for forward (pos strand) it is the maximum end.
-                cluster_frontier = rec.start if current_direction == "reverse" else rec.end
+                found_main_scaffold = False
                 continue
 
             passed = False
@@ -812,9 +815,9 @@ def cluster_ids(
                 current_cluster = [rec]
                 current_indices = set(rec.ids)
                 fragment_cluster = False
+                found_main_scaffold = False
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
-                cluster_frontier = rec.start if current_direction == "reverse" else rec.end
                 continue
             # ---- end wall enforcement ----
 
@@ -970,24 +973,24 @@ def cluster_ids(
                 current_indices.update(rec.ids)
                 cluster_coords.update(rec.seq_data_coords)
 
-                if current_direction == "reverse":
-                    cluster_frontier = min(cluster_frontier, rec.start)
-                else:
-                    cluster_frontier = max(cluster_frontier, rec.end)
-
                 if passed_direction != "bi":
                     current_direction = passed_direction
+
+                # Detect scaffold exons: records whose data does not
+                # heavily overlap the first cluster member (the module).
+                if not found_main_scaffold:
+                    seed_data = current_cluster[0].seq_data_coords
+                    join_ov = rec.seq_data_coords.intersection(seed_data)
+                    if len(join_ov) / max(1, len(rec.seq_data_coords)) < max_candidate_overlap:
+                        found_main_scaffold = True
             elif failed_due_to_coverage:
-                # Check whether the candidate is a genuine alt-splice
-                # module or a different gene copy that happens to cover
-                # the same alignment columns.  A real module sits near
-                # the cluster's leading edge; a new gene copy backtracks
-                # far past the frontier to restart the alignment.
-                if current_direction == "reverse":
-                    backtrack = rec.start - cluster_frontier
+                # If scaffolds have already been collected, a coverage-
+                # failed record (a module from the next gene copy) means
+                # the scaffold region cannot extend any further.  Break
+                # instead of deferring.
+                if found_main_scaffold:
+                    failed_due_to_coverage = False
                 else:
-                    backtrack = cluster_frontier - rec.end
-                if backtrack <= max_gap:
                     # The candidate overlaps too much with the current cluster
                     # but this does NOT mean the cluster chain has ended.
                     # Defer this record for replay; add its IDs to bridge the
@@ -1003,10 +1006,6 @@ def cluster_ids(
                         and cluster_coords.issubset(rec.seq_data_coords)
                     ):
                         fragment_cluster = True
-                else:
-                    # Too far from the frontier -- not a real module.
-                    # Convert to a normal cluster break.
-                    failed_due_to_coverage = False
 
             # Cluster break: finalize current cluster and start a new one.
             if not passed and not failed_due_to_coverage:
@@ -1056,9 +1055,9 @@ def cluster_ids(
                 current_cluster = [rec]
                 current_indices = set(rec.ids)
                 fragment_cluster = False
+                found_main_scaffold = False
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
-                cluster_frontier = rec.start if current_direction == "reverse" else rec.end
 
         if current_cluster:
             parent_cluster_index = None
