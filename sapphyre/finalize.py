@@ -71,6 +71,27 @@ def normalize_percent(x):
     return x if x <= 1 else (x / 100)
 
 
+def gene_name_from_fasta_filename(filename: str) -> str:
+    """Return the gene name from a SAPPHYRE FASTA filename."""
+    for suffix in (".aa.fa.gz", ".nt.fa.gz", ".aa.fa", ".nt.fa", ".fa.gz", ".fa"):
+        if filename.endswith(suffix):
+            return filename[: -len(suffix)]
+    return filename
+
+
+def split_gene_subclusters(gene_name: str) -> tuple[str, tuple[int, ...]]:
+    """Split trailing `_N` or `.N` suffixes from a gene name."""
+    subclusters = []
+    base_name = gene_name
+    while True:
+        match = re.search(r"[._](\d+)$", base_name)
+        if not match:
+            break
+        subclusters.append(int(match.group(1)))
+        base_name = base_name[: match.start()]
+    return base_name, tuple(reversed(subclusters))
+
+
 def apply_global_completeness(
     aa_content: list[tuple[str, str]],
     nt_content: list[tuple[str, str]],
@@ -925,15 +946,14 @@ def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_pr
         -------
             Any: Tuple containing computed output values.
         """
-        match = re.match(r"([A-Za-z]+)(\d*)(_\d+)?", column_name)
+        base_name, subclusters = split_gene_subclusters(column_name)
+        match = re.match(r"([A-Za-z]+)(\d*)$", base_name)
         if match:
             letters = match.group(1)
             number = int(match.group(2)) if match.group(2) else 0
-            subset = (
-                int(match.group(3)[1:]) if match.group(3) else -1
-            )  # Parent comes before subsets
-            return (letters, number, subset)
-        return (column_name, float("inf"), -1)
+            subset_key = subclusters if subclusters else (-1,)
+            return (letters, number, subset_key, column_name)
+        return (base_name, float("inf"), subclusters if subclusters else (-1,), column_name)
 
     # genes_present = sorted(list(counter_dict.keys()))
     genes_present = sorted(list(counter_dict.keys()), key=custom_sort_key)
@@ -1087,7 +1107,7 @@ def process_folder(args, input_path):
         id_generation = defaultdict(dict)
         id_counter = defaultdict(dict)
         for aa_file in aa_folder.glob("*.fa*"):
-            gene = aa_file.name.split(".")[0]
+            gene = gene_name_from_fasta_filename(aa_file.name)
             for header, _ in parse_fasta(str(aa_file)):
                 if prefix:
                     id = header.split("|")[2] + "_" + gene  # Include gene
@@ -1109,7 +1129,7 @@ def process_folder(args, input_path):
 
     arguments = []
     for aa_file in aa_folder.glob("*.fa*"):
-        gene = aa_file.name.split(".")[0]
+        gene = gene_name_from_fasta_filename(aa_file.name)
         nt_file = nt_folder.joinpath(makent(gene, aa_file))
         coverage = args.coverage
         if coverage:
