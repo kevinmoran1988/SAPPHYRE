@@ -743,6 +743,10 @@ def cluster_ids(
                 fragment_cluster = False
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
+                # Track the leading edge of the cluster in alignment space.
+                # For reverse (neg strand) the frontier is the minimum start;
+                # for forward (pos strand) it is the maximum end.
+                cluster_frontier = rec.start if current_direction == "reverse" else rec.end
                 continue
 
             passed = False
@@ -810,6 +814,7 @@ def cluster_ids(
                 fragment_cluster = False
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
+                cluster_frontier = rec.start if current_direction == "reverse" else rec.end
                 continue
             # ---- end wall enforcement ----
 
@@ -965,25 +970,46 @@ def cluster_ids(
                 current_indices.update(rec.ids)
                 cluster_coords.update(rec.seq_data_coords)
 
+                if current_direction == "reverse":
+                    cluster_frontier = min(cluster_frontier, rec.start)
+                else:
+                    cluster_frontier = max(cluster_frontier, rec.end)
+
                 if passed_direction != "bi":
                     current_direction = passed_direction
             elif failed_due_to_coverage:
-                # The candidate overlaps too much with the current cluster
-                # but this does NOT mean the cluster chain has ended.
-                # Defer this record for replay; add its IDs to bridge the
-                # distance chain so downstream records remain reachable.
-                deferred.append((strand_i, rec))
-                current_indices.update(rec.ids)
-                # If the deferred record's data is a superset of the
-                # current cluster's data, the cluster is built on a
-                # pseudogenic fragment.  Force-defer subsequent records
-                # so they pair with the real scaffold in replay instead.
-                if (
-                    not fragment_cluster
-                    and cluster_coords.issubset(rec.seq_data_coords)
-                ):
-                    fragment_cluster = True
-            else:
+                # Check whether the candidate is a genuine alt-splice
+                # module or a different gene copy that happens to cover
+                # the same alignment columns.  A real module sits near
+                # the cluster's leading edge; a new gene copy backtracks
+                # far past the frontier to restart the alignment.
+                if current_direction == "reverse":
+                    backtrack = rec.start - cluster_frontier
+                else:
+                    backtrack = cluster_frontier - rec.end
+                if backtrack <= max_gap:
+                    # The candidate overlaps too much with the current cluster
+                    # but this does NOT mean the cluster chain has ended.
+                    # Defer this record for replay; add its IDs to bridge the
+                    # distance chain so downstream records remain reachable.
+                    deferred.append((strand_i, rec))
+                    current_indices.update(rec.ids)
+                    # If the deferred record's data is a superset of the
+                    # current cluster's data, the cluster is built on a
+                    # pseudogenic fragment.  Force-defer subsequent records
+                    # so they pair with the real scaffold in replay instead.
+                    if (
+                        not fragment_cluster
+                        and cluster_coords.issubset(rec.seq_data_coords)
+                    ):
+                        fragment_cluster = True
+                else:
+                    # Too far from the frontier -- not a real module.
+                    # Convert to a normal cluster break.
+                    failed_due_to_coverage = False
+
+            # Cluster break: finalize current cluster and start a new one.
+            if not passed and not failed_due_to_coverage:
                 parent_cluster_index = None
                 before_cluster_count = len(clusters)
                 candidate_parent_cluster_index = cluster_index
@@ -1032,6 +1058,7 @@ def cluster_ids(
                 fragment_cluster = False
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
+                cluster_frontier = rec.start if current_direction == "reverse" else rec.end
 
         if current_cluster:
             parent_cluster_index = None
