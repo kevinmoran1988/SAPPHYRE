@@ -1,87 +1,43 @@
 """Genomic hmmsearch in exhaustive mode (full search space)."""
 
-from decimal import Decimal
 from time import time
+import bisect
 import math
 import uuid
 import subprocess
 from functools import lru_cache
-from collections import Counter, defaultdict
+from collections import defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
-from os import path, remove, system
+from os import makedirs, path, system
 from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
 from msgspec import Struct, json
-from sapphyre_tools import bio_revcomp
-from ..utils.parsers import parse_fasta
+from sapphyre_tools import bio_revcomp, translate
+from ..utils.common import trim_to_codon
+from ..utils.parsers import write_fasta
 from ..utils.core import printv, get_temp_dir
 from ..utils.common import get_node_to_seq, get_orthoset
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
+from .windows import (
+    _NodeSeqSource,
+    nodes_within_range,
+    shift_targets,
+)
 
 
-def _write_all_nodes_fasta(out_path, seq_source):
-    """Write all nodes FASTA.
+class Cluster(Struct):
+    """Container for clustered hits and their inferred direction."""
 
-    Args:
-    ----
-        out_path (Any): Path to output file.
-        seq_source (Any): Value for seq source.
-    Returns:
-    -------
-        None: None.
-    """
-    with open(out_path, "wb") as fp:
-        for node, seq in seq_source.items():
-            if isinstance(seq, bytes):
-                seq = seq.decode()
-            fp.write(f">{node}\n{seq}\n".encode())
-
-
-def _build_all_nodes_aa(out_path, seq_source):
-    """Build all nodes AA.
-
-    Args:
-    ----
-        out_path (Any): Path to output file.
-        seq_source (Any): Value for seq source.
-    Returns:
-    -------
-        None: None.
-    """
-    with NamedTemporaryFile(
-        dir=get_temp_dir(), prefix="hmmsearch_nodes_", suffix=".fa"
-    ) as nt_tmp:
-        _write_all_nodes_fasta(nt_tmp.name, seq_source)
-        nt_tmp.flush()
-        with NamedTemporaryFile(
-            dir=get_temp_dir(), prefix="hmmsearch_nodes_", suffix=".aa"
-        ) as aa_tmp:
-            subprocess.run(["fastatranslate", nt_tmp.name], stdout=aa_tmp)
-            aa_tmp.flush()
-            with open(out_path, "wb") as out_fp:
-                for header, seq in parse_fasta(aa_tmp.name, True):
-                    frame = 1
-                    if "rev" in header:
-                        frame = -frame
-                    node = int(header.split(" ", 1)[0])
-                    frame = int(header[header.find("slate(") + 6]) * frame
-                    out_fp.write(f">{node}|{frame}\n{seq}\n".encode())
+    hits: list[Hit]
+    direction: str
+    sign: int
 
 
 def _get_nt_sequence(source_seqs, query):
-    """Return NT sequence.
-
-    Args:
-    ----
-        source_seqs (Any): Value for source seqs.
-        query (Any): Query identifier from HMM output.
-    Returns:
-    -------
-        Any: Computed result for  get nt sequence.
-    """
+    """Return frame-shifted NT sequence for a query id."""
     node_str, frame_str = query.split("|")
     node = int(node_str)
     frame = int(frame_str)
@@ -101,14 +57,6 @@ def _get_nt_sequence(source_seqs, query):
         seq = seq[shift_by:]
 
     return seq
-
-
-class Cluster(Struct):
-    """Container for clustered hits and their inferred direction."""
-
-    hits: list[Hit]
-    direction: str
-    sign: int
 
 
 def add_new_result(
@@ -272,8 +220,8 @@ def add_new_result(
     # -------------------------
     # Exhaustive fallback
     # -------------------------
-    # query not in parents/children/cluster_full, but hmmsearch returned it.
-    # We still need to record it. Reporter requires query to be a string.
+    # query not in parents/children/cluster_full but hmmsearch returned it —
+    # still record it so no confirmed hits are lost.
     try:
         node, frame = query.split("|")
         id = int(node)
@@ -290,7 +238,6 @@ def add_new_result(
         end *= 3
 
         if map_full_sequence:
-            # Preserve full sequence for mapping when requested.
             sequence = query_sequence
             if len(sequence) % 3 != 0:
                 sequence += "N" * (3 - len(sequence) % 3)
@@ -307,7 +254,6 @@ def add_new_result(
         passed_ids.add(id)
         parents_done.add(query)
 
-        # Use the HMM gene name as the query key (must be str, never None)
         new_hit = HmmHit(
             node=id,
             score=score,
@@ -325,235 +271,6 @@ def add_new_result(
         output.append(new_hit)
 
 
-def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f, hit_to_genes):
-    """Resolve a cluster into a dominant gene, track viable ranges, and log discrepancies.
-
-    Args:
-    ----
-        idx (Any): Value for idx.
-        cluster (Any): Value for cluster.
-        viable_targets (Any): Value for viable targets.
-        viable_ranges (Any): Value for viable ranges.
-        f (Any): Value for f.
-        hit_to_genes (Any): Value for hit to genes.
-    Returns:
-    -------
-        None: None.
-    """
-    hits = cluster.hits
-    # Select the most likely gene based on cumulative score across hits.
-    genes_present = {hit.gene: 0 for hit in hits}
-    for hit in hits:
-        genes_present[hit.gene] += hit.score
-    most_common_gene = max(genes_present, key=genes_present.get)
-    common_count = len([1 for hit in hits if hit.gene == most_common_gene])
-    most_common_query = None
-    if common_count < 2:
-        most_common_gene = None
-    else:
-        most_common_query = Counter(
-            [hit.query for hit in hits if hit.gene == most_common_gene]
-        ).most_common(1)[0][0]
-    if f:
-        f.write(f"Cluster {idx}:\n")
-        f.write("Targets, Queries, Scores, and Coordinates:\n")
-        for hit in hits:
-            f.write(
-                f"  - Target Name: {hit.node}|{hit.frame}, Query Name: {hit.gene}, "
-                f"Score: {hit.score}, HMM From: {hit.hmm_start}, HMM To: {hit.hmm_end}\n"
-            )
-
-    cluster_ids = [hit.node for hit in hits]
-    rstart = min(cluster_ids)
-    rend = max(cluster_ids) + 1
-
-    viable_ranges.append((rstart, rend, most_common_gene))
-
-    keep_set = set()
-    keep_threshold = Decimal("0.1") ** Decimal(10)
-    for hit in hits:
-        # Preserve ultra-significant hits even if they disagree with the cluster gene.
-        if (
-            hit.evalue <= keep_threshold
-            and most_common_gene not in hit_to_genes[f"{hit.node}|{hit.frame}"]
-        ):
-            keep_set.add(hit.uid)
-            viable_targets[f"{hit.node}|{hit.frame}"] = idx, hit.gene, hit.query
-        else:
-            viable_targets[f"{hit.node}|{hit.frame}"] = (
-                idx,
-                most_common_gene,
-                most_common_query,
-            )
-
-    if f:
-        discrepancies = []
-
-        for hit in hits:
-            if hit.gene != most_common_gene and most_common_gene is not None:
-                if hit.uid in keep_set:
-                    continue
-                discrepancies.append((f"{hit.node}|{hit.frame}", hit.gene, hit.evalue))
-
-        if discrepancies:
-            f.write("Discrepancies:\n")
-            for name, query, evalue in discrepancies:
-                f.write(
-                    f"  - Target Name: {name}, Query Name: {query}, Expected Query Name: {most_common_gene}, Evalue: {evalue}\n"
-                )
-    if f:
-        f.write("\n")
-
-
-def shift(frame, by):
-    """Shift a reading frame by 1 or 2, preserving strand sign.
-
-    Args:
-    ----
-        frame (Any): Value for frame.
-        by (Any): Value for by.
-    Returns:
-    -------
-        Any: Computed result for shift.
-    """
-    coeff = 1
-    if frame <= 0:
-        coeff = -1
-
-    frame = abs(frame) + by
-
-    if frame > 3:
-        frame = frame - 3
-    if frame < 1:
-        frame = frame + 3
-
-    return frame * coeff
-
-
-def shift_targets(
-    query_template,
-    nodes_in_gene,
-    cluster_full,
-    fallback,
-    unaligned_sequences,
-    nt_sequences,
-    parents,
-    children,
-    required_frames,
-    this_seqs,
-    bio_revcomp,
-):
-    """Populate per-frame sequences and child mappings for HMM search.
-
-    Args:
-    ----
-        query_template (Any): Value for query template.
-        nodes_in_gene (Any): Value for nodes in gene.
-        cluster_full (Any): Value for cluster full.
-        fallback (Any): Value for fallback.
-        unaligned_sequences (Any): Value for unaligned sequences.
-        nt_sequences (Any): Value for nt sequences.
-        parents (Any): Mapping of query IDs to parent hit objects.
-        children (Any): Mapping of synthetic shifted-query IDs to parent hit objects.
-        required_frames (Any): Value for required frames.
-        this_seqs (Any): Value for this seqs.
-        bio_revcomp (Any): Value for bio revcomp.
-    Returns:
-    -------
-        None: None.
-    """
-    for node in nodes_in_gene:
-        parent_seq = this_seqs.get(node)
-        if isinstance(parent_seq, bytes):
-            parent_seq = parent_seq.decode()
-
-        if parent_seq is None:
-            # Full cluster search introduced header not found in db.
-            # Quicker to filter after the fact
-            continue
-
-        strands_present = cluster_full.get(node, {"+", "-"})
-
-        if unaligned_sequences is not None:
-            unaligned_sequences.append((node, parent_seq))
-
-        # Pre-fetch fallback hit if it exists (only true for hit-derived nodes).
-        fb = fallback.get(node)
-
-        if "+" in strands_present:
-            # Forward frame 1
-            query = query_template.format(node, 1)
-            nt_sequences[query] = parent_seq
-            required_frames[node].add(1)
-            if fb is not None and query not in parents and node not in cluster_full:
-                children[query] = fb
-
-            # Forward 2 & 3
-            for shift_by in [1, 2]:
-                shifted = shift(1, shift_by)
-                new_query = query_template.format(node, shifted)
-                nt_sequences[new_query] = parent_seq[shift_by:]
-                if new_query in parents:
-                    continue
-                if node in cluster_full:
-                    continue
-                if fb is not None:
-                    children[new_query] = fb
-
-        if "-" in strands_present:
-            # Reversed frame 1
-            bio_revcomp_seq = bio_revcomp(parent_seq)
-            query = query_template.format(node, -1)
-            nt_sequences[query] = bio_revcomp_seq
-            required_frames[node].add(-1)
-            if fb is not None and query not in parents and node not in cluster_full:
-                children[query] = fb
-
-            # Reversed 2 & 3
-            for shift_by in [1, 2]:
-                shifted = shift(-1, shift_by)
-                new_query = query_template.format(node, shifted)
-                nt_sequences[new_query] = bio_revcomp_seq[shift_by:]
-                if new_query in parents:
-                    continue
-                if node in cluster_full:
-                    continue
-                if fb is not None:
-                    children[new_query] = fb
-
-
-def add_full_cluster_search(
-    clusters, edge_margin, source_clusters, cluster_full, nodes_in_gene, cluster_dict
-):
-    """Expand a cluster's edge margin and include any nodes in the search range.
-
-    Args:
-    ----
-        clusters (Any): Value for clusters.
-        edge_margin (Any): Value for edge margin.
-        source_clusters (Any): Value for source clusters.
-        cluster_full (Any): Value for cluster full.
-        nodes_in_gene (Any): Value for nodes in gene.
-        cluster_dict (Any): Value for cluster dict.
-    Returns:
-    -------
-        None: None.
-    """
-    for cluster in clusters:
-        for i in range(cluster[0][0] - edge_margin, cluster[0][1] + edge_margin + 1):
-            header = i
-
-            if header in nodes_in_gene:
-                continue
-
-            this_crange, strands_present = cluster_dict.get(header, (None, None))
-
-            if this_crange:
-                source_clusters[header] = this_crange
-                cluster_full[header] = strands_present
-                nodes_in_gene.add(header)
-
-
 class Hmmsearch:
     def __init__(
         self,
@@ -566,9 +283,13 @@ class Hmmsearch:
         verbose,
         evalue_threshold,
         cluster_max_distance,
-        edge_margin,
         force,
-        translated_fasta_path=None,
+        table,
+        scaffold_index,
+        original_coords,
+        max_intron_bp,
+        flank_bp,
+        max_loci_per_gene,
     ):
         """Initialize a search runner with configuration and dependencies.
 
@@ -582,10 +303,14 @@ class Hmmsearch:
             debug (Any): Debug level.
             verbose (Any): Verbosity level.
             evalue_threshold (Any): Threshold used for evalue threshold.
-            cluster_max_distance (Any): Value for cluster max distance.
-            edge_margin (Any): Value for edge margin.
+            cluster_max_distance (Any): Node-ID distance used only for hit rescue check.
             force (Any): Whether to force rerun even when cached output exists.
-            translated_fasta_path (Any): Path to translated fasta.
+            table (int): NCBI translation table ID.
+            scaffold_index (dict): scaffold_id -> sorted list of (start_bp, node_id).
+            original_coords (dict): str(node_id) -> (scaffold_id, start_bp, end_bp, parent_len, child_len).
+            max_intron_bp (int): Max bp distance to merge hits into one locus.
+            flank_bp (int): Bp to extend beyond outermost hits in each direction.
+            max_loci_per_gene (int): Cap on candidate loci per gene.
         Returns:
         -------
             None: None.
@@ -599,11 +324,15 @@ class Hmmsearch:
         self.verbose = verbose
         self.evalue_threshold = evalue_threshold
         self.cluster_max_distance = cluster_max_distance
-        self.edge_margin = edge_margin
         self.force = force
+        self.table = table
+        self.scaffold_index = scaffold_index
+        self.original_coords = original_coords
+        self.max_intron_bp = max_intron_bp
+        self.flank_bp = flank_bp
+        self.max_loci_per_gene = max_loci_per_gene
         self.job_queue = None
         self.results_queue = None
-        self.translated_fasta_path = translated_fasta_path
 
     def search_jobs(self, index):
         """Worker loop for multiprocessing to consume jobs and emit results.
@@ -639,74 +368,98 @@ class Hmmsearch:
         """
         diamond_hits = json.decode(raw_hits, type=list[Hit])
         printv(f"Processing: {gene}", self.verbose, 2)
+        aligned_sequences = []
         this_hmm_output = path.join(self.hmm_output_folder, f"{gene}.hmmout")
-
-        diamond_ids = []
-        for hit in diamond_hits:
-            diamond_ids.append((hit.node, hit.frame))
-
-        diamond_ids.sort()
-        clusters = []
-        current_cluster = []
-
-        strands_present = set()
-
-        for child_index, frame in diamond_ids:
-            if not current_cluster:
-                current_cluster.append(child_index)
-                current_index = child_index
-                strand = "+" if frame > 0 else "-"
-                strands_present.add(strand)
-            else:
-                # Group nearby hits into candidate clusters.
-                if child_index - current_index <= self.cluster_max_distance:
-                    current_cluster.append(child_index)
-                    current_index = child_index
-                    strand = "+" if frame > 0 else "-"
-                    strands_present.add(strand)
-                else:
-                    if current_cluster:
-                        clusters.append(
-                            ((current_cluster[0], current_cluster[-1]), strands_present)
-                        )
-                    current_cluster = [child_index]
-                    strand = "+" if frame > 0 else "-"
-                    strands_present = {strand}
-                    current_index = child_index
-
-        if current_cluster:
-            if current_cluster:
-                clusters.append(
-                    ((current_cluster[0], current_cluster[-1]), strands_present)
-                )
-
-        cluster_dict = {}
-        for cluster, strands_present in clusters:
-            for i in range(
-                cluster[0] - self.cluster_max_distance,
-                cluster[1] + self.cluster_max_distance + 1,
-            ):
-                cluster_dict[i] = (cluster, strands_present)
 
         @lru_cache(maxsize=16384)
         def nt_sequences(query):
             return _get_nt_sequence(self.source_seqs, query)
+
         parents = {}
-
         cluster_full = {}
-        cluster_queries = defaultdict(list)
+        cluster_queries = {}
         source_clusters = {}
-
         children = {}
+        unaligned_sequences = []
         required_frames = defaultdict(set)
         query_template = "{}|{}"
         fallback = {}
         nodes_in_gene = set()
 
-        # Pick the best (lowest e-value) query per cluster range.
-        cluster_queries = {
-            k: min(v, key=lambda x: x[1])[0] for k, v in cluster_queries.items()
-        }
+        # Add all diamond hits to nodes_in_gene and parents
+        for hit in diamond_hits:
+            nodes_in_gene.add(hit.node)
+            query = query_template.format(hit.node, hit.frame)
+            parents[query] = hit
+            if hit.node not in fallback:
+                fallback[hit.node] = hit
+
+        # --- Scaffold-aware locus expansion ---
+        # Step 1: Group diamond hits by scaffold
+        scaffold_hits = defaultdict(list)
+        for hit in diamond_hits:
+            meta = self.original_coords.get(str(hit.node))
+            if meta is None:
+                continue
+            scaffold_id = meta[0]
+            start_bp = meta[1]
+            strand = "+" if hit.frame > 0 else "-"
+            scaffold_hits[scaffold_id].append((start_bp, hit.node, strand, hit))
+
+        # Step 2: Merge nearby hits within each scaffold into loci
+        loci = []
+        for scaffold_id, hits_on_scaffold in scaffold_hits.items():
+            hits_on_scaffold.sort(key=lambda x: (x[0], x[1]))
+            locus_hits = [hits_on_scaffold[0][3]]
+            locus_start = hits_on_scaffold[0][0]
+            locus_end = hits_on_scaffold[0][0]
+            locus_strands = {hits_on_scaffold[0][2]}
+
+            for start_bp, node_id, strand, hit in hits_on_scaffold[1:]:
+                if start_bp - locus_end <= self.max_intron_bp:
+                    locus_end = max(locus_end, start_bp)
+                    locus_hits.append(hit)
+                    locus_strands.add(strand)
+                else:
+                    loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
+                    locus_hits = [hit]
+                    locus_start = start_bp
+                    locus_end = start_bp
+                    locus_strands = {strand}
+
+            loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
+
+        # Step 3: Rank loci by total Diamond score, keep top max_loci_per_gene
+        loci.sort(key=lambda x: sum(h.score for h in x[3]), reverse=True)
+        loci = loci[:self.max_loci_per_gene]
+
+        # Step 4: Expand each locus by flank_bp and collect nodes
+        for locus_idx, (scaffold_id, locus_start, locus_end, locus_hits, locus_strands) in enumerate(loci):
+            best_query = min(locus_hits, key=lambda h: h.evalue).query
+            cluster_queries[locus_idx] = best_query
+
+            expanded_start = max(0, locus_start - self.flank_bp)
+            expanded_end = locus_end + self.flank_bp
+
+            for node_id in nodes_within_range(self.scaffold_index, scaffold_id, expanded_start, expanded_end):
+                if node_id in nodes_in_gene:
+                    continue
+                source_clusters[node_id] = locus_idx
+                cluster_full[node_id] = locus_strands
+                nodes_in_gene.add(node_id)
+
+        shift_targets(
+            query_template,
+            nodes_in_gene,
+            cluster_full,
+            fallback,
+            unaligned_sequences,
+            parents,
+            children,
+            required_frames,
+            self.source_seqs,
+        )
+
         aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa")
         if not path.exists(aln_file):
             aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa.gz")
@@ -724,41 +477,58 @@ class Hmmsearch:
         ):
             queries = get_results(this_hmm_output)
 
-        aligned_input_path = None
         if queries is None:
-            aligned_input_path = self.translated_fasta_path
+            for node, dna_seq in unaligned_sequences:
+                if isinstance(dna_seq, bytes):
+                    dna_seq = dna_seq.decode()
+                node_frames = required_frames[node]
+                if 1 in node_frames:
+                    for shift_by in range(3):
+                        trimmed = trim_to_codon(dna_seq[shift_by:])
+                        if trimmed:
+                            aligned_sequences.append((
+                                query_template.format(node, shift_by + 1),
+                                translate(trimmed, self.table),
+                            ))
+                if -1 in node_frames:
+                    rev_seq = bio_revcomp(dna_seq)
+                    for shift_by in range(3):
+                        trimmed = trim_to_codon(rev_seq[shift_by:])
+                        if trimmed:
+                            aligned_sequences.append((
+                                query_template.format(node, -(shift_by + 1)),
+                                translate(trimmed, self.table),
+                            ))
 
             with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:
                 hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
                 subprocess.run(
                     hmmb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                 )
-                # system(f"hmmbuild '{hmm_temp_file.name}' '{aln_file}' > /dev/null")
 
                 if self.debug > 2:
                     this_hmm_in = path.join(self.hmm_output_folder, f"{gene}_input.fa")
-                    if aligned_input_path:
-                        this_hmm_in = aligned_input_path
+                    write_fasta(this_hmm_in, aligned_sequences)
                     system(
                         f"hmmsearch -o {this_hmm_output} --nobias --domT 10.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
                     )
                 else:
-                    hmms = [
-                        "hmmsearch",
-                        "--nobias",
-                        "--domtblout",
-                        this_hmm_output,
-                        "--domT",
-                        "10.0",
-                        hmm_temp_file.name,
-                        aligned_input_path,
-                    ]
-                    subprocess.run(hmms, stdout=subprocess.DEVNULL)
-                    # system(
-                    # f"hmmsearch --nobias --domtblout {this_hmm_output} --domT 10.0 {hmm_temp_file.name} {aligned_files.name} > /dev/null",
-                    # )
+                    with NamedTemporaryFile(dir=get_temp_dir()) as aligned_files:
+                        write_fasta(aligned_files.name, aligned_sequences)
+                        aligned_files.flush()
+                        hmms = [
+                            "hmmsearch",
+                            "--nobias",
+                            "--domtblout",
+                            this_hmm_output,
+                            "--domT",
+                            "10.0",
+                            hmm_temp_file.name,
+                            aligned_files.name,
+                        ]
+                        subprocess.run(hmms, stdout=subprocess.DEVNULL)
 
-        del diamond_ids
+        del (unaligned_sequences, aligned_sequences)
         if self.debug > 2:
             return "", [], [], [], []
 
@@ -786,6 +556,7 @@ class Hmmsearch:
             )
 
         diamond_kicks = []
+        sorted_passed_ids = sorted(passed_ids)
         for hit in diamond_hits:
             if not query_template.format(hit.node, hit.frame) in parents_done:
                 # Rescue diamond hits when nearby HMM hits suggest a valid region.
@@ -801,19 +572,21 @@ class Hmmsearch:
                         has_neighbour = True
                         neighbour = "Exonfinder"
                     else:
-                        for id in passed_ids:
-                            if abs(this_id - id) <= self.cluster_max_distance:
-                                neighbour = str(id)
-                                has_neighbour = True
-                                break
+                        pos = bisect.bisect_left(sorted_passed_ids, this_id - self.cluster_max_distance)
+                        if pos < len(sorted_passed_ids) and sorted_passed_ids[pos] <= this_id + self.cluster_max_distance:
+                            neighbour = str(sorted_passed_ids[pos])
+                            has_neighbour = True
 
                     if has_neighbour:
                         printv(f"Rescued {hit.node}", self.verbose, 2)
 
+                        seq = self.source_seqs[hit.node]
+                        if isinstance(seq, bytes):
+                            seq = seq.decode()
+
                         if hit.frame < 0:
                             new_start = hit.qend
-                            # -1 for len inclusive and -1 for 0 based
-                            new_start = len(self.source_seqs[hit.node]) - 2 - new_start
+                            new_start = len(seq) - 2 - new_start
                             new_end = new_start + len(hit.seq)
                         else:
                             new_start = hit.qstart
@@ -896,7 +669,29 @@ def main(args):
         path.join(input_folder, "rocksdb", "sequences", "nt"), read_only=True
     )
     map_full_sequence = args.map_full_sequence
-    seq_source = get_node_to_seq(seq_db)
+
+    # Load original_coords first — needed for scaffold index and coordinate assignment
+    original_coords = {}
+    raw_data = seq_db.get("getall:original_coords")
+    if raw_data:
+        original_coords = json.decode(
+            raw_data, type=dict[str, tuple[str, int, int, int, int]]
+        )
+
+    # Build scaffold index: scaffold_id -> sorted list of (start_bp, node_id)
+    scaffold_index = defaultdict(list)
+    for node_str, coords in original_coords.items():
+        scaffold_id = coords[0]
+        start_bp = coords[1]
+        scaffold_index[scaffold_id].append((start_bp, int(node_str)))
+    for scaffold_id in scaffold_index:
+        scaffold_index[scaffold_id].sort()
+    scaffold_index = dict(scaffold_index)
+
+    # Load filtered sequence dict for backward compat with existing databases.
+    # New databases (after prepare re-run) store per-node keys in RocksDB directly.
+    fallback_seqs = get_node_to_seq(seq_db)
+    seq_source = _NodeSeqSource(seq_db, fallback_seqs)
 
     hmm_output_folder = path.join(input_folder, "hmmsearch")
 
@@ -904,7 +699,7 @@ def main(args):
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):
         rmtree(hmm_output_folder, ignore_errors=True)
     if not path.exists(hmm_output_folder):
-        system(f"mkdir {hmm_output_folder}")
+        makedirs(hmm_output_folder, exist_ok=True)
 
     aln_ref_location = path.join(input_folder, "top")
     if not path.exists(aln_ref_location):
@@ -917,56 +712,39 @@ def main(args):
     if aln_ref_location is None:
         printv("ERROR: Could not find alignment reference", args.verbose, 0)
         return False
-    aa_tmp = NamedTemporaryFile(
-        dir=get_temp_dir(),
-        prefix="hmmsearch_all_nodes_",
-        suffix=".aa.fa",
-        delete=False,
+
+    hmmsearch_wrapper = Hmmsearch(
+        seq_source,
+        map_full_sequence,
+        hmm_output_folder,
+        aln_ref_location,
+        args.overwrite,
+        args.debug,
+        args.verbose,
+        args.evalue_threshold,
+        args.cluster_max_distance,
+        args.force_rescue,
+        args.table,
+        scaffold_index,
+        original_coords,
+        args.max_intron_bp,
+        args.flank_bp,
+        args.max_loci_per_gene,
     )
-    aa_tmp_path = aa_tmp.name
-    aa_tmp.close()
-    try:
-        _build_all_nodes_aa(aa_tmp_path, seq_source)
 
-        hmmsearch_wrapper = Hmmsearch(
-            seq_source,
-            map_full_sequence,
-            hmm_output_folder,
-            aln_ref_location,
-            args.overwrite,
-            args.debug,
-            args.verbose,
-            args.evalue_threshold,
-            args.cluster_max_distance,
-            args.edge_margin,
-            args.force_rescue,
-            translated_fasta_path=aa_tmp_path,
-        )
+    printv("Running hmmsearch", args.verbose, 1)
+    all_hits = []
+    if args.processes <= 1:
+        for gene, transcripts in transcripts_mapped_to:
+            all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
+    else:
+        with ThreadPool(args.processes) as p:
+            all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to)
 
-        printv("Running hmmsearch", args.verbose, 1)
-        all_hits = []
-        if args.processes <= 1:
-            for gene, transcripts in transcripts_mapped_to:
-                all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
-        else:
-            # Keep one in-process seq_source dict shared across workers.
-            # Threaded fanout avoids process-level duplication of sequence memory.
-            with ThreadPool(args.processes) as p:
-                all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to)
-    finally:
-        if path.exists(aa_tmp_path):
-            remove(aa_tmp_path)
     klog = ["Gene,Node,Frame"]
     kick_log = ["Gene,Node,Frame"]
     gene_based_results = {gene: [] for gene in diamond_genes}
     printv("Assigning genomic coords to hits", args.verbose, 1)
-    original_coords = {}
-    raw_data = seq_db.get("getall:original_coords")
-
-    if raw_data:
-        original_coords = json.decode(
-            raw_data, type=dict[str, tuple[str, int, int, int, int]]
-        )
 
     for gene, hits, klogs, dkicks in all_hits:
         if not gene:

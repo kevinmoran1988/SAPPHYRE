@@ -95,8 +95,7 @@ def write_fasta(path: str, records: tuple[str, str], compress=False):
         path = path.rstrip(".gz")
 
     with func(path, "wb") as fp:
-        for header, sequence in records:
-            fp.write(HEADER_TEMPLATE.format(header, sequence).encode())
+        fp.write("".join(f">{h}\n{s}\n" for h, s in records).encode())
 
 
 def write_two_line_fasta(path: str, records: list[str], compress=False):

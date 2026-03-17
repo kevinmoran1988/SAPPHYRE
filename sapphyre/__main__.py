@@ -531,11 +531,36 @@ def hmmsearch_args(par):
         help="Magnitude evalue threshold for rescue. Genome only! {DEFAULT: 5}",
     )
     par.add_argument(
-        "-em",
-        "--edge_margin",
+        "-cd",
+        "--cluster_max_distance",
         type=int,
-        default=50,
-        help="Max distance for expanding cluster for search. Genome only! {DEFAULT: 50}",
+        default=100,
+        help="Node-ID distance used for rescued hit proximity check. {DEFAULT: 100}",
+    )
+    par.add_argument(
+        "-t",
+        "--table",
+        type=int,
+        default=1,
+        help="NCBI translation table ID. {DEFAULT: 1}",
+    )
+    par.add_argument(
+        "--max_intron_bp",
+        type=int,
+        default=50000,
+        help="Max bp distance to merge Diamond hits into one locus. {DEFAULT: 50000}",
+    )
+    par.add_argument(
+        "--flank_bp",
+        type=int,
+        default=20000,
+        help="Bp to extend beyond outermost hits in each direction when expanding a locus. {DEFAULT: 20000}",
+    )
+    par.add_argument(
+        "--max_loci_per_gene",
+        type=int,
+        default=5,
+        help="Cap on candidate loci per gene (ranked by Diamond score). {DEFAULT: 5}",
     )
 
 

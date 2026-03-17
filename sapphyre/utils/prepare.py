@@ -333,6 +333,9 @@ class GenomicProcessor:
                     )
                     self.n_coords[this_header] = start, end
 
+                    # Store per-node sequence for scaffold-aware HMM expansion
+                    nt_db.put(str(this_header), this_chomp_seq)
+
                     ##
                     current_batch.append(
                         SEQUENCE_TEMPLATE.format(this_header, this_chomp_seq)
