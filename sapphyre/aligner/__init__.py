@@ -2,6 +2,7 @@ from collections import defaultdict
 from multiprocessing import Process, Queue, connection as mp_connection
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
+import re
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 
@@ -29,6 +30,23 @@ def _is_coord_span(token: str) -> bool:
     """Return True when token matches genomic span format `start-end`."""
     left, sep, right = token.partition("-")
     return bool(sep) and left.isdigit() and right.isdigit()
+
+
+def _make_exon_header(header: str, exon_index: int) -> str:
+    """Build a split-exon header by inserting ``_E{n}`` into the NODE field.
+
+    Given ``gene|clan|genome|NODE_xxx|frame|count`` (with optional trailing
+    coord/strand fields) returns ``gene|clan|genome|NODE_xxx_E{n}|frame|count``
+    so that downstream ``header.split("|")[4]`` still yields the frame as an
+    integer and the NODE name is unique per exon.
+    """
+    fields = header.split("|")
+    if len(fields) >= 4:
+        fields[3] = f"{fields[3]}_E{exon_index}"
+    else:
+        # Fallback: append to whole header.
+        return f"{header}_E{exon_index}"
+    return "|".join(fields)
 
 
 def _candidate_header_fields(header: str) -> list[str]:
@@ -243,15 +261,18 @@ class Aligner:
             align_method_used in ("hmmalign", "frags") and not self.disable_column_cull
         )
         if column_cull_ran:
-            final_records, nt_cull_map, gff_cull_map = column_cull.cull_columns(
+            final_records, nt_cull_map, gff_cull_map, gff_intron_split_map, exon_split_map = column_cull.cull_columns(
                 references + output,
                 debug=self.debug,
                 log_dir=self.log_dir,
             )
         else:
             final_records = references + output
+            gff_intron_split_map = {}
+            exon_split_map = {}
 
         gff_culls = {}
+        gff_intron_culls = {}
         temp_nt = None
         if has_non_refrence_entry(final_records):
             write_fasta(aa_output_path.format(gene), final_records, self.compress)
@@ -277,8 +298,124 @@ class Aligner:
                         seq = "".join(codons)
                     adjusted_nt.append((header, seq))
 
+                # Split AA and NT entries for sequences with internal introns.
+                # Each exon becomes a separate FASTA entry so that genomic
+                # coordinates stay correct downstream.
+                if exon_split_map:
+                    split_final = []
+                    for header, aa_seq in final_records:
+                        if header not in exon_split_map:
+                            split_final.append((header, aa_seq))
+                            continue
+                        exons = exon_split_map[header]
+                        drops = nt_cull_map.get(header, set())
+
+                        # Build the set of original residue indices that were
+                        # kept (not dropped) — in order.
+                        orig_res_count = sum(1 for c in aa_seq if c != "-")
+                        # We need the total original residues for this header.
+                        # The exon segments span original residue space; kept
+                        # residues are those in an exon segment and not in drops.
+                        all_exon_residues = set()
+                        for ex_start, ex_count in exons:
+                            all_exon_residues.update(range(ex_start, ex_start + ex_count))
+
+                        # Map each non-gap position in the aligned AA to its
+                        # rank among kept residues, then assign to an exon.
+                        # The kept residues in the aligned AA appear in order of
+                        # their original residue index (minus dropped ones).
+                        # Reconstruct which original index each kept residue had.
+                        kept_orig_indices = sorted(all_exon_residues - drops)
+
+                        # Assign each kept original residue to its exon index.
+                        orig_to_exon = {}
+                        for ei, (ex_start, ex_count) in enumerate(exons):
+                            for r in range(ex_start, ex_start + ex_count):
+                                if r not in drops:
+                                    orig_to_exon[r] = ei
+
+                        # Walk the aligned AA and assign each non-gap char to an exon.
+                        n_exons = len(exons)
+                        exon_aa_chars = [[] for _ in range(n_exons)]  # list of (col_idx, char)
+                        kept_idx = 0
+                        for col, ch in enumerate(aa_seq):
+                            if ch != "-":
+                                if kept_idx < len(kept_orig_indices):
+                                    orig_r = kept_orig_indices[kept_idx]
+                                    ei = orig_to_exon.get(orig_r, 0)
+                                    exon_aa_chars[ei].append((col, ch))
+                                kept_idx += 1
+
+                        # Build per-exon aligned AA sequences.  Each exon keeps
+                        # its columns and gaps everything else.  The full
+                        # alignment width is preserved so that all records
+                        # remain compatible with the shared reference alignment.
+                        for ei in range(n_exons):
+                            if not exon_aa_chars[ei]:
+                                continue
+                            cols_in_exon = {c for c, _ in exon_aa_chars[ei]}
+                            exon_seq_chars = []
+                            for col, ch in enumerate(aa_seq):
+                                if ch != "-" and col not in cols_in_exon:
+                                    exon_seq_chars.append("-")
+                                else:
+                                    exon_seq_chars.append(ch)
+                            exon_header = _make_exon_header(header, ei + 1)
+                            split_final.append((exon_header, "".join(exon_seq_chars)))
+
+                    final_records = split_final
+
+                    # Now split the adjusted NT the same way.
+                    split_nt = []
+                    for header, nt_seq in adjusted_nt:
+                        orig_header = header  # adjusted_nt uses original headers
+                        if orig_header not in exon_split_map:
+                            split_nt.append((header, nt_seq))
+                            continue
+                        exons = exon_split_map[orig_header]
+                        drops = nt_cull_map.get(orig_header, set())
+
+                        # The adjusted NT has already had dropped codons removed.
+                        # The remaining codons correspond to kept original residue
+                        # indices, in order.
+                        all_exon_residues = set()
+                        for ex_start, ex_count in exons:
+                            all_exon_residues.update(range(ex_start, ex_start + ex_count))
+                        kept_orig_indices = sorted(all_exon_residues - drops)
+
+                        # Assign kept residues to exons.
+                        orig_to_exon = {}
+                        for ei, (ex_start, ex_count) in enumerate(exons):
+                            for r in range(ex_start, ex_start + ex_count):
+                                if r not in drops:
+                                    orig_to_exon[r] = ei
+
+                        # Split NT codons by exon.
+                        codons = [nt_seq[i:i + 3] for i in range(0, len(nt_seq), 3)]
+                        n_exons = len(exons)
+                        exon_codons = [[] for _ in range(n_exons)]
+                        for ci, orig_r in enumerate(kept_orig_indices):
+                            if ci < len(codons):
+                                ei = orig_to_exon.get(orig_r, 0)
+                                exon_codons[ei].append(codons[ci])
+
+                        for ei in range(n_exons):
+                            if not exon_codons[ei]:
+                                continue
+                            exon_header = _make_exon_header(orig_header, ei + 1)
+                            split_nt.append((exon_header, "".join(exon_codons[ei])))
+
+                    adjusted_nt = split_nt
+
                 with NamedTemporaryFile(dir=self.tmpdir, delete=False) as temp_nt:
                     nt_path_for_codon = temp_nt.name
+
+                # Rewrite the AA output if splits were applied so that
+                # codon_map_nt sees the split headers.
+                if exon_split_map:
+                    write_fasta(aa_output_path.format(gene), final_records, self.compress)
+                    result_path = aa_output_path.format(gene)
+
                 write_fasta(nt_path_for_codon, adjusted_nt, False)
 
             codon_map_nt.align_nt(
@@ -291,28 +428,46 @@ class Aligner:
             )
 
             if not self.is_genome or self.disable_column_cull:
-                return True, {}
+                return True, {}, {}
 
+            seen_orig_headers = set()
             for header, _ in final_records:
                 if header.endswith("."):
-                    continue
-                culls = gff_cull_map.get(header)
-                if not culls:
                     continue
                 parts = _candidate_header_fields(header)
                 if len(parts) < 5:
                     continue
+                node_field = parts[3]
+                # For split-exon records, recover the original header to
+                # look up cull/intron data.  Only process once per original.
+                orig_node_field = re.sub(r"_E\d+$", "", node_field)
+                is_split = orig_node_field != node_field
+                if is_split:
+                    orig_header = header.replace(node_field, orig_node_field)
+                    if orig_header in seen_orig_headers:
+                        continue
+                    seen_orig_headers.add(orig_header)
+                else:
+                    orig_header = header
+
                 gene_name = parts[0]
-                node_name = parts[3].replace("NODE_", "")
+                node_name = orig_node_field.replace("NODE_", "")
                 frame = parts[4]
                 if not frame.lstrip("-").isdigit():
                     continue
-                gff_culls[(gene_name, node_name, frame)] = culls
+
+                culls = gff_cull_map.get(orig_header)
+                if culls:
+                    gff_culls[(gene_name, node_name, frame)] = culls
+
+                intron_splits = gff_intron_split_map.get(orig_header)
+                if intron_splits:
+                    gff_intron_culls[(gene_name, node_name, frame)] = intron_splits
 
         if temp_nt:
             del temp_nt
 
-        return True, gff_culls
+        return True, gff_culls, gff_intron_culls
 
     def align(self, gene, assigned_threads=None):
         # Default to max if not specified, though the scheduler should always specify
@@ -698,24 +853,29 @@ def main(args, is_genome, is_second_run):
             cluster_logs.append(aligner.align(gene))
 
     gff_culls = {}
+    gff_intron_culls = {}
     success = True
     for result in cluster_logs:
         if isinstance(result, tuple):
-            ok, culls = result
+            ok, culls, *rest = result
             success = success and ok
             if culls:
                 gff_culls.update(culls)
+            if rest and rest[0]:
+                gff_intron_culls.update(rest[0])
         else:
             success = success and bool(result)
 
     can_write_gff = args.overwrite or len(ran_genes) == len(genes)
-    if gff_culls and can_write_gff:
+    if (gff_culls or gff_intron_culls) and can_write_gff:
         source_gff = path.join(input_folder, "coords", f"{args.orthoset}_coords.gff")
         output_gff = path.join(
             input_folder, "coords", f"{args.orthoset}_column_cull_coords.gff"
         )
         if path.exists(source_gff):
-            column_cull.apply_gff_culls(source_gff, output_gff, gff_culls)
+            column_cull.apply_gff_culls(
+                source_gff, output_gff, gff_culls, gff_intron_culls
+            )
 
     printv(
         f"Done! Took {tk.differential():.2f}s.",
