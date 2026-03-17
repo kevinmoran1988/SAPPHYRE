@@ -9,23 +9,19 @@ from functools import lru_cache
 from collections import defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
-from os import makedirs, path, system
+from os import makedirs, path, remove, system
 from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
 from msgspec import Struct, json
 from sapphyre_tools import bio_revcomp, translate
 from ..utils.common import trim_to_codon
-from ..utils.parsers import write_fasta
+from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv, get_temp_dir
 from ..utils.common import get_node_to_seq, get_orthoset
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
-from .windows import (
-    _NodeSeqSource,
-    nodes_within_range,
-    shift_targets,
-)
+from .windows import _NodeSeqSource
 
 
 class Cluster(Struct):
@@ -34,6 +30,36 @@ class Cluster(Struct):
     hits: list[Hit]
     direction: str
     sign: int
+
+
+def _build_all_nodes_aa(out_path, seq_source, table):
+    """Translate every node in seq_source across all 6 frames and write AA FASTA.
+
+    Args:
+    ----
+        out_path (str): Path to the output amino-acid FASTA file.
+        seq_source (_NodeSeqSource | dict): Mapping of node IDs to NT sequences.
+        table (int): NCBI translation table ID.
+    """
+    with open(out_path, "w") as out_fp:
+        for node, raw_seq in seq_source.items():
+            if isinstance(raw_seq, bytes):
+                raw_seq = raw_seq.decode()
+            # Forward frames 1, 2, 3
+            for shift_by in range(3):
+                frame = shift_by + 1
+                trimmed = trim_to_codon(raw_seq[shift_by:])
+                if trimmed:
+                    aa = translate(trimmed, table)
+                    out_fp.write(f">{node}|{frame}\n{aa}\n")
+            # Reverse frames -1, -2, -3
+            rev_seq = bio_revcomp(raw_seq)
+            for shift_by in range(3):
+                frame = -(shift_by + 1)
+                trimmed = trim_to_codon(rev_seq[shift_by:])
+                if trimmed:
+                    aa = translate(trimmed, table)
+                    out_fp.write(f">{node}|{frame}\n{aa}\n")
 
 
 def _get_nt_sequence(source_seqs, query):
@@ -220,8 +246,8 @@ def add_new_result(
     # -------------------------
     # Exhaustive fallback
     # -------------------------
-    # query not in parents/children/cluster_full but hmmsearch returned it —
-    # still record it so no confirmed hits are lost.
+    # query not in parents/children/cluster_full, but hmmsearch returned it.
+    # We still need to record it. Reporter requires query to be a string.
     try:
         node, frame = query.split("|")
         id = int(node)
@@ -238,6 +264,7 @@ def add_new_result(
         end *= 3
 
         if map_full_sequence:
+            # Preserve full sequence for mapping when requested.
             sequence = query_sequence
             if len(sequence) % 3 != 0:
                 sequence += "N" * (3 - len(sequence) % 3)
@@ -254,6 +281,7 @@ def add_new_result(
         passed_ids.add(id)
         parents_done.add(query)
 
+        # Use the HMM gene name as the query key (must be str, never None)
         new_hit = HmmHit(
             node=id,
             score=score,
@@ -285,11 +313,7 @@ class Hmmsearch:
         cluster_max_distance,
         force,
         table,
-        scaffold_index,
-        original_coords,
-        max_intron_bp,
-        flank_bp,
-        max_loci_per_gene,
+        translated_fasta_path,
     ):
         """Initialize a search runner with configuration and dependencies.
 
@@ -303,14 +327,10 @@ class Hmmsearch:
             debug (Any): Debug level.
             verbose (Any): Verbosity level.
             evalue_threshold (Any): Threshold used for evalue threshold.
-            cluster_max_distance (Any): Node-ID distance used only for hit rescue check.
+            cluster_max_distance (Any): Value for cluster max distance.
             force (Any): Whether to force rerun even when cached output exists.
             table (int): NCBI translation table ID.
-            scaffold_index (dict): scaffold_id -> sorted list of (start_bp, node_id).
-            original_coords (dict): str(node_id) -> (scaffold_id, start_bp, end_bp, parent_len, child_len).
-            max_intron_bp (int): Max bp distance to merge hits into one locus.
-            flank_bp (int): Bp to extend beyond outermost hits in each direction.
-            max_loci_per_gene (int): Cap on candidate loci per gene.
+            translated_fasta_path (str): Path to the pre-translated all-nodes AA FASTA.
         Returns:
         -------
             None: None.
@@ -326,13 +346,9 @@ class Hmmsearch:
         self.cluster_max_distance = cluster_max_distance
         self.force = force
         self.table = table
-        self.scaffold_index = scaffold_index
-        self.original_coords = original_coords
-        self.max_intron_bp = max_intron_bp
-        self.flank_bp = flank_bp
-        self.max_loci_per_gene = max_loci_per_gene
         self.job_queue = None
         self.results_queue = None
+        self.translated_fasta_path = translated_fasta_path
 
     def search_jobs(self, index):
         """Worker loop for multiprocessing to consume jobs and emit results.
@@ -356,7 +372,11 @@ class Hmmsearch:
         return index, (end - start)
 
     def search(self, gene, raw_hits):
-        """Run hmmsearch for one gene and return processed HmmHit results.
+        """Run hmmsearch for one gene against ALL translated nodes.
+
+        This is the exhaustive path: every node in the database is searched
+        for every gene.  The pre-built all-nodes AA FASTA is passed directly
+        to hmmsearch so nothing can be missed.
 
         Args:
         ----
@@ -368,7 +388,6 @@ class Hmmsearch:
         """
         diamond_hits = json.decode(raw_hits, type=list[Hit])
         printv(f"Processing: {gene}", self.verbose, 2)
-        aligned_sequences = []
         this_hmm_output = path.join(self.hmm_output_folder, f"{gene}.hmmout")
 
         @lru_cache(maxsize=16384)
@@ -380,85 +399,15 @@ class Hmmsearch:
         cluster_queries = {}
         source_clusters = {}
         children = {}
-        unaligned_sequences = []
-        required_frames = defaultdict(set)
         query_template = "{}|{}"
         fallback = {}
-        nodes_in_gene = set()
 
-        # Add all diamond hits to nodes_in_gene and parents
+        # Register diamond hits as parents
         for hit in diamond_hits:
-            nodes_in_gene.add(hit.node)
             query = query_template.format(hit.node, hit.frame)
             parents[query] = hit
             if hit.node not in fallback:
                 fallback[hit.node] = hit
-
-        # --- Scaffold-aware locus expansion ---
-        # Step 1: Group diamond hits by scaffold
-        scaffold_hits = defaultdict(list)
-        for hit in diamond_hits:
-            meta = self.original_coords.get(str(hit.node))
-            if meta is None:
-                continue
-            scaffold_id = meta[0]
-            start_bp = meta[1]
-            strand = "+" if hit.frame > 0 else "-"
-            scaffold_hits[scaffold_id].append((start_bp, hit.node, strand, hit))
-
-        # Step 2: Merge nearby hits within each scaffold into loci
-        loci = []
-        for scaffold_id, hits_on_scaffold in scaffold_hits.items():
-            hits_on_scaffold.sort(key=lambda x: (x[0], x[1]))
-            locus_hits = [hits_on_scaffold[0][3]]
-            locus_start = hits_on_scaffold[0][0]
-            locus_end = hits_on_scaffold[0][0]
-            locus_strands = {hits_on_scaffold[0][2]}
-
-            for start_bp, node_id, strand, hit in hits_on_scaffold[1:]:
-                if start_bp - locus_end <= self.max_intron_bp:
-                    locus_end = max(locus_end, start_bp)
-                    locus_hits.append(hit)
-                    locus_strands.add(strand)
-                else:
-                    loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
-                    locus_hits = [hit]
-                    locus_start = start_bp
-                    locus_end = start_bp
-                    locus_strands = {strand}
-
-            loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
-
-        # Step 3: Rank loci by total Diamond score, keep top max_loci_per_gene
-        loci.sort(key=lambda x: sum(h.score for h in x[3]), reverse=True)
-        loci = loci[:self.max_loci_per_gene]
-
-        # Step 4: Expand each locus by flank_bp and collect nodes
-        for locus_idx, (scaffold_id, locus_start, locus_end, locus_hits, locus_strands) in enumerate(loci):
-            best_query = min(locus_hits, key=lambda h: h.evalue).query
-            cluster_queries[locus_idx] = best_query
-
-            expanded_start = max(0, locus_start - self.flank_bp)
-            expanded_end = locus_end + self.flank_bp
-
-            for node_id in nodes_within_range(self.scaffold_index, scaffold_id, expanded_start, expanded_end):
-                if node_id in nodes_in_gene:
-                    continue
-                source_clusters[node_id] = locus_idx
-                cluster_full[node_id] = locus_strands
-                nodes_in_gene.add(node_id)
-
-        shift_targets(
-            query_template,
-            nodes_in_gene,
-            cluster_full,
-            fallback,
-            unaligned_sequences,
-            parents,
-            children,
-            required_frames,
-            self.source_seqs,
-        )
 
         aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa")
         if not path.exists(aln_file):
@@ -477,28 +426,10 @@ class Hmmsearch:
         ):
             queries = get_results(this_hmm_output)
 
+        # --- Exhaustive: search ALL nodes ---
+        aligned_input_path = None
         if queries is None:
-            for node, dna_seq in unaligned_sequences:
-                if isinstance(dna_seq, bytes):
-                    dna_seq = dna_seq.decode()
-                node_frames = required_frames[node]
-                if 1 in node_frames:
-                    for shift_by in range(3):
-                        trimmed = trim_to_codon(dna_seq[shift_by:])
-                        if trimmed:
-                            aligned_sequences.append((
-                                query_template.format(node, shift_by + 1),
-                                translate(trimmed, self.table),
-                            ))
-                if -1 in node_frames:
-                    rev_seq = bio_revcomp(dna_seq)
-                    for shift_by in range(3):
-                        trimmed = trim_to_codon(rev_seq[shift_by:])
-                        if trimmed:
-                            aligned_sequences.append((
-                                query_template.format(node, -(shift_by + 1)),
-                                translate(trimmed, self.table),
-                            ))
+            aligned_input_path = self.translated_fasta_path
 
             with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:
                 hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
@@ -508,29 +439,26 @@ class Hmmsearch:
 
                 if self.debug > 2:
                     this_hmm_in = path.join(self.hmm_output_folder, f"{gene}_input.fa")
-                    write_fasta(this_hmm_in, aligned_sequences)
+                    if aligned_input_path:
+                        this_hmm_in = aligned_input_path
                     system(
                         f"hmmsearch -o {this_hmm_output} --nobias --domT 10.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
                     )
                 else:
-                    with NamedTemporaryFile(dir=get_temp_dir()) as aligned_files:
-                        write_fasta(aligned_files.name, aligned_sequences)
-                        aligned_files.flush()
-                        hmms = [
-                            "hmmsearch",
-                            "--nobias",
-                            "--domtblout",
-                            this_hmm_output,
-                            "--domT",
-                            "10.0",
-                            hmm_temp_file.name,
-                            aligned_files.name,
-                        ]
-                        subprocess.run(hmms, stdout=subprocess.DEVNULL)
+                    hmms = [
+                        "hmmsearch",
+                        "--nobias",
+                        "--domtblout",
+                        this_hmm_output,
+                        "--domT",
+                        "10.0",
+                        hmm_temp_file.name,
+                        aligned_input_path,
+                    ]
+                    subprocess.run(hmms, stdout=subprocess.DEVNULL)
 
-        del (unaligned_sequences, aligned_sequences)
         if self.debug > 2:
-            return "", [], [], [], []
+            return "", [], [], []
 
         if queries is None:
             queries = get_results(this_hmm_output)
@@ -586,6 +514,7 @@ class Hmmsearch:
 
                         if hit.frame < 0:
                             new_start = hit.qend
+                            # -1 for len inclusive and -1 for 0 based
                             new_start = len(seq) - 2 - new_start
                             new_end = new_start + len(hit.seq)
                         else:
@@ -670,23 +599,13 @@ def main(args):
     )
     map_full_sequence = args.map_full_sequence
 
-    # Load original_coords first — needed for scaffold index and coordinate assignment
+    # Load original_coords first -- needed for coordinate assignment
     original_coords = {}
     raw_data = seq_db.get("getall:original_coords")
     if raw_data:
         original_coords = json.decode(
             raw_data, type=dict[str, tuple[str, int, int, int, int]]
         )
-
-    # Build scaffold index: scaffold_id -> sorted list of (start_bp, node_id)
-    scaffold_index = defaultdict(list)
-    for node_str, coords in original_coords.items():
-        scaffold_id = coords[0]
-        start_bp = coords[1]
-        scaffold_index[scaffold_id].append((start_bp, int(node_str)))
-    for scaffold_id in scaffold_index:
-        scaffold_index[scaffold_id].sort()
-    scaffold_index = dict(scaffold_index)
 
     # Load filtered sequence dict for backward compat with existing databases.
     # New databases (after prepare re-run) store per-node keys in RocksDB directly.
@@ -713,33 +632,47 @@ def main(args):
         printv("ERROR: Could not find alignment reference", args.verbose, 0)
         return False
 
-    hmmsearch_wrapper = Hmmsearch(
-        seq_source,
-        map_full_sequence,
-        hmm_output_folder,
-        aln_ref_location,
-        args.overwrite,
-        args.debug,
-        args.verbose,
-        args.evalue_threshold,
-        args.cluster_max_distance,
-        args.force_rescue,
-        args.table,
-        scaffold_index,
-        original_coords,
-        args.max_intron_bp,
-        args.flank_bp,
-        args.max_loci_per_gene,
+    # --- Exhaustive: translate ALL nodes once, reuse for every gene ---
+    aa_tmp = NamedTemporaryFile(
+        dir=get_temp_dir(),
+        prefix="hmmsearch_all_nodes_",
+        suffix=".aa.fa",
+        delete=False,
     )
+    aa_tmp_path = aa_tmp.name
+    aa_tmp.close()
+    try:
+        printv("Translating all nodes (exhaustive)", args.verbose, 1)
+        _build_all_nodes_aa(aa_tmp_path, fallback_seqs, args.table)
 
-    printv("Running hmmsearch", args.verbose, 1)
-    all_hits = []
-    if args.processes <= 1:
-        for gene, transcripts in transcripts_mapped_to:
-            all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
-    else:
-        with ThreadPool(args.processes) as p:
-            all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to)
+        hmmsearch_wrapper = Hmmsearch(
+            seq_source,
+            map_full_sequence,
+            hmm_output_folder,
+            aln_ref_location,
+            args.overwrite,
+            args.debug,
+            args.verbose,
+            args.evalue_threshold,
+            args.cluster_max_distance,
+            args.force_rescue,
+            args.table,
+            translated_fasta_path=aa_tmp_path,
+        )
+
+        printv("Running hmmsearch", args.verbose, 1)
+        all_hits = []
+        if args.processes <= 1:
+            for gene, transcripts in transcripts_mapped_to:
+                all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
+        else:
+            # Keep one in-process seq_source dict shared across workers.
+            # Threaded fanout avoids process-level duplication of sequence memory.
+            with ThreadPool(args.processes) as p:
+                all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to)
+    finally:
+        if path.exists(aa_tmp_path):
+            remove(aa_tmp_path)
 
     klog = ["Gene,Node,Frame"]
     kick_log = ["Gene,Node,Frame"]
