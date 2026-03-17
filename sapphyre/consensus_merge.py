@@ -6,18 +6,16 @@ PyLint 9.61/10
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from csv import reader as csv_reader
 from itertools import combinations
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import makedirs, path, listdir
 from shutil import rmtree
-from statistics import median
 
 from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
 from .utils.common import is_genome_by_flag
-from .utils.directional_cluster import cluster_ids, quick_rec
-
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.core import iter_queue, printv
@@ -398,8 +396,8 @@ class Consensus_merge:
         debug,
         threshold,
         req_seq_coverage,
-        cluster_max_distance,
         node_to_gff_data,
+        resolve_clusters,
     ) -> None:
         """Initialize a Consensus_merge instance.
 
@@ -415,8 +413,10 @@ class Consensus_merge:
             debug (Any): Debug level.
             threshold (Any): Threshold used for threshold.
             req_seq_coverage (Any): Fraction/ratio used for req seq coverage.
-            cluster_max_distance (Any): Value for cluster max distance.
             node_to_gff_data (Any): Value for node to gff data.
+            resolve_clusters (dict): Mapping of gene filename to list of
+                (cluster_index, coverage, node_set) tuples imported from the
+                resolve step's cluster CSV.
         Returns:
         -------
             None: None.
@@ -434,8 +434,8 @@ class Consensus_merge:
         self.is_gfm = is_gfm
         self.is_genome = is_genome
         self.req_seq_coverage = req_seq_coverage
-        self.cluster_max_distance = cluster_max_distance
         self.node_to_gff_data = node_to_gff_data
+        self.resolve_clusters = resolve_clusters
 
         self.jobs_queue = None
         self.results_queue = None
@@ -480,15 +480,8 @@ class Consensus_merge:
 
         aa_out = []
         aa_candidates = []
-        reference_cluster_data = set()
-        ref_lengths = []
         for header, seq in aa_seqs:
             if header.endswith("."):
-                start, end = find_index_pair(seq, "-")
-                ref_lengths.append(len(seq) - seq.count("-"))
-                for i in range(start, end):
-                    if i not in reference_cluster_data and seq[i] != "-":
-                        reference_cluster_data.add(i)
                 aa_out.append((header, seq))
             else:
                 fields = header.split("|")
@@ -516,131 +509,45 @@ class Consensus_merge:
         if not self.is_gfm:
             final_clusters = [None]
         else:
-            ids = []
-            for node in aa_candidates:
-                parent, genomic_start, _, _ = get_node_gff_info(
-                    node.node, self.node_to_gff_data
+            resolve_entries = self.resolve_clusters.get(aa_gene, [])
+
+            final_clusters = []
+            for cluster_index, coverage, node_set in resolve_entries:
+                if coverage < self.req_seq_coverage:
+                    continue
+
+                # Split by consecutive_nodes (gene boundaries) as before
+                sub_cluster = set()
+                previous_number = None
+
+                for stripped_node in node_set:
+                    node_key = "NODE_" + stripped_node
+
+                    if stripped_node in consecutive_nodes:
+                        current_number = consecutive_nodes[stripped_node]
+                        if (
+                            previous_number is not None
+                            and current_number != previous_number
+                        ):
+                            final_clusters.append(sub_cluster)
+                            sub_cluster = set()
+                        previous_number = current_number
+
+                    sub_cluster.add(node_key)
+
+                if sub_cluster:
+                    final_clusters.append(sub_cluster)
+
+            # Rebuild CSV lines from resolve data for downstream GFF annotation
+            for cluster_index, coverage, node_set in resolve_entries:
+                nodes_str = "; ".join(sorted(node_set))
+                this_cluster_csv.append(
+                    f"{aa_gene},{cluster_index},{len(node_set)},{coverage},"
+                    f"0,0.0,{nodes_str}"
                 )
-                if parent is None or genomic_start is None:
-                    raise KeyError(f"Missing GFF data for node: {node.node}")
-                ids.append(
-                    quick_rec(
-                        node.header,
-                        int(node.header.split("|")[4]),
-                        node.sequence,
-                        node.start,
-                        node.end,
-                        genomic_start,
-                        parent,
-                    )
-                )
 
-            # build joining nodes split by strand from the actual ids we're clustering
-            joining_nodes_by_strand = {"+": set(), "-": set()}
-            for rec in ids:
-                if rec.strand in ("+", "-"):
-                    joining_nodes_by_strand[rec.strand].add(
-                        rec.node.replace("NODE_", "")
-                    )
-
-            # walls per strand: for '+' clustering, anything NOT hit on '+' is a wall (including '-' hits)
-            wall_positions = defaultdict(lambda: {"+": [], "-": []})
-            for node, gff_info in self.node_to_gff_data.items():
-                parent = gff_info[0]
-                start = gff_info[1]
-                if node not in joining_nodes_by_strand["+"]:
-                    wall_positions[parent]["+"].append(start)
-                if node not in joining_nodes_by_strand["-"]:
-                    wall_positions[parent]["-"].append(start)
-
-            # sort for bisect in _has_wall_between
-            for parent in wall_positions:
-                wall_positions[parent]["+"].sort()
-                wall_positions[parent]["-"].sort()
-
-            max_gap_size = round(
-                len(aa_candidates[0].sequence) * 0.3
-            )  # 0.3 of MSA length
-
-            clusters, _, this_cluster_csv = cluster_ids(
-                aa_gene,
-                ids,
-                self.cluster_max_distance,
-                max_gap_size,
-                reference_cluster_data,
-                median(ref_lengths),
-                output_csv=True,
-                req_seq_coverage=0,
-                wall_positions=wall_positions,  # <-- NEW
-            )
-
-            if clusters:
-                # Apply post-clustering coverage filter (-cmc). `cluster_ids` has returned
-                # different tuple shapes across versions. Common shapes include:
-                #   (nodes, coords, coverage)
-                #   (nodes, coords, total_nodes, coverage)
-                # This script should filter by the *coverage* field, so we defensively extract it.
-                def _cluster_cov(c):
-                    # Prefer the 4th element if present (nodes, coords, total_nodes, coverage)
-                    """Cluster cov.
-
-                    Args:
-                    ----
-                        c (Any): Value for c.
-                    Returns:
-                    -------
-                        Any: Computed result for  cluster cov.
-                    """
-                    if isinstance(c, (list, tuple)):
-                        if len(c) >= 4:
-                            try:
-                                return float(c[3])
-                            except Exception:
-                                pass
-                        # Otherwise try the 3rd element (nodes, coords, coverage)
-                        if len(c) >= 3:
-                            try:
-                                return float(c[2])
-                            except Exception:
-                                pass
-                        # Fallback: scan from the end for a float-like value
-                        for v in reversed(c):
-                            try:
-                                return float(v)
-                            except Exception:
-                                continue
-                    return 0.0
-
-                filtered_clusters = [
-                    c for c in clusters if _cluster_cov(c) >= self.req_seq_coverage
-                ]
-                cluster_coords = [c[1] for c in filtered_clusters]
-                clusters = [c[0] for c in filtered_clusters]
-                final_clusters = []
-                for cluster in clusters:
-                    sub_cluster = set()
-                    previous_number = None
-
-                    for node in cluster:
-                        stripped_node = node.replace("NODE_", "")
-
-                        if stripped_node in consecutive_nodes:
-                            current_number = consecutive_nodes[stripped_node]
-                            if (
-                                previous_number is not None
-                                and current_number != previous_number
-                            ):
-                                final_clusters.append(sub_cluster)
-                                sub_cluster = set()
-                            previous_number = current_number
-
-                        sub_cluster.add(node)
-
-                    if sub_cluster:
-                        final_clusters.append(sub_cluster)
-
-            if final_clusters is None:
-                return raw_gene, [], cluster_coords, this_cluster_csv
+            if not final_clusters:
+                return raw_gene, [], cluster_coords, this_cluster_csv, set()
         for cluster_set in final_clusters:
             aa_subset = [
                 node
@@ -1020,6 +927,32 @@ def do_folder(input_folder, args):
 
                     gff_consecutive_genes[gene][name] = current_group_index
 
+    # ---- Load resolve cluster assignments ----
+    resolve_clusters = defaultdict(list)
+    if alternative_gene_finding_mode:
+        resolve_csv_path = path.join(
+            input_folder, "outlier", "resolve", "resolve_clusters.csv"
+        )
+        if not path.exists(resolve_csv_path):
+            resolve_csv_path = path.join(
+                input_folder, "outlier", "excise", "resolve_clusters.csv"
+            )
+        if path.exists(resolve_csv_path):
+            with open(resolve_csv_path) as csv_fp:
+                reader = csv_reader(csv_fp)
+                next(reader)  # skip header
+                for row in reader:
+                    gene_file = row[0]
+                    cluster_index = row[1]
+                    coverage = float(row[3])
+                    nodes_str = row[6]
+                    node_set = [
+                        n.strip() for n in nodes_str.split("; ") if n.strip()
+                    ]
+                    resolve_clusters[gene_file].append(
+                        (cluster_index, coverage, node_set)
+                    )
+
     consensus_merge = Consensus_merge(
         aa_gene_input,
         nt_gene_input,
@@ -1031,8 +964,8 @@ def do_folder(input_folder, args):
         args.debug,
         args.consensus_threshold,
         args.cluster_min_coverage,
-        args.cluster_max_distance,
         node_to_gff_data,
+        resolve_clusters,
     )
 
     logs = []
