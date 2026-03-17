@@ -587,19 +587,27 @@ def _replay_deferred(
                     replay_indices.update(rec.ids)
                     if rec.end > bridged_end:
                         bridged_end = rec.end
-                        # If the seed is a module and its alignment span
-                        # is much smaller than the real modules (tracked
-                        # by bridged_end), the seed is pseudogenic and
-                        # should not pick up any further records.  Skip
-                        # this check when the seed is a scaffold scanning
-                        # forward for its module.
-                        if seed_ov_frac >= max_candidate_overlap:
-                            cluster_start = min(r.start for r in replay_cluster)
-                            cluster_end = max(r.end for r in replay_cluster)
-                            cluster_span = cluster_end - cluster_start
-                            bridged_span = bridged_end - cluster_start
-                            if bridged_span > 0 and cluster_span / bridged_span < fragment_ratio:
-                                break
+                    # If the seed is a module and its data is a small
+                    # fraction of a bridged record's data, the seed is
+                    # a pseudogenic fragment that should not pick up
+                    # any scaffolds.  Use a data-column comparison so
+                    # the check works regardless of scan direction.
+                    if seed_ov_frac >= max_candidate_overlap:
+                        seed_len = len(def_rec.seq_data_coords)
+                        bridged_len = len(rec.seq_data_coords)
+                        if (
+                            bridged_len > seed_len
+                            and seed_len / bridged_len < fragment_ratio
+                        ):
+                            break
+                        # Also check alignment-span ratio (original
+                        # forward-scan heuristic).
+                        cluster_start = min(r.start for r in replay_cluster)
+                        cluster_end = max(r.end for r in replay_cluster)
+                        cluster_span = cluster_end - cluster_start
+                        bridged_span = max(bridged_end, rec.end) - min(cluster_start, rec.start)
+                        if bridged_span > 0 and cluster_span / bridged_span < fragment_ratio:
+                            break
 
             if forced_pair_match:
                 passed = True
@@ -749,7 +757,15 @@ def cluster_ids(
                 fragment_cluster = False
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
-                found_main_scaffold = False
+                # If the seed already covers most of the reference model
+                # (e.g. an intronless gene), treat it as having found its
+                # scaffold so that coverage-failed records trigger a break
+                # instead of being deferred as alt-splice candidates.
+                seed_ref_coverage = (
+                    len(rec.seq_data_coords.intersection(ref_coords))
+                    / median_ref_length
+                )
+                found_main_scaffold = seed_ref_coverage >= req_seq_coverage
                 continue
 
             passed = False
@@ -815,7 +831,11 @@ def cluster_ids(
                 current_cluster = [rec]
                 current_indices = set(rec.ids)
                 fragment_cluster = False
-                found_main_scaffold = False
+                seed_ref_coverage = (
+                    len(rec.seq_data_coords.intersection(ref_coords))
+                    / median_ref_length
+                )
+                found_main_scaffold = seed_ref_coverage >= req_seq_coverage
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
                 continue
@@ -1077,7 +1097,11 @@ def cluster_ids(
                 current_cluster = [rec]
                 current_indices = set(rec.ids)
                 fragment_cluster = False
-                found_main_scaffold = False
+                seed_ref_coverage = (
+                    len(rec.seq_data_coords.intersection(ref_coords))
+                    / median_ref_length
+                )
+                found_main_scaffold = seed_ref_coverage >= req_seq_coverage
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
 
