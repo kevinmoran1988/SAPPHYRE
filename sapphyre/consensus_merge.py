@@ -507,7 +507,7 @@ class Consensus_merge:
 
         this_cluster_csv = []
         if not self.is_gfm:
-            final_clusters = [None]
+            final_clusters = [(None, None)]
         else:
             resolve_entries = self.resolve_clusters.get(aa_gene, [])
 
@@ -529,14 +529,14 @@ class Consensus_merge:
                             previous_number is not None
                             and current_number != previous_number
                         ):
-                            final_clusters.append(sub_cluster)
+                            final_clusters.append((sub_cluster, cluster_index))
                             sub_cluster = set()
                         previous_number = current_number
 
                     sub_cluster.add(node_key)
 
                 if sub_cluster:
-                    final_clusters.append(sub_cluster)
+                    final_clusters.append((sub_cluster, cluster_index))
 
             # Rebuild CSV lines from resolve data for downstream GFF annotation
             for cluster_index, coverage, node_set in resolve_entries:
@@ -548,7 +548,7 @@ class Consensus_merge:
 
             if not final_clusters:
                 return raw_gene, [], cluster_coords, this_cluster_csv, set()
-        for cluster_set in final_clusters:
+        for cluster_set, cluster_index in final_clusters:
             aa_subset = [
                 node
                 for node in aa_candidates
@@ -681,8 +681,9 @@ class Consensus_merge:
                     coords, strand = get_group_gff_coords_and_strand(
                         merge_nodes, self.node_to_gff_data
                     )
+                    cluster_suffix = f"|clus_{cluster_index}" if self.is_gfm and cluster_index is not None else ""
                     new_header = (
-                        f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{coords}|{strand}"
+                        f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{coords}|{strand}{cluster_suffix}"
                     )
                 else:
                     total = sum(node.count for node in group)
@@ -735,8 +736,9 @@ class Consensus_merge:
                     coords, strand = get_group_gff_coords_and_strand(
                         merge_nodes, self.node_to_gff_data
                     )
+                    cluster_suffix = f"|clus_{cluster_index}" if self.is_gfm and cluster_index is not None else ""
                     new_header = (
-                        f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{coords}|{strand}"
+                        f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{coords}|{strand}{cluster_suffix}"
                     )
                 else:
                     total = sum(node.count for node in group)
