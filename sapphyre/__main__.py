@@ -1559,12 +1559,6 @@ def subcmd_finalize(subparsers):
         default=0,
         help="Minimum coverage percent needed for a sequence to pass the post kick-column filter.",
     )
-    par.add_argument(
-        "-pre", "--prefix", type=str, default="OR", help="Prefix for output files."
-    )
-    par.add_argument(
-        "-suf", "--suffix", type=str, default="SAPPH", help="Suffix for output files."
-    )
     par.set_defaults(func=finalize, formathelp=par.format_help)
 
 

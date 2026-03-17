@@ -52,8 +52,6 @@ class GeneConfig:
     root_taxa: str
     id_for_rename: dict
     is_gfm: bool
-    prefix: str
-    suffix: str
 
 
 def normalize_percent(x):
@@ -196,7 +194,7 @@ def apply_global_completeness(
     return aa_final, nt_final
 
 
-def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, prefix) -> list:
+def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm) -> list:
     """Remove taxa.
 
     Args:
@@ -204,7 +202,6 @@ def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, prefix) -> list
         content (list[tuple, tuple]): list[tuple, tuple] value for content.
         to_kick (set): Set of taxa/indices marked for removal.
         is_gfm (Any): Boolean flag controlling whether to gfm.
-        prefix (Any): Value for prefix.
     Returns:
     -------
         list: Computed result for kick taxa.
@@ -214,7 +211,7 @@ def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, prefix) -> list
         taxon = header.split("|")[1].lower()
         taxa = header.split("|")[2].lower()
         if is_gfm:
-            taxon = taxon.split(prefix.lower())[0]
+            taxon = taxon.split("_")[0]
         if taxon not in to_kick and taxa not in to_kick:
             out.append((header, sequence))
     return out
@@ -450,8 +447,6 @@ def rename_taxon(
     taxa_to_taxon: dict,
     ids_for_gfm: dict,
     root_taxa: str,
-    prefix: str,
-    suffix: str,
 ) -> tuple:
     """Rename taxon.
 
@@ -463,8 +458,6 @@ def rename_taxon(
         taxa_to_taxon (dict): dict value for taxa to taxon.
         ids_for_gfm (dict): dict value for ids for gfm.
         root_taxa (str): str value for root taxa.
-        prefix (str): str value for prefix.
-        suffix (str): str value for suffix.
     Returns:
     -------
         tuple: Tuple containing computed output values.
@@ -505,11 +498,9 @@ def rename_taxon(
                 taxon = taxa_to_taxon[taxa]
 
             if ids_for_gfm is not None:
-                id, isoform = ids_for_gfm.get(aa_header, ("ERROR", False))
-                add_isoform = f"_Isoform{isoform}" if isoform else ""
-                taxon = f"{taxon}{prefix}{id}{add_isoform}_{gene}"
-                if suffix:
-                    taxon = f"{taxon}_{suffix}"
+                cluster_label = ids_for_gfm.get(aa_header)
+                add_cluster = f"_{cluster_label}" if cluster_label else ""
+                taxon = f"{taxon}_{gene}{add_cluster}"
 
             aa_components[1] = taxon
             nt_components[1] = taxon
@@ -667,16 +658,14 @@ def clean_gene(gene_config: GeneConfig):
             gene_config.taxa_to_taxon,
             gene_config.id_for_rename,
             gene_config.root_taxa,
-            gene_config.prefix,
-            gene_config.suffix,
         )
 
     if gene_config.to_kick:
         aa_content = kick_taxa(
-            aa_content, gene_config.to_kick, gene_config.is_gfm, gene_config.prefix
+            aa_content, gene_config.to_kick, gene_config.is_gfm
         )
         nt_content = kick_taxa(
-            nt_content, gene_config.to_kick, gene_config.is_gfm, gene_config.prefix
+            nt_content, gene_config.to_kick, gene_config.is_gfm
         )
 
     if gene_config.localcull:
@@ -1098,34 +1087,17 @@ def process_folder(args, input_path):
             0,
         )
 
-    prefix = ""
-    if args.prefix:
-        prefix = "_" + args.prefix
-
     id_generation = None
     if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
         id_generation = defaultdict(dict)
-        id_counter = defaultdict(dict)
         for aa_file in aa_folder.glob("*.fa*"):
             gene = gene_name_from_fasta_filename(aa_file.name)
             for header, _ in parse_fasta(str(aa_file)):
-                if prefix:
-                    id = header.split("|")[2] + "_" + gene  # Include gene
-                else:
-                    id = header.split("|")[2]
+                id = header.split("|")[2]
 
-                node = header.split("|")[3]
-                if id not in id_counter:
-                    id_counter[id] = 0
-
-                has_isoform = "_Isoform" in node
-                isoform_id = node.split("_Isoform")[1] if has_isoform else None
-
-                if has_isoform and "_Isoform1" not in node:
-                    pass
-                else:
-                    id_counter[id] += 1
-                id_generation[gene][header] = id_counter[id], isoform_id
+                fields = header.split("|")
+                cluster_label = fields[-1] if fields[-1].startswith("clus_") else None
+                id_generation[gene][header] = cluster_label
 
     arguments = []
     for aa_file in aa_folder.glob("*.fa*"):
@@ -1158,8 +1130,6 @@ def process_folder(args, input_path):
             root_taxa=args.root,
             id_for_rename=(id_generation[gene] if id_generation is not None else None),
             is_gfm=(args.gene_finding_mode == "multi"),
-            prefix=prefix,
-            suffix=args.suffix,
         )
 
         arguments.append((this_config,))
@@ -1320,7 +1290,7 @@ def process_folder(args, input_path):
 
         for header, seq in aa_content:
             taxon = header.split("|")[1]
-            taxon = taxon.split(prefix)[0]  # TODO HANDLE THIS BETTER?
+            taxon = taxon.split("_")[0]
             taxons_present.add(taxon)
 
             if taxon not in gene_recovered[gene]:
@@ -1331,7 +1301,7 @@ def process_folder(args, input_path):
                 gene_cluster_with_codons[taxon] += 1
 
         for header in coverage_kicks:
-            taxon = header.split("|")[1].split(prefix)[0]  # TODO HANDLE THIS BETTER?
+            taxon = header.split("|")[1].split("_")[0]
             taxaculls[taxon] += 1
 
         # --- per-gene tallies (classification) ---
