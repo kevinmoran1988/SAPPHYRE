@@ -680,7 +680,7 @@ def cluster_ids(
     output_csv=False,
     req_seq_coverage=0.5,
     forced_pairs=None,
-    max_candidate_overlap=0.50,
+    max_candidate_overlap=0.70,
     min_new_fraction=0.20,
     min_new_coverage=0.03,
     fragment_ratio=0.90,
