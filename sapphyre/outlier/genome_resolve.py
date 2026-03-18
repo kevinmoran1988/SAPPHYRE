@@ -421,8 +421,8 @@ def log_resolved_consensus(
     for node in aa_nodes:
         node_kmer = node.sequence[node.start : node.end]
         data_len = bp_count(node_kmer)
-        if data_len < 15:
-            log_output.append(f"Kicking {node.header} due to < 15 bp")
+        if data_len < 10:
+            log_output.append(f"Kicking {node.header} due to < 10 AA")
             kicked_headers.add(node.header)
             continue
 
@@ -638,6 +638,24 @@ def log_resolved_consensus(
                     log_output.append("\n")
         if recursion_max <= 0:
             break
+
+    # Remove kicked nodes from the cluster CSV data so that it reflects
+    # the actual resolve output rather than the pre-resolve clustering.
+    if cluster_csv_data and kicked_headers:
+        kicked_nodes = {
+            h.split("|")[3].removeprefix("NODE_") for h in kicked_headers
+        }
+        filtered_csv_data = []
+        for csv_line in cluster_csv_data:
+            fields = csv_line.split(",", 6)  # gene,idx,count,cov,ambig,frac,nodes
+            raw_nodes = [n.strip() for n in fields[6].split("; ") if n.strip()]
+            surviving = [n for n in raw_nodes if n not in kicked_nodes]
+            if not surviving:
+                continue
+            fields[2] = str(len(surviving))
+            fields[6] = "; ".join(surviving)
+            filtered_csv_data.append(",".join(fields))
+        cluster_csv_data = filtered_csv_data
 
     aa_output = [
         (header, del_cols(seq, x_positions[header]))
