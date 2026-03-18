@@ -261,15 +261,19 @@ class Aligner:
             align_method_used in ("hmmalign", "frags") and not self.disable_column_cull
         )
         if column_cull_ran:
+            pre_cull_candidates = {header for header, _ in output}
             final_records, nt_cull_map, gff_cull_map, gff_intron_split_map, exon_split_map = column_cull.cull_columns(
                 references + output,
                 debug=self.debug,
                 log_dir=self.log_dir,
             )
+            post_cull_headers = {header for header, _ in final_records}
+            kicked_headers = pre_cull_candidates - post_cull_headers
         else:
             final_records = references + output
             gff_intron_split_map = {}
             exon_split_map = {}
+            kicked_headers = set()
 
         gff_culls = {}
         gff_intron_culls = {}
@@ -463,6 +467,21 @@ class Aligner:
                 intron_splits = gff_intron_split_map.get(orig_header)
                 if intron_splits:
                     gff_intron_culls[(gene_name, node_name, frame)] = intron_splits
+
+            # Sequences removed entirely by column cull (e.g. kicked for
+            # length) still have features in the GFF that must be deleted.
+            # Mark them with None so apply_gff_culls drops the feature.
+            for header in kicked_headers:
+                parts = _candidate_header_fields(header)
+                if len(parts) < 5:
+                    continue
+                node_field = parts[3]
+                gene_name = parts[0]
+                node_name = node_field.replace("NODE_", "")
+                frame = parts[4]
+                if not frame.lstrip("-").isdigit():
+                    continue
+                gff_culls[(gene_name, node_name, frame)] = None
 
         if temp_nt:
             del temp_nt
