@@ -41,6 +41,79 @@ def clean_bytes(bytes_like):
     return bytes_like.split(b"_")[0]
 
 
+def resolve_top_path(folder, gene_filename):
+    """Return the path to the top alignment file for a gene, or None if not found.
+
+    Args:
+    ----
+        folder (str): The run folder.
+        gene_filename (str): Gene filename from merge cluster CSV (e.g. 'HEX.aa' or 'HEX.aa.gz').
+    Returns:
+    -------
+        str | None: Path to the .aln file if it exists, else None.
+    """
+    base = gene_filename
+    if base.endswith(".gz"):
+        base = base.removesuffix(".gz")
+    if base.endswith(".aa"):
+        base = base.removesuffix(".aa") + ".aln"
+    elif base.endswith(".faa"):
+        base = base.removesuffix(".faa") + ".aln"
+
+    candidate = os.path.join(folder, "top", base)
+    if os.path.exists(candidate):
+        return candidate
+
+    if candidate.endswith(".gz"):
+        toggled = candidate.removesuffix(".gz")
+    else:
+        toggled = candidate + ".gz"
+
+    if os.path.exists(toggled):
+        return toggled
+
+    return None
+
+
+def read_top_refs(top_path):
+    """Read a FASTA alignment file and return degapped sequences.
+
+    Args:
+    ----
+        top_path (str): Path to the alignment file (plain or .gz).
+    Returns:
+    -------
+        list[tuple[str, str]]: List of (header, degapped_sequence) tuples.
+    """
+    if not top_path or not os.path.exists(top_path):
+        return []
+
+    func = igzip.open if top_path.endswith(".gz") else open
+    results = []
+    current_header = None
+    current_seq_parts = []
+
+    with func(top_path, "rt") as fp:
+        for line in fp:
+            line = line.rstrip("\n")
+            if line.startswith(">"):
+                if current_header is not None:
+                    seq = "".join(current_seq_parts).replace("-", "")
+                    if seq:
+                        results.append((current_header, seq))
+                current_header = line[1:]
+                current_seq_parts = []
+            elif line.strip():
+                current_seq_parts.append(line.strip())
+
+    if current_header is not None:
+        seq = "".join(current_seq_parts).replace("-", "")
+        if seq:
+            results.append((current_header, seq))
+
+    return results
+
+
 def group_balanced_mix(clusters, target=200):
     # Sort Largest -> Smallest ("big rocks first")
     """Group balanced mix.
@@ -123,6 +196,7 @@ def iterate(folder, args):
 
     with open(merge_cluster_expected) as csv:
         clusters = defaultdict(dict)
+        gene_name_to_filename = {}
         next(csv)
         for line in csv:
             fields = line.strip().split(",")
@@ -140,6 +214,7 @@ def iterate(folder, args):
                 rank = "silver"
 
             clusters[gene][nodes_in_cluster.encode()] = rank
+            gene_name_to_filename.setdefault(gene.split(".")[0], gene)
 
     out = defaultdict(list)
     seq_groups = defaultdict(list)
@@ -199,7 +274,7 @@ def iterate(folder, args):
                 top_path = os.path.join(folder, "top", gene.replace(".aa", ".aln"))
                 if not os.path.exists(top_path):
                     if top_path.endswith(".gz"):
-                        top_path = top_path.strip(".gz")
+                        top_path = top_path.removesuffix(".gz")
                     else:
                         top_path += ".gz"
 
@@ -285,11 +360,25 @@ def iterate(folder, args):
 
         for gene in clusters.keys():
             groups = group_balanced_mix(clusters[gene].values())
+            n_groups = len(groups)
+            base_gene = re.sub(r"(_group\d+)+$", "", gene)
+
+            # Load top-ref anchors and distribute round-robin across groups (gfm only)
+            top_refs_per_group = [[] for _ in range(n_groups)]
+            if args.gene_finding_mode != "normal":
+                gene_filename = gene_name_to_filename.get(base_gene)
+                if gene_filename:
+                    top_path = resolve_top_path(folder, gene_filename)
+                    top_refs = read_top_refs(top_path)
+                    for ref_idx, ref in enumerate(top_refs):
+                        top_refs_per_group[ref_idx % n_groups].append(ref)
+
             for i, group in enumerate(groups):
-                base_gene = re.sub(r"(_group\d+)+$", "", gene)
                 group_name = base_gene + f"_group{i}"
                 output_gene = os.path.join(aa_out, group_name + ".fa")
                 with open(output_gene, "w") as gene_fp:
+                    for ref_header, ref_seq in top_refs_per_group[i]:
+                        gene_fp.write(f">{ref_header}\n{ref_seq}\n")
                     for header in group:
                         seq, rank = out[header]
                         gene_fp.write(f">{header}\n{seq}\n")
