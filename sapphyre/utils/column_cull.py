@@ -555,7 +555,7 @@ def cull_columns(
     tail_max_data: int = 25,
     include_edge: bool = True,
     edge_ref_data_fraction: float = 0.5,
-    min_seq_len: int = 15,
+    min_seq_len: int = 10,
     gap_cull_threshold: float = 1.0,
     debug: int = 0,
     log_dir: str | None = None,
