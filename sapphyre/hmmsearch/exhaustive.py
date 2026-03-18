@@ -1,69 +1,58 @@
 """Genomic hmmsearch in exhaustive mode (full search space)."""
 
 from time import time
-import bisect
 import math
 import uuid
 import subprocess
 from functools import lru_cache
-from collections import defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
-from os import makedirs, path, remove, system
+from os import path, remove, system
 from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
 from msgspec import Struct, json
-from sapphyre_tools import bio_revcomp, translate
-from ..utils.common import trim_to_codon
-from ..utils.parsers import parse_fasta, write_fasta
+from sapphyre_tools import bio_revcomp
+from ..utils.parsers import parse_fasta
 from ..utils.core import printv, get_temp_dir
 from ..utils.common import get_node_to_seq, get_orthoset
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
-from .windows import _NodeSeqSource
 
 
-class Cluster(Struct):
-    """Container for clustered hits and their inferred direction."""
+def _write_all_nodes_fasta(out_path, seq_source):
+    """Write all nodes as nucleotide FASTA."""
+    with open(out_path, "wb") as fp:
+        for node, seq in seq_source.items():
+            if isinstance(seq, bytes):
+                seq = seq.decode()
+            fp.write(f">{node}\n{seq}\n".encode())
 
-    hits: list[Hit]
-    direction: str
-    sign: int
 
-
-def _build_all_nodes_aa(out_path, seq_source, table):
-    """Translate every node in seq_source across all 6 frames and write AA FASTA.
-
-    Args:
-    ----
-        out_path (str): Path to the output amino-acid FASTA file.
-        seq_source (_NodeSeqSource | dict): Mapping of node IDs to NT sequences.
-        table (int): NCBI translation table ID.
-    """
-    with open(out_path, "w") as out_fp:
-        for node, raw_seq in seq_source.items():
-            if isinstance(raw_seq, bytes):
-                raw_seq = raw_seq.decode()
-            # Forward frames 1, 2, 3
-            for shift_by in range(3):
-                frame = shift_by + 1
-                trimmed = trim_to_codon(raw_seq[shift_by:])
-                if trimmed:
-                    aa = translate(trimmed, table)
-                    out_fp.write(f">{node}|{frame}\n{aa}\n")
-            # Reverse frames -1, -2, -3
-            rev_seq = bio_revcomp(raw_seq)
-            for shift_by in range(3):
-                frame = -(shift_by + 1)
-                trimmed = trim_to_codon(rev_seq[shift_by:])
-                if trimmed:
-                    aa = translate(trimmed, table)
-                    out_fp.write(f">{node}|{frame}\n{aa}\n")
+def _build_all_nodes_aa(out_path, seq_source):
+    """Translate all nodes via fastatranslate and write 6-frame AA FASTA."""
+    with NamedTemporaryFile(
+        dir=get_temp_dir(), prefix="hmmsearch_nodes_", suffix=".fa"
+    ) as nt_tmp:
+        _write_all_nodes_fasta(nt_tmp.name, seq_source)
+        nt_tmp.flush()
+        with NamedTemporaryFile(
+            dir=get_temp_dir(), prefix="hmmsearch_nodes_", suffix=".aa"
+        ) as aa_tmp:
+            subprocess.run(["fastatranslate", nt_tmp.name], stdout=aa_tmp)
+            aa_tmp.flush()
+            with open(out_path, "wb") as out_fp:
+                for header, seq in parse_fasta(aa_tmp.name, True):
+                    frame = 1
+                    if "rev" in header:
+                        frame = -frame
+                    node = int(header.split(" ", 1)[0])
+                    frame = int(header[header.find("slate(") + 6]) * frame
+                    out_fp.write(f">{node}|{frame}\n{seq}\n".encode())
 
 
 def _get_nt_sequence(source_seqs, query):
-    """Return frame-shifted NT sequence for a query id."""
+    """Return the frame-shifted NT sequence for a query like '123|2'."""
     node_str, frame_str = query.split("|")
     node = int(node_str)
     frame = int(frame_str)
@@ -85,17 +74,21 @@ def _get_nt_sequence(source_seqs, query):
     return seq
 
 
+class Cluster(Struct):
+    """Container for clustered hits and their inferred direction."""
+
+    hits: list[Hit]
+    direction: str
+    sign: int
+
+
 def add_new_result(
     map_full_sequence,
     gene,
     query,
     results,
-    cluster_full,
-    cluster_queries,
-    source_clusters,
     nt_sequences,
     parents,
-    children,
     parents_done,
     passed_ids,
     output,
@@ -105,98 +98,21 @@ def add_new_result(
 ):
     """Convert HMM results into HmmHit records and append them to output.
 
-    Args:
-    ----
-        map_full_sequence (Any): Whether to emit full NT sequences instead of sliced hit windows.
-        gene (Any): Gene identifier.
-        query (Any): Query identifier from HMM output.
-        results (Any): Parsed hit rows for a single query.
-        cluster_full (Any): Value for cluster full.
-        cluster_queries (Any): Value for cluster queries.
-        source_clusters (Any): Value for source clusters.
-        nt_sequences (Any): Callable returning NT sequence by query id.
-        parents (Any): Mapping of query IDs to parent hit objects.
-        children (Any): Mapping of synthetic shifted-query IDs to parent hit objects.
-        parents_done (Any): Set tracking parent/frame pairs already emitted.
-        passed_ids (Any): Set of node IDs that produced at least one passing hit.
-        output (Any): Output collection populated by this function.
-        hmm_log (Any): Value for hmm log.
-        hmm_log_template (Any): Value for hmm log template.
-        debug (Any): Debug level.
-    Returns:
-    -------
-        None: None.
+    If the query matches a known diamond parent hit, the hit's original
+    gene/query attribution is preserved. Otherwise the exhaustive fallback
+    assigns the HMM gene name as the query key.
     """
     node, frame = query.split("|")
     id = int(node)
 
     # -------------------------
-    # Cluster-full handling
+    # Parent hit handling
     # -------------------------
-    if id in cluster_full:
-        if query in parents_done:
+    if query in parents:
+        hit = parents[query]
+        if f"{hit.node}|{hit.frame}" in parents_done:
             return
-
-        frame = int(frame)
-        query_sequence = nt_sequences(query)
-        if query_sequence is None:
-            return
-        for result in results:
-            start, end, score, hmm_start, hmm_end, evalue = result
-            start *= 3
-            end *= 3
-
-            sequence = query_sequence[start:end]
-
-            new_qstart = start
-            if frame < 0:
-                new_qstart -= 3 - abs(frame)
-            else:
-                new_qstart += frame
-
-            passed_ids.add(id)
-            parents_done.add(query)
-
-            cluster_range = source_clusters[id]
-            where_from = "Cluster Full"
-            cquery = cluster_queries[cluster_range]
-
-            new_hit = HmmHit(
-                node=id,
-                score=score,
-                frame=frame,
-                evalue=evalue,
-                qstart=new_qstart,
-                qend=new_qstart + len(sequence),
-                hmm_start=hmm_start,
-                hmm_end=hmm_end,
-                gene=gene,
-                query=cquery,
-                uid=uuid.uuid4().hex,
-                seq=sequence,
-            )
-            if debug:
-                hmm_log.append(
-                    hmm_log_template.format(
-                        new_hit.gene, new_hit.node, new_hit.frame, where_from
-                    )
-                )
-            output.append(new_hit)
-
-        return
-
-    # -------------------------
-    # Parents / children handling
-    # -------------------------
-    if query in parents or query in children:
-        if query in parents:
-            hit = parents[query]
-            if f"{hit.node}|{hit.frame}" in parents_done:
-                return
-            frame = hit.frame
-        else:
-            hit = children[query]
-            frame = int(query.split("|")[1])
+        frame = hit.frame
 
         query_sequence = nt_sequences(query)
         if query_sequence is None:
@@ -207,7 +123,6 @@ def add_new_result(
             end *= 3
 
             if map_full_sequence:
-                # Use full sequence for frame/coordinate remap when requested.
                 sequence = query_sequence
                 if len(sequence) % 3 != 0:
                     sequence += "N" * (3 - len(sequence) % 3)
@@ -240,14 +155,12 @@ def add_new_result(
             )
             output.append(new_hit)
 
-        # IMPORTANT: do not fall through into exhaustive fallback
         return
 
     # -------------------------
     # Exhaustive fallback
     # -------------------------
-    # query not in parents/children/cluster_full, but hmmsearch returned it.
-    # We still need to record it. Reporter requires query to be a string.
+    # Query not in parents, but hmmsearch returned it.
     try:
         node, frame = query.split("|")
         id = int(node)
@@ -264,7 +177,6 @@ def add_new_result(
         end *= 3
 
         if map_full_sequence:
-            # Preserve full sequence for mapping when requested.
             sequence = query_sequence
             if len(sequence) % 3 != 0:
                 sequence += "N" * (3 - len(sequence) % 3)
@@ -281,7 +193,6 @@ def add_new_result(
         passed_ids.add(id)
         parents_done.add(query)
 
-        # Use the HMM gene name as the query key (must be str, never None)
         new_hit = HmmHit(
             node=id,
             score=score,
@@ -312,29 +223,8 @@ class Hmmsearch:
         evalue_threshold,
         cluster_max_distance,
         force,
-        table,
-        translated_fasta_path,
+        translated_fasta_path=None,
     ):
-        """Initialize a search runner with configuration and dependencies.
-
-        Args:
-        ----
-            source_seqs (Any): Value for source seqs.
-            map_full_sequence (Any): Whether to emit full NT sequences instead of sliced hit windows.
-            hmm_output_folder (Any): Directory containing hmm output.
-            aln_ref_location (Any): Value for aln ref location.
-            overwrite (Any): Whether to overwrite existing outputs.
-            debug (Any): Debug level.
-            verbose (Any): Verbosity level.
-            evalue_threshold (Any): Threshold used for evalue threshold.
-            cluster_max_distance (Any): Value for cluster max distance.
-            force (Any): Whether to force rerun even when cached output exists.
-            table (int): NCBI translation table ID.
-            translated_fasta_path (str): Path to the pre-translated all-nodes AA FASTA.
-        Returns:
-        -------
-            None: None.
-        """
         self.source_seqs = source_seqs
         self.map_full_sequence = map_full_sequence
         self.hmm_output_folder = hmm_output_folder
@@ -345,21 +235,12 @@ class Hmmsearch:
         self.evalue_threshold = evalue_threshold
         self.cluster_max_distance = cluster_max_distance
         self.force = force
-        self.table = table
         self.job_queue = None
         self.results_queue = None
         self.translated_fasta_path = translated_fasta_path
 
     def search_jobs(self, index):
-        """Worker loop for multiprocessing to consume jobs and emit results.
-
-        Args:
-        ----
-            index (Any): Worker index used for tracking progress.
-        Returns:
-        -------
-            Any: Tuple containing computed output values.
-        """
+        """Worker loop for multiprocessing to consume jobs and emit results."""
         start = time()
         while True:
             queue_entry = self.job_queue.get()
@@ -374,17 +255,8 @@ class Hmmsearch:
     def search(self, gene, raw_hits):
         """Run hmmsearch for one gene against ALL translated nodes.
 
-        This is the exhaustive path: every node in the database is searched
-        for every gene.  The pre-built all-nodes AA FASTA is passed directly
-        to hmmsearch so nothing can be missed.
-
-        Args:
-        ----
-            gene (Any): Gene identifier.
-            raw_hits (Any): Serialized DIAMOND hit payload for one gene.
-        Returns:
-        -------
-            Any: Tuple containing computed output values.
+        The pre-built all-nodes AA FASTA is passed directly to hmmsearch,
+        so every node in the database is searched exhaustively.
         """
         diamond_hits = json.decode(raw_hits, type=list[Hit])
         printv(f"Processing: {gene}", self.verbose, 2)
@@ -394,20 +266,13 @@ class Hmmsearch:
         def nt_sequences(query):
             return _get_nt_sequence(self.source_seqs, query)
 
+        # Register diamond hits as parents so their gene/query attribution
+        # is preserved when hmmsearch rediscovers them.
         parents = {}
-        cluster_full = {}
-        cluster_queries = {}
-        source_clusters = {}
-        children = {}
         query_template = "{}|{}"
-        fallback = {}
-
-        # Register diamond hits as parents
         for hit in diamond_hits:
             query = query_template.format(hit.node, hit.frame)
             parents[query] = hit
-            if hit.node not in fallback:
-                fallback[hit.node] = hit
 
         aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa")
         if not path.exists(aln_file):
@@ -426,7 +291,6 @@ class Hmmsearch:
         ):
             queries = get_results(this_hmm_output)
 
-        # --- Exhaustive: search ALL nodes ---
         aligned_input_path = None
         if queries is None:
             aligned_input_path = self.translated_fasta_path
@@ -469,12 +333,8 @@ class Hmmsearch:
                 gene,
                 query,
                 results,
-                cluster_full,
-                cluster_queries,
-                source_clusters,
                 nt_sequences,
                 parents,
-                children,
                 parents_done,
                 passed_ids,
                 output,
@@ -484,7 +344,6 @@ class Hmmsearch:
             )
 
         diamond_kicks = []
-        sorted_passed_ids = sorted(passed_ids)
         for hit in diamond_hits:
             if not query_template.format(hit.node, hit.frame) in parents_done:
                 # Rescue diamond hits when nearby HMM hits suggest a valid region.
@@ -500,22 +359,19 @@ class Hmmsearch:
                         has_neighbour = True
                         neighbour = "Exonfinder"
                     else:
-                        pos = bisect.bisect_left(sorted_passed_ids, this_id - self.cluster_max_distance)
-                        if pos < len(sorted_passed_ids) and sorted_passed_ids[pos] <= this_id + self.cluster_max_distance:
-                            neighbour = str(sorted_passed_ids[pos])
-                            has_neighbour = True
+                        for id in passed_ids:
+                            if abs(this_id - id) <= self.cluster_max_distance:
+                                neighbour = str(id)
+                                has_neighbour = True
+                                break
 
                     if has_neighbour:
                         printv(f"Rescued {hit.node}", self.verbose, 2)
 
-                        seq = self.source_seqs[hit.node]
-                        if isinstance(seq, bytes):
-                            seq = seq.decode()
-
                         if hit.frame < 0:
                             new_start = hit.qend
                             # -1 for len inclusive and -1 for 0 based
-                            new_start = len(seq) - 2 - new_start
+                            new_start = len(self.source_seqs[hit.node]) - 2 - new_start
                             new_end = new_start + len(hit.seq)
                         else:
                             new_start = hit.qstart
@@ -562,15 +418,7 @@ class Hmmsearch:
 
 
 def main(args):
-    """Entry point for HMM-based hit refinement and clustering.
-
-    Args:
-    ----
-        args (Any): Parsed command-line arguments.
-    Returns:
-    -------
-        bool: True when the operation succeeds or condition is met; otherwise False.
-    """
+    """Entry point for HMM-based hit refinement and clustering."""
     input_folder = args.INPUT
 
     printv(f"Processing {input_folder}", args.verbose, 1)
@@ -598,19 +446,7 @@ def main(args):
         path.join(input_folder, "rocksdb", "sequences", "nt"), read_only=True
     )
     map_full_sequence = args.map_full_sequence
-
-    # Load original_coords first -- needed for coordinate assignment
-    original_coords = {}
-    raw_data = seq_db.get("getall:original_coords")
-    if raw_data:
-        original_coords = json.decode(
-            raw_data, type=dict[str, tuple[str, int, int, int, int]]
-        )
-
-    # Load filtered sequence dict for backward compat with existing databases.
-    # New databases (after prepare re-run) store per-node keys in RocksDB directly.
-    fallback_seqs = get_node_to_seq(seq_db)
-    seq_source = _NodeSeqSource(seq_db, fallback_seqs)
+    seq_source = get_node_to_seq(seq_db)
 
     hmm_output_folder = path.join(input_folder, "hmmsearch")
 
@@ -618,7 +454,7 @@ def main(args):
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):
         rmtree(hmm_output_folder, ignore_errors=True)
     if not path.exists(hmm_output_folder):
-        makedirs(hmm_output_folder, exist_ok=True)
+        system(f"mkdir {hmm_output_folder}")
 
     aln_ref_location = path.join(input_folder, "top")
     if not path.exists(aln_ref_location):
@@ -631,8 +467,6 @@ def main(args):
     if aln_ref_location is None:
         printv("ERROR: Could not find alignment reference", args.verbose, 0)
         return False
-
-    # --- Exhaustive: translate ALL nodes once, reuse for every gene ---
     aa_tmp = NamedTemporaryFile(
         dir=get_temp_dir(),
         prefix="hmmsearch_all_nodes_",
@@ -642,8 +476,7 @@ def main(args):
     aa_tmp_path = aa_tmp.name
     aa_tmp.close()
     try:
-        printv("Translating all nodes (exhaustive)", args.verbose, 1)
-        _build_all_nodes_aa(aa_tmp_path, fallback_seqs, args.table)
+        _build_all_nodes_aa(aa_tmp_path, seq_source)
 
         hmmsearch_wrapper = Hmmsearch(
             seq_source,
@@ -656,7 +489,6 @@ def main(args):
             args.evalue_threshold,
             args.cluster_max_distance,
             args.force_rescue,
-            args.table,
             translated_fasta_path=aa_tmp_path,
         )
 
@@ -666,18 +498,22 @@ def main(args):
             for gene, transcripts in transcripts_mapped_to:
                 all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
         else:
-            # Keep one in-process seq_source dict shared across workers.
-            # Threaded fanout avoids process-level duplication of sequence memory.
             with ThreadPool(args.processes) as p:
                 all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to)
     finally:
         if path.exists(aa_tmp_path):
             remove(aa_tmp_path)
-
     klog = ["Gene,Node,Frame"]
     kick_log = ["Gene,Node,Frame"]
     gene_based_results = {gene: [] for gene in diamond_genes}
     printv("Assigning genomic coords to hits", args.verbose, 1)
+    original_coords = {}
+    raw_data = seq_db.get("getall:original_coords")
+
+    if raw_data:
+        original_coords = json.decode(
+            raw_data, type=dict[str, tuple[str, int, int, int, int]]
+        )
 
     for gene, hits, klogs, dkicks in all_hits:
         if not gene:
