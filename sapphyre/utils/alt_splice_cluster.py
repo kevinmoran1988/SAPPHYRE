@@ -1008,7 +1008,16 @@ def cluster_ids(
                 # failed record (a module from the next gene copy) means
                 # the scaffold region cannot extend any further.  Break
                 # instead of deferring.
-                if found_main_scaffold:
+                #
+                # Exception: if the candidate itself has high reference
+                # coverage it is likely an alt-splice scaffold for the
+                # same gene, not the start of the next copy.  Defer it
+                # so replay can build a sub-cluster for it.
+                rec_ref_coverage = (
+                    len(rec.seq_data_coords.intersection(ref_coords))
+                    / median_ref_length
+                )
+                if found_main_scaffold and rec_ref_coverage < req_seq_coverage:
                     failed_due_to_coverage = False
                 else:
                     # The candidate overlaps too much with the current cluster
