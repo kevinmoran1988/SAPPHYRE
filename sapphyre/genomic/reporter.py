@@ -635,18 +635,46 @@ def filter_multi_overlaps(
     hits: list[Hit],
     minimum_bp_overlap: int = 1,
     debug_log: list[str] | None = None,
+    _gene_brute_force_limit: int = 20,
 ) -> list[Hit]:
     """Filter overlaps across genes on the same parent/strand/base node.
+
+    For each group of hits sharing the same parent, strand, and base
+    node, find the combination of genes whose hits yield the highest
+    total score without any cross-gene genomic overlaps.  Hits belonging
+    to unselected genes are dropped; all hits of selected genes are kept.
+
+    When the number of distinct genes in a group is small (<= the brute-
+    force limit, default 20), the optimal solution is found by exhaustive
+    enumeration.  For larger groups a greedy fallback is used.
 
     Args:
     ----
         hits (list[Hit]): Candidate hits to filter.
         minimum_bp_overlap (int): Minimum overlap for comparison.
         debug_log (list[str] | None): Optional debug log sink.
+        _gene_brute_force_limit (int): Max genes per group for exact
+            enumeration; above this threshold a greedy fallback is used.
     Returns:
         list[Hit]: Filtered hits.
     """
-    # For a given parent/strand/node, keep only the best hit among overlapping genes.
+
+    def _overlaps(a, b) -> bool:
+        return get_overlap(
+            a.chomp_start, a.chomp_end,
+            b.chomp_start, b.chomp_end,
+            minimum_bp_overlap,
+        ) is not None
+
+    def _genes_conflict(hits_a: list, hits_b: list) -> bool:
+        """Return True if any hit in *hits_a* overlaps any hit in *hits_b*."""
+        for ha in hits_a:
+            for hb in hits_b:
+                if _overlaps(ha, hb):
+                    return True
+        return False
+
+    # ---- group by parent / strand / base-node ----
     grouped = defaultdict(list)
     passthrough = []
     for hit in hits:
@@ -659,52 +687,91 @@ def filter_multi_overlaps(
         grouped[(hit.parent, hit.strand, base_node)].append(hit)
 
     survivors = []
-    for group_hits in grouped.values():
-        group_hits.sort(key=hit_stable_sort_key)
-        kicked = set()
-        for i in range(len(group_hits) - 1):
-            if i in kicked:
-                continue
-            hit_a = group_hits[i]
-            for j in range(i + 1, len(group_hits)):
-                if j in kicked:
-                    continue
-                hit_b = group_hits[j]
-                if hit_a.gene == hit_b.gene:
-                    continue
-                overlap = get_overlap(
-                    hit_a.chomp_start,
-                    hit_a.chomp_end,
-                    hit_b.chomp_start,
-                    hit_b.chomp_end,
-                    minimum_bp_overlap,
-                )
-                if overlap is None:
-                    if hit_b.chomp_start > hit_a.chomp_end:
+    for group_key, group_hits in grouped.items():
+        # Collect per-gene hit lists and total scores.
+        by_gene: dict[str, list] = defaultdict(list)
+        for hit in group_hits:
+            by_gene[hit.gene].append(hit)
+
+        genes = sorted(by_gene.keys())
+        n_genes = len(genes)
+
+        # Trivial: one gene or zero -- keep everything.
+        if n_genes <= 1:
+            survivors.extend(group_hits)
+            continue
+
+        gene_scores = {g: sum(h.score for h in by_gene[g]) for g in genes}
+
+        # Pre-compute pairwise conflict matrix.
+        conflict_pairs: set[tuple[int, int]] = set()
+        for i in range(n_genes):
+            for j in range(i + 1, n_genes):
+                if _genes_conflict(by_gene[genes[i]], by_gene[genes[j]]):
+                    conflict_pairs.add((i, j))
+
+        # No conflicts at all -- keep everything.
+        if not conflict_pairs:
+            survivors.extend(group_hits)
+            continue
+
+        # Build adjacency sets for fast conflict lookup.
+        adj: dict[int, set[int]] = defaultdict(set)
+        for i, j in conflict_pairs:
+            adj[i].add(j)
+            adj[j].add(i)
+
+        selected_gene_indices: set[int]
+
+        if n_genes <= _gene_brute_force_limit:
+            # --- exact enumeration ---
+            best_score = -1.0
+            best_mask = 0
+            for mask in range(1, 1 << n_genes):
+                subset = [i for i in range(n_genes) if mask & (1 << i)]
+                # Quick feasibility check.
+                feasible = True
+                for idx_pos, gi in enumerate(subset):
+                    for gj in subset[idx_pos + 1 :]:
+                        if gj in adj[gi]:
+                            feasible = False
+                            break
+                    if not feasible:
                         break
+                if not feasible:
                     continue
-                overlap_bp = max(overlap[1] - overlap[0], 0)
-                score_diff = abs((hit_a.score or 0) - (hit_b.score or 0))
-                best = max((hit_a, hit_b), key=hit_quality_tiebreak_key)
-                if best is hit_a:
-                    kicked.add(j)
-                    if debug_log is not None:
-                        debug_log.append(
-                            f"multi_overlap_kick\toverlap_bp={overlap_bp}\tscore_diff={score_diff}\t"
-                            f"keep={hit_a.node}|{hit_a.gene}|{hit_a.parent}|{hit_a.chomp_start}-{hit_a.chomp_end}|{hit_a.score}|{hit_a.evalue}\t"
-                            f"drop={hit_b.node}|{hit_b.gene}|{hit_b.parent}|{hit_b.chomp_start}-{hit_b.chomp_end}|{hit_b.score}|{hit_b.evalue}"
-                        )
-                else:
-                    dropped_hit = hit_a
-                    kicked.add(i)
-                    hit_a = hit_b
-                    if debug_log is not None:
-                        debug_log.append(
-                            f"multi_overlap_kick\toverlap_bp={overlap_bp}\tscore_diff={score_diff}\t"
-                            f"keep={hit_b.node}|{hit_b.gene}|{hit_b.parent}|{hit_b.chomp_start}-{hit_b.chomp_end}|{hit_b.score}|{hit_b.evalue}\t"
-                            f"drop={dropped_hit.node}|{dropped_hit.gene}|{dropped_hit.parent}|{dropped_hit.chomp_start}-{dropped_hit.chomp_end}|{dropped_hit.score}|{dropped_hit.evalue}"
-                        )
-        survivors.extend([hit for i, hit in enumerate(group_hits) if i not in kicked])
+                total = sum(gene_scores[genes[i]] for i in subset)
+                if total > best_score:
+                    best_score = total
+                    best_mask = mask
+            selected_gene_indices = {
+                i for i in range(n_genes) if best_mask & (1 << i)
+            }
+        else:
+            # --- greedy fallback (score-descending, accept if no conflict) ---
+            order = sorted(
+                range(n_genes), key=lambda i: -gene_scores[genes[i]]
+            )
+            selected_gene_indices = set()
+            for i in order:
+                if not (adj[i] & selected_gene_indices):
+                    selected_gene_indices.add(i)
+
+        selected_genes = {genes[i] for i in selected_gene_indices}
+        dropped_genes = set(genes) - selected_genes
+
+        for hit in group_hits:
+            if hit.gene in selected_genes:
+                survivors.append(hit)
+            elif debug_log is not None:
+                best_sel = max(selected_genes, key=lambda g: gene_scores[g])
+                debug_log.append(
+                    f"multi_overlap_drop\t"
+                    f"drop={hit.node}|{hit.gene}|{hit.parent}|"
+                    f"{hit.chomp_start}-{hit.chomp_end}|{hit.score}|{hit.evalue}\t"
+                    f"selected_gene={best_sel}|score={gene_scores[best_sel]:.1f}"
+                )
+
     survivors.extend(passthrough)
     return survivors
 
@@ -1537,14 +1604,6 @@ class Reporter:
         this_hits = check_minimum_bp(this_hits, self.minimum_bp)
         log_count_change(change_log, gene, "min_bp initial", before, len(this_hits))
 
-        # Ensure per-gene node uniqueness prior to merging.
-        before_nodes = {id(hit): hit.node for hit in this_hits}
-        this_hits = make_hits_unique(this_hits, header_template, self.taxa_id)
-        renamed = sum(1 for hit in this_hits if before_nodes.get(id(hit)) != hit.node)
-        if renamed:
-            change_log.append(f"{gene}: make_hits_unique renamed {renamed} nodes")
-        before_merge_count = len(this_hits)
-
         before_lengths = {id(hit): len(hit.seq) for hit in this_hits}
         repeats_removed = []
         this_hits, repeats_removed = detect_repeat_nucleotides(
@@ -1569,6 +1628,17 @@ class Reporter:
         log_count_change(
             change_log, gene, "min_bp after repeats", before, len(this_hits)
         )
+
+        # Ensure per-gene node uniqueness prior to merging.
+        # Runs after all filtering so that removed hits do not leave
+        # orphaned suffix gaps (e.g. bare "129561" consumed by a hit
+        # that is later filtered, leaving only "129561_1" and "129561_2").
+        before_nodes = {id(hit): hit.node for hit in this_hits}
+        this_hits = make_hits_unique(this_hits, header_template, self.taxa_id)
+        renamed = sum(1 for hit in this_hits if before_nodes.get(id(hit)) != hit.node)
+        if renamed:
+            change_log.append(f"{gene}: make_hits_unique renamed {renamed} nodes")
+        before_merge_count = len(this_hits)
 
         before = len(this_hits)
         this_hits, merge_log = merge_hits(this_hits)
