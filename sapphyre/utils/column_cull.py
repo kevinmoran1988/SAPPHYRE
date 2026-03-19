@@ -141,6 +141,16 @@ def _mask_retained_introns(
                 continue
             if "*" not in block_residues:
                 continue
+            # A real retained intron should look like an insertion:
+            # the candidate's residues should mostly sit at ref-gap
+            # columns.  If most residues align against ref data the
+            # block is more likely a pseudogene with in-frame stops.
+            ref_gap_residues = sum(
+                1 for i in range(bs, be) if seq[i] != "-" and ref_gap_col[i]
+            )
+            total_block_residues = sum(1 for i in range(bs, be) if seq[i] != "-")
+            if total_block_residues > 0 and ref_gap_residues / total_block_residues < 0.5:
+                continue
             # This block looks like a retained intron. Mask it.
             cols_to_mask.update(range(bs, be))
             if debug >= 1:
@@ -802,7 +812,12 @@ def cull_columns(
             nt_trim_map[header] = drops
 
         orig_seq = orig_seq_map.get(header, seq)
-        trims = _count_edge_residue_trims_from_removed(orig_seq, removed_original)
+        # Exclude intron-masked columns from the edge trim count.
+        # Intron regions are handled separately by apply_gff_culls via
+        # gff_intron_map; including them here would inflate the edge
+        # trim and cause a coordinate double-subtraction.
+        edge_removed = removed_original - (intron_cols or set())
+        trims = _count_edge_residue_trims_from_removed(orig_seq, edge_removed)
         if trims is not None and (trims[0] or trims[1]):
             gff_trim_map[header] = trims
 

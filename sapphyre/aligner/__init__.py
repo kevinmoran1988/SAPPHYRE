@@ -360,6 +360,12 @@ class Aligner:
                         if frame_val < 0:
                             emit_order = emit_order[::-1]
 
+                        # If only one exon survived the drops, don't split;
+                        # use the original header to stay consistent with the
+                        # unsplit GFF entry.
+                        non_empty_count = sum(1 for ei in range(n_exons) if exon_aa_chars[ei])
+                        use_split_headers = non_empty_count > 1
+
                         label = 0
                         for ei in emit_order:
                             if not exon_aa_chars[ei]:
@@ -372,7 +378,10 @@ class Aligner:
                                     exon_seq_chars.append("-")
                                 else:
                                     exon_seq_chars.append(ch)
-                            exon_header = _make_exon_header(header, label)
+                            if use_split_headers:
+                                exon_header = _make_exon_header(header, label)
+                            else:
+                                exon_header = header
                             split_final.append((exon_header, "".join(exon_seq_chars)))
 
                     final_records = split_final
@@ -417,12 +426,18 @@ class Aligner:
                         if nt_frame_val < 0:
                             nt_emit_order = nt_emit_order[::-1]
 
+                        nt_non_empty = sum(1 for ei in range(n_exons) if exon_codons[ei])
+                        nt_use_split = nt_non_empty > 1
+
                         nt_label = 0
                         for ei in nt_emit_order:
                             if not exon_codons[ei]:
                                 continue
                             nt_label += 1
-                            exon_header = _make_exon_header(orig_header, nt_label)
+                            if nt_use_split:
+                                exon_header = _make_exon_header(orig_header, nt_label)
+                            else:
+                                exon_header = orig_header
                             split_nt.append((exon_header, "".join(exon_codons[ei])))
 
                     adjusted_nt = split_nt
