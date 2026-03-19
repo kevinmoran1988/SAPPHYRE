@@ -510,7 +510,8 @@ def _replay_deferred(
     forced_pairs,
     wall_positions,
     primary_module_coords=None,
-    debug_gene="Bitter4.aa.fa.gz",
+    known_records=None,
+    debug_gene=None,
 ):
     """Replay directional clustering for each deferred record.
 
@@ -629,12 +630,6 @@ def _replay_deferred(
                 fail_coverage = False
 
                 if rec.strand == replay_rec.strand and not forced_pair_match:
-                    cluster_distance = get_min_distance(replay_indices, rec.ids)
-
-                    if cluster_distance > max_id_distance:
-                        if _dbg:
-                            _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} ID_DIST={cluster_distance} > {max_id_distance} BREAK")
-                        break
 
                     fail_coverage = _check_coverage_fail(
                         rec, replay_coords, replay_cluster,
@@ -653,36 +648,61 @@ def _replay_deferred(
                             _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} DIR_FAIL anchor={replay_rec.node} dir={replay_direction}")
                     else:
                         # Coverage fail: the candidate overlaps the
-                        # replay cluster too much.  If scaffolds have
-                        # been found in THIS pass, a coverage-failed
-                        # record means we've hit a module from the
-                        # next gene copy on this side.  Break this
-                        # pass (contiguity constraint).
+                        # replay cluster too much.
+
+                        # If scaffolds have been found in THIS pass,
+                        # a coverage-failed record means we've hit a
+                        # module from the next gene copy.  Break
+                        # (contiguity constraint).
                         if pass_found_scaffold:
                             if _dbg:
                                 _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} COV_FAIL+SCAFFOLD BREAK")
                             break
 
-                        # Bridge IDs so records beyond this one
-                        # remain reachable.
-                        replay_indices.update(rec.ids)
+                        # A coverage-failed record can be skipped if:
+                        # (a) it is a parent cluster member (the module
+                        #     being substituted or a scaffold already
+                        #     claimed), OR
+                        # (b) it has high mutual overlap with the
+                        #     replay cluster (a fellow alternative
+                        #     module covering the same protein region).
+                        # Records that fail both checks are from
+                        # different genes and block the scan.
+                        is_known = known_records and id(rec) in known_records
+                        if not is_known:
+                            cluster_ov = rec.seq_data_coords.intersection(
+                                replay_coords
+                            )
+                            ov_vs_rec = len(cluster_ov) / max(1, len(rec.seq_data_coords))
+                            ov_vs_cluster = len(cluster_ov) / max(1, len(replay_coords))
+                            is_mutual = (
+                                ov_vs_rec >= max_candidate_overlap
+                                and ov_vs_cluster >= max_candidate_overlap
+                            )
+                            if not is_mutual:
+                                if _dbg:
+                                    _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} COV_FAIL FOREIGN ov_rec={ov_vs_rec:.3f} ov_clus={ov_vs_cluster:.3f} BREAK")
+                                break
+                        if _dbg:
+                            tag = "KNOWN" if is_known else "MUTUAL"
+                            _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} COV_FAIL SKIP ({tag})")
 
                         # Pseudogene guard: if the accumulated
                         # replay cluster is much smaller than the
-                        # bridged record, the seed is likely
+                        # coverage-failed record, the seed is likely
                         # pseudogenic.
                         if seed_is_module:
                             cluster_len = len(replay_coords)
-                            bridged_len = len(rec.seq_data_coords)
+                            failed_len = len(rec.seq_data_coords)
                             if (
-                                bridged_len > cluster_len
-                                and cluster_len / bridged_len < fragment_ratio
+                                failed_len > cluster_len
+                                and cluster_len / failed_len < fragment_ratio
                             ):
                                 if _dbg:
-                                    _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} COV_FAIL PSEUDO_GUARD cluster={cluster_len} bridged={bridged_len} ratio={cluster_len/bridged_len:.3f} BREAK")
+                                    _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} COV_FAIL PSEUDO_GUARD cluster={cluster_len} failed={failed_len} ratio={cluster_len/failed_len:.3f} BREAK")
                                 break
                         if _dbg:
-                            _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} COV_FAIL BRIDGED")
+                            _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} COV_FAIL SKIP")
 
                 if forced_pair_match:
                     passed = True
@@ -774,7 +794,7 @@ def cluster_ids(
     min_new_coverage=0.03,
     fragment_ratio=0.90,
     wall_positions=None,
-    debug_gene="Bitter4.aa.fa.gz",
+    debug_gene=None,
 ):
     """Cluster exon fragments into gene models with alt-splice awareness.
 
@@ -865,8 +885,7 @@ def cluster_ids(
     csv_data = [] if output_csv else None
     cluster_index = 0
     _dbg = debug_gene is not None and gene == debug_gene
-    if debug_gene is not None and not _dbg:
-        _dbg_print(f"DBG alt_splice gene={gene!r} (not matching debug_gene={debug_gene!r})")
+
 
     for strand_ids in (negative_ids, positive_ids):
         if _dbg and strand_ids:
@@ -886,13 +905,13 @@ def cluster_ids(
                 current_indices = set(rec.ids)
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
-                seed_ref_coverage = (
-                    len(rec.seq_data_coords.intersection(ref_coords))
-                    / median_ref_length
-                )
-                found_main_scaffold = seed_ref_coverage >= req_seq_coverage
+                found_main_scaffold = False
                 if _dbg:
-                    _dbg_print(f"DBG [{gene}] SEED [{strand_i}] node={rec.node} seedcov={seed_ref_coverage:.3f} scaffold={found_main_scaffold}")
+                    seed_ref_coverage = (
+                        len(rec.seq_data_coords.intersection(ref_coords))
+                        / median_ref_length
+                    )
+                    _dbg_print(f"DBG [{gene}] SEED [{strand_i}] node={rec.node} seedcov={seed_ref_coverage:.3f}")
                 continue
 
             passed = False
@@ -926,11 +945,7 @@ def cluster_ids(
                 current_indices = set(rec.ids)
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
-                seed_ref_coverage = (
-                    len(rec.seq_data_coords.intersection(ref_coords))
-                    / median_ref_length
-                )
-                found_main_scaffold = seed_ref_coverage >= req_seq_coverage
+                found_main_scaffold = False
                 continue
             # ---- end wall enforcement ----
 
@@ -999,12 +1014,38 @@ def cluster_ids(
                     len(rec.seq_data_coords.intersection(ref_coords))
                     / median_ref_length
                 )
-                if found_main_scaffold and rec_ref_coverage < req_seq_coverage:
-                    # Convert to a hard break (fall through to the
-                    # cluster-break block below).
-                    failed_due_to_coverage = False
-                    if _dbg:
-                        _dbg_print(f"DBG [{gene}] [{strand_i}] node={rec.node} COV_FAIL->HARD_BREAK refcov={rec_ref_coverage:.3f}")
+                cluster_ref_coverage = (
+                    len(cluster_coords.intersection(ref_coords))
+                    / median_ref_length
+                )
+                if cluster_ref_coverage >= req_seq_coverage:
+                    # The cluster already has good coverage.  A
+                    # coverage-failed record is likely a duplicate
+                    # gene, unless it's an immediate alt-splice of
+                    # the last cluster member.
+                    last_ov = rec.seq_data_coords.intersection(
+                        current_rec.seq_data_coords
+                    )
+                    ov_vs_last = len(last_ov) / max(1, len(current_rec.seq_data_coords))
+                    if ov_vs_last >= max_candidate_overlap:
+                        # Check if excess columns overlap scaffolds
+                        excess_cols = rec.seq_data_coords - current_rec.seq_data_coords
+                        scaffold_coords = cluster_coords - current_rec.seq_data_coords
+                        excess_in_scaffold = excess_cols.intersection(scaffold_coords)
+                        excess_scaffold_frac = len(excess_in_scaffold) / max(1, len(excess_cols)) if excess_cols else 0.0
+                        if excess_scaffold_frac < max_candidate_overlap:
+                            deferred.append((strand_i, rec))
+                            current_indices.update(rec.ids)
+                            if _dbg:
+                                _dbg_print(f"DBG [{gene}] [{strand_i}] node={rec.node} COV_FAIL->MODULE_DEFER ov_last={ov_vs_last:.3f} excess_scaff={excess_scaffold_frac:.3f} last={current_rec.node}")
+                        else:
+                            failed_due_to_coverage = False
+                            if _dbg:
+                                _dbg_print(f"DBG [{gene}] [{strand_i}] node={rec.node} COV_FAIL->HARD_BREAK ov_last={ov_vs_last:.3f} excess_scaff={excess_scaffold_frac:.3f}")
+                    else:
+                        failed_due_to_coverage = False
+                        if _dbg:
+                            _dbg_print(f"DBG [{gene}] [{strand_i}] node={rec.node} COV_FAIL->HARD_BREAK ov_last={ov_vs_last:.3f} clus_cov={cluster_ref_coverage:.3f}")
                 else:
                     if _dbg:
                         _dbg_print(f"DBG [{gene}] [{strand_i}] node={rec.node} DEFERRED scaffold={found_main_scaffold} refcov={rec_ref_coverage:.3f}")
@@ -1050,11 +1091,7 @@ def cluster_ids(
                 current_indices = set(rec.ids)
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
-                seed_ref_coverage = (
-                    len(rec.seq_data_coords.intersection(ref_coords))
-                    / median_ref_length
-                )
-                found_main_scaffold = seed_ref_coverage >= req_seq_coverage
+                found_main_scaffold = False
 
         # End of strand: finalize remaining cluster.
         if current_cluster:
@@ -1108,7 +1145,7 @@ def _finalize_and_replay(
     max_id_distance, max_gap, max_candidate_overlap,
     min_new_fraction, min_new_coverage, fragment_ratio,
     forced_pairs, wall_positions,
-    debug_gene="Bitter4.aa.fa.gz",
+    debug_gene=None,
 ):
     """Finalize the parent cluster, then replay its deferred records."""
     parent_cluster_index = None
@@ -1138,6 +1175,10 @@ def _finalize_and_replay(
         largest = max(all_recs, key=lambda r: len(r.seq_data_coords))
         primary_module_coords = set(largest.seq_data_coords)
 
+        # Build the set of records from this gene group (parent
+        # cluster members + deferred alternatives).
+        known_records = set(id(r) for r in all_recs)
+
         if _dbg:
             _dbg_print(f"DBG [{gene}] FINALIZE_AND_REPLAY parent_members={[r.node for r in current_cluster]} deferred={[r.node for _,r in deferred]}")
             _dbg_print(f"  largest={largest.node} ({len(largest.seq_data_coords)} cols) primary_module range=({min(primary_module_coords)},{max(primary_module_coords)})")
@@ -1164,6 +1205,7 @@ def _finalize_and_replay(
             forced_pairs,
             wall_positions,
             primary_module_coords=primary_module_coords,
+            known_records=known_records,
             debug_gene=debug_gene,
         )
 
