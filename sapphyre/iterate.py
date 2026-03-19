@@ -52,13 +52,7 @@ def resolve_top_path(folder, gene_filename):
     -------
         str | None: Path to the .aln file if it exists, else None.
     """
-    base = gene_filename
-    if base.endswith(".gz"):
-        base = base.removesuffix(".gz")
-    if base.endswith(".aa"):
-        base = base.removesuffix(".aa") + ".aln"
-    elif base.endswith(".faa"):
-        base = base.removesuffix(".faa") + ".aln"
+    base = gene_filename.replace(".aa", ".aln").replace(".faa", ".aln")
 
     candidate = os.path.join(folder, "top", base)
     if os.path.exists(candidate):
@@ -271,7 +265,7 @@ def iterate(folder, args):
                         )
 
             if this_seqs:
-                top_path = os.path.join(folder, "top", gene.replace(".aa", ".aln"))
+                top_path = os.path.join(folder, "top", gene.replace(".aa", ".aln").replace(".faa", ".aln"))
                 if not os.path.exists(top_path):
                     if top_path.endswith(".gz"):
                         top_path = top_path.removesuffix(".gz")
@@ -379,10 +373,11 @@ def iterate(folder, args):
                 with open(output_gene, "w") as gene_fp:
                     for ref_header, ref_seq in top_refs_per_group[i]:
                         gene_fp.write(f">{ref_header}\n{ref_seq}\n")
+                        seq_groups[group_name].append((ref_header, ref_seq, "gold", True))
                     for header in group:
                         seq, rank = out[header]
                         gene_fp.write(f">{header}\n{seq}\n")
-                        seq_groups[group_name].append((header, seq, rank))
+                        seq_groups[group_name].append((header, seq, rank, False))
 
     printv("Grabbing existing orthoset", args.verbose, 1)
     # Rename and temp ref
@@ -478,11 +473,13 @@ def iterate(folder, args):
                                 pass
 
         this_id = 1
-        for header, seq, rank in sequences:
-            fields = header.split("|")
-            taxa = fields[
-                2
-            ]  # matches existing code path :contentReference[oaicite:1]{index=1}
+        for header, seq, rank, is_top_ref_seed in sequences:
+            if is_top_ref_seed:
+                # Top ref headers are "gene_refname" — strip the gene prefix to get the ref name
+                taxa = header[len(base_gene) + 1:] if header.startswith(base_gene + "_") else header
+            else:
+                fields = header.split("|")
+                taxa = fields[2]
             exclusive = rank == "silver"
 
             if write_mode == "a":
@@ -490,7 +487,7 @@ def iterate(folder, args):
                 if organism_name in existing_organism_names:
                     continue
             else:
-                organism_name = f"{taxa}_{this_id}"
+                organism_name = f"{taxa}_{this_id}" if not is_top_ref_seed else taxa
                 while organism_name in current_headers:
                     this_id += 1
                     organism_name = f"{taxa}_{this_id}"
@@ -499,6 +496,7 @@ def iterate(folder, args):
                 "organism_name": organism_name,
                 "exclusive": exclusive,
                 "pub_og_id": pub_og_id_value,
+                "is_top_ref_seed": is_top_ref_seed
             }
             data_str = json.dumps(data)
 
