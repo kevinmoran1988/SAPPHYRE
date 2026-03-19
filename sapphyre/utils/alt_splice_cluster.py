@@ -1,7 +1,21 @@
 from functools import cached_property
 import bisect
+import sys
 
 from sapphyre_tools import get_overlap
+
+
+_dbg_log_cleared = False
+
+
+def _dbg_print(msg):
+    """Print debug message to stderr and write to log file."""
+    global _dbg_log_cleared
+    print(msg, file=sys.stderr)
+    mode = "w" if not _dbg_log_cleared else "a"
+    with open("alt_splice_debug.log", mode) as f:
+        f.write(msg + "\n")
+    _dbg_log_cleared = True
 
 
 class ClusterRec:
@@ -183,6 +197,146 @@ def get_min_distance(a, b) -> int:
     return min_distance
 
 
+# ---------------------------------------------------------------------------
+# Shared overlap / direction / gap helpers
+# ---------------------------------------------------------------------------
+
+def _check_coverage_fail(
+    rec, cluster_coords, cluster_members, median_ref_length,
+    max_candidate_overlap, min_new_fraction, min_new_coverage,
+):
+    """Return True if *rec* fails the overlap/new-contribution checks.
+
+    A candidate fragment is rejected if its overlap with the existing
+    cluster (or any individual cluster member) exceeds a configurable
+    threshold, measured as the greater of overlap relative to the
+    candidate and overlap relative to the cluster.  Candidates must
+    also contribute a minimum fraction of new aligned positions.  The
+    pairwise member check prevents paralogs from being absorbed into
+    clusters where non-overlapping exons dilute the aggregate overlap.
+    """
+    if not (cluster_coords and rec.seq_data_coords):
+        return False
+
+    new_cols = rec.seq_data_coords - cluster_coords
+    overlap_cols = rec.seq_data_coords.intersection(cluster_coords)
+    new_fraction = len(new_cols) / max(1, len(rec.seq_data_coords))
+    new_coverage = len(new_cols) / median_ref_length
+    overlap_vs_candidate = len(overlap_cols) / max(1, len(rec.seq_data_coords))
+    overlap_vs_cluster = len(overlap_cols) / max(1, len(cluster_coords))
+    candidate_overlap = max(overlap_vs_candidate, overlap_vs_cluster)
+
+    if candidate_overlap >= max_candidate_overlap:
+        return True
+    if new_fraction < min_new_fraction or new_coverage < min_new_coverage:
+        return True
+
+    # Pairwise member check: even if the candidate looks acceptable
+    # against the aggregate cluster, check whether it heavily overlaps
+    # any individual member.
+    if len(cluster_members) > 1:
+        for member in cluster_members:
+            member_overlap = rec.seq_data_coords.intersection(member.seq_data_coords)
+            if not member_overlap:
+                continue
+            ov_vs_rec = len(member_overlap) / max(1, len(rec.seq_data_coords))
+            ov_vs_member = len(member_overlap) / max(1, len(member.seq_data_coords))
+            if max(ov_vs_rec, ov_vs_member) >= max_candidate_overlap:
+                return True
+
+    return False
+
+
+def _check_direction_and_gap(
+    rec, anchor_rec, current_cluster, current_direction,
+    max_gap, fragment_ratio,
+):
+    """Check alignment gap, containment, and directional coherence.
+
+    Returns the resolved direction on success, or None on failure.
+    The candidate must overlap the anchor record (or a prior cluster
+    member for minus-strand fallback) within *max_gap* alignment
+    columns, must not be a redundant contained fragment, and must
+    progress through the protein model in a direction consistent with
+    the cluster's established direction.
+    """
+    cluster_overlap = get_overlap(
+        rec.start, rec.end,
+        anchor_rec.start, anchor_rec.end,
+        -(max_gap) + 1,
+    )
+
+    if rec.start == anchor_rec.start and rec.end == anchor_rec.end:
+        return current_direction
+
+    if not cluster_overlap:
+        # For minus-strand clusters with multiple members, a candidate
+        # may be reachable from an earlier member even if the last
+        # member has moved past it in alignment space.
+        if rec.strand == "-" and len(current_cluster) > 1:
+            for member in current_cluster[:-1]:
+                mem_ov = get_overlap(
+                    rec.start, rec.end,
+                    member.start, member.end,
+                    -(max_gap) + 1,
+                )
+                if not mem_ov:
+                    continue
+                alt_dir = determine_direction(
+                    rec.start, rec.end,
+                    member.start, member.end,
+                    current_direction,
+                )
+                if alt_dir:
+                    return alt_dir
+        return None
+
+    # Fragment containment filter
+    if rec.start >= anchor_rec.start and rec.end <= anchor_rec.end:
+        cand_len = len(rec.seq_data_coords)
+        curr_len = len(anchor_rec.seq_data_coords)
+        if curr_len > 0:
+            ratio = cand_len / curr_len
+            no_new_cols = rec.seq_data_coords.issubset(anchor_rec.seq_data_coords)
+            if no_new_cols and ratio < fragment_ratio:
+                return None  # skip contained fragment
+
+    if "_A" in rec.node or "_B" in rec.node:
+        return current_direction
+
+    this_direction = determine_direction(
+        rec.start, rec.end,
+        anchor_rec.start, anchor_rec.end,
+        current_direction,
+    )
+    if this_direction:
+        return this_direction
+
+    # Minus-strand fallback: check earlier members
+    if rec.strand == "-" and len(current_cluster) > 1:
+        for member in current_cluster[:-1]:
+            mem_ov = get_overlap(
+                rec.start, rec.end,
+                member.start, member.end,
+                -(max_gap) + 1,
+            )
+            if not mem_ov:
+                continue
+            alt_dir = determine_direction(
+                rec.start, rec.end,
+                member.start, member.end,
+                current_direction,
+            )
+            if alt_dir:
+                return alt_dir
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Finalization
+# ---------------------------------------------------------------------------
+
 def finalize_cluster(
     cluster_index,
     current_cluster,
@@ -198,7 +352,7 @@ def finalize_cluster(
     cluster_label=None,
     increment_index=True,
 ):
-    """Finalize current cluster. If cluster_coords (union of seq_data_coords) is provided,.
+    """Finalize current cluster, appending it to *clusters* if it passes coverage.
 
     Args:
     ----
@@ -218,7 +372,7 @@ def finalize_cluster(
             top-level cluster index.
     Returns:
     -------
-        Any: Computed result for finalize cluster.
+        int: Updated cluster_index.
     """
     output_label = cluster_index if cluster_label is None else cluster_label
 
@@ -245,7 +399,6 @@ def finalize_cluster(
                             residues.add(aa)
                             support += 1
 
-                # Only consider ambiguity where we have overlap support (>=2 non-gap residues)
                 if support >= 2 and len(residues) > 1:
                     ambiguous_positions += 1
 
@@ -308,6 +461,10 @@ def _format_subcluster_label(parent_cluster_index, subcluster_index):
     return f"{parent_cluster_index}_{subcluster_index}"
 
 
+# ---------------------------------------------------------------------------
+# Wall helpers
+# ---------------------------------------------------------------------------
+
 def _has_wall_between(wall_positions, left, right) -> bool:
     """Return True if there exists w in wall_positions such that left < w < right.
 
@@ -327,6 +484,10 @@ def _has_wall_between(wall_positions, left, right) -> bool:
     i = bisect.bisect_right(wall_positions, left)
     return i < len(wall_positions) and wall_positions[i] < right
 
+
+# ---------------------------------------------------------------------------
+# Phase 2: replay deferred records through directional clustering
+# ---------------------------------------------------------------------------
 
 def _replay_deferred(
     deferred,
@@ -349,45 +510,35 @@ def _replay_deferred(
     forced_pairs,
     wall_positions,
     primary_module_coords=None,
+    debug_gene="Bitter4.aa.fa.gz",
 ):
-    """Replay clustering for each deferred record.
+    """Replay directional clustering for each deferred record.
 
-    Each deferred record seeds its own cluster and scans forward through
-    strand_ids from its original position, collecting records that pass
-    the standard overlap/distance/direction checks. This allows multiple
-    alternative splice modules to each form their own replay subcluster
-    while still picking up shared downstream (or upstream) exons.
+    Each deferred record seeds its own cluster and scans outward in
+    both directions through strand_ids, collecting records that pass
+    the standard overlap/distance/direction checks.  This allows each
+    alternative splice module to pick up shared scaffold exons
+    regardless of whether they are upstream or downstream in genomic
+    order.
 
-    Args:
-    ----
-        deferred (list): List of (strand_index, rec) tuples for records
-            that were skipped due to coverage overlap during the main pass.
-        strand_ids (list): The full sorted record list for this strand.
-        cluster_index (int): Current cluster index counter.
-        parent_cluster_index (Any): Top-level cluster label that deferred
-            replay results should be attached to as subclusters.
-        ref_coords (set): Reference coordinate set.
-        clusters (list): Accumulator for finalized clusters.
-        kicks (set): Accumulator for kicked nodes.
-        req_seq_coverage (float): Minimum coverage to keep a cluster.
-        median_ref_length (float): Median reference length.
-        gene (str): Gene identifier.
-        csv_data (list or None): CSV log accumulator.
-        max_id_distance (int): Maximum allowed ID distance.
-        max_gap (int): Maximum alignment gap.
-        max_candidate_overlap (float): Maximum allowed overlap fraction.
-        min_new_fraction (float): Minimum new column fraction.
-        min_new_coverage (float): Minimum new reference coverage.
-        fragment_ratio (float): Fragment containment ratio.
-        forced_pairs (dict): Forced pair mappings.
-        wall_positions (dict or None): Wall position data.
-    Returns:
-    -------
-        int: Updated cluster_index.
+    The two scan passes (backward and forward in strand_ids) share
+    the same replay cluster, coords, and indices, but maintain
+    independent protein-space direction tracking.  Each pass starts
+    with direction "bi" so the first record encountered establishes
+    the direction for that pass.
+
+    A module can be any exon (or set of exons) within the gene, so
+    scaffolds may appear on either side of the module in genomic
+    order.  The contiguity constraint is enforced by the coverage-
+    fail-after-scaffold rule: once scaffolds have been collected on
+    a given side, a coverage-failed record (another module) on that
+    same side triggers a break because the scan would have to pass
+    through a scaffold to reach it.
     """
     if not deferred:
         return cluster_index
 
+    _dbg = debug_gene is not None and gene == debug_gene
     subcluster_index = 1
     use_subcluster_labels = parent_cluster_index is not None
 
@@ -396,253 +547,183 @@ def _replay_deferred(
         replay_indices = set(def_rec.ids)
         replay_coords = set(def_rec.seq_data_coords)
 
-        # Determine whether the deferred record is a module or a
-        # scaffold by checking how much of its data overlaps the
-        # primary module's data.  Modules overlap heavily (they
-        # were deferred because they compete for the same alignment
-        # region). Scaffolds have little or no overlap with the
-        # module region.
         if primary_module_coords:
             seed_vs_module = def_rec.seq_data_coords.intersection(
                 primary_module_coords
             )
-            seed_ov_frac = len(seed_vs_module) / max(
-                1, len(def_rec.seq_data_coords)
+            seed_is_module = (
+                len(seed_vs_module) / max(1, len(def_rec.seq_data_coords))
+                >= max_candidate_overlap
             )
         else:
-            seed_ov_frac = 1.0  # assume module if no info
+            seed_is_module = True
 
+        # Build scan passes.  Scan both directions from the seed
+        # position so scaffolds on either side can be collected.
+        # A module can be any exon in the gene, so scaffolds may
+        # be upstream or downstream in genomic order.
+        #
+        # Direction labels reflect protein-space direction:
+        #   Plus-strand:  backward in genomic = reverse in protein
+        #                 forward  in genomic = forward in protein
+        #   Minus-strand: backward in genomic = forward in protein
+        #                 forward  in genomic = reverse in protein
         if def_rec.strand == "-":
-            if seed_ov_frac >= max_candidate_overlap:
-                # Deferred record is a module -> scan backward for scaffolds
-                scan_records = list(reversed(strand_ids[:def_strand_i]))
-                replay_direction = "forward"
-            else:
-                # Deferred record is a scaffold -> scan forward for modules
-                scan_records = strand_ids[def_strand_i + 1:]
-                replay_direction = "reverse"
+            scan_passes = [
+                (list(reversed(strand_ids[:def_strand_i])), "forward"),
+                (strand_ids[def_strand_i + 1:], "reverse"),
+            ]
         else:
-            scan_records = strand_ids[def_strand_i + 1:]
-            replay_direction = "forward"
+            scan_passes = [
+                (list(reversed(strand_ids[:def_strand_i])), "reverse"),
+                (strand_ids[def_strand_i + 1:], "forward"),
+            ]
 
-        # Coverage-failed module exons may sit between the seed and the
-        # shared scaffold exons.  Track their furthest alignment extent
-        # so that the scaffold overlap check can bridge past them.
-        bridged_end = def_rec.end
+        # found_scaffold is shared across passes so that the
+        # contiguity constraint is tracked globally.
         found_scaffold = False
 
-        for rec in scan_records:
-            # Skip the deferred record itself (already the seed)
-            if rec is def_rec:
-                continue
+        for scan_records, pass_direction in scan_passes:
+            if _dbg:
+                _dbg_print(f"DBG [{gene}] REPLAY seed={def_rec.node} strand_i={def_strand_i} is_module={seed_is_module} dir={pass_direction} scan_len={len(scan_records)}")
+                _dbg_print(f"  scan nodes: {[r.node for r in scan_records[:15]]}")
 
-            replay_rec = replay_cluster[-1]
+            # Track direction independently per pass.
+            replay_direction = pass_direction
+            # Track whether scaffolds were found in THIS pass
+            # specifically, for the contiguity break rule.
+            pass_found_scaffold = False
 
-            # Wall enforcement
-            if (
-                wall_positions
-                and replay_rec.genomic_start is not None
-                and rec.genomic_start is not None
-                and _has_wall_between(
-                    wall_positions[rec.parent][rec.strand],
-                    replay_rec.genomic_start,
-                    rec.genomic_start,
+            for rec in scan_records:
+                if rec is def_rec:
+                    continue
+
+                replay_rec = replay_cluster[-1]
+
+                # Wall enforcement
+                if (
+                    wall_positions
+                    and replay_rec.genomic_start is not None
+                    and rec.genomic_start is not None
+                    and _has_wall_between(
+                        wall_positions[rec.parent][rec.strand],
+                        replay_rec.genomic_start,
+                        rec.genomic_start,
+                    )
+                ):
+                    if _dbg:
+                        _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} WALL_BREAK")
+                    break
+
+                # Forced-pairs check
+                forced_pair_match = (
+                    replay_rec.header in forced_pairs
+                    and rec.header == forced_pairs[replay_rec.header]
+                ) or (
+                    rec.header in forced_pairs
+                    and replay_rec.header == forced_pairs[rec.header]
                 )
-            ):
-                break
 
-            # Forced-pairs check
-            forced_pair_match = (
-                replay_rec.header in forced_pairs
-                and rec.header == forced_pairs[replay_rec.header]
-            ) or (
-                rec.header in forced_pairs
-                and replay_rec.header == forced_pairs[rec.header]
-            )
-
-            passed = False
-            passed_direction = None
-            fail_coverage = False
-
-            if rec.strand == replay_rec.strand and not forced_pair_match:
-                cluster_distance = get_min_distance(replay_indices, rec.ids)
-
-                if cluster_distance > max_id_distance:
-                    break  # chain ended
-
+                passed = False
+                passed_direction = None
                 fail_coverage = False
 
-                if replay_coords and rec.seq_data_coords:
-                    new_cols = rec.seq_data_coords - replay_coords
-                    overlap_cols = rec.seq_data_coords.intersection(replay_coords)
-                    new_fraction = len(new_cols) / max(1, len(rec.seq_data_coords))
-                    new_coverage = len(new_cols) / median_ref_length
-                    overlap_vs_candidate = len(overlap_cols) / max(
-                        1, len(rec.seq_data_coords)
-                    )
-                    overlap_vs_cluster = len(overlap_cols) / max(
-                        1, len(replay_coords)
-                    )
-                    candidate_overlap = max(
-                        overlap_vs_candidate, overlap_vs_cluster
-                    )
+                if rec.strand == replay_rec.strand and not forced_pair_match:
+                    cluster_distance = get_min_distance(replay_indices, rec.ids)
 
-                    if candidate_overlap >= max_candidate_overlap:
-                        fail_coverage = True
-                    elif (
-                        new_fraction < min_new_fraction
-                        or new_coverage < min_new_coverage
-                    ):
-                        fail_coverage = True
-
-                if not fail_coverage and len(replay_cluster) > 1:
-                    for member in replay_cluster:
-                        member_overlap = rec.seq_data_coords.intersection(
-                            member.seq_data_coords
-                        )
-                        if not member_overlap:
-                            continue
-                        ov_vs_rec = len(member_overlap) / max(
-                            1, len(rec.seq_data_coords)
-                        )
-                        ov_vs_member = len(member_overlap) / max(
-                            1, len(member.seq_data_coords)
-                        )
-                        if max(ov_vs_rec, ov_vs_member) >= max_candidate_overlap:
-                            fail_coverage = True
-                            break
-
-                if not fail_coverage:
-                    cluster_overlap = get_overlap(
-                        rec.start,
-                        rec.end,
-                        replay_rec.start,
-                        replay_rec.end,
-                        -(max_gap) + 1,
-                    )
-                    # Scaffold exons may be unreachable from replay_rec
-                    # when coverage-failed modules span the gap.  Fall
-                    # back to bridged_end which tracks the furthest
-                    # alignment extent seen so far.  Only allow this
-                    # when the seed module spans a comparable portion
-                    # of the alignment as the real modules; a much
-                    # smaller seed is pseudogenic and should not pick
-                    # up scaffolds.
-                    if not cluster_overlap and bridged_end > replay_rec.end:
-                        seed_span = def_rec.end - def_rec.start
-                        bridged_span = bridged_end - def_rec.start
-                        if bridged_span <= 0 or seed_span / bridged_span >= fragment_ratio:
-                            cluster_overlap = get_overlap(
-                                rec.start,
-                                rec.end,
-                                replay_rec.start,
-                                bridged_end,
-                                -(max_gap) + 1,
-                            )
-
-                    if (
-                        rec.start == replay_rec.start
-                        and rec.end == replay_rec.end
-                    ):
-                        passed = True
-                        passed_direction = replay_direction
-
-                    elif cluster_overlap:
-                        if (
-                            rec.start >= replay_rec.start
-                            and rec.end <= replay_rec.end
-                        ):
-                            cand_len = len(rec.seq_data_coords)
-                            curr_len = len(replay_rec.seq_data_coords)
-                            if curr_len > 0:
-                                ratio = cand_len / curr_len
-                                no_new_cols = rec.seq_data_coords.issubset(
-                                    replay_rec.seq_data_coords
-                                )
-                                if no_new_cols and ratio < fragment_ratio:
-                                    continue
-
-                        if "_A" in rec.node or "_B" in rec.node:
-                            passed = True
-                            passed_direction = replay_direction
-                        else:
-                            this_direction = determine_direction(
-                                rec.start,
-                                rec.end,
-                                replay_rec.start,
-                                replay_rec.end,
-                                replay_direction,
-                            )
-                            if this_direction:
-                                passed = True
-                                passed_direction = this_direction
-                else:
-                    # Coverage fail during replay.
-                    # If scaffolds have already been found, a coverage-
-                    # failed record is a module from the next gene copy.
-                    # The scaffold region cannot extend through it.
-                    if found_scaffold:
+                    if cluster_distance > max_id_distance:
+                        if _dbg:
+                            _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} ID_DIST={cluster_distance} > {max_id_distance} BREAK")
                         break
-                    # Bridge IDs but skip coords
+
+                    fail_coverage = _check_coverage_fail(
+                        rec, replay_coords, replay_cluster,
+                        median_ref_length, max_candidate_overlap,
+                        min_new_fraction, min_new_coverage,
+                    )
+
+                    if not fail_coverage:
+                        passed_direction = _check_direction_and_gap(
+                            rec, replay_rec, replay_cluster,
+                            replay_direction, max_gap, fragment_ratio,
+                        )
+                        if passed_direction is not None:
+                            passed = True
+                        elif _dbg:
+                            _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} DIR_FAIL anchor={replay_rec.node} dir={replay_direction}")
+                    else:
+                        # Coverage fail: the candidate overlaps the
+                        # replay cluster too much.  If scaffolds have
+                        # been found in THIS pass, a coverage-failed
+                        # record means we've hit a module from the
+                        # next gene copy on this side.  Break this
+                        # pass (contiguity constraint).
+                        if pass_found_scaffold:
+                            if _dbg:
+                                _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} COV_FAIL+SCAFFOLD BREAK")
+                            break
+
+                        # Bridge IDs so records beyond this one
+                        # remain reachable.
+                        replay_indices.update(rec.ids)
+
+                        # Pseudogene guard: if the accumulated
+                        # replay cluster is much smaller than the
+                        # bridged record, the seed is likely
+                        # pseudogenic.
+                        if seed_is_module:
+                            cluster_len = len(replay_coords)
+                            bridged_len = len(rec.seq_data_coords)
+                            if (
+                                bridged_len > cluster_len
+                                and cluster_len / bridged_len < fragment_ratio
+                            ):
+                                if _dbg:
+                                    _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} COV_FAIL PSEUDO_GUARD cluster={cluster_len} bridged={bridged_len} ratio={cluster_len/bridged_len:.3f} BREAK")
+                                break
+                        if _dbg:
+                            _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} COV_FAIL BRIDGED")
+
+                if forced_pair_match:
+                    passed = True
+                    passed_direction = replay_direction
+
+                if passed:
+                    replay_cluster.append(rec)
                     replay_indices.update(rec.ids)
-                    if rec.end > bridged_end:
-                        bridged_end = rec.end
-                    # If the seed is a module and its data is a small
-                    # fraction of a bridged record's data, the seed is
-                    # a pseudogenic fragment that should not pick up
-                    # any scaffolds.  Use a data-column comparison so
-                    # the check works regardless of scan direction.
-                    if seed_ov_frac >= max_candidate_overlap:
-                        seed_len = len(def_rec.seq_data_coords)
-                        bridged_len = len(rec.seq_data_coords)
-                        if (
-                            bridged_len > seed_len
-                            and seed_len / bridged_len < fragment_ratio
-                        ):
-                            break
-                        # Also check alignment-span ratio (original
-                        # forward-scan heuristic).
-                        cluster_start = min(r.start for r in replay_cluster)
-                        cluster_end = max(r.end for r in replay_cluster)
-                        cluster_span = cluster_end - cluster_start
-                        bridged_span = max(bridged_end, rec.end) - min(cluster_start, rec.start)
-                        if bridged_span > 0 and cluster_span / bridged_span < fragment_ratio:
-                            break
+                    replay_coords.update(rec.seq_data_coords)
+                    if passed_direction != "bi":
+                        replay_direction = passed_direction
 
-            if forced_pair_match:
-                passed = True
-                passed_direction = replay_direction
+                    # Scaffold detection: a record whose data falls
+                    # mostly outside the primary module region is a
+                    # scaffold.  Records within the module region
+                    # are fellow module exons.
+                    if not pass_found_scaffold:
+                        is_module_exon = False
+                        if primary_module_coords:
+                            in_module = rec.seq_data_coords.intersection(
+                                primary_module_coords
+                            )
+                            is_module_exon = (
+                                len(in_module)
+                                / max(1, len(rec.seq_data_coords))
+                                >= max_candidate_overlap
+                            )
+                        if not is_module_exon:
+                            pass_found_scaffold = True
+                            found_scaffold = True
+                    if _dbg:
+                        _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} ADDED size={len(replay_cluster)} scaffold={pass_found_scaffold} coords={len(replay_coords)}")
 
-            if passed:
-                replay_cluster.append(rec)
-                replay_indices.update(rec.ids)
-                replay_coords.update(rec.seq_data_coords)
-                if passed_direction != "bi":
-                    replay_direction = passed_direction
-                # A record whose data columns do not heavily overlap
-                # the seed module is a scaffold exon.
-                if not found_scaffold:
-                    seed_ov = rec.seq_data_coords.intersection(
-                        def_rec.seq_data_coords
-                    )
-                    if len(seed_ov) / max(1, len(rec.seq_data_coords)) < max_candidate_overlap:
-                        found_scaffold = True
-            elif found_scaffold and not fail_coverage:
-                # After scaffolds have been collected, a record that
-                # passes coverage checks but cannot chain from the
-                # last scaffold marks the gene boundary.
-                break
-                # A record whose data columns do not heavily overlap
-                # the seed module is a scaffold exon.  Once scaffolds
-                # have been collected, an alignment gap from the last-
-                # added record means we have left this gene.
-                if not found_scaffold:
-                    seed_ov = rec.seq_data_coords.intersection(
-                        def_rec.seq_data_coords
-                    )
-                    if len(seed_ov) / max(1, len(rec.seq_data_coords)) < max_candidate_overlap:
-                        found_scaffold = True
+                elif pass_found_scaffold and not fail_coverage:
+                    # After scaffolds, a non-coverage-fail that can't
+                    # chain directionally marks the gene boundary.
+                    if _dbg:
+                        _dbg_print(f"  REPLAY {def_rec.node}-> rec={rec.node} SCAFFOLD+NO_CHAIN BREAK")
+                    break
 
+        # Finalize the replay subcluster.
         before_cluster_count = len(clusters)
         finalize_kwargs = {"cluster_coords": replay_coords}
         if use_subcluster_labels:
@@ -650,6 +731,10 @@ def _replay_deferred(
                 parent_cluster_index, subcluster_index
             )
             finalize_kwargs["increment_index"] = False
+
+        if _dbg:
+            cov = len(replay_coords.intersection(ref_coords)) / median_ref_length
+            _dbg_print(f"  REPLAY FINALIZE seed={def_rec.node} members={[r.node for r in replay_cluster]} cov={cov:.3f} coords={len(replay_coords)}")
 
         cluster_index = finalize_cluster(
             cluster_index,
@@ -670,6 +755,10 @@ def _replay_deferred(
     return cluster_index
 
 
+# ---------------------------------------------------------------------------
+# Main entry point
+# ---------------------------------------------------------------------------
+
 def cluster_ids(
     gene,
     ids,
@@ -685,22 +774,55 @@ def cluster_ids(
     min_new_coverage=0.03,
     fragment_ratio=0.90,
     wall_positions=None,
+    debug_gene="Bitter4.aa.fa.gz",
 ):
-    """Cluster ids by overlap/direction/id distance rules.
+    """Cluster exon fragments into gene models with alt-splice awareness.
 
-    Overlap logic uses a unified new-contribution check:
-    1. If the candidate's overlap with the cluster (measured against whichever
-       is larger -- the candidate or the cluster) exceeds max_candidate_overlap,
-       the candidate is rejected as a likely separate gene copy.
-    2. Otherwise, the candidate must contribute sufficient new aligned positions:
-       at least min_new_fraction of its own columns must be new to the cluster,
-       AND at least min_new_coverage of the reference model must be newly covered.
-    3. If the candidate passes the aggregate check but the cluster contains
-       multiple members, it is additionally checked against each individual
-       member. If the candidate heavily overlaps any single member (exceeding
-       max_candidate_overlap), it is rejected. This prevents paralogs from
-       slipping through when non-overlapping exons in the cluster dilute the
-       aggregate overlap.
+    Two-phase design:
+
+    Phase 1 (streaming):
+        Process records in genomic order, building clusters with
+        strand-aware directional clustering guided by coherence in
+        alignment space, genomic ordering, and directional progression
+        through the protein model.  A candidate fragment is rejected if
+        its overlap with the existing cluster (or any individual cluster
+        member) exceeds a configurable threshold, measured as the
+        greater of overlap relative to the candidate and overlap
+        relative to the cluster.  Candidates must also contribute a
+        minimum fraction of new aligned positions; the pairwise member
+        check prevents paralogs from being absorbed into clusters where
+        non-overlapping exons dilute the aggregate overlap.
+
+        When a record fails the coverage check, it is deferred for
+        Phase 2.  Its node IDs are bridged into the current cluster so
+        that downstream records remain reachable by the distance check.
+
+        Scaffold detection: once a record is added whose data columns
+        do not heavily overlap the cluster seed (i.e. it covers a
+        different protein region), the cluster is considered to have
+        found its scaffold.  After that point, coverage-failed records
+        trigger a hard break rather than a defer, because they are
+        likely modules from the next gene copy rather than alternative
+        exons of the current gene.
+
+        A single-record cluster whose data is subsumed by a deferred
+        record is swapped: the larger record becomes the cluster seed
+        and the original is deferred, ensuring the cluster can extend
+        properly on subsequent records.
+
+    Phase 2 (replay):
+        When a cluster boundary is reached (wall, chain break, or end
+        of strand), each deferred record seeds its own directional
+        clustering pass through the full strand record list.  This lets
+        each alternative splice module pick up shared scaffold exons
+        that were already absorbed by the parent cluster during Phase 1.
+        The replay uses the same overlap/direction/distance/gap checks
+        as Phase 1.  Coverage-failed records during replay are bridged
+        (IDs only) until a scaffold is found or the chain breaks.
+
+        Replay subclusters are labeled as children of the parent cluster.
+        A deduplication pass removes clusters whose node sets are strict
+        subsets of other clusters.
 
     Args:
     ----
@@ -715,7 +837,7 @@ def cluster_ids(
         forced_pairs (Any): Value for forced pairs.
         max_candidate_overlap (Any): Maximum allowed overlap fraction (measured
             as the greater of overlap/candidate_size and overlap/cluster_size).
-            Default 0.50.
+            Default 0.70.
         min_new_fraction (Any): Minimum fraction of candidate columns that must
             be new to the cluster. Default 0.20.
         min_new_coverage (Any): Minimum fraction of reference model that must be
@@ -724,7 +846,7 @@ def cluster_ids(
         wall_positions (Any): Value for wall positions.
     Returns:
     -------
-        Any: Tuple containing computed output values.
+        tuple: (clusters, kicks, csv_data or None).
     """
     forced_pairs = forced_pairs or {}
 
@@ -742,30 +864,35 @@ def cluster_ids(
 
     csv_data = [] if output_csv else None
     cluster_index = 0
+    _dbg = debug_gene is not None and gene == debug_gene
+    if debug_gene is not None and not _dbg:
+        _dbg_print(f"DBG alt_splice gene={gene!r} (not matching debug_gene={debug_gene!r})")
 
     for strand_ids in (negative_ids, positive_ids):
+        if _dbg and strand_ids:
+            _dbg_print(f"DBG [{gene}] strand={'−' if strand_ids[0].strand=='-' else '+'} records={len(strand_ids)}")
+            for si, r in enumerate(strand_ids):
+                _dbg_print(f"  [{si}] node={r.node} gstart={r.genomic_start} align=({r.start},{r.end}) datacols={len(r.seq_data_coords)} parent={r.parent}")
         current_cluster = None
-        cluster_coords = None  # union of seq_data_coords for current cluster (maintained incrementally)
-        deferred = []  # (index, rec) pairs skipped due to coverage overlap
-        fragment_cluster = False  # True when a deferred record subsumes cluster_coords
-        parent_cluster_index = None
+        cluster_coords = None
+        current_indices = None
+        current_direction = None
+        deferred = []
+        found_main_scaffold = False
 
         for strand_i, rec in enumerate(strand_ids):
             if current_cluster is None:
                 current_cluster = [rec]
                 current_indices = set(rec.ids)
-                fragment_cluster = False
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
-                # If the seed already covers most of the reference model
-                # (e.g. an intronless gene), treat it as having found its
-                # scaffold so that coverage-failed records trigger a break
-                # instead of being deferred as alt-splice candidates.
                 seed_ref_coverage = (
                     len(rec.seq_data_coords.intersection(ref_coords))
                     / median_ref_length
                 )
                 found_main_scaffold = seed_ref_coverage >= req_seq_coverage
+                if _dbg:
+                    _dbg_print(f"DBG [{gene}] SEED [{strand_i}] node={rec.node} seedcov={seed_ref_coverage:.3f} scaffold={found_main_scaffold}")
                 continue
 
             passed = False
@@ -774,7 +901,6 @@ def cluster_ids(
             current_rec = current_cluster[-1]
 
             # ---- Wall enforcement (hard break) ----
-            # Only meaningful if both sides have genomic_start.
             if (
                 wall_positions
                 and current_rec.genomic_start is not None
@@ -785,63 +911,30 @@ def cluster_ids(
                     rec.genomic_start,
                 )
             ):
-                parent_cluster_index = None
-                before_cluster_count = len(clusters)
-                candidate_parent_cluster_index = cluster_index
-                cluster_index = finalize_cluster(
-                    cluster_index,
-                    current_cluster,
-                    current_indices,
-                    ref_coords,
-                    clusters,
-                    kicks,
-                    req_seq_coverage,
-                    median_ref_length,
-                    gene,
-                    csv_data,
-                    cluster_coords=cluster_coords,
-                )
-                if len(clusters) > before_cluster_count:
-                    parent_cluster_index = candidate_parent_cluster_index
-                # Replay deferred records from the previous cluster
-                cluster_index = _replay_deferred(
-                    deferred,
-                    strand_ids,
-                    cluster_index,
-                    parent_cluster_index,
-                    ref_coords,
-                    clusters,
-                    kicks,
-                    req_seq_coverage,
-                    median_ref_length,
-                    gene,
-                    csv_data,
-                    max_id_distance,
-                    max_gap,
-                    max_candidate_overlap,
-                    min_new_fraction,
-                    min_new_coverage,
-                    fragment_ratio,
-                    forced_pairs,
-                    wall_positions,
-                    primary_module_coords=set(max(list(current_cluster) + [r for _, r in deferred], key=lambda r: len(r.seq_data_coords)).seq_data_coords) if (current_cluster or deferred) else None,
+                cluster_index = _finalize_and_replay(
+                    current_cluster, current_indices, cluster_coords,
+                    deferred, strand_ids, cluster_index,
+                    ref_coords, clusters, kicks, req_seq_coverage,
+                    median_ref_length, gene, csv_data,
+                    max_id_distance, max_gap, max_candidate_overlap,
+                    min_new_fraction, min_new_coverage, fragment_ratio,
+                    forced_pairs, wall_positions,
+                    debug_gene=debug_gene,
                 )
                 deferred = []
-                # start a new cluster at rec (rec is still a valid joining hit)
                 current_cluster = [rec]
                 current_indices = set(rec.ids)
-                fragment_cluster = False
+                current_direction = "reverse" if rec.strand == "-" else "forward"
+                cluster_coords = set(rec.seq_data_coords)
                 seed_ref_coverage = (
                     len(rec.seq_data_coords.intersection(ref_coords))
                     / median_ref_length
                 )
                 found_main_scaffold = seed_ref_coverage >= req_seq_coverage
-                current_direction = "reverse" if rec.strand == "-" else "forward"
-                cluster_coords = set(rec.seq_data_coords)
                 continue
             # ---- end wall enforcement ----
 
-            # Forced pairs is a hard override: allows a pass regardless of other heuristics.
+            # Forced pairs override
             forced_pair_match = (
                 current_rec.header in forced_pairs
                 and rec.header == forced_pairs[current_rec.header]
@@ -850,145 +943,39 @@ def cluster_ids(
                 and current_rec.header == forced_pairs[rec.header]
             )
 
-            # Strand must match for heuristic clustering path
+            # Standard clustering path
             if rec.strand == current_rec.strand and not forced_pair_match:
                 cluster_distance = get_min_distance(current_indices, rec.ids)
 
                 if cluster_distance <= max_id_distance:
-                    fail_coverage = False
-
-                    # ---- Overlap and new-contribution check ----
-                    if cluster_coords and rec.seq_data_coords:
-                        new_cols = rec.seq_data_coords - cluster_coords
-                        overlap_cols = rec.seq_data_coords.intersection(cluster_coords)
-                        new_fraction = len(new_cols) / max(1, len(rec.seq_data_coords))
-                        new_coverage = len(new_cols) / median_ref_length
-                        overlap_vs_candidate = len(overlap_cols) / max(
-                            1, len(rec.seq_data_coords)
-                        )
-                        overlap_vs_cluster = len(overlap_cols) / max(
-                            1, len(cluster_coords)
-                        )
-                        candidate_overlap = max(
-                            overlap_vs_candidate, overlap_vs_cluster
-                        )
-
-                        if candidate_overlap >= max_candidate_overlap:
-                            fail_coverage = True
-                        elif (
-                            new_fraction < min_new_fraction
-                            or new_coverage < min_new_coverage
-                        ):
-                            fail_coverage = True
-                    # ---- end overlap check ----
-
-                    # ---- Pairwise member check ----
-                    # Even if the candidate looks acceptable against the
-                    # aggregate cluster, check whether it heavily overlaps any
-                    # individual member. This catches paralogs that slip through
-                    # when non-overlapping exons dilute the aggregate overlap.
-                    if not fail_coverage and len(current_cluster) > 1:
-                        for member in current_cluster:
-                            member_overlap = rec.seq_data_coords.intersection(
-                                member.seq_data_coords
-                            )
-                            if not member_overlap:
-                                continue
-                            ov_vs_rec = len(member_overlap) / max(
-                                1, len(rec.seq_data_coords)
-                            )
-                            ov_vs_member = len(member_overlap) / max(
-                                1, len(member.seq_data_coords)
-                            )
-                            if max(ov_vs_rec, ov_vs_member) >= max_candidate_overlap:
-                                fail_coverage = True
-                                break
-                    # ---- end pairwise member check ----
+                    fail_coverage = _check_coverage_fail(
+                        rec, cluster_coords, current_cluster,
+                        median_ref_length, max_candidate_overlap,
+                        min_new_fraction, min_new_coverage,
+                    )
 
                     if not fail_coverage:
-                        cluster_overlap = get_overlap(
-                            rec.start,
-                            rec.end,
-                            current_rec.start,
-                            current_rec.end,
-                            -(max_gap) + 1,
+                        passed_direction = _check_direction_and_gap(
+                            rec, current_rec, current_cluster,
+                            current_direction, max_gap, fragment_ratio,
                         )
-
-                        if (
-                            rec.start == current_rec.start
-                            and rec.end == current_rec.end
-                        ):
+                        if passed_direction is not None:
                             passed = True
-                            passed_direction = current_direction
-
-                        elif cluster_overlap:
-                            # ---- Fragment containment filter (alt-splice aware) ----
-                            if (
-                                rec.start >= current_rec.start
-                                and rec.end <= current_rec.end
-                            ):
-                                cand_len = len(rec.seq_data_coords)
-                                curr_len = len(current_rec.seq_data_coords)
-                                if curr_len > 0:
-                                    ratio = cand_len / curr_len
-                                    no_new_cols = rec.seq_data_coords.issubset(
-                                        current_rec.seq_data_coords
-                                    )
-                                    if no_new_cols and ratio < fragment_ratio:
-                                        continue
-
-                            if "_A" in rec.node or "_B" in rec.node:
-                                passed = True
-                                passed_direction = current_direction
-                            else:
-                                this_direction = determine_direction(
-                                    rec.start,
-                                    rec.end,
-                                    current_rec.start,
-                                    current_rec.end,
-                                    current_direction,
-                                )
-                                if this_direction:
-                                    passed = True
-                                    passed_direction = this_direction
-                                elif rec.strand == "-" and len(current_cluster) > 1:
-                                    for member in current_cluster[:-1]:
-                                        mem_overlap = get_overlap(
-                                            rec.start,
-                                            rec.end,
-                                            member.start,
-                                            member.end,
-                                            -(max_gap) + 1,
-                                        )
-                                        if not mem_overlap:
-                                            continue
-                                        alt_dir = determine_direction(
-                                            rec.start,
-                                            rec.end,
-                                            member.start,
-                                            member.end,
-                                            current_direction,
-                                        )
-                                        if alt_dir:
-                                            passed = True
-                                            passed_direction = alt_dir
-                                            break
+                        elif _dbg:
+                            _dbg_print(f"DBG [{gene}] [{strand_i}] node={rec.node} DIR_FAIL anchor={current_rec.node}")
                     else:
                         failed_due_to_coverage = True
+                elif _dbg:
+                    _dbg_print(f"DBG [{gene}] [{strand_i}] node={rec.node} ID_DIST={cluster_distance} > max={max_id_distance}")
 
-            # Forced-pairs override (but walls already handled above as hard breaks)
+            # Forced-pairs override
             if forced_pair_match:
                 passed = True
                 passed_direction = current_direction
 
-            # If the cluster is built on a pseudogenic scaffold
-            # fragment, force-defer passing records so they pair
-            # with the real scaffold in replay instead.
-            if passed and fragment_cluster:
-                passed = False
-                failed_due_to_coverage = True
-
             if passed:
+                if _dbg:
+                    _dbg_print(f"DBG [{gene}] [{strand_i}] node={rec.node} PASSED dir={passed_direction} clus_size={len(current_cluster)+1}")
                 current_cluster.append(rec)
                 current_indices.update(rec.ids)
                 cluster_coords.update(rec.seq_data_coords)
@@ -996,40 +983,32 @@ def cluster_ids(
                 if passed_direction != "bi":
                     current_direction = passed_direction
 
-                # Detect scaffold exons: records whose data does not
-                # heavily overlap the first cluster member (the module).
                 if not found_main_scaffold:
                     seed_data = current_cluster[0].seq_data_coords
                     join_ov = rec.seq_data_coords.intersection(seed_data)
-                    if len(join_ov) / max(1, len(rec.seq_data_coords)) < max_candidate_overlap:
+                    if (
+                        len(join_ov) / max(1, len(rec.seq_data_coords))
+                        < max_candidate_overlap
+                    ):
                         found_main_scaffold = True
+                        if _dbg:
+                            _dbg_print(f"DBG [{gene}] [{strand_i}] SCAFFOLD_FOUND join_ov={len(join_ov)} rec_size={len(rec.seq_data_coords)}")
+
             elif failed_due_to_coverage:
-                # If scaffolds have already been collected, a coverage-
-                # failed record (a module from the next gene copy) means
-                # the scaffold region cannot extend any further.  Break
-                # instead of deferring.
-                #
-                # Exception: if the candidate itself has high reference
-                # coverage it is likely an alt-splice scaffold for the
-                # same gene, not the start of the next copy.  Defer it
-                # so replay can build a sub-cluster for it.
                 rec_ref_coverage = (
                     len(rec.seq_data_coords.intersection(ref_coords))
                     / median_ref_length
                 )
                 if found_main_scaffold and rec_ref_coverage < req_seq_coverage:
+                    # Convert to a hard break (fall through to the
+                    # cluster-break block below).
                     failed_due_to_coverage = False
+                    if _dbg:
+                        _dbg_print(f"DBG [{gene}] [{strand_i}] node={rec.node} COV_FAIL->HARD_BREAK refcov={rec_ref_coverage:.3f}")
                 else:
-                    # The candidate overlaps too much with the current cluster
-                    # but this does NOT mean the cluster chain has ended.
-                    # Defer this record for replay; add its IDs to bridge the
-                    # distance chain so downstream records remain reachable.
+                    if _dbg:
+                        _dbg_print(f"DBG [{gene}] [{strand_i}] node={rec.node} DEFERRED scaffold={found_main_scaffold} refcov={rec_ref_coverage:.3f}")
 
-                    # If the cluster is a single record and the deferred
-                    # record covers nearly all of it while being strictly
-                    # larger, the cluster seed is a fragment.  Replace it
-                    # with the better record so the cluster can extend
-                    # properly.
                     if (
                         len(current_cluster) == 1
                         and cluster_coords
@@ -1044,97 +1023,126 @@ def cluster_ids(
                             current_indices = set(rec.ids)
                             cluster_coords = set(rec.seq_data_coords)
                             deferred.append((strand_i, old_rec))
+                            if _dbg:
+                                _dbg_print(f"DBG [{gene}] [{strand_i}] SEED_SWAP old={old_rec.node} new={rec.node}")
                             continue
 
                     deferred.append((strand_i, rec))
                     current_indices.update(rec.ids)
-                    # If the deferred record's data is a superset of the
-                    # current cluster's data, the cluster is built on a
-                    # pseudogenic fragment.  Force-defer subsequent records
-                    # so they pair with the real scaffold in replay instead.
-                    if (
-                        not fragment_cluster
-                        and cluster_coords.issubset(rec.seq_data_coords)
-                    ):
-                        fragment_cluster = True
 
-            # Cluster break: finalize current cluster and start a new one.
+            # Cluster break: finalize current cluster and start new one.
             if not passed and not failed_due_to_coverage:
-                parent_cluster_index = None
-                before_cluster_count = len(clusters)
-                candidate_parent_cluster_index = cluster_index
-                cluster_index = finalize_cluster(
-                    cluster_index,
-                    current_cluster,
-                    current_indices,
-                    ref_coords,
-                    clusters,
-                    kicks,
-                    req_seq_coverage,
-                    median_ref_length,
-                    gene,
-                    csv_data,
-                    cluster_coords=cluster_coords,
-                )
-                if len(clusters) > before_cluster_count:
-                    parent_cluster_index = candidate_parent_cluster_index
-                # Replay deferred records from the previous cluster
-                cluster_index = _replay_deferred(
-                    deferred,
-                    strand_ids,
-                    cluster_index,
-                    parent_cluster_index,
-                    ref_coords,
-                    clusters,
-                    kicks,
-                    req_seq_coverage,
-                    median_ref_length,
-                    gene,
-                    csv_data,
-                    max_id_distance,
-                    max_gap,
-                    max_candidate_overlap,
-                    min_new_fraction,
-                    min_new_coverage,
-                    fragment_ratio,
-                    forced_pairs,
-                    wall_positions,
-                    primary_module_coords=set(max(list(current_cluster) + [r for _, r in deferred], key=lambda r: len(r.seq_data_coords)).seq_data_coords) if (current_cluster or deferred) else None,
+                if _dbg:
+                    _dbg_print(f"DBG [{gene}] [{strand_i}] node={rec.node} CLUSTER_BREAK members={[r.node for r in current_cluster]} deferred={[r.node for _,r in deferred]}")
+                cluster_index = _finalize_and_replay(
+                    current_cluster, current_indices, cluster_coords,
+                    deferred, strand_ids, cluster_index,
+                    ref_coords, clusters, kicks, req_seq_coverage,
+                    median_ref_length, gene, csv_data,
+                    max_id_distance, max_gap, max_candidate_overlap,
+                    min_new_fraction, min_new_coverage, fragment_ratio,
+                    forced_pairs, wall_positions,
+                    debug_gene=debug_gene,
                 )
                 deferred = []
 
                 current_cluster = [rec]
                 current_indices = set(rec.ids)
-                fragment_cluster = False
+                current_direction = "reverse" if rec.strand == "-" else "forward"
+                cluster_coords = set(rec.seq_data_coords)
                 seed_ref_coverage = (
                     len(rec.seq_data_coords.intersection(ref_coords))
                     / median_ref_length
                 )
                 found_main_scaffold = seed_ref_coverage >= req_seq_coverage
-                current_direction = "reverse" if rec.strand == "-" else "forward"
-                cluster_coords = set(rec.seq_data_coords)
 
+        # End of strand: finalize remaining cluster.
         if current_cluster:
-            parent_cluster_index = None
-            before_cluster_count = len(clusters)
-            candidate_parent_cluster_index = cluster_index
-            cluster_index = finalize_cluster(
-                cluster_index,
-                current_cluster,
-                current_indices,
-                ref_coords,
-                clusters,
-                kicks,
-                req_seq_coverage,
-                median_ref_length,
-                gene,
-                csv_data,
-                cluster_coords=cluster_coords,
+            cluster_index = _finalize_and_replay(
+                current_cluster, current_indices, cluster_coords,
+                deferred, strand_ids, cluster_index,
+                ref_coords, clusters, kicks, req_seq_coverage,
+                median_ref_length, gene, csv_data,
+                max_id_distance, max_gap, max_candidate_overlap,
+                min_new_fraction, min_new_coverage, fragment_ratio,
+                forced_pairs, wall_positions,
+                debug_gene=debug_gene,
             )
-            if len(clusters) > before_cluster_count:
-                parent_cluster_index = candidate_parent_cluster_index
 
-        # Replay any remaining deferred records
+    # ---- Deduplicate clusters ----
+    if _dbg and clusters:
+        _dbg_print(f"DBG [{gene}] PRE-DEDUP clusters={len(clusters)} kicks={kicks}")
+        for ci, (ns, rng, cov) in enumerate(clusters):
+            _dbg_print(f"  cluster[{ci}] nodes={ns} range={rng} cov={cov:.3f}")
+    if len(clusters) > 1:
+        keep = set(range(len(clusters)))
+        node_sets = [c[0] for c in clusters]
+        for i in range(len(clusters)):
+            if i not in keep:
+                continue
+            for j in range(len(clusters)):
+                if j == i or j not in keep:
+                    continue
+                if node_sets[j] <= node_sets[i]:
+                    keep.discard(j)
+        if len(keep) < len(clusters):
+            if _dbg:
+                _dbg_print(f"DBG [{gene}] DEDUP removed {set(range(len(clusters)))-keep}")
+            clusters[:] = [clusters[i] for i in sorted(keep)]
+            if csv_data is not None:
+                csv_data[:] = [csv_data[i] for i in sorted(keep) if i < len(csv_data)]
+
+    if _dbg:
+        _dbg_print(f"DBG [{gene}] FINAL clusters={len(clusters)} kicks={kicks}")
+
+    if output_csv:
+        return clusters, kicks, csv_data
+    return clusters, kicks, None
+
+
+def _finalize_and_replay(
+    current_cluster, current_indices, cluster_coords,
+    deferred, strand_ids, cluster_index,
+    ref_coords, clusters, kicks, req_seq_coverage,
+    median_ref_length, gene, csv_data,
+    max_id_distance, max_gap, max_candidate_overlap,
+    min_new_fraction, min_new_coverage, fragment_ratio,
+    forced_pairs, wall_positions,
+    debug_gene="Bitter4.aa.fa.gz",
+):
+    """Finalize the parent cluster, then replay its deferred records."""
+    parent_cluster_index = None
+    before_count = len(clusters)
+    candidate_parent_index = cluster_index
+
+    cluster_index = finalize_cluster(
+        cluster_index,
+        current_cluster,
+        current_indices,
+        ref_coords,
+        clusters,
+        kicks,
+        req_seq_coverage,
+        median_ref_length,
+        gene,
+        csv_data,
+        cluster_coords=cluster_coords,
+    )
+
+    if len(clusters) > before_count:
+        parent_cluster_index = candidate_parent_index
+
+    if deferred:
+        _dbg = debug_gene is not None and gene == debug_gene
+        all_recs = list(current_cluster) + [r for _, r in deferred]
+        largest = max(all_recs, key=lambda r: len(r.seq_data_coords))
+        primary_module_coords = set(largest.seq_data_coords)
+
+        if _dbg:
+            _dbg_print(f"DBG [{gene}] FINALIZE_AND_REPLAY parent_members={[r.node for r in current_cluster]} deferred={[r.node for _,r in deferred]}")
+            _dbg_print(f"  largest={largest.node} ({len(largest.seq_data_coords)} cols) primary_module range=({min(primary_module_coords)},{max(primary_module_coords)})")
+            _dbg_print(f"  parent_cluster_index={parent_cluster_index} clusters_so_far={len(clusters)}")
+
         cluster_index = _replay_deferred(
             deferred,
             strand_ids,
@@ -1155,31 +1163,8 @@ def cluster_ids(
             fragment_ratio,
             forced_pairs,
             wall_positions,
-            primary_module_coords=set(max(list(current_cluster) + [r for _, r in deferred], key=lambda r: len(r.seq_data_coords)).seq_data_coords) if (current_cluster or deferred) else None,
+            primary_module_coords=primary_module_coords,
+            debug_gene=debug_gene,
         )
 
-    # ---- Deduplicate clusters ----
-    # Replay can produce clusters whose node sets are strict subsets
-    # of other clusters (e.g. a deferred scaffold picks up a module
-    # that already appears in a fuller cluster).  Remove subsets,
-    # keeping the larger cluster.  Also remove exact duplicates.
-    if len(clusters) > 1:
-        # Sort largest first so we check subsets against bigger clusters
-        indexed = list(enumerate(clusters))
-        keep = set(range(len(clusters)))
-        node_sets = [c[0] for c in clusters]
-        for i in range(len(clusters)):
-            if i not in keep:
-                continue
-            for j in range(len(clusters)):
-                if j == i or j not in keep:
-                    continue
-                if node_sets[j] <= node_sets[i]:
-                    keep.discard(j)
-        if len(keep) < len(clusters):
-            clusters[:] = [clusters[i] for i in sorted(keep)]
-            if csv_data is not None:
-                csv_data[:] = [csv_data[i] for i in sorted(keep) if i < len(csv_data)]
-
-    if output_csv:
-        return clusters, kicks, csv_data
+    return cluster_index
