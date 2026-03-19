@@ -354,9 +354,17 @@ class Aligner:
                         # its columns and gaps everything else.  The full
                         # alignment width is preserved so that all records
                         # remain compatible with the shared reference alignment.
-                        for ei in range(n_exons):
+                        hdr_fields = header.split("|")
+                        frame_val = int(hdr_fields[4]) if len(hdr_fields) > 4 and hdr_fields[4].lstrip("-").isdigit() else 1
+                        emit_order = list(range(n_exons))
+                        if frame_val < 0:
+                            emit_order = emit_order[::-1]
+
+                        label = 0
+                        for ei in emit_order:
                             if not exon_aa_chars[ei]:
                                 continue
+                            label += 1
                             cols_in_exon = {c for c, _ in exon_aa_chars[ei]}
                             exon_seq_chars = []
                             for col, ch in enumerate(aa_seq):
@@ -364,7 +372,7 @@ class Aligner:
                                     exon_seq_chars.append("-")
                                 else:
                                     exon_seq_chars.append(ch)
-                            exon_header = _make_exon_header(header, ei + 1)
+                            exon_header = _make_exon_header(header, label)
                             split_final.append((exon_header, "".join(exon_seq_chars)))
 
                     final_records = split_final
@@ -403,10 +411,18 @@ class Aligner:
                                 ei = orig_to_exon.get(orig_r, 0)
                                 exon_codons[ei].append(codons[ci])
 
-                        for ei in range(n_exons):
+                        nt_fields = orig_header.split("|")
+                        nt_frame_val = int(nt_fields[4]) if len(nt_fields) > 4 and nt_fields[4].lstrip("-").isdigit() else 1
+                        nt_emit_order = list(range(n_exons))
+                        if nt_frame_val < 0:
+                            nt_emit_order = nt_emit_order[::-1]
+
+                        nt_label = 0
+                        for ei in nt_emit_order:
                             if not exon_codons[ei]:
                                 continue
-                            exon_header = _make_exon_header(orig_header, ei + 1)
+                            nt_label += 1
+                            exon_header = _make_exon_header(orig_header, nt_label)
                             split_nt.append((exon_header, "".join(exon_codons[ei])))
 
                     adjusted_nt = split_nt
