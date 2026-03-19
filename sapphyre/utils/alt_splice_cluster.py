@@ -886,7 +886,6 @@ def cluster_ids(
     cluster_index = 0
     _dbg = debug_gene is not None and gene == debug_gene
 
-
     for strand_ids in (negative_ids, positive_ids):
         if _dbg and strand_ids:
             _dbg_print(f"DBG [{gene}] strand={'−' if strand_ids[0].strand=='-' else '+'} records={len(strand_ids)}")
@@ -1105,6 +1104,161 @@ def cluster_ids(
                 forced_pairs, wall_positions,
                 debug_gene=debug_gene,
             )
+
+    # ---- Multi-exon module merge ----
+    # Detect cases where a cluster of multiple small exons collectively
+    # covers the same protein region as a single module member in
+    # another cluster.  When found, create a new subcluster combining
+    # the small-exon cluster's nodes with the other cluster's scaffold
+    # nodes.
+    #
+    # Constraints:
+    # - Both clusters must have 2+ members.
+    # - The matched member must be larger than any individual member
+    #   of the candidate cluster.
+    # - High mutual overlap between candidate cluster's combined
+    #   coords and the matched member.
+    # - Same parent (contig) for all merged nodes.
+    # - No walls between the candidate cluster and the scaffolds.
+    # - Contiguity: only records from these two clusters (or the
+    #   matched module) may appear between the candidate cluster
+    #   and the scaffold nodes in the strand ordering. No foreign
+    #   records from other genes.
+    if len(clusters) > 1:
+        node_to_rec = {r.node: r for r in ids}
+        # Build strand-ordered lists per parent+strand for contiguity checks
+        strand_order = {}
+        for r in ids:
+            key = (r.parent, r.strand)
+            strand_order.setdefault(key, []).append(r)
+        # They should already be genomic-sorted but ensure it
+        for key in strand_order:
+            strand_order[key].sort(key=lambda r: r.genomic_start)
+
+        new_subclusters = []
+
+        for i, (nodes_i, range_i, cov_i) in enumerate(clusters):
+            if len(nodes_i) < 2:
+                continue
+
+            member_sizes_i = []
+            coords_i = set()
+            parents_i = set()
+            for n in nodes_i:
+                rec = node_to_rec.get(n)
+                if rec:
+                    coords_i.update(rec.seq_data_coords)
+                    member_sizes_i.append(len(rec.seq_data_coords))
+                    parents_i.add((rec.parent, rec.strand))
+            if not member_sizes_i or len(parents_i) != 1:
+                continue
+            max_member_i = max(member_sizes_i)
+            parent_key = next(iter(parents_i))
+
+            for j, (nodes_j, range_j, cov_j) in enumerate(clusters):
+                if i == j or len(nodes_j) < 2:
+                    continue
+
+                for n in nodes_j:
+                    member = node_to_rec.get(n)
+                    if not member:
+                        continue
+                    member_coords = member.seq_data_coords
+                    if not member_coords:
+                        continue
+                    member_size = len(member_coords)
+                    if member_size <= max_member_i:
+                        continue
+
+                    overlap = coords_i.intersection(member_coords)
+                    ov_vs_i = len(overlap) / max(1, len(coords_i))
+                    ov_vs_member = len(overlap) / max(1, member_size)
+                    if not (
+                        ov_vs_i >= max_candidate_overlap
+                        and ov_vs_member >= max_candidate_overlap
+                    ):
+                        continue
+
+                    scaffold_nodes = nodes_j - {n}
+                    if not scaffold_nodes:
+                        continue
+
+                    # Same parent check
+                    scaffold_parents = set()
+                    for sn in scaffold_nodes:
+                        srec = node_to_rec.get(sn)
+                        if srec:
+                            scaffold_parents.add((srec.parent, srec.strand))
+                    if scaffold_parents != parents_i:
+                        continue
+
+                    # Contiguity and wall check using strand ordering
+                    so = strand_order.get(parent_key, [])
+                    allowed_nodes = nodes_i | nodes_j
+                    # Find the genomic span covering both clusters
+                    gstarts = []
+                    for an in nodes_i | scaffold_nodes:
+                        arec = node_to_rec.get(an)
+                        if arec:
+                            gstarts.append(arec.genomic_start)
+                    if not gstarts:
+                        continue
+                    gmin, gmax = min(gstarts), max(gstarts)
+
+                    # Check for walls
+                    wp = (wall_positions or {}).get(parent_key[0], {}).get(parent_key[1], [])
+                    if wp and _has_wall_between(wp, gmin, gmax):
+                        continue
+
+                    # Check contiguity: all records in the strand
+                    # ordering between gmin and gmax must belong to
+                    # cluster i or cluster j (no foreign records)
+                    contiguous = True
+                    for r in so:
+                        if r.genomic_start < gmin or r.genomic_start > gmax:
+                            continue
+                        if r.node not in allowed_nodes:
+                            contiguous = False
+                            break
+                    if not contiguous:
+                        continue
+
+                    # Direction check: scaffolds should progress
+                    # consistently in alignment space relative to the
+                    # module region
+                    merged_nodes = nodes_i | scaffold_nodes
+                    merged_coords = set(coords_i)
+                    merged_ids = set()
+                    for mn in merged_nodes:
+                        mrec = node_to_rec.get(mn)
+                        if mrec:
+                            merged_coords.update(mrec.seq_data_coords)
+                            merged_ids.update(mrec.ids)
+                    merged_cov = (
+                        len(merged_coords.intersection(ref_coords))
+                        / median_ref_length
+                    )
+                    new_subclusters.append(
+                        (
+                            merged_nodes,
+                            (min(merged_ids), max(merged_ids)),
+                            merged_cov,
+                        )
+                    )
+                    if _dbg:
+                        _dbg_print(f"DBG [{gene}] MULTI_EXON_MERGE cluster[{i}] replaces {n} in cluster[{j}] -> merged cov={merged_cov:.3f}")
+                    break
+
+        if new_subclusters:
+            clusters.extend(new_subclusters)
+            if csv_data is not None:
+                for sc in new_subclusters:
+                    nodes = sorted(
+                        {n.removeprefix("NODE_") for n in sc[0]}
+                    )
+                    csv_data.append(
+                        f"{gene},merged,{len(sc[0])},{sc[2]},0,0.0,{'; '.join(nodes)}"
+                    )
 
     # ---- Deduplicate clusters ----
     if _dbg and clusters:
