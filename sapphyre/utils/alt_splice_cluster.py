@@ -46,12 +46,103 @@ def _log(fh, msg):
 
 
 # ---------------------------------------------------------------------------
+# Pass 2 helpers
+# ---------------------------------------------------------------------------
+
+def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
+                     donors, info, ref_coords, median_ref_length,
+                     max_id_distance, cand_parents):
+    """Find the closest same-strand donor for a candidate module.
+
+    Returns (best_donor, best_scaff_nodes, best_scaff_members, best_cov)
+    or (None, None, None, 0.0) if no suitable donor is found.
+    """
+    best_dist = float("inf")
+    best_donor = None
+    best_scaff_nodes = None
+    best_scaff_members = None
+    best_cov = 0.0
+
+    for di in donors:
+        members_d, ids_d, coords_d, largest_d, scaffolds_d, _ = info[di]
+
+        # Same strand.
+        if not any(s.strand == module_strand for s in scaffolds_d):
+            continue
+
+        # ID distance.
+        dist = get_min_distance(cand_ids, ids_d)
+        if dist > max_id_distance:
+            continue
+
+        # Same parent.
+        if not (cand_parents & {m.parent for m in members_d}):
+            continue
+
+        # Module overlap.
+        ov = len(cand_rec.seq_data_coords & largest_d.seq_data_coords)
+        mod_ov = ov / max(1, min(len(cand_rec.seq_data_coords),
+                                 len(largest_d.seq_data_coords)))
+        if mod_ov < 0.50:
+            continue
+
+        # Collect same-strand scaffolds from donor.
+        scaff_mems = [s for s in scaffolds_d if s.strand == module_strand]
+        scaff_nodes = {s.node for s in scaff_mems}
+        scaff_coords = set()
+        for s in scaff_mems:
+            scaff_coords.update(s.seq_data_coords)
+
+        if not scaff_nodes:
+            continue
+
+        # Genomic direction: scaffolds must be in the correct reading
+        # direction from the candidate module.
+        # Minus strand: scaffolds at lower gpos than module.
+        # Plus strand: scaffolds at higher gpos than module.
+        if cand_rec.genomic_start is not None:
+            scaff_gpos = [s.genomic_start for s in scaff_mems
+                          if s.genomic_start is not None]
+            if scaff_gpos:
+                avg_scaff_gpos = sum(scaff_gpos) / len(scaff_gpos)
+                cand_gpos = cand_rec.genomic_start
+                if module_strand == "-" and avg_scaff_gpos > cand_gpos:
+                    continue
+                if module_strand == "+" and avg_scaff_gpos < cand_gpos:
+                    continue
+
+        # Module vs scaffolds complementary (low overlap).
+        ms_ov = len(cand_rec.seq_data_coords & scaff_coords)
+        ms_frac = ms_ov / max(1, min(len(cand_rec.seq_data_coords),
+                                     len(scaff_coords)))
+        if ms_frac >= 0.50:
+            continue
+
+        # Coverage improvement.
+        combined = set(cand_rec.seq_data_coords) | scaff_coords
+        combined_cov = len(combined & ref_coords) / median_ref_length
+        if combined_cov <= cand_cov + 0.10:
+            continue
+
+        if dist < best_dist:
+            best_dist = dist
+            best_donor = di
+            best_scaff_nodes = scaff_nodes
+            best_scaff_members = scaff_mems
+            best_cov = combined_cov
+
+    return best_donor, best_scaff_nodes, best_scaff_members, best_cov
+
+
+# ---------------------------------------------------------------------------
 # Pass 2
 # ---------------------------------------------------------------------------
 
-def _pass2(p1_clusters, p1_csv, node_to_rec, ref_coords,
+def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
            median_ref_length, max_id_distance, gene, fh):
     """Find alt-splice modules and pair them with donor scaffolds.
+
+    Considers both Pass 1 cluster modules AND kicked module-sized nodes.
 
     Returns (alt_clusters, alt_csv, merged_indices).
       alt_clusters: list of (node_set, id_range, coverage) tuples.
@@ -108,110 +199,62 @@ def _pass2(p1_clusters, p1_csv, node_to_rec, ref_coords,
 
     _log(fh, f"[{gene}] PASS2 donors={len(donors)}")
 
-    cluster_index = len(p1_clusters)
+    # Build unified candidate list from both Pass 1 clusters and kicked nodes.
+    candidates = []
 
+    # From Pass 1 clusters: module-only clusters (not pseudogenic).
     for ci in range(len(p1_clusters)):
-        if info[ci] is None:
+        if info[ci] is None or ci in pseudo_indices:
             continue
-        if ci in pseudo_indices:
-            continue
-        nodes_i, _, cov_i = p1_clusters[ci]
         members_i, ids_i, coords_i, largest_i, scaffolds_i, is_module_i = info[ci]
-
         if not is_module_i:
             continue
+        candidates.append({
+            "source": "cluster",
+            "cluster_idx": ci,
+            "rec": largest_i,
+            "ids": set(largest_i.ids),
+            "cov": p1_clusters[ci][2],
+            "parents": {m.parent for m in members_i},
+            "exclude_donor": ci,
+        })
 
-        module_strand = largest_i.strand
+    # From kicked nodes: singletons that are module-sized.
+    for kicked_node in p1_kicks:
+        rec = node_to_rec.get(kicked_node)
+        if rec is None or len(rec.seq_data_coords) < large_thresh:
+            continue
+        candidates.append({
+            "source": "kicked",
+            "cluster_idx": None,
+            "rec": rec,
+            "ids": set(rec.ids),
+            "cov": len(rec.seq_data_coords & ref_coords) / median_ref_length,
+            "parents": {rec.parent},
+            "exclude_donor": None,
+        })
 
-        # Find closest same-strand donor.
-        best_dist = float("inf")
-        best_donor = None
-        best_scaff_nodes = None
-        best_scaff_members = None
-        best_cov = 0.0
+    # Match each candidate to its best donor.
+    cluster_index = len(p1_clusters)
 
-        for di in donors:
-            if di == ci:
-                continue
-            members_d, ids_d, coords_d, largest_d, scaffolds_d, _ = info[di]
+    for cand in candidates:
+        rec = cand["rec"]
+        eligible_donors = [di for di in donors if di != cand["exclude_donor"]]
 
-            # Same strand.
-            if not any(s.strand == module_strand for s in scaffolds_d):
-                continue
-
-            # ID distance.
-            dist = get_min_distance(ids_i, ids_d)
-            if dist > max_id_distance:
-                continue
-
-            # Same parent.
-            if not ({m.parent for m in members_i} & {m.parent for m in members_d}):
-                continue
-
-            # Module overlap.
-            ov = len(largest_i.seq_data_coords & largest_d.seq_data_coords)
-            mod_ov = ov / max(1, min(len(largest_i.seq_data_coords),
-                                     len(largest_d.seq_data_coords)))
-            if mod_ov < 0.50:
-                continue
-
-            # Collect same-strand scaffolds from donor.
-            scaff_nodes = set()
-            scaff_coords = set()
-            scaff_mems = []
-            for s in scaffolds_d:
-                if s.strand == module_strand:
-                    scaff_nodes.add(s.node)
-                    scaff_coords.update(s.seq_data_coords)
-                    scaff_mems.append(s)
-
-            if not scaff_nodes:
-                continue
-
-            # Module vs scaffolds complementary.
-            # Also check genomic direction: scaffolds must be in the
-            # correct reading direction from the candidate module.
-            # Minus strand: scaffolds at lower gpos than module.
-            # Plus strand: scaffolds at higher gpos than module.
-            if largest_i.genomic_start is not None:
-                scaff_gpos = [s.genomic_start for s in scaff_mems
-                              if s.genomic_start is not None]
-                if scaff_gpos:
-                    avg_scaff_gpos = sum(scaff_gpos) / len(scaff_gpos)
-                    cand_gpos = largest_i.genomic_start
-                    if module_strand == "-":
-                        # Minus: scaffolds should be at lower gpos.
-                        if avg_scaff_gpos > cand_gpos:
-                            continue
-                    else:
-                        # Plus: scaffolds should be at higher gpos.
-                        if avg_scaff_gpos < cand_gpos:
-                            continue
-
-            ms_ov = len(largest_i.seq_data_coords & scaff_coords)
-            ms_frac = ms_ov / max(1, min(len(largest_i.seq_data_coords),
-                                         len(scaff_coords)))
-            if ms_frac >= 0.50:
-                continue
-
-            combined = set(largest_i.seq_data_coords) | scaff_coords
-            combined_cov = len(combined & ref_coords) / median_ref_length
-            if combined_cov <= cov_i + 0.10:
-                continue
-
-            if dist < best_dist:
-                best_dist = dist
-                best_donor = di
-                best_scaff_nodes = scaff_nodes
-                best_scaff_members = scaff_mems
-                best_cov = combined_cov
+        best_donor, best_scaff_nodes, best_scaff_members, best_cov = (
+            _find_best_donor(
+                rec, cand["ids"], cand["cov"], rec.strand,
+                eligible_donors, info, ref_coords, median_ref_length,
+                max_id_distance, cand["parents"],
+            )
+        )
 
         if best_donor is None:
             continue
 
         # Create merged cluster.
-        new_nodes = {largest_i.node} | best_scaff_nodes
-        new_ids = set(largest_i.ids)
+        new_nodes = {rec.node} | best_scaff_nodes
+        new_ids = set(rec.ids)
         for s in best_scaff_members:
             new_ids.update(s.ids)
 
@@ -220,7 +263,9 @@ def _pass2(p1_clusters, p1_csv, node_to_rec, ref_coords,
             (min(new_ids), max(new_ids)),
             best_cov,
         ))
-        merged_indices.add(ci)
+
+        if cand["source"] == "cluster":
+            merged_indices.add(cand["cluster_idx"])
 
         node_names = sorted(n.removeprefix("NODE_") for n in new_nodes)
         alt_csv.append(
@@ -228,7 +273,10 @@ def _pass2(p1_clusters, p1_csv, node_to_rec, ref_coords,
             f"{best_cov},0,0.0,{'; '.join(node_names)},"
         )
 
-        _log(fh, f"[{gene}] ALT_SPLICE {largest_i.node} + scaffolds "
+        label = rec.node
+        if cand["source"] == "kicked":
+            label += " (kicked)"
+        _log(fh, f"[{gene}] ALT_SPLICE {label} + scaffolds "
                   f"from cluster[{best_donor}] cov={best_cov:.3f}")
         cluster_index += 1
 
@@ -282,7 +330,7 @@ def cluster_ids(
     node_to_rec = {r.node: r for r in ids}
 
     alt_clusters, alt_csv, merged_indices = _pass2(
-        p1_clusters, p1_csv, node_to_rec, ref_coords_set,
+        p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords_set,
         median_ref_length, max_id_distance, gene, fh)
 
     # Remove merged singletons from Pass 1.
