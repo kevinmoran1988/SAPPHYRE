@@ -510,6 +510,10 @@ class Consensus_merge:
             final_clusters = [(None, None)]
         else:
             resolve_entries = self.resolve_clusters.get(aa_gene, [])
+            if not resolve_entries:
+                # Resolve CSV may use compressed name while input files are uncompressed or vice versa.
+                alt_key = aa_gene + ".gz" if not aa_gene.endswith(".gz") else aa_gene.removesuffix(".gz")
+                resolve_entries = self.resolve_clusters.get(alt_key, [])
 
             final_clusters = []
             for cluster_index, coverage, node_set in resolve_entries:
@@ -1002,7 +1006,7 @@ def do_folder(input_folder, args):
             gene_name = aa_gene.split(".")[0]
 
             this_gff_consecutive_genes = gff_consecutive_genes.get(gene_name, {})
-
+        
             logs.append(
                 consensus_merge.do_gene(aa_gene, nt_gene, this_gff_consecutive_genes)
             )
