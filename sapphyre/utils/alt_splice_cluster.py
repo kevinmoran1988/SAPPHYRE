@@ -995,7 +995,7 @@ def cluster_ids(
 
             result = cluster.try_add(rec, strand_i, forced_pairs, wall_positions)
 
-            if result == "break":
+            if result in ("break", "skip"):
                 _finalize_and_replay(
                     cluster, strand_ids, cfg, gene, clusters, kicks,
                     csv_data, forced_pairs, wall_positions, fh=fh)
@@ -1005,10 +1005,6 @@ def cluster_ids(
                     cluster = None
                 else:
                     cluster = ClusterState(rec, cfg)
-            elif result == "skip":
-                # Record doesn't fit this cluster but isn't a gene
-                # boundary. Continue scanning with the same cluster.
-                pass
 
         if cluster is not None:
             _finalize_and_replay(
