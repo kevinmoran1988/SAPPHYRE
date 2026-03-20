@@ -517,8 +517,8 @@ class Consensus_merge:
 
             final_clusters = []
             for cluster_index, coverage, node_set in resolve_entries:
-                # if coverage < self.req_seq_coverage:
-                #     continue
+                if coverage < self.req_seq_coverage:
+                    continue
 
                 # Split by consecutive_nodes (gene boundaries) as before
                 sub_cluster = set()
@@ -1043,8 +1043,8 @@ def do_folder(input_folder, args):
                         cov = float(as_fields[3])
                     except Exception:
                         cov = 0.0
-                    # if cov < args.cluster_min_coverage:
-                    #     continue
+                    if cov < args.cluster_min_coverage:
+                        continue
                 nodes = [
                     n.replace("NODE_", "").strip()
                     for n in as_fields[-1].split("; ")

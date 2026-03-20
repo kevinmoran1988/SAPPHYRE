@@ -467,7 +467,7 @@ def log_resolved_consensus(
     clusters, _, cluster_csv_data = cluster_ids(
         gene,
         ids,
-        100,
+        200,
         max_gap_size,
         reference_cluster_data,
         median(ref_lens),
@@ -948,11 +948,22 @@ def main(args, sub_dir):
     if csv_log:
         with output_folder.joinpath("resolve_clusters.csv").open("w") as csv_fp:
             csv_fp.write(
-                "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,ambiguous_positions,ambiguous_fraction,nodes_in_cluster\n"
+                "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic\n"
             )
             csv_fp.write("\n".join(csv_log))
 
     if path.exists(expected_gff_path) and kept_nodes:
+        # Build set of pseudogenic nodes from the cluster CSV.
+        pseudogenic_nodes = set()
+        for csv_line in csv_log:
+            fields = csv_line.split(",")
+            if len(fields) >= 8 and fields[7].strip() == "Pseudogenic":
+                nodes_str = fields[6]
+                for n in nodes_str.split("; "):
+                    n = n.strip()
+                    if n:
+                        pseudogenic_nodes.add(n)
+
         resolve_gff_path = output_folder.joinpath(f"{args.orthoset}_resolve_coords.gff")
         gff_lines = []
         with open(expected_gff_path) as fp:
@@ -990,6 +1001,10 @@ def main(args, sub_dir):
                         continue
                     fields[3] = str(new_start)
                     fields[4] = str(new_end)
+
+                # Tag pseudogenic nodes.
+                if name in pseudogenic_nodes and fields[2] == "exon":
+                    fields[2] = "pseudogene"
 
                 gff_lines.append("\t".join(fields))
 

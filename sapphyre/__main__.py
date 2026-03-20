@@ -2437,7 +2437,7 @@ def main():
         "-cd",
         "--cluster_max_distance",
         type=int,
-        default=100,
+        default=200,
         help="Max id distance for merging cluster in directional clustering. {DEFAULT: 100}",
     )
     parser.add_argument(

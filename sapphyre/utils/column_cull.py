@@ -940,6 +940,11 @@ def apply_gff_culls(
 
             trim_key = (gene, name, frame)
 
+            # A value of None means the sequence was kicked entirely
+            # (e.g. failed min_seq_len).  Drop the GFF row.
+            if trim_key in culls and culls[trim_key] is None:
+                continue
+
             start = int(fields[3])
             end = int(fields[4])
             strand = fields[6]
