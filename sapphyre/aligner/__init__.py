@@ -12,6 +12,7 @@ from xxhash import xxh3_64
 from ..utils.core import get_temp_dir, printv
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils import column_cull
+from ..utils.low_complexity import is_low_complexity_nt
 from . import (
     addfrags,
     clustalo,
@@ -274,6 +275,37 @@ class Aligner:
             gff_intron_split_map = {}
             exon_split_map = {}
             kicked_headers = set()
+
+        # -- Low-complexity nucleotide scan --
+        # Read the NT source for candidates that survived column cull and
+        # flag any whose underlying nucleotide sequence is low-complexity
+        # (microsatellites, homopolymers, short-period tandem repeats).
+        # Flagged sequences are removed from final_records and added to
+        # kicked_headers so they are excluded from AA, NT, and GFF output.
+        if self.is_genome:
+            nt_check_path = self.nt_path.format(gene)
+            if not path.exists(nt_check_path) and path.exists(nt_check_path + ".gz"):
+                nt_check_path += ".gz"
+            candidate_headers = {
+                header for header, _ in final_records if not header.endswith(".")
+            }
+            if candidate_headers and path.exists(nt_check_path):
+                lc_kicked = set()
+                for header, seq in parse_fasta(nt_check_path):
+                    if header not in candidate_headers:
+                        continue
+                    if is_low_complexity_nt(seq):
+                        lc_kicked.add(header)
+                if lc_kicked:
+                    printv(
+                        f"{gene}: removed {len(lc_kicked)} low-complexity sequence(s)",
+                        self.verbose,
+                        2,
+                    )
+                    final_records = [
+                        (h, s) for h, s in final_records if h not in lc_kicked
+                    ]
+                    kicked_headers |= lc_kicked
 
         gff_culls = {}
         gff_intron_culls = {}
