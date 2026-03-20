@@ -163,18 +163,27 @@ def _has_wall_between(wall_positions, left, right):
 
 class FragmentScorer:
     """Score fragments on density, neighbor context, and size.
-    
-    Two-pass: first pass computes raw quality, second pass re-evaluates
-    using only high-quality neighbors so noise can't self-validate.
+
+    Large fragments (data_size >= median_ref_length * min_large_frac) are
+    self-evidently real gene modules and skip the neighbor/isolation
+    penalty entirely.  Only small fragments need neighbor validation.
+
+    Two-pass for small fragments: pass 1 computes raw quality, pass 2
+    re-evaluates using only high-quality neighbors so noise can't
+    self-validate.
     """
+
+    _MIN_LARGE_FRAC = 0.40  # fraction of median_ref_length to be "large"
 
     def __init__(self, strand_records, cfg):
         self._score(strand_records, cfg)
 
-    @staticmethod
-    def _score(records, cfg):
+    @classmethod
+    def _score(cls, records, cfg):
         if not records:
             return
+
+        large_threshold = cfg.median_ref_length * cls._MIN_LARGE_FRAC
 
         # Pass 1: raw scores.
         for rec in records:
@@ -185,6 +194,12 @@ class FragmentScorer:
             elif rec.density < 0.70:
                 ramp = (rec.density - cfg.min_density) / max(0.01, 0.70 - cfg.min_density)
                 score *= 0.5 + 0.5 * ramp
+
+            # Large fragments skip the neighbor check — a 400+ col
+            # exon is a real module regardless of what surrounds it.
+            if rec.data_size >= large_threshold:
+                rec.quality = score
+                continue
 
             rec_ids = set(rec.ids)
             neighbor_regions = set()
@@ -213,12 +228,14 @@ class FragmentScorer:
 
             rec.quality = score
 
-        # Pass 2: re-evaluate neighbor context using only neighbors
-        # that passed the quality threshold. Prevents noise clusters
+        # Pass 2: re-evaluate small fragments using only neighbors
+        # that passed the quality threshold.  Prevents noise clusters
         # from self-validating.
         for rec in records:
             if rec.quality < cfg.min_seed_quality:
                 continue  # already low, skip
+            if rec.data_size >= large_threshold:
+                continue  # large fragments are exempt
 
             rec_ids = set(rec.ids)
             good_neighbor_regions = set()
@@ -250,7 +267,17 @@ class FragmentScorer:
 # ---------------------------------------------------------------------------
 
 def _validate_walls(wall_positions, strand_records, cfg, gene, fh):
-    """Remove walls justified only by low-quality fragments."""
+    """Remove walls that don't represent real gene boundaries.
+
+    A wall is valid only when it separates two independent gene copies
+    (both substantial, both overlapping the same protein region).
+
+    A wall should be removed when:
+    - It sits next to noise (low quality or tiny contained fragments).
+    - The fragments it separates are complementary (module + scaffold
+      from the same gene).
+    - The gap between the flanking fragments contains only noise.
+    """
     if not wall_positions or not strand_records:
         return
 
@@ -258,6 +285,8 @@ def _validate_walls(wall_positions, strand_records, cfg, gene, fh):
     for r in strand_records:
         if r.genomic_start is not None:
             by_key.setdefault((r.parent, r.strand), []).append(r)
+
+    large_threshold = cfg.median_ref_length * FragmentScorer._MIN_LARGE_FRAC
 
     for (parent, strand), recs in by_key.items():
         if parent not in wall_positions:
@@ -287,48 +316,68 @@ def _validate_walls(wall_positions, strand_records, cfg, gene, fh):
                          if before_wall.genomic_start < r.genomic_start < after_wall.genomic_start]
 
             if gap_frags:
-                # Wall is bad if all gap fragments are low quality.
-                if all(r.quality < cfg.min_seed_quality for r in gap_frags):
+                # Noise gap: all low quality or collectively non-viable.
+                gap_coords = set()
+                for r in gap_frags:
+                    gap_coords.update(r.seq_data_coords)
+                gap_cov = len(gap_coords & cfg.ref_coords) / cfg.median_ref_length
+
+                all_low = all(r.quality < cfg.min_seed_quality for r in gap_frags)
+                all_tiny = all(r.data_size < large_threshold for r in gap_frags)
+                non_viable = gap_cov < cfg.req_seq_coverage
+
+                if all_low or (all_tiny and non_viable):
                     to_remove.add(wall_pos)
-                else:
-                    # Gap has some high-quality fragments. But do they
-                    # collectively form anything viable? If their total
-                    # protein coverage is tiny, they're noise even if
-                    # individual quality scores are OK.
-                    gap_coords = set()
-                    for r in gap_frags:
-                        gap_coords.update(r.seq_data_coords)
-                    gap_cov = len(gap_coords & cfg.ref_coords) / cfg.median_ref_length
-                    if gap_cov < cfg.req_seq_coverage:
-                        to_remove.add(wall_pos)
-            else:
-                # No gap fragments. The wall sits directly between
-                # before_wall and after_wall.
-                if (before_wall.quality < cfg.min_seed_quality
-                        or after_wall.quality < cfg.min_seed_quality):
-                    # Wall adjacent to junk. Remove.
-                    to_remove.add(wall_pos)
-                elif (before_wall.quality >= cfg.min_seed_quality
-                        and after_wall.quality >= cfg.min_seed_quality):
-                    ov = before_wall.seq_data_coords & after_wall.seq_data_coords
-                    ov_frac = len(ov) / max(1, min(before_wall.data_size, after_wall.data_size))
-                    if ov_frac < cfg.max_candidate_overlap:
-                        # Complementary protein regions. Wall splits
-                        # a real gene (module + scaffold).
-                        to_remove.add(wall_pos)
-                    else:
-                        # High overlap. Could be two gene copies, or
-                        # a tiny fragment contained in a module.  If
-                        # one fragment is much smaller, it's contained
-                        # junk, not a gene boundary.
-                        size_ratio = min(before_wall.data_size, after_wall.data_size) / max(1, max(before_wall.data_size, after_wall.data_size))
-                        if size_ratio < 0.2:
-                            to_remove.add(wall_pos)
+                    _log(fh, f"[{gene}] WALL_REMOVED pos={wall_pos} parent={parent} "
+                         f"strand={strand} reason=noise_gap all_low={all_low} "
+                         f"all_tiny={all_tiny} gap_cov={gap_cov:.3f}")
+                continue
+
+            # No gap fragments.  Decide based on structural relationship
+            # between before_wall and after_wall.
+            remove, reason = _should_remove_wall(
+                before_wall, after_wall, cfg, large_threshold)
+            if remove:
+                to_remove.add(wall_pos)
+                _log(fh, f"[{gene}] WALL_REMOVED pos={wall_pos} parent={parent} "
+                     f"strand={strand} reason={reason}")
 
         if to_remove:
             wall_positions[parent][strand] = [w for w in wp_list if w not in to_remove]
-            for w in sorted(to_remove):
-                _log(fh, f"[{gene}] WALL_REMOVED pos={w} parent={parent} strand={strand}")
+
+
+def _should_remove_wall(before, after, cfg, large_threshold):
+    """Decide whether a wall between two adjacent fragments is valid.
+
+    Returns (should_remove: bool, reason: str).
+    """
+    ov = before.seq_data_coords & after.seq_data_coords
+    smaller = min(before.data_size, after.data_size)
+    larger = max(before.data_size, after.data_size)
+    ov_frac = len(ov) / max(1, smaller)
+    size_ratio = smaller / max(1, larger)
+
+    # Case 1: One side is tiny and contained in the other — noise, not
+    # a gene boundary.
+    if size_ratio < 0.20 and ov_frac >= cfg.max_candidate_overlap:
+        return True, f"contained_junk size_ratio={size_ratio:.3f}"
+
+    # Case 2: Complementary protein regions (low overlap) — module +
+    # scaffold from the same gene, wall splits them.
+    if ov_frac < cfg.max_candidate_overlap:
+        return True, f"complementary ov_frac={ov_frac:.3f}"
+
+    # Case 3: Both large with high overlap — real gene copies.  Keep wall.
+    if before.data_size >= large_threshold and after.data_size >= large_threshold:
+        return False, ""
+
+    # Case 4: One side is small, high overlap with the other — noise
+    # fragment that happens to overlap the module region.
+    if smaller < large_threshold and ov_frac >= cfg.max_candidate_overlap:
+        return True, f"small_overlap size={smaller} ov_frac={ov_frac:.3f}"
+
+    # Default: keep the wall.
+    return False, ""
 
 
 # ---------------------------------------------------------------------------
