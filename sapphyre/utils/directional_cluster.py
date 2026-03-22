@@ -181,7 +181,7 @@ def _find_cassette_groups(cluster_members, median_ref_length=None):
             # Cassette exons must be similar in size. A pseudogenic
             # fragment should not pair with a full module.
             size_ratio = min(len_i, len_j) / max(len_i, len_j)
-            if size_ratio < 0.50:
+            if size_ratio < 0.75:
                 continue
             ov = len(r_i.seq_data_coords & r_j.seq_data_coords)
             smaller = min(len_i, len_j)
@@ -484,28 +484,24 @@ def cluster_ids(
                     rec.genomic_start,
                 )
             ):
-                # Cassette exons may span a wall if they overlap an
-                # existing cluster member at a distinct genomic locus.
-                if not _is_cassette_of_any(rec, current_cluster, median_ref_length):
-                    cluster_index = finalize_cluster(
-                        cluster_index,
-                        current_cluster,
-                        current_indices,
-                        ref_coords,
-                        clusters,
-                        kicks,
-                        req_seq_coverage,
-                        median_ref_length,
-                        gene,
-                        csv_data,
-                        cluster_coords=cluster_coords,
-                    )
-                    # start a new cluster at rec (rec is still a valid joining hit)
-                    current_cluster = [rec]
-                    current_indices = set(rec.ids)
-                    current_direction = "reverse" if rec.strand == "-" else "forward"
-                    cluster_coords = set(rec.seq_data_coords)
-                    continue
+                cluster_index = finalize_cluster(
+                    cluster_index,
+                    current_cluster,
+                    current_indices,
+                    ref_coords,
+                    clusters,
+                    kicks,
+                    req_seq_coverage,
+                    median_ref_length,
+                    gene,
+                    csv_data,
+                    cluster_coords=cluster_coords,
+                )
+                current_cluster = [rec]
+                current_indices = set(rec.ids)
+                current_direction = "reverse" if rec.strand == "-" else "forward"
+                cluster_coords = set(rec.seq_data_coords)
+                continue
 
             # Forced pairs is a hard override: allows a pass regardless of other heuristics.
             forced_pair_match = (
