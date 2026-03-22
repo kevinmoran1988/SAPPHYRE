@@ -42,6 +42,7 @@ class ReporterHit(Struct):
     score: float | None
     uid: str | int
     seq: str | None
+    match: float | None = None
 
 
 class InternalArgs(Struct, frozen=True):

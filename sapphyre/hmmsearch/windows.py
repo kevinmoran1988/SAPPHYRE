@@ -13,13 +13,13 @@ from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from os import makedirs, path, system
 from multiprocessing.pool import ThreadPool
-from wrap_rocks import RocksDB
 from msgspec import Struct, json
 from sapphyre_tools import bio_revcomp, translate
 from ..utils.common import trim_to_codon
 from ..utils.parsers import write_fasta
 from ..utils.core import printv, get_temp_dir
-from ..utils.common import get_node_to_seq, get_orthoset
+from ..utils.common import get_orthoset
+from .. import rocky
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
@@ -33,31 +33,6 @@ class Cluster(Struct):
     sign: int
 
 
-class _NodeSeqSource:
-    """Dict-like access to per-node NT sequences backed by RocksDB with fallback dict.
-
-    New databases (prepare re-run) store per-node keys str(node_id) -> bytes.
-    Old databases fall back to the pre-filtered nodetoseq batch dict.
-    """
-
-    __slots__ = ("_db", "_cache")
-
-    def __init__(self, db, fallback_dict):
-        self._db = db
-        self._cache = fallback_dict
-
-    def get(self, node_id):
-        val = self._db.get_bytes(str(node_id))
-        if val is not None:
-            return val
-        return self._cache.get(node_id)
-
-    def __getitem__(self, node_id):
-        val = self.get(node_id)
-        if val is None:
-            raise KeyError(node_id)
-        return val
-
 
 def nodes_within_range(scaffold_index, scaffold_id, start_bp, end_bp):
     """Return all node IDs on scaffold_id whose start_bp falls within [start_bp, end_bp]."""
@@ -67,12 +42,31 @@ def nodes_within_range(scaffold_index, scaffold_id, start_bp, end_bp):
     return [node_id for _, node_id in nodes[lo:hi]]
 
 
-def _get_nt_sequence(source_seqs, query):
+def _locus_qualifies_for_expansion(locus_hits):
+    """Return True if a locus has enough evidence to warrant flanking expansion."""
+    # Multiple exons/fragments strongly suggest a real gene locus.
+    if len(locus_hits) > 2:
+        return True
+    for hit in locus_hits:
+        # A single very significant hit is sufficient.
+        if hit.evalue > 0 and hit.evalue < 1e-20:
+            return True
+        # A substantial hit covering at least 50% of the reference protein.
+        if (
+            hit.match is not None
+            and hit.match >= 50.0
+            and (hit.qend - hit.qstart) * 3 > 500
+        ):
+            return True
+    return False
+
+
+def _get_nt_sequence(query):
     """Return frame-shifted NT sequence for a query id."""
     node_str, frame_str = query.split("|")
     node = int(node_str)
     frame = int(frame_str)
-    seq = source_seqs.get(node)
+    seq = rocky.get_rock("rocks_nt_db").get_bytes(str(node))
     if isinstance(seq, bytes):
         seq = seq.decode()
     if seq is None:
@@ -365,7 +359,6 @@ def shift_targets(
     parents,
     children,
     required_frames,
-    this_seqs,
 ):
     """Populate per-frame sequences and child mappings for HMM search.
 
@@ -384,15 +377,16 @@ def shift_targets(
     -------
         None: None.
     """
+    nt_db = rocky.get_rock("rocks_nt_db")
     for node in nodes_in_gene:
-        parent_seq = this_seqs.get(node)
-        if isinstance(parent_seq, bytes):
-            parent_seq = parent_seq.decode()
-
+        parent_seq = nt_db.get_bytes(str(node))
         if parent_seq is None:
             # Full cluster search introduced header not found in db.
             # Quicker to filter after the fact
             continue
+        
+        if isinstance(parent_seq, bytes):
+            parent_seq = parent_seq.decode()
 
         strands_present = cluster_full.get(node, {"+", "-"})
 
@@ -441,7 +435,6 @@ def shift_targets(
 class Hmmsearch:
     def __init__(
         self,
-        source_seqs,
         map_full_sequence,
         hmm_output_folder,
         aln_ref_location,
@@ -462,7 +455,6 @@ class Hmmsearch:
 
         Args:
         ----
-            source_seqs (Any): Value for source seqs.
             map_full_sequence (Any): Whether to emit full NT sequences instead of sliced hit windows.
             hmm_output_folder (Any): Directory containing hmm output.
             aln_ref_location (Any): Value for aln ref location.
@@ -482,7 +474,6 @@ class Hmmsearch:
         -------
             None: None.
         """
-        self.source_seqs = source_seqs
         self.map_full_sequence = map_full_sequence
         self.hmm_output_folder = hmm_output_folder
         self.aln_ref_location = aln_ref_location
@@ -498,6 +489,7 @@ class Hmmsearch:
         self.max_intron_bp = max_intron_bp
         self.flank_bp = flank_bp
         self.max_loci_per_gene = max_loci_per_gene
+        self.temp_dir = get_temp_dir()
         self.job_queue = None
         self.results_queue = None
 
@@ -540,7 +532,7 @@ class Hmmsearch:
 
         @lru_cache(maxsize=16384)
         def nt_sequences(query):
-            return _get_nt_sequence(self.source_seqs, query)
+            return _get_nt_sequence(query)
 
         parents = {}
         cluster_full = {}
@@ -588,13 +580,15 @@ class Hmmsearch:
                     locus_hits.append(hit)
                     locus_strands.add(strand)
                 else:
-                    loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
+                    if _locus_qualifies_for_expansion(locus_hits):
+                        loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
                     locus_hits = [hit]
                     locus_start = start_bp
                     locus_end = start_bp
                     locus_strands = {strand}
 
-            loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
+            if _locus_qualifies_for_expansion(locus_hits):
+                loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
 
         # Step 3: Rank loci by total Diamond score, keep top max_loci_per_gene
         loci.sort(key=lambda x: sum(h.score for h in x[3]), reverse=True)
@@ -624,7 +618,6 @@ class Hmmsearch:
             parents,
             children,
             required_frames,
-            self.source_seqs,
         )
 
         aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa")
@@ -667,7 +660,10 @@ class Hmmsearch:
                                 translate(trimmed, self.table),
                             ))
 
-            with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:
+            if not aligned_sequences:
+                return gene, [], [], []
+
+            with NamedTemporaryFile(dir=self.temp_dir) as hmm_temp_file:
                 hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
                 subprocess.run(
                     hmmb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -680,7 +676,7 @@ class Hmmsearch:
                         f"hmmsearch -o {this_hmm_output} --nobias --domT 10.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
                     )
                 else:
-                    with NamedTemporaryFile(dir=get_temp_dir()) as aligned_files:
+                    with NamedTemporaryFile(dir=self.temp_dir) as aligned_files:
                         write_fasta(aligned_files.name, aligned_sequences)
                         aligned_files.flush()
                         hmms = [
@@ -747,7 +743,7 @@ class Hmmsearch:
                     if has_neighbour:
                         printv(f"Rescued {hit.node}", self.verbose, 2)
 
-                        seq = self.source_seqs[hit.node]
+                        seq = rocky.get_rock("rocks_nt_db").get_bytes(str(hit.node))
                         if isinstance(seq, bytes):
                             seq = seq.decode()
 
@@ -823,7 +819,15 @@ def main(args):
         )
         raise FileNotFoundError(hits_db_path)
 
-    hits_db = RocksDB(hits_db_path)
+    rocky.create_pointer("rocks_hits_db", hits_db_path)
+    rocky.create_pointer(
+        "rocks_nt_db",
+        path.join(input_folder, "rocksdb", "sequences", "nt"),
+        read_only=True,
+    )
+
+    hits_db = rocky.get_rock("rocks_hits_db")
+    nt_db = rocky.get_rock("rocks_nt_db")
 
     tk = TimeKeeper(KeeperMode.DIRECT)
     diamond_genes, transcripts_mapped_to = get_diamondhits(hits_db)
@@ -831,16 +835,15 @@ def main(args):
     if diamond_genes is None:
         return False
 
+    printv(f"Found {len(diamond_genes)} genes with diamond hits", args.verbose)
+
     transcripts_mapped_to.reverse()
 
-    seq_db = RocksDB(
-        path.join(input_folder, "rocksdb", "sequences", "nt"), read_only=True
-    )
     map_full_sequence = args.map_full_sequence
 
     # Load original_coords first — needed for scaffold index and coordinate assignment
     original_coords = {}
-    raw_data = seq_db.get("getall:original_coords")
+    raw_data = nt_db.get("getall:original_coords")
     if raw_data:
         original_coords = json.decode(
             raw_data, type=dict[str, tuple[str, int, int, int, int]]
@@ -855,11 +858,6 @@ def main(args):
     for scaffold_id in scaffold_index:
         scaffold_index[scaffold_id].sort()
     scaffold_index = dict(scaffold_index)
-
-    # Load filtered sequence dict for backward compat with existing databases.
-    # New databases (after prepare re-run) store per-node keys in RocksDB directly.
-    fallback_seqs = get_node_to_seq(seq_db)
-    seq_source = _NodeSeqSource(seq_db, fallback_seqs)
 
     hmm_output_folder = path.join(input_folder, "hmmsearch")
 
@@ -882,7 +880,6 @@ def main(args):
         return False
 
     hmmsearch_wrapper = Hmmsearch(
-        seq_source,
         map_full_sequence,
         hmm_output_folder,
         aln_ref_location,
@@ -938,8 +935,8 @@ def main(args):
         klog.extend(klogs)
         kick_log.extend(dkicks)
 
-    seq_db.flush()
-    del seq_db
+    total_hmm_hits = sum(len(hits) for hits in gene_based_results.values())
+    printv(f"Wrote {total_hmm_hits} hmmsearch hits across {len(diamond_genes)} genes", args.verbose)
 
     printv("Writing results to db", args.verbose, 1)
     encoder = json.Encoder()
@@ -947,7 +944,7 @@ def main(args):
         hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
 
     hits_db.flush()
-    del hits_db
+
     if args.debug:
         if klog:
             with open(path.join(input_folder, "hmmsearch_log.log"), "w") as f:
@@ -955,5 +952,8 @@ def main(args):
         if kick_log:
             with open(path.join(input_folder, "hmmsearch_kick.log"), "w") as f:
                 f.write("\n".join(kick_log))
+
+    rocky.close_pointer("rocks_nt_db")
+    rocky.close_pointer("rocks_hits_db")
     printv(f"Done with {input_folder}. Took {tk.lap():.2f}s", args.verbose, 1)
     return True
