@@ -446,11 +446,11 @@ def cluster_ids(
 
     negative_ids = sorted(
         [x for x in ids if x.strand == "-"],
-        key=lambda x: (x.genomic_start if x.genomic_start is not None else x.start),
+        key=lambda x: (x.parent or "", x.genomic_start if x.genomic_start is not None else x.start),
     )
     positive_ids = sorted(
         [x for x in ids if x.strand == "+"],
-        key=lambda x: (x.genomic_start if x.genomic_start is not None else x.start),
+        key=lambda x: (x.parent or "", x.genomic_start if x.genomic_start is not None else x.start),
     )
 
     csv_data = [] if output_csv else None
