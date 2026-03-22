@@ -185,7 +185,7 @@ def get_min_distance(a, b) -> int:
 
 
 _MIN_CASSETTE_OVERLAP = 0.80
-_MIN_INTRON_BP = 21
+_MIN_INTRON_BP = 15
 
 
 def _is_cassette_of_any(rec, cluster_members, median_ref_length=None):
@@ -339,7 +339,7 @@ def finalize_cluster(
         # indicates a frameshift or other pseudogenic disruption.
         # Tag the cluster but still output it.
         is_pseudogenic = False
-        _MIN_INTRON = 21
+        _MIN_INTRON = 15
         for i, rec_a in enumerate(current_cluster):
             if rec_a.genomic_start is None:
                 continue

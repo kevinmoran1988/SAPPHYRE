@@ -328,7 +328,7 @@ def calculate_split(
 
 
 _MIN_CASSETTE_OVERLAP = 0.80
-_MIN_INTRON_BP = 21
+_MIN_INTRON_BP = 15
 
 
 def _is_cassette_pair(node_a, node_b, node_to_gff_data):
@@ -467,12 +467,6 @@ def log_resolved_consensus(
 
     for node in aa_nodes:
         node_kmer = node.sequence[node.start : node.end]
-        data_len = bp_count(node_kmer)
-        if data_len < 10:
-            log_output.append(f"Kicking {node.header} due to < 10 AA")
-            kicked_headers.add(node.header)
-            continue
-
         if node.header in kicked_headers:
             continue
 
@@ -652,15 +646,15 @@ def log_resolved_consensus(
                         )
                         node.sequence = del_cols(node.sequence, node_positions)
 
-                        if len(prev_node.sequence) - prev_node.sequence.count("-") < 15:
+                        if len(prev_node.sequence) - prev_node.sequence.count("-") < 10:
                             log_output.append(
-                                f"Kicking {prev_node.header} due to < 15 bp after resolve"
+                                f"Kicking {prev_node.header} due to < 10 AA after resolve"
                             )
                             kicked_headers.add(prev_node.header)
 
-                        if len(node.sequence) - node.sequence.count("-") < 15:
+                        if len(node.sequence) - node.sequence.count("-") < 10:
                             log_output.append(
-                                f"Kicking {node.header} due to < 15 bp after resolve"
+                                f"Kicking {node.header} due to < 10 AA after resolve"
                             )
                             kicked_headers.add(node.header)
 
@@ -701,7 +695,7 @@ def log_resolved_consensus(
         }
         filtered_csv_data = []
         for csv_line in cluster_csv_data:
-            fields = csv_line.split(",", 6)  # gene,idx,count,cov,ambig,frac,nodes
+            fields = csv_line.split(",", 7)  # gene,idx,count,cov,ambig,frac,nodes,pseudo
             raw_nodes = [n.strip() for n in fields[6].split("; ") if n.strip()]
             surviving = [n for n in raw_nodes if n not in kicked_nodes]
             if not surviving:

@@ -516,7 +516,7 @@ class Consensus_merge:
                 resolve_entries = self.resolve_clusters.get(alt_key, [])
 
             final_clusters = []
-            for cluster_index, coverage, node_set in resolve_entries:
+            for cluster_index, coverage, node_set, pseudo_tag in resolve_entries:
                 if coverage < self.req_seq_coverage:
                     continue
 
@@ -543,11 +543,11 @@ class Consensus_merge:
                     final_clusters.append((sub_cluster, cluster_index))
 
             # Rebuild CSV lines from resolve data for downstream GFF annotation
-            for cluster_index, coverage, node_set in resolve_entries:
+            for cluster_index, coverage, node_set, pseudo_tag in resolve_entries:
                 nodes_str = "; ".join(sorted(node_set))
                 this_cluster_csv.append(
                     f"{aa_gene},{cluster_index},{len(node_set)},{coverage},"
-                    f"0,0.0,{nodes_str}"
+                    f"0,0.0,{nodes_str},{pseudo_tag}"
                 )
 
             if not final_clusters:
@@ -952,11 +952,12 @@ def do_folder(input_folder, args):
                     cluster_index = row[1]
                     coverage = float(row[3])
                     nodes_str = row[6]
+                    pseudo_tag = row[7].strip() if len(row) > 7 else ""
                     node_set = [
                         n.strip() for n in nodes_str.split("; ") if n.strip()
                     ]
                     resolve_clusters[gene_file].append(
-                        (cluster_index, coverage, node_set)
+                        (cluster_index, coverage, node_set, pseudo_tag)
                     )
 
     consensus_merge = Consensus_merge(
@@ -1033,7 +1034,7 @@ def do_folder(input_folder, args):
         with open(csv_log_output, "w") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,genome,cluster_gff_start,cluster_gff_end\n"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic,genome,cluster_gff_start,cluster_gff_end\n"
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
@@ -1047,7 +1048,7 @@ def do_folder(input_folder, args):
                         continue
                 nodes = [
                     n.replace("NODE_", "").strip()
-                    for n in as_fields[-1].split("; ")
+                    for n in as_fields[6].split("; ")
                     if n.strip()
                 ]
                 gene = as_fields[0].split(".")[0]
