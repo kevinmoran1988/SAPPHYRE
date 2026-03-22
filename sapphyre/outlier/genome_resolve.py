@@ -13,7 +13,12 @@ from sapphyre_tools import (
     find_index_pair,
     is_same_kmer,
 )
-from ..utils.directional_cluster import cluster_ids, quick_rec
+from ..utils.directional_cluster import (
+    cluster_ids,
+    quick_rec,
+    _MIN_CASSETTE_OVERLAP,
+    _MIN_INTRON_BP,
+)
 
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
@@ -23,18 +28,7 @@ from ..utils.core import printv
 def check_covered_bad_regions(
     consensus, min_ambiguous, ambig_char="X", max_distance=18
 ):
-    """Check covered bad regions.
-
-    Args:
-    ----
-        consensus (Any): Value for consensus.
-        min_ambiguous (Any): Value for min ambiguous.
-        ambig_char (Any): Value for ambig char.
-        max_distance (Any): Value for max distance.
-    Returns:
-    -------
-        Any: Tuple containing computed output values.
-    """
+    """Return (start, end) of the first ambiguous region, or (None, None)."""
     x_indices = []
     current_group = []
 
@@ -70,127 +64,9 @@ class NODE(Struct):
     end: int
     children: list
 
-    def extend(self, node_2, overlap_coord):
-        """
-        Merges two nodes together, extending the current node to include the other node.
-        Merges only occur if the overlapping kmer is a perfect match.
-
-        Args:
-        ----
-            node_2 (NODE): The node to be merged into the current node
-            overlap_coord (int): The index of the first matching character in the overlapping kmer
-        Returns:
-        -------
-            None
-        """
-        # If node_2 is contained inside self
-        if node_2.start >= self.start and node_2.end <= self.end:
-            self.sequence = (
-                self.sequence[: overlap_coord // 3]
-                + node_2.sequence[overlap_coord // 3 : node_2.end]
-                + self.sequence[node_2.end :]
-            )
-
-            self.nt_sequence = (
-                self.nt_sequence[: overlap_coord // 3]
-                + node_2.nt_sequence[overlap_coord // 3 : node_2.end * 3]
-                + self.nt_sequence[node_2.end * 3 :]
-            )
-
-        # If node_2 contains self
-        elif self.start >= node_2.start and self.end <= node_2.end:
-            self.sequence = (
-                node_2.sequence[: overlap_coord // 3]
-                + self.sequence[overlap_coord // 3 : self.end]
-                + node_2.sequence[self.end :]
-            )
-
-            self.nt_sequence = (
-                node_2.nt_sequence[: overlap_coord // 3]
-                + self.nt_sequence[overlap_coord // 3 : self.end * 3]
-                + node_2.nt_sequence[self.end * 3 :]
-            )
-
-            self.start = node_2.start
-            self.end = node_2.end
-        # If node_2 is to the right of self
-        elif node_2.start >= self.start:
-            self.sequence = (
-                self.sequence[: overlap_coord // 3]
-                + node_2.sequence[overlap_coord // 3 :]
-            )
-
-            self.nt_sequence = (
-                self.nt_sequence[: overlap_coord // 3]
-                + node_2.nt_sequence[overlap_coord // 3 :]
-            )
-
-            self.end = node_2.end
-        # If node_2 is to the left of self
-        else:
-            self.sequence = (
-                node_2.sequence[: overlap_coord // 3]
-                + self.sequence[overlap_coord // 3 :]
-            )
-
-            self.nt_sequence = (
-                node_2.nt_sequence[: overlap_coord // 3]
-                + self.nt_sequence[overlap_coord // 3 :]
-            )
-
-            self.start = node_2.start
-
-        # Save node_2 and the children of node_2 to self
-        self.children.append(node_2.header)
-        self.children.extend(node_2.children)
-
-    def clone(self):
-        """Return a copy of this node.
-
-        Args:
-        ----
-            None
-        Returns:
-        -------
-            Any: Computed result for clone.
-        """
-        return NODE(
-            self.header,
-            self.frame,
-            self.sequence,
-            self.nt_sequence,
-            self.start,
-            self.end,
-            self.children,
-        )
-
-    def contig_header(self):
-        """Generates a header containg the contig node and all children nodes for debug.
-
-        Args:
-        ----
-            None
-        Returns:
-        -------
-            Any: Computed result for contig header.
-        """
-        contig_node = self.header.split("|")[3]
-        children_nodes = "|".join([i.split("|")[3] for i in self.children])
-        return f"CONTIG_{contig_node}|{children_nodes}"
-
 
 def del_cols(sequence, columns, nt=False):
-    """Mask (do not remove) specified columns.
-
-    Args:
-    ----
-        sequence (Any): Value for sequence.
-        columns (Any): Value for columns.
-        nt (Any): Value for nt.
-    Returns:
-    -------
-        Any: Computed result for del cols.
-    """
+    """Mask specified columns with gap characters. NT mode masks codons."""
     if not columns:
         return sequence
 
@@ -223,16 +99,7 @@ def del_cols(sequence, columns, nt=False):
 
 
 def get_coverage(aa_seqs, ref_avg_len):
-    """Return coverage.
-
-    Args:
-    ----
-        aa_seqs (Any): Value for aa seqs.
-        ref_avg_len (Any): Value for ref avg len.
-    Returns:
-    -------
-        Any: Computed result for get coverage.
-    """
+    """Return fraction of MSA columns with data relative to ref_avg_len."""
     data_cols = 0
     for i in range(len(aa_seqs[0])):
         for seq in aa_seqs:
@@ -243,21 +110,37 @@ def get_coverage(aa_seqs, ref_avg_len):
     return data_cols / ref_avg_len
 
 
+def count_trimmed_codons(raw_seq, final_seq):
+    """Return (left_trim, right_trim) codon counts, or None if fully gapped."""
+    raw_codons = [raw_seq[i : i + 3] for i in range(0, len(raw_seq), 3)]
+    final_codons = [final_seq[i : i + 3] for i in range(0, len(final_seq), 3)]
+
+    first_kept = next(
+        (i for i, codon in enumerate(final_codons) if codon != "---"), None
+    )
+    if first_kept is None:
+        return None
+    last_kept = (
+        len(final_codons)
+        - 1
+        - next(
+            i for i, codon in enumerate(reversed(final_codons)) if codon != "---"
+        )
+    )
+
+    left_trim = sum(1 for i in range(0, first_kept) if raw_codons[i] != "---")
+    right_trim = sum(
+        1
+        for i in range(last_kept + 1, len(raw_codons))
+        if raw_codons[i] != "---"
+    )
+    return left_trim, right_trim
+
+
 def calculate_split(
     node_a, node_b, overlapping_coords: tuple, ref_consensus: dict
 ) -> int:
-    """O(L) version of calculate_split using prefix sums.
-
-    Args:
-    ----
-        node_a (Any): Value for node a.
-        node_b (Any): Value for node b.
-        overlapping_coords (tuple): tuple value for overlapping coords.
-        ref_consensus (dict): dict value for ref consensus.
-    Returns:
-    -------
-        int: Computed result for calculate split.
-    """
+    """Find the optimal split point between two overlapping nodes using prefix sums."""
     overlap_start, overlap_end = overlapping_coords
     L = (
         overlap_end - overlap_start
@@ -327,9 +210,6 @@ def calculate_split(
     return highest_scoring_pos
 
 
-_MIN_CASSETTE_OVERLAP = 0.80
-_MIN_INTRON_BP = 15
-
 
 def _is_cassette_pair(node_a, node_b, node_to_gff_data):
     """Return True if two nodes are cassette exons (alt-splice variants).
@@ -374,41 +254,18 @@ def _is_cassette_pair(node_a, node_b, node_to_gff_data):
     return (overlap / smaller) >= _MIN_CASSETTE_OVERLAP
 
 
-# TODO Make this a module
 def log_resolved_consensus(
     gene: str,
     input_path: Path,
     output_path: Path,
     compress: bool,
-    resolve_overlap_merge,
-    resolve_overlap_ambig,
     resolve_region_overlap,
     resolve_consensus,
     resolve_maximum_depth,
     resolve_minimum_ambig,
-    allowed_distance,
     node_to_gff_data,
 ):
-    """Resolve ambiguous regions using consensus over cluster members.
-
-    Args:
-    ----
-        gene (str): Gene identifier.
-        input_path (Path): Input path.
-        output_path (Path): Output path.
-        compress (bool): Whether to gzip-compress output files.
-        resolve_overlap_merge (Any): Value for resolve overlap merge.
-        resolve_overlap_ambig (Any): Value for resolve overlap ambig.
-        resolve_region_overlap (Any): Value for resolve region overlap.
-        resolve_consensus (Any): Value for resolve consensus.
-        resolve_maximum_depth (Any): Value for resolve maximum depth.
-        resolve_minimum_ambig (Any): Value for resolve minimum ambig.
-        allowed_distance (Any): Value for allowed distance.
-        node_to_gff_data (Any): Value for node to gff data.
-    Returns:
-    -------
-        Any: Tuple containing computed output values.
-    """
+    """Resolve ambiguous regions using consensus over cluster members."""
     log_output = []
     this_rescues = []
     trim_info = {}
@@ -466,7 +323,6 @@ def log_resolved_consensus(
         node.nt_sequence = nt_seq
 
     for node in aa_nodes:
-        node_kmer = node.sequence[node.start : node.end]
         if node.header in kicked_headers:
             continue
 
@@ -503,8 +359,7 @@ def log_resolved_consensus(
         wall_positions[parent]["+"].sort()
         wall_positions[parent]["-"].sort()
 
-    max_gap_size = round(len(aa_nodes[0].sequence) * 0.3)  # Half MSA length
-    # wall_positions = {}
+    max_gap_size = round(len(aa_nodes[0].sequence) * 0.3)
     clusters, _, cluster_csv_data = cluster_ids(
         gene,
         ids,
@@ -514,7 +369,7 @@ def log_resolved_consensus(
         median(ref_lens),
         output_csv=True,
         wall_positions=wall_positions,
-    )  # TODO: Make distance an arg
+    )
     cluster_sets = []
     if clusters:
         cluster_sets = [i[0] for i in clusters]
@@ -561,7 +416,6 @@ def log_resolved_consensus(
                 has_region = True
                 had_region = True
                 sequences_in_region = []
-                sequences_out_of_region = []
 
                 for i, node in enumerate(aa_subset):
 
@@ -578,8 +432,6 @@ def log_resolved_consensus(
                             overlap_percent >= resolve_region_overlap
                         ):  # Adjustable percent
                             sequences_in_region.append(aa_subset[i])
-                        else:
-                            sequences_out_of_region.append(aa_subset[i])
 
                 if len(sequences_in_region) > resolve_maximum_depth:
                     continue
@@ -747,46 +599,6 @@ def log_resolved_consensus(
         ]
         write_fasta(nt_out, nt_output, compress)
 
-        def count_trimmed_codons(raw_seq, final_seq):
-            """Count trimmed codons.
-
-            Args:
-            ----
-                raw_seq (Any): Value for raw seq.
-                final_seq (Any): Value for final seq.
-            Returns:
-            -------
-                Any: Tuple containing computed output values.
-            """
-            raw_codons = [raw_seq[i : i + 3] for i in range(0, len(raw_seq), 3)]
-            final_codons = [final_seq[i : i + 3] for i in range(0, len(final_seq), 3)]
-
-            first_kept = next(
-                (i for i, codon in enumerate(final_codons) if codon != "---"), None
-            )
-            if first_kept is None:
-                return None
-            last_kept = (
-                len(final_codons)
-                - 1
-                - next(
-                    (
-                        i
-                        for i, codon in enumerate(reversed(final_codons))
-                        if codon != "---"
-                    ),
-                    None,
-                )
-            )
-
-            left_trim = sum(1 for i in range(0, first_kept) if raw_codons[i] != "---")
-            right_trim = sum(
-                1
-                for i in range(last_kept + 1, len(raw_codons))
-                if raw_codons[i] != "---"
-            )
-            return left_trim, right_trim
-
         for header, final_seq in nt_output:
             if header.endswith("."):
                 continue
@@ -914,13 +726,10 @@ def main(args, sub_dir):
                 input_folder,
                 output_folder,
                 compress,
-                args.resolve_overlap_merge,
-                args.resolve_overlap_ambig,
                 args.resolve_region_overlap,
                 args.resolve_consensus,
                 args.resolve_maximum_depth,
                 args.resolve_minimum_ambig,
-                args.resolve_allowed_distance,
                 node_to_gff_data,
             )
             for gene in genes
@@ -936,13 +745,10 @@ def main(args, sub_dir):
                     input_folder,
                     output_folder,
                     compress,
-                    args.resolve_overlap_merge,
-                    args.resolve_overlap_ambig,
                     args.resolve_region_overlap,
                     args.resolve_consensus,
                     args.resolve_maximum_depth,
                     args.resolve_minimum_ambig,
-                    args.resolve_allowed_distance,
                     node_to_gff_data,
                 )
             )

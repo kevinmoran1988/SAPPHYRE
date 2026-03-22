@@ -1,4 +1,5 @@
 import os
+from collections import defaultdict
 from functools import cached_property
 import bisect
 
@@ -18,23 +19,6 @@ class ClusterRec:
         seq_data_coords,
         strand,
     ) -> None:
-        """Initialize a ClusterRec instance.
-
-        Args:
-        ----
-            header (Any): Value for header.
-            node (Any): Value for node.
-            seq (Any): Value for seq.
-            start (Any): Value for start.
-            end (Any): Value for end.
-            genomic_start (Any): Value for genomic start.
-            parent (Any): Value for parent.
-            seq_data_coords (Any): Value for seq data coords.
-            strand (Any): Value for strand.
-        Returns:
-        -------
-            None: None.
-        """
         self.header = header
         self.node = node
         self.seq = seq
@@ -47,47 +31,18 @@ class ClusterRec:
 
     @cached_property
     def ids(self):
-        """Return parsed integer node IDs for this record.
-
-        Args:
-        ----
-            None
-        Returns:
-        -------
-            Any: Computed result for ids.
-        """
+        """Return parsed integer node IDs for this record."""
         return node_to_ids(self.node)
 
     def get_first_id(self):
-        """Return first ID.
-
-        Args:
-        ----
-            None
-        Returns:
-        -------
-            Any: Computed result for get first id.
-        """
+        """Return the smallest integer node ID."""
         return min(self.ids)
 
 
 def determine_direction(
     start, end, current_start, current_end, current_direction, force_overlap=0.5
 ):
-    """Infer traversal direction from overlap and start positions.
-
-    Args:
-    ----
-        start (Any): Value for start.
-        end (Any): Value for end.
-        current_start (Any): Value for current start.
-        current_end (Any): Value for current end.
-        current_direction (Any): Value for current direction.
-        force_overlap (Any): Value for force overlap.
-    Returns:
-    -------
-        Any: Computed result for determine direction.
-    """
+    """Infer traversal direction from overlap and start positions."""
     overlap_amount = 0
     this_overlap = get_overlap(start, end, current_start, current_end, 1)
     if this_overlap is not None:
@@ -112,21 +67,7 @@ def determine_direction(
 
 
 def quick_rec(header, frame, seq, start, end, genomic_start=None, parent=None):
-    """Build a `ClusterRec` from header and sequence coordinates.
-
-    Args:
-    ----
-        header (Any): Value for header.
-        frame (Any): Value for frame.
-        seq (Any): Value for seq.
-        start (Any): Value for start.
-        end (Any): Value for end.
-        genomic_start (Any): Value for genomic start.
-        parent (Any): Value for parent.
-    Returns:
-    -------
-        Any: Computed result for quick rec.
-    """
+    """Build a ClusterRec from header and sequence coordinates."""
     node = header.split("|")[3]
     data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
     strand = None if frame is None else "-" if frame < 0 else "+"
@@ -136,43 +77,18 @@ def quick_rec(header, frame, seq, start, end, genomic_start=None, parent=None):
 
 
 def node_to_components(node):
-    """Split a NODE token into its component IDs.
-
-    Args:
-    ----
-        node (Any): Value for node.
-    Returns:
-    -------
-        Any: Computed result for node to components.
-    """
+    """Split a NODE token into its component ID strings."""
     node = node.removeprefix("NODE_")
     return node.split("&&")
 
 
 def node_to_ids(node):
-    """Extract integer node IDs from a NODE token.
-
-    Args:
-    ----
-        node (Any): Value for node.
-    Returns:
-    -------
-        Any: Computed result for node to ids.
-    """
+    """Extract integer node IDs from a NODE token."""
     return [int(x.split("_")[0]) for x in node_to_components(node)]
 
 
 def get_min_distance(a, b) -> int:
-    """Get the minimum absolute distance between any element of a and any element of b.
-
-    Args:
-    ----
-        a (Any): Value for a.
-        b (Any): Value for b.
-    Returns:
-    -------
-        int: Computed result for get min distance.
-    """
+    """Return the minimum absolute distance between any element of a and any element of b."""
     min_distance = float("inf")
     for a_obj in a:
         for b_obj in b:
@@ -239,13 +155,11 @@ def _find_cassette_groups(cluster_members, median_ref_length=None):
     objects that are mutually exclusive cassette exons. Returns an empty
     list if no cassette exons are found.
     """
-    from collections import defaultdict as _dd
-
     recs_with_gpos = [r for r in cluster_members if r.genomic_start is not None]
     if len(recs_with_gpos) < 2:
         return []
 
-    partners = _dd(set)
+    partners = defaultdict(set)
     for i in range(len(recs_with_gpos)):
         r_i = recs_with_gpos[i]
         for j in range(i + 1, len(recs_with_gpos)):
@@ -313,33 +227,14 @@ def finalize_cluster(
     csv_list,
     cluster_coords=None,
 ):
-    """Finalize current cluster. If cluster_coords (union of seq_data_coords) is provided,.
-
-    Args:
-    ----
-        cluster_index (Any): Value for cluster index.
-        current_cluster (Any): Value for current cluster.
-        current_indices (Any): Value for current indices.
-        ref_coords (Any): Value for ref coords.
-        clusters (Any): Value for clusters.
-        kicks (Any): Value for kicks.
-        req_seq_coverage (Any): Fraction/ratio used for req seq coverage.
-        median_ref_length (Any): Value for median ref length.
-        gene (Any): Gene identifier.
-        csv_list (Any): Value for csv list.
-        cluster_coords (Any): Value for cluster coords.
-    Returns:
-    -------
-        Any: Computed result for finalize cluster.
-    """
+    """Finalize current cluster, computing coverage and pseudogene status."""
     if len(current_cluster) >= 2:
         # ---- Pseudogene detection ----
-        # If any two members overlap or are separated by < 21bp in
+        # If any two members overlap or are separated by < _MIN_INTRON_BP in
         # genomic space, there is no room for a real intron. This
         # indicates a frameshift or other pseudogenic disruption.
         # Tag the cluster but still output it.
         is_pseudogenic = False
-        _MIN_INTRON = 15
         for i, rec_a in enumerate(current_cluster):
             if rec_a.genomic_start is None:
                 continue
@@ -358,7 +253,7 @@ def finalize_cluster(
                 else:
                     end_b = rec_b.genomic_start + span_b
                     gap = rec_a.genomic_start - end_b
-                if gap < _MIN_INTRON:
+                if gap < _MIN_INTRON_BP:
                     is_pseudogenic = True
                     break
             if is_pseudogenic:
@@ -479,17 +374,7 @@ def finalize_cluster(
 
 
 def _has_wall_between(wall_positions, left, right) -> bool:
-    """Return True if there exists w in wall_positions such that left < w < right.
-
-    Args:
-    ----
-        wall_positions (Any): Value for wall positions.
-        left (Any): Value for left.
-        right (Any): Value for right.
-    Returns:
-    -------
-        bool: Computed result for  has wall between.
-    """
+    """Return True if any wall position exists strictly between left and right."""
     if not wall_positions:
         return False
     if left >= right:
