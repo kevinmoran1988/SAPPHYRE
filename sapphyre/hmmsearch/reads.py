@@ -481,7 +481,7 @@ class Hmmsearch:
                         ),
                     )
                     system(
-                        f"hmmsearch -o {this_hmm_output} --nobias --domT 10.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
+                        f"hmmsearch -o {this_hmm_output} --nobias --domT 20.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
                     )
                 else:
                     with NamedTemporaryFile(dir=get_temp_dir()) as aligned_files:
@@ -498,13 +498,13 @@ class Hmmsearch:
                             "--domtblout",
                             this_hmm_output,
                             "--domT",
-                            "10.0",
+                            "20.0",
                             hmm_temp_file.name,
                             aligned_files.name,
                         ]
                         subprocess.run(hmms, stdout=subprocess.DEVNULL)
                         # system(
-                        # f"hmmsearch --nobias --domtblout {this_hmm_output} --domT 10.0 {hmm_temp_file.name} {aligned_files.name} > /dev/null",
+                        # f"hmmsearch --nobias --domtblout {this_hmm_output} --domT 20.0 {hmm_temp_file.name} {aligned_files.name} > /dev/null",
                         # )
 
         del queries_for_search

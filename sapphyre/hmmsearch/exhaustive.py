@@ -306,7 +306,7 @@ class Hmmsearch:
                     if aligned_input_path:
                         this_hmm_in = aligned_input_path
                     system(
-                        f"hmmsearch -o {this_hmm_output} --nobias --domT 10.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
+                        f"hmmsearch -o {this_hmm_output} --nobias --domT 20.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
                     )
                 else:
                     hmms = [
@@ -315,7 +315,7 @@ class Hmmsearch:
                         "--domtblout",
                         this_hmm_output,
                         "--domT",
-                        "10.0",
+                        "20.0",
                         hmm_temp_file.name,
                         aligned_input_path,
                     ]

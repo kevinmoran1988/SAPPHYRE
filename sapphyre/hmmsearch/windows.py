@@ -673,7 +673,7 @@ class Hmmsearch:
                     this_hmm_in = path.join(self.hmm_output_folder, f"{gene}_input.fa")
                     write_fasta(this_hmm_in, aligned_sequences)
                     system(
-                        f"hmmsearch -o {this_hmm_output} --nobias --domT 10.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
+                        f"hmmsearch -o {this_hmm_output} --nobias --domT 20.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
                     )
                 else:
                     with NamedTemporaryFile(dir=self.temp_dir) as aligned_files:
@@ -685,7 +685,7 @@ class Hmmsearch:
                             "--domtblout",
                             this_hmm_output,
                             "--domT",
-                            "10.0",
+                            "20.0",
                             hmm_temp_file.name,
                             aligned_files.name,
                         ]
