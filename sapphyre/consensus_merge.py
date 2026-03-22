@@ -1,7 +1,4 @@
-"""Merges all sequences per taxa into single sequence in each gene.
-
-PyLint 9.61/10
-"""
+"""Merges all sequences per taxa into single sequence in each gene."""
 
 from __future__ import annotations
 
@@ -41,59 +38,26 @@ IUPAC_COMBINATIONS = {
 
 
 def get_IUPAC(combination_set):
-    """Return iupac.
-
-    Args:
-    ----
-        combination_set (Any): Value for combination set.
-    Returns:
-    -------
-        Any: Computed result for get IUPAC.
-    """
+    """Return the IUPAC ambiguity code for a set of nucleotides."""
     return IUPAC_COMBINATIONS.get(
         "".join(sorted(c for c in combination_set if c != "-")), "N"
     )
 
 
 def make_nt(aa_gene):
-    """Build NT.
-
-    Args:
-    ----
-        aa_gene (Any): Value for aa gene.
-    Returns:
-    -------
-        Any: Computed result for make nt.
-    """
+    """Convert an AA gene filename to its NT counterpart."""
     return aa_gene.replace(".aa.", ".nt.")
 
 
 def expand_region(original: tuple, expansion: tuple) -> tuple:
-    """Expands two (start, end) tuples to cover the entire region.
-
-    Args:
-    ----
-        original (tuple): tuple value for original.
-        expansion (tuple): tuple value for expansion.
-    Returns:
-    -------
-        tuple: Tuple containing computed output values.
-    """
+    """Return the union of two (start, end) spans."""
     start = min(original[0], expansion[0])
     end = max(original[1], expansion[1])
     return start, end
 
 
 def disperse_into_overlap_groups(taxa_pair: list, min_overlap: int = 3) -> list[tuple]:
-    """Splits list of (header,sequence) into overlap based groups.
-
-    Args:
-    ----
-        taxa_pair (list): list value for taxa pair.
-    Returns:
-    -------
-        list[tuple]: Computed result for disperse into overlap groups.
-    """
+    """Split sorted nodes into groups that share MSA overlap."""
     result = []
     current_group = []
     current_region = None
@@ -130,31 +94,9 @@ class Node(Struct):
     start: int
     end: int
 
-    def clone(self):
-        """Return a copy of this node.
-
-        Args:
-        ----
-            None
-        Returns:
-        -------
-            Any: Computed result for clone.
-        """
-        return Node(
-            self.header, self.node, self.sequence, self.count, self.start, self.end
-        )
-
 
 def get_header_parts(nodes):
-    """Return header parts.
-
-    Args:
-    ----
-        nodes (Any): Value for nodes.
-    Returns:
-    -------
-        Any: Tuple containing computed output values.
-    """
+    """Return (node_part, ref_part, taxa) from a list of nodes."""
     node_part = "&&".join(node.node for node in nodes)
     ref_part = Counter(node.header.split("|")[1] for node in nodes).most_common(1)[0][0]
     return node_part, ref_part, nodes[0].header.split("|")[2]
@@ -230,22 +172,12 @@ def get_group_gff_coords_and_strand(nodes: list[Node], node_to_gff_data: dict) -
 
 
 def do_consensus(nodes, threshold):
-    """Run consensus.
-
-    Args:
-    ----
-        nodes (Any): Value for nodes.
-        threshold (Any): Threshold used for threshold.
-    Returns:
-    -------
-        Any: Computed result for do consensus.
-    """
+    """Build AA consensus sequence from overlapping nodes."""
     if not nodes:
         return ""
 
     length = len(nodes[0].sequence)
     consensus_sequence = []
-    cand_coverage = {}
 
     for i in range(length):
         counts = {}
@@ -257,11 +189,9 @@ def do_consensus(nodes, threshold):
 
         if not counts:
             consensus_sequence.append("-")
-            cand_coverage[i] = 0
             continue
 
         total_count = sum(counts.values())
-        cand_coverage[i] = total_count
 
         # Check if gaps are dominant
         gap_count = counts.get("-", 0)
@@ -286,16 +216,7 @@ def do_consensus(nodes, threshold):
 
 
 def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
-    """Identify ambiguous regions where gap-heavy columns cluster.
-
-    Args:
-    ----
-        nodes (Any): Value for nodes.
-        gap_percentage (Any): Fraction/ratio used for gap percentage.
-    Returns:
-    -------
-        Any: Computed result for detect ambig with gaps.
-    """
+    """Identify contiguous ambiguous regions where gap-heavy columns cluster."""
     if not nodes:
         return []
 
@@ -344,8 +265,6 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
     end = None
 
     regions = []
-
-    # print(indices)
 
     for index, flag in indices:
         if flag:
@@ -399,28 +318,6 @@ class Consensus_merge:
         node_to_gff_data,
         resolve_clusters,
     ) -> None:
-        """Initialize a Consensus_merge instance.
-
-        Args:
-        ----
-            aa_gene_input (Any): Value for aa gene input.
-            nt_gene_input (Any): Value for nt gene input.
-            aa_gene_output (Any): Value for aa gene output.
-            nt_gene_output (Any): Value for nt gene output.
-            is_genome (Any): Boolean flag controlling whether to genome.
-            is_gfm (Any): Boolean flag controlling whether to gfm.
-            compress (Any): Whether to gzip-compress output files.
-            debug (Any): Debug level.
-            threshold (Any): Threshold used for threshold.
-            req_seq_coverage (Any): Fraction/ratio used for req seq coverage.
-            node_to_gff_data (Any): Value for node to gff data.
-            resolve_clusters (dict): Mapping of gene filename to list of
-                (cluster_index, coverage, node_set) tuples imported from the
-                resolve step's cluster CSV.
-        Returns:
-        -------
-            None: None.
-        """
         self.aa_gene_input = aa_gene_input
         self.nt_gene_input = nt_gene_input
 
@@ -441,15 +338,7 @@ class Consensus_merge:
         self.results_queue = None
 
     def do_threaded(self, index):
-        """Run threaded.
-
-        Args:
-        ----
-            index (Any): Worker index used for tracking progress.
-        Returns:
-        -------
-            Any: Computed result for do threaded.
-        """
+        """Worker loop: pull jobs from queue until sentinel."""
         while True:
             queue_entry = self.jobs_queue.get()
             if queue_entry is None:
@@ -458,19 +347,8 @@ class Consensus_merge:
         return index
 
     def do_gene(self, aa_gene, nt_gene, consecutive_nodes):
-        """Run gene.
-
-        Args:
-        ----
-            aa_gene (Any): Value for aa gene.
-            nt_gene (Any): Value for nt gene.
-            consecutive_nodes (Any): Value for consecutive nodes.
-        Returns:
-        -------
-            Any: Computed result for do gene.
-        """
+        """Process a single gene: cluster, consensus-merge, and output."""
         raw_gene = aa_gene.split(".")[0]
-        # print("Doing:",raw_gene)
 
         aa_gene_path = path.join(self.aa_gene_input, aa_gene)
         nt_gene_path = path.join(self.nt_gene_input, nt_gene)
@@ -818,16 +696,7 @@ class Consensus_merge:
 
 
 def do_folder(input_folder, args):
-    """Run folder.
-
-    Args:
-    ----
-        input_folder (Any): Directory containing input.
-        args (Any): Parsed command-line arguments.
-    Returns:
-    -------
-        bool: True when the operation succeeds or condition is met; otherwise False.
-    """
+    """Run the merge pipeline on a single input folder."""
     alternative_gene_finding_mode = not args.gene_finding_mode in {
         "normal",
         "map",
@@ -1139,15 +1008,7 @@ def do_folder(input_folder, args):
 
 
 def main(args):
-    """Run the consensus merge entry point.
-
-    Args:
-    ----
-        args (Any): Parsed command-line arguments.
-    Returns:
-    -------
-        bool: True when the operation succeeds or condition is met; otherwise False.
-    """
+    """Entry point for consensus merge."""
     global_time = TimeKeeper(KeeperMode.DIRECT)
     if not all(path.exists(i) for i in args.INPUT):
         printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
