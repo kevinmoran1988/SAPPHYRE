@@ -184,6 +184,122 @@ def get_min_distance(a, b) -> int:
     return min_distance
 
 
+_MIN_CASSETTE_OVERLAP = 0.80
+_MIN_INTRON_BP = 21
+
+
+def _is_cassette_of_any(rec, cluster_members, median_ref_length=None):
+    """Return True if rec is a cassette exon of any member in cluster_members.
+
+    A cassette exon pair shares a high fraction of MSA data columns
+    (>= 80% reciprocal against the smaller) but sits at a distinct
+    genomic position on the same parent contig, separated by at least
+    one intron length. Both must be sub-gene sized (< 40% of reference).
+    """
+    if rec.genomic_start is None:
+        return False
+
+    len_r = len(rec.seq_data_coords)
+    # Cassette exons are exchangeable sub-gene pieces, not full modules.
+    if median_ref_length is not None and len_r >= median_ref_length * 0.40:
+        return False
+
+    for member in cluster_members:
+        if member.genomic_start is None:
+            continue
+        if member.parent != rec.parent:
+            continue
+        if member.strand != rec.strand:
+            continue
+        if abs(member.genomic_start - rec.genomic_start) < _MIN_INTRON_BP:
+            continue
+
+        len_m = len(member.seq_data_coords)
+        if len_r == 0 or len_m == 0:
+            continue
+        # Must be similar size to be cassette exons.
+        if min(len_r, len_m) / max(len_r, len_m) < 0.50:
+            continue
+        # The partner must also be sub-gene sized.
+        if median_ref_length is not None and len_m >= median_ref_length * 0.40:
+            continue
+
+        ov = len(rec.seq_data_coords & member.seq_data_coords)
+        smaller = min(len_r, len_m)
+        if (ov / smaller) >= _MIN_CASSETTE_OVERLAP:
+            return True
+
+    return False
+
+
+def _find_cassette_groups(cluster_members, median_ref_length=None):
+    """Find connected components of cassette exons within a cluster.
+
+    Returns a list of groups, where each group is a list of ClusterRec
+    objects that are mutually exclusive cassette exons. Returns an empty
+    list if no cassette exons are found.
+    """
+    from collections import defaultdict as _dd
+
+    recs_with_gpos = [r for r in cluster_members if r.genomic_start is not None]
+    if len(recs_with_gpos) < 2:
+        return []
+
+    partners = _dd(set)
+    for i in range(len(recs_with_gpos)):
+        r_i = recs_with_gpos[i]
+        for j in range(i + 1, len(recs_with_gpos)):
+            r_j = recs_with_gpos[j]
+            if r_i.parent != r_j.parent:
+                continue
+            if r_i.strand != r_j.strand:
+                continue
+            if abs(r_i.genomic_start - r_j.genomic_start) < _MIN_INTRON_BP:
+                continue
+            len_i = len(r_i.seq_data_coords)
+            len_j = len(r_j.seq_data_coords)
+            if len_i == 0 or len_j == 0:
+                continue
+            # Both must be sub-gene sized.
+            if median_ref_length is not None:
+                if len_i >= median_ref_length * 0.40 or len_j >= median_ref_length * 0.40:
+                    continue
+            # Cassette exons must be similar in size. A pseudogenic
+            # fragment should not pair with a full module.
+            size_ratio = min(len_i, len_j) / max(len_i, len_j)
+            if size_ratio < 0.50:
+                continue
+            ov = len(r_i.seq_data_coords & r_j.seq_data_coords)
+            smaller = min(len_i, len_j)
+            if (ov / smaller) >= _MIN_CASSETTE_OVERLAP:
+                partners[r_i.node].add(r_j.node)
+                partners[r_j.node].add(r_i.node)
+
+    if not partners:
+        return []
+
+    node_to_rec = {r.node: r for r in recs_with_gpos}
+    visited = set()
+    groups = []
+    for seed in partners:
+        if seed in visited:
+            continue
+        queue = [seed]
+        visited.add(seed)
+        component = []
+        while queue:
+            cur = queue.pop()
+            component.append(node_to_rec[cur])
+            for nb in partners[cur]:
+                if nb not in visited:
+                    visited.add(nb)
+                    queue.append(nb)
+        if len(component) >= 2:
+            groups.append(component)
+
+    return groups
+
+
 def finalize_cluster(
     cluster_index,
     current_cluster,
@@ -295,10 +411,42 @@ def finalize_cluster(
         )
         pseudo_tag = "Pseudogenic" if is_pseudogenic else ""
         if csv_list is not None:
-            csv_list.append(
-                f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},"
-                f"{ambiguous_positions},{ambiguous_fraction},{'; '.join(nodes)},{pseudo_tag}"
-            )
+            # Detect cassette exon groups within this cluster.
+            cassette_groups = _find_cassette_groups(current_cluster, median_ref_length)
+
+            if not cassette_groups:
+                csv_list.append(
+                    f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},"
+                    f"{ambiguous_positions},{ambiguous_fraction},{'; '.join(nodes)},{pseudo_tag}"
+                )
+            else:
+                # Build set of all cassette node names.
+                all_cassette_names = set()
+                for grp in cassette_groups:
+                    for rec in grp:
+                        all_cassette_names.add(
+                            rec.header.split("|")[3].removeprefix("NODE_")
+                        )
+
+                shared_names = [n for n in nodes if n not in all_cassette_names]
+
+                iso_counter = 0
+                for grp in cassette_groups:
+                    for rec in grp:
+                        variant_name = rec.header.split("|")[3].removeprefix("NODE_")
+                        iso_nodes = sorted(shared_names + [variant_name])
+
+                        if iso_counter == 0:
+                            iso_idx = str(cluster_index)
+                        else:
+                            iso_idx = f"{cluster_index}_{iso_counter}"
+
+                        csv_list.append(
+                            f"{gene},{iso_idx},{len(iso_nodes)},{cluster_coverage},"
+                            f"{ambiguous_positions},{ambiguous_fraction},"
+                            f"{'; '.join(iso_nodes)},{pseudo_tag}"
+                        )
+                        iso_counter += 1
 
         return cluster_index + 1
 
@@ -451,26 +599,28 @@ def cluster_ids(
                     rec.genomic_start,
                 )
             ):
-                cluster_index = finalize_cluster(
-                    cluster_index,
-                    current_cluster,
-                    current_indices,
-                    ref_coords,
-                    clusters,
-                    kicks,
-                    req_seq_coverage,
-                    median_ref_length,
-                    gene,
-                    csv_data,
-                    cluster_coords=cluster_coords,
-                )
-                # start a new cluster at rec (rec is still a valid joining hit)
-                current_cluster = [rec]
-                current_indices = set(rec.ids)
-                current_direction = "reverse" if rec.strand == "-" else "forward"
-                cluster_coords = set(rec.seq_data_coords)
-                continue
-            # ---- end wall enforcement ----
+                # Cassette exons may span a wall if they overlap an
+                # existing cluster member at a distinct genomic locus.
+                if not _is_cassette_of_any(rec, current_cluster, median_ref_length):
+                    cluster_index = finalize_cluster(
+                        cluster_index,
+                        current_cluster,
+                        current_indices,
+                        ref_coords,
+                        clusters,
+                        kicks,
+                        req_seq_coverage,
+                        median_ref_length,
+                        gene,
+                        csv_data,
+                        cluster_coords=cluster_coords,
+                    )
+                    # start a new cluster at rec (rec is still a valid joining hit)
+                    current_cluster = [rec]
+                    current_indices = set(rec.ids)
+                    current_direction = "reverse" if rec.strand == "-" else "forward"
+                    cluster_coords = set(rec.seq_data_coords)
+                    continue
 
             # Forced pairs is a hard override: allows a pass regardless of other heuristics.
             forced_pair_match = (
@@ -505,12 +655,16 @@ def cluster_ids(
                         )
 
                         if candidate_overlap >= max_candidate_overlap:
-                            fail_coverage = True
+                            # Cassette exons overlap heavily in MSA space
+                            # but sit at distinct genomic loci. Allow them.
+                            if not _is_cassette_of_any(rec, current_cluster, median_ref_length):
+                                fail_coverage = True
                         elif (
                             new_fraction < min_new_fraction
                             and new_coverage < min_new_coverage
                         ):
                             fail_coverage = True
+
                     # ---- end overlap check ----
 
                     # ---- Pairwise member check ----
@@ -538,6 +692,20 @@ def cluster_ids(
                             if ov_vs_rec < 0.20:
                                 continue
                             if max(ov_vs_rec, ov_vs_member) >= max_candidate_overlap:
+                                # Same exemption: cassette exons are allowed
+                                # to overlap a single member heavily.
+                                # Both must be sub-gene sized.
+                                len_r = len(rec.seq_data_coords)
+                                len_m = len(member.seq_data_coords)
+                                if (rec.genomic_start is not None
+                                        and member.genomic_start is not None
+                                        and rec.parent == member.parent
+                                        and rec.strand == member.strand
+                                        and abs(rec.genomic_start - member.genomic_start) >= _MIN_INTRON_BP
+                                        and min(len_r, len_m) / max(1, max(len_r, len_m)) >= 0.50
+                                        and len_r < median_ref_length * 0.40
+                                        and len_m < median_ref_length * 0.40):
+                                    continue
                                 fail_coverage = True
                                 break
                     # ---- end pairwise member check ----
@@ -550,6 +718,7 @@ def cluster_ids(
                             current_rec.end,
                             -(max_gap) + 1,
                         )
+
 
                         if (
                             rec.start == current_rec.start
@@ -572,7 +741,10 @@ def cluster_ids(
                                         current_rec.seq_data_coords
                                     )
                                     if no_new_cols and ratio < fragment_ratio:
-                                        continue
+                                        # Cassette exons may be contained
+                                        # within each other. Don't kick.
+                                        if not _is_cassette_of_any(rec, current_cluster, median_ref_length):
+                                            continue
 
                             if "_A" in rec.node or "_B" in rec.node:
                                 passed = True

@@ -327,6 +327,53 @@ def calculate_split(
     return highest_scoring_pos
 
 
+_MIN_CASSETTE_OVERLAP = 0.80
+_MIN_INTRON_BP = 21
+
+
+def _is_cassette_pair(node_a, node_b, node_to_gff_data):
+    """Return True if two nodes are cassette exons (alt-splice variants).
+
+    Cassette exons occupy the same MSA footprint (high reciprocal overlap
+    in aligned data columns) but sit at distinct genomic positions on the
+    same parent contig, separated by at least one intron length.
+    Ambiguity between such pairs is genuine isoform variation and should
+    not be resolved.
+    """
+    name_a = node_a.header.split("|")[3].replace("NODE_", "")
+    name_b = node_b.header.split("|")[3].replace("NODE_", "")
+
+    gff_a = node_to_gff_data.get(name_a)
+    gff_b = node_to_gff_data.get(name_b)
+    if gff_a is None or gff_b is None:
+        return False
+
+    parent_a, gpos_a = gff_a
+    parent_b, gpos_b = gff_b
+
+    if parent_a != parent_b:
+        return False
+
+    if abs(gpos_a - gpos_b) < _MIN_INTRON_BP:
+        return False
+
+    coords_a = {
+        i for i, c in enumerate(node_a.sequence[node_a.start:node_a.end], node_a.start)
+        if c != "-"
+    }
+    coords_b = {
+        i for i, c in enumerate(node_b.sequence[node_b.start:node_b.end], node_b.start)
+        if c != "-"
+    }
+
+    if not coords_a or not coords_b:
+        return False
+
+    overlap = len(coords_a & coords_b)
+    smaller = min(len(coords_a), len(coords_b))
+    return (overlap / smaller) >= _MIN_CASSETTE_OVERLAP
+
+
 # TODO Make this a module
 def log_resolved_consensus(
     gene: str,
@@ -568,6 +615,13 @@ def log_resolved_consensus(
                         ]
 
                         if is_same_kmer(kmer, prev_kmer):
+                            continue
+
+                        # Skip resolve between cassette exon pairs.
+                        # Their ambiguity is real isoform variation.
+                        if _is_cassette_pair(
+                            prev_node, node, node_to_gff_data
+                        ):
                             continue
 
                         resolve_index = calculate_split(
