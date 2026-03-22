@@ -948,12 +948,15 @@ def do_folder(input_folder, args):
                 highest_end = None
                 this_parent = None
 
+                pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
+                feature_type = "pseudogene" if pseudo_tag == "Pseudogenic" else "gene"
+
                 for node in nodes:
                     gff_parent, gff_start, gff_end, gff_frame = gff_data[node]
                     gff_result[gff_parent].append(
                         (
                             gff_start,
-                            f"{gff_parent}	Sapphyre	gene	{gff_start}	{gff_end}	.	{gff_frame}	. ID={cluster_name};Name={cluster_name};",
+                            f"{gff_parent}\tSapphyre\t{feature_type}\t{gff_start}\t{gff_end}\t.\t{gff_frame}\t.\tID={cluster_name};Name={cluster_name};",
                         )
                     )
 

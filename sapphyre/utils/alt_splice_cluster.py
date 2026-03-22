@@ -192,10 +192,12 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
                 except ValueError:
                     pass
 
-    # Donors: clusters with module + scaffolds, excluding pseudogenic.
+    # Donors: clusters with module + scaffolds.
+    # Pseudogenic clusters are allowed as donors because the scaffolds
+    # themselves are valid; the pseudogenic tag comes from the module pair.
+    # _find_best_donor only borrows scaffold members, not the module.
     donors = [ci for ci in range(len(p1_clusters))
-              if info[ci] is not None and info[ci][5] and info[ci][4]
-              and ci not in pseudo_indices]
+              if info[ci] is not None and info[ci][5] and info[ci][4]]
 
     _log(fh, f"[{gene}] PASS2 donors={len(donors)}")
 
