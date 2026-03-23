@@ -19,21 +19,9 @@ from .utils.core import iter_queue, printv
 from .utils.parsers import parse_fasta, write_fasta
 
 IUPAC_COMBINATIONS = {
-    "A": "A",
-    "C": "C",
-    "G": "G",
-    "T": "T",
-    "AG": "R",
-    "CT": "Y",
-    "CG": "S",
-    "AT": "W",
-    "GT": "K",
-    "AC": "M",
-    "CGT": "B",
-    "AGT": "D",
-    "ACT": "H",
-    "ACG": "V",
-    "ACGT": "N",
+    "A": "A", "C": "C", "G": "G", "T": "T",
+    "AG": "R", "CT": "Y", "CG": "S", "AT": "W", "GT": "K", "AC": "M",
+    "CGT": "B", "AGT": "D", "ACT": "H", "ACG": "V", "ACGT": "N",
 }
 
 
@@ -49,14 +37,12 @@ def make_nt(aa_gene):
     return aa_gene.replace(".aa.", ".nt.")
 
 
-def expand_region(original: tuple, expansion: tuple) -> tuple:
+def expand_region(original, expansion):
     """Return the union of two (start, end) spans."""
-    start = min(original[0], expansion[0])
-    end = max(original[1], expansion[1])
-    return start, end
+    return min(original[0], expansion[0]), max(original[1], expansion[1])
 
 
-def disperse_into_overlap_groups(taxa_pair: list, min_overlap: int = 3) -> list[tuple]:
+def disperse_into_overlap_groups(taxa_pair, min_overlap=3):
     """Split sorted nodes into groups that share MSA overlap."""
     result = []
     current_group = []
@@ -66,9 +52,9 @@ def disperse_into_overlap_groups(taxa_pair: list, min_overlap: int = 3) -> list[
         if (
             current_region is None
             or get_overlap(
-                sequence.start, sequence.end, current_region[0], current_region[1], min_overlap
-            )
-            is None
+                sequence.start, sequence.end,
+                current_region[0], current_region[1], min_overlap,
+            ) is None
         ):
             if current_group:
                 result.append(current_group)
@@ -76,13 +62,10 @@ def disperse_into_overlap_groups(taxa_pair: list, min_overlap: int = 3) -> list[
             current_group = [sequence]
         else:
             current_group.append(sequence)
-            current_region = expand_region(
-                current_region, (sequence.start, sequence.end)
-            )
+            current_region = expand_region(current_region, (sequence.start, sequence.end))
 
     if current_group:
         result.append(current_group)
-
     return result
 
 
@@ -102,17 +85,8 @@ def get_header_parts(nodes):
     return node_part, ref_part, nodes[0].header.split("|")[2]
 
 
-def get_node_gff_info(node: str, node_to_gff_data: dict):
-    """Return `(parent, start, end, strand)` for a node, with fallbacks.
-
-    Args:
-    ----
-        node (str): Node header token (with or without `NODE_`).
-        node_to_gff_data (dict): Mapping from node ids to gff tuple data.
-    Returns:
-    -------
-        tuple: Parent, start, end, strand (or None values if missing).
-    """
+def get_node_gff_info(node, node_to_gff_data):
+    """Return (parent, start, end, strand) for a node, with fallbacks."""
     normalized = node.replace("NODE_", "").strip()
     lookup_keys = [normalized]
     if "&&" in normalized:
@@ -137,17 +111,8 @@ def get_node_gff_info(node: str, node_to_gff_data: dict):
     return None, None, None, None
 
 
-def get_group_gff_coords_and_strand(nodes: list[Node], node_to_gff_data: dict) -> tuple[str, str]:
-    """Compute merged genomic coordinate span and strand from grouped nodes.
-
-    Args:
-    ----
-        nodes (list[Node]): Nodes participating in a merge.
-        node_to_gff_data (dict): Mapping from node ids to gff tuple data.
-    Returns:
-    -------
-        tuple[str, str]: `start-end` span and strand symbol.
-    """
+def get_group_gff_coords_and_strand(nodes, node_to_gff_data):
+    """Compute merged genomic coordinate span and strand from grouped nodes."""
     starts = []
     ends = []
     strands = Counter()
@@ -177,42 +142,34 @@ def do_consensus(nodes, threshold):
         return ""
 
     length = len(nodes[0].sequence)
-    consensus_sequence = []
+    consensus = []
 
     for i in range(length):
         counts = {}
-
         for node in nodes:
-            if i >= node.start and i < node.end:
-                counts.setdefault(node.sequence[i], 0)
-                counts[node.sequence[i]] += node.count
+            if node.start <= i < node.end:
+                counts[node.sequence[i]] = counts.get(node.sequence[i], 0) + node.count
 
         if not counts:
-            consensus_sequence.append("-")
+            consensus.append("-")
             continue
 
-        total_count = sum(counts.values())
-
-        # Check if gaps are dominant
-        gap_count = counts.get("-", 0)
-        if gap_count / total_count > 0.5:
-            consensus_sequence.append("-")
+        total = sum(counts.values())
+        if counts.get("-", 0) / total > 0.5:
+            consensus.append("-")
             continue
 
-        # Determine the most common nucleotide (excluding gaps for consensus)
-        filtered_counts = {nt: count for nt, count in counts.items() if nt != "-"}
-        max_count_filtered = max(filtered_counts.values(), default=0)
+        filtered = {nt: c for nt, c in counts.items() if nt != "-"}
+        max_count = max(filtered.values(), default=0)
 
-        if max_count_filtered / total_count > threshold:
-            consensus_sequence.append(max(filtered_counts, key=filtered_counts.get))
+        if max_count / total > threshold:
+            consensus.append(max(filtered, key=filtered.get))
+        elif len(filtered) == 1:
+            consensus.append(next(iter(filtered)))
         else:
-            key_set = set(filtered_counts.keys())
-            if len(key_set) == 1:
-                consensus_sequence.append(key_set.pop())
-            else:
-                consensus_sequence.append("X")
+            consensus.append("X")
 
-    return "".join(consensus_sequence)
+    return "".join(consensus)
 
 
 def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
@@ -222,76 +179,58 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
 
     length = len(nodes[0].sequence)
     indices = []
-    prev_indx_target_or_internal_gap = False
+    prev_target = False
 
     for i in range(length):
-
         counts = {}
-
         for node in nodes:
-            if i >= node.start and i < node.end:
-                counts.setdefault(node.sequence[i], 0)
-                counts[node.sequence[i]] += node.count
+            if node.start <= i < node.end:
+                counts[node.sequence[i]] = counts.get(node.sequence[i], 0) + node.count
 
         if not counts:
             continue
 
-        if (
-            prev_indx_target_or_internal_gap
-            and "-" in counts
-            and len(counts.keys()) == 1
-        ):
+        if prev_target and "-" in counts and len(counts) == 1:
             indices.append((i, False))
-            prev_indx_target_or_internal_gap = True
+            prev_target = True
             continue
 
-        prev_indx_target_or_internal_gap = False
+        prev_target = False
+        total = sum(counts.values())
 
-        total_count = sum(counts.values())
-
-        if "-" in counts and len(counts.keys()) > 1:
-            if counts["-"] / total_count >= gap_percentage:
+        if "-" in counts and len(counts) > 1:
+            if counts["-"] / total >= gap_percentage:
                 indices.append((i, True))
-                prev_indx_target_or_internal_gap = True
+                prev_target = True
 
     if not indices:
         return []
 
-    flag_start = None
-    flag_end = None
+    flag_start = flag_end = None
     flag_regions = []
-
-    start = None
-    end = None
-
+    start = end = None
     regions = []
 
     for index, flag in indices:
         if flag:
             if flag_start is None:
-                flag_start = index
-                flag_end = index
+                flag_start = flag_end = index
             elif flag_end + 1 == index:
                 flag_end = index
             else:
                 flag_regions.append((flag_start, flag_end))
-                flag_start = index
-                flag_end = index
-
+                flag_start = flag_end = index
         elif flag_end is not None:
             flag_regions.append((flag_start, flag_end))
-            flag_start = None
-            flag_end = None
+            flag_start = flag_end = None
 
         if start is None:
-            start = index
-            end = index
+            start = end = index
         elif end + 1 == index:
             end = index
         else:
             regions.append(((start, end), flag_regions))
-            start = None
-            end = None
+            start = end = None
             flag_regions = []
 
     if start is not None:
@@ -302,38 +241,35 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
     return regions
 
 
-class Consensus_merge:
+def _build_merge_header(raw_gene, merge_nodes, is_genome, is_gfm, cluster_index, node_to_gff_data, threshold_group=None):
+    """Build the merged FASTA header for AA or NT output."""
+    new_node, new_ref, old_taxa = get_header_parts(merge_nodes)
+    if is_genome:
+        coords, strand = get_group_gff_coords_and_strand(merge_nodes, node_to_gff_data)
+        cluster_suffix = f"|clus_{cluster_index}" if is_gfm and cluster_index is not None else ""
+        return new_node, f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}|{coords}|{strand}{cluster_suffix}"
+    total = sum(node.count for node in (threshold_group or merge_nodes))
+    return new_node, f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}|{total}"
+
+
+class ConsensusMerge:
     def __init__(
-        self,
-        aa_gene_input,
-        nt_gene_input,
-        aa_gene_output,
-        nt_gene_output,
-        is_genome,
-        is_gfm,
-        compress,
-        debug,
-        threshold,
-        req_seq_coverage,
-        node_to_gff_data,
-        resolve_clusters,
-    ) -> None:
+        self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
+        is_genome, is_gfm, compress, debug, threshold, req_seq_coverage,
+        node_to_gff_data, resolve_clusters,
+    ):
         self.aa_gene_input = aa_gene_input
         self.nt_gene_input = nt_gene_input
-
         self.aa_gene_output = aa_gene_output
         self.nt_gene_output = nt_gene_output
-
         self.compress = compress
         self.debug = debug
-
         self.threshold = threshold
         self.is_gfm = is_gfm
         self.is_genome = is_genome
         self.req_seq_coverage = req_seq_coverage
         self.node_to_gff_data = node_to_gff_data
         self.resolve_clusters = resolve_clusters
-
         self.jobs_queue = None
         self.results_queue = None
 
@@ -353,19 +289,15 @@ class Consensus_merge:
         aa_gene_path = path.join(self.aa_gene_input, aa_gene)
         nt_gene_path = path.join(self.nt_gene_input, nt_gene)
 
-        nt_seqs = parse_fasta(nt_gene_path)
-        aa_seqs = parse_fasta(aa_gene_path)
-
         aa_out = []
         aa_candidates = []
-        for header, seq in aa_seqs:
+        for header, seq in parse_fasta(aa_gene_path):
             if header.endswith("."):
                 aa_out.append((header, seq))
             else:
                 fields = header.split("|")
-                count = int(fields[5])
                 aa_candidates.append(
-                    Node(header, fields[3], seq, count, *find_index_pair(seq, "-"))
+                    Node(header, fields[3], seq, int(fields[5]), *find_index_pair(seq, "-"))
                 )
 
         nt_out = []
@@ -373,14 +305,13 @@ class Consensus_merge:
         move_log = []
         cluster_coords = []
         merged_aa_nodes = set()
-        for header, seq in nt_seqs:
+        for header, seq in parse_fasta(nt_gene_path):
             if header.endswith("."):
                 nt_out.append((header, seq))
             else:
                 fields = header.split("|")
-                count = int(fields[5])
                 candidates.append(
-                    Node(header, fields[3], seq, count, *find_index_pair(seq, "-"))
+                    Node(header, fields[3], seq, int(fields[5]), *find_index_pair(seq, "-"))
                 )
 
         this_cluster_csv = []
@@ -389,7 +320,6 @@ class Consensus_merge:
         else:
             resolve_entries = self.resolve_clusters.get(aa_gene, [])
             if not resolve_entries:
-                # Resolve CSV may use compressed name while input files are uncompressed or vice versa.
                 alt_key = aa_gene + ".gz" if not aa_gene.endswith(".gz") else aa_gene.removesuffix(".gz")
                 resolve_entries = self.resolve_clusters.get(alt_key, [])
 
@@ -398,294 +328,191 @@ class Consensus_merge:
                 if coverage < self.req_seq_coverage:
                     continue
 
-                # Split by consecutive_nodes (gene boundaries) as before
                 sub_cluster = set()
                 previous_number = None
-
                 for stripped_node in node_set:
                     node_key = "NODE_" + stripped_node
-
                     if stripped_node in consecutive_nodes:
                         current_number = consecutive_nodes[stripped_node]
-                        if (
-                            previous_number is not None
-                            and current_number != previous_number
-                        ):
+                        if previous_number is not None and current_number != previous_number:
                             final_clusters.append((sub_cluster, cluster_index))
                             sub_cluster = set()
                         previous_number = current_number
-
                     sub_cluster.add(node_key)
 
                 if sub_cluster:
                     final_clusters.append((sub_cluster, cluster_index))
 
-            # Rebuild CSV lines from resolve data for downstream GFF annotation
             for cluster_index, coverage, node_set, pseudo_tag in resolve_entries:
                 nodes_str = "; ".join(sorted(node_set))
                 this_cluster_csv.append(
-                    f"{aa_gene},{cluster_index},{len(node_set)},{coverage},"
-                    f"0,0.0,{nodes_str},{pseudo_tag}"
+                    f"{aa_gene},{cluster_index},{len(node_set)},{coverage},0,0.0,{nodes_str},{pseudo_tag}"
                 )
 
             if not final_clusters:
                 return raw_gene, [], cluster_coords, this_cluster_csv, set()
+
         for cluster_set, cluster_index in final_clusters:
-            aa_subset = [
-                node
-                for node in aa_candidates
-                if (cluster_set is None or node.node in cluster_set)
-            ]
+            aa_subset = [n for n in aa_candidates if cluster_set is None or n.node in cluster_set]
             aa_subset.sort(key=lambda x: x.start)
 
             if self.is_gfm:
                 aa_overlap_groups = [aa_subset]
             else:
-                aa_min_overlap = 0 if self.is_genome else 3
                 aa_overlap_groups = disperse_into_overlap_groups(
-                    aa_subset, aa_min_overlap
+                    aa_subset, 0 if self.is_genome else 3
                 )
 
             final_aa_overlap_groups = [(group, "") for group in aa_overlap_groups]
             move_record = defaultdict(list)
+
             for group in aa_overlap_groups:
                 gap_regions = detect_ambig_with_gaps(group)
-
                 for gap_region, kmers in gap_regions:
-                    for i in range(len(kmers) - 1, -1, -1):
-                        if i - 1 < 0:
+                    for ki in range(len(kmers) - 1, 0, -1):
+                        kmer_right_start, kmer_right_end = kmers[ki]
+                        kmer_left_start, kmer_left_end = kmers[ki - 1]
+
+                        if (kmer_left_end - kmer_left_start) != (kmer_right_end - kmer_right_start):
                             continue
 
-                        kmer_right_start, kmer_right_end = kmers[i]
-                        kmer_left_start, kmer_left_end = kmers[i - 1]
-
-                        kmer_left_distance = kmer_left_end - kmer_left_start
-                        kmer_right_distance = kmer_right_end - kmer_right_start
-
-                        if kmer_left_distance != kmer_right_distance:
-                            continue
-
-                        # If sequence has overlap with the gap region, generate a flex consensus
-                        # using the left kmer and check if right kmers should merge.
                         left_consensus = set()
-                        check_again_for_right = []
-                        for i, node in enumerate(group):
-                            if (
-                                get_overlap(
-                                    node.start,
-                                    node.end,
-                                    gap_region[0],
-                                    gap_region[1],
-                                    0,
-                                )
-                                is not None
-                            ):
+                        check_again = []
+                        for ni, node in enumerate(group):
+                            if get_overlap(node.start, node.end, gap_region[0], gap_region[1], 0) is not None:
                                 kmer = "".join(
-                                    c
-                                    for c in node.sequence[
-                                        kmer_left_start : kmer_left_end + 1
-                                    ]
-                                    if c != "-"
+                                    c for c in node.sequence[kmer_left_start:kmer_left_end + 1] if c != "-"
                                 )
                                 if kmer:
                                     left_consensus.add(kmer)
                                 else:
-                                    check_again_for_right.append(i)
+                                    check_again.append(ni)
 
-                        for i in check_again_for_right:
-                            node = group[i]
-
-                            right_kmer = node.sequence[
-                                kmer_right_start : kmer_right_end + 1
-                            ].replace("-", "")
+                        for ni in check_again:
+                            node = group[ni]
+                            right_kmer = node.sequence[kmer_right_start:kmer_right_end + 1].replace("-", "")
                             if right_kmer in left_consensus:
-
-                                this_sequence = list(node.sequence)
-
-                                for x, i in zip(
+                                this_seq = list(node.sequence)
+                                for x, j in zip(
                                     range(kmer_right_start, kmer_right_end + 1),
                                     range(kmer_left_start, kmer_left_end + 1),
                                 ):
-                                    this_sequence[i] = this_sequence[x]
-                                    this_sequence[x] = "-"
-                                    move_record[node.header].append((i, x))
+                                    this_seq[j] = this_seq[x]
+                                    this_seq[x] = "-"
+                                    move_record[node.header].append((j, x))
+                                node.sequence = "".join(this_seq)
+                                node.start, node.end = find_index_pair(node.sequence, "-")
 
-                                node.sequence = "".join(this_sequence)
-                                node.start, node.end = find_index_pair(
-                                    node.sequence, "-"
-                                )
-            candidates_subset = [
-                node
-                for node in candidates
-                if (cluster_set is None or node.node in cluster_set)
-            ]
-
+            # Apply moves to NT candidates
+            candidates_subset = [n for n in candidates if cluster_set is None or n.node in cluster_set]
             for node in candidates_subset:
-                header = node.header
-                moves = move_record[header]
+                moves = move_record[node.header]
                 if moves:
-                    seq = node.sequence
-                    seq_as_triplets = [seq[i : i + 3] for i in range(0, len(seq), 3)]
-
-                    for i, x in moves:
-                        seq_as_triplets[i] = seq_as_triplets[x]
-                        seq_as_triplets[x] = "---"
-
+                    triplets = [node.sequence[i:i + 3] for i in range(0, len(node.sequence), 3)]
+                    for j, x in moves:
+                        triplets[j] = triplets[x]
+                        triplets[x] = "---"
                     if self.debug:
-                        move_log.append((header + "_Before", seq))
-                        move_log.append((header + "_After", "".join(seq_as_triplets)))
-
-                    seq = "".join(seq_as_triplets)
-                    node.sequence = seq
-                    node.start, node.end = find_index_pair(seq, "-")
+                        move_log.append((node.header + "_Before", node.sequence))
+                        move_log.append((node.header + "_After", "".join(triplets)))
+                    node.sequence = "".join(triplets)
+                    node.start, node.end = find_index_pair(node.sequence, "-")
 
             candidates_subset.sort(key=lambda x: x.start)
 
             if self.is_gfm:
                 nt_overlap_groups = [candidates_subset]
             else:
-                nt_min_overlap = 0 if self.is_genome else 9
                 nt_overlap_groups = disperse_into_overlap_groups(
-                    candidates_subset, nt_min_overlap
+                    candidates_subset, 0 if self.is_genome else 9
                 )
 
             final_nt_overlap_groups = [(group, "") for group in nt_overlap_groups]
 
-            ambig_fails = set()
+            # AA consensus merge
             AMBIG_PERC = 0.15
+            ambig_fails = set()
             for group, tag in final_aa_overlap_groups:
-                merge_nodes = [node for node in group]
+                merge_nodes = list(group)
                 if not self.is_gfm:
                     merge_nodes.sort(key=lambda x: (x.start, x.node))
 
-                new_node, new_ref, old_taxa = get_header_parts(merge_nodes)
-                if self.is_genome:
-                    coords, strand = get_group_gff_coords_and_strand(
-                        merge_nodes, self.node_to_gff_data
-                    )
-                    cluster_suffix = f"|clus_{cluster_index}" if self.is_gfm and cluster_index is not None else ""
-                    new_header = (
-                        f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{coords}|{strand}{cluster_suffix}"
-                    )
-                else:
-                    total = sum(node.count for node in group)
-
-                    new_header = (
-                        f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{total}"
-                    )
-
-                new_seq = []
+                new_node, new_header = _build_merge_header(
+                    raw_gene, merge_nodes, self.is_genome, self.is_gfm,
+                    cluster_index, self.node_to_gff_data, group,
+                )
 
                 cand_seq = do_consensus(group, self.threshold)
-                ambig_percent = cand_seq.count("X") / (
-                    len(cand_seq) - cand_seq.count("-")
-                )
+                non_gap = len(cand_seq) - cand_seq.count("-")
+                ambig_percent = cand_seq.count("X") / non_gap if non_gap else 0
+
                 if ambig_percent > AMBIG_PERC:
                     if self.debug == 1:
-                        print(
-                            f"Gene {raw_gene}: {new_node} failed with {ambig_percent:.2%} ambig percent"
-                        )
+                        print(f"Gene {raw_gene}: {new_node} failed with {ambig_percent:.2%} ambig percent")
                     ambig_fails.add(new_node)
-                    for i in group:
-                        formatted_header = i.header.rsplit("|", 2)
-                        formatted_header = formatted_header[0]
-                        aa_out.append((formatted_header, i.sequence))
+                    for n in group:
+                        aa_out.append((n.header.rsplit("|", 2)[0], n.sequence))
                     continue
 
                 aa_out.append((new_header, cand_seq))
-
                 for n in group:
                     merged_aa_nodes.add(n.node.replace("NODE_", "").strip())
                 if self.debug > 1:
                     for node in group:
                         aa_out.append((node.node, node.sequence))
 
+            # NT consensus merge
             for group, tag in final_nt_overlap_groups:
-                merge_nodes = [node for node in group]
+                merge_nodes = list(group)
                 if not self.is_gfm:
                     merge_nodes.sort(key=lambda x: (x.start, x.node))
 
-                new_node, new_ref, old_taxa = get_header_parts(merge_nodes)
+                new_node, new_header = _build_merge_header(
+                    raw_gene, merge_nodes, self.is_genome, self.is_gfm,
+                    cluster_index, self.node_to_gff_data, group,
+                )
 
                 if new_node in ambig_fails:
-                    for i in group:
-                        formatted_header = i.header.rsplit("|", 2)
-                        formatted_header = formatted_header[0]
-                        nt_out.append((formatted_header, i.sequence))
+                    for n in group:
+                        nt_out.append((n.header.rsplit("|", 2)[0], n.sequence))
                     continue
 
-                if self.is_genome:
-                    coords, strand = get_group_gff_coords_and_strand(
-                        merge_nodes, self.node_to_gff_data
-                    )
-                    cluster_suffix = f"|clus_{cluster_index}" if self.is_gfm and cluster_index is not None else ""
-                    new_header = (
-                        f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{coords}|{strand}{cluster_suffix}"
-                    )
-                else:
-                    total = sum(node.count for node in group)
-
-                    new_header = (
-                        f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}{tag}|{total}"
-                    )
-
-                min_start = min(node.start for node in group)
+                min_start = min(n.start for n in group)
                 msa_end = len(group[0].sequence)
-                node_max_end = max(node.end for node in group)
+                node_max_end = max(n.end for n in group)
 
                 out_seq = []
-
-                # Step 2: Resolve each nucleotide column consistently, handling gaps appropriately
                 for i in range(min_start, node_max_end):
                     column_counts = {"A": 0, "C": 0, "G": 0, "T": 0, "-": 0}
-                    total_count = 0
+                    total = 0
                     for node in group:
                         if node.start <= i < node.end:
                             column_counts[node.sequence[i]] += node.count
-                            total_count += node.count
+                            total += node.count
 
-                    # Determine if gaps are dominant
-
-                    gap_percent = (
-                        1 if total_count == 0 else column_counts["-"] / total_count
-                    )
-                    if gap_percent > 0.5:
+                    gap_pct = 1 if total == 0 else column_counts["-"] / total
+                    if gap_pct > 0.5:
                         out_seq.append("-")
                         continue
 
-                    # Filter out nucleotides that are less than 10% of the total count (ignore gaps here)
-                    filtered_counts = {
-                        nt: count
-                        for nt, count in column_counts.items()
-                        if nt != "-" and count / total_count >= 0.1
+                    filtered = {
+                        nt: c for nt, c in column_counts.items()
+                        if nt != "-" and c / total >= 0.1
                     }
 
-                    # Most common nucleotide check after filtering
-                    if filtered_counts:
-                        most_common = Counter(filtered_counts).most_common(1)[0]
-                        if (
-                            most_common[1] / sum(filtered_counts.values())
-                            > self.threshold
-                        ):
+                    if filtered:
+                        most_common = Counter(filtered).most_common(1)[0]
+                        if most_common[1] / sum(filtered.values()) > self.threshold:
                             out_seq.append(most_common[0])
-                            continue
-
-                        # Get the unique nucleotides after filtering
-                        key_set = set(filtered_counts.keys())
-
-                        # If there's only one unique nucleotide left, use it directly
-                        if len(key_set) == 1:
-                            out_seq.append(key_set.pop())
+                        elif len(filtered) == 1:
+                            out_seq.append(next(iter(filtered)))
                         else:
-                            # Use IUPAC code for the set of nucleotides
-                            out_seq.append(get_IUPAC(key_set))
+                            out_seq.append(get_IUPAC(set(filtered.keys())))
                     else:
-                        # If no valid nucleotides remain after filtering, use a gap
                         out_seq.append("-")
 
-                # Step 3: Construct the final consensus sequence
                 new_seq = ("-" * min_start) + "".join(out_seq)
-                new_seq = new_seq + ("-" * (msa_end - len(new_seq)))
+                new_seq += "-" * (msa_end - len(new_seq))
                 nt_out.append((new_header, new_seq))
 
         if nt_out:
@@ -697,11 +524,7 @@ class Consensus_merge:
 
 def do_folder(input_folder, args):
     """Run the merge pipeline on a single input folder."""
-    alternative_gene_finding_mode = not args.gene_finding_mode in {
-        "normal",
-        "map",
-        "mapreads",
-    }
+    alternative_gene_finding_mode = args.gene_finding_mode not in {"normal", "map", "mapreads"}
     print("Processing:", input_folder)
 
     if args.gene_finding_mode == "prokka":
@@ -711,19 +534,14 @@ def do_folder(input_folder, args):
             aa_gene_input = path.join(input_folder, "align")
             nt_gene_input = path.join(input_folder, "nt_aligned")
     else:
+        p_path = None
         for p_folder in [
-            "recovered",
-            "internal",
-            "excise",
-            "resolve",
-            "clusters",
-            "hmmfilter",
-            "blosum",
+            "recovered", "internal", "excise", "resolve",
+            "clusters", "hmmfilter", "blosum",
         ]:
-            p_path = path.join(input_folder, "outlier", p_folder)
-            if not path.exists(p_path):
-                p_path = None
-            else:
+            candidate = path.join(input_folder, "outlier", p_folder)
+            if path.exists(candidate):
+                p_path = candidate
                 break
 
         if p_path is None:
@@ -737,33 +555,27 @@ def do_folder(input_folder, args):
 
     aa_gene_output = path.join(input_folder, "merge", "aa")
     nt_gene_output = path.join(input_folder, "merge", "nt")
-
-    if path.exists(aa_gene_output):
-        rmtree(aa_gene_output)
-    if path.exists(nt_gene_output):
-        rmtree(nt_gene_output)
-
-    makedirs(aa_gene_output)
-    makedirs(nt_gene_output)
+    for d in (aa_gene_output, nt_gene_output):
+        if path.exists(d):
+            rmtree(d)
+        makedirs(d)
 
     gff_consecutive_genes = defaultdict(dict)
     expected_gff_path = path.join(input_folder, "coords", args.orthoset + "_coords.gff")
     if alternative_gene_finding_mode:
-        resolve_gff_path = path.join(
-            input_folder, "outlier", "resolve", f"{args.orthoset}_resolve_coords.gff"
-        )
-        if path.exists(resolve_gff_path):
-            expected_gff_path = resolve_gff_path
-        else:
-            resolve_gff_path = path.join(
-                input_folder, "outlier", "excise", f"{args.orthoset}_splice_coords.gff"
-            )  # TODO BANDAID REMOVE
-            if path.exists(resolve_gff_path):
-                expected_gff_path = resolve_gff_path
+        for gff_candidate in [
+            path.join(input_folder, "outlier", "resolve", f"{args.orthoset}_resolve_coords.gff"),
+            path.join(input_folder, "outlier", "excise", f"{args.orthoset}_splice_coords.gff"),
+        ]:
+            if path.exists(gff_candidate):
+                expected_gff_path = gff_candidate
+                break
+
     gff_data = {}
     gff_parents = {}
     gff_result = defaultdict(list)
     node_to_gff_data = {}
+
     if is_genome:
         if alternative_gene_finding_mode:
             current_group_index = 0
@@ -778,13 +590,11 @@ def do_folder(input_folder, args):
                     continue
                 if len(fields) < 9:
                     continue
+
                 attributes = fields[8]
                 strand = fields[6]
-
-                # Extract Name (group ID) and Parent (gene)
                 name = attributes.split("Name=")[1].split(";")[0]
                 gene = attributes.split("Parent=")[1].split(";")[0]
-
                 parent = fields[0]
                 start = fields[3]
                 end = fields[4]
@@ -795,53 +605,33 @@ def do_folder(input_folder, args):
                     gff_data[name] = parent, int(start), int(end), strand
                     gff_result[parent].append((int(start), line.strip()))
 
-                    # Detect gene change
                     if gene != current_gene:
                         current_gene = gene
-                        current_group_index += 1  # Reset group index for new gene
-
+                        current_group_index += 1
                     gff_consecutive_genes[gene][name] = current_group_index
 
-    # ---- Load resolve cluster assignments ----
+    # Load resolve cluster assignments
     resolve_clusters = defaultdict(list)
     if alternative_gene_finding_mode:
-        resolve_csv_path = path.join(
-            input_folder, "outlier", "resolve", "resolve_clusters.csv"
-        )
+        resolve_csv_path = path.join(input_folder, "outlier", "resolve", "resolve_clusters.csv")
         if not path.exists(resolve_csv_path):
-            resolve_csv_path = path.join(
-                input_folder, "outlier", "excise", "resolve_clusters.csv"
-            )
+            resolve_csv_path = path.join(input_folder, "outlier", "excise", "resolve_clusters.csv")
         if path.exists(resolve_csv_path):
             with open(resolve_csv_path) as csv_fp:
                 reader = csv_reader(csv_fp)
-                next(reader)  # skip header
+                next(reader)
                 for row in reader:
-                    gene_file = row[0]
-                    cluster_index = row[1]
-                    coverage = float(row[3])
-                    nodes_str = row[6]
+                    node_set = [n.strip() for n in row[6].split("; ") if n.strip()]
                     pseudo_tag = row[7].strip() if len(row) > 7 else ""
-                    node_set = [
-                        n.strip() for n in nodes_str.split("; ") if n.strip()
-                    ]
-                    resolve_clusters[gene_file].append(
-                        (cluster_index, coverage, node_set, pseudo_tag)
+                    resolve_clusters[row[0]].append(
+                        (row[1], float(row[3]), node_set, pseudo_tag)
                     )
 
-    consensus_merge = Consensus_merge(
-        aa_gene_input,
-        nt_gene_input,
-        aa_gene_output,
-        nt_gene_output,
-        is_genome,
-        alternative_gene_finding_mode,
-        args.compress,
-        args.debug,
-        args.consensus_threshold,
-        args.cluster_min_coverage,
-        node_to_gff_data,
-        resolve_clusters,
+    consensus_merge = ConsensusMerge(
+        aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
+        is_genome, alternative_gene_finding_mode, args.compress, args.debug,
+        args.consensus_threshold, args.cluster_min_coverage,
+        node_to_gff_data, resolve_clusters,
     )
 
     logs = []
@@ -849,37 +639,22 @@ def do_folder(input_folder, args):
         manager = Manager()
         jobs_queue = manager.Queue()
         results_queue = manager.Queue()
-
         for aa_gene in listdir(aa_gene_input):
-            nt_gene = make_nt(aa_gene)
-
             gene_name = aa_gene.split(".")[0]
-
-            this_gff_consecutive_genes = gff_consecutive_genes.get(gene_name, {})
-
-            jobs_queue.put((aa_gene, nt_gene, this_gff_consecutive_genes))
-
+            jobs_queue.put((aa_gene, make_nt(aa_gene), gff_consecutive_genes.get(gene_name, {})))
         for _ in range(args.processes):
             jobs_queue.put(None)
-
         consensus_merge.jobs_queue = jobs_queue
         consensus_merge.results_queue = results_queue
-
         with Pool(args.processes) as pool:
             pool.map(consensus_merge.do_threaded, range(args.processes), chunksize=1)
-
         logs = iter_queue(results_queue)
     else:
         for aa_gene in listdir(aa_gene_input):
-            nt_gene = make_nt(aa_gene)
-
             gene_name = aa_gene.split(".")[0]
-
-            this_gff_consecutive_genes = gff_consecutive_genes.get(gene_name, {})
-        
-            logs.append(
-                consensus_merge.do_gene(aa_gene, nt_gene, this_gff_consecutive_genes)
-            )
+            logs.append(consensus_merge.do_gene(
+                aa_gene, make_nt(aa_gene), gff_consecutive_genes.get(gene_name, {}),
+            ))
 
     taxa = path.basename(input_folder)
     gene_to_cluster_coords = defaultdict(list)
@@ -894,7 +669,6 @@ def do_folder(input_folder, args):
             gene_to_merged_aa_nodes[gene].update(merged_aa_nodes)
         if cluster_csv:
             this_cluster_csv.extend(cluster_csv)
-
         if args.debug and log:
             log_output.extend(log)
 
@@ -907,7 +681,6 @@ def do_folder(input_folder, args):
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
-                # Filter CSV to POST -cmc clusters in GFM
                 if alternative_gene_finding_mode:
                     try:
                         cov = float(as_fields[3])
@@ -915,99 +688,70 @@ def do_folder(input_folder, args):
                         cov = 0.0
                     if cov < args.cluster_min_coverage:
                         continue
-                nodes = [
-                    n.replace("NODE_", "").strip()
-                    for n in as_fields[6].split("; ")
-                    if n.strip()
-                ]
+
+                nodes = [n.replace("NODE_", "").strip() for n in as_fields[6].split("; ") if n.strip()]
                 gene = as_fields[0].split(".")[0]
                 cluster_index = as_fields[1]
                 cluster_name = f"{gene}_clus_{cluster_index}"
 
-                # If this cluster did not produce a merged AA output, do NOT annotate it as a gene in the GFF
-                if not any(
-                    n in gene_to_merged_aa_nodes.get(gene, set()) for n in nodes
-                ):
-                    lowest_start = None
-                    highest_end = None
+                if not any(n in gene_to_merged_aa_nodes.get(gene, set()) for n in nodes):
+                    lowest_start = highest_end = None
                     this_parent = None
                     for node in nodes:
-                        gff_parent, gff_start, gff_end, gff_frame = gff_data[node]
-                        if this_parent is None:
-                            this_parent = gff_parent
-                        if lowest_start is None or gff_start < lowest_start:
-                            lowest_start = gff_start
-                        if highest_end is None or gff_end > highest_end:
-                            highest_end = gff_end
-                    csv_fp.write(
-                        line + f",{this_parent},{lowest_start},{highest_end}\n"
-                    )
+                        gff_parent, gff_start, gff_end, _ = gff_data[node]
+                        this_parent = this_parent or gff_parent
+                        lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
+                        highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
+                    csv_fp.write(f"{line},{this_parent},{lowest_start},{highest_end}\n")
                     continue
 
-                lowest_start = None
-                highest_end = None
+                lowest_start = highest_end = None
                 this_parent = None
-
                 pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
                 feature_type = "pseudogene" if pseudo_tag == "Pseudogenic" else "gene"
 
                 for node in nodes:
                     gff_parent, gff_start, gff_end, gff_frame = gff_data[node]
-                    gff_result[gff_parent].append(
-                        (
-                            gff_start,
-                            f"{gff_parent}\tSapphyre\t{feature_type}\t{gff_start}\t{gff_end}\t.\t{gff_frame}\t.\tID={cluster_name};Name={cluster_name};",
-                        )
-                    )
+                    gff_result[gff_parent].append((
+                        gff_start,
+                        f"{gff_parent}\tSapphyre\t{feature_type}\t{gff_start}\t{gff_end}\t.\t{gff_frame}\t.\tID={cluster_name};Name={cluster_name};",
+                    ))
+                    this_parent = this_parent or gff_parent
+                    lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
+                    highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
 
-                    if this_parent is None:
-                        this_parent = gff_parent
-
-                    if lowest_start is None or gff_start < lowest_start:
-                        lowest_start = gff_start
-
-                    if highest_end is None or gff_end > highest_end:
-                        highest_end = gff_end
-
-                csv_fp.write(line + f",{this_parent},{lowest_start},{highest_end}\n")
+                csv_fp.write(f"{line},{this_parent},{lowest_start},{highest_end}\n")
 
     new_gff_output = path.join(input_folder, "merge", "merge_coords.gff")
     with open(new_gff_output, "w") as gff_fp:
-        gff_fp.write("##gff-version	3\n")
+        gff_fp.write("##gff-version\t3\n")
         for parent, lines in gff_result.items():
             gff_fp.write(gff_parents[parent])
             lines.sort(key=lambda x: x[0])
-            gff_fp.write("\n".join([i[1] for i in lines]))
+            gff_fp.write("\n".join(i[1] for i in lines))
 
     if args.cluster_log_output is not None:
         for gene_a, gene_b in combinations(gene_to_cluster_coords.keys(), 2):
             for cluster_a in gene_to_cluster_coords[gene_a]:
                 for cluster_b in gene_to_cluster_coords[gene_b]:
-                    # distance = get_min_distance(cluster_a, cluster_b)
-                    # if distance > 100:
-                    #     continue
-                    overlap = get_overlap(
-                        cluster_a[0], cluster_a[1], cluster_b[0], cluster_b[1], 1
-                    )
+                    overlap = get_overlap(cluster_a[0], cluster_a[1], cluster_b[0], cluster_b[1], 1)
                     if overlap is None:
                         continue
                     overlap_amount = overlap[1] - overlap[0]
-                    log_distances.append(
-                        (
-                            f"{taxa},{gene_a},{cluster_a[0]}-{cluster_a[1]},{gene_b},{cluster_b[0]}-{cluster_b[1]},{overlap_amount}\n",
-                            overlap_amount,
-                        )
-                    )
+                    log_distances.append((
+                        f"{taxa},{gene_a},{cluster_a[0]}-{cluster_a[1]},{gene_b},{cluster_b[0]}-{cluster_b[1]},{overlap_amount}\n",
+                        overlap_amount,
+                    ))
 
         if not path.exists(args.cluster_log_output):
-            with open(path.join(args.cluster_log_output), "w") as f:
+            with open(args.cluster_log_output, "w") as f:
                 f.write("Taxa,GeneA,RegionA,GeneB,RegionB,Overlap\n")
 
-        with open(path.join(args.cluster_log_output), "a") as f:
+        with open(args.cluster_log_output, "a") as f:
             if log_distances:
                 log_distances.sort(key=lambda x: x[1], reverse=True)
-                for log, _ in log_distances:
-                    f.write(log)
+                for log_line, _ in log_distances:
+                    f.write(log_line)
 
 
 def main(args):
@@ -1023,7 +767,4 @@ def main(args):
 
 
 if __name__ == "__main__":
-    msg = "Cannot be called directly, please use the module:\nsapphyre MergeOverlap"
-    raise Exception(
-        msg,
-    )
+    raise RuntimeError("Cannot be called directly, please use the module:\nsapphyre MergeOverlap")
