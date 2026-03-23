@@ -1073,7 +1073,7 @@ def do_folder(folder, args, is_genome, gene_source):
             if gene_source == "motif":
                 aa_input = Path(folder, "trimmed", "aa")
                 nt_input = Path(folder, "trimmed", "nt")
-    elif gene_source == "align":
+    else:
         aa_input = Path(folder, "align", "aa")
         nt_input = Path(folder, "align", "nt")
     rocks_db_path = Path(folder, "rocksdb", "sequences", "nt")
