@@ -84,6 +84,7 @@ def _get_nt_sequence(query):
     return seq
 
 
+
 def add_new_result(
     map_full_sequence,
     gene,
@@ -359,6 +360,7 @@ def shift_targets(
     parents,
     children,
     required_frames,
+    nt_seq_cache,
 ):
     """Populate per-frame sequences and child mappings for HMM search.
 
@@ -372,21 +374,17 @@ def shift_targets(
         parents (Any): Mapping of query IDs to parent hit objects.
         children (Any): Mapping of synthetic shifted-query IDs to parent hit objects.
         required_frames (Any): Value for required frames.
-        this_seqs (Any): Value for this seqs.
+        nt_seq_cache (dict): Pre-fetched node sequences from batch_get.
     Returns:
     -------
         None: None.
     """
-    nt_db = rocky.get_rock("rocks_nt_db")
     for node in nodes_in_gene:
-        parent_seq = nt_db.get_bytes(str(node))
+        parent_seq = nt_seq_cache.get(str(node))
         if parent_seq is None:
             # Full cluster search introduced header not found in db.
             # Quicker to filter after the fact
             continue
-        
-        if isinstance(parent_seq, bytes):
-            parent_seq = parent_seq.decode()
 
         strands_present = cluster_full.get(node, {"+", "-"})
 
@@ -530,10 +528,6 @@ class Hmmsearch:
         aligned_sequences = []
         this_hmm_output = path.join(self.hmm_output_folder, f"{gene}.hmmout")
 
-        @lru_cache(maxsize=16384)
-        def nt_sequences(query):
-            return _get_nt_sequence(query)
-
         parents = {}
         cluster_full = {}
         cluster_queries = {}
@@ -609,6 +603,25 @@ class Hmmsearch:
                 cluster_full[node_id] = locus_strands
                 nodes_in_gene.add(node_id)
 
+        # Batch-fetch all node sequences in one RocksDB call
+        nt_db = rocky.get_rock("rocks_nt_db")
+        nt_seq_cache = nt_db.batch_get([str(node) for node in nodes_in_gene])
+
+        def nt_sequences(query):
+            node_str, frame_str = query.split("|")
+            seq = nt_seq_cache.get(node_str)
+            if seq is None:
+                return None
+            frame = int(frame_str)
+            if frame < 0:
+                seq = bio_revcomp(seq)
+                shift_by = abs(frame) - 1
+            else:
+                shift_by = frame - 1
+            if shift_by:
+                seq = seq[shift_by:]
+            return seq
+
         shift_targets(
             query_template,
             nodes_in_gene,
@@ -618,6 +631,7 @@ class Hmmsearch:
             parents,
             children,
             required_frames,
+            nt_seq_cache,
         )
 
         aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa")
@@ -743,9 +757,9 @@ class Hmmsearch:
                     if has_neighbour:
                         printv(f"Rescued {hit.node}", self.verbose, 2)
 
-                        seq = rocky.get_rock("rocks_nt_db").get_bytes(str(hit.node))
-                        if isinstance(seq, bytes):
-                            seq = seq.decode()
+                        seq = nt_seq_cache.get(str(hit.node))
+                        if seq is None:
+                            continue
 
                         if hit.frame < 0:
                             new_start = hit.qend
@@ -940,8 +954,10 @@ def main(args):
 
     printv("Writing results to db", args.verbose, 1)
     encoder = json.Encoder()
-    for gene, hits in gene_based_results.items():
-        hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
+    hits_db.batch_put_bytes({
+        f"gethmmhits:{gene}".encode(): encoder.encode(hits)
+        for gene, hits in gene_based_results.items()
+    })
 
     hits_db.flush()
 
