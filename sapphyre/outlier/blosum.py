@@ -363,7 +363,7 @@ class Blosum:
         self, nt_input, output, threshold, nt_output, debug, verbose,
         compress, true_cluster_threshold, col_cull_percent, index_group_min_bp,
         ref_gap_percent, ref_min_percent, is_genome, top_refs,
-        passing_rescue_percent, rescue_consensus_percent, gene_finding_mode,
+        passing_rescue_percent,
     ):
         self.nt_input = nt_input
         self.output = output
@@ -380,8 +380,6 @@ class Blosum:
         self.is_genome = is_genome
         self.top_refs = top_refs
         self.passing_rescue_percent = passing_rescue_percent
-        self.rescue_consensus_percent = rescue_consensus_percent
-        self.gene_finding_mode = gene_finding_mode
         self.jobs_queue = None
         self.results_queue = None
 
@@ -430,8 +428,8 @@ class Blosum:
         saved_fails = set()
         save_data_cols = {}
 
-        if self.is_genome and self.gene_finding_mode:
-            # Rescue: try to save failing candidates in passing clusters
+        if self.is_genome:
+            # Rescue: save failing candidates that fall in passing clusters
             passed = {candidate.id for candidate in passing}
             ref_coords = set()
             get_id = lambda header: int(
@@ -443,15 +441,12 @@ class Blosum:
                     if let != "-":
                         ref_coords.add(i)
 
-            candidate_flex_consensus = defaultdict(set)
             for candidate in candidate_records:
                 data_cols = set()
                 for i, let in enumerate(
                     candidate.raw[candidate.start:candidate.end], candidate.start
                 ):
                     if let != "-":
-                        if candidate.id in passed:
-                            candidate_flex_consensus[i].add(let)
                         data_cols.add(i)
                 save_data_cols[candidate.id] = data_cols
 
@@ -468,16 +463,6 @@ class Blosum:
                 for i, candidate in enumerate(failing):
                     if get_id(candidate.id) not in flattened_set:
                         continue
-                    matches = sum(
-                        1 for x, let in enumerate(
-                            candidate.raw[candidate.start:candidate.end],
-                            candidate.start,
-                        )
-                        if not candidate_flex_consensus[x]
-                        or let in candidate_flex_consensus[x]
-                    )
-                    if matches / (candidate.end - candidate.start) < self.rescue_consensus_percent:
-                        continue
                     candidate.grade = "Saved By Cluster / " + candidate.grade
                     passing.append(candidate)
                     saved_fails.add(i)
@@ -493,7 +478,7 @@ class Blosum:
             failing = [c for i, c in enumerate(failing) if i not in saved_fails]
 
         # Update cluster info for output
-        if self.is_genome and self.gene_finding_mode:
+        if self.is_genome:
             get_id = lambda header: int(
                 header.split("|")[3].split("&&")[0].split("_")[1]
             )
@@ -638,7 +623,6 @@ def do_folder(folder, args, is_genome, gene_source):
         args.debug, args.verbose, args.compress, args.true_cluster_threshold,
         args.col_cull_percent, args.index_group_min_bp, args.ref_gap_percent,
         args.ref_min_percent, is_genome, top_refs, args.rescue_passing_cluster,
-        args.rescue_consensus_percent, args.gene_finding_mode != "normal",
     )
 
     file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)
