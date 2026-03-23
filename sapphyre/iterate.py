@@ -378,7 +378,7 @@ def iterate(folder, args):
                 output_gene = os.path.join(aa_out, group_name + ".fa")
                 with open(output_gene, "w") as gene_fp:
                     for ref_header, ref_seq in top_refs_per_group[i]:
-                        gene_fp.write(f">{ref_header}\n{ref_seq}\n")
+                        gene_fp.write(f">{ref_header}_seed\n{ref_seq}\n")
                     for header in group:
                         seq, rank = out[header]
                         gene_fp.write(f">{header}\n{seq}\n")
