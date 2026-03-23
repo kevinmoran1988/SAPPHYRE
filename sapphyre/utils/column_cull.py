@@ -1033,6 +1033,11 @@ def apply_gff_culls(
                     (s, e) for s, e in segments if s <= e
                 ]
                 multi = len(valid_segments) > 1
+                # For minus-strand genes the FASTA exon labels are
+                # emitted in reversed residue order (low-coord first),
+                # so reverse the GFF segment labeling to match.
+                if strand == "-" and multi:
+                    valid_segments = valid_segments[::-1]
                 for seg_i, (seg_start, seg_end) in enumerate(valid_segments):
                     row = list(fields)
                     row[3] = str(seg_start)
