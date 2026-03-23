@@ -3,12 +3,12 @@ import json
 import os
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from glob import glob
 from math import ceil
 from multiprocessing.pool import Pool
 from pathlib import Path
 import re
 from shutil import rmtree
+from typing import NamedTuple
 from sapphyre_tools import find_index_pair
 from openpyxl import Workbook
 from openpyxl.styles import PatternFill
@@ -25,6 +25,22 @@ AA_REPLACE = "X"
 NT_REPLACE = "N"
 NUC_SET = {"A", "T", "C", "G"}
 AMBIG_OK = NUC_SET | {"-", "?"}
+
+
+class GeneResult(NamedTuple):
+    gene: str
+    taxa_local: set
+    aa_content: list
+    nt_content: list
+    taxon_count: dict
+    gene_taxon_to_taxa: dict
+    path_to: tuple
+    column_stats: dict
+    candidate_count: int
+    gene_taxa_present: set
+    coverage_kicks: list
+    ambig_log: list
+    renamed_to_original: dict
 
 
 @dataclass
@@ -194,7 +210,7 @@ def apply_global_completeness(
     return aa_final, nt_final
 
 
-def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm) -> list:
+def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, renamed_to_original) -> list:
     """Remove taxa.
 
     Args:
@@ -202,16 +218,18 @@ def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm) -> list:
         content (list[tuple, tuple]): list[tuple, tuple] value for content.
         to_kick (set): Set of taxa/indices marked for removal.
         is_gfm (Any): Boolean flag controlling whether to gfm.
+        renamed_to_original (dict): Mapping of renamed taxon names to original names.
     Returns:
     -------
         list: Computed result for kick taxa.
     """
     out = []
     for header, sequence in content:
-        taxon = header.split("|")[1].lower()
-        taxa = header.split("|")[2].lower()
+        parts = header.split("|")
+        taxon = parts[1].lower()
+        taxa = parts[2].lower()
         if is_gfm:
-            taxon = taxon.split("_")[0]
+            taxon = renamed_to_original.get(parts[1], parts[1]).lower()
         if taxon not in to_kick and taxa not in to_kick:
             out.append((header, sequence))
     return out
@@ -280,46 +298,6 @@ def coverage_kick_masked(
             passed.append((header, sequence))
 
     return passed, kicks, keep_cols
-
-
-def coverage_kick(
-    candidates: list[tuple[str, str]], required_coverage: float
-) -> list[tuple[str, str]]:
-    """Filter sequences that do not meet minimum data coverage.
-
-    Args:
-    ----
-        candidates (list[tuple[str, str]]): list[tuple[str, str]] value for candidates.
-        required_coverage (float): Minimum non-gap coverage required to keep a sequence.
-    Returns:
-    -------
-        list[tuple[str, str]]: Computed result for coverage kick.
-    """
-    NONDATA_CHARS = ["-", "?", "X"]
-
-    def data_char_percent(sequence: str) -> float:
-        """Return the fraction of non-gap, non-ambiguous characters.
-
-        Args:
-        ----
-            sequence (str): str value for sequence.
-        Returns:
-        -------
-            float: Computed result for data char percent.
-        """
-        return 1 - sum(
-            map(lambda char: 1 if char in NONDATA_CHARS else 0, sequence)
-        ) / len(sequence)
-
-    kicks = []
-    passed = []
-    for header, sequence in candidates:
-        if data_char_percent(sequence) < required_coverage:
-            kicks.append(header)
-        else:
-            passed.append((header, sequence))
-
-    return passed, kicks
 
 
 def align_kick_nt(
@@ -464,6 +442,7 @@ def rename_taxon(
     """
     new_aa_content = []
     new_nt_content = []
+    renamed_to_original = {}
     aa_candidates = []
     for header, seq in aa_content:
         if header.endswith("."):
@@ -497,10 +476,14 @@ def rename_taxon(
 
                 taxon = taxa_to_taxon[taxa]
 
+            original_taxon = taxon
+
             if ids_for_gfm is not None:
-                cluster_label = ids_for_gfm.get(aa_header)
-                add_cluster = f"_{cluster_label}" if cluster_label else ""
-                taxon = f"{taxon}_{gene}{add_cluster}"
+                id, isoform = ids_for_gfm.get(aa_header, ("ERROR", False))
+                add_isoform = f"_Isoform{isoform}" if isoform else ""
+                taxon = f"{taxon}_{id}{add_isoform}_{gene}"
+
+            renamed_to_original[taxon] = original_taxon
 
             aa_components[1] = taxon
             nt_components[1] = taxon
@@ -514,7 +497,7 @@ def rename_taxon(
         new_aa_content.append((aa_header, aa_line))
         new_nt_content.append((nt_header, nt_line))
 
-    return new_aa_content, new_nt_content
+    return new_aa_content, new_nt_content, renamed_to_original
 
 
 def taxon_only(content):
@@ -650,8 +633,9 @@ def clean_gene(gene_config: GeneConfig):
     if gene_config.stopcodon:
         aa_content, nt_content = stopcodon(aa_content, nt_content, gene_config.is_gfm)
 
+    renamed_to_original = {}
     if gene_config.rename:
-        aa_content, nt_content = rename_taxon(
+        aa_content, nt_content, renamed_to_original = rename_taxon(
             aa_content,
             nt_content,
             gene_config.generating_names,
@@ -662,10 +646,10 @@ def clean_gene(gene_config: GeneConfig):
 
     if gene_config.to_kick:
         aa_content = kick_taxa(
-            aa_content, gene_config.to_kick, gene_config.is_gfm
+            aa_content, gene_config.to_kick, gene_config.is_gfm, renamed_to_original
         )
         nt_content = kick_taxa(
-            nt_content, gene_config.to_kick, gene_config.is_gfm
+            nt_content, gene_config.to_kick, gene_config.is_gfm, renamed_to_original
         )
 
     if gene_config.localcull:
@@ -794,37 +778,26 @@ def clean_gene(gene_config: GeneConfig):
 
     taxa_local = get_taxa_local(aa_target_content)
 
-    return (
-        gene_config.gene,
-        taxa_local,
-        aa_target_content,
-        nt_target_content,
-        taxon_count,
-        gene_taxon_to_taxa,
-        path_to,
-        column_stats,
-        candidate_count,
-        gene_taxa_present,
-        coverage_kicks,
-        ambig_log,
+    return GeneResult(
+        gene=gene_config.gene,
+        taxa_local=taxa_local,
+        aa_content=aa_target_content,
+        nt_content=nt_target_content,
+        taxon_count=taxon_count,
+        gene_taxon_to_taxa=gene_taxon_to_taxa,
+        path_to=path_to,
+        column_stats=column_stats,
+        candidate_count=candidate_count,
+        gene_taxa_present=gene_taxa_present,
+        coverage_kicks=coverage_kicks,
+        ambig_log=ambig_log,
+        renamed_to_original=renamed_to_original,
     )
 
 
 def get_taxa_local(aa_content: list) -> set:
-    """Return taxa local.
-
-    Args:
-    ----
-        aa_content (list): list value for aa content.
-    Returns:
-    -------
-        set: Computed result for get taxa local.
-    """
-    taxa_local = set()
-    for header, _ in aa_content:
-        taxa_local.add(header.split("|")[1])
-
-    return taxa_local
+    """Return the set of taxon names from AA FASTA headers."""
+    return {header.split("|")[1] for header, _ in aa_content}
 
 
 def taxon_present(aa_content: list) -> dict:
@@ -871,14 +844,7 @@ def scrape_taxa(taxas):
     """
     result = {}
     for taxa in taxas:
-        got_res = False
-
         try:
-            # json_req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/api/publications/genome/{taxa}")
-            # taxa_id = json_req.json()["genbank"]["taxid"]
-            # req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/taxonomy/{taxa_id}")
-            # soup = BeautifulSoup(req.content, "html.parser")
-            # taxon = soup.title.text.split(" - ")[0]
             req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/genome/{taxa}")
             soup = BeautifulSoup(req.content, "html.parser")
             title = soup.title.text
@@ -886,13 +852,11 @@ def scrape_taxa(taxas):
             if "genome" not in title:
                 continue
 
-            taxon = title.split(" genome")[0]
-
-            result[taxa] = taxon
+            result[taxa] = title.split(" genome")[0]
         except:
             pass
 
-        if got_res:
+        if taxa in result:
             continue
 
         try:
@@ -944,7 +908,6 @@ def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_pr
             return (letters, number, subset_key, column_name)
         return (base_name, float("inf"), subclusters if subclusters else (-1,), column_name)
 
-    # genes_present = sorted(list(counter_dict.keys()))
     genes_present = sorted(list(counter_dict.keys()), key=custom_sort_key)
     this_stats = [
         ["Taxa Id", "Organism name"] + list(genes_present) + ["Total", "Stops", "Kicks"]
@@ -974,6 +937,14 @@ def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_pr
     )
 
     return this_stats
+
+
+def makent(gene, aa_path):
+    """Build the matching NT filename for a gene AA file."""
+    name = gene + ".nt.fa"
+    if ".gz" in str(aa_path):
+        name += ".gz"
+    return name
 
 
 def process_folder(args, input_path):
@@ -1006,22 +977,6 @@ def process_folder(args, input_path):
             aa_folder = taxa_folder.joinpath(pos_aa)
             nt_folder = taxa_folder.joinpath(pos_nt)
             break
-
-    def makent(gene, aa_path):
-        """Build the matching NT filename for a gene AA file.
-
-        Args:
-        ----
-            gene (Any): Gene identifier.
-            aa_path (Any): Path to amino-acid FASTA data.
-        Returns:
-        -------
-            Any: Computed result for makent.
-        """
-        name = gene + ".nt.fa"
-        if ".gz" in str(aa_path):
-            name += ".gz"
-        return name
 
     printv("Grabbing necessary files and directories", args.verbose)
     processed_folder = taxa_folder.joinpath("Processed")
@@ -1090,14 +1045,19 @@ def process_folder(args, input_path):
     id_generation = None
     if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
         id_generation = defaultdict(dict)
+        id_counter = defaultdict(int)
         for aa_file in aa_folder.glob("*.fa*"):
             gene = gene_name_from_fasta_filename(aa_file.name)
             for header, _ in parse_fasta(str(aa_file)):
                 id = header.split("|")[2]
+                node = header.split("|")[3]
 
-                fields = header.split("|")
-                cluster_label = fields[-1] if fields[-1].startswith("clus_") else None
-                id_generation[gene][header] = cluster_label
+                has_isoform = "_Isoform" in node
+                isoform_id = node.split("_Isoform")[1] if has_isoform else None
+
+                if not has_isoform or "_Isoform1" in node:
+                    id_counter[id] += 1
+                id_generation[gene][header] = id_counter[id], isoform_id
 
     arguments = []
     for aa_file in aa_folder.glob("*.fa*"):
@@ -1143,25 +1103,12 @@ def process_folder(args, input_path):
     taxa_global = set()
     to_scrape = set()
     max_candidate_count = 0
-    for (
-        _,
-        taxa_local,
-        _,
-        _,
-        _,
-        _,
-        _,
-        _,
-        candidate_count,
-        taxa_present,
-        _,
-        _,
-    ) in to_write:
-        taxa_global.update(taxa_local)
+    for result in to_write:
+        taxa_global.update(result.taxa_local)
         if generate_names:
-            to_scrape.update(taxa_present)
+            to_scrape.update(result.gene_taxa_present)
 
-        max_candidate_count = max(max_candidate_count, candidate_count)
+        max_candidate_count = max(max_candidate_count, result.candidate_count)
 
     if generate_names:
         to_scrape = list(to_scrape)
@@ -1244,21 +1191,18 @@ def process_folder(args, input_path):
     column_completeness = normalize_percent(args.completeness)
     taxacull = normalize_percent(args.taxacull)
 
-    for (
-        gene,
-        taxa_local,
-        aa_content,
-        nt_content,
-        taxon_count,
-        gene_taxon_to_taxa,
-        path_to,
-        column_stats,
-        _,
-        _,
-        coverage_kicks,
-        ambig_kicks,
-    ) in to_write:
-        ambig_global.extend(ambig_kicks)
+    for result in to_write:
+        gene = result.gene
+        aa_content = result.aa_content
+        nt_content = result.nt_content
+        taxon_count = result.taxon_count
+        gene_taxon_to_taxa = result.gene_taxon_to_taxa
+        path_to = result.path_to
+        column_stats = result.column_stats
+        coverage_kicks = result.coverage_kicks
+        renamed_to_original = result.renamed_to_original
+
+        ambig_global.extend(result.ambig_log)
 
         # Optional global completeness cull applied to each gene BEFORE concatenation.
         # This cleans the individual gene FASTAs and ensures concat partitions reflect the same columns.
@@ -1290,7 +1234,7 @@ def process_folder(args, input_path):
 
         for header, seq in aa_content:
             taxon = header.split("|")[1]
-            taxon = taxon.split("_")[0]
+            taxon = renamed_to_original.get(taxon, taxon)
             taxons_present.add(taxon)
 
             if taxon not in gene_recovered[gene]:
@@ -1301,7 +1245,8 @@ def process_folder(args, input_path):
                 gene_cluster_with_codons[taxon] += 1
 
         for header in coverage_kicks:
-            taxon = header.split("|")[1].split("_")[0]
+            taxon = header.split("|")[1]
+            taxon = renamed_to_original.get(taxon, taxon)
             taxaculls[taxon] += 1
 
         # --- per-gene tallies (classification) ---
@@ -1388,10 +1333,13 @@ def process_folder(args, input_path):
             )
 
         if args.count:
-            taxon_to_taxa.update(gene_taxon_to_taxa)
+            for renamed_taxon, taxa_id in gene_taxon_to_taxa.items():
+                original = renamed_to_original.get(renamed_taxon, renamed_taxon)
+                taxon_to_taxa[original] = taxa_id
             for taxon, count in taxon_count.items():
-                total[taxon]["p"] += count["p"]
-                total[taxon]["bp"] += count["bp"]
+                original = renamed_to_original.get(taxon, taxon)
+                total[original]["p"] += count["p"]
+                total[original]["bp"] += count["bp"]
 
         if args.concat:
             this_gene_global_length = 0
@@ -1538,13 +1486,13 @@ def process_folder(args, input_path):
         )
 
         with open(
-            str(processed_folder.joinpath(f"ColumnStats_{basename}.csv")), "w"
+            processed_folder.joinpath(f"ColumnStats_{basename}.csv"), "w"
         ) as fwcsv:
             fwcsv.write("\n".join(column_stats_res))
 
     if ambig_global:
         with open(
-            str(processed_folder.joinpath(f"Ambiguities_{basename}.csv")), "w"
+            processed_folder.joinpath(f"Ambiguities_{basename}.csv"), "w"
         ) as fwcsv:
             fwcsv.write("Kicked Header,Ambiguity Percentage\n")
             fwcsv.write("\n".join(ambig_global))
@@ -1558,7 +1506,7 @@ def process_folder(args, input_path):
             )
 
         with open(
-            str(processed_folder.joinpath(f"TaxaPresent_{basename}.csv")), "w"
+            processed_folder.joinpath(f"TaxaPresent_{basename}.csv"), "w"
         ) as fp:
             fp.write("\n".join(out))
 
