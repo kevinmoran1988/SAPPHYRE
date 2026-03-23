@@ -62,11 +62,11 @@ def main(argsobj):
                     blosum.main,
                 ),
                 "hmmfilter": ("blosum", hmmfilter.main),
-                "clusters": ("blosum", cluster_consensus.main),
                 "resolve": (
-                    "blosum" if argsobj.gene_finding_mode == "multi" else "clusters",
+                    "blosum",
                     genome_resolve.main,
                 ),
+                "clusters": ("resolve", cluster_consensus.main),
                 "assembly": ("blosum", reads_resolve.main),
                 "internal": ("resolve", internal.main),
                 "recover": ("internal", recover.main),
@@ -116,19 +116,27 @@ def main(argsobj):
 
             elif is_genome:
                 if not argsobj.gene_finding_mode in {"exonfinder", "multi"}:
+                    printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
+                    resolve_passed = genome_resolve.main(this_args, from_folder)
+                    if not resolve_passed:
+                        print()
+                        print(argsobj.formathelp())
+                        return
+                    from_folder = "resolve"
+
                     printv("Filtering Clusters.", argsobj.verbose)
                     if not cluster_consensus.main(this_args, from_folder):
                         print()
                         print(argsobj.formathelp())
                         return
                     from_folder = "clusters"
-
-                printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
-                resolve_passed = genome_resolve.main(this_args, from_folder)
-                if not resolve_passed:
-                    print()
-                    print(argsobj.formathelp())
-                from_folder = "resolve"
+                else:
+                    printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
+                    resolve_passed = genome_resolve.main(this_args, from_folder)
+                    if not resolve_passed:
+                        print()
+                        print(argsobj.formathelp())
+                    from_folder = "resolve"
             else:
                 printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
                 resolve_passed = reads_resolve.main(this_args, from_folder)

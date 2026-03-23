@@ -1,14 +1,15 @@
+"""Paralog filter: eliminates clusters with poor coverage, reference match, or inter-cluster consensus."""
+
 from collections import defaultdict
+from csv import reader as csv_reader
 from glob import glob
 from itertools import combinations
 from multiprocessing import Pool
 from os import listdir, makedirs, path
-from statistics import median
 
 from msgspec import Struct
 from sapphyre_tools import find_index_pair
 
-from ..utils.directional_cluster import cluster_ids, quick_rec
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.cluster_consensus_report import render_cluster_analysis_report
@@ -22,15 +23,16 @@ class ClusterObj(Struct):
     coverage: float
     seq_data: list
     seq_data_coords: set
+    cluster_index: str = ""
 
 
-def format_cluster_range(cluster: ClusterObj) -> str:
+def format_cluster_range(cluster):
     """Return a compact range label for cluster logs."""
     return f"{cluster.start}-{cluster.end}"
 
 
 def _overlap_percent(coords_a, coords_b):
-    """Return the overlap fraction between two coordinate sets relative to the smaller span."""
+    """Return the overlap fraction relative to the smaller span."""
     overlap = coords_a.intersection(coords_b)
     if not overlap:
         return 0
@@ -40,28 +42,33 @@ def _overlap_percent(coords_a, coords_b):
 
 
 def within_highest_coverage(gene, events, clusters, overlap_perc, within=0.1):
-    """Keep clusters whose coverage stays near the highest observed coverage."""
-    highest_cluster = max(clusters, key=lambda x: x.coverage)
-    highest_coverage = highest_cluster.coverage
-    highest_coords = highest_cluster.seq_data_coords
-    req_coverage = highest_coverage - within
+    """Keep clusters whose coverage stays near the highest observed coverage.
+
+    Isoforms of the same cluster (same base index) are never kicked.
+    """
+    highest = max(clusters, key=lambda x: x.coverage)
+    req_coverage = highest.coverage - within
+    highest_base_index = highest.cluster_index.split("_")[0]
 
     kept = []
     for cluster in clusters:
-        percent = _overlap_percent(highest_coords, cluster.seq_data_coords)
-        if percent >= overlap_perc and cluster.coverage < req_coverage:
+        # Never kick isoforms of the highest cluster
+        if cluster.cluster_index.split("_")[0] == highest_base_index:
+            kept.append(cluster)
+            continue
+        pct = _overlap_percent(highest.seq_data_coords, cluster.seq_data_coords)
+        if pct >= overlap_perc and cluster.coverage < req_coverage:
             events.append({
                 "gene": gene,
                 "kind": "coverage",
                 "range": format_cluster_range(cluster),
-                "overlap": percent,
+                "overlap": pct,
                 "coverage": cluster.coverage,
-                "highest": highest_coverage,
-                "ratio": cluster.coverage / highest_coverage if highest_coverage else 0,
+                "highest": highest.coverage,
+                "ratio": cluster.coverage / highest.coverage if highest.coverage else 0,
             })
             continue
         kept.append(cluster)
-
     return kept
 
 
@@ -83,66 +90,93 @@ def _consensus_ref_match(consensus, ref_consensus):
     return matches / len(consensus)
 
 
+def _load_resolve_clusters(resolve_csv_path):
+    """Load cluster assignments from genome_resolve's CSV output.
+
+    Returns dict mapping gene filename to list of (node_set, coverage) tuples.
+    """
+    clusters = defaultdict(list)
+    if not path.exists(resolve_csv_path):
+        return clusters
+    with open(resolve_csv_path) as fp:
+        reader = csv_reader(fp)
+        next(reader)  # skip header
+        for row in reader:
+            gene_file = row[0]
+            cluster_index = row[1]
+            coverage = float(row[3])
+            node_set = {n.strip() for n in row[6].split("; ") if n.strip()}
+            clusters[gene_file].append((node_set, coverage, cluster_index))
+    return clusters
+
+
 def do_gene(
     gene, aa_gene_input_path, nt_gene_input_path,
     aa_gene_output_path, nt_gene_output_path,
-    compress, verbose, cluster_overlap_requirement, cluster_max_distance,
+    compress, verbose, cluster_overlap_requirement,
+    gene_clusters,
 ):
-    """Run cluster consensus filtering for a single gene."""
+    """Run paralog filtering for a single gene using pre-computed clusters."""
     printv(f"Processing {gene}", verbose, 2)
-    reference_data_cols = set()
-    ids = []
     events = []
-    cluster_consensi = {}
 
+    # Build reference consensus from fasta
     ref_consensus = defaultdict(set)
-    sequences = []
-    ref_lengths = []
+    sequences = {}  # header -> (seq, start, end)
 
     for header, seq in parse_fasta(path.join(aa_gene_input_path, gene)):
         start, end = find_index_pair(seq, "-")
         if header.endswith("."):
-            ref_lengths.append(len(seq) - seq.count("-"))
             for i, let in enumerate(seq[start:end], start):
                 if let != "-":
                     ref_consensus[i].add(let)
-                    reference_data_cols.add(i)
-            continue
+        else:
+            node_name = header.split("|")[3]
+            # Map both with and without NODE_ prefix
+            bare = node_name.replace("NODE_", "")
+            sequences[bare] = (header, seq, start, end)
 
-        frame = int(header.split("|")[4])
-        ids.append(quick_rec(header, frame, seq, start, end))
-        sequences.append((header, seq))
-        msa_length = len(seq)
+    if not gene_clusters:
+        # No clusters for this gene, pass everything through
+        aa_out = list(parse_fasta(path.join(aa_gene_input_path, gene)))
+        nt_out = list(parse_fasta(path.join(nt_gene_input_path, gene.replace(".aa.", ".nt."))))
+        write_fasta(path.join(aa_gene_output_path, gene), aa_out, compress=compress)
+        write_fasta(path.join(nt_gene_output_path, gene.replace(".aa.", ".nt.")), nt_out, compress=compress)
+        return events
 
-    max_gap_size = round(msa_length * 0.3)
-    clusters, _, this_csv_data = cluster_ids(
-        gene, ids, cluster_max_distance, max_gap_size,
-        reference_data_cols, median(ref_lengths),
-        output_csv=True, req_seq_coverage=0,
-    )
-
-    # Build ClusterObj instances with sequence data and coordinate spans
+    # Build ClusterObj instances from resolve CSV data
     final_clusters = []
-    for cluster_set, cluster_range, cluster_coverage in clusters:
+    for node_set, coverage, cluster_index in gene_clusters:
         cluster_seqs = []
         starts = []
         ends = []
-        for header, seq in sequences:
-            if header.split("|")[3] in cluster_set:
-                start, end = find_index_pair(seq, "-")
-                cluster_seqs.append((header, seq, start, end))
-                starts.append(start)
-                ends.append(end)
+        for node_name in node_set:
+            seq_data = sequences.get(node_name)
+            if seq_data is None:
+                continue
+            header, seq, start, end = seq_data
+            cluster_seqs.append((header, seq, start, end))
+            starts.append(start)
+            ends.append(end)
+
+        if not cluster_seqs:
+            continue
 
         final_clusters.append(ClusterObj(
-            cluster_set, cluster_range[0], cluster_range[1],
-            cluster_coverage, cluster_seqs,
+            node_set, min(starts), max(ends),
+            coverage, cluster_seqs,
             set(range(min(starts), max(ends))) if starts else set(),
+            cluster_index,
         ))
 
-    if not clusters:
-        return events, this_csv_data
+    if not final_clusters:
+        aa_out = list(parse_fasta(path.join(aa_gene_input_path, gene)))
+        nt_out = list(parse_fasta(path.join(nt_gene_input_path, gene.replace(".aa.", ".nt."))))
+        write_fasta(path.join(aa_gene_output_path, gene), aa_out, compress=compress)
+        write_fasta(path.join(nt_gene_output_path, gene.replace(".aa.", ".nt.")), nt_out, compress=compress)
+        return events
 
+    # Filter 1: Coverage
     final_clusters = within_highest_coverage(
         gene, events, final_clusters, cluster_overlap_requirement
     )
@@ -158,12 +192,16 @@ def do_gene(
             percent = _consensus_ref_match(consensus, ref_consensus)
             cluster_percents.append((x, cluster, percent))
 
-        # Kick clusters with significantly lower reference match
+        # Filter 2: Kick clusters with significantly lower reference match
+        # Skip isoforms of the same cluster (same base index)
         max_cluster = max(cluster_percents, key=lambda x: x[2])
         max_percent = max_cluster[2]
         max_coords = max_cluster[1].seq_data_coords
+        max_base_index = max_cluster[1].cluster_index.split("_")[0]
 
         for i, cluster, cluster_percent in cluster_percents:
+            if cluster.cluster_index.split("_")[0] == max_base_index:
+                continue
             overlap_pct = _overlap_percent(max_coords, cluster.seq_data_coords)
             if overlap_pct < cluster_overlap_requirement:
                 continue
@@ -179,7 +217,8 @@ def do_gene(
                 })
                 cluster_consensi.pop(i)
 
-        # Pairwise comparison: kick clusters with low inter-cluster consensus match
+        # Filter 3: Pairwise consensus comparison
+        # Skip pairs that are isoforms of the same cluster
         cluster_percents = [cp for cp in cluster_percents if cp[0] in cluster_consensi]
         cluster_percents.sort(key=lambda x: (x[1].start, x[1].end), reverse=True)
 
@@ -189,6 +228,11 @@ def do_gene(
                 kicked = False
                 cluster_percents = [cp for cp in cluster_percents if cp[0] in cluster_consensi]
                 for cluster_a, cluster_b in combinations(cluster_percents, 2):
+                    # Isoforms of the same cluster should not be compared
+                    if (cluster_a[1].cluster_index.split("_")[0]
+                            == cluster_b[1].cluster_index.split("_")[0]):
+                        continue
+
                     consensus_a = cluster_consensi[cluster_a[0]]
                     consensus_b = cluster_consensi[cluster_b[0]]
                     coords_a = cluster_a[1].seq_data_coords
@@ -238,35 +282,32 @@ def do_gene(
 
     # Write filtered output
     aa_out = [
-        (header, seq)
-        for header, seq in parse_fasta(path.join(aa_gene_input_path, gene))
-        if header.endswith(".") or header in allowed
+        (h, s) for h, s in parse_fasta(path.join(aa_gene_input_path, gene))
+        if h.endswith(".") or h in allowed
     ]
     nt_out = [
-        (header, seq)
-        for header, seq in parse_fasta(path.join(nt_gene_input_path, gene.replace(".aa.", ".nt.")))
-        if header.endswith(".") or header in allowed
+        (h, s) for h, s in parse_fasta(path.join(nt_gene_input_path, gene.replace(".aa.", ".nt.")))
+        if h.endswith(".") or h in allowed
     ]
 
     write_fasta(path.join(aa_gene_output_path, gene), aa_out, compress=compress)
-    write_fasta(
-        path.join(nt_gene_output_path, gene.replace(".aa.", ".nt.")),
-        nt_out, compress=compress,
-    )
+    write_fasta(path.join(nt_gene_output_path, gene.replace(".aa.", ".nt.")), nt_out, compress=compress)
 
-    return events, this_csv_data
+    return events
 
 
 def _find_source_gff(folder):
-    """Find the best upstream GFF: blosum filtered > column_cull > base coords."""
-    blosum_dir = path.join(folder, "outlier", "blosum")
+    """Find the best upstream GFF: resolve > blosum > column_cull > base coords."""
+    for search_dir, pattern in [
+        (path.join(folder, "outlier", "resolve"), "*_coords.gff"),
+        (path.join(folder, "outlier", "blosum"), "*_coords.gff"),
+    ]:
+        if path.isdir(search_dir):
+            matches = glob(path.join(search_dir, pattern))
+            if matches:
+                return matches[0]
+
     coords_dir = path.join(folder, "coords")
-
-    if path.isdir(blosum_dir):
-        matches = glob(path.join(blosum_dir, "*_coords.gff"))
-        if matches:
-            return matches[0]
-
     if path.isdir(coords_dir):
         col_cull = glob(path.join(coords_dir, "*_column_cull_coords.gff"))
         if col_cull:
@@ -304,14 +345,11 @@ def _write_filtered_gff(source_gff, output_dir, surviving_nodes):
                 fp_out.write(line)
 
 
-def do_folder(args, folder: str, from_folder: str):
+def do_folder(args, folder, from_folder):
     """Run cluster consensus filtering for all genes in a taxa folder."""
-    if from_folder == "align":
-        aa_gene_input_path = path.join(folder, "align", "aa")
-        nt_gene_input_path = path.join(folder, "align", "nt")
-    elif from_folder == "trimmed":
-        aa_gene_input_path = path.join(folder, "trimmed", "aa")
-        nt_gene_input_path = path.join(folder, "trimmed", "nt")
+    if from_folder in ("align", "trimmed"):
+        aa_gene_input_path = path.join(folder, from_folder, "aa")
+        nt_gene_input_path = path.join(folder, from_folder, "nt")
     else:
         gene_input_path = path.join(folder, "outlier", from_folder)
         aa_gene_input_path = path.join(gene_input_path, "aa")
@@ -324,14 +362,21 @@ def do_folder(args, folder: str, from_folder: str):
     makedirs(aa_gene_output_path, exist_ok=True)
     makedirs(nt_gene_output_path, exist_ok=True)
 
+    # Load cluster assignments from genome_resolve's CSV
+    resolve_csv_path = path.join(folder, "outlier", "resolve", "resolve_clusters.csv")
+    all_clusters = _load_resolve_clusters(resolve_csv_path)
+
+    genes = listdir(aa_gene_input_path)
+
     arguments = [
         (
             gene, aa_gene_input_path, nt_gene_input_path,
             aa_gene_output_path, nt_gene_output_path,
             args.compress, args.verbose,
-            args.cluster_overlap_requirement, args.cluster_max_distance,
+            args.cluster_overlap_requirement,
+            all_clusters.get(gene, all_clusters.get(gene + ".gz", [])),
         )
-        for gene in listdir(aa_gene_input_path)
+        for gene in genes
     ]
 
     if args.processes > 1:
@@ -341,23 +386,13 @@ def do_folder(args, folder: str, from_folder: str):
         logs = [do_gene(*arg) for arg in arguments]
 
     final_events = []
-    final_cluster_csv = []
-    for events, cluster_csv in logs:
+    for events in logs:
         if events:
             final_events.extend(events)
-        if cluster_csv:
-            final_cluster_csv.extend(cluster_csv)
 
     report_text = render_cluster_analysis_report(final_events)
     with open(path.join(gene_output_path, "Cluster_log_analysis.txt"), "w") as f:
         f.write(report_text + "\n")
-
-    if final_cluster_csv:
-        with open(path.join(gene_output_path, "cluster_consensus_clusters.csv"), "w") as csv_fp:
-            csv_fp.write(
-                "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,nodes_in_cluster\n"
-            )
-            csv_fp.write("\n".join(final_cluster_csv))
 
     # Write a filtered GFF containing only nodes that survived clustering.
     source_gff = _find_source_gff(folder)
