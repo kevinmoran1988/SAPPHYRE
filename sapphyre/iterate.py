@@ -369,7 +369,10 @@ def iterate(folder, args):
                 gene_filename = gene_name_to_filename.get(base_gene)
                 if gene_filename:
                     top_path = resolve_top_path(folder, gene_filename)
-                    top_refs = read_top_refs(top_path)
+                    top_refs = [
+                        (h, s) for h, s in read_top_refs(top_path)
+                        if not h.split()[0].endswith("_seed")
+                    ]
                     for ref_idx, ref in enumerate(top_refs):
                         top_refs_per_group[ref_idx % n_groups].append(ref)
 
@@ -378,7 +381,15 @@ def iterate(folder, args):
                 output_gene = os.path.join(aa_out, group_name + ".fa")
                 with open(output_gene, "w") as gene_fp:
                     for ref_header, ref_seq in top_refs_per_group[i]:
-                        gene_fp.write(f">{ref_header}_seed\n{ref_seq}\n")
+                        ref_id = ref_header.split()[0]
+                        seed_org_name = f"{ref_id}_seed"
+                        seed_data = json.dumps({
+                            "organism_name": seed_org_name,
+                            "exclusive": False,
+                            "pub_og_id": group_name,
+                            "is_top_ref_seed": True,
+                        })
+                        gene_fp.write(f">{group_name}_{seed_org_name} {seed_data}\n{ref_seq}\n")
                     for header in group:
                         seq, rank = out[header]
                         gene_fp.write(f">{header}\n{seq}\n")
