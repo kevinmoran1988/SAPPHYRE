@@ -681,6 +681,12 @@ def outlier_args(par):
         help="Skip blosum outlier removal. DEBUG",
     )
     blosum_args.add_argument(
+        "-fb",
+        "--force-blosum",
+        action="store_true",
+        help="Force blosum outlier removal to run regardless of gene finding mode.",
+    )
+    blosum_args.add_argument(
         "-ccp",
         "--col-cull-percent",
         type=float,

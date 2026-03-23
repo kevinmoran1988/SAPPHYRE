@@ -90,10 +90,10 @@ def main(argsobj):
             else:
                 from_folder = "trimmed"
 
-            if not argsobj.skip_blosum and not argsobj.gene_finding_mode in {
-                "exonfinder",
-                "multi",
-            }:  # TODO Check exonfinder logic in here now that we exit early
+            if argsobj.force_blosum or (
+                not argsobj.skip_blosum
+                and argsobj.gene_finding_mode not in {"exonfinder", "multi"}
+            ):
                 printv("Blosum62 Outlier Removal.", argsobj.verbose)
                 blosum_passed = blosum.main(this_args, is_genome, from_folder)
                 if not blosum_passed:
