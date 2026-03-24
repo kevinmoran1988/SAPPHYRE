@@ -92,8 +92,11 @@ def get_results(hmm_output):
     is_gz = True
     file_content = None
     if path.exists(hmm_output + ".gz"):
-        with igzip.open(hmm_output + ".gz", "rt") as f:
-            file_content = f.readlines()
+        try:
+            with igzip.open(hmm_output + ".gz", "rt") as f:
+                file_content = f.readlines()
+        except EOFError:
+            file_content = ""
     else:
         if path.exists(hmm_output):
             with open(hmm_output, "r") as f:
