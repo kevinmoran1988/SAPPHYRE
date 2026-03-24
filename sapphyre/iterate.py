@@ -365,16 +365,15 @@ def iterate(folder, args):
 
             # Load top-ref anchors and distribute round-robin across groups (gfm only)
             top_refs_per_group = [[] for _ in range(n_groups)]
-            if args.gene_finding_mode != "normal":
-                gene_filename = gene_name_to_filename.get(base_gene)
-                if gene_filename:
-                    top_path = resolve_top_path(folder, gene_filename)
-                    top_refs = [
-                        (h, s) for h, s in read_top_refs(top_path)
-                        if not h.split()[0].endswith("_seed")
-                    ]
-                    for ref_idx, ref in enumerate(top_refs):
-                        top_refs_per_group[ref_idx % n_groups].append(ref)
+            gene_filename = gene_name_to_filename.get(base_gene)
+            if gene_filename:
+                top_path = resolve_top_path(folder, gene_filename)
+                top_refs = [
+                    (h, s) for h, s in read_top_refs(top_path)
+                    if not h.split()[0].endswith("_seed")
+                ]
+                for ref_idx, ref in enumerate(top_refs):
+                    top_refs_per_group[ref_idx % n_groups].append(ref)
 
             for i, group in enumerate(groups):
                 group_name = base_gene + f"_group{i}"
