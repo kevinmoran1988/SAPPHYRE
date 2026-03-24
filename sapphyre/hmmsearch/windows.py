@@ -14,12 +14,11 @@ from tempfile import NamedTemporaryFile
 from os import makedirs, path, system
 from multiprocessing.pool import ThreadPool
 from msgspec import Struct, json
-from sapphyre_tools import bio_revcomp, translate
-from ..utils.common import trim_to_codon
-from ..utils.parsers import write_fasta
+from sapphyre_tools import bio_revcomp
+from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv, get_temp_dir
-from ..utils.common import get_orthoset
-from .. import rocky
+import wrap_rocks
+from ..utils.common import get_node_to_seq, get_orthoset
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
@@ -59,30 +58,6 @@ def _locus_qualifies_for_expansion(locus_hits):
         ):
             return True
     return False
-
-
-def _get_nt_sequence(query):
-    """Return frame-shifted NT sequence for a query id."""
-    node_str, frame_str = query.split("|")
-    node = int(node_str)
-    frame = int(frame_str)
-    seq = rocky.get_rock("rocks_nt_db").get_bytes(str(node))
-    if isinstance(seq, bytes):
-        seq = seq.decode()
-    if seq is None:
-        return None
-
-    if frame < 0:
-        seq = bio_revcomp(seq)
-        shift_by = abs(frame) - 1
-    else:
-        shift_by = frame - 1
-
-    if shift_by:
-        seq = seq[shift_by:]
-
-    return seq
-
 
 
 def add_new_result(
@@ -374,7 +349,7 @@ def shift_targets(
         parents (Any): Mapping of query IDs to parent hit objects.
         children (Any): Mapping of synthetic shifted-query IDs to parent hit objects.
         required_frames (Any): Value for required frames.
-        nt_seq_cache (dict): Pre-fetched node sequences from batch_get.
+        nt_seq_cache (dict): Pre-fetched node sequences keyed by str(node_id).
     Returns:
     -------
         None: None.
@@ -448,6 +423,7 @@ class Hmmsearch:
         max_intron_bp,
         flank_bp,
         max_loci_per_gene,
+        seq_source,
     ):
         """Initialize a search runner with configuration and dependencies.
 
@@ -487,6 +463,7 @@ class Hmmsearch:
         self.max_intron_bp = max_intron_bp
         self.flank_bp = flank_bp
         self.max_loci_per_gene = max_loci_per_gene
+        self.seq_source = seq_source
         self.temp_dir = get_temp_dir()
         self.job_queue = None
         self.results_queue = None
@@ -603,9 +580,13 @@ class Hmmsearch:
                 cluster_full[node_id] = locus_strands
                 nodes_in_gene.add(node_id)
 
-        # Batch-fetch all node sequences in one RocksDB call
-        nt_db = rocky.get_rock("rocks_nt_db")
-        nt_seq_cache = nt_db.batch_get([str(node) for node in nodes_in_gene])
+        # Look up all node sequences from preloaded seq_source
+        nt_seq_cache = {}
+        for node in nodes_in_gene:
+            seq = self.seq_source.get(node)
+            if seq is not None and isinstance(seq, bytes):
+                seq = seq.decode()
+            nt_seq_cache[str(node)] = seq
 
         def nt_sequences(query):
             node_str, frame_str = query.split("|")
@@ -652,27 +633,20 @@ class Hmmsearch:
             queries = get_results(this_hmm_output)
 
         if queries is None:
-            for node, dna_seq in unaligned_sequences:
-                if isinstance(dna_seq, bytes):
-                    dna_seq = dna_seq.decode()
-                node_frames = required_frames[node]
-                if 1 in node_frames:
-                    for shift in range(3):
-                        trimmed = trim_to_codon(dna_seq[shift:])
-                        if trimmed:
-                            aligned_sequences.append((
-                                query_template.format(node, shift + 1),
-                                translate(trimmed, self.table),
-                            ))
-                if -1 in node_frames:
-                    rev_seq = bio_revcomp(dna_seq)
-                    for shift in range(3):
-                        trimmed = trim_to_codon(rev_seq[shift:])
-                        if trimmed:
-                            aligned_sequences.append((
-                                query_template.format(node, -(shift + 1)),
-                                translate(trimmed, self.table),
-                            ))
+            with NamedTemporaryFile(dir=self.temp_dir) as unaligned_tmp, NamedTemporaryFile(dir=self.temp_dir) as aln_tmp:
+                write_fasta(unaligned_tmp.name, unaligned_sequences)
+                ft = ["fastatranslate", unaligned_tmp.name]
+                subprocess.run(ft, stdout=aln_tmp)
+
+                for header, seq in parse_fasta(aln_tmp.name, True):
+                    frame = 1
+                    if "rev" in header:
+                        frame = -frame
+                    node = int(header.split(" ", 1)[0])
+                    if frame in required_frames[node]:
+                        frame = int(header[header.find("slate(") + 6]) * frame
+                        query = query_template.format(node, frame)
+                        aligned_sequences.append((query, seq))
 
             if not aligned_sequences:
                 return gene, [], [], []
@@ -833,15 +807,9 @@ def main(args):
         )
         raise FileNotFoundError(hits_db_path)
 
-    rocky.create_pointer("rocks_hits_db", hits_db_path)
-    rocky.create_pointer(
-        "rocks_nt_db",
-        path.join(input_folder, "rocksdb", "sequences", "nt"),
-        read_only=True,
-    )
-
-    hits_db = rocky.get_rock("rocks_hits_db")
-    nt_db = rocky.get_rock("rocks_nt_db")
+    hits_db = wrap_rocks.RocksDB(hits_db_path)
+    nt_db_path = path.join(input_folder, "rocksdb", "sequences", "nt")
+    nt_db = wrap_rocks.RocksDB(nt_db_path, read_only=True)
 
     tk = TimeKeeper(KeeperMode.DIRECT)
     diamond_genes, transcripts_mapped_to = get_diamondhits(hits_db)
@@ -855,6 +823,9 @@ def main(args):
 
     map_full_sequence = args.map_full_sequence
 
+    # Preload entire sequence database into memory for speed
+    seq_source = get_node_to_seq(nt_db)
+
     # Load original_coords first — needed for scaffold index and coordinate assignment
     original_coords = {}
     raw_data = nt_db.get("getall:original_coords")
@@ -862,6 +833,7 @@ def main(args):
         original_coords = json.decode(
             raw_data, type=dict[str, tuple[str, int, int, int, int]]
         )
+    del nt_db
 
     # Build scaffold index: scaffold_id -> sorted list of (start_bp, node_id)
     scaffold_index = defaultdict(list)
@@ -909,6 +881,7 @@ def main(args):
         args.max_intron_bp,
         args.flank_bp,
         args.max_loci_per_gene,
+        seq_source,
     )
 
     printv("Running hmmsearch", args.verbose, 1)
@@ -969,7 +942,6 @@ def main(args):
             with open(path.join(input_folder, "hmmsearch_kick.log"), "w") as f:
                 f.write("\n".join(kick_log))
 
-    rocky.close_pointer("rocks_nt_db")
-    rocky.close_pointer("rocks_hits_db")
+    del hits_db
     printv(f"Done with {input_folder}. Took {tk.lap():.2f}s", args.verbose, 1)
     return True
