@@ -15,8 +15,7 @@ from sapphyre_tools import (
     is_same_kmer,
 )
 from ..utils.directional_cluster import (
-    cluster_ids,
-    quick_rec,
+    cluster_gene,
     _MIN_CASSETTE_OVERLAP,
     _MIN_INTRON_BP,
 )
@@ -269,41 +268,16 @@ def log_resolved_consensus(
     for node in aa_nodes:
         node.nt_sequence = raw_sequences[node.header]
 
-    ids = []
-    for node in aa_nodes:
-        if node.header in kicked_headers:
-            continue
-        start, end = find_index_pair(node.sequence, "-")
-        parent, genomic_start = node_to_gff_data[
-            node.header.split("|")[3].replace("NODE_", "")
-        ]
-        ids.append(quick_rec(
-            node.header, node.frame, node.sequence,
-            start, end, genomic_start, parent,
-        ))
+    candidates = [
+        (node.header, node.frame, node.sequence)
+        for node in aa_nodes
+        if node.header not in kicked_headers
+    ]
 
-    # Compute walls from GFF subtraction
-    joining_nodes_by_strand = {"+": set(), "-": set()}
-    for rec in ids:
-        if rec.strand in ("+", "-"):
-            joining_nodes_by_strand[rec.strand].add(rec.node.replace("NODE_", ""))
-
-    wall_positions = defaultdict(lambda: {"+": [], "-": []})
-    for node, (parent, start) in node_to_gff_data.items():
-        if node not in joining_nodes_by_strand["+"]:
-            wall_positions[parent]["+"].append(start)
-        if node not in joining_nodes_by_strand["-"]:
-            wall_positions[parent]["-"].append(start)
-
-    for parent in wall_positions:
-        wall_positions[parent]["+"].sort()
-        wall_positions[parent]["-"].sort()
-
-    max_gap_size = round(len(aa_nodes[0].sequence) * 0.3)
-    clusters, _, cluster_csv_data = cluster_ids(
-        gene, ids, 200, max_gap_size,
-        reference_cluster_data, median(ref_lens),
-        output_csv=True, wall_positions=wall_positions,
+    alignment_len = len(aa_nodes[0].sequence) if aa_nodes else 0
+    clusters, _, cluster_csv_data = cluster_gene(
+        gene, candidates, node_to_gff_data, reference_cluster_data,
+        median(ref_lens), alignment_len, output_csv=True,
     )
     cluster_sets = [i[0] for i in clusters] if clusters else []
 

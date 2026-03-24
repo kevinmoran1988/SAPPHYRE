@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import mkdir, path, remove
 from pathlib import Path
+from statistics import median
 from sys import exit
 
 from msgspec import Struct
@@ -18,6 +20,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
+from ..utils.directional_cluster import cluster_gene
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import iter_queue, printv
 from ..utils.parsers import parse_fasta, write_two_line_fasta
@@ -315,47 +318,22 @@ def cull_reference_outliers(reference_records: list) -> list:
     return output, filtered, total_mean
 
 
-def do_cluster(ids, ref_coords, max_distance=100):
-    """Cluster candidate IDs by genomic proximity.
-
-    Returns list of (start, end, coverage, pass_ratio) tuples.
-    """
-    REQ_SEQ_COVERAGE = 0.5
-    clusters = []
-    ids.sort(key=lambda x: x[0])
-
-    def flush_cluster(cluster):
-        """Finalize a cluster and append it to results if it qualifies."""
-        if not cluster:
-            return
-        amt_passed = sum(passed for _, _, _, passed in cluster)
-        pass_ratio = amt_passed / len(cluster)
-        if len(cluster) >= 2:
-            cluster_data_cols = set()
-            for _, _, index, _ in cluster:
-                cluster_data_cols.update(ids[index][1])
-            coverage = len(cluster_data_cols.intersection(ref_coords)) / len(ref_coords)
-            clusters.append((cluster[0][0], cluster[-1][0], coverage, pass_ratio))
-        elif cluster[0][1] > REQ_SEQ_COVERAGE:
-            clusters.append((cluster[0][0], cluster[0][0], cluster[0][1], pass_ratio))
-
-    current_cluster = []
-    current_index = None
-    for i, (child_index, seq_coords, passed) in enumerate(ids):
-        coverage = len(seq_coords.intersection(ref_coords)) / len(ref_coords)
-        if not current_cluster:
-            current_cluster = [(child_index, coverage, i, passed)]
-            current_index = child_index
-        elif child_index - current_index <= max_distance:
-            current_cluster.append((child_index, coverage, i, passed))
-            current_index = child_index
-        else:
-            flush_cluster(current_cluster)
-            current_cluster = [(child_index, coverage, i, passed)]
-            current_index = child_index
-
-    flush_cluster(current_cluster)
-    return clusters
+def _parse_gff(gff_path):
+    """Parse a GFF file into a {node_name: (parent, genomic_start)} dict."""
+    node_to_gff_data = {}
+    with open(gff_path) as fp:
+        for line in fp:
+            if line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            if len(fields) < 9:
+                continue
+            parent = fields[0]
+            start = int(fields[3])
+            match = re.search(r"Name=([^;]+);", fields[8])
+            if match:
+                node_to_gff_data[match.group(1)] = parent, start
+    return node_to_gff_data
 
 
 class Blosum:
@@ -363,7 +341,7 @@ class Blosum:
         self, nt_input, output, threshold, nt_output, debug, verbose,
         compress, true_cluster_threshold, col_cull_percent, index_group_min_bp,
         ref_gap_percent, ref_min_percent, is_genome, top_refs,
-        passing_rescue_percent,
+        passing_rescue_percent, node_to_gff_data=None,
     ):
         self.nt_input = nt_input
         self.output = output
@@ -380,6 +358,7 @@ class Blosum:
         self.is_genome = is_genome
         self.top_refs = top_refs
         self.passing_rescue_percent = passing_rescue_percent
+        self.node_to_gff_data = node_to_gff_data or {}
         self.jobs_queue = None
         self.results_queue = None
 
@@ -426,46 +405,90 @@ class Blosum:
         logs = []
         cluster_out = None
         saved_fails = set()
-        save_data_cols = {}
 
         if self.is_genome:
             # Rescue: save failing candidates that fall in passing clusters
             passed = {candidate.id for candidate in passing}
             ref_coords = set()
-            get_id = lambda header: int(
-                header.split("|")[3].split("&&")[0].split("_")[1]
-            )
+            ref_lens = []
             for ref in reference_records:
                 start, end = find_index_pair(ref.raw, "-")
+                ref_bp = 0
                 for i, let in enumerate(ref.raw[start:end], start):
                     if let != "-":
                         ref_coords.add(i)
+                        ref_bp += 1
+                ref_lens.append(ref_bp)
+            median_ref_len = median(ref_lens)
 
+            candidates = [
+                (candidate.id, int(candidate.id.split("|")[4]), candidate.raw)
+                for candidate in candidate_records
+            ]
+            alignment_len = len(candidate_records[0].raw) if candidate_records else 0
+            gene_name = filename.split(".")[0]
+            clusters, kicks, cluster_csv_data = cluster_gene(
+                gene_name, candidates, self.node_to_gff_data,
+                ref_coords, median_ref_len, alignment_len,
+                output_csv=True,
+            ) if candidates else ([], set(), [])
+
+            # Rescue: compute coverage from the union of PASSED members'
+            # data columns. If that coverage alone exceeds the threshold,
+            # the cluster is trustworthy and we rescue all kicked members.
+            passing_nodes = {c.id.split("|")[3] for c in candidate_records if c.id in passed}
+            cand_data_cols = {}
             for candidate in candidate_records:
-                data_cols = set()
+                node = candidate.id.split("|")[3]
+                cols = set()
                 for i, let in enumerate(
                     candidate.raw[candidate.start:candidate.end], candidate.start
                 ):
                     if let != "-":
-                        data_cols.add(i)
-                save_data_cols[candidate.id] = data_cols
+                        cols.add(i)
+                cand_data_cols[node] = cols
 
-            ids = [(get_id(c.id), save_data_cols[c.id], c.id in passed) for c in candidate_records]
-            clusters = do_cluster(ids, ref_coords, self.true_cluster_threshold) if ids else []
-            cluster_sets = [
-                set(range(start, end + 1))
-                for start, end, _, perc_passed in clusters
-                if perc_passed > self.passing_rescue_percent
-            ]
+            rescue_clusters = []
+            for node_set, id_range, coverage in clusters:
+                passed_in_cluster = node_set & passing_nodes
+                if not passed_in_cluster:
+                    continue
+                passed_cols = set()
+                for node in passed_in_cluster:
+                    passed_cols.update(cand_data_cols.get(node, set()))
+                passed_coverage = len(passed_cols.intersection(ref_coords)) / median_ref_len
+                if passed_coverage > self.passing_rescue_percent:
+                    rescue_clusters.append(node_set)
 
-            if cluster_sets:
-                flattened_set = set.union(*cluster_sets)
+            if rescue_clusters:
+                rescue_nodes = set.union(*rescue_clusters) - kicks
                 for i, candidate in enumerate(failing):
-                    if get_id(candidate.id) not in flattened_set:
+                    cand_node = candidate.id.split("|")[3]
+                    if cand_node not in rescue_nodes:
                         continue
                     candidate.grade = "Saved By Cluster / " + candidate.grade
                     passing.append(candidate)
                     saved_fails.add(i)
+
+            # Build the set of all nodes that belong to qualifying clusters.
+            # Candidates in non-qualifying clusters are removed even if
+            # they originally passed BLOSUM -- if the cluster doesn't meet
+            # the rescue coverage threshold, its members aren't trustworthy.
+            all_cluster_nodes = set()
+            for node_set, _, _ in clusters:
+                all_cluster_nodes.update(node_set)
+
+            if rescue_clusters:
+                valid_nodes = (set.union(*rescue_clusters) - kicks)
+            else:
+                valid_nodes = set()
+
+            passing = [
+                c for c in passing
+                if c.id.endswith(".")
+                or c.id.split("|")[3] not in all_cluster_nodes
+                or c.id.split("|")[3] in valid_nodes
+            ]
 
         passing = original_order_sort(original_order, passing)
         for candidate in passing:
@@ -477,23 +500,30 @@ class Blosum:
         if saved_fails:
             failing = [c for i, c in enumerate(failing) if i not in saved_fails]
 
-        # Update cluster info for output
-        if self.is_genome:
-            get_id = lambda header: int(
-                header.split("|")[3].split("&&")[0].split("_")[1]
-            )
-            ids = [
-                (get_id(c.id), save_data_cols[c.id], c.id in passed)
+        # Filter cluster CSV to only include surviving nodes
+        if self.is_genome and cluster_csv_data:
+            surviving_nodes = {
+                c.id.split("|")[3].removeprefix("NODE_")
                 for c in passing
-            ]
-            clusters = do_cluster(ids, ref_coords, self.true_cluster_threshold)
-            cluster_string = ", ".join(
-                f"{c[0]}-{c[1]} {(c[2]*100):.2f}%" for c in clusters
-            )
-            gene = filename.split(".")[0]
-            cluster_out = (gene, f"{gene},{len(ids)},{len(clusters)},{cluster_string}")
+                if not c.id.endswith(".")
+            }
+            filtered_csv = []
+            for csv_line in cluster_csv_data:
+                fields = csv_line.split(",", 7)
+                raw_nodes = [n.strip() for n in fields[6].split("; ") if n.strip()]
+                surviving = [n for n in raw_nodes if n in surviving_nodes]
+                if not surviving:
+                    continue
+                fields[2] = str(len(surviving))
+                fields[6] = "; ".join(surviving)
+                filtered_csv.append(",".join(fields))
+            cluster_out = filtered_csv
 
-        to_be_excluded = {candidate.id for candidate in failing}
+        passing_ids = {c.id for c in passing}
+        to_be_excluded = {
+            c.id for c in candidate_records
+            if c.id not in passing_ids
+        }
 
         if passing:
             write_two_line_fasta(aa_output, raw_regulars, self.compress)
@@ -618,11 +648,19 @@ def do_folder(folder, args, is_genome, gene_source):
     args.ref_gap_percent = _to_percent(args.ref_gap_percent, "ref gap percent")
     args.ref_min_percent = _to_percent(args.ref_min_percent, "ref min percent")
 
+    # Parse GFF for directional clustering (genome mode only)
+    node_to_gff_data = {}
+    if is_genome:
+        source_gff = _find_source_gff(Path(folder, "coords"))
+        if source_gff is not None:
+            node_to_gff_data = _parse_gff(str(source_gff))
+
     blosum = Blosum(
         nt_input, output_path, args.threshold, nt_output_path,
         args.debug, args.verbose, args.compress, args.true_cluster_threshold,
         args.col_cull_percent, args.index_group_min_bp, args.ref_gap_percent,
         args.ref_min_percent, is_genome, top_refs, args.rescue_passing_cluster,
+        node_to_gff_data,
     )
 
     file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)
@@ -655,13 +693,23 @@ def do_folder(folder, args, is_genome, gene_source):
                         if line[-1] != "\n":
                             line = f"{line}\n"
                         global_csv.write(line)
+    else:
+        cluster_data = []
+        for log_data, cluster_line in process_data:
+            cluster_data.append(cluster_line)
 
-        cluster_data = [x for x in cluster_data if x]
-        if cluster_data:
-            cluster_data.sort(key=lambda x: x[0])
+    cluster_data = [x for x in cluster_data if x]
+    if cluster_data:
+        csv_lines = []
+        for gene_csv_lines in cluster_data:
+            csv_lines.extend(gene_csv_lines)
+        if csv_lines:
             with open(path.join(folder, "blosum_clusters.csv"), "w") as f:
-                f.write("Gene,Seq count,Cluster count,Cluster ranges\n")
-                f.write("\n".join(x[1] for x in cluster_data))
+                f.write(
+                    "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
+                    "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic\n"
+                )
+                f.write("\n".join(csv_lines))
 
     # Write a filtered GFF containing only nodes that survived blosum.
     # Downstream steps (genome_resolve) use the GFF for wall computation,

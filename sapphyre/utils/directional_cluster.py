@@ -694,6 +694,85 @@ def cluster_ids(
     return clusters, kicks, None
 
 
+def compute_wall_positions(cluster_recs, node_to_gff_data):
+    """Compute wall positions from GFF data, excluding nodes present in cluster_recs.
+
+    Walls are genomic positions of nodes from *other* genes on the same
+    contig/strand. They act as hard breaks in ``cluster_ids``.
+
+    Args:
+        cluster_recs: List of ClusterRec objects for the current gene.
+        node_to_gff_data: Dict mapping node name to (parent, genomic_start).
+
+    Returns:
+        A defaultdict of {parent: {strand: sorted_list_of_positions}}.
+    """
+    joining_nodes_by_strand = {"+": set(), "-": set()}
+    for rec in cluster_recs:
+        if rec.strand in ("+", "-"):
+            joining_nodes_by_strand[rec.strand].add(rec.node.replace("NODE_", ""))
+
+    wall_positions = defaultdict(lambda: {"+": [], "-": []})
+    for node, (parent, start) in node_to_gff_data.items():
+        if node not in joining_nodes_by_strand["+"]:
+            wall_positions[parent]["+"].append(start)
+        if node not in joining_nodes_by_strand["-"]:
+            wall_positions[parent]["-"].append(start)
+
+    for parent in wall_positions:
+        wall_positions[parent]["+"].sort()
+        wall_positions[parent]["-"].sort()
+
+    return wall_positions
+
+
+def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
+                 median_ref_len, alignment_len, max_id_distance=200,
+                 output_csv=False):
+    """Build ClusterRecs, compute walls, and run cluster_ids for one gene.
+
+    This is the shared entry point used by both blosum and genome_resolve
+    to perform directional clustering on a gene's candidate sequences.
+
+    Args:
+        gene: Gene identifier string.
+        candidates: Iterable of (header, frame, sequence) tuples. Headers
+            should NOT have a leading '>'.  ``frame`` is an int whose sign
+            determines strand (negative = '-', else '+').
+        node_to_gff_data: Dict mapping node name (without NODE_ prefix)
+            to (parent_contig, genomic_start).
+        ref_coords: Set of MSA column indices where any reference has data.
+        median_ref_len: Median reference non-gap length.
+        alignment_len: Full MSA alignment length (used to compute max_gap).
+        max_id_distance: Maximum node-ID distance for clustering (default 200).
+        output_csv: Whether to return per-cluster CSV lines.
+
+    Returns:
+        (clusters, kicks, csv_data) -- same as cluster_ids.
+    """
+    from sapphyre_tools import find_index_pair
+
+    ids = []
+    for header, frame, seq in candidates:
+        node_name = header.split("|")[3].replace("NODE_", "")
+        start, end = find_index_pair(seq, "-")
+        parent, genomic_start = node_to_gff_data[node_name]
+        ids.append(quick_rec(header, frame, seq, start, end,
+                             genomic_start, parent))
+
+    if not ids:
+        return [], set(), [] if output_csv else None
+
+    wall_positions = compute_wall_positions(ids, node_to_gff_data)
+    max_gap_size = round(alignment_len * 0.3)
+
+    return cluster_ids(
+        gene, ids, max_id_distance, max_gap_size,
+        ref_coords, median_ref_len,
+        output_csv=output_csv, wall_positions=wall_positions,
+    )
+
+
 if os.getenv("SAPPHYRE_ALT_SPLICE_CLUSTER") == "1":
     from . import alt_splice_cluster as _alt_splice_cluster
 
