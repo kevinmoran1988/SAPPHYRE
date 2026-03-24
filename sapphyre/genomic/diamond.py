@@ -756,7 +756,7 @@ def main(args: Namespace) -> bool:
             if args.debug:
                 global_log.extend(result.log)
 
-            output[gene] = [i for i in output[gene] if i.uid not in result.this_kicks]
+            output[result.gene] = [i for i in output[result.gene] if i.uid not in result.this_kicks]
 
         printv(
             f"Filtering done. Took {time_keeper.lap():.2f}s."
