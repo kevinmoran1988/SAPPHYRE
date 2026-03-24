@@ -169,12 +169,16 @@ def calculate_split(node_a, node_b, overlapping_coords, ref_consensus):
     return highest_scoring_pos
 
 
-def _is_cassette_pair(node_a, node_b, node_to_gff_data):
+def _is_cassette_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.8):
     """Return True if two nodes are cassette exons (alt-splice variants).
 
     Cassette exons occupy the same MSA footprint (high reciprocal overlap
     in aligned data columns) but sit at distinct genomic positions on the
     same parent contig, separated by at least one intron length.
+
+    Both nodes must have comparable data content (within min_size_ratio of
+    each other). A tiny fragment overlapping a much larger node is not a
+    legitimate isoform.
     """
     name_a = node_a.header.split("|")[3].replace("NODE_", "")
     name_b = node_b.header.split("|")[3].replace("NODE_", "")
@@ -204,8 +208,13 @@ def _is_cassette_pair(node_a, node_b, node_to_gff_data):
     if not coords_a or not coords_b:
         return False
 
-    overlap = len(coords_a & coords_b)
+    # Nodes must be comparable in size to be real cassette exons
     smaller = min(len(coords_a), len(coords_b))
+    larger = max(len(coords_a), len(coords_b))
+    if smaller / larger < min_size_ratio:
+        return False
+
+    overlap = len(coords_a & coords_b)
     return (overlap / smaller) >= _MIN_CASSETTE_OVERLAP
 
 
