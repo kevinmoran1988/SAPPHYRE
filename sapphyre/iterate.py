@@ -52,13 +52,10 @@ def resolve_top_path(folder, gene_filename):
     -------
         str | None: Path to the .aln file if it exists, else None.
     """
-    base = gene_filename
-    if base.endswith(".gz"):
-        base = base.removesuffix(".gz")
-    if base.endswith(".aa"):
-        base = base.removesuffix(".aa") + ".aln"
-    elif base.endswith(".faa"):
-        base = base.removesuffix(".faa") + ".aln"
+    base = gene_filename.split(".")[0] + ".aln.fa"
+    
+    if not os.path.exists(base):
+        base += ".gz"
 
     candidate = os.path.join(folder, "top", base)
     if os.path.exists(candidate):
@@ -114,7 +111,7 @@ def read_top_refs(top_path):
     return results
 
 
-def group_balanced_mix(clusters, target=200):
+def group_balanced_mix(clusters, target):
     # Sort Largest -> Smallest ("big rocks first")
     """Group balanced mix.
 
@@ -218,6 +215,7 @@ def iterate(folder, args):
 
     out = defaultdict(list)
     seq_groups = defaultdict(list)
+    top_ref_groups = defaultdict(list)
     printv("Generating HMM Scores...", args.verbose, 1)
     with (
         NamedTemporaryFile() as temp_to_diamond,
@@ -359,7 +357,10 @@ def iterate(folder, args):
                 clusters[gene][fields[0]].append(fields[1])
 
         for gene in clusters.keys():
-            groups = group_balanced_mix(clusters[gene].values())
+            groups = group_balanced_mix(
+                clusters[gene].values(),
+                args.max_refs_per_gene,
+            )
             n_groups = len(groups)
             base_gene = re.sub(r"(_group\d+)+$", "", gene)
 
@@ -381,6 +382,7 @@ def iterate(folder, args):
                 with open(output_gene, "w") as gene_fp:
                     for ref_header, ref_seq in top_refs_per_group[i]:
                         ref_id = ref_header.split()[0]
+                        top_ref_groups[group_name].append((ref_id, ref_seq))
                         seed_org_name = f"{ref_id}_seed"
                         seed_data = json.dumps({
                             "organism_name": seed_org_name,
@@ -431,6 +433,7 @@ def iterate(folder, args):
     for group, sequences in seq_groups.items():
         # group looks like "HEX_group0" -> base_gene "HEX"
         base_gene = re.sub(r"_group\d+$", "", group)
+        group_top_refs = top_ref_groups.get(group, [])
 
         small_group = len(sequences) <= SMALL_GROUP_THRESHOLD
 
@@ -487,6 +490,26 @@ def iterate(folder, args):
                             except Exception:
                                 pass
 
+        prefix = base_gene if write_mode == "a" else f"iteration{this_index}_{group}"
+
+        for ref_id, ref_seq in group_top_refs:
+            organism_name = f"{ref_id}_seed"
+            if organism_name in current_headers or organism_name in existing_organism_names:
+                continue
+
+            data = {
+                "organism_name": organism_name,
+                "exclusive": False,
+                "pub_og_id": pub_og_id_value,
+                "is_top_ref_seed": True,
+            }
+            new_header = f"{prefix}_{organism_name} " + json.dumps(data)
+
+            current_headers.add(organism_name)
+            if write_mode == "a":
+                existing_organism_names.add(organism_name)
+            new_sequences.append((new_header, ref_seq))
+
         this_id = 1
         for header, seq, rank in sequences:
             fields = header.split("|")
@@ -513,9 +536,6 @@ def iterate(folder, args):
             data_str = json.dumps(data)
 
             # keep header style consistent with existing writer :contentReference[oaicite:2]{index=2}
-            prefix = (
-                base_gene if write_mode == "a" else f"iteration{this_index}_{group}"
-            )
             new_header = f"{prefix}_{organism_name} " + data_str
 
             current_headers.add(organism_name)
@@ -618,6 +638,9 @@ def main(args):
     global_time = TimeKeeper(KeeperMode.DIRECT)
     if not all(os.path.exists(i) for i in args.INPUT):
         printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
+        return False
+    if args.max_refs_per_gene < 1:
+        printv("ERROR: max_refs_per_gene must be at least 1.", args.verbose, 0)
         return False
 
     results = [iterate(folder, args) for folder in args.INPUT]

@@ -1933,6 +1933,12 @@ def iterate_args(parser):
     parser.add_argument("-mds", "--minimum_domain_score", type=float, default=0.0)
     parser.add_argument("-mfs", "--minimum_full_score", type=float, default=0.0)
     parser.add_argument("-mev", "--max_evalue", type=float, default=float("inf"))
+    parser.add_argument(
+        "--max_refs_per_gene",
+        type=int,
+        default=200,
+        help="Maximum number of references to place in each generated gene file.",
+    )
 
 
 def subcmd_iterate(subparsers):
