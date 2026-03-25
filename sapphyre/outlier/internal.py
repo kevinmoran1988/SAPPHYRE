@@ -104,7 +104,7 @@ def get_data_path(gene: Path) -> list:
         list: Computed result for get data path.
     """
     if "hmmfilter" in str(gene):
-        excise_path = str(gene).replace("/hmmfilter/", "/hmmfilter/")
+        excise_path = str(gene).replace("/hmmfilter/", "/excise/")
         if path.exists(excise_path):
             return [Record(header, seq) for header, seq in parse_fasta(excise_path)]
 
