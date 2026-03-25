@@ -3,7 +3,6 @@ from .core import printv
 from isal import igzip
 from collections import defaultdict
 from os import path, remove
-from isal import igzip
 from wrap_rocks import RocksDB
 from msgspec import Struct
 from sapphyre_tools import get_overlap
