@@ -643,10 +643,10 @@ def do_folder(folder, args, is_genome, gene_source):
     nt_output_path = path.join(output_path, "nt")
     folder_check(output_path, args.debug)
 
-    args.threshold = args.threshold / 100
-    args.col_cull_percent = _to_percent(args.col_cull_percent, "column cull percent")
-    args.ref_gap_percent = _to_percent(args.ref_gap_percent, "ref gap percent")
-    args.ref_min_percent = _to_percent(args.ref_min_percent, "ref min percent")
+    upper_threshold = _to_percent(args.threshold / 100, "upper bound iqr threshold")
+    col_cull_percent = _to_percent(args.col_cull_percent, "column cull percent")
+    ref_gap_percent = _to_percent(args.ref_gap_percent, "ref gap percent")
+    ref_min_percent = _to_percent(args.ref_min_percent, "ref min percent")
 
     # Parse GFF for directional clustering (genome mode only)
     node_to_gff_data = {}
@@ -656,10 +656,10 @@ def do_folder(folder, args, is_genome, gene_source):
             node_to_gff_data = _parse_gff(str(source_gff))
 
     blosum = Blosum(
-        nt_input, output_path, args.threshold, nt_output_path,
+        nt_input, output_path, upper_threshold, nt_output_path,
         args.debug, args.verbose, args.compress, args.true_cluster_threshold,
-        args.col_cull_percent, args.index_group_min_bp, args.ref_gap_percent,
-        args.ref_min_percent, is_genome, top_refs, args.rescue_passing_cluster,
+        col_cull_percent, args.index_group_min_bp, ref_gap_percent,
+        ref_min_percent, is_genome, top_refs, args.rescue_passing_cluster,
         node_to_gff_data,
     )
 
