@@ -876,8 +876,8 @@ def main(args: Namespace) -> bool:
 
             nt_db.put(f"getall:filtered_batches", ",".join(batches))
         else:
-            nt_db.put(f"getall:filtered_batches", "1")
-            nt_db.put_bytes("getall:nodetoseq:1", json_encoder.encode(head_to_seq))
+            nt_db.put(f"getall:filtered_batches", "0")
+            nt_db.put_bytes("getall:nodetoseq:0", json_encoder.encode(head_to_seq))
 
         del head_to_seq
 
