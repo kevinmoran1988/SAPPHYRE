@@ -1,5 +1,5 @@
 from collections import defaultdict
-from itertools import combinations, count
+from itertools import combinations
 from os import path, remove, sep, system
 import shutil
 from tempfile import NamedTemporaryFile
@@ -8,7 +8,7 @@ from msgspec import Struct
 from pandas import DataFrame, read_csv
 from pyfamsa import Aligner, Sequence
 from sapphyre_tools import get_overlap
-from numpy import float32, float64, int16, int8, uint32
+from numpy import float32, float64, int32, int8, uint32
 from isal import igzip as isal_gzip
 
 from .core import get_temp_dir
@@ -380,6 +380,8 @@ def multi_filter(this_args: MultiArgs) -> tuple[list, int, list]:
 
         # Get the distance between the master and candidate
         distance = master.qend - master.qstart
+        if distance == 0:
+            continue
 
         # Get the amount and percentage overlap between the master and candidate
         amount_of_overlap = get_overlap_amount(
@@ -454,7 +456,7 @@ def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
             the log of kicked hits, and the number of hits kicked.
     """
     log = []
-    kicks = count()
+    kick_count = 0
     this_kicks = set()
 
     internal_percent = 0.3
@@ -479,7 +481,7 @@ def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
             # If bp overlap and the percent of overlap is greater than or equal to the internal percent arg
             if overlap_amount > 0 and percent >= internal_percent:
                 # Iterate the kicks counter and set the kick attribute to True
-                next(kicks)
+                kick_count += 1
 
                 # Add the hit to the kicked set
                 this_kicks.add(hit_b.uid)
@@ -495,7 +497,7 @@ def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
                         )
                     )
 
-    return InternalReturn(this_args.gene, next(kicks), log, this_kicks)
+    return InternalReturn(this_args.gene, kick_count, log, this_kicks)
 
 
 def get_head_to_seq(nt_db, recipe, nodes_present):
@@ -615,8 +617,8 @@ def parse_csv(out_path: str) -> DataFrame:
             "frame": int8,
             "evalue": float64,
             "score": float32,
-            "qstart": int16,
-            "qend": int16,
+            "qstart": int32,
+            "qend": int32,
             "sstart": uint32,
             "send": uint32,
             "coverage": float32,
@@ -639,8 +641,8 @@ def parse_csv(out_path: str) -> DataFrame:
             "frame": int8,
             "evalue": float64,
             "score": float32,
-            "qstart": int16,
-            "qend": int16,
+            "qstart": int32,
+            "qend": int32,
             "sstart": uint32,
             "send": uint32,
         }
