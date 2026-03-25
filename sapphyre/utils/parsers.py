@@ -92,7 +92,7 @@ def write_fasta(path: str, records: tuple[str, str], compress=False):
             path += ".gz"
         func = isal_gzip.open
     elif path.endswith(".gz"):
-        path = path.rstrip(".gz")
+        path = path.removesuffix(".gz")
 
     with func(path, "wb") as fp:
         fp.write("".join(f">{h}\n{s}\n" for h, s in records).encode())
