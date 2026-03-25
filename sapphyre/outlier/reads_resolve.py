@@ -331,9 +331,9 @@ def can_merge(overlap_nt: int, a: str, b: str) -> tuple[bool, int, int]:
         dist = constrained_distance(a, b)
         allowed = 2
         if dist <= allowed:
-            return True
+            return True, dist, allowed
 
-    return False
+    return False, 0, 0
 
 
 def scan_extend(node, nodes, i, merged, log_output=None, debug=0, record_merges=False):
@@ -626,14 +626,14 @@ def get_score(
         consists_of = []
         if debug > 1:
             for header in node.children:
-                for node in nodes:
-                    if node.header == header:
-                        consists_of.append(node)
+                for candidate_node in nodes:
+                    if candidate_node.header == header:
+                        consists_of.append(candidate_node)
                         break
 
         consists_of.sort(key=lambda x: x.start)
-        for node in consists_of:
-            log_output.append(f">{node.header}\n{node.nt_sequence}")
+        for child_node in consists_of:
+            log_output.append(f">{child_node.header}\n{child_node.nt_sequence}")
 
         with_identity.append((node, score, length))
 
