@@ -76,7 +76,7 @@ def get_gene_variants(rocks_hits_db: RocksDB, verbose) -> dict[str, list[str]]:
     return json.decode(variants_data, type=dict[str, list[str]])
 
 
-def get_toprefs(rocks_nt_db: RocksDB, verbose) -> list[str]:
+def get_toprefs(rocks_nt_db: RocksDB, verbose) -> dict[str, list]:
     """Fetches valid reference taxa from the nucleotide database.
 
     Args:
