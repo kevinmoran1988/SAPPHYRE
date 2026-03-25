@@ -14,7 +14,7 @@ from typing import Literal
 
 from Bio.Seq import Seq
 from msgspec import Struct
-from numpy import uint16
+from numpy import int32
 from sapphyre_tools import find_index_pair, get_overlap
 from wrap_rocks import RocksDB
 
@@ -177,7 +177,7 @@ def calculate_split(
     )
 
     base_score = 0
-    highest_scoring_pos = 0
+    highest_scoring_pos = overlap_start
 
     for i in range(overlap_start, overlap_end):
         character = sequence_a[i]
@@ -247,8 +247,8 @@ def grab_merge_start_end(taxa_pair: list) -> list[tuple]:
 class Sequence(Struct, frozen=True):
     """Sequence object for merge."""
 
-    start: uint16
-    end: uint16
+    start: int32
+    end: int32
     header: str
     sequence: str
 
@@ -694,7 +694,7 @@ def do_protein(
     #             "".join([let for i, let in enumerate(record[1]) if i in to_keep]),
     #         )
 
-    output_path = path.join(output_dir, "merge", protein, gene.rstrip(".gz"))
+    output_path = path.join(output_dir, "merge", protein, gene.removesuffix(".gz"))
 
     return output_path, gene_out, aa_order_feed
 
