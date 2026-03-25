@@ -400,6 +400,11 @@ class Aligner:
                         non_empty_count = sum(1 for ei in range(n_exons) if exon_aa_chars[ei])
                         use_split_headers = non_empty_count > 1
 
+                        if not use_split_headers:
+                            # AA collapsed to one entry -- prevent GFF
+                            # from splitting into multiple exon rows.
+                            gff_intron_split_map.pop(header, None)
+
                         label = 0
                         for ei in emit_order:
                             if not exon_aa_chars[ei]:

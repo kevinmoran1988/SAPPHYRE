@@ -857,10 +857,10 @@ def cull_columns(
             gff_intron_map[header] = splits
 
     # Build per-header exon segment info for AA/NT splitting.  Each entry is
-    # a list of (residue_start, residue_count) tuples.  When the list has
-    # more than one element the caller must emit separate FASTA entries per
-    # exon.  A single-element list means all introns were on edges and the
-    # sequence stays as one entry (just trimmed).
+    # a list of (residue_start, residue_count) tuples describing the exon
+    # segments that remain after internal introns are removed.  Only headers
+    # with multiple segments are included; edge-only introns are handled by
+    # normal edge trimming and do not appear here.
     exon_split_map = {}
     for header, cols in intron_masked_cols.items():
         orig_seq = orig_seq_map.get(header)
@@ -1024,30 +1024,26 @@ def apply_gff_culls(
                     if cursor <= end:
                         segments.append((cursor, end))
 
-                # Emit one GFF row per segment.  Only add ``_E{n}``
-                # suffixes to the Name when there are multiple segments
-                # (i.e. the sequence was actually split).  A single
-                # segment means all introns were on edges and the FASTA
-                # header was not renamed.
+                # Entries only reach this branch when the FASTA
+                # actually split into multiple exon entries, so every
+                # segment gets an ``_E{n}`` suffix unconditionally.
                 valid_segments = [
                     (s, e) for s, e in segments if s <= e
                 ]
-                multi = len(valid_segments) > 1
                 # For minus-strand genes the FASTA exon labels are
                 # emitted in reversed residue order (low-coord first),
                 # so reverse the GFF segment labeling to match.
-                if strand == "-" and multi:
+                if strand == "-" and len(valid_segments) > 1:
                     valid_segments = valid_segments[::-1]
                 for seg_i, (seg_start, seg_end) in enumerate(valid_segments):
                     row = list(fields)
                     row[3] = str(seg_start)
                     row[4] = str(seg_end)
-                    if multi:
-                        row[8] = re.sub(
-                            r"(Name=)([^;]+)",
-                            rf"\g<1>\g<2>_E{seg_i + 1}",
-                            row[8],
-                        )
+                    row[8] = re.sub(
+                        r"(Name=)([^;]+)",
+                        rf"\g<1>\g<2>_E{seg_i + 1}",
+                        row[8],
+                    )
                     gff_lines.append("\t".join(row))
             else:
                 # No intron splits; emit the (possibly edge-trimmed) row.
