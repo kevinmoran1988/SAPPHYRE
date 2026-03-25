@@ -850,7 +850,7 @@ class Flexcull:
             clusters = do_cluster(ids, ref_coords)
             if clusters:
                 cluster_sets = [set(range(s, e + 1)) for s, e in clusters]
-                flattened_set = set.union(*cluster_sets)
+                flattened_set = set.union(*cluster_sets) if cluster_sets else set()
 
         for header, raw_sequence in candidates:
             sequence = list(raw_sequence)
