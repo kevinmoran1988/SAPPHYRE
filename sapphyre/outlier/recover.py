@@ -154,6 +154,8 @@ def find_non_depth_regions(sequence, buffer=10):
         regions.append((start, len(sequence)))
 
     # Second pass: Merge regions within the buffer distance
+    if not regions:
+        return []
     merged_regions = []
     current_start, current_end = regions[0]
 
