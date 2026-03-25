@@ -81,7 +81,7 @@ def get_insertions(
     return alignment_insertion_coords, subalignments.values(), refs
 
 
-def insert_gaps(input_string, positions, existing_gaps={}):
+def insert_gaps(input_string, positions, existing_gaps=None):
     """
     Inserts gaps into a sequence at the given positions skipping any existing gaps in the profile.
 
@@ -93,6 +93,8 @@ def insert_gaps(input_string, positions, existing_gaps={}):
     Returns:
         str: The sequence with gaps inserted
     """
+    if existing_gaps is None:
+        existing_gaps = {}
     input_string = list(input_string)
     gap_offset = 0
 
