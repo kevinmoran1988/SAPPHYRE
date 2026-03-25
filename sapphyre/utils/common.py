@@ -24,7 +24,7 @@ def to_percent(value, name="value"):
         return None
     if 0 < value <= 1.0:
         return value
-    if 1.0 < value <= 100:
+    if value > 1.0:
         return value / 100
     raise ValueError(
         f"Cannot convert {name} to a percent. Use a decimal or a whole number between 0 and 100"
