@@ -603,7 +603,7 @@ def clean_gene(gene_config: GeneConfig):
         Any: Tuple containing computed output values.
     """
     printv(f"Doing: {gene_config.gene}", gene_config.verbose, 2)
-    if gene_config.keep_references:
+    if not gene_config.keep_references:
         aa_content = parse_fasta(str(gene_config.aa_file))
         nt_content = parse_fasta(str(gene_config.nt_file))
     else:
