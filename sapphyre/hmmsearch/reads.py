@@ -451,7 +451,6 @@ class Hmmsearch:
         if not path.exists(aln_file):
             aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa.gz")
         output = []
-        new_outs = []
         parents_done = set()
         passed_ids = set()
         hmm_log = []
@@ -539,7 +538,7 @@ class Hmmsearch:
                         )
                     )
 
-        return gene, output, new_outs, hmm_log, diamond_kicks
+        return gene, output, hmm_log, diamond_kicks
 
 
 def gff_overlap_filter(hits, debug):
@@ -643,6 +642,8 @@ def reads_miniscule_multi_filter(hits, debug, genes_present):
 
         # Get the distance between the master and candidate
         distance = master.qend - master.qstart
+        if distance == 0:
+            continue
 
         # Get the amount and percentage overlap between the master and candidate
         amount_of_overlap = get_overlap_amount(
@@ -768,7 +769,7 @@ def main(args):
         aln_ref_location = None
         for ortho_path in ["final", "cleaned", "trimmed", "aln"]:
             if path.exists(path.join(orthoset_path, ortho_path)):
-                aln_ref_location = ortho_path
+                aln_ref_location = path.join(orthoset_path, ortho_path)
                 break
     if aln_ref_location is None:
         printv("ERROR: Could not find alignment reference", args.verbose, 0)
@@ -823,7 +824,7 @@ def main(args):
     printv("Processing results", args.verbose, 1)
     original_coords = {}
 
-    for gene, hits, logs, klogs, dkicks in all_hits:
+    for gene, hits, klogs, dkicks in all_hits:
         if not gene:
             continue
 
@@ -831,7 +832,6 @@ def main(args):
             gene_based_results[gene].append(hit)
             header_based_results[hit.node].append(hit)
 
-        log.extend(logs)
         klog.extend(klogs)
         kick_log.extend(dkicks)
 
