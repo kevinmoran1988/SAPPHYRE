@@ -242,10 +242,9 @@ def do_gene(
                     if not clusters_overlap:
                         continue
 
-                    overlap_pct = len(clusters_overlap) / min(
-                        max(coords_a) - min(coords_a),
-                        max(coords_b) - min(coords_b),
-                    )
+                    span_a = max(coords_a) - min(coords_a) + 1
+                    span_b = max(coords_b) - min(coords_b) + 1
+                    overlap_pct = len(clusters_overlap) / min(span_a, span_b)
                     if overlap_pct < cluster_overlap_requirement:
                         continue
 
