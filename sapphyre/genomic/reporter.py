@@ -1493,7 +1493,7 @@ def detect_repeat_nucleotides(hits: list[Hit], debug, verbose) -> list[Hit]:
                         repeat_bp = repeat_bp - (repeat_bp % 3)
                         bp_to_remove = repeat_bp + offset
                         hit.seq = hit.seq[:-bp_to_remove]
-                        hit.aa_sequence = hit.aa_sequence[: -bp_to_remove // 3]
+                        hit.aa_sequence = hit.aa_sequence[: -(bp_to_remove // 3)]
                         if (
                             hit.frame < 0
                         ):  # Todo fix coords in splice or do this prior to coord flip to stop this jank
