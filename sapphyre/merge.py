@@ -14,7 +14,7 @@ from typing import Literal
 
 from Bio.Seq import Seq
 from msgspec import Struct
-from numpy import uint8
+from numpy import uint16
 from sapphyre_tools import find_index_pair, get_overlap
 from wrap_rocks import RocksDB
 
@@ -247,8 +247,8 @@ def grab_merge_start_end(taxa_pair: list) -> list[tuple]:
 class Sequence(Struct, frozen=True):
     """Sequence object for merge."""
 
-    start: uint8
-    end: uint8
+    start: uint16
+    end: uint16
     header: str
     sequence: str
 
