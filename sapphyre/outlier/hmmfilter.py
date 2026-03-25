@@ -699,10 +699,10 @@ def do_folder(args: HmmfilterArgs, input_path: str):
     internal_log = []
     reported_regions = []
     overlap_log = []
-    for consensus_kicks, internal_kicks, reported_regions, overlap_kicks in results:
+    for consensus_kicks, internal_kicks, batch_regions, overlap_kicks in results:
         consensus_log.extend(consensus_kicks)
         internal_log.extend(internal_kicks)
-        reported_regions.extend(reported_regions)
+        reported_regions.extend(batch_regions)
         overlap_log.extend(overlap_kicks)
 
     if args.debug:
