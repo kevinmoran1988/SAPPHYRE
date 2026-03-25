@@ -343,7 +343,7 @@ def internal_cull(
             for i, let in enumerate(rec.seq[rec.start : rec.end], rec.start):
                 if let == "-":
                     continue
-                if i in keep_positions:
+                if i not in keep_positions:
                     nt_culls.add(actual_i * 3)
                 actual_i += 1
             cull_result[rec.header] = nt_culls
@@ -434,7 +434,7 @@ def delete_nt_columns(
 ) -> list[tuple[str, str]]:
     """Keep only NT codons at positions in *to_keep*."""
     return [
-        (header, "".join(seq[x : x + 3] for x in to_keep))
+        (header, "".join(seq[x * 3 : x * 3 + 3] for x in to_keep))
         for header, seq in references
     ]
 
@@ -782,9 +782,9 @@ def _apply_nt_culling(seq: Sequence, cull_result: dict, internal_result: dict):
     if cull_result:
         left_rm, right_rm = cull_result.get(seq.header, (0, 0))
         if left_rm:
-            seq.nt_sequence = seq.nt_sequence[left_rm:]
+            seq.nt_sequence = seq.nt_sequence[left_rm * 3:]
         if right_rm:
-            seq.nt_sequence = seq.nt_sequence[:-right_rm]
+            seq.nt_sequence = seq.nt_sequence[:-right_rm * 3]
     if internal_result:
         remove = internal_result.get(seq.header, set())
         seq.nt_sequence = "".join(
