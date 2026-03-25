@@ -242,7 +242,7 @@ def main(args):
                     this_args["input_type"] = args.input_type
 
             this_args = argparse.Namespace(**this_args)
-            for input_path in this_args.INPUT:
+            for input_path in list(this_args.INPUT):
                 if not os.path.isdir(input_path) or not os.path.exists(input_path):
                     continue
 
@@ -274,10 +274,10 @@ def main(args):
                     for this_hmm_args, is_genome in iterate_args_per_input(this_args):
                         if is_genome:
                             if not genome_diamond.main(this_hmm_args):
-                                print(this_args.formathelp())
+                                print(f"Error: {script} failed.")
                         else:
                             if not reads_diamond.main(this_hmm_args):
-                                print(this_args.formathelp())
+                                print(f"Error: {script} failed.")
                     gc.collect()
                 elif script == "hmmsearch":
                     from .hmmsearch import main as hmm_main
@@ -286,10 +286,10 @@ def main(args):
                     for this_hmm_args, is_genome in iterate_args_per_input(this_args):
                         if is_genome:
                             if not hmm_main(this_hmm_args):
-                                print(this_args.formathelp())
+                                print(f"Error: {script} failed.")
                         else:
                             if not reads_hmmsearch.main(this_hmm_args):
-                                print(this_args.formathelp())
+                                print(f"Error: {script} failed.")
                     gc.collect()
                 elif script == "reporter":
                     from .genomic import reporter as genome_reporter
@@ -313,13 +313,14 @@ def main(args):
                                 "rocks_orthoset_db",
                                 os.path.join(orthoset_path, "rocksdb"),
                             )
+                            current_orthoset = orthoset_path
 
                         if is_genome:
                             if not genome_reporter.main(this_reporter_args):
-                                print(args.formathelp())
+                                print(f"Error: reporter failed.")
                         else:
                             if not reads_reporter.main(this_reporter_args):
-                                print(args.formathelp())
+                                print(f"Error: reporter failed.")
 
                     if rocky.get_pointer("rocks_orthoset_db"):
                         rocky.close_pointer("rocks_orthoset_db")
