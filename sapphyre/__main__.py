@@ -1512,7 +1512,7 @@ def subcmd_finalize(subparsers):
         "-kr",
         "-keep-ref",
         "--keep-references",
-        action="store_false",
+        action="store_true",
         help="Exclude reference sequences from output.",
     )
     par.add_argument(
