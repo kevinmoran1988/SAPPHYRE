@@ -20,6 +20,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
+from ..utils.common import to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import iter_queue, printv
@@ -545,15 +546,6 @@ class Blosum:
         return logs, cluster_out
 
 
-def _to_percent(value, name):
-    """Convert a value to a fraction if given as a whole number percentage."""
-    if 0 < value < 1.0:
-        return value
-    if 0 < value <= 100:
-        return value / 100
-    raise ValueError(
-        f"Cannot convert {name} to a percent. Use a decimal or a whole number between 0 and 100"
-    )
 
 
 def _find_source_gff(coords_dir):
@@ -643,10 +635,10 @@ def do_folder(folder, args, is_genome, gene_source):
     nt_output_path = path.join(output_path, "nt")
     folder_check(output_path, args.debug)
 
-    upper_threshold = _to_percent(args.threshold / 100, "upper bound iqr threshold")
-    col_cull_percent = _to_percent(args.col_cull_percent, "column cull percent")
-    ref_gap_percent = _to_percent(args.ref_gap_percent, "ref gap percent")
-    ref_min_percent = _to_percent(args.ref_min_percent, "ref min percent")
+    upper_threshold = to_percent(args.threshold, "upper bound iqr threshold")
+    col_cull_percent = to_percent(args.col_cull_percent, "column cull percent")
+    ref_gap_percent = to_percent(args.ref_gap_percent, "ref gap percent")
+    ref_min_percent = to_percent(args.ref_min_percent, "ref min percent")
 
     # Parse GFF for directional clustering (genome mode only)
     node_to_gff_data = {}

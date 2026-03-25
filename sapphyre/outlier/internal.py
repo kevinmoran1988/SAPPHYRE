@@ -9,6 +9,7 @@ from sapphyre_tools import (
     consensus_distance,
     find_index_pair,
 )
+from ..utils.common import to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
@@ -312,31 +313,10 @@ def main(args, from_folder):
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
     timer = TimeKeeper(KeeperMode.DIRECT)
-    if (
-        args.internal_consensus_threshold > 100
-        or args.internal_consensus_threshold <= 0
-    ):
-        raise ValueError("cannot express given consensus threshold as a percent")
-    if args.internal_consensus_threshold > 1:
-        args.internal_consensus_threshold = args.consensus_thesold / 100
-    if args.internal_distance_threshold > 100 or args.internal_distance_threshold <= 0:
-        raise ValueError("cannot express given distance threshold as a percent")
-    if args.internal_distance_threshold > 1:
-        args.internal_distance_threshold = args.internal_distance_threshold / 100
-    if (
-        args.internal_consensus_threshold_nt > 100
-        or args.internal_consensus_threshold_nt <= 0
-    ):
-        raise ValueError("cannot express given consensus threshold as a percent")
-    if args.internal_consensus_threshold_nt > 1:
-        args.internal_consensus_threshold_nt = args.consensus_thesold_nt / 100
-    if (
-        args.internal_distance_threshold_nt > 100
-        or args.internal_distance_threshold_nt <= 0
-    ):
-        raise ValueError("cannot express given distance threshold as a percent")
-    if args.internal_distance_threshold_nt > 1:
-        args.internal_distance_threshold_nt = args.internal_distance_threshold_nt / 100
+    consensus_threshold = to_percent(args.internal_consensus_threshold, "internal_consensus_threshold")
+    distance_threshold = to_percent(args.internal_distance_threshold, "internal_distance_threshold")
+    consensus_threshold_nt = to_percent(args.internal_consensus_threshold_nt, "internal_consensus_threshold_nt")
+    distance_threshold_nt = to_percent(args.internal_distance_threshold_nt, "internal_distance_threshold_nt")
 
     folder = args.INPUT
 
@@ -362,10 +342,10 @@ def main(args, from_folder):
                 nt_input,
                 output_path,
                 nt_output_path,
-                args.internal_consensus_threshold,
-                args.internal_distance_threshold,
-                args.internal_consensus_threshold_nt,
-                args.internal_distance_threshold_nt,
+                consensus_threshold,
+                distance_threshold,
+                consensus_threshold_nt,
+                distance_threshold_nt,
                 args.no_dupes,
                 args.compress,
                 aa_log_path,

@@ -3,6 +3,34 @@ from msgspec import json
 import sapphyre_tools
 
 
+def to_percent(value, name="value"):
+    """Convert a value to a decimal fraction.
+
+    Accepts either a 0-1 decimal or a 1-100 whole-number percentage.
+    Returns None unchanged if given None.
+
+    Args:
+    ----
+        value: The numeric value to normalise.
+        name: Human-readable label used in the error message.
+    Returns:
+    -------
+        float: The value expressed as a 0-1 fraction.
+    Raises:
+    ------
+        ValueError: If the value cannot be interpreted as a percentage.
+    """
+    if value is None:
+        return None
+    if 0 < value <= 1.0:
+        return value
+    if 1.0 < value <= 100:
+        return value / 100
+    raise ValueError(
+        f"Cannot convert {name} to a percent. Use a decimal or a whole number between 0 and 100"
+    )
+
+
 def trim_to_codon(seq: str) -> str:
     """Trim trailing bases so sequence length is divisible by 3.
 

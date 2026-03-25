@@ -723,7 +723,7 @@ def do_gene(
     for header, sequence in raw_aa:
         if header.endswith("."):
             start, end = find_index_pair(sequence, "-")
-            for i, bp in enumerate(sequence[start:end]):
+            for i, bp in enumerate(sequence[start:end], start):
                 flex_consensus[i].append(bp)
             continue
 

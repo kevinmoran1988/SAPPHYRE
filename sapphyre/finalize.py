@@ -16,6 +16,7 @@ from openpyxl.styles import PatternFill
 import requests
 from bs4 import BeautifulSoup
 
+from .utils.common import to_percent
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import printv
@@ -70,19 +71,6 @@ class GeneConfig:
     is_gfm: bool
 
 
-def normalize_percent(x):
-    """Accept 0-1 fractions or 0-100 percentages; return None if x is None.
-
-    Args:
-    ----
-        x (Any): Index/value used in normalize_percent.
-    Returns:
-    -------
-        Any: Computed result for normalize percent.
-    """
-    if x is None:
-        return None
-    return x if x <= 1 else (x / 100)
 
 
 def gene_name_from_fasta_filename(filename: str) -> str:
@@ -1068,8 +1056,8 @@ def process_folder(args, input_path):
             coverage /= 100
         this_config = GeneConfig(
             gene=gene,
-            localcull=normalize_percent(args.localcull),
-            kick_ambiguities=normalize_percent(args.kick_ambiguities),
+            localcull=to_percent(args.localcull),
+            kick_ambiguities=to_percent(args.kick_ambiguities),
             coverage=coverage,
             minimum_bp=args.minimum_bp,
             stopcodon=args.stopcodon,
@@ -1188,8 +1176,8 @@ def process_folder(args, input_path):
 
     ambig_global = []
 
-    column_completeness = normalize_percent(args.completeness)
-    taxacull = normalize_percent(args.taxacull)
+    column_completeness = to_percent(args.completeness)
+    taxacull = to_percent(args.taxacull)
 
     for result in to_write:
         gene = result.gene

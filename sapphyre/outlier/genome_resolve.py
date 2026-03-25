@@ -20,6 +20,7 @@ from ..utils.directional_cluster import (
     _MIN_INTRON_BP,
 )
 
+from ..utils.common import to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
@@ -482,29 +483,14 @@ def log_resolved_consensus(
     )
 
 
-def _to_percent(value, name):
-    """Convert a value to a fraction if given as a whole number percentage."""
-    if 0 < value < 1.0:
-        return value
-    if 0 < value <= 100:
-        return value / 100
-    raise ValueError(
-        f"Cannot convert {name} to a percent. Use a decimal or a whole number between 0 and 100"
-    )
-
-
 def main(args, sub_dir):
     """Run the genome resolve entry point."""
     timer = TimeKeeper(KeeperMode.DIRECT)
 
-    if args.resolve_overlap_merge > 1.0:
-        args.resolve_overlap_merge = _to_percent(args.resolve_overlap_merge, "resolve_overlap_merge")
-    if args.resolve_overlap_ambig > 1.0:
-        args.resolve_overlap_ambig = _to_percent(args.resolve_overlap_ambig, "resolve_overlap_ambig")
-    if args.resolve_consensus > 1.0:
-        args.resolve_consensus = _to_percent(args.resolve_consensus, "resolve_consensus")
-    if args.resolve_region_overlap > 1.0:
-        args.resolve_region_overlap = _to_percent(args.resolve_region_overlap, "resolve_region_overlap")
+    resolve_overlap_merge = to_percent(args.resolve_overlap_merge, "resolve_overlap_merge")
+    resolve_overlap_ambig = to_percent(args.resolve_overlap_ambig, "resolve_overlap_ambig")
+    resolve_consensus = to_percent(args.resolve_consensus, "resolve_consensus")
+    resolve_region_overlap = to_percent(args.resolve_region_overlap, "resolve_region_overlap")
 
     folder = args.INPUT
     input_folder = Path(folder, "outlier", sub_dir)
@@ -553,7 +539,7 @@ def main(args, sub_dir):
     arguments = [
         (
             gene, input_folder, output_folder, compress,
-            args.resolve_region_overlap, args.resolve_consensus,
+            resolve_region_overlap, resolve_consensus,
             args.resolve_maximum_depth, args.resolve_minimum_ambig,
             node_to_gff_data,
         )

@@ -17,6 +17,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
+from ..utils.common import to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
@@ -741,13 +742,7 @@ def main(args, from_folder):
     -------
         Any: Status/result produced by the main workflow.
     """
-    if not (0 < args.matching_consensus_percent < 1.0):
-        if 0 < args.matching_consensus_percent <= 100:
-            args.matching_consensus_percent = args.matching_consensus_percent / 100
-        else:
-            raise ValueError(
-                "Cannot convert matching consensus percent threshold to a percent. Use a decimal or a whole number between 0 and 100"
-            )
+    matching_consensus_percent = to_percent(args.matching_consensus_percent, "matching_consensus_percent")
     this_args = HmmfilterArgs(
         compress=args.compress,
         processes=args.processes,
@@ -757,7 +752,7 @@ def main(args, from_folder):
         from_folder=from_folder,
         min_overlap_hmmfilter=args.min_overlap_hmmfilter,
         score_diff_internal=args.score_diff_internal,
-        matching_consensus_percent=args.matching_consensus_percent,
+        matching_consensus_percent=matching_consensus_percent,
         no_dupes=args.no_dupes,
     )
     return do_folder(this_args, args.INPUT)
