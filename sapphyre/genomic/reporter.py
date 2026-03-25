@@ -2219,11 +2219,11 @@ def main(args: Namespace):
             if not header.endswith("."):
 
                 parts = header.split("|")
-                gene = parts[0]
-                node = parts[3].lstrip("NODE_")
+                hit_gene = parts[0]
+                node = parts[3].removeprefix("NODE_")
                 frame = parts[4]
 
-                if (gene, node, frame) in removed_gff_tuples:
+                if (hit_gene, node, frame) in removed_gff_tuples:
                     continue
 
             filtered_aa_out.append((header, seq))
@@ -2242,11 +2242,11 @@ def main(args: Namespace):
             filtered_nt_out = []
             for header, seq in nt_output[gene]:
                 parts = header.split("|")
-                gene = parts[0]
-                node = parts[3].lstrip("NODE_")
+                hit_gene = parts[0]
+                node = parts[3].removeprefix("NODE_")
                 frame = parts[4]
 
-                if (gene, node, frame) in removed_gff_tuples:
+                if (hit_gene, node, frame) in removed_gff_tuples:
                     continue
 
                 filtered_nt_out.append((header, seq))
