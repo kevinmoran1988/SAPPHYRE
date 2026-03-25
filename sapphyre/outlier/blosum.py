@@ -734,7 +734,7 @@ def main(args, is_genome=False, gene_source="trimmed"):
     """Run the blosum entry point."""
     if isinstance(args.INPUT, list):
         return all(
-            do_folder(Path(folder), args, is_genome, gene_source)[0]
+            do_folder(Path(folder), args, is_genome, gene_source)
             for folder in args.INPUT
         )
     if isinstance(args.INPUT, str):
