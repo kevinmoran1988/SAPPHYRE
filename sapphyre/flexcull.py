@@ -351,7 +351,7 @@ def do_cull(
                     pass_all = False
                     break
                 if seq[i - match_i] == "-":
-                    if gap_thresh[i - match_i] and gap_thresh[i - match_i - 1]:
+                    if gap_thresh[i - match_i] and (i - match_i - 1 < 0 or gap_thresh[i - match_i - 1]):
                         pass_all = False
                         break
                     match_i += 1
