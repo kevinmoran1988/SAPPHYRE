@@ -23,6 +23,8 @@ IUPAC_COMBINATIONS = {
     "AG": "R", "CT": "Y", "CG": "S", "AT": "W", "GT": "K", "AC": "M",
     "CGT": "B", "AGT": "D", "ACT": "H", "ACG": "V", "ACGT": "N",
 }
+NT_FILTER_ORDER = ("A", "C", "G", "T", "N", "R", "Y")
+NT_ALLOWED = frozenset((*NT_FILTER_ORDER, "-"))
 
 
 def get_IUPAC(combination_set):
@@ -30,6 +32,37 @@ def get_IUPAC(combination_set):
     return IUPAC_COMBINATIONS.get(
         "".join(sorted(c for c in combination_set if c != "-")), "N"
     )
+
+
+def build_weighted_columns(nodes, start=0, end=None):
+    """Aggregate weighted per-column character counts over active node spans."""
+    if not nodes:
+        return [], []
+
+    if end is None:
+        end = len(nodes[0].sequence)
+
+    span = end - start
+    counts_by_col = [{} for _ in range(span)]
+    totals = [0] * span
+
+    for node in nodes:
+        node_start = max(start, node.start)
+        node_end = min(end, node.end)
+        if node_start >= node_end:
+            continue
+
+        sequence = node.sequence
+        count = node.count
+        offset = node_start - start
+        for i in range(node_start, node_end):
+            nt = sequence[i]
+            column_counts = counts_by_col[offset]
+            column_counts[nt] = column_counts.get(nt, 0) + count
+            totals[offset] += count
+            offset += 1
+
+    return counts_by_col, totals
 
 
 def make_nt(aa_gene):
@@ -143,27 +176,26 @@ def do_consensus(nodes, threshold):
 
     length = len(nodes[0].sequence)
     consensus = []
+    counts_by_col, totals = build_weighted_columns(nodes, 0, length)
 
-    for i in range(length):
-        counts = {}
-        for node in nodes:
-            if node.start <= i < node.end:
-                counts[node.sequence[i]] = counts.get(node.sequence[i], 0) + node.count
-
-        if not counts:
+    for counts, total in zip(counts_by_col, totals):
+        if total == 0:
             consensus.append("-")
             continue
 
-        total = sum(counts.values())
         if counts.get("-", 0) / total > 0.5:
             consensus.append("-")
             continue
 
         filtered = {nt: c for nt, c in counts.items() if nt != "-"}
-        max_count = max(filtered.values(), default=0)
+        if not filtered:
+            consensus.append("-")
+            continue
+
+        max_nt, max_count = max(filtered.items(), key=lambda item: item[1])
 
         if max_count / total > threshold:
-            consensus.append(max(filtered, key=filtered.get))
+            consensus.append(max_nt)
         elif len(filtered) == 1:
             consensus.append(next(iter(filtered)))
         else:
@@ -180,14 +212,10 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
     length = len(nodes[0].sequence)
     indices = []
     prev_target = False
+    counts_by_col, totals = build_weighted_columns(nodes, 0, length)
 
-    for i in range(length):
-        counts = {}
-        for node in nodes:
-            if node.start <= i < node.end:
-                counts[node.sequence[i]] = counts.get(node.sequence[i], 0) + node.count
-
-        if not counts:
+    for i, (counts, total) in enumerate(zip(counts_by_col, totals)):
+        if total == 0:
             continue
 
         if prev_target and "-" in counts and len(counts) == 1:
@@ -196,7 +224,6 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
             continue
 
         prev_target = False
-        total = sum(counts.values())
 
         if "-" in counts and len(counts) > 1:
             if counts["-"] / total >= gap_percentage:
@@ -480,36 +507,40 @@ class ConsensusMerge:
                 min_start = min(n.start for n in group)
                 msa_end = len(group[0].sequence)
                 node_max_end = max(n.end for n in group)
+                counts_by_col, totals = build_weighted_columns(group, min_start, node_max_end)
 
                 out_seq = []
-                for i in range(min_start, node_max_end):
-                    column_counts = {"A": 0, "C": 0, "G": 0, "T": 0, "-": 0}
-                    total = 0
-                    for node in group:
-                        if node.start <= i < node.end:
-                            column_counts[node.sequence[i]] += node.count
-                            total += node.count
-
-                    gap_pct = 1 if total == 0 else column_counts["-"] / total
-                    if gap_pct > 0.5:
+                for column_counts, total in zip(counts_by_col, totals):
+                    if total == 0 or column_counts.get("-", 0) / total > 0.5:
                         out_seq.append("-")
                         continue
 
-                    filtered = {
-                        nt: c for nt, c in column_counts.items()
-                        if nt != "-" and c / total >= 0.1
-                    }
+                    if any(nt not in NT_ALLOWED for nt in column_counts):
+                        unexpected = next(nt for nt in column_counts if nt not in NT_ALLOWED)
+                        raise KeyError(unexpected)
 
-                    if filtered:
-                        most_common = Counter(filtered).most_common(1)[0]
-                        if most_common[1] / sum(filtered.values()) > self.threshold:
-                            out_seq.append(most_common[0])
-                        elif len(filtered) == 1:
-                            out_seq.append(next(iter(filtered)))
-                        else:
-                            out_seq.append(get_IUPAC(set(filtered.keys())))
-                    else:
+                    filtered_keys = []
+                    filtered_total = 0
+                    most_common_nt = None
+                    most_common_count = 0
+
+                    for nt in NT_FILTER_ORDER:
+                        count = column_counts.get(nt, 0)
+                        if count and count / total >= 0.1:
+                            filtered_keys.append(nt)
+                            filtered_total += count
+                            if count > most_common_count:
+                                most_common_nt = nt
+                                most_common_count = count
+
+                    if not filtered_keys:
                         out_seq.append("-")
+                    elif most_common_count / filtered_total > self.threshold:
+                        out_seq.append(most_common_nt)
+                    elif len(filtered_keys) == 1:
+                        out_seq.append(filtered_keys[0])
+                    else:
+                        out_seq.append(get_IUPAC(filtered_keys))
 
                 new_seq = ("-" * min_start) + "".join(out_seq)
                 new_seq += "-" * (msa_end - len(new_seq))
