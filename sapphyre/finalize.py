@@ -598,7 +598,7 @@ def kick_ambigs(aa_content, nt_content, kick_ambiguities):
     nt_out = [
         (nt_header, nt_line)
         for nt_header, nt_line in nt_content
-        if not nt_header.endswith(".") and nt_header not in kicks
+        if nt_header.endswith(".") or nt_header not in kicks
     ]
 
     return aa_out, nt_out, log
