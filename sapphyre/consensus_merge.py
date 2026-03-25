@@ -515,8 +515,8 @@ class ConsensusMerge:
                         out_seq.append("-")
                         continue
 
-                    if any(nt not in NT_ALLOWED for nt in column_counts):
-                        unexpected = next(nt for nt in column_counts if nt not in NT_ALLOWED)
+                    unexpected = next((nt for nt in column_counts if nt not in NT_ALLOWED), None)
+                    if unexpected is not None:
                         raise KeyError(unexpected)
 
                     filtered_keys = []
