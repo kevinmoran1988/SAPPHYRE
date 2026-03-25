@@ -462,7 +462,7 @@ def main(args):
         aln_ref_location = None
         for ortho_path in ["final", "cleaned", "trimmed", "aln"]:
             if path.exists(path.join(orthoset_path, ortho_path)):
-                aln_ref_location = ortho_path
+                aln_ref_location = path.join(orthoset_path, ortho_path)
                 break
     if aln_ref_location is None:
         printv("ERROR: Could not find alignment reference", args.verbose, 0)
