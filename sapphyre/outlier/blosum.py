@@ -191,8 +191,9 @@ def compare_means(
             dist_log.write(f"index, header, {','.join(ref.id for ref in ref_alignments)}\n")
 
         # Count unique ref variants remaining
-        if references[0].id[-9] == ":":
-            found = len({ref.id[:-9] for ref in references})
+        colon_pos = references[0].id.rfind(":")
+        if colon_pos != -1 and len(references[0].id) - colon_pos == 9:
+            found = len({ref.id[:ref.id.rfind(":")] for ref in references})
         else:
             found = len(references)
 
