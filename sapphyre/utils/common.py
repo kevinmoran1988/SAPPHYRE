@@ -87,12 +87,12 @@ def find_gap_regions(consensus: str, gap="-", min_length=6) -> str:
                 start = i
                 continue
         else:
-            if start:
-                if i - start + 1 > min_length:
+            if start is not None:
+                if i - start > min_length:
                     indices.extend(range(start, i))
                 start = None
-    if start:
-        if len(consensus) - start + 1 > min_length:
+    if start is not None:
+        if len(consensus) - start > min_length:
             indices.extend(range(start, len(consensus)))
     return indices
 
