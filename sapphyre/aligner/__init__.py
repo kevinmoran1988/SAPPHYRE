@@ -318,9 +318,11 @@ class Aligner:
                 nt_path += ".gz"
             nt_out = nt_output_path.format(gene)
             nt_path_for_codon = nt_path
+            kept_headers = {
+                header for header, _ in final_records if not header.endswith(".")
+            }
+            adjusted_nt = None
             if column_cull_ran:
-                kept_headers = {header for header, _ in final_records}
-
                 adjusted_nt = []
                 for header, seq in parse_fasta(nt_path):
                     if header not in kept_headers:
@@ -482,8 +484,36 @@ class Aligner:
                 if exon_split_map:
                     write_fasta(aa_output_path.format(gene), final_records, self.compress)
                     result_path = aa_output_path.format(gene)
+            else:
+                adjusted_nt = [
+                    (header, seq)
+                    for header, seq in parse_fasta(nt_path)
+                    if header in kept_headers
+                ]
+                with NamedTemporaryFile(dir=self.tmpdir, delete=False) as temp_nt:
+                    nt_path_for_codon = temp_nt.name
 
-                write_fasta(nt_path_for_codon, adjusted_nt, False)
+            aa_candidate_headers = [
+                header for header, _ in final_records if not header.endswith(".")
+            ]
+            adjusted_nt_by_header = {header: seq for header, seq in adjusted_nt}
+            missing_nt_headers = [
+                header
+                for header in aa_candidate_headers
+                if header not in adjusted_nt_by_header
+            ]
+            if missing_nt_headers:
+                printv(
+                    f"ERROR CAUGHT in {gene}: {len(missing_nt_headers)} AA header(s) are missing from the NT handoff after filtering",
+                    self.verbose,
+                    0,
+                )
+                return False, {}, {}
+
+            adjusted_nt = [
+                (header, adjusted_nt_by_header[header]) for header in aa_candidate_headers
+            ]
+            write_fasta(nt_path_for_codon, adjusted_nt, False)
 
             codon_map_nt.align_nt(
                 result_path,
@@ -494,7 +524,7 @@ class Aligner:
                 self.compress,
             )
 
-            if not self.is_genome or self.disable_column_cull:
+            if not self.is_genome:
                 return True, {}, {}
 
             seen_orig_headers = set()
