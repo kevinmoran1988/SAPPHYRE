@@ -146,6 +146,12 @@ def main(argsobj):
                         print()
                         print(argsobj.formathelp())
                     from_folder = "resolve"
+
+                    printv("Recovering Missing Exons.", argsobj.verbose)
+                    if not motif.main(this_args, from_folder):
+                        print()
+                        print(argsobj.formathelp())
+                    from_folder = "excise"
             else:
                 printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
                 resolve_passed = reads_resolve.main(this_args, from_folder)
