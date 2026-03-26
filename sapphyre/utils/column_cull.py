@@ -1024,26 +1024,31 @@ def apply_gff_culls(
                     if cursor <= end:
                         segments.append((cursor, end))
 
-                # Entries only reach this branch when the FASTA
-                # actually split into multiple exon entries, so every
-                # segment gets an ``_E{n}`` suffix unconditionally.
+                # Only add _E{n} suffixes when the GFF coordinate
+                # math actually produces multiple valid segments.  The
+                # FASTA may have split but edge trims can collapse a
+                # segment to invalid coords (start > end), leaving
+                # fewer GFF segments than FASTA entries.  In that case
+                # emit a single unsuffixed row to avoid orphan _E1.
                 valid_segments = [
                     (s, e) for s, e in segments if s <= e
                 ]
+                multi = len(valid_segments) > 1
                 # For minus-strand genes the FASTA exon labels are
                 # emitted in reversed residue order (low-coord first),
                 # so reverse the GFF segment labeling to match.
-                if strand == "-" and len(valid_segments) > 1:
+                if strand == "-" and multi:
                     valid_segments = valid_segments[::-1]
                 for seg_i, (seg_start, seg_end) in enumerate(valid_segments):
                     row = list(fields)
                     row[3] = str(seg_start)
                     row[4] = str(seg_end)
-                    row[8] = re.sub(
-                        r"(Name=)([^;]+)",
-                        rf"\g<1>\g<2>_E{seg_i + 1}",
-                        row[8],
-                    )
+                    if multi:
+                        row[8] = re.sub(
+                            r"(Name=)([^;]+)",
+                            rf"\g<1>\g<2>_E{seg_i + 1}",
+                            row[8],
+                        )
                     gff_lines.append("\t".join(row))
             else:
                 # No intron splits; emit the (possibly edge-trimmed) row.

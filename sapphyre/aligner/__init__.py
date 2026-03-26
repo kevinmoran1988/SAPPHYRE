@@ -340,6 +340,7 @@ class Aligner:
                 # Each exon becomes a separate FASTA entry so that genomic
                 # coordinates stay correct downstream.
                 if exon_split_map:
+                    min_exon_res = 10
                     split_final = []
                     for header, aa_seq in final_records:
                         if header not in exon_split_map:
@@ -393,6 +394,15 @@ class Aligner:
                         emit_order = list(range(n_exons))
                         if frame_val < 0:
                             emit_order = emit_order[::-1]
+
+                        # Exon segments smaller than min_exon_res are
+                        # too short to stand alone.  Treat them as empty
+                        # so the sequence stays unsplit rather than
+                        # producing a tiny orphan FASTA entry whose GFF
+                        # segment may collapse after edge trims.
+                        for ei in range(n_exons):
+                            if len(exon_aa_chars[ei]) < min_exon_res:
+                                exon_aa_chars[ei] = []
 
                         # If only one exon survived the drops, don't split;
                         # use the original header to stay consistent with the
@@ -465,7 +475,10 @@ class Aligner:
                         if nt_frame_val < 0:
                             nt_emit_order = nt_emit_order[::-1]
 
-                        nt_non_empty = sum(1 for ei in range(n_exons) if exon_codons[ei])
+                        nt_non_empty = sum(1 for ei in range(n_exons) if len(exon_codons[ei]) >= min_exon_res)
+                        for ei in range(n_exons):
+                            if len(exon_codons[ei]) < min_exon_res:
+                                exon_codons[ei] = []
                         nt_use_split = nt_non_empty > 1
 
                         nt_label = 0
