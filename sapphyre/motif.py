@@ -39,7 +39,7 @@ from wrap_rocks import RocksDB
 
 from .utils.common import is_genome_by_flag, trim_to_codon
 from .utils.core import printv, get_temp_dir
-from .utils.directional_cluster import cluster_ids, node_to_ids, quick_rec
+from .utils.directional_cluster import node_to_ids
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.timekeeper import KeeperMode, TimeKeeper
 
@@ -95,13 +95,13 @@ class NODE(Struct):
 
 class ClusterData(Struct):
     """Parsed cluster information for bounded search."""
-    gene_clusters: Dict[str, Dict[int, List[str]]]  # {gene: {cluster_idx: [node_tokens]}}
+    gene_clusters: Dict[str, Dict[str, List[str]]]  # {gene: {cluster_idx_str: [node_tokens]}}
 
-    def get_cluster_nodes(self, gene: str, cluster_idx: int) -> List[str]:
+    def get_cluster_nodes(self, gene: str, cluster_idx: str) -> List[str]:
         """Get ordered node tokens for a specific gene cluster."""
         return self.gene_clusters.get(gene, {}).get(cluster_idx, [])
 
-    def find_flanking_node(self, gene: str, cluster_idx: int, current_node: str, direction: str) -> Optional[str]:
+    def find_flanking_node(self, gene: str, cluster_idx: str, current_node: str, direction: str) -> Optional[str]:
         """Find the adjacent node in genomic order within a cluster."""
         cluster_nodes = self.get_cluster_nodes(gene, cluster_idx)
         try:
@@ -113,6 +113,22 @@ class ClusterData(Struct):
         except ValueError:
             pass  # Node not found in cluster
         return None
+
+    def get_cluster_sets(self, gene: str) -> List[Tuple[Set[str], str]]:
+        """Build cluster_sets from CSV data for a gene.
+
+        Returns:
+            List of (node_field_set, cluster_key) tuples. Each node_field_set
+            contains NODE_-prefixed strings matching _parse_node_field output.
+        """
+        gene_data = self.gene_clusters.get(gene, {})
+        result = []
+        for cluster_key, node_tokens in gene_data.items():
+            node_fields = set()
+            for token in node_tokens:
+                node_fields.add(f"NODE_{token}")
+            result.append((node_fields, cluster_key))
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +196,7 @@ def parse_cluster_csv(cluster_csv_path: str) -> ClusterData:
                 continue
 
             gene = fields[0]
-            cluster_idx = int(fields[1])
+            cluster_idx = fields[1]
             nodes_field = fields[6]
 
             # Parse "2146715&&2146716; 2146720" -> ["2146715&&2146716", "2146720"]
@@ -1247,7 +1263,7 @@ def scan_first_node(
 
 def reverse_pwm_splice(
     aa_nodes: List[NODE],
-    cluster_sets: List[Set[str] | None],
+    cluster_sets: List[Tuple[Set[str], str]],
     ref_consensus: Dict[int, List[str]],
     head_to_seq: Dict[int, str],
     log_output: List[str],
@@ -1262,8 +1278,8 @@ def reverse_pwm_splice(
 
     Args:
         aa_nodes:         All candidate NODE objects for this gene.
-        cluster_sets:     List of node-header sets, one per cluster. A None
-                          entry means "use all nodes" (no clustering).
+        cluster_sets:     List of (node_field_set, cluster_key) tuples from
+                          the cluster CSV.
         ref_consensus:    Per-column reference consensus.
         head_to_seq:      Contig-ID to nucleotide-sequence lookup.
         log_output:       Mutable log list.
@@ -1290,11 +1306,11 @@ def reverse_pwm_splice(
         for nid in node_to_ids(node_field):
             id_count[nid] += 1
 
-    for cluster_idx, cluster_set in enumerate(cluster_sets):
+    for cluster_set, cluster_key in cluster_sets:
         # Select nodes belonging to this cluster.
         aa_subset = [
             node for node in aa_nodes
-            if cluster_set is None or _parse_node_field(node.header) in cluster_set
+            if _parse_node_field(node.header) in cluster_set
         ]
         if not aa_subset:
             continue
@@ -1309,23 +1325,23 @@ def reverse_pwm_splice(
         # Get cluster node ordering for bounds
         cluster_nodes = []
         if cluster_data and gene:
-            cluster_nodes = cluster_data.get_cluster_nodes(gene, cluster_idx)
+            cluster_nodes = cluster_data.get_cluster_nodes(gene, cluster_key)
 
-        # --- Left-leading gap ---
-        scan_first_node(
-            ref_median_start, first_node.start,
-            first_node, id_check, log_output, ref_consensus,
-            head_to_seq, ref_count, id_count, new_aa, new_nt, table,
-            cluster_data, gene, cluster_idx,
-        )
+        # --- Left-leading gap --- (disabled: only bounded two-exon regions for now)
+        # scan_first_node(
+        #     ref_median_start, first_node.start,
+        #     first_node, id_check, log_output, ref_consensus,
+        #     head_to_seq, ref_count, id_count, new_aa, new_nt, table,
+        #     cluster_data, gene, cluster_idx,
+        # )
 
-        # --- Right-trailing gap ---
-        scan_last_node(
-            last_node.end, ref_median_end,
-            last_node, id_check, log_output, ref_consensus,
-            head_to_seq, ref_count, id_count, new_aa, new_nt, table,
-            cluster_data, gene, cluster_idx,
-        )
+        # --- Right-trailing gap --- (disabled: only bounded two-exon regions for now)
+        # scan_last_node(
+        #     last_node.end, ref_median_end,
+        #     last_node, id_check, log_output, ref_consensus,
+        #     head_to_seq, ref_count, id_count, new_aa, new_nt, table,
+        #     cluster_data, gene, cluster_idx,
+        # )
 
         # --- Internal gaps between consecutive exons ---
         for i in range(1, len(aa_subset)):
@@ -1405,7 +1421,6 @@ def do_gene(
     out_aa_path: str,
     out_nt_path: str,
     compress: bool,
-    cluster_max_distance: int,
     table: int,
     cluster_data: Optional[ClusterData] = None,
 ) -> Tuple[List[str], List[str], List[str]]:
@@ -1415,7 +1430,6 @@ def do_gene(
         (log_lines, cluster_csv_lines, new_node_headers).
     """
     aa_nodes: List[NODE] = []
-    reference_cluster_data: Set[int] = set()
     ref_consensus: Dict[int, List[str]] = defaultdict(list)
     ref_starts: List[int] = []
     ref_ends: List[int] = []
@@ -1423,7 +1437,6 @@ def do_gene(
     raw_aa = []
     raw_nt = []
     ref_count = 0
-    ref_lengths = []
 
     for header, seq in parse_fasta(path.join(input_aa, gene)):
         raw_aa.append((header, seq))
@@ -1432,11 +1445,8 @@ def do_gene(
             start, end = find_index_pair(seq, "-")
             ref_starts.append(start)
             ref_ends.append(end)
-            ref_lengths.append(len(seq) - seq.count("-"))
             for i, bp in enumerate(seq):
                 if start <= i <= end:
-                    if bp != "-":
-                        reference_cluster_data.add(i)
                     ref_consensus[i].append(bp)
                 else:
                     ref_consensus[i].append("-")
@@ -1462,24 +1472,15 @@ def do_gene(
 
     log_output: List[str] = []
 
-    # Cluster nodes by genomic proximity.
-    cluster_sets: List[Set[str] | None] = [None]
-    ids = []
-    for node in aa_nodes:
-        start, end = find_index_pair(node.sequence, "-")
-        ids.append(quick_rec(node.header, node.frame, node.sequence, start, end))
+    # Build cluster sets from the pre-computed cluster CSV data.
+    cluster_sets: List[Tuple[Set[str], str]] = []
+    if cluster_data:
+        cluster_sets = cluster_data.get_cluster_sets(gene)
 
-    msa_width = len(aa_nodes[0].sequence)
-    max_gap_bp_size = round(msa_width * 0.3)
-
-    clusters, _, cluster_csv = cluster_ids(
-        gene, ids, cluster_max_distance, max_gap_bp_size,
-        reference_cluster_data, median(ref_lengths),
-        output_csv=True, req_seq_coverage=0,
-    )
-
-    if clusters:
-        cluster_sets = [entry[0] for entry in clusters]
+    if not cluster_sets:
+        # No CSV data for this gene; treat all nodes as a single cluster.
+        all_fields = {_parse_node_field(node.header) for node in aa_nodes}
+        cluster_sets = [(all_fields, "0")]
 
 
     new_nt, new_aa = reverse_pwm_splice(
@@ -1506,7 +1507,7 @@ def do_gene(
         path.join(out_nt_path, gene.replace(".aa.", ".nt.")), nt_seqs, compress
     )
 
-    return log_output, cluster_csv, new_headers
+    return log_output, [], new_headers
 
 
 def do_genes(
@@ -1518,7 +1519,6 @@ def do_genes(
     out_nt_path: str,
     verbosity: int,
     compress: bool,
-    cluster_max_distance: int,
     table: int,
     cluster_data: Optional[ClusterData] = None,
 ) -> List[Tuple[List[str], List[str], List[str]]]:
@@ -1536,7 +1536,7 @@ def do_genes(
         printv(gene, verbosity, 2)
         result = do_gene(
             gene, input_aa, input_nt, head_to_seq,
-            out_aa_path, out_nt_path, compress, cluster_max_distance, table,
+            out_aa_path, out_nt_path, compress, table,
             cluster_data,
         )
         batch_result.append(result)
@@ -1697,7 +1697,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             seq_source_path,
             out_aa_path, out_nt_path,
             args.verbose, args.compress,
-            args.cluster_max_distance, args.table,
+            args.table,
             cluster_data,
         )
         for i in range(0, len(genes), per_batch)
@@ -1714,13 +1714,10 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             all_results.extend(batch)
 
     final_log: List[str] = []
-    final_cluster_csv: List[str] = []
     all_new_headers: Dict[str, List[str]] = {}  # gene -> [headers]
-    for gene_idx, (gene_log, gene_cluster, gene_new_headers) in enumerate(all_results):
+    for gene_idx, (gene_log, _, gene_new_headers) in enumerate(all_results):
         if gene_log:
             final_log.extend(gene_log)
-        if gene_cluster:
-            final_cluster_csv.extend(gene_cluster)
         if gene_new_headers:
             # Recover the gene name from the batched arguments
             gene_name = genes[gene_idx] if gene_idx < len(genes) else ""
@@ -1730,15 +1727,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     with open(motif_log, "w") as f:
         f.write("\n".join(final_log))
 
-    # Write cluster CSV (propagate resolve format for downstream compatibility)
+    # Copy the upstream cluster CSV through for downstream compatibility
     resolve_csv_out = path.join(output_folder, "resolve_clusters.csv")
-    if final_cluster_csv:
-        with open(resolve_csv_out, "w") as csv_fp:
-            csv_fp.write(
-                "gene,cluster_index,total_nodes_in_cluster,"
-                "cluster_coverage,nodes_in_cluster\n"
-            )
-            csv_fp.write("\n".join(final_cluster_csv))
+    if cluster_csv_path and path.exists(cluster_csv_path):
+        from shutil import copy2
+        copy2(cluster_csv_path, resolve_csv_out)
 
     # --- GFF pass-through and augmentation ---
     # Find the upstream resolve GFF
