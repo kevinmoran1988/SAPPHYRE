@@ -6,6 +6,27 @@ import bisect
 from sapphyre_tools import get_overlap
 
 
+# ---- Debug logging for MXE clustering ----
+_log_file = None
+
+
+def _dbg(msg, *args):
+    if _log_file is not None:
+        if args:
+            msg = msg % args
+        _log_file.write(msg + "\n")
+        _log_file.flush()
+
+
+def enable_cluster_debug():
+    """Open cluster_debug.log for writing. Called by genome_resolve when args.debug is set."""
+    global _log_file
+    if _log_file is None:
+        _log_file = open(
+            os.path.join(os.getcwd(), "cluster_debug.log"), "w",
+        )
+
+
 class ClusterRec:
     def __init__(
         self,
@@ -112,12 +133,16 @@ def _is_cassette_of_any(rec, cluster_members, median_ref_length=None):
     genomic position on the same parent contig, separated by at least
     one intron length. Both must be sub-gene sized (< 40% of reference).
     """
+    node_name = rec.header.split("|")[3].removeprefix("NODE_")
     if rec.genomic_start is None:
+        _dbg("  _is_cassette_of_any(%s): no genomic_start -> False", node_name)
         return False
 
     len_r = len(rec.seq_data_coords)
     # Cassette exons are exchangeable sub-gene pieces, not full modules.
     if median_ref_length is not None and len_r >= median_ref_length * 0.40:
+        _dbg("  _is_cassette_of_any(%s): len_r=%d >= %.0f (0.40*median) -> False",
+             node_name, len_r, median_ref_length * 0.40)
         return False
 
     for member in cluster_members:
@@ -134,7 +159,7 @@ def _is_cassette_of_any(rec, cluster_members, median_ref_length=None):
         if len_r == 0 or len_m == 0:
             continue
         # Must be similar size to be cassette exons.
-        if min(len_r, len_m) / max(len_r, len_m) < 0.50:
+        if min(len_r, len_m) / max(len_r, len_m) < 0.75:
             continue
         # The partner must also be sub-gene sized.
         if median_ref_length is not None and len_m >= median_ref_length * 0.40:
@@ -143,8 +168,13 @@ def _is_cassette_of_any(rec, cluster_members, median_ref_length=None):
         ov = len(rec.seq_data_coords & member.seq_data_coords)
         smaller = min(len_r, len_m)
         if (ov / smaller) >= _MIN_CASSETTE_OVERLAP:
+            m_name = member.header.split("|")[3].removeprefix("NODE_")
+            _dbg("  _is_cassette_of_any(%s): MATCH with %s (ov/smaller=%.3f) -> True",
+                 node_name, m_name, ov / smaller)
             return True
 
+    _dbg("  _is_cassette_of_any(%s): no match found among %d members -> False",
+         node_name, len(cluster_members))
     return False
 
 
@@ -179,7 +209,8 @@ def _find_cassette_groups(cluster_members, median_ref_length=None):
                 if len_i >= median_ref_length * 0.40 or len_j >= median_ref_length * 0.40:
                     continue
             # Cassette exons must be similar in size. A pseudogenic
-            # fragment should not pair with a full module.
+            # fragment below this threshold will be caught by the
+            # speedbump logic in cluster_ids instead.
             size_ratio = min(len_i, len_j) / max(len_i, len_j)
             if size_ratio < 0.75:
                 continue
@@ -214,6 +245,147 @@ def _find_cassette_groups(cluster_members, median_ref_length=None):
     return groups
 
 
+def _classify_cassette_groups(cassette_groups, shared_recs):
+    """Classify cassette groups as terminal (N/C) or internal.
+
+    A cassette group is terminal if no constitutive (shared) exon has
+    data columns beyond the group's MSA range in the relevant direction:
+      - N-terminal: no shared exon has columns *before* the group's
+        earliest column.
+      - C-terminal: no shared exon has columns *after* the group's
+        latest column.
+    Everything else is internal.
+
+    Terminal groups have all their members folded into the shared set
+    (they appear in every isoform row).  Internal groups are expanded
+    one-variant-per-row.
+
+    Args:
+        cassette_groups: List of groups from ``_find_cassette_groups``.
+            Each group is a list of ClusterRec objects.
+        shared_recs: List of ClusterRec objects that are NOT in any
+            cassette group (the constitutive exons).
+
+    Returns:
+        (terminal_groups, internal_groups) where each is a list of
+        groups (same structure as the input).
+    """
+    if not shared_recs:
+        # No constitutive context to judge against; treat all as internal.
+        return [], list(cassette_groups)
+
+    # Compute the overall shared MSA range.
+    shared_min = None
+    shared_max = None
+    for rec in shared_recs:
+        if not rec.seq_data_coords:
+            continue
+        rmin = min(rec.seq_data_coords)
+        rmax = max(rec.seq_data_coords)
+        if shared_min is None or rmin < shared_min:
+            shared_min = rmin
+        if shared_max is None or rmax > shared_max:
+            shared_max = rmax
+
+    if shared_min is None:
+        return [], list(cassette_groups)
+
+    terminal = []
+    internal = []
+    for grp in cassette_groups:
+        # Compute group MSA range.
+        grp_min = None
+        grp_max = None
+        for rec in grp:
+            if not rec.seq_data_coords:
+                continue
+            rmin = min(rec.seq_data_coords)
+            rmax = max(rec.seq_data_coords)
+            if grp_min is None or rmin < grp_min:
+                grp_min = rmin
+            if grp_max is None or rmax > grp_max:
+                grp_max = rmax
+
+        if grp_min is None:
+            internal.append(grp)
+            continue
+
+        is_n_terminal = grp_min <= shared_min
+        is_c_terminal = grp_max >= shared_max
+        if is_n_terminal or is_c_terminal:
+            terminal.append(grp)
+        else:
+            internal.append(grp)
+
+    return terminal, internal
+
+
+def _is_mxe_speedbump(rec, current_cluster, cluster_coords, median_ref_length):
+    """Return True if rec is a small pseudogenic MXE remnant that should be
+    stepped over rather than breaking the cluster.
+
+    A speedbump is a degraded fragment that:
+      - is sub-gene sized
+      - contributes no (or almost no) new MSA columns to the cluster
+      - sits at a distinct genomic locus on the same contig/strand as
+        at least one cluster member
+      - is smaller than half the median size of cluster members that
+        overlap it in MSA space (i.e., it's degraded relative to its
+        neighbors)
+
+    When detected, the caller should ``continue`` (skip the candidate)
+    instead of breaking the cluster.
+    """
+    if rec.genomic_start is None:
+        return False
+
+    len_r = len(rec.seq_data_coords)
+    if len_r == 0:
+        return True  # empty fragment, always skip
+
+    # Must be sub-gene sized.
+    if median_ref_length is not None and len_r >= median_ref_length * 0.40:
+        return False
+
+    # Must contribute almost nothing new to the cluster.
+    new_cols = rec.seq_data_coords - cluster_coords
+    if len(new_cols) > max(3, len_r * 0.10):
+        return False
+
+    # Find cluster members that overlap this candidate in MSA space.
+    overlapping_sizes = []
+    has_genomic_neighbor = False
+    for member in current_cluster:
+        ov = len(rec.seq_data_coords & member.seq_data_coords)
+        if ov == 0:
+            continue
+        overlapping_sizes.append(len(member.seq_data_coords))
+        # Check if at least one overlapping member is on the same
+        # contig/strand at a distinct genomic locus.
+        if (member.genomic_start is not None
+                and member.parent == rec.parent
+                and member.strand == rec.strand
+                and abs(member.genomic_start - rec.genomic_start) >= _MIN_INTRON_BP):
+            has_genomic_neighbor = True
+
+    if not has_genomic_neighbor:
+        return False
+
+    if not overlapping_sizes:
+        return False
+
+    # Must be smaller than the cassette recognition threshold relative
+    # to its neighbors. Anything at or above 0.75 of the median neighbor
+    # would be recognised as a functional cassette member by
+    # _is_cassette_of_any; anything below is a degraded remnant.
+    overlapping_sizes.sort()
+    median_neighbor = overlapping_sizes[len(overlapping_sizes) // 2]
+    if len_r >= median_neighbor * 0.75:
+        return False
+
+    return True
+
+
 def finalize_cluster(
     cluster_index,
     current_cluster,
@@ -228,6 +400,11 @@ def finalize_cluster(
     cluster_coords=None,
 ):
     """Finalize current cluster, computing coverage and pseudogene status."""
+    all_node_names = sorted(
+        {r.header.split("|")[3].removeprefix("NODE_") for r in current_cluster}
+    )
+    _dbg("finalize_cluster(index=%d, members=%d): %s",
+         cluster_index, len(current_cluster), "; ".join(all_node_names))
     if len(current_cluster) >= 2:
         # ---- Pseudogene detection ----
         # If any two members overlap or are separated by < _MIN_INTRON_BP in
@@ -309,7 +486,14 @@ def finalize_cluster(
             # Detect cassette exon groups within this cluster.
             cassette_groups = _find_cassette_groups(current_cluster, median_ref_length)
 
+            _dbg("  cassette_groups found: %d", len(cassette_groups))
+            for gi, grp in enumerate(cassette_groups):
+                grp_node_names = [r.header.split("|")[3].removeprefix("NODE_") for r in grp]
+                _dbg("    group %d (%d members): %s", gi, len(grp),
+                     "; ".join(sorted(grp_node_names)))
+
             if not cassette_groups:
+                _dbg("  no cassette groups -> emit single row with all %d nodes", len(nodes))
                 csv_list.append(
                     f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},"
                     f"{ambiguous_positions},{ambiguous_fraction},{'; '.join(nodes)},{pseudo_tag}"
@@ -324,33 +508,122 @@ def finalize_cluster(
                         )
 
                 shared_names = [n for n in nodes if n not in all_cassette_names]
+                _dbg("  shared (non-cassette) nodes (%d): %s",
+                     len(shared_names), "; ".join(shared_names))
 
-                iso_counter = 0
-                for grp in cassette_groups:
+                # Identify which recs are shared (constitutive).
+                shared_recs = [
+                    r for r in current_cluster
+                    if r.header.split("|")[3].removeprefix("NODE_")
+                    not in all_cassette_names
+                ]
+
+                # Classify each cassette group as terminal or internal.
+                terminal_groups, internal_groups = _classify_cassette_groups(
+                    cassette_groups, shared_recs,
+                )
+                _dbg("  terminal groups: %d, internal groups: %d",
+                     len(terminal_groups), len(internal_groups))
+
+                # Terminal cassette members are folded into every row
+                # (they don't create a combinatorial problem).
+                terminal_names = []
+                for grp in terminal_groups:
                     for rec in grp:
-                        variant_name = rec.header.split("|")[3].removeprefix("NODE_")
-                        iso_nodes = sorted(shared_names + [variant_name])
-
-                        if iso_counter == 0:
-                            iso_idx = str(cluster_index)
-                        else:
-                            iso_idx = f"{cluster_index}_{iso_counter}"
-
-                        csv_list.append(
-                            f"{gene},{iso_idx},{len(iso_nodes)},{cluster_coverage},"
-                            f"{ambiguous_positions},{ambiguous_fraction},"
-                            f"{'; '.join(iso_nodes)},{pseudo_tag}"
+                        terminal_names.append(
+                            rec.header.split("|")[3].removeprefix("NODE_")
                         )
-                        iso_counter += 1
+
+                # Base node set: constitutive + all terminal members.
+                base_names = shared_names + terminal_names
+                _dbg("  base_names (%d): %s", len(base_names), "; ".join(sorted(base_names)))
+
+                if not internal_groups:
+                    # Only terminal cassettes; emit one row.
+                    iso_nodes = sorted(base_names)
+                    _dbg("  no internal groups -> emit single row with %d nodes", len(iso_nodes))
+                    csv_list.append(
+                        f"{gene},{cluster_index},{len(iso_nodes)},"
+                        f"{cluster_coverage},"
+                        f"{ambiguous_positions},{ambiguous_fraction},"
+                        f"{'; '.join(iso_nodes)},{pseudo_tag}"
+                    )
+                else:
+                    # For each internal group, pick a representative
+                    # (first variant by genomic position).  This
+                    # representative fills the cassette slot in rows
+                    # that expand a *different* group.
+                    grp_names = []  # list of lists of variant names
+                    grp_reps = []   # one representative name per group
+                    for grp in internal_groups:
+                        sorted_grp = sorted(
+                            grp,
+                            key=lambda r: (
+                                r.genomic_start
+                                if r.genomic_start is not None
+                                else 0
+                            ),
+                        )
+                        names = [
+                            r.header.split("|")[3].removeprefix("NODE_")
+                            for r in sorted_grp
+                        ]
+                        grp_names.append(names)
+                        grp_reps.append(names[0])
+
+                    for gi, (names, rep) in enumerate(zip(grp_names, grp_reps)):
+                        _dbg("  internal group %d: %d variants, rep=%s", gi, len(names), rep)
+
+                    # Emit rows: for each internal group, one row per
+                    # variant.  Every other internal group contributes
+                    # its representative.  Track emitted node-sets to
+                    # avoid duplicate rows (can happen when a variant
+                    # is itself the representative for its group and
+                    # another group also expands to the same combo).
+                    iso_counter = 0
+                    emitted = set()
+                    for gi, names in enumerate(grp_names):
+                        # Collect representatives from other groups.
+                        other_reps = [
+                            grp_reps[j]
+                            for j in range(len(grp_names))
+                            if j != gi
+                        ]
+                        for variant_name in names:
+                            iso_nodes = sorted(
+                                base_names + other_reps + [variant_name]
+                            )
+                            row_key = tuple(iso_nodes)
+                            if row_key in emitted:
+                                continue
+                            emitted.add(row_key)
+
+                            if iso_counter == 0:
+                                iso_idx = str(cluster_index)
+                            else:
+                                iso_idx = f"{cluster_index}_{iso_counter}"
+
+                            csv_list.append(
+                                f"{gene},{iso_idx},{len(iso_nodes)},"
+                                f"{cluster_coverage},"
+                                f"{ambiguous_positions},"
+                                f"{ambiguous_fraction},"
+                                f"{'; '.join(iso_nodes)},{pseudo_tag}"
+                            )
+                            iso_counter += 1
+                    _dbg("  emitted %d isoform rows", iso_counter)
 
         return cluster_index + 1
 
     # len == 1
     only_rec = current_cluster[0]
+    only_name = only_rec.header.split("|")[3].removeprefix("NODE_")
     cluster_coverage = (
         len(only_rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
     )
     if cluster_coverage > req_seq_coverage:
+        _dbg("  singleton %s: coverage=%.4f > %.2f -> KEEP",
+             only_name, cluster_coverage, req_seq_coverage)
         clusters.append(
             (
                 {only_rec.node},
@@ -369,6 +642,8 @@ def finalize_cluster(
 
         return cluster_index + 1
 
+    _dbg("  singleton %s: coverage=%.4f <= %.2f -> KICKED",
+         only_name, cluster_coverage, req_seq_coverage)
     kicks.add(only_rec.node)
     return cluster_index
 
@@ -461,7 +736,11 @@ def cluster_ids(
         cluster_coords = None  # union of seq_data_coords for current cluster (maintained incrementally)
 
         for rec in strand_ids:
+            rec_name = rec.header.split("|")[3].removeprefix("NODE_")
             if current_cluster is None:
+                _dbg("[%s] START cluster with %s (MSA %d-%d, %d cols, gstart=%s)",
+                     gene, rec_name, rec.start, rec.end,
+                     len(rec.seq_data_coords), rec.genomic_start)
                 current_cluster = [rec]
                 current_indices = set(rec.ids)
                 current_direction = "reverse" if rec.strand == "-" else "forward"
@@ -471,6 +750,11 @@ def cluster_ids(
             passed = False
             passed_direction = None
             current_rec = current_cluster[-1]
+            curr_name = current_rec.header.split("|")[3].removeprefix("NODE_")
+
+            _dbg("[%s] candidate %s (MSA %d-%d, %d cols, gstart=%s) vs cluster(%d members, %d coords, last=%s)",
+                 gene, rec_name, rec.start, rec.end, len(rec.seq_data_coords),
+                 rec.genomic_start, len(current_cluster), len(cluster_coords), curr_name)
 
             # ---- Wall enforcement (hard break) ----
             # Only meaningful if both sides have genomic_start.
@@ -484,6 +768,7 @@ def cluster_ids(
                     rec.genomic_start,
                 )
             ):
+                _dbg("  -> WALL between %s and %s -> BREAK", curr_name, rec_name)
                 cluster_index = finalize_cluster(
                     cluster_index,
                     current_cluster,
@@ -648,6 +933,8 @@ def cluster_ids(
                 passed_direction = current_direction
 
             if passed:
+                _dbg("  => ACCEPTED %s into cluster (now %d members)",
+                     rec_name, len(current_cluster) + 1)
                 current_cluster.append(rec)
                 current_indices.update(rec.ids)
                 cluster_coords.update(rec.seq_data_coords)
@@ -655,6 +942,18 @@ def cluster_ids(
                 if passed_direction != "bi":
                     current_direction = passed_direction
             else:
+                # ---- MXE speedbump check ----
+                # Before breaking the cluster, check if the candidate is
+                # a small pseudogenic remnant of an MXE exon. If so, skip
+                # it silently rather than destroying the downstream cluster.
+                if _is_mxe_speedbump(rec, current_cluster, cluster_coords, median_ref_length):
+                    _dbg("  => SPEEDBUMP %s (%d cols) -- skipping degraded MXE remnant",
+                         rec_name, len(rec.seq_data_coords))
+                    continue
+                # ---- end speedbump check ----
+
+                _dbg("  => REJECTED %s -> BREAK cluster (%d members), start new",
+                     rec_name, len(current_cluster))
                 cluster_index = finalize_cluster(
                     cluster_index,
                     current_cluster,

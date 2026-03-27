@@ -3,6 +3,7 @@ from itertools import combinations
 from multiprocessing import Pool
 from os import listdir, makedirs, path
 from pathlib import Path
+import os
 import re
 from statistics import median
 
@@ -16,6 +17,7 @@ from sapphyre_tools import (
 )
 from ..utils.directional_cluster import (
     cluster_gene,
+    enable_cluster_debug,
     _MIN_CASSETTE_OVERLAP,
     _MIN_INTRON_BP,
 )
@@ -24,6 +26,17 @@ from ..utils.common import to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
+
+# ---- Debug logging for genome_resolve ----
+_log_file = None
+
+
+def _dbg(msg, *args):
+    if _log_file is not None:
+        if args:
+            msg = msg % args
+        _log_file.write(msg + "\n")
+        _log_file.flush()
 
 
 def check_covered_bad_regions(
@@ -169,7 +182,7 @@ def calculate_split(node_a, node_b, overlapping_coords, ref_consensus):
     return highest_scoring_pos
 
 
-def _is_cassette_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.8):
+def _is_cassette_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
     """Return True if two nodes are cassette exons (alt-splice variants).
 
     Cassette exons occupy the same MSA footprint (high reciprocal overlap
@@ -178,7 +191,8 @@ def _is_cassette_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.8):
 
     Both nodes must have comparable data content (within min_size_ratio of
     each other). A tiny fragment overlapping a much larger node is not a
-    legitimate isoform.
+    legitimate isoform -- it will have been skipped as a speedbump during
+    clustering.
     """
     name_a = node_a.header.split("|")[3].replace("NODE_", "")
     name_b = node_b.header.split("|")[3].replace("NODE_", "")
@@ -222,9 +236,17 @@ def log_resolved_consensus(
     gene, input_path, output_path, compress,
     resolve_region_overlap, resolve_consensus,
     resolve_maximum_depth, resolve_minimum_ambig,
-    node_to_gff_data,
+    node_to_gff_data, debug=False,
 ):
     """Resolve ambiguous regions using consensus over cluster members."""
+    global _log_file
+    if debug and _log_file is None:
+        _log_file = open(
+            os.path.join(os.getcwd(), "resolve_debug.log"), "a",
+        )
+    elif not debug:
+        _log_file = None
+
     log_output = []
     this_rescues = []
     trim_info = {}
@@ -281,6 +303,11 @@ def log_resolved_consensus(
         median(ref_lens), alignment_len, output_csv=True,
     )
     cluster_sets = [i[0] for i in clusters] if clusters else []
+
+    _dbg("[%s] cluster_gene returned %d clusters", gene, len(cluster_sets))
+    for ci, cs in enumerate(cluster_sets):
+        node_names = sorted(n.removeprefix("NODE_") for n in cs)
+        _dbg("  cluster %d: %d nodes: %s", ci, len(cs), "; ".join(node_names))
 
     for node in aa_nodes:
         node.start, node.end = find_index_pair(node.sequence, "-")
@@ -352,6 +379,9 @@ def log_resolved_consensus(
                     if not overlapping_coords:
                         continue
 
+                    prev_name = prev_node.header.split("|")[3].removeprefix("NODE_")
+                    node_name = node.header.split("|")[3].removeprefix("NODE_")
+
                     kmer = node.sequence[overlapping_coords[0]:overlapping_coords[1]]
                     prev_kmer = prev_node.sequence[overlapping_coords[0]:overlapping_coords[1]]
 
@@ -360,7 +390,39 @@ def log_resolved_consensus(
 
                     # Skip cassette exon pairs; their ambiguity is real isoform variation
                     if _is_cassette_pair(prev_node, node, node_to_gff_data):
+                        _dbg("[%s] cassette_pair SKIP: %s vs %s", gene, prev_name, node_name)
                         continue
+
+                    prev_data = len([c for c in prev_node.sequence if c != "-"])
+                    node_data = len([c for c in node.sequence if c != "-"])
+                    _dbg("[%s] RESOLVE: %s (%d cols, MSA %d-%d) vs %s (%d cols, MSA %d-%d) "
+                         "overlap=(%d-%d)",
+                         gene, prev_name, prev_data, prev_node.start, prev_node.end,
+                         node_name, node_data, node.start, node.end,
+                         overlapping_coords[0], overlapping_coords[1])
+
+                    # Log why _is_cassette_pair failed
+                    gff_prev = node_to_gff_data.get(prev_name)
+                    gff_node = node_to_gff_data.get(node_name)
+                    if gff_prev and gff_node:
+                        coords_a = {
+                            ix for ix, c in enumerate(prev_node.sequence[prev_node.start:prev_node.end], prev_node.start)
+                            if c != "-"
+                        }
+                        coords_b = {
+                            ix for ix, c in enumerate(node.sequence[node.start:node.end], node.start)
+                            if c != "-"
+                        }
+                        if coords_a and coords_b:
+                            sr = min(len(coords_a), len(coords_b)) / max(len(coords_a), len(coords_b))
+                            ov = len(coords_a & coords_b)
+                            smaller = min(len(coords_a), len(coords_b))
+                            ov_ratio = ov / smaller if smaller > 0 else 0
+                            _dbg("  cassette_pair FAILED: parent=%s/%s gdist=%d size_ratio=%.3f "
+                                 "ov/smaller=%.3f (need size>=0.8 and ov>=0.8)",
+                                 gff_prev[0], gff_node[0],
+                                 abs(gff_prev[1] - gff_node[1]),
+                                 sr, ov_ratio)
 
                     resolve_index = calculate_split(
                         prev_node, node, overlapping_coords, ref_consensus
@@ -378,6 +440,10 @@ def log_resolved_consensus(
                     for x in range(resolve_index, prev_node.end):
                         prev_positions.add(x)
 
+                    _dbg("  split_at=%d, trimming %s by %d cols, %s by %d cols",
+                         resolve_index, prev_name, len(prev_positions),
+                         node_name, len(node_positions))
+
                     log_output.append(f">{prev_node.header} vs {node.header}")
                     log_output.append(f"Split at {resolve_index}")
 
@@ -385,9 +451,14 @@ def log_resolved_consensus(
                     node.sequence = del_cols(node.sequence, node_positions)
 
                     for n, positions in [(prev_node, prev_positions), (node, node_positions)]:
-                        if len(n.sequence) - n.sequence.count("-") < 10:
+                        n_name = n.header.split("|")[3].removeprefix("NODE_")
+                        remaining = len(n.sequence) - n.sequence.count("-")
+                        if remaining < 10:
+                            _dbg("  KICKED %s: only %d AA remaining after resolve", n_name, remaining)
                             log_output.append(f"Kicking {n.header} due to < 10 AA after resolve")
                             kicked_headers.add(n.header)
+                        else:
+                            _dbg("  %s now has %d AA remaining", n_name, remaining)
 
                     prev_node.nt_sequence = del_cols(prev_node.nt_sequence, prev_positions, True)
                     node.nt_sequence = del_cols(node.nt_sequence, node_positions, True)
@@ -411,6 +482,15 @@ def log_resolved_consensus(
             break
 
     # Remove kicked nodes from cluster CSV data
+    if kicked_headers:
+        kicked_node_names = sorted(
+            h.split("|")[3].removeprefix("NODE_") for h in kicked_headers
+        )
+        _dbg("[%s] total kicked headers: %d: %s", gene, len(kicked_headers),
+             "; ".join(kicked_node_names))
+    else:
+        _dbg("[%s] no kicked headers", gene)
+
     if cluster_csv_data and kicked_headers:
         kicked_nodes = {
             h.split("|")[3].removeprefix("NODE_") for h in kicked_headers
@@ -421,7 +501,12 @@ def log_resolved_consensus(
             raw_nodes = [n.strip() for n in fields[6].split("; ") if n.strip()]
             surviving = [n for n in raw_nodes if n not in kicked_nodes]
             if not surviving:
+                _dbg("  CSV row %s: ALL nodes kicked, dropping row", fields[1])
                 continue
+            removed = [n for n in raw_nodes if n in kicked_nodes]
+            if removed:
+                _dbg("  CSV row %s: removed %s, kept %d/%d",
+                     fields[1], "; ".join(removed), len(surviving), len(raw_nodes))
             fields[2] = str(len(surviving))
             fields[6] = "; ".join(surviving)
             filtered_csv_data.append(",".join(fields))
@@ -536,12 +621,19 @@ def main(args, sub_dir):
 
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 
+    _debug = getattr(args, "debug", False)
+    if _debug:
+        # Truncate the log files at start of run
+        with open(os.path.join(os.getcwd(), "resolve_debug.log"), "w"):
+            pass
+        enable_cluster_debug()
+
     arguments = [
         (
             gene, input_folder, output_folder, compress,
             resolve_region_overlap, resolve_consensus,
             args.resolve_maximum_depth, args.resolve_minimum_ambig,
-            node_to_gff_data,
+            node_to_gff_data, _debug,
         )
         for gene in genes
     ]
