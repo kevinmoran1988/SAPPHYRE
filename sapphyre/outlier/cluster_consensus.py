@@ -32,13 +32,11 @@ def format_cluster_range(cluster):
 
 
 def _overlap_percent(coords_a, coords_b):
-    """Return the overlap fraction relative to the smaller span."""
+    """Return the overlap fraction relative to the smaller coordinate set."""
     overlap = coords_a.intersection(coords_b)
     if not overlap:
         return 0
-    span_a = max(coords_a) - min(coords_a)
-    span_b = max(coords_b) - min(coords_b)
-    return len(overlap) / (min(span_a, span_b) + 1)
+    return len(overlap) / min(len(coords_a), len(coords_b))
 
 
 def within_highest_coverage(gene, events, clusters, overlap_perc, within=0.1):
@@ -70,6 +68,16 @@ def within_highest_coverage(gene, events, clusters, overlap_perc, within=0.1):
             continue
         kept.append(cluster)
     return kept
+
+
+def _data_coords(consensus):
+    """Return the set of columns where a cluster has actual residue data."""
+    return set(consensus.keys())
+
+
+def _shared_data_cols(consensus_a, consensus_b):
+    """Return columns where both clusters have at least one residue."""
+    return set(consensus_a.keys()).intersection(consensus_b.keys())
 
 
 def _build_consensus(seq_data):
@@ -218,9 +226,11 @@ def do_gene(
                 cluster_consensi.pop(i)
 
         # Filter 3: Pairwise consensus comparison
-        # Skip pairs that are isoforms of the same cluster
+        # Compare only columns where both clusters have residue data.
+        # When clusters disagree enough to warrant a kick, remove the
+        # one with the worse reference match (ties broken by coverage).
+        # Skip pairs that are isoforms of the same cluster.
         cluster_percents = [cp for cp in cluster_percents if cp[0] in cluster_consensi]
-        cluster_percents.sort(key=lambda x: (x[1].start, x[1].end), reverse=True)
 
         if len(cluster_percents) > 1:
             kicked = True
@@ -242,34 +252,41 @@ def do_gene(
                     if not clusters_overlap:
                         continue
 
-                    span_a = max(coords_a) - min(coords_a) + 1
-                    span_b = max(coords_b) - min(coords_b) + 1
-                    overlap_pct = len(clusters_overlap) / min(span_a, span_b)
+                    overlap_pct = _overlap_percent(coords_a, coords_b)
                     if overlap_pct < cluster_overlap_requirement:
                         continue
 
-                    overlap_start = max(min(coords_a), min(coords_b))
-                    overlap_end = min(max(coords_a), max(coords_b))
+                    # Only compare columns where both clusters have data
+                    shared = _shared_data_cols(consensus_a, consensus_b)
+                    if not shared:
+                        continue
 
-                    checked = overlap_end - overlap_start + 1
                     matching = sum(
-                        1 for i in range(overlap_start, overlap_end + 1)
+                        1 for i in shared
                         if consensus_a[i].intersection(consensus_b[i])
                     )
 
-                    if matching / checked <= 0.9:
+                    match_ratio = matching / len(shared)
+                    if match_ratio < 0.95:
+                        # Kick the cluster with worse ref match; break
+                        # ties with coverage (lower coverage loses)
+                        if (cluster_a[2], cluster_a[1].coverage) < (cluster_b[2], cluster_b[1].coverage):
+                            loser, winner = cluster_a, cluster_b
+                        else:
+                            loser, winner = cluster_b, cluster_a
+
                         events.append({
                             "gene": gene,
                             "kind": "compare",
-                            "kicked_range": format_cluster_range(cluster_b[1]),
-                            "kicked_cov": cluster_b[1].coverage,
-                            "kicked_ref": cluster_b[2],
-                            "kicker_range": format_cluster_range(cluster_a[1]),
-                            "kicker_cov": cluster_a[1].coverage,
-                            "kicker_ref": cluster_a[2],
-                            "match_pct": matching / checked,
+                            "kicked_range": format_cluster_range(loser[1]),
+                            "kicked_cov": loser[1].coverage,
+                            "kicked_ref": loser[2],
+                            "kicker_range": format_cluster_range(winner[1]),
+                            "kicker_cov": winner[1].coverage,
+                            "kicker_ref": winner[2],
+                            "match_pct": match_ratio,
                         })
-                        cluster_consensi.pop(cluster_b[0])
+                        cluster_consensi.pop(loser[0])
                         kicked = True
                         break
 
