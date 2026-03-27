@@ -430,11 +430,7 @@ def log_resolved_consensus(
                     prev_positions = set()
                     node_positions = set()
 
-                    consecutive_match = True
                     for x in range(resolve_index - 1, node.start - 1, -1):
-                        if consecutive_match and node.sequence[x] == prev_node.sequence[x]:
-                            continue
-                        consecutive_match = False
                         node_positions.add(x)
 
                     for x in range(resolve_index, prev_node.end):
