@@ -984,11 +984,12 @@ def process_gene(
     gene = aa_file
     full_log: List[str] = []
     new_gff_lines: List[str] = []
+    recovered_exons: List[Tuple[str, str, str, str, float]] = []  # (gene, header, aa_seq, scaffold_region, score)
     total_gaps = 0
     total_hits = 0
 
     if gene not in gene_clusters:
-        return full_log, 0, 0, new_gff_lines
+        return full_log, 0, 0, new_gff_lines, recovered_exons
 
     clusters = gene_clusters[gene]
     gene_base = gene.split(".")[0]
@@ -1029,7 +1030,7 @@ def process_gene(
                 candidate_seqs.append((start, end, seq))
 
     if ref_count == 0 or not candidate_nodes:
-        return full_log, 0, 0, new_gff_lines
+        return full_log, 0, 0, new_gff_lines, recovered_exons
 
     # Build combined consensus
     combined_consensus: Dict[int, List[str]] = defaultdict(list)
@@ -1180,7 +1181,11 @@ def process_gene(
                     )
                     new_gff_lines.append(gff_line)
 
-    return full_log, total_gaps, total_hits, new_gff_lines
+                    header = f"dp_{gene_base}_{hit_id}"
+                    region_str = f"{scaf_a}:{hit_scaffold_start}-{hit_scaffold_end}({strand})"
+                    recovered_exons.append((gene, header, aa, region_str, sc))
+
+    return full_log, total_gaps, total_hits, new_gff_lines, recovered_exons
 
 
 # ============================================================================
@@ -1247,7 +1252,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     genes = [i for i in listdir(input_aa_path) if i.endswith(".fa") or ".fa." in i]
     printv(f"Found {len(genes)} AA files.", args.verbose)
 
-    table = getattr(args, "table", 1)
+    table = args.table
     score_threshold = SCORE_FLOOR_FRAC
     min_exon_aa = MIN_EXON_AA
 
@@ -1257,7 +1262,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     total_gaps = 0
     total_hits = 0
 
-    processes = max(getattr(args, "processes", 1), 1)
+    processes = args.processes
     gene_args = [
         (gene, input_aa_path, gene_clusters, gff_nodes, genome,
          table, score_threshold, min_exon_aa)
@@ -1270,17 +1275,20 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         with Pool(processes) as pool:
             results = pool.starmap(process_gene, gene_args)
 
-    for gi, (gene_log, gaps, hits, gff_lines) in enumerate(results):
+    all_recovered: List[Tuple[str, str, str, str, float]] = []
+
+    for gi, (gene_log, gaps, hits, gff_lines, recovered) in enumerate(results):
         if hits:
             printv(f"  {genes[gi]}: {hits} exon(s) recovered from {gaps} gap(s)", args.verbose)
         all_log.extend(gene_log)
         all_gff_lines.extend(gff_lines)
+        all_recovered.extend(recovered)
         total_gaps += gaps
         total_hits += hits
 
     # Copy AA and NT files through (exonfinder doesn't modify the MSAs,
     # it only adds GFF annotations for recovered exons)
-    compress = getattr(args, "compress", "")
+    compress = args.compress
     input_nt_path = str(input_folder / "nt")
 
     for aa_file in genes:
@@ -1295,10 +1303,18 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             dst_nt = path.join(out_nt_path, nt_file)
             copy2(src_nt, dst_nt)
 
-    # Write log
+    # Write debug log
     log_path = path.join(output_folder, "exonfinder.log")
     with open(log_path, "w") as f:
         f.write("\n".join(all_log))
+
+    # Write recovered exons summary
+    recovered_log_path = path.join(output_folder, "exonfinder_recovered.log")
+    with open(recovered_log_path, "w") as f:
+        f.write(f"# ExonFinder recovered exons: {len(all_recovered)}\n")
+        f.write(f"# Gene\tHeader\tScaffold_Region\tScore\tAA_Sequence\n")
+        for gene_name, header, aa_seq, region, score in all_recovered:
+            f.write(f"{gene_name}\t{header}\t{region}\t{score:.1f}\t{aa_seq}\n")
 
     # Copy cluster CSV through
     csv_out = path.join(output_folder, "resolve_clusters.csv")
@@ -1316,7 +1332,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             gff_lines_out.append("## exonfinder recovered hits")
             gff_lines_out.extend(all_gff_lines)
 
-        orthoset = getattr(args, "orthoset", "")
+        orthoset = args.orthoset
         if orthoset:
             out_gff_name = f"{orthoset}_exonfinder_coords.gff"
         else:
