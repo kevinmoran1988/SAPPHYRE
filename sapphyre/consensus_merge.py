@@ -23,7 +23,7 @@ IUPAC_COMBINATIONS = {
     "AG": "R", "CT": "Y", "CG": "S", "AT": "W", "GT": "K", "AC": "M",
     "CGT": "B", "AGT": "D", "ACT": "H", "ACG": "V", "ACGT": "N",
 }
-NT_FILTER_ORDER = ("A", "C", "G", "T", "N", "R", "Y")
+NT_FILTER_ORDER = ('A','C','G','T','R','Y','K','M','S','W','B','D','H','V','N')
 NT_ALLOWED = frozenset((*NT_FILTER_ORDER, "-"))
 
 
