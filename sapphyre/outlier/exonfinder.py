@@ -942,12 +942,18 @@ def load_parents_from_db(nt_db: RocksDB, verbose: int = 1) -> Dict[str, str]:
 
     batch_keys = recipe.split(",")
     printv(f"Loading parent scaffolds ({len(batch_keys)} batch(es))...", verbose)
+
+    keys = [f"parentbatch:{k}" for k in batch_keys]
+    batch_data = nt_db.batch_get(keys)
+
     scaffolds: Dict[str, str] = {}
-    for batch_key in batch_keys:
-        data = nt_db.get_bytes(f"parentbatch:{batch_key}")
+    for key in keys:
+        data = batch_data.get(key)
         if not data:
             continue
-        lines = data.decode().splitlines()
+        if isinstance(data, bytes):
+            data = data.decode()
+        lines = data.splitlines()
         for i in range(0, len(lines) - 1, 2):
             if not lines[i]:
                 continue
