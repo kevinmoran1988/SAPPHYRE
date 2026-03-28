@@ -567,7 +567,7 @@ def do_folder(input_folder, args):
     else:
         p_path = None
         for p_folder in [
-            "recovered", "internal", "excise", "clusters",
+            "recovered", "internal", "exonfinder", "excise", "clusters",
             "resolve", "hmmfilter", "blosum",
         ]:
             candidate = path.join(input_folder, "outlier", p_folder)
@@ -595,6 +595,7 @@ def do_folder(input_folder, args):
     expected_gff_path = path.join(input_folder, "coords", args.orthoset + "_coords.gff")
     if alternative_gene_finding_mode:
         for gff_candidate in [
+            path.join(input_folder, "outlier", "exonfinder", f"{args.orthoset}_exonfinder_coords.gff"),
             path.join(input_folder, "outlier", "resolve", f"{args.orthoset}_resolve_coords.gff"),
             path.join(input_folder, "outlier", "excise", f"{args.orthoset}_splice_coords.gff"),
         ]:
@@ -644,7 +645,9 @@ def do_folder(input_folder, args):
     # Load resolve cluster assignments
     resolve_clusters = defaultdict(list)
     if alternative_gene_finding_mode:
-        resolve_csv_path = path.join(input_folder, "outlier", "resolve", "resolve_clusters.csv")
+        resolve_csv_path = path.join(input_folder, "outlier", "exonfinder", "resolve_clusters.csv")
+        if not path.exists(resolve_csv_path):
+            resolve_csv_path = path.join(input_folder, "outlier", "resolve", "resolve_clusters.csv")
         if not path.exists(resolve_csv_path):
             resolve_csv_path = path.join(input_folder, "outlier", "excise", "resolve_clusters.csv")
         if path.exists(resolve_csv_path):
