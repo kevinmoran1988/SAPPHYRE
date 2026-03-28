@@ -7,21 +7,20 @@ handles introns and splice sites natively.
 """
 from __future__ import annotations
 
-import os
-import re
 from collections import defaultdict
-from math import ceil
 from multiprocessing import Pool
 from os import listdir, makedirs, path
 from pathlib import Path
-from shutil import copy2, rmtree
-from typing import Dict, List, NamedTuple, Optional, Set, Tuple
+from shutil import copy, rmtree
+from typing import Dict, List, NamedTuple, Set, Tuple
 
 from sapphyre_tools import bio_revcomp, find_index_pair
 from wrap_rocks import RocksDB
 
+from ..aligner import hmm_align
+from ..utils import column_cull
 from ..utils.common import is_genome_by_flag
-from ..utils.core import printv
+from ..utils.core import get_temp_dir, printv
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 
@@ -80,6 +79,12 @@ for _i, _a1 in enumerate(_BLOSUM62_AAS):
         BLOSUM62[(_a1, _a2)] = _BLOSUM62_HALF[_i][_j]
 BLOSUM62_DEFAULT = -4
 
+# Precomputed lookup: for each reference AA, the score against each query AA
+# _BLOSUM_BY_REF[ref_aa] = {query_aa: score, ...}
+_BLOSUM_BY_REF: Dict[str, Dict[str, int]] = {}
+for _r in _BLOSUM62_AAS:
+    _BLOSUM_BY_REF[_r] = {_q: BLOSUM62.get((_q, _r), BLOSUM62_DEFAULT) for _q in _BLOSUM62_AAS}
+
 DONOR_SCORES = {"GT": 2.0, "GC": 1.0, "AT": 0.5}
 ACCEPTOR_SCORES = {"AG": 2.0, "AC": 0.5}
 
@@ -100,6 +105,19 @@ _TR_START  = 0
 _TR_EXTEND = 1
 _TR_INTRON = 2
 _NEG_INF = float("-inf")
+
+# Ordinal-indexed amino acid lookup for fast array access in DP
+_AA_TO_IDX: Dict[str, int] = {aa: i for i, aa in enumerate(_BLOSUM62_AAS)}
+_NUM_AA = len(_BLOSUM62_AAS)
+
+# Dinucleotide donor/acceptor scores as lookup by 2-char string
+_DONOR_LOOKUP: Dict[str, float] = {"GT": 2.0, "GC": 1.0, "AT": 0.5}
+_ACCEPTOR_LOOKUP: Dict[str, float] = {"AG": 2.0, "AC": 0.5}
+
+# Codon-to-AA-index table: maps 3-char codon to _AA_TO_IDX index, or -1
+_CODON_TO_AA_IDX: Dict[str, int] = {}
+for _codon, _aa in CODON_TABLE.items():
+    _CODON_TO_AA_IDX[_codon] = _AA_TO_IDX.get(_aa, -1)
 
 
 # ============================================================================
@@ -162,15 +180,20 @@ def build_blosum_pssm(
             continue
 
         n = len(ref_aas)
-        col_dict: Dict[str, float] = {}
-        for q in _BLOSUM62_AAS:
-            total = 0.0
-            for r in ref_aas:
-                total += BLOSUM62.get((q, r), BLOSUM62_DEFAULT)
-            col_dict[q] = total / n
+        # Accumulate scores using precomputed per-ref lookup tables
+        accum = {q: 0.0 for q in _BLOSUM62_AAS}
+        for r in ref_aas:
+            ref_row = _BLOSUM_BY_REF.get(r)
+            if ref_row:
+                for q in _BLOSUM62_AAS:
+                    accum[q] += ref_row[q]
+            else:
+                for q in _BLOSUM62_AAS:
+                    accum[q] += BLOSUM62_DEFAULT
 
+        col_dict = {q: accum[q] / n for q in _BLOSUM62_AAS}
         pssm_scores.append(col_dict)
-        col_maxes.append(max(col_dict.values()) if col_dict else 0.0)
+        col_maxes.append(max(col_dict.values()))
 
     return pssm_scores, col_maxes
 
@@ -193,38 +216,62 @@ def _dp_align(
     if G < 6 or N < 1:
         return _NEG_INF, -1, -1, [], []
 
-    codon_aa = [""] * G
+    # Pre-translate codons to AA index (-1 = invalid/stop)
+    codon_idx = [-1] * G
+    _ctai = _CODON_TO_AA_IDX
     for j in range(G - 2):
-        codon_aa[j] = CODON_TABLE.get(genome[j:j + 3], "X")
+        codon_idx[j] = _ctai.get(genome[j:j + 3], -1)
 
-    donor_at: Dict[int, float] = {}
-    acceptor_at: Dict[int, float] = {}
+    # Convert PSSM dicts to flat arrays: pssm_arr[col][aa_idx] = score
+    # Unknown AAs get _NEG_INF
+    neg = _NEG_INF
+    pssm_arr: List[List[float]] = []
+    _aas = _BLOSUM62_AAS
+    _n_aa = _NUM_AA
+    for col_dict in pssm_scores:
+        row = [neg] * _n_aa
+        for k in range(_n_aa):
+            v = col_dict.get(_aas[k], neg)
+            if v is not neg:
+                row[k] = v
+        pssm_arr.append(row)
+
+    # Build donor/acceptor score arrays (0.0 = no site)
+    donor_arr = [0.0] * G
+    acceptor_arr = [0.0] * G
+    _dl = _DONOR_LOOKUP
+    _al = _ACCEPTOR_LOOKUP
     for j in range(G - 1):
         di = genome[j:j + 2]
-        if di in DONOR_SCORES:
-            donor_at[j] = DONOR_SCORES[di]
-        if di in ACCEPTOR_SCORES:
-            acceptor_at[j] = ACCEPTOR_SCORES[di]
+        d = _dl.get(di)
+        if d:
+            donor_arr[j] = d
+        a = _al.get(di)
+        if a:
+            acceptor_arr[j] = a
 
     all_scores: List[Dict[int, float]] = [{} for _ in range(N)]
     all_tb: List[Dict[int, Tuple[int, int]]] = [{} for _ in range(N)]
 
+    # Initialize first PSSM column
+    pssm_row0 = pssm_arr[0]
+    scores0 = all_scores[0]
+    tb0 = all_tb[0]
+    start_tuple = (-1, _TR_START)
     for j in range(G - 2):
-        aa = codon_aa[j]
-        if not aa or aa == "X":
+        ai = codon_idx[j]
+        if ai < 0:
             continue
-        ms = pssm_scores[0].get(aa, _NEG_INF)
-        if ms is _NEG_INF:
-            continue
+        ms = pssm_row0[ai]
         if ms > 0:
-            all_scores[0][j] = ms
-            all_tb[0][j] = (-1, _TR_START)
+            scores0[j] = ms
+            tb0[j] = start_tuple
 
-    best_score = _NEG_INF
+    best_score = neg
     best_i = -1
     best_j = -1
 
-    for j, sc in all_scores[0].items():
+    for j, sc in scores0.items():
         if sc > best_score:
             best_score = sc
             best_i = 0
@@ -232,46 +279,56 @@ def _dp_align(
 
     for i in range(1, N):
         prev_scores = all_scores[i - 1]
+        pssm_row = pssm_arr[i]
+
         if not prev_scores:
+            col_scores_i = all_scores[i]
+            col_tb_i = all_tb[i]
             for j in range(G - 2):
-                aa = codon_aa[j]
-                if not aa or aa == "X":
+                ai = codon_idx[j]
+                if ai < 0:
                     continue
-                ms = pssm_scores[i].get(aa, _NEG_INF)
-                if ms is not _NEG_INF and ms > 0:
-                    all_scores[i][j] = ms
-                    all_tb[i][j] = (-1, _TR_START)
+                ms = pssm_row[ai]
+                if ms > 0:
+                    col_scores_i[j] = ms
+                    col_tb_i[j] = start_tuple
                     if ms > best_score:
                         best_score = ms
                         best_i = i
                         best_j = j
             continue
 
+        # Build intron entry points from previous column's scored positions
         entry_points: List[Tuple[int, float]] = []
+        ep_append = entry_points.append
         for jp, prev_sc in prev_scores.items():
             donor_pos = jp + 3
-            if donor_pos in donor_at:
-                es = prev_sc + intron_open + donor_at[donor_pos]
-                entry_points.append((jp, es))
+            ds = donor_arr[donor_pos] if donor_pos < G else 0.0
+            if ds > 0.0:
+                ep_append((jp, prev_sc + intron_open + ds))
         entry_points.sort(key=lambda x: x[0])
 
         ep_idx = 0
-        running_best_sc = _NEG_INF
+        ep_len = len(entry_points)
+        running_best_sc = neg
         running_best_j = -1
 
         col_scores = all_scores[i]
         col_tb = all_tb[i]
 
+        # Local refs for speed
+        prev_get = prev_scores.get
+
         for j in range(G - 2):
-            aa = codon_aa[j]
-            if not aa or aa == "X":
+            ai = codon_idx[j]
+            if ai < 0:
                 continue
 
-            ms = pssm_scores[i].get(aa, _NEG_INF)
-            if ms is _NEG_INF:
+            ms = pssm_row[ai]
+            if ms == neg:
                 continue
 
-            sc_best = _NEG_INF
+            sc_best = neg
             src_best = -1
             tr_best = -1
 
@@ -280,35 +337,39 @@ def _dp_align(
                 src_best = -1
                 tr_best = _TR_START
 
+            # Codon extend from previous column
             prev_j = j - 3
-            if prev_j >= 0 and prev_j in prev_scores:
-                sc = prev_scores[prev_j] + ms
-                if sc > sc_best:
-                    sc_best = sc
-                    src_best = prev_j
-                    tr_best = _TR_EXTEND
+            if prev_j >= 0:
+                prev_sc = prev_get(prev_j)
+                if prev_sc is not None:
+                    sc = prev_sc + ms
+                    if sc > sc_best:
+                        sc_best = sc
+                        src_best = prev_j
+                        tr_best = _TR_EXTEND
 
+            # Intron jump via acceptor site
             if j >= 2:
-                acc_pos = j - 2
-                if acc_pos in acceptor_at:
+                acc_sc = acceptor_arr[j - 2]
+                if acc_sc > 0.0:
                     max_entry_jp = j - min_intron - 3
-                    while ep_idx < len(entry_points) and entry_points[ep_idx][0] <= max_entry_jp:
+                    while ep_idx < ep_len and entry_points[ep_idx][0] <= max_entry_jp:
                         ej, es = entry_points[ep_idx]
                         if es > running_best_sc:
                             running_best_sc = es
                             running_best_j = ej
                         ep_idx += 1
 
-                    if running_best_sc > _NEG_INF:
+                    if running_best_sc > neg:
                         intron_len = j - running_best_j - 3
                         if intron_len <= max_intron:
-                            sc = running_best_sc + acceptor_at[acc_pos] + ms
+                            sc = running_best_sc + acc_sc + ms
                             if sc > sc_best:
                                 sc_best = sc
                                 src_best = running_best_j
                                 tr_best = _TR_INTRON
 
-            if sc_best > _NEG_INF:
+            if sc_best > neg:
                 col_scores[j] = sc_best
                 col_tb[j] = (src_best, tr_best)
 
@@ -440,6 +501,11 @@ def _seed_regions(
     probe_starts.add(max(0, N // 2 - window_aa // 2))
     probe_starts.add(max(0, N - window_aa))
 
+    # Pre-translate all codons once for all 3 frames
+    codon_aa_all = [""] * G
+    for j in range(G - 2):
+        codon_aa_all[j] = CODON_TABLE.get(genome[j:j + 3], "")
+
     seeds: List[Tuple[float, int]] = []
 
     for probe_start in probe_starts:
@@ -453,11 +519,9 @@ def _seed_regions(
             for j in range(frame, G - probe_len * 3 + 1, 3):
                 score = 0.0
                 for ci in range(probe_len):
-                    nt_pos = j + ci * 3
-                    if nt_pos + 2 >= G:
-                        break
-                    aa = CODON_TABLE.get(genome[nt_pos:nt_pos + 3], "X")
-                    score += probe_pssm[ci].get(aa, 0.0)
+                    aa = codon_aa_all[j + ci * 3]
+                    if aa:
+                        score += probe_pssm[ci].get(aa, 0.0)
                 if score >= threshold:
                     center = j + (probe_len * 3) // 2
                     seeds.append((score, center))
@@ -953,19 +1017,52 @@ def load_parents_from_db(nt_db: RocksDB, verbose: int = 1) -> Dict[str, str]:
             continue
         if isinstance(data, bytes):
             data = data.decode()
-        lines = data.splitlines()
-        for i in range(0, len(lines) - 1, 2):
-            if not lines[i]:
-                continue
-            name = lines[i][1:]  # Strip leading '>'
-            scaffolds[name] = lines[i + 1]
+        # Parse FASTA without splitlines() — scan for newlines directly
+        pos = 0
+        dlen = len(data)
+        while pos < dlen:
+            # Find header line (starts with '>')
+            nl = data.find("\n", pos)
+            if nl < 0:
+                break
+            name = data[pos + 1:nl]  # Skip '>'
+            pos = nl + 1
+            # Find sequence line
+            nl2 = data.find("\n", pos)
+            if nl2 < 0:
+                scaffolds[name] = data[pos:]
+                break
+            scaffolds[name] = data[pos:nl2]
+            pos = nl2 + 1
     printv(f"Loaded {len(scaffolds)} parent scaffolds.", verbose)
     return scaffolds
 
 
 # ============================================================================
-# Per-gene gap processing
+# Per-gene gap processing (multiprocessing shared state)
 # ============================================================================
+
+_worker_genome: Dict[str, str] = {}
+_worker_gff_nodes: Dict[str, Tuple[str, int, int, str]] = {}
+_worker_gene_clusters: Dict[str, Dict[str, List[str]]] = {}
+
+
+def _init_worker(genome, gff_nodes, gene_clusters):
+    """Initialize per-worker shared data (called once per Pool worker)."""
+    global _worker_genome, _worker_gff_nodes, _worker_gene_clusters
+    _worker_genome = genome
+    _worker_gff_nodes = gff_nodes
+    _worker_gene_clusters = gene_clusters
+
+
+def _process_gene_worker(args_tuple):
+    """Pool-compatible wrapper that reads shared state from module globals."""
+    aa_file, aa_dir, table, score_threshold, min_exon_aa = args_tuple
+    return process_gene(
+        aa_file, aa_dir, _worker_gene_clusters, _worker_gff_nodes,
+        _worker_genome, table, score_threshold, min_exon_aa,
+    )
+
 
 def process_gene(
     aa_file: str,
@@ -976,15 +1073,15 @@ def process_gene(
     table: int,
     score_threshold: float,
     min_exon_aa: int,
-) -> Tuple[List[str], int, int, List[str]]:
+) -> Tuple[List[str], int, int, List[str], List[Tuple[str, str, str, str, str, float]]]:
     """Process a single gene for gap recovery.
 
-    Returns (log_lines, gaps_examined, hits_found, new_gff_lines).
+    Returns (log_lines, gaps_examined, hits_found, new_gff_lines, recovered_exons).
     """
     gene = aa_file
     full_log: List[str] = []
     new_gff_lines: List[str] = []
-    recovered_exons: List[Tuple[str, str, str, str, float]] = []  # (gene, header, aa_seq, scaffold_region, score)
+    recovered_exons: List[Tuple[str, str, str, str, str, float]] = []  # (gene, header, aa_seq, nt_seq, scaffold_region, score)
     total_gaps = 0
     total_hits = 0
 
@@ -1147,9 +1244,20 @@ def process_gene(
             full_log.extend(f"  {l}" for l in log_output)
 
             if exon_hits:
+                # Refine splice boundaries between adjacent exons
+                if len(exon_hits) > 1:
+                    pssm_for_refine, _ = build_blosum_pssm(this_consensus, ref_cols)
+                    exon_hits = refine_exon_boundaries(
+                        exon_hits, splice_region, pssm_for_refine,
+                    )
+
                 total_hits += len(exon_hits)
                 full_log.append(
                     f"  >>> FOUND {len(exon_hits)} exon(s)")
+
+                # Build header template from node_a
+                parts_a = node_a["header"].split("|")
+                # parts: gene|clan|genome|NODE_xxx|frame|count[|coords|strand]
 
                 for exon in exon_hits:
                     p_s, p_e, g_s, g_e, fr, sc, aa = exon
@@ -1163,11 +1271,25 @@ def process_gene(
                         hit_scaffold_start = region_start + (region_len - g_e)
                         hit_scaffold_end = region_start + (region_len - g_s) - 1
 
+                    # Extract NT sequence for the exon
+                    if strand == "+":
+                        nt_seq = scaffold_seq[hit_scaffold_start - 1:hit_scaffold_end]
+                    else:
+                        nt_seq = bio_revcomp(scaffold_seq[hit_scaffold_start - 1:hit_scaffold_end])
+
+                    # Build pipe-delimited header matching existing format
+                    frame_val = fr + 1 if strand == "+" else -(fr + 1)
+                    exon_header = (
+                        f"{parts_a[0]}|{parts_a[1]}|{parts_a[2]}|"
+                        f"NODE_DP{hit_id}|{frame_val}|1|"
+                        f"{hit_scaffold_start}-{hit_scaffold_end}|{strand}"
+                    )
+
                     attrs = (
                         f"ID=dp_hit_{gene_base}_{hit_id};"
                         f"Name=dp_{gene_base}_{hit_id};"
                         f"Parent={gene_base};"
-                        f"Note=dp_recovered,frame={fr+1},"
+                        f"Note=dp_recovered,frame={frame_val},"
                         f"pssm={p_s}-{p_e},"
                         f"score={sc:.1f},aa_len={len(aa)},"
                         f"between={node_a_name}+{node_b_name},"
@@ -1181,9 +1303,8 @@ def process_gene(
                     )
                     new_gff_lines.append(gff_line)
 
-                    header = f"dp_{gene_base}_{hit_id}"
                     region_str = f"{scaf_a}:{hit_scaffold_start}-{hit_scaffold_end}({strand})"
-                    recovered_exons.append((gene, header, aa, region_str, sc))
+                    recovered_exons.append((gene, exon_header, aa, nt_seq, region_str, sc))
 
     return full_log, total_gaps, total_hits, new_gff_lines, recovered_exons
 
@@ -1264,18 +1385,27 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     processes = args.processes
     gene_args = [
-        (gene, input_aa_path, gene_clusters, gff_nodes, genome,
-         table, score_threshold, min_exon_aa)
+        (gene, input_aa_path, table, score_threshold, min_exon_aa)
         for gene in genes
     ]
 
     if processes <= 1:
-        results = [process_gene(*ga) for ga in gene_args]
+        # Single process: call directly with shared data
+        _init_worker(genome, gff_nodes, gene_clusters)
+        results = [_process_gene_worker(ga) for ga in gene_args]
     else:
-        with Pool(processes) as pool:
-            results = pool.starmap(process_gene, gene_args)
+        # Multi process: share large dicts via initializer (not per-task pickle)
+        with Pool(
+            processes,
+            initializer=_init_worker,
+            initargs=(genome, gff_nodes, gene_clusters),
+        ) as pool:
+            results = pool.map(_process_gene_worker, gene_args)
 
-    all_recovered: List[Tuple[str, str, str, str, float]] = []
+    all_recovered: List[Tuple[str, str, str, str, str, float]] = []
+
+    # Group recovered exons by gene file
+    gene_to_recovered: Dict[str, List[Tuple[str, str, str, str, str, float]]] = defaultdict(list)
 
     for gi, (gene_log, gaps, hits, gff_lines, recovered) in enumerate(results):
         if hits:
@@ -1283,25 +1413,116 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         all_log.extend(gene_log)
         all_gff_lines.extend(gff_lines)
         all_recovered.extend(recovered)
+        for rec in recovered:
+            gene_to_recovered[rec[0]].append(rec)
         total_gaps += gaps
         total_hits += hits
 
-    # Copy AA and NT files through (exonfinder doesn't modify the MSAs,
-    # it only adds GFF annotations for recovered exons)
-    compress = args.compress
+    # Insert recovered seqs into MSAs and realign, or copy through
+    compress = getattr(args, "compress", "")
     input_nt_path = str(input_folder / "nt")
+    tmpdir = get_temp_dir()
 
     for aa_file in genes:
         src_aa = path.join(input_aa_path, aa_file)
         dst_aa = path.join(out_aa_path, aa_file)
-        copy2(src_aa, dst_aa)
 
-    if path.exists(input_nt_path):
-        nt_files = [f for f in listdir(input_nt_path) if ".fa" in f]
-        for nt_file in nt_files:
+        if aa_file not in gene_to_recovered:
+            copy(src_aa, dst_aa)
+            # Copy NT too
+            nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
             src_nt = path.join(input_nt_path, nt_file)
             dst_nt = path.join(out_nt_path, nt_file)
-            copy2(src_nt, dst_nt)
+            if path.exists(src_nt):
+                copy(src_nt, dst_nt)
+            continue
+
+        recovered = gene_to_recovered[aa_file]
+        printv(f"  Realigning {aa_file} with {len(recovered)} new seq(s)...", args.verbose)
+
+        # Read existing AA MSA, split refs (keep aligned) and candidates (strip gaps)
+        existing = list(parse_fasta(src_aa))
+        refs_aa = []
+        cands_aa = []
+        for header, seq in existing:
+            if isinstance(header, int):
+                header = str(header)
+            if header.endswith("."):
+                # Refs keep their original alignment for hmmalign --mapali
+                refs_aa.append((header, seq))
+            else:
+                cands_aa.append((header, seq.replace("-", "").replace(".", "")))
+
+        # Add new recovered AA seqs (already ungapped)
+        for _gene, exon_header, aa_seq, nt_seq, _region, _score in recovered:
+            cands_aa.append((exon_header, aa_seq))
+
+        # Realign with hmmalign --mapali (refs stay aligned, cands get aligned to them)
+        target_dict = {}
+        aligned = list(hmm_align.align(cands_aa, refs_aa, tmpdir, target_dict))
+
+        # Build ungapped NT lookup for column cull splice detection
+        nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
+        src_nt = path.join(input_nt_path, nt_file)
+        dst_nt = path.join(out_nt_path, nt_file)
+
+        cull_nt_seqs = {}
+        if path.exists(src_nt):
+            for header, seq in parse_fasta(src_nt):
+                if isinstance(header, int):
+                    header = str(header)
+                cull_nt_seqs[header] = seq.replace("-", "").replace(".", "")
+
+        # Add new NT seqs to the lookup
+        for _gene, exon_header, _aa_seq, nt_seq, _region, _score in recovered:
+            cull_nt_seqs[exon_header] = nt_seq
+
+        # Run column cull on the aligned output
+        culled_records, nt_cull_map, _gff_cull_map, _gff_intron_map, _exon_split_map = (
+            column_cull.cull_columns(
+                aligned,
+                nt_seqs=cull_nt_seqs,
+                debug=getattr(args, "debug", 0) or 0,
+            )
+        )
+
+        # Sort candidates by genomic start coordinate from header
+        # Header format: gene|clan|genome|NODE_xxx|frame|count|start-end|strand
+        def _gff_start(record):
+            header = record[0]
+            fields = header.split("|")
+            for f in fields:
+                if "-" in f and f.split("-")[0].isdigit():
+                    return int(f.split("-")[0])
+            return 0
+
+        refs_out = [(h, s) for h, s in culled_records if h.endswith(".")]
+        cands_out = [(h, s) for h, s in culled_records if not h.endswith(".")]
+        cands_out.sort(key=_gff_start)
+        culled_records = refs_out + cands_out
+
+        # Write culled AA
+        write_fasta(dst_aa, culled_records, compress)
+
+        # Write culled NT — apply codon drops from column_cull
+        if cull_nt_seqs:
+            nt_output = []
+            for header, _ in culled_records:
+                if header.endswith("."):
+                    continue
+                if header not in cull_nt_seqs:
+                    continue
+                nt_seq = cull_nt_seqs[header]
+                drops = nt_cull_map.get(header)
+                if drops:
+                    codons = [nt_seq[i:i + 3] for i in range(0, len(nt_seq), 3)]
+                    for idx in sorted(set(drops), reverse=True):
+                        if 0 <= idx < len(codons):
+                            codons.pop(idx)
+                    nt_seq = "".join(codons)
+                nt_output.append((header, nt_seq))
+            if nt_output:
+                write_fasta(dst_nt, nt_output, compress)
 
     # Write debug log
     log_path = path.join(output_folder, "exonfinder.log")
@@ -1312,14 +1533,14 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     recovered_log_path = path.join(output_folder, "exonfinder_recovered.log")
     with open(recovered_log_path, "w") as f:
         f.write(f"# ExonFinder recovered exons: {len(all_recovered)}\n")
-        f.write(f"# Gene\tHeader\tScaffold_Region\tScore\tAA_Sequence\n")
-        for gene_name, header, aa_seq, region, score in all_recovered:
-            f.write(f"{gene_name}\t{header}\t{region}\t{score:.1f}\t{aa_seq}\n")
+        f.write(f"# Gene\tHeader\tScaffold_Region\tScore\tAA_Sequence\tNT_Sequence\n")
+        for gene_name, header, aa_seq, nt_seq, region, score in all_recovered:
+            f.write(f"{gene_name}\t{header}\t{region}\t{score:.1f}\t{aa_seq}\t{nt_seq}\n")
 
     # Copy cluster CSV through
     csv_out = path.join(output_folder, "resolve_clusters.csv")
     if path.exists(cluster_csv_path):
-        copy2(cluster_csv_path, csv_out)
+        copy(cluster_csv_path, csv_out)
 
     # Write output GFF
     if resolve_gff_path and path.exists(resolve_gff_path):
