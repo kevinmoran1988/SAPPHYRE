@@ -4,6 +4,16 @@ import re
 # from sapphyre_tools import find_index_pair
 
 
+# ---------------------------------------------------------------------------
+# Splice-site dinucleotides used by _mask_retained_introns to detect intron
+# boundaries on the underlying nucleotide sequence.  Canonical GT-AG is the
+# most common; GC-AG is the minor spliceosomal variant.
+# ---------------------------------------------------------------------------
+_DONOR_DINUCS = {"GT", "GC"}
+_ACCEPTOR_DINUCS = {"AG"}
+_MIN_INTRON_NT = 30  # minimum intron length in nucleotides
+
+
 def _normalize_records(records):
     """Normalize records.
 
@@ -37,12 +47,72 @@ def _mask_columns(seq, columns):
     return "".join(seq_list)
 
 
+def _has_splice_sites(
+    nt_seq: str,
+    block_first_residue: int,
+    block_residue_count: int,
+    min_intron_nt: int = _MIN_INTRON_NT,
+) -> bool:
+    """Check whether an insertion block has canonical splice sites in the NT.
+
+    Given the candidate's full nucleotide sequence and the residue-space
+    coordinates of an insertion block (from the AA alignment), convert to
+    codon/nucleotide positions and look for a donor dinucleotide (GT or GC)
+    and an acceptor dinucleotide (AG) flanking the block.
+
+    Because introns can occur in any reading-frame phase, the splice sites
+    may not sit exactly on codon boundaries.  A phase-0 intron has its
+    donor at the start of the first codon and acceptor at the end of the
+    last codon.  A phase-1 or phase-2 intron has its splice sites offset
+    1 or 2 nucleotides into the terminal codons of the block.  In all
+    cases the intron length (in nucleotides) equals
+    ``block_residue_count * 3``, preserving the reading frame.
+
+    This function checks all three phases and returns True if any of them
+    yields canonical donor + acceptor signals.
+
+    Args:
+    ----
+        nt_seq: The candidate's full (ungapped) nucleotide sequence.
+        block_first_residue: 0-based residue index of the first residue in
+            the insertion block.
+        block_residue_count: Number of residues in the insertion block.
+        min_intron_nt: Minimum intron length in nucleotides.
+
+    Returns:
+    -------
+        True if canonical donor and acceptor dinucleotides flank the block
+        at any phase offset.
+    """
+    base_start = block_first_residue * 3
+    base_end = (block_first_residue + block_residue_count) * 3
+
+    intron_len = base_end - base_start
+    if intron_len < min_intron_nt:
+        return False
+
+    # Try all three phases.  A phase-1 or phase-2 intron has its splice
+    # sites offset 1 or 2 nt into the terminal codons of the block.
+    for phase in range(3):
+        d_start = base_start + phase
+        a_end = base_end + phase
+        if d_start + 1 >= len(nt_seq) or a_end > len(nt_seq):
+            continue
+        donor = nt_seq[d_start:d_start + 2].upper()
+        acceptor = nt_seq[a_end - 2:a_end].upper()
+        if donor in _DONOR_DINUCS and acceptor in _ACCEPTOR_DINUCS:
+            return True
+
+    return False
+
+
 def _mask_retained_introns(
     normalized: list[tuple[str, str]],
     ref_suffix: str = ".",
     min_intron_aa: int = 3,
     ref_gap_threshold: float = 0.95,
     max_bridge_residues: int = 8,
+    nt_seqs: dict[str, str] | None = None,
     debug: int = 0,
     log_dir: str | None = None,
 ) -> list[tuple[str, str]]:
@@ -51,9 +121,18 @@ def _mask_retained_introns(
     A retained intron appears as a contiguous block of residues in a candidate
     sequence at alignment positions where (nearly) all reference sequences are
     gapped.  Because the intron length is a multiple of 3 the reading frame is
-    preserved and diamond/hmmsearch reports it as part of the hit.  We identify
-    these blocks by requiring that the translated insertion contains at least one
-    stop codon ('*'), which is unlikely in a legitimate protein insertion.
+    preserved and diamond/hmmsearch reports it as part of the hit.
+
+    Detection uses a union of two criteria (either is sufficient):
+
+    1. **Stop codon**: the translated insertion block contains at least one
+       stop codon ('*'), which is unlikely in a legitimate protein insertion.
+    2. **Splice sites**: the nucleotide sequence flanking the insertion block
+       has canonical donor (GT/GC) and acceptor (AG) dinucleotides.  This
+       requires the caller to supply *nt_seqs*.
+
+    When *nt_seqs* is ``None`` or a candidate header is not found in it, the
+    function falls back to stop-codon-only detection (the original behaviour).
 
     Args:
     ----
@@ -65,6 +144,9 @@ def _mask_retained_introns(
             gapped at a position for it to count as a reference-gap column.
         max_bridge_residues (int): Maximum number of candidate residues between
             two ref-gap blocks for them to be merged into one.
+        nt_seqs (dict[str, str] | None): Optional mapping of candidate header
+            to ungapped nucleotide sequence.  When provided, splice-site
+            boundary detection is enabled for candidates present in the dict.
         debug (int): Debug level.
         log_dir (str | None): Directory for debug log output.
     Returns:
@@ -133,14 +215,35 @@ def _mask_retained_introns(
                     merged.append([bs, be])
             blocks = [tuple(b) for b in merged]
 
-        # Check each block for stop codons and minimum size.
+        # Check each block for intron evidence: stop codons and/or splice
+        # sites.  A block is masked if EITHER criterion is met (union).
         cols_to_mask = set()
+        candidate_nt = nt_seqs.get(header) if nt_seqs else None
         for bs, be in blocks:
             block_residues = seq[bs:be].replace("-", "")
             if len(block_residues) < min_intron_aa:
                 continue
-            if "*" not in block_residues:
+
+            has_stop = "*" in block_residues
+
+            # Splice-site check: map the block's alignment columns back
+            # to residue indices in the original (ungapped) sequence, then
+            # check flanking dinucleotides in the nucleotide sequence.
+            has_splice = False
+            if candidate_nt is not None:
+                # Residue index of the first non-gap character in this block.
+                block_first_residue = sum(
+                    1 for i in range(0, bs) if seq[i] != "-"
+                )
+                has_splice = _has_splice_sites(
+                    candidate_nt,
+                    block_first_residue,
+                    len(block_residues),
+                )
+
+            if not has_stop and not has_splice:
                 continue
+
             # A real retained intron should look like an insertion:
             # the candidate's residues should mostly sit at ref-gap
             # columns.  If most residues align against ref data the
@@ -154,8 +257,14 @@ def _mask_retained_introns(
             # This block looks like a retained intron. Mask it.
             cols_to_mask.update(range(bs, be))
             if debug >= 1:
+                reason = []
+                if has_stop:
+                    reason.append("stop")
+                if has_splice:
+                    reason.append("splice")
                 intron_log.append(
-                    (header, bs, be, len(block_residues), block_residues)
+                    (header, bs, be, len(block_residues), block_residues,
+                     "+".join(reason))
                 )
 
         if cols_to_mask:
@@ -174,10 +283,10 @@ def _mask_retained_introns(
         write_header = not path.exists(log_path)
         with open(log_path, "a") as f:
             if write_header:
-                f.write("header,block_start,block_end,residue_count,block_content\n")
-            for header, bs, be, rc, content in intron_log:
+                f.write("header,block_start,block_end,residue_count,block_content,reason\n")
+            for header, bs, be, rc, content, reason in intron_log:
                 safe_header = f'"{header}"' if "," in header else header
-                f.write(f"{safe_header},{bs},{be},{rc},{content}\n")
+                f.write(f"{safe_header},{bs},{be},{rc},{content},{reason}\n")
 
     return result, intron_columns
 
@@ -567,6 +676,7 @@ def cull_columns(
     edge_ref_data_fraction: float = 0.5,
     min_seq_len: int = 10,
     gap_cull_threshold: float = 1.0,
+    nt_seqs: dict[str, str] | None = None,
     debug: int = 0,
     log_dir: str | None = None,
 ):
@@ -584,6 +694,9 @@ def cull_columns(
         edge_ref_data_fraction (float): float value for edge ref data fraction.
         min_seq_len (int): int value for min seq len.
         gap_cull_threshold (float): Threshold used for gap cull threshold.
+        nt_seqs (dict[str, str] | None): Optional mapping of candidate header
+            to ungapped nucleotide sequence.  Enables splice-site-based intron
+            detection in addition to stop-codon detection.
         debug (int): Debug level.
         log_dir (str | None): Directory containing log.
     Returns:
@@ -604,14 +717,16 @@ def cull_columns(
     if any(len(seq) != aln_len for _, seq in normalized):
         raise SystemExit("ERROR: alignment records not the same length")
 
-    # Detect and mask retained same-frame introns (insertion blocks with stop
-    # codons relative to references).  This converts intron residues to gaps so
-    # the subsequent gap-cull step can remove the resulting empty columns.
-    # intron_masked_cols tracks per-header which original columns were masked so
-    # those can be fed into codon drop accounting for the NT file.
+    # Detect and mask retained same-frame introns.  Uses a union of
+    # stop-codon and splice-site criteria when nt_seqs is provided.
+    # This converts intron residues to gaps so the subsequent gap-cull
+    # step can remove the resulting empty columns.  intron_masked_cols
+    # tracks per-header which original columns were masked so those can
+    # be fed into codon drop accounting for the NT file.
     normalized, intron_masked_cols = _mask_retained_introns(
         normalized,
         ref_suffix=ref_suffix,
+        nt_seqs=nt_seqs,
         debug=debug,
         log_dir=log_dir,
     )

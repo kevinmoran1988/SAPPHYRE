@@ -263,8 +263,24 @@ class Aligner:
         )
         if column_cull_ran:
             pre_cull_candidates = {header for header, _ in output}
+
+            # Load candidate nucleotide sequences so that
+            # _mask_retained_introns can check for splice-site
+            # boundaries in addition to stop codons.
+            cull_nt_seqs = None
+            if self.is_genome:
+                nt_cull_src = nt_source_path.format(gene)
+                if not path.exists(nt_cull_src) and path.exists(nt_cull_src + ".gz"):
+                    nt_cull_src += ".gz"
+                if path.exists(nt_cull_src):
+                    cull_nt_seqs = {
+                        h: s for h, s in parse_fasta(nt_cull_src)
+                        if h in pre_cull_candidates
+                    }
+
             final_records, nt_cull_map, gff_cull_map, gff_intron_split_map, exon_split_map = column_cull.cull_columns(
                 references + output,
+                nt_seqs=cull_nt_seqs,
                 debug=self.debug,
                 log_dir=self.log_dir,
             )
