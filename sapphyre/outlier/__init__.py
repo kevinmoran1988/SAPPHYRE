@@ -5,6 +5,7 @@ from shutil import rmtree
 from . import (
     blosum,
     cluster_consensus,
+    exonfinder,
     genome_resolve,
     hmmfilter,
     internal,
@@ -68,6 +69,7 @@ def main(argsobj):
                     genome_resolve.main,
                 ),
                 "excise": ("resolve", motif.main),
+                "exonfinder": ("resolve", exonfinder.main),
                 "clusters": ("excise", cluster_consensus.main),
                 "assembly": ("blosum", reads_resolve.main),
                 "internal": ("resolve", internal.main),
@@ -147,11 +149,11 @@ def main(argsobj):
                         print(argsobj.formathelp())
                     from_folder = "resolve"
 
-                    printv("Recovering Missing Exons.", argsobj.verbose)
-                    if not motif.main(this_args, from_folder):
+                    printv("Recovering Missing Exons (ExonFinder).", argsobj.verbose)
+                    if not exonfinder.main(this_args, from_folder):
                         print()
                         print(argsobj.formathelp())
-                    from_folder = "excise"
+                    from_folder = "exonfinder"
             else:
                 printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
                 resolve_passed = reads_resolve.main(this_args, from_folder)

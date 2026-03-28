@@ -133,6 +133,7 @@ class GenomicProcessor:
         self.original_coords: dict = {}
         self.n_coords: dict = {}
         self.input_tags: dict = {}
+        self.parent_sequences: dict[str, str] = {}
         self.prepared_output = prepared_output
         self.minimum_sequence_length = minimum_sequence_length
         self.verbose = verbose
@@ -187,6 +188,14 @@ class GenomicProcessor:
                 this_mitochondria,
                 this_plasmid,
             )
+            if trimmed_header in self.parent_sequences:
+                raise ValueError(
+                    f"Duplicate scaffold name '{trimmed_header}' found in "
+                    f"{fa_file_path}. Cannot store parent sequences with "
+                    f"colliding names."
+                )
+            self.parent_sequences[trimmed_header] = parent_seq
+
             if len(parent_seq) < self.minimum_sequence_length:
                 continue
 
@@ -471,6 +480,27 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
 
         recipe_data = ",".join(recipe)
         nt_db.put("getall:batches", recipe_data)
+
+        # Store parent sequences as batched FASTA blobs for fast bulk loading
+        parent_batch: list[str] = []
+        parent_batch_index = 0
+        PARENT_BATCH_SIZE = 500_000
+        char_count = 0
+        for parent_name, parent_seq in processor.parent_sequences.items():
+            parent_batch.append(SEQUENCE_TEMPLATE.format(parent_name, parent_seq))
+            char_count += len(parent_seq)
+            if char_count >= PARENT_BATCH_SIZE:
+                parent_batch_index += 1
+                nt_db.put(f"parentbatch:{parent_batch_index}", "".join(parent_batch))
+                parent_batch.clear()
+                char_count = 0
+        if parent_batch:
+            parent_batch_index += 1
+            nt_db.put(f"parentbatch:{parent_batch_index}", "".join(parent_batch))
+        nt_db.put(
+            "getall:parentbatches",
+            ",".join(str(i) for i in range(1, parent_batch_index + 1)),
+        )
 
         original_coords = processor.original_coords
         n_coords = processor.n_coords
