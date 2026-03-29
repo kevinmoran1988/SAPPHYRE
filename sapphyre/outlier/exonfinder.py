@@ -7,6 +7,7 @@ handles introns and splice sites natively.
 """
 from __future__ import annotations
 
+import traceback
 from collections import defaultdict
 from multiprocessing import Pool
 from os import listdir, makedirs, path
@@ -1450,7 +1451,11 @@ def process_gene(
     gene_base = gene.split(".")[0]
 
     aa_path = path.join(aa_dir, aa_file)
-    entries = list(parse_fasta(aa_path))
+    try:
+        entries = list(parse_fasta(aa_path))
+    except (ValueError, OSError):
+        print(f"[exonfinder] Failed to parse fasta for gene '{aa_file}': {traceback.format_exc()}")
+        return full_log, 0, 0, new_gff_lines, recovered_exons
 
     ref_consensus: Dict[int, List[str]] = defaultdict(list)
     ref_count = 0
@@ -1471,7 +1476,11 @@ def process_gene(
         else:
             parts = header.split("|")
             if len(parts) > 4:
-                frame = int(parts[4])
+                try:
+                    frame = int(parts[4])
+                except (ValueError, IndexError):
+                    print(f"[exonfinder] Could not parse frame from header '{header}' in '{aa_file}': {traceback.format_exc()}")
+                    continue
                 start, end = find_index_pair(seq, "-")
                 node_field = _parse_node_field(header)
                 candidate_nodes.append({
@@ -1799,7 +1808,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         printv(f"  Realigning {aa_file} with {len(recovered)} new seq(s)...", args.verbose)
 
         # Read existing AA MSA, split refs (keep aligned) and candidates (strip gaps)
-        existing = list(parse_fasta(src_aa))
+        try:
+            existing = list(parse_fasta(src_aa))
+        except (ValueError, OSError):
+            print(f"[exonfinder] Failed to parse fasta '{src_aa}' for gene '{aa_file}': {traceback.format_exc()}")
+            continue
         refs_aa = []
         cands_aa = []
         for header, seq in existing:
@@ -1826,10 +1839,13 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
         cull_nt_seqs = {}
         if path.exists(src_nt):
-            for header, seq in parse_fasta(src_nt):
-                if isinstance(header, int):
-                    header = str(header)
-                cull_nt_seqs[header] = seq.replace("-", "").replace(".", "")
+            try:
+                for header, seq in parse_fasta(src_nt):
+                    if isinstance(header, int):
+                        header = str(header)
+                    cull_nt_seqs[header] = seq.replace("-", "").replace(".", "")
+            except (ValueError, OSError):
+                print(f"[exonfinder] Failed to parse NT fasta '{src_nt}' for gene '{aa_file}': {traceback.format_exc()}")
 
         # Add new NT seqs to the lookup
         for _gene, exon_header, _aa_seq, nt_seq, _region, _score in recovered:

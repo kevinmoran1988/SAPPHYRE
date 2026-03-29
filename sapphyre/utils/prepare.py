@@ -333,7 +333,7 @@ def looks_like_fastq(path: Path) -> bool:
             _l2 = fh.readline()
             l3 = fh.readline()
             _l4 = fh.readline()
-    except Exception:
+    except (OSError, UnicodeDecodeError):
         return False
 
     if not l1 or not l3:

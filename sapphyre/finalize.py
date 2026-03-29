@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+import traceback
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from math import ceil
@@ -452,6 +453,9 @@ def rename_taxon(
                 print("Warning RENAME: Nucleotide order doesn't match Amino Acid order")
             aa_components = aa_header.split("|")
             nt_components = nt_header.split("|")
+            if len(aa_components) < 3:
+                print(f"Warning: Malformed header in {gene}: {aa_header}. Skipping.")
+                continue
             taxa = aa_components[2]
 
             if generating_names:
@@ -603,20 +607,24 @@ def clean_gene(gene_config: GeneConfig):
         Any: Tuple containing computed output values.
     """
     printv(f"Doing: {gene_config.gene}", gene_config.verbose, 2)
-    if gene_config.keep_references:
-        aa_content = parse_fasta(str(gene_config.aa_file))
-        nt_content = parse_fasta(str(gene_config.nt_file))
-    else:
-        aa_content = [
-            pair
-            for pair in parse_fasta(str(gene_config.aa_file))
-            if not pair[0].endswith(".")
-        ]
-        nt_content = [
-            pair
-            for pair in parse_fasta(str(gene_config.nt_file))
-            if not pair[0].endswith(".")
-        ]
+    try:
+        if gene_config.keep_references:
+            aa_content = parse_fasta(str(gene_config.aa_file))
+            nt_content = parse_fasta(str(gene_config.nt_file))
+        else:
+            aa_content = [
+                pair
+                for pair in parse_fasta(str(gene_config.aa_file))
+                if not pair[0].endswith(".")
+            ]
+            nt_content = [
+                pair
+                for pair in parse_fasta(str(gene_config.nt_file))
+                if not pair[0].endswith(".")
+            ]
+    except (ValueError, OSError) as e:
+        print(f"Error parsing FASTA for gene {gene_config.gene}: {e}\n{traceback.format_exc()}")
+        return None
 
     if gene_config.stopcodon:
         aa_content, nt_content = stopcodon(aa_content, nt_content, gene_config.is_gfm)
@@ -841,8 +849,8 @@ def scrape_taxa(taxas):
                 continue
 
             result[taxa] = title.split(" genome")[0]
-        except:
-            pass
+        except Exception:
+            continue
 
         if taxa in result:
             continue
@@ -854,8 +862,8 @@ def scrape_taxa(taxas):
                 if anchor.get("href", "").startswith("/Taxonomy/Browser/wwwtax.cgi?"):
                     result[taxa] = anchor.contents[0]
                     break
-        except:
-            pass
+        except Exception:
+            continue
 
     return json.dumps(result)
 

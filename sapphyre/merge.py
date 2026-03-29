@@ -5,6 +5,7 @@ PyLint 9.61/10
 
 from __future__ import annotations
 
+import traceback
 from collections import Counter, defaultdict
 from multiprocessing.pool import Pool
 from os import makedirs, path, remove
@@ -96,7 +97,7 @@ def parse_fasta_file(
             if end_of_references is True:
                 candidates.append((header, sequence))
     except ValueError as e:
-        print(f"Fatal error in {path.basename(gene_path)}: {e}")
+        print(f"Fatal error in {path.basename(gene_path)}: {e}\n{traceback.format_exc()}")
 
     return references, candidates
 

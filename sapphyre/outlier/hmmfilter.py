@@ -1,3 +1,4 @@
+import traceback
 from collections import defaultdict
 from itertools import combinations
 from math import ceil
@@ -473,7 +474,11 @@ def process_batch(
         nt_in = path.join(batch_args.nt_input_path, input_gene)
         aa_in = path.join(batch_args.aa_input_path, input_gene.replace(".nt.", ".aa."))
 
-        aa_sequences = parse_fasta(aa_in)
+        try:
+            aa_sequences = list(parse_fasta(aa_in))
+        except (ValueError, OSError):
+            print(f"[hmmfilter] Failed to parse fasta for gene '{input_gene}': {traceback.format_exc()}")
+            continue
 
         aa_output = []
 
@@ -492,7 +497,11 @@ def process_batch(
             aa_count += 1
 
             start, end = find_index_pair(sequence, "-")
-            base = header.split("|")[3].replace("NODE_", "")
+            try:
+                base = header.split("|")[3].replace("NODE_", "")
+            except IndexError:
+                print(f"[hmmfilter] Could not parse header '{header}' in gene '{input_gene}': {traceback.format_exc()}")
+                continue
             score_key = "_".join(base.split("_")[0:2])
             nodes.append(
                 NODE(
@@ -533,9 +542,12 @@ def process_batch(
         )
 
         # Calculate the average amount of data characters in the reference sequences
-        ref_average_data_length = sum(ref_average_data_length) / len(
-            ref_average_data_length
-        )
+        if ref_average_data_length:
+            ref_average_data_length = sum(ref_average_data_length) / len(
+                ref_average_data_length
+            )
+        else:
+            ref_average_data_length = 0
 
         nodes.sort(key=lambda hit: hit.score, reverse=True)
         header_to_hits = defaultdict(list)
@@ -554,7 +566,7 @@ def process_batch(
                     else overlap_coords[1] - overlap_coords[0]
                 )
                 distance = (hit_b.end - hit_b.start) + 1
-                percentage_of_overlap = amount_of_overlap / distance
+                percentage_of_overlap = amount_of_overlap / distance if distance else 0
                 if percentage_of_overlap >= 0.8:
                     kicked_headers.add(hit_b.header)
                     if args.debug:

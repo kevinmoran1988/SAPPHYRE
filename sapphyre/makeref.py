@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import traceback
 from collections import Counter, defaultdict, namedtuple
 from itertools import combinations
 from math import ceil, floor as math_floor
@@ -294,16 +295,18 @@ class SequenceSet:
 def _run_aligner(method: str, input_path, output_path, threads: int = 1):
     """Run an external aligner via subprocess (with error checking)."""
     if method == "clustal":
-        subprocess.run(
+        result = subprocess.run(
             [
                 "clustalo", "-i", str(input_path), "-o", str(output_path),
                 f"--threads={threads}", "--force",
             ],
             check=True,
         )
+        if result.returncode != 0:
+            print(f"Warning: Alignment tool failed with code {result.returncode} for {input_path}")
     elif method == "mafft":
         with open(output_path, "w") as out_fh:
-            subprocess.run(
+            result = subprocess.run(
                 [
                     "mafft", "--quiet", "--anysymbol", "--legacygappenalty",
                     "--thread", str(threads), str(input_path),
@@ -311,6 +314,8 @@ def _run_aligner(method: str, input_path, output_path, threads: int = 1):
                 stdout=out_fh,
                 check=True,
             )
+            if result.returncode != 0:
+                print(f"Warning: Alignment tool failed with code {result.returncode} for {input_path}")
     else:
         raise ValueError(f"Unknown align method: {method}")
 
@@ -400,7 +405,7 @@ def cull(
 
 
 def delete_empty_columns(
-    references: list[AlignedRecord], verbose: bool = False
+    references: list[AlignedRecord], verbose: bool = False, gene_file: str = ""
 ) -> list[int]:
     """Remove all-gap columns from alignment, return kept positions.
 
@@ -419,7 +424,8 @@ def delete_empty_columns(
             ref.remake_indices()
         except IndexError:
             if verbose:
-                print(f"WARNING: Length mismatch for {ref.header}, dropping from alignment")
+                loc = f" in {gene_file}" if gene_file else ""
+                print(f"WARNING: Length mismatch{loc} for {ref.header}, dropping from alignment")
             bad_indices.add(idx)
 
     if bad_indices:
@@ -1173,11 +1179,13 @@ def make_diamonddb(seq_set: SequenceSet, processes: int) -> dict:
     with NamedTemporaryFile(mode="w") as fp:
         fp.write(diamond_data)
         fp.flush()
-        subprocess.run(
+        result = subprocess.run(
             ["diamond", "makedb", "--in", fp.name, "--db", str(db_file),
              "--threads", str(processes)],
             check=True,
         )
+        if result.returncode != 0:
+            print(f"Warning: diamond makedb failed with code {result.returncode} for {db_file}")
 
     return target_to_taxon
 

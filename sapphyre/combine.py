@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import traceback
 from collections import defaultdict
 from math import ceil
 from multiprocessing.pool import Pool
@@ -24,7 +25,11 @@ def delete_all_files(path: str) -> None:
     """
     fastas = [os.path.join(path, x) for x in os.listdir(path) if ".fa" in x]
     for fasta in fastas:
-        os.remove(fasta)
+        try:
+            os.remove(fasta)
+        except OSError as e:
+            print(f"Warning: Failed to remove {fasta}: {e}")
+            traceback.print_exc()
 
 
 def parse_gene(path):
@@ -44,6 +49,9 @@ def parse_gene(path):
     for header, sequence in parse_fasta(str(path), True):
         if header.endswith("."):
             fields = header.split("|")
+            if len(fields) < 3:
+                print(f"Warning: Malformed reference header in {path}: {header!r}")
+                continue
             if fields[2] not in already_grabbed_references:
                 taxon_to_target[fields[1]].append(fields[2])
                 already_grabbed_references.add(fields[2])

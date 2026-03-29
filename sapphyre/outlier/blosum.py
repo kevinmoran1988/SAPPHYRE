@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import traceback
 from collections import defaultdict
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
@@ -85,11 +86,11 @@ def split_sequences(gene_path: str) -> tuple:
             if end_of_references:
                 candidates.append(Record(header, sequence, start, end))
     except ValueError as e:
-        print(f"Error in file: {gene_path}, Problem with {header},\n{e}")
-        exit(1)
+        print(f"Error in {gene_path}, sequence {header}:\n{e}\n{traceback.format_exc()}")
+        return references, candidates, ref_check
     except TypeError as e:
-        print(f"Wrong IO type: {gene_path},\n{e}")
-        exit(1)
+        print(f"Wrong IO type in {gene_path}:\n{e}\n{traceback.format_exc()}")
+        return references, candidates, ref_check
     return references, candidates, ref_check
 
 
@@ -537,9 +538,13 @@ class Blosum:
             nt_output_path = path.join(self.nt_output_folder, nt_file.rstrip(".gz"))
 
             lines = []
-            for header, sequence in parse_fasta(nt_input_path):
-                lines.append(">" + header)
-                lines.append(sequence)
+            try:
+                for header, sequence in parse_fasta(nt_input_path):
+                    lines.append(">" + header)
+                    lines.append(sequence)
+            except (ValueError, OSError):
+                print(f"[blosum] Failed to parse NT fasta '{nt_input_path}' for gene '{filename}': {traceback.format_exc()}")
+                return logs, cluster_out
 
             non_empty_lines = remove_excluded_sequences(lines, to_be_excluded)
             write_two_line_fasta(nt_output_path, non_empty_lines, self.compress)
@@ -714,9 +719,12 @@ def do_folder(folder, args, is_genome, gene_source):
         if aa_output_dir.exists():
             for gene_file in aa_output_dir.iterdir():
                 if gene_file.suffix in ALLOWED_EXTENSIONS or ".fa" in gene_file.name:
-                    for header, _ in parse_fasta(str(gene_file)):
-                        if not header.endswith("."):
-                            surviving_nodes.add(header.split("|")[3].replace("NODE_", ""))
+                    try:
+                        for header, _ in parse_fasta(str(gene_file)):
+                            if not header.endswith("."):
+                                surviving_nodes.add(header.split("|")[3].replace("NODE_", ""))
+                    except (ValueError, OSError):
+                        print(f"[blosum] Failed to parse fasta '{gene_file}': {traceback.format_exc()}")
         _write_filtered_gff(source_gff, output_path, surviving_nodes)
 
     printv(f"Done! Took {time_keeper.differential():.2f} seconds", args.verbose)

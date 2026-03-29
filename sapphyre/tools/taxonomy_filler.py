@@ -123,7 +123,7 @@ def scrape(organisms, verbose):
                 continue
 
             this_values[organism] = this_out
-        except:
+        except Exception:
             continue
 
     return this_values

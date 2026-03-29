@@ -510,7 +510,7 @@ def node_sort_key(node) -> tuple[int, str]:
         return (node, "")
     try:
         return (int(str(node).split("_")[0]), str(node))
-    except Exception:
+    except (ValueError, TypeError):
         return (0, str(node))
 
 
@@ -565,7 +565,7 @@ def get_primary_node_int(hit: Hit) -> int:
     node_str = node_str.split("_")[0]
     try:
         return int(node_str)
-    except Exception:
+    except (ValueError, TypeError):
         return 0
 
 
@@ -1706,7 +1706,7 @@ def get_raw_nodes(hit: Hit) -> list[int]:
     else:
         try:
             nodes.append(int(str(hit.node).split("_")[0]))
-        except Exception:
+        except (ValueError, TypeError):
             pass
     for child in hit.raw_children or []:
         nodes.append(child)

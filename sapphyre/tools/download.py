@@ -35,9 +35,9 @@ def download_parallel_srr(arguments):
             print(p.stdout.read().decode())
         except UnicodeDecodeError:
             print(
-                "ErrUnicode decoding error, UTF-8 charset does not contain the bytecode for gotten character",
+                f"Unicode decoding error reading output for {srr_acession}. Skipping.",
             )
-            sys.exit(1)
+            return
 
 
 def download_parallel_wgs(arguments):

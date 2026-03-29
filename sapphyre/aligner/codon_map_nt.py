@@ -1,3 +1,4 @@
+import traceback
 from os import path
 
 from ..utils.core import printv
@@ -160,7 +161,7 @@ def align_nt(
     try:
         seqs, order = _read_and_convert_fasta_files(gene, aa_file, nt_file, verbose)
     except FileNotFoundError as exc:
-        printv(f"ERROR CAUGHT in {gene}: file not found: {exc}", verbose, 0)
+        printv(f"ERROR CAUGHT in {gene}: file not found: {exc}\n{traceback.format_exc()}", verbose, 0)
         return False
 
     if seqs is None:
@@ -179,7 +180,7 @@ def align_nt(
         )
     except ValueError as exc:
         # pn2codon now raises ValueError with a formatted error block.
-        printv(str(exc), verbose, 0)
+        printv(f"ERROR in {gene}: {exc}\n{traceback.format_exc()}", verbose, 0)
         return False
 
     records = _parse_aligned_result(aligned_result)

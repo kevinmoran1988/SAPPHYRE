@@ -779,7 +779,7 @@ def global_main(args):
                 for header, _seq in parse_fasta(gene_path):
                     try:
                         all_tax_ids.add(header.split("|")[2])
-                    except Exception:
+                    except (ValueError, IndexError):
                         continue
 
     # Global blast db cache (shared)

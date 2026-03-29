@@ -2,6 +2,7 @@ from collections import defaultdict
 from itertools import combinations
 from os import path, remove, sep, system
 import shutil
+import traceback
 from tempfile import NamedTemporaryFile
 
 from msgspec import Struct
@@ -191,7 +192,12 @@ def top_reference_realign(
         print("ERROR: Could not find gene path for", gene)
         return gene, []
 
-    source = list(parse_fasta(gene_path, True))
+    try:
+        source = list(parse_fasta(gene_path, True))
+    except Exception as e:
+        print(f"Warning: Failed to parse fasta for {gene}: {e}")
+        traceback.print_exc()
+        return gene, []
     top_chosen = []
     ref_to_seq = defaultdict(list)
     special_logic_for = {
@@ -569,7 +575,11 @@ def empty_file(db, nt_db, input_folder, move_dir):
             to.insert(2, move_dir)
 
         to = sep.join(to)
-        shutil.move(input_folder, to)
+        try:
+            shutil.move(input_folder, to)
+        except OSError as e:
+            print(f"Warning: Failed to move {input_folder} to {to}: {e}")
+            traceback.print_exc()
 
     return True
 

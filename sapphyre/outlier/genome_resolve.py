@@ -1,3 +1,4 @@
+import traceback
 from collections import defaultdict
 from itertools import combinations
 from multiprocessing import Pool
@@ -260,7 +261,11 @@ def log_resolved_consensus(
     x_positions = defaultdict(set)
     bp_count = lambda x: len(x) - x.count("-")
 
-    raw_aa = list(parse_fasta(str(aa_in)))
+    try:
+        raw_aa = list(parse_fasta(str(aa_in)))
+    except (ValueError, OSError):
+        print(f"[genome_resolve] Failed to parse AA fasta for gene '{gene}': {traceback.format_exc()}")
+        return ([], False, gene, False, None, 0, [], [], {}, set())
 
     ref_lens = []
     aa_nodes = []
@@ -276,18 +281,27 @@ def log_resolved_consensus(
             ref_lens.append(bp_count(seq))
             continue
 
+        try:
+            frame = int(header.split("|")[4])
+        except (ValueError, IndexError):
+            print(f"[genome_resolve] Could not parse frame from header '{header}' in gene '{gene}': {traceback.format_exc()}")
+            continue
         aa_nodes.append(NODE(
-            header, int(header.split("|")[4]),
+            header, frame,
             seq, None, *find_index_pair(seq, "-"), [],
         ))
 
     ref_avg_len = sum(ref_lens) / len(ref_lens)
     kicked_headers = set()
 
-    raw_sequences = {
-        header: del_cols(seq, x_positions[header], True)
-        for header, seq in parse_fasta(str(nt_in))
-    }
+    try:
+        raw_sequences = {
+            header: del_cols(seq, x_positions[header], True)
+            for header, seq in parse_fasta(str(nt_in))
+        }
+    except (ValueError, OSError):
+        print(f"[genome_resolve] Failed to parse NT fasta for gene '{gene}': {traceback.format_exc()}")
+        return ([], False, gene, False, None, 0, [], [], {}, set())
     for node in aa_nodes:
         node.nt_sequence = raw_sequences[node.header]
 

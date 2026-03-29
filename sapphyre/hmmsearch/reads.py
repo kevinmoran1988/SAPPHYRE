@@ -1,5 +1,6 @@
 from time import time
 from isal import igzip
+import traceback
 import uuid
 import subprocess
 from collections import defaultdict
@@ -466,9 +467,11 @@ class Hmmsearch:
         if queries is None:
             with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:
                 hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
-                subprocess.run(
+                result = subprocess.run(
                     hmmb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                 )
+                if result.returncode != 0:
+                    print(f"Warning: hmmbuild failed with code {result.returncode} for {gene}")
                 # system(f"hmmbuild '{hmm_temp_file.name}' '{aln_file}' > /dev/null")
 
                 if self.debug > 2:
@@ -501,7 +504,9 @@ class Hmmsearch:
                             hmm_temp_file.name,
                             aligned_files.name,
                         ]
-                        subprocess.run(hmms, stdout=subprocess.DEVNULL)
+                        result = subprocess.run(hmms, stdout=subprocess.DEVNULL)
+                        if result.returncode != 0:
+                            print(f"Warning: hmmsearch failed with code {result.returncode} for {gene}")
                         # system(
                         # f"hmmsearch --nobias --domtblout {this_hmm_output} --domT 20.0 {hmm_temp_file.name} {aligned_files.name} > /dev/null",
                         # )

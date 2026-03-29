@@ -1,3 +1,4 @@
+import traceback
 from collections import defaultdict
 from multiprocessing import Process, Queue, connection as mp_connection
 from multiprocessing.pool import Pool
@@ -97,7 +98,7 @@ def _pool_align_gene(gene):
     try:
         return _pool_aligner.align(gene, assigned_threads=1)
     except Exception as e:
-        print(f"Error aligning {gene}: {e}")
+        print(f"Error aligning {gene}: {e}\n{traceback.format_exc()}")
         return False
 
 
@@ -786,8 +787,7 @@ def run_alignment_wrapper(aligner_instance, gene, threads, queue):
         result = aligner_instance.align(gene, assigned_threads=threads)
         queue.put(result)
     except Exception as e:
-        # Depending on how you handle errors, you might want to log this or put False
-        print(f"Error aligning {gene}: {e}")
+        print(f"Error aligning {gene}: {e}\n{traceback.format_exc()}")
         queue.put(False)
 
 

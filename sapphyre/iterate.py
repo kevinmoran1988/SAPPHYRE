@@ -5,6 +5,7 @@ import json
 import os
 import argparse
 import re
+import traceback
 from shutil import rmtree
 import shutil
 from tempfile import NamedTemporaryFile
@@ -426,7 +427,11 @@ def iterate(folder, args):
 
     for gene in os.listdir(orthoset_raw_path):
         gene_path = os.path.join(orthoset_raw_path, gene)
-        shutil.copy(gene_path, os.path.join(new_orthoset_input, gene))
+        try:
+            shutil.copy(gene_path, os.path.join(new_orthoset_input, gene))
+        except OSError as e:
+            print(f"Warning: Failed to copy {gene}: {e}")
+            traceback.print_exc()
 
     SMALL_GROUP_THRESHOLD = 10
 
@@ -487,7 +492,7 @@ def iterate(folder, args):
                                     existing_organism_names.add(
                                         re.sub(r"_\d+$", "", organism_name)
                                     )
-                            except Exception:
+                            except (ValueError, KeyError):
                                 pass
 
         prefix = base_gene if write_mode == "a" else f"iteration{this_index}_{group}"
@@ -609,18 +614,42 @@ def iterate(folder, args):
         if not item.startswith("iteration"):
             if item == "rocksdb":
                 hits_folder = os.path.join(item_path, "hits")
-                shutil.copytree(
-                    hits_folder, os.path.join(new_folder, "rocksdb", "hits")
-                )
-                rmtree(hits_folder)
+                try:
+                    shutil.copytree(
+                        hits_folder, os.path.join(new_folder, "rocksdb", "hits")
+                    )
+                except OSError as e:
+                    print(f"Warning: Failed to copytree {hits_folder}: {e}")
+                    traceback.print_exc()
+                try:
+                    rmtree(hits_folder)
+                except OSError as e:
+                    print(f"Warning: Failed to rmtree {hits_folder}: {e}")
+                    traceback.print_exc()
                 # Only copy hits
                 continue
             if os.path.isfile(item_path):
-                shutil.copy(item_path, new_path)
-                os.remove(item_path)
+                try:
+                    shutil.copy(item_path, new_path)
+                except OSError as e:
+                    print(f"Warning: Failed to copy {item_path}: {e}")
+                    traceback.print_exc()
+                try:
+                    os.remove(item_path)
+                except OSError as e:
+                    print(f"Warning: Failed to remove {item_path}: {e}")
+                    traceback.print_exc()
             else:
-                shutil.copytree(item_path, new_path)
-                rmtree(item_path)
+                try:
+                    shutil.copytree(item_path, new_path)
+                except OSError as e:
+                    print(f"Warning: Failed to copytree {item_path}: {e}")
+                    traceback.print_exc()
+                try:
+                    rmtree(item_path)
+                except OSError as e:
+                    print(f"Warning: Failed to rmtree {item_path}: {e}")
+                    traceback.print_exc()
 
     return True
 

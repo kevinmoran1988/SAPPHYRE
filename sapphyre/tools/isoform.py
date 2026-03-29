@@ -104,7 +104,7 @@ def worker(
 
             write_fasta(raw_fa_file.name, out_sequences + sequences)
             if align_method == "clustal":
-                subprocess.run(
+                result = subprocess.run(
                     [
                         "clustalo",
                         "-i",
@@ -115,8 +115,10 @@ def worker(
                         "--force",
                     ]
                 )
+                if result.returncode != 0:
+                    print(f"Warning: Subprocess failed with code {result.returncode}")
             elif align_method == "mafft":
-                subprocess.run(
+                result = subprocess.run(
                     [
                         "mafft",
                         "--thread",
@@ -128,6 +130,8 @@ def worker(
                     ],
                     stdout=aln_file,
                 )
+                if result.returncode != 0:
+                    print(f"Warning: Subprocess failed with code {result.returncode}")
             aligned_sequences = [
                 (short_to_full[header[:128]], sequence)
                 for header, sequence in parse_fasta(aln_file.name, True)
@@ -194,7 +198,7 @@ def worker(
             short_to_full[header[:128]] = header
         write_fasta(raw_fa_file.name, out_sequences)
         if align_method == "clustal":
-            subprocess.run(
+            result = subprocess.run(
                 [
                     "clustalo",
                     "-i",
@@ -205,11 +209,15 @@ def worker(
                     "--force",
                 ]
             )
+            if result.returncode != 0:
+                print(f"Warning: Subprocess failed with code {result.returncode}")
         else:
-            subprocess.run(
+            result = subprocess.run(
                 ["mafft", "--thread", "1", "--quiet", "--anysymbol", raw_fa_file.name],
                 stdout=aln_file,
             )
+            if result.returncode != 0:
+                print(f"Warning: Subprocess failed with code {result.returncode}")
         out = []
         for header, sequence in parse_fasta(aln_file.name, True):
             out.append((short_to_full[header[:128]], sequence))

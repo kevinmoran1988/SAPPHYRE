@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import os
+import traceback
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import makedirs, path
@@ -105,15 +106,19 @@ def parse_fasta_file(fasta_path):
     candidates = []
     end_of_references = False
 
-    for header, sequence in parse_fasta(fasta_path):
-        if end_of_references:
+    try:
+        for header, sequence in parse_fasta(fasta_path):
+            if end_of_references:
+                candidates.append((header, sequence))
+                continue
+            if header[-1] == ".":
+                references.append((header, sequence))
+                continue
             candidates.append((header, sequence))
-            continue
-        if header[-1] == ".":
-            references.append((header, sequence))
-            continue
-        candidates.append((header, sequence))
-        end_of_references = True
+            end_of_references = True
+    except (ValueError, OSError) as e:
+        print(f"Error parsing FASTA {fasta_path}: {e}\n{traceback.format_exc()}")
+        return [], []
 
     return references, candidates
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import traceback
 from collections import Counter, defaultdict
 from csv import reader as csv_reader
 from itertools import combinations
@@ -318,28 +319,52 @@ class ConsensusMerge:
 
         aa_out = []
         aa_candidates = []
-        for header, seq in parse_fasta(aa_gene_path):
-            if header.endswith("."):
-                aa_out.append((header, seq))
-            else:
-                fields = header.split("|")
-                aa_candidates.append(
-                    Node(header, fields[3], seq, int(fields[5]), *find_index_pair(seq, "-"))
-                )
+        try:
+            for header, seq in parse_fasta(aa_gene_path):
+                if header.endswith("."):
+                    aa_out.append((header, seq))
+                else:
+                    fields = header.split("|")
+                    if len(fields) < 6:
+                        print(f"Warning: Malformed header in {raw_gene}: {header}. Skipping sequence.")
+                        continue
+                    try:
+                        count = int(fields[5])
+                    except (ValueError, IndexError):
+                        print(f"Warning: Bad header format in {raw_gene}, sequence {header}. Defaulting count to 1.")
+                        count = 1
+                    aa_candidates.append(
+                        Node(header, fields[3], seq, count, *find_index_pair(seq, "-"))
+                    )
+        except (ValueError, OSError) as e:
+            print(f"Error parsing AA FASTA for {raw_gene} ({aa_gene_path}): {e}\n{traceback.format_exc()}")
+            return raw_gene, [], [], [], set()
 
         nt_out = []
         candidates = []
         move_log = []
         cluster_coords = []
         merged_aa_nodes = set()
-        for header, seq in parse_fasta(nt_gene_path):
-            if header.endswith("."):
-                nt_out.append((header, seq))
-            else:
-                fields = header.split("|")
-                candidates.append(
-                    Node(header, fields[3], seq, int(fields[5]), *find_index_pair(seq, "-"))
-                )
+        try:
+            for header, seq in parse_fasta(nt_gene_path):
+                if header.endswith("."):
+                    nt_out.append((header, seq))
+                else:
+                    fields = header.split("|")
+                    if len(fields) < 6:
+                        print(f"Warning: Malformed header in {raw_gene}: {header}. Skipping sequence.")
+                        continue
+                    try:
+                        count = int(fields[5])
+                    except (ValueError, IndexError):
+                        print(f"Warning: Bad header format in {raw_gene}, sequence {header}. Defaulting count to 1.")
+                        count = 1
+                    candidates.append(
+                        Node(header, fields[3], seq, count, *find_index_pair(seq, "-"))
+                    )
+        except (ValueError, OSError) as e:
+            print(f"Error parsing NT FASTA for {raw_gene} ({nt_gene_path}): {e}\n{traceback.format_exc()}")
+            return raw_gene, [], [], [], set()
 
         this_cluster_csv = []
         if not self.is_gfm:
@@ -517,7 +542,13 @@ class ConsensusMerge:
 
                     unexpected = next((nt for nt in column_counts if nt not in NT_ALLOWED), None)
                     if unexpected is not None:
-                        raise KeyError(unexpected)
+                        seq_headers = [n.header for n in group]
+                        raise ValueError(
+                            f"Unexpected nucleotide '{unexpected}' in NT consensus merge.\n"
+                            f"  Gene: {raw_gene} ({nt_gene})\n"
+                            f"  Sequences in group:\n"
+                            + "\n".join(f"    {h}" for h in seq_headers)
+                        )
 
                     filtered_keys = []
                     filtered_total = 0
@@ -718,7 +749,7 @@ def do_folder(input_folder, args):
                 if alternative_gene_finding_mode:
                     try:
                         cov = float(as_fields[3])
-                    except Exception:
+                    except (ValueError, TypeError, IndexError):
                         cov = 0.0
                     if cov < args.cluster_min_coverage:
                         continue

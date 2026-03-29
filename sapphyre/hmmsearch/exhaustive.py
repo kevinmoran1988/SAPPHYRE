@@ -2,6 +2,7 @@
 
 from time import time
 import math
+import traceback
 import uuid
 import subprocess
 from functools import lru_cache
@@ -39,15 +40,21 @@ def _build_all_nodes_aa(out_path, seq_source):
         with NamedTemporaryFile(
             dir=get_temp_dir(), prefix="hmmsearch_nodes_", suffix=".aa"
         ) as aa_tmp:
-            subprocess.run(["fastatranslate", nt_tmp.name], stdout=aa_tmp)
+            result = subprocess.run(["fastatranslate", nt_tmp.name], stdout=aa_tmp)
+            if result.returncode != 0:
+                print(f"Warning: fastatranslate failed with code {result.returncode} for {nt_tmp.name}")
             aa_tmp.flush()
             with open(out_path, "wb") as out_fp:
                 for header, seq in parse_fasta(aa_tmp.name, True):
                     frame = 1
                     if "rev" in header:
                         frame = -frame
-                    node = int(header.split(" ", 1)[0])
-                    frame = int(header[header.find("slate(") + 6]) * frame
+                    try:
+                        node = int(header.split(" ", 1)[0])
+                        frame = int(header[header.find("slate(") + 6]) * frame
+                    except (ValueError, IndexError):
+                        print(f"Warning: Could not parse node/frame from header: {header!r}, skipping entry")
+                        continue
                     out_fp.write(f">{node}|{frame}\n{seq}\n".encode())
 
 
@@ -165,7 +172,7 @@ def add_new_result(
         node, frame = query.split("|")
         id = int(node)
         frame = int(frame)
-    except Exception:
+    except (ValueError, TypeError):
         return
 
     query_sequence = nt_sequences(query)
@@ -297,9 +304,11 @@ class Hmmsearch:
 
             with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:
                 hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
-                subprocess.run(
+                result = subprocess.run(
                     hmmb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                 )
+                if result.returncode != 0:
+                    print(f"Warning: hmmbuild failed with code {result.returncode} for {gene}")
 
                 if self.debug > 2:
                     this_hmm_in = path.join(self.hmm_output_folder, f"{gene}_input.fa")
@@ -319,7 +328,9 @@ class Hmmsearch:
                         hmm_temp_file.name,
                         aligned_input_path,
                     ]
-                    subprocess.run(hmms, stdout=subprocess.DEVNULL)
+                    result = subprocess.run(hmms, stdout=subprocess.DEVNULL)
+                    if result.returncode != 0:
+                        print(f"Warning: hmmsearch failed with code {result.returncode} for {gene}")
 
         if self.debug > 2:
             return "", [], [], []

@@ -16,6 +16,7 @@ Features:
 """
 
 import re
+import traceback
 from collections import Counter, defaultdict
 from glob import glob
 from math import ceil, floor
@@ -203,7 +204,7 @@ def parse_cluster_csv(cluster_csv_path: str) -> ClusterData:
             node_tokens = [token.strip() for token in nodes_field.split(';')]
             gene_clusters[gene][cluster_idx] = node_tokens
 
-    except Exception as e:
+    except (OSError, ValueError, IndexError) as e:
         printv(f"Warning: Could not parse cluster CSV {cluster_csv_path}: {e}", 1)
         return ClusterData(gene_clusters={})
 
@@ -1438,23 +1439,31 @@ def do_gene(
     raw_nt = []
     ref_count = 0
 
-    for header, seq in parse_fasta(path.join(input_aa, gene)):
-        raw_aa.append((header, seq))
-        if header.endswith("."):
-            ref_count += 1
-            start, end = find_index_pair(seq, "-")
-            ref_starts.append(start)
-            ref_ends.append(end)
-            for i, bp in enumerate(seq):
-                if start <= i <= end:
-                    ref_consensus[i].append(bp)
-                else:
-                    ref_consensus[i].append("-")
-            continue
+    try:
+        for header, seq in parse_fasta(path.join(input_aa, gene)):
+            raw_aa.append((header, seq))
+            if header.endswith("."):
+                ref_count += 1
+                start, end = find_index_pair(seq, "-")
+                ref_starts.append(start)
+                ref_ends.append(end)
+                for i, bp in enumerate(seq):
+                    if start <= i <= end:
+                        ref_consensus[i].append(bp)
+                    else:
+                        ref_consensus[i].append("-")
+                continue
 
-        frame = int(header.split("|")[4])
-        start, end = find_index_pair(seq, "-")
-        aa_nodes.append(NODE(header=header, frame=frame, sequence=seq, start=start, end=end))
+            try:
+                frame = int(header.split("|")[4])
+            except (ValueError, IndexError):
+                print(f"Warning: Cannot parse frame from header in {gene}: {header}. Skipping sequence.")
+                continue
+            start, end = find_index_pair(seq, "-")
+            aa_nodes.append(NODE(header=header, frame=frame, sequence=seq, start=start, end=end))
+    except (ValueError, OSError) as e:
+        print(f"Error parsing FASTA for gene {gene}: {e}\n{traceback.format_exc()}")
+        return None
 
     if not aa_nodes:
         return [], [], []
@@ -1463,9 +1472,13 @@ def do_gene(
     ref_median_end = ceil(median(ref_ends))
 
     nt_sequences = {}
-    for header, seq in parse_fasta(path.join(input_nt, gene.replace(".aa.", ".nt."))):
-        nt_sequences[header] = seq
-        raw_nt.append((header, seq))
+    try:
+        for header, seq in parse_fasta(path.join(input_nt, gene.replace(".aa.", ".nt."))):
+            nt_sequences[header] = seq
+            raw_nt.append((header, seq))
+    except (ValueError, OSError) as e:
+        print(f"Error parsing FASTA for gene {gene}: {e}\n{traceback.format_exc()}")
+        return None
 
     for node in aa_nodes:
         node.nt_sequence = nt_sequences[node.header]
@@ -1531,7 +1544,13 @@ def do_genes(
         List of (log_lines, cluster_csv_lines, new_headers) per gene.
     """
     batch_result = []
-    head_to_seq = {int(head): seq for head, seq in parse_fasta(seq_source)}
+    head_to_seq = {}
+    for head, seq in parse_fasta(seq_source):
+        try:
+            head_to_seq[int(head)] = seq
+        except (ValueError, TypeError):
+            print(f"Warning: Non-integer FASTA header '{head}' in {seq_source}. Skipping.")
+            continue
     for gene in genes:
         printv(gene, verbosity, 2)
         result = do_gene(
