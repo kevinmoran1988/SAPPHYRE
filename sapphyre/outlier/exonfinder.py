@@ -101,9 +101,10 @@ REF_COVERAGE_THRESH = 0.7
 REF_GAP_THRESH      = 0.7
 MIN_CONSEC_CHAR     = 5
 
-_TR_START  = 0
-_TR_EXTEND = 1
-_TR_INTRON = 2
+_TR_START        = 0
+_TR_EXTEND       = 1
+_TR_INTRON       = 2
+_TR_SPLICE_START = 3   # acceptor-anchored start (exon begins at splice site)
 _NEG_INF = float("-inf")
 
 # Ordinal-indexed amino acid lookup for fast array access in DP
@@ -258,14 +259,36 @@ def _dp_align(
     scores0 = all_scores[0]
     tb0 = all_tb[0]
     start_tuple = (-1, _TR_START)
+    splice_start_tuple = (-1, _TR_SPLICE_START)
     for j in range(G - 2):
         ai = codon_idx[j]
         if ai < 0:
             continue
         ms = pssm_row0[ai]
+        if ms == neg:
+            continue
+
+        sc_best = neg
+        tr_tuple = start_tuple
+
+        # Free start: require positive match score
         if ms > 0:
-            scores0[j] = ms
-            tb0[j] = start_tuple
+            sc_best = ms
+            tr_tuple = start_tuple
+
+        # Splice-anchored start: allow starting at acceptor sites even
+        # when the match score is negative
+        if j >= 2:
+            acc_sc = acceptor_arr[j - 2]
+            if acc_sc > 0.0:
+                sc_splice = acc_sc + ms
+                if sc_splice > sc_best:
+                    sc_best = sc_splice
+                    tr_tuple = splice_start_tuple
+
+        if sc_best > neg:
+            scores0[j] = sc_best
+            tb0[j] = tr_tuple
 
     best_score = neg
     best_i = -1
@@ -289,11 +312,29 @@ def _dp_align(
                 if ai < 0:
                     continue
                 ms = pssm_row[ai]
+                if ms == neg:
+                    continue
+
+                sc_here = neg
+                tr_here = start_tuple
+
                 if ms > 0:
-                    col_scores_i[j] = ms
-                    col_tb_i[j] = start_tuple
-                    if ms > best_score:
-                        best_score = ms
+                    sc_here = ms
+                    tr_here = start_tuple
+
+                if j >= 2:
+                    acc_sc = acceptor_arr[j - 2]
+                    if acc_sc > 0.0:
+                        sc_splice = acc_sc + ms
+                        if sc_splice > sc_here:
+                            sc_here = sc_splice
+                            tr_here = splice_start_tuple
+
+                if sc_here > neg:
+                    col_scores_i[j] = sc_here
+                    col_tb_i[j] = tr_here
+                    if sc_here > best_score:
+                        best_score = sc_here
                         best_i = i
                         best_j = j
             continue
@@ -332,10 +373,21 @@ def _dp_align(
             src_best = -1
             tr_best = -1
 
+            # -- Free start (semi-global) --
             if ms > 0:
                 sc_best = ms
                 src_best = -1
                 tr_best = _TR_START
+
+            # -- Splice-anchored start --
+            if j >= 2:
+                acc_sc = acceptor_arr[j - 2]
+                if acc_sc > 0.0:
+                    sc_splice = acc_sc + ms
+                    if sc_splice > sc_best:
+                        sc_best = sc_splice
+                        src_best = -1
+                        tr_best = _TR_SPLICE_START
 
             # Codon extend from previous column
             prev_j = j - 3
@@ -414,6 +466,85 @@ def _traceback(
     return path_list
 
 
+def _find_runner_ups(
+    all_scores: List[Dict[int, float]],
+    all_tb: List[Dict[int, Tuple[int, int]]],
+    genome: str,
+    pssm_scores: List[Dict[str, float]],
+    col_maxes: List[float],
+    best_exons: List[ExonHit],
+    min_exon_aa: int,
+    score_threshold: float,
+    n_runners: int = 2,
+) -> List[Tuple[float, float, List[ExonHit]]]:
+    """Find the next N best non-substring DP alignment candidates.
+
+    Returns a list of (total_score, score_frac, exon_list) tuples for
+    each runner-up, where the genomic span does not fall entirely within
+    any already-accepted candidate's genomic span.
+    """
+    if not all_scores:
+        return []
+
+    # Collect genomic intervals already taken by the best chain
+    taken_intervals = [
+        (e.genome_start, e.genome_end) for e in best_exons
+    ]
+
+    N = len(all_scores)
+
+    # Gather all scored endpoints: (score, pssm_col, genome_pos)
+    endpoints = []
+    for i in range(N):
+        for j, sc in all_scores[i].items():
+            endpoints.append((sc, i, j))
+    endpoints.sort(key=lambda x: -x[0])
+
+    runners: List[Tuple[float, float, List[ExonHit]]] = []
+
+    for _, ei, ej in endpoints:
+        if len(runners) >= n_runners:
+            break
+
+        path_list = _traceback(ei, ej, all_tb)
+        exons = _extract_exons(path_list, genome, pssm_scores, min_exon_aa)
+        if not exons:
+            continue
+
+        # Check that this candidate is NOT a substring of any accepted chain.
+        # A candidate is a substring if every one of its exon genomic spans
+        # is entirely contained within some taken interval.
+        all_intervals = list(taken_intervals)
+        for _, _, rexons in runners:
+            all_intervals.extend(
+                (e.genome_start, e.genome_end) for e in rexons
+            )
+
+        is_substring = True
+        for exon in exons:
+            contained = False
+            for ts, te in all_intervals:
+                if exon.genome_start >= ts and exon.genome_end <= te:
+                    contained = True
+                    break
+            if not contained:
+                is_substring = False
+                break
+
+        if is_substring:
+            continue
+
+        total_score = sum(e.score for e in exons)
+        total_max = sum(
+            sum(col_maxes[e.pssm_start:e.pssm_end]) for e in exons
+        )
+        score_frac = total_score / total_max if total_max > 0 else 0
+
+        runners.append((total_score, score_frac, exons))
+
+    return runners
+
+
 def _extract_exons(
     path_list: List[Tuple[int, int, int]],
     genome: str,
@@ -452,7 +583,7 @@ def _extract_exons(
         aa = translate_codon(genome[gpos:gpos + 3])
         ms = pssm_scores[col_i].get(aa, 0.0)
 
-        if tr_type in (_TR_INTRON, _TR_START):
+        if tr_type in (_TR_INTRON, _TR_START, _TR_SPLICE_START):
             if exon_cols:
                 _flush_exon()
             exon_cols = [col_i]
@@ -476,6 +607,164 @@ def _extract_exons(
         _flush_exon()
 
     return exons
+
+
+def _extend_to_splice_sites(
+    exons: List[ExonHit],
+    genome: str,
+    pssm_scores: List[Dict[str, float]],
+    col_maxes: List[float],
+    max_extend_aa: int = 15,
+) -> List[ExonHit]:
+    """Extend exon boundaries to nearby canonical splice sites.
+
+    The core DP may start or end an exon a few codons inside the true
+    boundary when the outermost codons score poorly against the PSSM.
+    This walks each boundary outward (in-frame) looking for a canonical
+    splice acceptor (5') or donor (3') and extends the exon to include
+    the additional codons.
+    """
+    if not exons:
+        return exons
+
+    G = len(genome)
+    N = len(pssm_scores)
+    extended: List[ExonHit] = []
+
+    for exon in exons:
+        new_pssm_start = exon.pssm_start
+        new_pssm_end = exon.pssm_end
+        new_genome_start = exon.genome_start
+        new_genome_end = exon.genome_end
+        extra_score = 0.0
+        extra_aa_front: List[str] = []
+        extra_aa_back: List[str] = []
+
+        # --- 5' extension: look for acceptor upstream ----------------------
+        has_canonical_acceptor = False
+        if new_genome_start >= 2:
+            if genome[new_genome_start - 2:new_genome_start] == "AG":
+                has_canonical_acceptor = True
+
+        if not has_canonical_acceptor and new_pssm_start > 0:
+            best_ext_start_g = new_genome_start
+            best_ext_start_p = new_pssm_start
+            best_ext_score = 0.0
+            best_ext_aas: List[str] = []
+            best_ext_acc_score = -1.0
+
+            candidate_g = new_genome_start
+            candidate_p = new_pssm_start
+            running_score = 0.0
+            running_aas: List[str] = []
+
+            for _step in range(1, max_extend_aa + 1):
+                next_g = candidate_g - 3
+                next_p = candidate_p - 1
+                if next_g < 0 or next_p < 0:
+                    break
+
+                codon = genome[next_g:next_g + 3]
+                aa = CODON_TABLE.get(codon, "X")
+                if aa == "X" or aa == "*":
+                    break
+
+                ms = pssm_scores[next_p].get(aa, 0.0)
+                running_score += ms
+                running_aas.insert(0, aa)
+                candidate_g = next_g
+                candidate_p = next_p
+
+                if candidate_g >= 2:
+                    di = genome[candidate_g - 2:candidate_g]
+                    if di in ACCEPTOR_SCORES:
+                        acc_sc = ACCEPTOR_SCORES[di]
+                        if acc_sc > best_ext_acc_score:
+                            best_ext_start_g = candidate_g
+                            best_ext_start_p = candidate_p
+                            best_ext_score = running_score
+                            best_ext_aas = list(running_aas)
+                            best_ext_acc_score = acc_sc
+                        if di == "AG":
+                            break
+
+            if best_ext_start_g < new_genome_start:
+                new_genome_start = best_ext_start_g
+                new_pssm_start = best_ext_start_p
+                extra_score += best_ext_score
+                extra_aa_front = best_ext_aas
+
+        # --- 3' extension: look for donor downstream -----------------------
+        has_canonical_donor = False
+        if new_genome_end + 1 < G:
+            if genome[new_genome_end:new_genome_end + 2] == "GT":
+                has_canonical_donor = True
+
+        if not has_canonical_donor and new_pssm_end < N:
+            best_ext_end_g = new_genome_end
+            best_ext_end_p = new_pssm_end
+            best_ext_score_back = 0.0
+            best_ext_aas_back: List[str] = []
+            best_ext_don_score = -1.0
+
+            candidate_g = new_genome_end
+            candidate_p = new_pssm_end
+            running_score = 0.0
+            running_aas_back: List[str] = []
+
+            for _step in range(1, max_extend_aa + 1):
+                next_g = candidate_g + 3
+                next_p = candidate_p + 1
+                if next_g > G or next_p > N:
+                    break
+                if candidate_p >= N:
+                    break
+
+                codon = genome[candidate_g:candidate_g + 3]
+                aa = CODON_TABLE.get(codon, "X")
+                if aa == "X" or aa == "*":
+                    break
+
+                ms = pssm_scores[candidate_p].get(aa, 0.0)
+                running_score += ms
+                running_aas_back.append(aa)
+                candidate_g = next_g
+                candidate_p = next_p
+
+                if candidate_g + 1 < G:
+                    di = genome[candidate_g:candidate_g + 2]
+                    if di in DONOR_SCORES:
+                        don_sc = DONOR_SCORES[di]
+                        if don_sc > best_ext_don_score:
+                            best_ext_end_g = candidate_g
+                            best_ext_end_p = candidate_p
+                            best_ext_score_back = running_score
+                            best_ext_aas_back = list(running_aas_back)
+                            best_ext_don_score = don_sc
+                        if di == "GT":
+                            break
+
+            if best_ext_end_g > new_genome_end:
+                new_genome_end = best_ext_end_g
+                new_pssm_end = best_ext_end_p
+                extra_score += best_ext_score_back
+                extra_aa_back = best_ext_aas_back
+
+        # Build the extended exon
+        if new_genome_start != exon.genome_start or new_genome_end != exon.genome_end:
+            extended.append(ExonHit(
+                pssm_start=new_pssm_start,
+                pssm_end=new_pssm_end,
+                genome_start=new_genome_start,
+                genome_end=new_genome_end,
+                frame=new_genome_start % 3,
+                score=exon.score + extra_score,
+                aa_seq="".join(extra_aa_front) + exon.aa_seq + "".join(extra_aa_back),
+            ))
+        else:
+            extended.append(exon)
+
+    return extended
 
 
 # ============================================================================
@@ -593,6 +882,21 @@ def solve_gap_dp(
         f"max_possible={total_max:.1f}, scoring=BLOSUM62"
     )
 
+    # Log the PSSM matrix
+    log_output.append("PSSM matrix (col_index: {AA: score, ...} | max):")
+    for ci, col in enumerate(ref_cols):
+        col_dict = pssm_scores[ci]
+        if not col_dict:
+            log_output.append(f"  col {col}: (empty)")
+            continue
+        # Show only AAs with scores above -2 to keep it readable
+        entries = sorted(
+            ((aa, sc) for aa, sc in col_dict.items() if sc > -2.0),
+            key=lambda x: -x[1],
+        )
+        entry_str = ", ".join(f"{aa}:{sc:+.1f}" for aa, sc in entries)
+        log_output.append(f"  col {col}: {{{entry_str}}} | max={col_maxes[ci]:.1f}")
+
     genome = splice_region.upper()
 
     if len(genome) > SEED_THRESHOLD:
@@ -609,6 +913,10 @@ def solve_gap_dp(
 
     all_exons: List[ExonHit] = []
 
+    # Track DP data from the best-scoring region for runner-up analysis
+    best_region_score = _NEG_INF
+    best_region_data = None  # (sub_genome, a_scores, a_tb, r_start)
+
     for r_start, r_end in regions:
         sub_genome = genome[r_start:r_end]
 
@@ -622,8 +930,13 @@ def solve_gap_dp(
         if score <= 0 or bi < 0:
             continue
 
+        if score > best_region_score:
+            best_region_score = score
+            best_region_data = (sub_genome, a_scores, a_tb, r_start)
+
         path_list = _traceback(bi, bj, a_tb)
         exons = _extract_exons(path_list, sub_genome, pssm_scores, min_exon_aa)
+        exons = _extend_to_splice_sites(exons, sub_genome, pssm_scores, col_maxes)
 
         for exon in exons:
             all_exons.append(ExonHit(
@@ -724,6 +1037,51 @@ def solve_gap_dp(
             f"genome_nt={exon.genome_start}-{exon.genome_end} "
             f"AA={exon.aa_seq[:40]}{'...' if len(exon.aa_seq) > 40 else ''}"
         )
+
+    # Find and log the next 2 highest-scoring non-substring candidates
+    if best_region_data is not None:
+        sub_genome, a_scores, a_tb, r_start = best_region_data
+        # Adjust best exon coords back to sub_genome-relative for comparison
+        best_exons_relative = [
+            ExonHit(
+                pssm_start=e.pssm_start,
+                pssm_end=e.pssm_end,
+                genome_start=e.genome_start - r_start,
+                genome_end=e.genome_end - r_start,
+                frame=e.frame,
+                score=e.score,
+                aa_seq=e.aa_seq,
+            )
+            for e in all_exons
+        ]
+        runners = _find_runner_ups(
+            a_scores, a_tb, sub_genome, pssm_scores, col_maxes,
+            best_exons_relative, min_exon_aa, score_threshold,
+            n_runners=2,
+        )
+        if runners:
+            log_output.append(f"Runner-up candidates ({len(runners)}):")
+            for ri, (r_score, r_frac, r_exons) in enumerate(runners, 1):
+                log_output.append(
+                    f"  Runner-up #{ri}: total_score={r_score:.1f} "
+                    f"({r_frac:.1%} of max), {len(r_exons)} exon(s)"
+                )
+                for exon in r_exons:
+                    exon_max = sum(col_maxes[exon.pssm_start:exon.pssm_end])
+                    efrac = exon.score / exon_max if exon_max > 0 else 0
+                    # Translate genome coords back to global
+                    g_start_global = exon.genome_start + r_start
+                    g_end_global = exon.genome_end + r_start
+                    log_output.append(
+                        f"    Exon: pssm={exon.pssm_start}-{exon.pssm_end} "
+                        f"({exon.pssm_end - exon.pssm_start} AA) "
+                        f"frame={exon.frame} "
+                        f"score={exon.score:.1f}/{exon_max:.1f} ({efrac:.1%}) "
+                        f"genome_nt={g_start_global}-{g_end_global} "
+                        f"AA={exon.aa_seq[:40]}{'...' if len(exon.aa_seq) > 40 else ''}"
+                    )
+        else:
+            log_output.append("Runner-up candidates: none found")
 
     return result
 
