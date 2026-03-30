@@ -986,9 +986,8 @@ def cluster_correct_hits(
             cluster_genomic_max = hit.chomp_end
             continue
 
-        opposite = "-" if current_strand == "+" else "+"
-        walls = wall_positions.get(current_parent, {}).get(opposite, [])
-        # Avoid crossing intervening opposite-strand walls.
+        walls = wall_positions.get(current_parent, {}).get(current_strand, [])
+        # Avoid crossing intervening same-strand walls.
         if _has_wall_between(walls, last_cluster_from, hit.chomp_start):
             clusters.append(current_cluster)
             current_cluster = [hit]
