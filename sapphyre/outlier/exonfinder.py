@@ -1785,6 +1785,19 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         total_gaps += gaps
         total_hits += hits
 
+    # Register recovered DP nodes in gff_nodes so the genomic sort can
+    # look them up alongside original resolve nodes.
+    for _gene, exon_header, _aa, _nt, region_str, _score, _ckey, _na, _nb in all_recovered:
+        dp_name = exon_header.split("|")[3].replace("NODE_", "")  # e.g. DP_EOG091G0U75_1
+        # region_str format: scaffold:start-end(strand)
+        colon = region_str.index(":")
+        paren = region_str.index("(")
+        scaffold = region_str[:colon]
+        coords = region_str[colon + 1:paren]
+        strand = region_str[paren + 1:paren + 2]
+        r_start, r_end = coords.split("-")
+        gff_nodes[dp_name] = (scaffold, int(r_start), int(r_end), strand)
+
     # Insert recovered seqs into MSAs and realign, or copy through
     # Track headers kicked by column_cull (too short after culling)
     kicked_headers: set = set()
@@ -1869,55 +1882,29 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             if rec[1] not in culled_header_set:
                 kicked_headers.add(rec[1])
 
-        # Sort candidates in cluster order, with DP nodes placed between
-        # their flanking nodes.  Build an order index from the cluster CSV
-        # node lists (which now include the inserted DP nodes).  Candidates
-        # not found in any cluster fall back to genomic start sorting.
-        def _gff_start(record):
+        # Sort candidates by genomic position, matching reporter ordering.
+        # Look up coordinates from gff_nodes using the node name from the header.
+        def _genomic_sort_key(record):
             header = record[0]
             fields = header.split("|")
-            for f in fields:
-                if "-" in f and f.split("-")[0].isdigit():
-                    return int(f.split("-")[0])
-            return 0
-
-        # Build node ordering from recovered info for this gene.
-        # For each recovered hit we know (cluster_key, node_a_name, node_b_name).
-        # We also know the original cluster node list from the CSV.
-        # Build: dp_header -> (node_a_name) so we can slot DP after node_a.
-        dp_after_map: Dict[str, str] = {}
-        for rec in recovered:
-            _gene, exon_header, _aa, _nt, _region, _score, _ckey, node_a_name, _node_b_name = rec
-            dp_after_map[exon_header] = node_a_name
-
-        # Build a cluster-aware sort key.  Parse the cluster CSV node order
-        # and assign each node a position.  DP nodes get position of
-        # node_a + 0.5 to slot between node_a and node_b.
-        node_order: Dict[str, float] = {}
-        gene_clusters_for_file = gene_clusters.get(gene_key, {})
-        global_pos = 0
-        for _ckey, node_tokens in sorted(gene_clusters_for_file.items()):
-            for token in node_tokens:
-                node_order[f"NODE_{token}"] = float(global_pos)
-                global_pos += 1
-
-        # Insert DP nodes: each gets position of its node_a + 0.5
-        for exon_header, after_node in dp_after_map.items():
-            node_field = exon_header.split("|")[3]  # NODE_DP_...
-            after_key = f"NODE_{after_node}"
-            base_pos = node_order.get(after_key, 0.0)
-            node_order[node_field] = base_pos + 0.5
-
-        def _cluster_sort_key(record):
-            header = record[0]
-            node_field = header.split("|")[3] if len(header.split("|")) > 3 else ""
-            if node_field in node_order:
-                return (0, node_order[node_field])
-            return (1, _gff_start(record))
+            node_field = fields[3] if len(fields) > 3 else ""
+            # Strip NODE_ prefix and take primary node (before &&)
+            node_name = node_field.replace("NODE_", "").split("&&")[0]
+            gff_entry = gff_nodes.get(node_name)
+            if gff_entry:
+                _, start, end, _ = gff_entry
+            else:
+                start = end = 0
+            # Node int tiebreaker (matches reporter get_primary_node_int)
+            try:
+                node_int = int(node_name.split("_")[0])
+            except (ValueError, TypeError):
+                node_int = 0
+            return (start, end, node_int, node_field)
 
         refs_out = [(h, s.upper()) for h, s in culled_records if h.endswith(".")]
         cands_out = [(h, s.upper()) for h, s in culled_records if not h.endswith(".")]
-        cands_out.sort(key=_cluster_sort_key)
+        cands_out.sort(key=_genomic_sort_key)
         culled_records = refs_out + cands_out
 
         # Write culled AA
