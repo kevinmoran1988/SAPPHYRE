@@ -313,7 +313,7 @@ def log_resolved_consensus(
 
     alignment_len = len(aa_nodes[0].sequence) if aa_nodes else 0
     clusters, _, cluster_csv_data = cluster_gene(
-        gene, candidates, node_to_gff_data, reference_cluster_data,
+        gene.removesuffix(".gz"), candidates, node_to_gff_data, reference_cluster_data,
         median(ref_lens), alignment_len, output_csv=True,
     )
     cluster_sets = [i[0] for i in clusters] if clusters else []
