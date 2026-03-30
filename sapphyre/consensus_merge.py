@@ -692,8 +692,6 @@ def do_folder(input_folder, args):
         jobs_queue = manager.Queue()
         results_queue = manager.Queue()
         for aa_gene in listdir(aa_gene_input):
-            if not "EOG091G0U75" in aa_gene:
-                continue
             gene_name = aa_gene.split(".")[0]
             jobs_queue.put((aa_gene, make_nt(aa_gene), gff_consecutive_genes.get(gene_name, {})))
         for _ in range(args.processes):
