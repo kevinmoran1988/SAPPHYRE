@@ -1892,15 +1892,16 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             node_name = node_field.replace("NODE_", "").split("&&")[0]
             gff_entry = gff_nodes.get(node_name)
             if gff_entry:
-                _, start, end, _ = gff_entry
+                parent, start, end, _ = gff_entry
             else:
+                parent = ""
                 start = end = 0
             # Node int tiebreaker (matches reporter get_primary_node_int)
             try:
                 node_int = int(node_name.split("_")[0])
             except (ValueError, TypeError):
                 node_int = 0
-            return (start, end, node_int, node_field)
+            return (parent, start, end, node_int, node_field)
 
         refs_out = [(h, s.upper()) for h, s in culled_records if h.endswith(".")]
         cands_out = [(h, s.upper()) for h, s in culled_records if not h.endswith(".")]
