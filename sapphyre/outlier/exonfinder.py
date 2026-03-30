@@ -1511,6 +1511,12 @@ def process_gene(
 
     hit_id = 0
     for cluster_key, node_tokens in sorted(clusters.items()):
+        # Skip isoform sub-clusters (e.g. 19_1, 19_2); only scan base
+        # clusters.  DP hits will be propagated to isoforms during CSV
+        # rebuild since they share the same scaffold region.
+        if "_" in str(cluster_key):
+            continue
+
         cluster_node_fields = {f"NODE_{t}" for t in node_tokens}
 
         aa_subset = [
@@ -1967,14 +1973,32 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             f.write(f"{gene_name}\t{header}\t{region}\t{score:.1f}\t{aa_seq}\t{nt_seq}\n")
 
     # Rebuild cluster CSV with recovered DP nodes inserted into their clusters.
-    # Build a lookup: (gene_file, cluster_key) -> [(dp_node_stripped, after_node), ...]
-    # where after_node is node_a_name (the node just before the gap).
-    cluster_insertions: Dict[Tuple[str, str], List[Tuple[str, str]]] = defaultdict(list)
+    # Build a lookup: (gene_file, base_cluster_key) -> [(dp_node, after_node, before_node), ...]
+    # where after_node/before_node are the flanking nodes that define the gap.
+    # Hits found on base clusters are propagated to isoform sub-clusters
+    # that share both flanking nodes.
+    cluster_insertions: Dict[Tuple[str, str], List[Tuple[str, str, str]]] = defaultdict(list)
     for _gene, exon_header, _aa, _nt, _region, _score, cluster_key, node_a_name, node_b_name in all_recovered:
-        # Extract the stripped DP node name from the header (field [3] minus NODE_ prefix)
         dp_node_field = exon_header.split("|")[3]
         dp_node_stripped = dp_node_field.replace("NODE_", "")
-        cluster_insertions[(_gene, cluster_key)].append((dp_node_stripped, node_a_name))
+        cluster_insertions[(_gene, cluster_key)].append((dp_node_stripped, node_a_name, node_b_name))
+
+    def _apply_insertions(node_tokens, insertions):
+        """Insert DP nodes into a node list between their flanking nodes.
+
+        Each insertion is (dp_node, after_node, before_node).  The DP node
+        is placed right after after_node.
+        """
+        for dp_node, after_node, _before_node in insertions:
+            inserted = False
+            for ni, token in enumerate(node_tokens):
+                if token == after_node or token.split("_")[0] == after_node.split("_")[0]:
+                    node_tokens.insert(ni + 1, dp_node)
+                    inserted = True
+                    break
+            if not inserted:
+                node_tokens.append(dp_node)
+        return node_tokens
 
     csv_out = path.join(output_folder, "exonfinder_clusters.csv")
     if path.exists(cluster_csv_path):
@@ -1997,28 +2021,24 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
                 gene_file = fields[0].removesuffix(".gz")
                 c_key = fields[1]
-                insertions = cluster_insertions.get((gene_file, c_key))
+
+                # For isoform clusters (e.g. 19_1), look up insertions
+                # from their base cluster (e.g. 19) and propagate hits
+                # where both flanking nodes are present.
+                if "_" in c_key:
+                    base_key = c_key.rsplit("_", 1)[0]
+                    insertions = cluster_insertions.get((gene_file, base_key))
+                else:
+                    insertions = cluster_insertions.get((gene_file, c_key))
 
                 if not insertions:
                     fp.write(line)
                     continue
 
-                # Parse the node list (field 6), insert DP nodes after their node_a
                 node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
-                for dp_node, after_node in insertions:
-                    # Find after_node in the list and insert DP node right after it
-                    inserted = False
-                    for ni, token in enumerate(node_tokens):
-                        if token == after_node or token.split("_")[0] == after_node.split("_")[0]:
-                            node_tokens.insert(ni + 1, dp_node)
-                            inserted = True
-                            break
-                    if not inserted:
-                        # Fallback: append at end
-                        node_tokens.append(dp_node)
+                node_tokens = _apply_insertions(node_tokens, insertions)
 
                 fields[6] = "; ".join(node_tokens)
-                # Update node count (field 2)
                 fields[2] = str(len(node_tokens))
                 fp.write(",".join(fields) + "\n")
 
