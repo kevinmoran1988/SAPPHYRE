@@ -368,6 +368,43 @@ def cluster_ids(
     all_clusters = kept_clusters + alt_clusters
     all_csv = kept_csv + alt_csv
 
+    # Sort CSV so isoform rows (5_1, 5_2) follow their base row (5).
+    def _csv_sort_key(line):
+        idx = line.split(",")[1]
+        parts = idx.split("_", 1)
+        try:
+            base = int(parts[0])
+        except ValueError:
+            base = 0
+        sub = int(parts[1]) if len(parts) > 1 else -1
+        return (base, sub)
+
+    all_csv.sort(key=_csv_sort_key)
+
+    # Renumber base indices sequentially to close gaps left by
+    # merged clusters. E.g. 0, 0_1, 2, 3 -> 0, 0_1, 1, 2.
+    old_to_new = {}
+    new_base = 0
+    renumbered = []
+    for line in all_csv:
+        fields = line.split(",")
+        idx = fields[1]
+        parts = idx.split("_", 1)
+        old_base = parts[0]
+
+        if old_base not in old_to_new:
+            old_to_new[old_base] = str(new_base)
+            new_base += 1
+
+        if len(parts) > 1:
+            fields[1] = f"{old_to_new[old_base]}_{parts[1]}"
+        else:
+            fields[1] = old_to_new[old_base]
+
+        renumbered.append(",".join(fields))
+
+    all_csv = renumbered
+
     _log(fh, f"[{gene}] PASS2 alt_splice={len(alt_clusters)} "
               f"merged_out={len(merged_indices)}")
     _log(fh, f"[{gene}] FINAL clusters={len(all_clusters)} "
