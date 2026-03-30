@@ -384,14 +384,6 @@ def iterate(folder, args):
                     for ref_header, ref_seq in top_refs_per_group[i]:
                         ref_id = ref_header.split()[0]
                         top_ref_groups[group_name].append((ref_id, ref_seq))
-                        seed_org_name = f"{ref_id}_seed"
-                        seed_data = json.dumps({
-                            "organism_name": seed_org_name,
-                            "exclusive": False,
-                            "pub_og_id": group_name,
-                            "is_top_ref_seed": True,
-                        })
-                        gene_fp.write(f">{group_name}_{seed_org_name} {seed_data}\n{ref_seq}\n")
                     for header in group:
                         seq, rank = out[header]
                         gene_fp.write(f">{header}\n{seq}\n")
