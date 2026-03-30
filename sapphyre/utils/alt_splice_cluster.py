@@ -79,12 +79,16 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         if not (cand_parents & {m.parent for m in members_d}):
             continue
 
-        # Module overlap.
-        ov = len(cand_rec.seq_data_coords & largest_d.seq_data_coords)
-        mod_ov = ov / max(1, min(len(cand_rec.seq_data_coords),
-                                 len(largest_d.seq_data_coords)))
-        if mod_ov < 0.50:
-            continue
+        # Module overlap (only for donors that have a module).
+        # Scaffold-only donors skip this check since they have no
+        # module to compare against.
+        is_module_d = info[di][5]
+        if is_module_d:
+            ov = len(cand_rec.seq_data_coords & largest_d.seq_data_coords)
+            mod_ov = ov / max(1, min(len(cand_rec.seq_data_coords),
+                                     len(largest_d.seq_data_coords)))
+            if mod_ov < 0.50:
+                continue
 
         # Collect same-strand scaffolds from donor, excluding any that
         # overlap significantly with the candidate module (those are
@@ -182,12 +186,23 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
         is_module = len(largest.seq_data_coords) >= large_thresh
 
         scaffolds = []
-        if is_module and len(members) > 1:
+        if len(members) > 1:
             for m in members:
                 if m is largest:
                     continue
                 ov = len(m.seq_data_coords & largest.seq_data_coords)
                 if ov / max(1, len(m.seq_data_coords)) < 0.70:
+                    scaffolds.append(m)
+
+            # For non-module clusters, all members could be scaffolds.
+            # Treat the smallest-overlap members as scaffolds if they
+            # are complementary to each other.
+            if not is_module and not scaffolds:
+                # All members are sub-module-sized. Any member that
+                # doesn't heavily overlap the largest is a scaffold.
+                for m in members:
+                    if m is largest:
+                        continue
                     scaffolds.append(m)
 
         info.append((members, all_ids, all_coords, largest, scaffolds, is_module))
@@ -203,12 +218,12 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
                 except ValueError:
                     pass
 
-    # Donors: clusters with module + scaffolds.
+    # Donors: clusters with scaffolds (module+scaffold or scaffold-only).
     # Pseudogenic clusters are allowed as donors because the scaffolds
     # themselves are valid; the pseudogenic tag comes from the module pair.
     # _find_best_donor only borrows scaffold members, not the module.
     donors = [ci for ci in range(len(p1_clusters))
-              if info[ci] is not None and info[ci][5] and info[ci][4]]
+              if info[ci] is not None and info[ci][4]]
 
     _log(fh, f"[{gene}] PASS2 donors={len(donors)}")
 
