@@ -1646,15 +1646,16 @@ def process_gene(
 
                     # Build pipe-delimited header matching existing format
                     frame_val = fr + 1 if strand == "+" else -(fr + 1)
+                    dp_name = f"DP_{gene_base}_{hit_id}"
                     exon_header = (
                         f"{parts_a[0]}|{parts_a[1]}|{parts_a[2]}|"
-                        f"NODE_DP{hit_id}|{frame_val}|1|"
+                        f"NODE_{dp_name}|{frame_val}|1|"
                         f"{hit_scaffold_start}-{hit_scaffold_end}|{strand}"
                     )
 
                     attrs = (
-                        f"ID=dp_hit_{gene_base}_{hit_id};"
-                        f"Name=dp_{gene_base}_{hit_id};"
+                        f"ID={dp_name};"
+                        f"Name={dp_name};"
                         f"Parent={gene_base};"
                         f"Note=dp_recovered,frame={frame_val},"
                         f"pssm={p_s}-{p_e},"
