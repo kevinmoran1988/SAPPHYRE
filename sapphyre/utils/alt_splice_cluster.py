@@ -86,8 +86,19 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         if mod_ov < 0.50:
             continue
 
-        # Collect same-strand scaffolds from donor.
-        scaff_mems = [s for s in scaffolds_d if s.strand == module_strand]
+        # Collect same-strand scaffolds from donor, excluding any that
+        # overlap significantly with the candidate module (those are
+        # alternate modules from the candidate's perspective, not
+        # complementary scaffolds).
+        scaff_mems = []
+        for s in scaffolds_d:
+            if s.strand != module_strand:
+                continue
+            s_ov = len(s.seq_data_coords & cand_rec.seq_data_coords)
+            s_frac = s_ov / max(1, len(s.seq_data_coords))
+            if s_frac >= 0.50:
+                continue
+            scaff_mems.append(s)
         scaff_nodes = {s.node for s in scaff_mems}
         scaff_coords = set()
         for s in scaff_mems:
