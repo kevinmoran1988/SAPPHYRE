@@ -1888,8 +1888,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             header = record[0]
             fields = header.split("|")
             node_field = fields[3] if len(fields) > 3 else ""
-            # Strip NODE_ prefix and take primary node (before &&)
-            node_name = node_field.replace("NODE_", "").split("&&")[0]
+            # Strip NODE_ prefix; keep full name (e.g. 48796_2&&48797) for GFF lookup
+            node_name = node_field.replace("NODE_", "")
             gff_entry = gff_nodes.get(node_name)
             if gff_entry:
                 parent, start, end, _ = gff_entry
@@ -1897,8 +1897,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 parent = ""
                 start = end = 0
             # Node int tiebreaker (matches reporter get_primary_node_int)
+            primary = node_name.split("&&")[0].split("_")[0]
             try:
-                node_int = int(node_name.split("_")[0])
+                node_int = int(primary)
             except (ValueError, TypeError):
                 node_int = 0
             return (parent, start, end, node_int, node_field)
@@ -2021,16 +2022,58 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 fields[2] = str(len(node_tokens))
                 fp.write(",".join(fields) + "\n")
 
-    # Write output GFF
+    # Write output GFF — merge existing resolve lines and new exonfinder
+    # lines in genomic order, grouped per scaffold with ##sequence-region
+    # headers preceding their scaffold's data lines.
     if resolve_gff_path and path.exists(resolve_gff_path):
-        gff_lines_out = []
         with open(resolve_gff_path) as fp:
-            for line in fp:
-                gff_lines_out.append(line.rstrip("\n"))
+            raw_lines = [line.rstrip("\n") for line in fp]
 
-        if all_gff_lines:
-            gff_lines_out.append("## exonfinder recovered hits")
-            gff_lines_out.extend(all_gff_lines)
+        # Separate version header, sequence-region tags, and data lines
+        version_line = ""
+        seq_region_lines: Dict[str, str] = {}
+        data_lines = []
+        for line in raw_lines:
+            if line.startswith("##gff-version"):
+                version_line = line
+            elif line.startswith("##sequence-region"):
+                # Format: ##sequence-region scaffold start end
+                parts = line.split()
+                if len(parts) >= 2:
+                    seq_region_lines[parts[1]] = line
+            elif line and not line.startswith("#"):
+                data_lines.append(line)
+
+        # Add new exonfinder GFF lines
+        data_lines.extend(all_gff_lines)
+
+        # Sort all data lines by (scaffold, start, end) for genomic order
+        def _gff_sort_key(line):
+            parts = line.split("\t")
+            scaffold = parts[0]
+            try:
+                start = int(parts[3])
+            except (ValueError, IndexError):
+                start = 0
+            try:
+                end = int(parts[4])
+            except (ValueError, IndexError):
+                end = 0
+            return (scaffold, start, end)
+
+        data_lines.sort(key=_gff_sort_key)
+
+        # Group data lines by scaffold, emit ##sequence-region before each group
+        gff_lines_out = [version_line] if version_line else []
+        current_scaffold = None
+        for line in data_lines:
+            scaffold = line.split("\t", 1)[0]
+            if scaffold != current_scaffold:
+                current_scaffold = scaffold
+                region_line = seq_region_lines.get(scaffold)
+                if region_line:
+                    gff_lines_out.append(region_line)
+            gff_lines_out.append(line)
 
         orthoset = args.orthoset
         if orthoset:
