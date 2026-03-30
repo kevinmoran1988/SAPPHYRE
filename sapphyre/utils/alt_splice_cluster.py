@@ -237,7 +237,8 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
         })
 
     # Match each candidate to its best donor.
-    cluster_index = len(p1_clusters)
+    # Track per-donor isoform count for _N suffix indexing.
+    donor_iso_count = {}
 
     for cand in candidates:
         rec = cand["rec"]
@@ -269,9 +270,16 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
         if cand["source"] == "cluster":
             merged_indices.add(cand["cluster_idx"])
 
+        # Build the isoform index: donor's cluster index + _N suffix.
+        if best_donor not in donor_iso_count:
+            donor_iso_count[best_donor] = 1
+        iso_num = donor_iso_count[best_donor]
+        donor_iso_count[best_donor] += 1
+        iso_index = f"{best_donor}_{iso_num}"
+
         node_names = sorted(n.removeprefix("NODE_") for n in new_nodes)
         alt_csv.append(
-            f"{gene},{cluster_index},{1 + len(best_scaff_members)},"
+            f"{gene},{iso_index},{1 + len(best_scaff_members)},"
             f"{best_cov},0,0.0,{'; '.join(node_names)},"
         )
 
@@ -279,8 +287,8 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
         if cand["source"] == "kicked":
             label += " (kicked)"
         _log(fh, f"[{gene}] ALT_SPLICE {label} + scaffolds "
-                  f"from cluster[{best_donor}] cov={best_cov:.3f}")
-        cluster_index += 1
+                  f"from cluster[{best_donor}] cov={best_cov:.3f} "
+                  f"iso={iso_index}")
 
     return alt_clusters, alt_csv, merged_indices
 
