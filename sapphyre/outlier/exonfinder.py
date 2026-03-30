@@ -18,7 +18,7 @@ from typing import Dict, List, NamedTuple, Set, Tuple
 from sapphyre_tools import bio_revcomp, find_index_pair
 from wrap_rocks import RocksDB
 
-from ..aligner import hmm_align
+from ..aligner import codon_map_nt, hmm_align
 from ..utils import column_cull
 from ..utils.common import is_genome_by_flag
 from ..utils.core import get_temp_dir, printv
@@ -1345,7 +1345,7 @@ def parse_clusters(csv_path: str) -> Dict[str, Dict[str, List[str]]]:
         fields = line.split(",")
         if len(fields) < 7:
             continue
-        gene = fields[0]
+        gene = fields[0].removesuffix(".gz")
         cluster_key = fields[1]
         nodes_field = fields[6]
         node_tokens = [t.strip() for t in nodes_field.split(";")]
@@ -1432,15 +1432,15 @@ def process_gene(
     table: int,
     score_threshold: float,
     min_exon_aa: int,
-) -> Tuple[List[str], int, int, List[str], List[Tuple[str, str, str, str, str, float]]]:
+) -> Tuple[List[str], int, int, List[str], List[Tuple[str, str, str, str, str, float, str, str, str]]]:
     """Process a single gene for gap recovery.
 
     Returns (log_lines, gaps_examined, hits_found, new_gff_lines, recovered_exons).
     """
-    gene = aa_file
+    gene = aa_file.removesuffix(".gz")
     full_log: List[str] = []
     new_gff_lines: List[str] = []
-    recovered_exons: List[Tuple[str, str, str, str, str, float]] = []  # (gene, header, aa_seq, nt_seq, scaffold_region, score)
+    recovered_exons: List[Tuple[str, str, str, str, str, float, str, str, str]] = []  # (gene, header, aa_seq, nt_seq, scaffold_region, score, cluster_key, node_a_name, node_b_name)
     total_gaps = 0
     total_hits = 0
 
@@ -1456,7 +1456,6 @@ def process_gene(
     except (ValueError, OSError):
         print(f"[exonfinder] Failed to parse fasta for gene '{aa_file}': {traceback.format_exc()}")
         return full_log, 0, 0, new_gff_lines, recovered_exons
-
     ref_consensus: Dict[int, List[str]] = defaultdict(list)
     ref_count = 0
     candidate_nodes: List[dict] = []
@@ -1672,7 +1671,7 @@ def process_gene(
                     new_gff_lines.append(gff_line)
 
                     region_str = f"{scaf_a}:{hit_scaffold_start}-{hit_scaffold_end}({strand})"
-                    recovered_exons.append((gene, exon_header, aa, nt_seq, region_str, sc))
+                    recovered_exons.append((gene, exon_header, aa, nt_seq, region_str, sc, cluster_key, node_a_name, node_b_name))
 
     return full_log, total_gaps, total_hits, new_gff_lines, recovered_exons
 
@@ -1728,7 +1727,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     genome = load_parents_from_db(nt_db, args.verbose)
     if not genome:
         printv("No parent sequences in DB. Was prepare run with parent storage?", args.verbose, 0)
-        return True
+        return False
 
     # Load resolve cluster CSV
     gene_clusters = {}
@@ -1770,10 +1769,10 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         ) as pool:
             results = pool.map(_process_gene_worker, gene_args)
 
-    all_recovered: List[Tuple[str, str, str, str, str, float]] = []
+    all_recovered: List[Tuple[str, str, str, str, str, float, str, str, str]] = []
 
     # Group recovered exons by gene file
-    gene_to_recovered: Dict[str, List[Tuple[str, str, str, str, str, float]]] = defaultdict(list)
+    gene_to_recovered: Dict[str, List[Tuple[str, str, str, str, str, float, str, str, str]]] = defaultdict(list)
 
     for gi, (gene_log, gaps, hits, gff_lines, recovered) in enumerate(results):
         if hits:
@@ -1787,6 +1786,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         total_hits += hits
 
     # Insert recovered seqs into MSAs and realign, or copy through
+    # Track headers kicked by column_cull (too short after culling)
+    kicked_headers: set = set()
     compress = getattr(args, "compress", "")
     input_nt_path = str(input_folder / "nt")
     tmpdir = get_temp_dir()
@@ -1795,7 +1796,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         src_aa = path.join(input_aa_path, aa_file)
         dst_aa = path.join(out_aa_path, aa_file)
 
-        if aa_file not in gene_to_recovered:
+        gene_key = aa_file.removesuffix(".gz")
+        if gene_key not in gene_to_recovered:
             copy(src_aa, dst_aa)
             # Copy NT too
             nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
@@ -1805,7 +1807,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 copy(src_nt, dst_nt)
             continue
 
-        recovered = gene_to_recovered[aa_file]
+        recovered = gene_to_recovered[gene_key]
         printv(f"  Realigning {aa_file} with {len(recovered)} new seq(s)...", args.verbose)
 
         # Read existing AA MSA, split refs (keep aligned) and candidates (strip gaps)
@@ -1826,7 +1828,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 cands_aa.append((header, seq.replace("-", "").replace(".", "")))
 
         # Add new recovered AA seqs (already ungapped)
-        for _gene, exon_header, aa_seq, nt_seq, _region, _score in recovered:
+        for _gene, exon_header, aa_seq, nt_seq, _region, _score, _ckey, _na, _nb in recovered:
             cands_aa.append((exon_header, aa_seq))
 
         # Realign with hmmalign --mapali (refs stay aligned, cands get aligned to them)
@@ -1849,7 +1851,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 print(f"[exonfinder] Failed to parse NT fasta '{src_nt}' for gene '{aa_file}': {traceback.format_exc()}")
 
         # Add new NT seqs to the lookup
-        for _gene, exon_header, _aa_seq, nt_seq, _region, _score in recovered:
+        for _gene, exon_header, _aa_seq, nt_seq, _region, _score, _ckey, _na, _nb in recovered:
             cull_nt_seqs[exon_header] = nt_seq
 
         # Run column cull on the aligned output
@@ -1860,9 +1862,17 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 debug=getattr(args, "debug", 0) or 0,
             )
         )
+        
+        # Detect recovered headers that were kicked by column_cull
+        culled_header_set = {h for h, _ in culled_records}
+        for rec in recovered:
+            if rec[1] not in culled_header_set:
+                kicked_headers.add(rec[1])
 
-        # Sort candidates by genomic start coordinate from header
-        # Header format: gene|clan|genome|NODE_xxx|frame|count|start-end|strand
+        # Sort candidates in cluster order, with DP nodes placed between
+        # their flanking nodes.  Build an order index from the cluster CSV
+        # node lists (which now include the inserted DP nodes).  Candidates
+        # not found in any cluster fall back to genomic start sorting.
         def _gff_start(record):
             header = record[0]
             fields = header.split("|")
@@ -1871,21 +1881,55 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     return int(f.split("-")[0])
             return 0
 
-        refs_out = [(h, s) for h, s in culled_records if h.endswith(".")]
-        cands_out = [(h, s) for h, s in culled_records if not h.endswith(".")]
-        cands_out.sort(key=_gff_start)
+        # Build node ordering from recovered info for this gene.
+        # For each recovered hit we know (cluster_key, node_a_name, node_b_name).
+        # We also know the original cluster node list from the CSV.
+        # Build: dp_header -> (node_a_name) so we can slot DP after node_a.
+        dp_after_map: Dict[str, str] = {}
+        for rec in recovered:
+            _gene, exon_header, _aa, _nt, _region, _score, _ckey, node_a_name, _node_b_name = rec
+            dp_after_map[exon_header] = node_a_name
+
+        # Build a cluster-aware sort key.  Parse the cluster CSV node order
+        # and assign each node a position.  DP nodes get position of
+        # node_a + 0.5 to slot between node_a and node_b.
+        node_order: Dict[str, float] = {}
+        gene_clusters_for_file = gene_clusters.get(gene_key, {})
+        global_pos = 0
+        for _ckey, node_tokens in sorted(gene_clusters_for_file.items()):
+            for token in node_tokens:
+                node_order[f"NODE_{token}"] = float(global_pos)
+                global_pos += 1
+
+        # Insert DP nodes: each gets position of its node_a + 0.5
+        for exon_header, after_node in dp_after_map.items():
+            node_field = exon_header.split("|")[3]  # NODE_DP_...
+            after_key = f"NODE_{after_node}"
+            base_pos = node_order.get(after_key, 0.0)
+            node_order[node_field] = base_pos + 0.5
+
+        def _cluster_sort_key(record):
+            header = record[0]
+            node_field = header.split("|")[3] if len(header.split("|")) > 3 else ""
+            if node_field in node_order:
+                return (0, node_order[node_field])
+            return (1, _gff_start(record))
+
+        refs_out = [(h, s.upper()) for h, s in culled_records if h.endswith(".")]
+        cands_out = [(h, s.upper()) for h, s in culled_records if not h.endswith(".")]
+        cands_out.sort(key=_cluster_sort_key)
         culled_records = refs_out + cands_out
 
         # Write culled AA
         write_fasta(dst_aa, culled_records, compress)
 
-        # Write culled NT — apply codon drops from column_cull
+        # Align NT to the culled AA alignment via codon_map_nt.
+        # Apply codon drops from column_cull first so the ungapped NT
+        # length matches the culled AA residue count.
         if cull_nt_seqs:
-            nt_output = []
+            nt_input = []
             for header, _ in culled_records:
-                if header.endswith("."):
-                    continue
-                if header not in cull_nt_seqs:
+                if header.endswith(".") or header not in cull_nt_seqs:
                     continue
                 nt_seq = cull_nt_seqs[header]
                 drops = nt_cull_map.get(header)
@@ -1895,9 +1939,30 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                         if 0 <= idx < len(codons):
                             codons.pop(idx)
                     nt_seq = "".join(codons)
-                nt_output.append((header, nt_seq))
-            if nt_output:
-                write_fasta(dst_nt, nt_output, compress)
+                nt_input.append((header, nt_seq.upper()))
+            if nt_input:
+                tmp_nt = path.join(tmpdir, "exonfinder_nt_ungapped.fa")
+                write_fasta(tmp_nt, nt_input, False)
+                codon_map_nt.align_nt(
+                    dst_aa, tmp_nt, dst_nt, table, args.verbose, compress,
+                )
+
+    # Remove entries kicked by column_cull from GFF and recovered lists
+    if kicked_headers:
+        # all_gff_lines and all_recovered are parallel (1:1), filter together
+        filtered_gff = []
+        filtered_recovered = []
+        for gff_line, rec in zip(all_gff_lines, all_recovered):
+            if rec[1] not in kicked_headers:
+                filtered_gff.append(gff_line)
+                filtered_recovered.append(rec)
+        printv(
+            f"  Column cull removed {len(all_recovered) - len(filtered_recovered)} "
+            f"recovered sequence(s) (too short after culling).",
+            args.verbose,
+        )
+        all_gff_lines = filtered_gff
+        all_recovered = filtered_recovered
 
     # Write debug log
     log_path = path.join(output_folder, "exonfinder.log")
@@ -1909,13 +1974,64 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     with open(recovered_log_path, "w") as f:
         f.write(f"# ExonFinder recovered exons: {len(all_recovered)}\n")
         f.write(f"# Gene\tHeader\tScaffold_Region\tScore\tAA_Sequence\tNT_Sequence\n")
-        for gene_name, header, aa_seq, nt_seq, region, score in all_recovered:
+        for gene_name, header, aa_seq, nt_seq, region, score, _ckey, _na, _nb in all_recovered:
             f.write(f"{gene_name}\t{header}\t{region}\t{score:.1f}\t{aa_seq}\t{nt_seq}\n")
 
-    # Copy cluster CSV through
-    csv_out = path.join(output_folder, "resolve_clusters.csv")
+    # Rebuild cluster CSV with recovered DP nodes inserted into their clusters.
+    # Build a lookup: (gene_file, cluster_key) -> [(dp_node_stripped, after_node), ...]
+    # where after_node is node_a_name (the node just before the gap).
+    cluster_insertions: Dict[Tuple[str, str], List[Tuple[str, str]]] = defaultdict(list)
+    for _gene, exon_header, _aa, _nt, _region, _score, cluster_key, node_a_name, node_b_name in all_recovered:
+        # Extract the stripped DP node name from the header (field [3] minus NODE_ prefix)
+        dp_node_field = exon_header.split("|")[3]
+        dp_node_stripped = dp_node_field.replace("NODE_", "")
+        cluster_insertions[(_gene, cluster_key)].append((dp_node_stripped, node_a_name))
+
+    csv_out = path.join(output_folder, "exonfinder_clusters.csv")
     if path.exists(cluster_csv_path):
-        copy(cluster_csv_path, csv_out)
+        with open(cluster_csv_path) as fp:
+            csv_lines = fp.readlines()
+
+        with open(csv_out, "w") as fp:
+            # Write header line
+            if csv_lines:
+                fp.write(csv_lines[0])
+
+            for line in csv_lines[1:]:
+                stripped = line.rstrip("\n")
+                if not stripped:
+                    continue
+                fields = stripped.split(",")
+                if len(fields) < 7:
+                    fp.write(line)
+                    continue
+
+                gene_file = fields[0].removesuffix(".gz")
+                c_key = fields[1]
+                insertions = cluster_insertions.get((gene_file, c_key))
+
+                if not insertions:
+                    fp.write(line)
+                    continue
+
+                # Parse the node list (field 6), insert DP nodes after their node_a
+                node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+                for dp_node, after_node in insertions:
+                    # Find after_node in the list and insert DP node right after it
+                    inserted = False
+                    for ni, token in enumerate(node_tokens):
+                        if token == after_node or token.split("_")[0] == after_node.split("_")[0]:
+                            node_tokens.insert(ni + 1, dp_node)
+                            inserted = True
+                            break
+                    if not inserted:
+                        # Fallback: append at end
+                        node_tokens.append(dp_node)
+
+                fields[6] = "; ".join(node_tokens)
+                # Update node count (field 2)
+                fields[2] = str(len(node_tokens))
+                fp.write(",".join(fields) + "\n")
 
     # Write output GFF
     if resolve_gff_path and path.exists(resolve_gff_path):

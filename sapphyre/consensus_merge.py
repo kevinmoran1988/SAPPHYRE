@@ -376,38 +376,24 @@ class ConsensusMerge:
                 resolve_entries = self.resolve_clusters.get(alt_key, [])
 
             final_clusters = []
-            for cluster_index, coverage, node_set, pseudo_tag in resolve_entries:
+            for cluster_index, coverage, node_set, pseudo_tag, raw_line in resolve_entries:
                 if coverage < self.req_seq_coverage:
                     continue
 
-                sub_cluster = set()
-                previous_number = None
-                for stripped_node in node_set:
-                    node_key = "NODE_" + stripped_node
-                    if stripped_node in consecutive_nodes:
-                        current_number = consecutive_nodes[stripped_node]
-                        if previous_number is not None and current_number != previous_number:
-                            final_clusters.append((sub_cluster, cluster_index))
-                            sub_cluster = set()
-                        previous_number = current_number
-                    sub_cluster.add(node_key)
+                cluster_nodes = {f"NODE_{n}" for n in node_set}
+                if cluster_nodes:
+                    final_clusters.append((cluster_nodes, cluster_index))
 
-                if sub_cluster:
-                    final_clusters.append((sub_cluster, cluster_index))
-
-            for cluster_index, coverage, node_set, pseudo_tag in resolve_entries:
-                nodes_str = "; ".join(sorted(node_set))
-                this_cluster_csv.append(
-                    f"{aa_gene},{cluster_index},{len(node_set)},{coverage},0,0.0,{nodes_str},{pseudo_tag}"
-                )
+            for _cluster_index, _coverage, _node_set, _pseudo_tag, raw_line in resolve_entries:
+                this_cluster_csv.append(raw_line)
 
             if not final_clusters:
                 return raw_gene, [], cluster_coords, this_cluster_csv, set()
-
+            
         for cluster_set, cluster_index in final_clusters:
             aa_subset = [n for n in aa_candidates if cluster_set is None or n.node in cluster_set]
             aa_subset.sort(key=lambda x: x.start)
-
+            
             if self.is_gfm:
                 aa_overlap_groups = [aa_subset]
             else:
@@ -488,7 +474,7 @@ class ConsensusMerge:
                 merge_nodes = list(group)
                 if not self.is_gfm:
                     merge_nodes.sort(key=lambda x: (x.start, x.node))
-
+                    
                 new_node, new_header = _build_merge_header(
                     raw_gene, merge_nodes, self.is_genome, self.is_gfm,
                     cluster_index, self.node_to_gff_data, group,
@@ -676,7 +662,7 @@ def do_folder(input_folder, args):
     # Load resolve cluster assignments
     resolve_clusters = defaultdict(list)
     if alternative_gene_finding_mode:
-        resolve_csv_path = path.join(input_folder, "outlier", "exonfinder", "resolve_clusters.csv")
+        resolve_csv_path = path.join(input_folder, "outlier", "exonfinder", "exonfinder_clusters.csv")
         if not path.exists(resolve_csv_path):
             resolve_csv_path = path.join(input_folder, "outlier", "resolve", "resolve_clusters.csv")
         if not path.exists(resolve_csv_path):
@@ -688,8 +674,9 @@ def do_folder(input_folder, args):
                 for row in reader:
                     node_set = [n.strip() for n in row[6].split("; ") if n.strip()]
                     pseudo_tag = row[7].strip() if len(row) > 7 else ""
+                    raw_line = ",".join(row)
                     resolve_clusters[row[0]].append(
-                        (row[1], float(row[3]), node_set, pseudo_tag)
+                        (row[1], float(row[3]), node_set, pseudo_tag, raw_line)
                     )
 
     consensus_merge = ConsensusMerge(
@@ -705,6 +692,8 @@ def do_folder(input_folder, args):
         jobs_queue = manager.Queue()
         results_queue = manager.Queue()
         for aa_gene in listdir(aa_gene_input):
+            if not "EOG091G0U75" in aa_gene:
+                continue
             gene_name = aa_gene.split(".")[0]
             jobs_queue.put((aa_gene, make_nt(aa_gene), gff_consecutive_genes.get(gene_name, {})))
         for _ in range(args.processes):
