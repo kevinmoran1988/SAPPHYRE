@@ -132,7 +132,7 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         # Coverage improvement.
         combined = set(cand_rec.seq_data_coords) | scaff_coords
         combined_cov = len(combined & ref_coords) / median_ref_length
-        if combined_cov <= cand_cov + 0.10:
+        if combined_cov <= cand_cov:
             continue
 
         if dist < best_dist:
@@ -216,11 +216,13 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
     candidates = []
 
     # From Pass 1 clusters: module-only clusters (not pseudogenic).
+    # Clusters that already have scaffolds are complete genes, not
+    # alt-splice candidates -- leave them alone.
     for ci in range(len(p1_clusters)):
         if info[ci] is None or ci in pseudo_indices:
             continue
         members_i, ids_i, coords_i, largest_i, scaffolds_i, is_module_i = info[ci]
-        if not is_module_i:
+        if not is_module_i or scaffolds_i:
             continue
         candidates.append({
             "source": "cluster",
