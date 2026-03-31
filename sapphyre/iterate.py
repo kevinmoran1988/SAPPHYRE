@@ -12,6 +12,7 @@ from tempfile import NamedTemporaryFile
 from isal import igzip
 
 from .utils.core import printv
+from .utils.parsers import parse_fasta
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from . import makeref
 
@@ -237,44 +238,30 @@ def iterate(folder, args):
                 printv(f"Skipping {gene}, unable to find merged alignment.", args.verbose, 1)
                 continue
 
-            if gene.endswith(".gz"):
-                func = igzip.open
-            else:
-                func = open
+            this_seqs = {}
 
-            with func(expected_merge_gene, "rb") as gene_in_fp:
-                this_header = None
-                this_seqs = {}
+            for this_header, seq in parse_fasta(expected_merge_gene):
+                if this_header.endswith("."):
+                    continue
+                
+                this_nodes = "+".join(
+                    sorted(
+                        clean(node)
+                        for node in this_header.split("|")[3]
+                        .replace("NODE_", "")
+                        .split("&&")
+                    )
+                )
 
-                for line in gene_in_fp:
-                    if line.startswith(b">"):
-                        this_header = line.strip()[1:]
-                        this_nodes = b"+".join(
-                            map(
-                                clean_bytes,
-                                sorted(
-                                    this_header.split(b"|")[3]
-                                    .replace(b"NODE_", b"")
-                                    .split(b"&&")
-                                ),
-                            )
-                        )
-                    elif line.strip():
-                        if this_nodes == b".":
-                            continue
-                        this_seq = (
-                            line.strip().upper().replace(b"-", b"").replace(b"X", b"N")
-                        )
-                        rank = cluster_sets.get(this_nodes, "UNKNOWN_CLUSTER")
+                if this_nodes == ".":
+                    continue
 
-                        if rank in ("subpar", "UNKNOWN_CLUSTER"):
-                            continue
+                rank = cluster_sets.get(this_nodes, "UNKNOWN_CLUSTER")
+                if rank in ("subpar", "UNKNOWN_CLUSTER"):
+                    continue
 
-                        this_seqs[len(this_seqs)] = (
-                            rank,
-                            this_header.decode() + "|" + rank,
-                            this_seq.decode(),
-                        )
+                this_seq = seq.upper().replace("-", "").replace("X", "N")
+                this_seqs[len(this_seqs)] = (rank, this_header + "|" + rank, this_seq)
 
             if this_seqs:
                 top_path = os.path.join(folder, "top", gene.replace(".aa", ".aln"))
