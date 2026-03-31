@@ -1334,8 +1334,8 @@ def parse_gff(gff_path: str) -> Dict[str, Tuple[str, int, int, str]]:
     return nodes
 
 
-def parse_clusters(csv_path: str) -> Dict[str, Dict[str, List[str]]]:
-    gene_clusters: Dict[str, Dict[str, List[str]]] = defaultdict(dict)
+def parse_clusters(csv_path: str) -> Dict[str, Dict[str, Tuple[List[str], str]]]:
+    gene_clusters: Dict[str, Dict[str, Tuple[List[str], str]]] = defaultdict(dict)
     with open(csv_path) as f:
         lines = f.readlines()
     for line in lines[1:]:
@@ -1349,7 +1349,8 @@ def parse_clusters(csv_path: str) -> Dict[str, Dict[str, List[str]]]:
         cluster_key = fields[1]
         nodes_field = fields[6]
         node_tokens = [t.strip() for t in nodes_field.split(";")]
-        gene_clusters[gene][cluster_key] = node_tokens
+        isoform_type = fields[8].strip() if len(fields) > 8 else ""
+        gene_clusters[gene][cluster_key] = (node_tokens, isoform_type)
     return dict(gene_clusters)
 
 
@@ -1403,7 +1404,7 @@ def load_parents_from_db(nt_db: RocksDB, verbose: int = 1) -> Dict[str, str]:
 
 _worker_genome: Dict[str, str] = {}
 _worker_gff_nodes: Dict[str, Tuple[str, int, int, str]] = {}
-_worker_gene_clusters: Dict[str, Dict[str, List[str]]] = {}
+_worker_gene_clusters: Dict[str, Dict[str, Tuple[List[str], str]]] = {}
 
 
 def _init_worker(genome, gff_nodes, gene_clusters):
@@ -1426,7 +1427,7 @@ def _process_gene_worker(args_tuple):
 def process_gene(
     aa_file: str,
     aa_dir: str,
-    gene_clusters: Dict[str, Dict[str, List[str]]],
+    gene_clusters: Dict[str, Dict[str, Tuple[List[str], str]]],
     gff_nodes: Dict[str, Tuple[str, int, int, str]],
     genome: Dict[str, str],
     table: int,
@@ -1510,14 +1511,38 @@ def process_gene(
                     f"{len(candidate_nodes)} candidates ===")
 
     hit_id = 0
-    for cluster_key, node_tokens in sorted(clusters.items()):
-        # Skip isoform sub-clusters (e.g. 19_1, 19_2); only scan base
-        # clusters.  DP hits will be propagated to isoforms during CSV
-        # rebuild since they share the same scaffold region.
-        if "_" in str(cluster_key):
+
+    # Two-pass processing: base clusters first, then MXE isoforms.
+    # Recovered exon scaffold positions from base clusters are used to
+    # narrow MXE search windows so only the modular region is scanned.
+    #   base_recovered_gff[cluster_key] -> list of (scaffold, start, end)
+    base_recovered_gff: Dict[str, List[Tuple[str, int, int]]] = defaultdict(list)
+
+    # Separate clusters into base and MXE for ordered processing.
+    base_clusters = []
+    mxe_clusters = []
+    for cluster_key, (node_tokens, isoform_type) in sorted(clusters.items()):
+        if isoform_type == "N-terminal":
             continue
+        if isoform_type == "MXE":
+            mxe_clusters.append((cluster_key, node_tokens, isoform_type))
+        else:
+            base_clusters.append((cluster_key, node_tokens, isoform_type))
+
+    for cluster_key, node_tokens, isoform_type in base_clusters + mxe_clusters:
 
         cluster_node_fields = {f"NODE_{t}" for t in node_tokens}
+
+        # For MXE clusters, identify the base cluster and modular nodes.
+        base_key = None
+        modular_node_fields: Set[str] = set()
+        if isoform_type == "MXE" and "_" in str(cluster_key):
+            base_key = str(cluster_key).rsplit("_", 1)[0]
+            base_entry = clusters.get(base_key)
+            if base_entry:
+                base_tokens, _ = base_entry
+                base_node_fields = {f"NODE_{t}" for t in base_tokens}
+                modular_node_fields = cluster_node_fields - base_node_fields
 
         aa_subset = [
             n for n in candidate_nodes
@@ -1554,6 +1579,14 @@ def process_gene(
             node_a_name = node_a["node_field"].replace("NODE_", "")
             node_b_name = node_b["node_field"].replace("NODE_", "")
 
+            # For MXE clusters, skip gaps between two shared (non-modular)
+            # nodes -- the base cluster already searched that region.
+            if isoform_type == "MXE" and modular_node_fields:
+                a_is_modular = node_a["node_field"] in modular_node_fields
+                b_is_modular = node_b["node_field"] in modular_node_fields
+                if not a_is_modular and not b_is_modular:
+                    continue
+
             gff_a = gff_nodes.get(node_a_name)
             gff_b = gff_nodes.get(node_b_name)
 
@@ -1574,6 +1607,38 @@ def process_gene(
             else:
                 region_start = end_b + 1
                 region_end = start_a - 1
+
+            # For MXE clusters, narrow the search window using recovered
+            # exons from the base cluster.  When a gap flanks a modular
+            # node on one side and a shared node on the other, the base
+            # cluster may have recovered exons in the shared portion of
+            # the gap.  Tighten the boundary to the nearest recovered
+            # exon so we only search the modular region.
+            if isoform_type == "MXE" and base_key and base_recovered_gff.get(base_key):
+                recovered = base_recovered_gff[base_key]
+                # Filter to recovered exons on the same scaffold and
+                # within the current gap region.
+                gap_recovered = [
+                    (rs, re) for rscaf, rs, re in recovered
+                    if rscaf == scaf_a and rs >= region_start and re <= region_end
+                ]
+                if gap_recovered:
+                    a_is_modular = node_a["node_field"] in modular_node_fields
+                    b_is_modular = node_b["node_field"] in modular_node_fields
+
+                    if a_is_modular and not b_is_modular:
+                        # Modular node is on the left; tighten from the
+                        # right using the leftmost recovered exon.
+                        leftmost = min(gap_recovered, key=lambda x: x[0])
+                        region_end = leftmost[0] - 1
+                    elif b_is_modular and not a_is_modular:
+                        # Modular node is on the right; tighten from the
+                        # left using the rightmost recovered exon.
+                        rightmost = max(gap_recovered, key=lambda x: x[1])
+                        region_start = rightmost[1] + 1
+
+                    if region_start >= region_end:
+                        continue
 
             scaffold_seq = genome.get(scaf_a)
             if not scaffold_seq:
@@ -1678,6 +1743,12 @@ def process_gene(
 
                     region_str = f"{scaf_a}:{hit_scaffold_start}-{hit_scaffold_end}({strand})"
                     recovered_exons.append((gene, exon_header, aa, nt_seq, region_str, sc, cluster_key, node_a_name, node_b_name))
+
+                    # Track scaffold positions of recovered exons so MXE
+                    # isoform clusters can narrow their search windows.
+                    base_recovered_gff[cluster_key].append(
+                        (scaf_a, hit_scaffold_start, hit_scaffold_end)
+                    )
 
     return full_log, total_gaps, total_hits, new_gff_lines, recovered_exons
 
@@ -2022,12 +2093,33 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 gene_file = fields[0].removesuffix(".gz")
                 c_key = fields[1]
 
-                # For isoform clusters (e.g. 19_1), look up insertions
-                # from their base cluster (e.g. 19) and propagate hits
-                # where both flanking nodes are present.
-                if "_" in c_key:
+                # For N-terminal isoform clusters (e.g. 19_1), look up
+                # insertions from their base cluster (e.g. 19) and
+                # propagate hits where both flanking nodes are present.
+                # MXE isoforms combine their own hits with base-cluster
+                # hits from shared regions; _apply_insertions only
+                # inserts nodes whose flanking nodes are present in the
+                # cluster's node list, so modular-region hits from the
+                # base cluster are naturally excluded.
+                iso_type = fields[8].strip() if len(fields) > 8 else ""
+                if iso_type == "N-terminal" and "_" in c_key:
                     base_key = c_key.rsplit("_", 1)[0]
                     insertions = cluster_insertions.get((gene_file, base_key))
+                elif iso_type == "MXE" and "_" in c_key:
+                    base_key = c_key.rsplit("_", 1)[0]
+                    own = cluster_insertions.get((gene_file, c_key), [])
+                    from_base = cluster_insertions.get((gene_file, base_key), [])
+                    # Only propagate base-cluster hits where both flanking
+                    # nodes exist in the MXE cluster's node list; this
+                    # excludes modular-region hits whose flanking nodes
+                    # belong to the other module.
+                    if from_base:
+                        mxe_node_set = {t.strip() for t in fields[6].split(";") if t.strip()}
+                        from_base = [
+                            (dp, a, b) for dp, a, b in from_base
+                            if a in mxe_node_set and b in mxe_node_set
+                        ]
+                    insertions = own + from_base if (own or from_base) else None
                 else:
                     insertions = cluster_insertions.get((gene_file, c_key))
 
