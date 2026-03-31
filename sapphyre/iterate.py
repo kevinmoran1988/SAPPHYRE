@@ -217,6 +217,13 @@ def iterate(folder, args):
     out = defaultdict(list)
     seq_groups = defaultdict(list)
     top_ref_groups = defaultdict(list)
+    
+    merge_gene_paths = {}
+    merge_path = os.path.join(folder, "merge", "aa")
+    for file in os.listdir(merge_path):
+        if ".fa" in file:
+            merge_gene_paths[file.split(".")[0]] = os.path.join(merge_path, file)
+    
     printv("Generating HMM Scores...", args.verbose, 1)
     with (
         NamedTemporaryFile() as temp_to_diamond,
@@ -225,9 +232,9 @@ def iterate(folder, args):
     ):
         for gene, cluster_sets in clusters.items():
             gene_name = gene.split(".")[0]
-            expected_merge_gene = os.path.join(folder, "merge", "aa", gene)
-            if not os.path.exists(expected_merge_gene):
-                printv(f"Skipping {gene}", args.verbose, 1)
+            expected_merge_gene = merge_gene_paths.get(gene_name)
+            if expected_merge_gene == None or not os.path.exists(expected_merge_gene):
+                printv(f"Skipping {gene}, unable to find merged alignment.", args.verbose, 1)
                 continue
 
             if gene.endswith(".gz"):
