@@ -308,7 +308,7 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
         node_names = sorted(n.removeprefix("NODE_") for n in new_nodes)
         alt_csv.append(
             f"{gene},{iso_index},{1 + len(best_scaff_members)},"
-            f"{best_cov},0,0.0,{'; '.join(node_names)},"
+            f"{best_cov},0,0.0,{'; '.join(node_names)},,N-terminal"
         )
 
         label = rec.node

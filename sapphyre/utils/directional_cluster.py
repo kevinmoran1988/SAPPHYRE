@@ -496,7 +496,7 @@ def finalize_cluster(
                 _dbg("  no cassette groups -> emit single row with all %d nodes", len(nodes))
                 csv_list.append(
                     f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},"
-                    f"{ambiguous_positions},{ambiguous_fraction},{'; '.join(nodes)},{pseudo_tag}"
+                    f"{ambiguous_positions},{ambiguous_fraction},{'; '.join(nodes)},{pseudo_tag},"
                 )
             else:
                 # Build set of all cassette node names.
@@ -546,7 +546,7 @@ def finalize_cluster(
                         f"{gene},{cluster_index},{len(iso_nodes)},"
                         f"{cluster_coverage},"
                         f"{ambiguous_positions},{ambiguous_fraction},"
-                        f"{'; '.join(iso_nodes)},{pseudo_tag}"
+                        f"{'; '.join(iso_nodes)},{pseudo_tag},"
                     )
                 else:
                     # For each internal group, pick a representative
@@ -600,15 +600,17 @@ def finalize_cluster(
 
                             if iso_counter == 0:
                                 iso_idx = str(cluster_index)
+                                iso_type = ""
                             else:
                                 iso_idx = f"{cluster_index}_{iso_counter}"
+                                iso_type = "MXE"
 
                             csv_list.append(
                                 f"{gene},{iso_idx},{len(iso_nodes)},"
                                 f"{cluster_coverage},"
                                 f"{ambiguous_positions},"
                                 f"{ambiguous_fraction},"
-                                f"{'; '.join(iso_nodes)},{pseudo_tag}"
+                                f"{'; '.join(iso_nodes)},{pseudo_tag},{iso_type}"
                             )
                             iso_counter += 1
                     _dbg("  emitted %d isoform rows", iso_counter)
@@ -637,7 +639,7 @@ def finalize_cluster(
         )
         if csv_list is not None:
             csv_list.append(
-                f"{gene},{cluster_index},1,{cluster_coverage},0,0.0,{'; '.join(nodes)},"
+                f"{gene},{cluster_index},1,{cluster_coverage},0,0.0,{'; '.join(nodes)},,"
             )
 
         return cluster_index + 1
