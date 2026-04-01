@@ -320,16 +320,19 @@ def _classify_cassette_groups(cassette_groups, shared_recs):
     return terminal, internal
 
 
-def _is_mxe_speedbump(rec, current_cluster, cluster_coords, median_ref_length):
+def _is_mxe_speedbump(rec, current_cluster, cluster_coords, median_ref_length,
+                      current_direction):
     """Return True if rec is a small pseudogenic MXE remnant that should be
     stepped over rather than breaking the cluster.
 
     A speedbump is a degraded fragment that:
       - is sub-gene sized
       - contributes no (or almost no) new MSA columns to the cluster
+      - does NOT maintain directional progression across the gene model
+        relative to any existing cluster member
       - sits at a distinct genomic locus on the same contig/strand as
         at least one cluster member
-      - is smaller than half the median size of cluster members that
+      - is smaller than the median size of cluster members that
         overlap it in MSA space (i.e., it's degraded relative to its
         neighbors)
 
@@ -351,6 +354,20 @@ def _is_mxe_speedbump(rec, current_cluster, cluster_coords, median_ref_length):
     new_cols = rec.seq_data_coords - cluster_coords
     if len(new_cols) > max(3, len_r * 0.10):
         return False
+
+    # If the candidate maintains directional progression relative to
+    # any cluster member, it is advancing across the gene model and
+    # is not a degraded remnant.  This prevents legitimate exons from
+    # being swallowed when a large multi-exon contig in the cluster
+    # happens to cover the same MSA columns.
+    for member in current_cluster:
+        d = determine_direction(
+            rec.start, rec.end,
+            member.start, member.end,
+            current_direction,
+        )
+        if d is not None:
+            return False
 
     # Find cluster members that overlap this candidate in MSA space.
     overlapping_sizes = []
@@ -496,7 +513,7 @@ def finalize_cluster(
                 _dbg("  no cassette groups -> emit single row with all %d nodes", len(nodes))
                 csv_list.append(
                     f"{gene},{cluster_index},{len(current_cluster)},{cluster_coverage},"
-                    f"{ambiguous_positions},{ambiguous_fraction},{'; '.join(nodes)},{pseudo_tag},"
+                    f"{ambiguous_positions},{ambiguous_fraction},{'; '.join(nodes)},{pseudo_tag}"
                 )
             else:
                 # Build set of all cassette node names.
@@ -546,7 +563,7 @@ def finalize_cluster(
                         f"{gene},{cluster_index},{len(iso_nodes)},"
                         f"{cluster_coverage},"
                         f"{ambiguous_positions},{ambiguous_fraction},"
-                        f"{'; '.join(iso_nodes)},{pseudo_tag},"
+                        f"{'; '.join(iso_nodes)},{pseudo_tag}"
                     )
                 else:
                     # For each internal group, pick a representative
@@ -600,17 +617,15 @@ def finalize_cluster(
 
                             if iso_counter == 0:
                                 iso_idx = str(cluster_index)
-                                iso_type = ""
                             else:
                                 iso_idx = f"{cluster_index}_{iso_counter}"
-                                iso_type = "MXE"
 
                             csv_list.append(
                                 f"{gene},{iso_idx},{len(iso_nodes)},"
                                 f"{cluster_coverage},"
                                 f"{ambiguous_positions},"
                                 f"{ambiguous_fraction},"
-                                f"{'; '.join(iso_nodes)},{pseudo_tag},{iso_type}"
+                                f"{'; '.join(iso_nodes)},{pseudo_tag}"
                             )
                             iso_counter += 1
                     _dbg("  emitted %d isoform rows", iso_counter)
@@ -639,7 +654,7 @@ def finalize_cluster(
         )
         if csv_list is not None:
             csv_list.append(
-                f"{gene},{cluster_index},1,{cluster_coverage},0,0.0,{'; '.join(nodes)},,"
+                f"{gene},{cluster_index},1,{cluster_coverage},0,0.0,{'; '.join(nodes)},"
             )
 
         return cluster_index + 1
@@ -948,7 +963,8 @@ def cluster_ids(
                 # Before breaking the cluster, check if the candidate is
                 # a small pseudogenic remnant of an MXE exon. If so, skip
                 # it silently rather than destroying the downstream cluster.
-                if _is_mxe_speedbump(rec, current_cluster, cluster_coords, median_ref_length):
+                if _is_mxe_speedbump(rec, current_cluster, cluster_coords, median_ref_length,
+                                     current_direction):
                     _dbg("  => SPEEDBUMP %s (%d cols) -- skipping degraded MXE remnant",
                          rec_name, len(rec.seq_data_coords))
                     continue
