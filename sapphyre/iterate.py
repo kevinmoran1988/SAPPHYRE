@@ -212,7 +212,7 @@ def iterate(folder, args):
             elif cluster_coverage >= 0.33 and ambiguous_fraction <= 0.05:
                 rank = "silver"
 
-            clusters[gene][nodes_in_cluster.encode()] = rank
+            clusters[gene][nodes_in_cluster] = rank
             gene_name_to_filename.setdefault(gene.split(".")[0], gene)
 
     out = defaultdict(list)
@@ -226,6 +226,11 @@ def iterate(folder, args):
             merge_gene_paths[file.split(".")[0]] = os.path.join(merge_path, file)
     
     printv("Generating HMM Scores...", args.verbose, 1)
+    genes_processed = 0
+    genes_skipped_no_merge = 0
+    genes_skipped_no_seqs = 0
+    genes_with_hmm_hits = 0
+    total_seqs_passed_hmm = 0
     with (
         NamedTemporaryFile() as temp_to_diamond,
         NamedTemporaryFile() as temp_db_path,
@@ -235,6 +240,7 @@ def iterate(folder, args):
             gene_name = gene.split(".")[0]
             expected_merge_gene = merge_gene_paths.get(gene_name)
             if expected_merge_gene == None or not os.path.exists(expected_merge_gene):
+                genes_skipped_no_merge += 1
                 printv(f"Skipping {gene}, unable to find merged alignment.", args.verbose, 1)
                 continue
 
@@ -243,7 +249,7 @@ def iterate(folder, args):
             for this_header, seq in parse_fasta(expected_merge_gene):
                 if this_header.endswith("."):
                     continue
-                
+
                 this_nodes = "+".join(
                     sorted(
                         clean(node)
@@ -257,83 +263,116 @@ def iterate(folder, args):
                     continue
 
                 rank = cluster_sets.get(this_nodes, "UNKNOWN_CLUSTER")
+                if rank == "UNKNOWN_CLUSTER":
+                    printv(f"DEBUG: {gene} node key '{this_nodes}' not found in cluster_sets. Available keys: {list(cluster_sets.keys())[:5]}", args.verbose, 3)
                 if rank in ("subpar", "UNKNOWN_CLUSTER"):
                     continue
 
                 this_seq = seq.upper().replace("-", "").replace("X", "N")
                 this_seqs[len(this_seqs)] = (rank, this_header + "|" + rank, this_seq)
 
-            if this_seqs:
-                top_path = os.path.join(folder, "top", gene.replace(".aa", ".aln"))
-                if not os.path.exists(top_path):
-                    if top_path.endswith(".gz"):
-                        top_path = top_path.removesuffix(".gz")
-                    else:
-                        top_path += ".gz"
+            if not this_seqs:
+                genes_skipped_no_seqs += 1
+                printv(f"DEBUG: {gene} had no qualifying sequences after cluster filtering.", args.verbose, 1)
+                continue
 
-                hmm_result = os.path.join(hmm_out, gene_name + ".hmmout")
-                if not args.read_existing or (
-                    args.read_existing and not os.path.exists(hmm_result)
+            genes_processed += 1
+            printv(f"DEBUG: {gene} has {len(this_seqs)} candidate sequences.", args.verbose, 2)
+
+            top_path = os.path.join(folder, "top", gene.replace(".aa", ".aln"))
+            if not os.path.exists(top_path):
+                if top_path.endswith(".gz"):
+                    top_path = top_path.removesuffix(".gz")
+                else:
+                    top_path += ".gz"
+
+            hmm_result = os.path.join(hmm_out, gene_name + ".hmmout")
+            if not args.read_existing or (
+                args.read_existing and not os.path.exists(hmm_result)
+            ):
+                with (
+                    NamedTemporaryFile() as temp_hmm,
+                    NamedTemporaryFile() as temp_to_hmm,
                 ):
-                    with (
-                        NamedTemporaryFile() as temp_hmm,
-                        NamedTemporaryFile() as temp_to_hmm,
-                    ):
-                        os.system(f"hmmbuild {temp_hmm.name} {top_path} > /dev/null")
+                    os.system(f"hmmbuild {temp_hmm.name} {top_path} > /dev/null")
 
-                        with open(temp_to_hmm.name, "w") as seq_fp:
-                            for id, (_, _, seq) in this_seqs.items():
-                                seq_fp.write(f">{id}\n{seq}\n")
+                    with open(temp_to_hmm.name, "w") as seq_fp:
+                        for id, (_, _, seq) in this_seqs.items():
+                            seq_fp.write(f">{id}\n{seq}\n")
 
-                        os.system(
-                            f"hmmsearch --nobias --domtblout {hmm_result} --domT 10.0 {temp_hmm.name} {temp_to_hmm.name} > /dev/null"
-                        )
+                    os.system(
+                        f"hmmsearch --nobias --domtblout {hmm_result} --domT 10.0 {temp_hmm.name} {temp_to_hmm.name} > /dev/null"
+                    )
 
-                scores = {}
-                with open(hmm_result) as result_fp:
-                    for line in result_fp:
-                        if line.strip() and not line.strip().startswith("#"):
-                            fields = line.split()
-                            id = int(fields[0])
-                            evalue = float(fields[6])
-                            full_score = float(fields[7])
-                            dom_score = float(fields[13])
+            scores = {}
+            with open(hmm_result) as result_fp:
+                for line in result_fp:
+                    if line.strip() and not line.strip().startswith("#"):
+                        fields = line.split()
+                        id = int(fields[0])
+                        evalue = float(fields[6])
+                        full_score = float(fields[7])
+                        dom_score = float(fields[13])
 
-                            if id not in scores:
+                        if id not in scores:
+                            scores[id] = evalue, full_score, dom_score
+                        else:
+                            if dom_score > scores[id][-1]:
                                 scores[id] = evalue, full_score, dom_score
-                            else:
-                                if dom_score > scores[id][-1]:
-                                    scores[id] = evalue, full_score, dom_score
 
-                    for id in this_seqs:
-                        evalue, full_score, dom_score = scores.get(
-                            id, ("NaN", "NaN", "NaN")
-                        )
+            printv(f"DEBUG: {gene} hmmsearch returned {len(scores)} hits from {len(this_seqs)} queries.", args.verbose, 2)
+            if scores:
+                genes_with_hmm_hits += 1
 
-                        if args.filter_hmm_misses:
-                            if any(x == "NaN" for x in [evalue, full_score, dom_score]):
-                                continue
+            seqs_passed = 0
+            for id in this_seqs:
+                evalue, full_score, dom_score = scores.get(
+                    id, ("NaN", "NaN", "NaN")
+                )
 
-                        if args.minimum_domain_score and dom_score != "NaN":
-                            if dom_score < args.minimum_domain_score:
-                                continue
+                if args.filter_hmm_misses:
+                    if any(x == "NaN" for x in [evalue, full_score, dom_score]):
+                        continue
 
-                        if args.minimum_full_score and full_score != "NaN":
-                            if full_score < args.minimum_full_score:
-                                continue
+                if args.minimum_domain_score and dom_score != "NaN":
+                    if dom_score < args.minimum_domain_score:
+                        continue
 
-                        if args.max_evalue and evalue != "NaN":
-                            if evalue > args.max_evalue:
-                                continue
+                if args.minimum_full_score and full_score != "NaN":
+                    if full_score < args.minimum_full_score:
+                        continue
 
-                        rank, header, seq = this_seqs[id]
-                        final = (
-                            re.sub(r"iteration\d+_", "", header)
-                            + f"|evalue={evalue};full_score={full_score};dom_score={dom_score}"
-                        )
+                if args.max_evalue and evalue != "NaN":
+                    if evalue > args.max_evalue:
+                        continue
 
-                        out[final] = seq, rank
-                        temp_fp.write(f">{final}\n{seq}\n")
+                rank, header, seq = this_seqs[id]
+                final = (
+                    re.sub(r"iteration\d+_", "", header)
+                    + f"|evalue={evalue};full_score={full_score};dom_score={dom_score}"
+                )
+
+                out[final] = seq, rank
+                temp_fp.write(f">{final}\n{seq}\n")
+                seqs_passed += 1
+
+            total_seqs_passed_hmm += seqs_passed
+            if seqs_passed == 0:
+                printv(f"DEBUG: {gene} - all {len(this_seqs)} sequences filtered out by HMM scoring.", args.verbose, 1)
+
+        printv(
+            f"DEBUG: HMM summary - {genes_processed} genes processed, "
+            f"{genes_skipped_no_merge} skipped (no merge), "
+            f"{genes_skipped_no_seqs} skipped (no seqs), "
+            f"{genes_with_hmm_hits} had HMM hits, "
+            f"{total_seqs_passed_hmm} total sequences passed filtering, "
+            f"{len(out)} sequences for diamond clustering.",
+            args.verbose, 0,
+        )
+
+        if not out:
+            printv("WARNING: No sequences passed HMM filtering. Nothing to iterate.", args.verbose, 0)
+            return False
 
         os.system(f"diamond makedb --in {temp_to_diamond.name} -d {temp_db_path.name}")
         os.system(
