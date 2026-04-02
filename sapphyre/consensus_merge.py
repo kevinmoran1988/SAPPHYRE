@@ -729,7 +729,7 @@ def do_folder(input_folder, args):
         with open(csv_log_output, "w") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic,genome,cluster_gff_start,cluster_gff_end\n"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type,genome,cluster_gff_start,cluster_gff_end\n"
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
@@ -746,6 +746,9 @@ def do_folder(input_folder, args):
                 cluster_index = as_fields[1]
                 cluster_name = f"{gene}_clus_{cluster_index}"
 
+                isoform_type = as_fields[8].strip() if len(as_fields) > 8 else ""
+                base_line = ",".join(as_fields[:8])
+
                 if not any(n in gene_to_merged_aa_nodes.get(gene, set()) for n in nodes):
                     lowest_start = highest_end = None
                     this_parent = None
@@ -754,7 +757,7 @@ def do_folder(input_folder, args):
                         this_parent = this_parent or gff_parent
                         lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                         highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
-                    csv_fp.write(f"{line},{this_parent},{lowest_start},{highest_end}\n")
+                    csv_fp.write(f"{base_line},{isoform_type},{this_parent},{lowest_start},{highest_end}\n")
                     continue
 
                 lowest_start = highest_end = None
@@ -772,7 +775,7 @@ def do_folder(input_folder, args):
                     lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                     highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
 
-                csv_fp.write(f"{line},{this_parent},{lowest_start},{highest_end}\n")
+                csv_fp.write(f"{base_line},{isoform_type},{this_parent},{lowest_start},{highest_end}\n")
 
     new_gff_output = path.join(input_folder, "merge", "merge_coords.gff")
     with open(new_gff_output, "w") as gff_fp:
