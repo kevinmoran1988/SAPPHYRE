@@ -49,41 +49,9 @@ def _log(fh, msg):
 # Pass 2 helpers
 # ---------------------------------------------------------------------------
 
-def _has_intervening_cluster(cand_gpos, scaff_gpos, module_strand, parent,
-                             info, exclude_indices):
-    """Check if a complete cluster sits between candidate and scaffolds.
-
-    A complete cluster is one that has both a module and scaffolds on the
-    same strand/parent.  If any such cluster's genomic position falls
-    between the candidate module and the donor scaffolds, the donor is
-    rejected — the candidate would have to cross over a full gene copy.
-    """
-    lo = min(cand_gpos, scaff_gpos)
-    hi = max(cand_gpos, scaff_gpos)
-
-    for ci, ci_info in enumerate(info):
-        if ci_info is None or ci in exclude_indices:
-            continue
-        members_ci, _, _, largest_ci, scaffolds_ci, is_module_ci = ci_info
-        if not is_module_ci or not scaffolds_ci:
-            continue
-        # Must be on the same parent and strand.
-        if not any(m.parent == parent and m.strand == module_strand
-                   for m in members_ci):
-            continue
-        # Check if any member's genomic position falls in the interval.
-        for m in members_ci:
-            if (m.genomic_start is not None
-                    and m.strand == module_strand
-                    and m.parent == parent
-                    and lo < m.genomic_start < hi):
-                return True
-    return False
-
-
 def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                      donors, info, ref_coords, median_ref_length,
-                     max_id_distance, cand_parents, exclude_idx):
+                     max_id_distance, cand_parents):
     """Find the closest same-strand donor for a candidate module.
 
     Returns (best_donor, best_scaff_nodes, best_scaff_members, best_cov)
@@ -156,15 +124,6 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                 if module_strand == "-" and avg_scaff_gpos > cand_gpos:
                     continue
                 if module_strand == "+" and avg_scaff_gpos < cand_gpos:
-                    continue
-
-                # Reject if a complete cluster sits between the
-                # candidate module and the donor's scaffolds.
-                skip = {exclude_idx, di} if exclude_idx is not None else {di}
-                if _has_intervening_cluster(
-                    cand_gpos, avg_scaff_gpos, module_strand,
-                    cand_rec.parent, info, skip,
-                ):
                     continue
 
         # Module vs scaffolds complementary (low overlap).
@@ -317,7 +276,7 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
             _find_best_donor(
                 rec, cand["ids"], cand["cov"], rec.strand,
                 eligible_donors, info, ref_coords, median_ref_length,
-                max_id_distance, cand["parents"], cand["exclude_donor"],
+                max_id_distance, cand["parents"],
             )
         )
 
