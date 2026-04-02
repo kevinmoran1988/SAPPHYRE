@@ -3,6 +3,7 @@ from collections import defaultdict
 from multiprocessing import Process, Queue, connection as mp_connection
 from multiprocessing.pool import Pool
 from os import listdir, makedirs, path
+import glob
 import re
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
@@ -667,28 +668,55 @@ class Aligner:
         if not path.exists(reference_gene_path):
             reference_gene_path += ".gz"
 
-        for header, seq in parse_fasta(reference_gene_path, True):
-            header = header.split(" ", 1)[0]
-            if (
-                self.reference_align_method not in {"base", "existing"}
-                or self.candidate_align_method == "famsa"
-            ):
-                seq = seq.replace("-", "")
+        # When the exact reference file does not exist (e.g. after
+        # iteration/group subgroups were merged under a normalized gene
+        # name), search for subgroup ref files that contain the base
+        # gene name and merge them with a per-file cap.
+        ref_paths = []
+        if path.exists(reference_gene_path):
+            ref_paths = [reference_gene_path]
+        else:
+            ref_dir = path.dirname(self.reference_input)
+            # Derive the file suffix from the template, e.g. "{}.aln.fa" -> ".aln.fa"
+            template_base = path.basename(self.reference_input)
+            suffix = template_base.replace("{}", "")  # e.g. ".aln.fa"
+            for pattern in [f"*{gene}*{suffix}", f"*{gene}*{suffix}.gz"]:
+                ref_paths.extend(sorted(glob.glob(path.join(ref_dir, pattern))))
+            if not ref_paths:
+                printv(
+                    f"WARNING: No reference files found for {gene}",
+                    self.verbose,
+                    0,
+                )
 
-            if self.reference_align_method == "existing":
-                references.append((header, seq))
-                continue
+        MAX_REFS_PER_FILE = 100
+        for ref_path in ref_paths:
+            file_count = 0
+            for header, seq in parse_fasta(ref_path, True):
+                header = header.split(" ", 1)[0]
+                if (
+                    self.reference_align_method not in {"base", "existing"}
+                    or self.candidate_align_method == "famsa"
+                ):
+                    seq = seq.replace("-", "")
 
-            if header not in target_dict:
-                if self.gene_finding_mode != "multi":
-                    # For non-multi GFM, only retain references already present in input.
+                if self.reference_align_method == "existing":
+                    references.append((header, seq))
+                    file_count += 1
                     continue
-                # TODO do this better>6TM|EproGR7|6TM_EproGR7|.
-                base_name = header.replace(gene + "_", "")
-                new_header = f"{gene}|{base_name}|{header}|."
-                target_dict[header] = new_header
 
-            references.append((target_dict[header], seq))
+                if header not in target_dict:
+                    if self.gene_finding_mode != "multi":
+                        # For non-multi GFM, only retain references already present in input.
+                        continue
+                    base_name = header.replace(gene + "_", "")
+                    new_header = f"{gene}|{base_name}|{header}|."
+                    target_dict[header] = new_header
+
+                references.append((target_dict[header], seq))
+                file_count += 1
+                if len(ref_paths) > 1 and file_count >= MAX_REFS_PER_FILE:
+                    break
 
         if self.candidate_align_method == "famsa":
             sequences = candidates + references

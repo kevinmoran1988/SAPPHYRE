@@ -1981,6 +1981,24 @@ def main(args: Namespace):
     for hit in all_hits:
         gene_to_hits[hit.gene].append(hit)
 
+    # Merge iteration/group subgroups under normalized gene names so that
+    # downstream tools (alt-splice clustering, resolve) see every node for
+    # the same gene in a single MSA file.
+    norm_to_raw_genes = defaultdict(set)
+    for raw_gene in list(gene_to_hits.keys()):
+        norm = normalize_gene_name(raw_gene)
+        norm_to_raw_genes[norm].add(raw_gene)
+
+    has_subgroups = any(len(v) > 1 for v in norm_to_raw_genes.values())
+    if has_subgroups:
+        merged_gene_to_hits = defaultdict(list)
+        for norm, raw_genes in norm_to_raw_genes.items():
+            for raw_gene in raw_genes:
+                for hit in gene_to_hits[raw_gene]:
+                    hit.gene = norm
+                    merged_gene_to_hits[norm].append(hit)
+        gene_to_hits = merged_gene_to_hits
+
     for hits in gene_to_hits.values():
         hits.sort(key=global_genomic_position_sort_key)
         update_hit_frame_and_header(hits, header_template, taxa_id)
@@ -2018,17 +2036,32 @@ def main(args: Namespace):
 
     aa_output = defaultdict(list)
     nt_output = defaultdict(list)
+    MAX_REFS_GLOBAL = 300
     for gene, hits in gene_to_hits.items():
         if not hits:
             continue
 
         this_gene_based_intron_removals[gene] = {}
 
-        core_sequences = get_core_sequences(
-            gene,
-            rocky.get_rock("rocks_orthoset_db"),
-            args.verbose,
-        )
+        # Collect core sequences and reference data from all subgroups
+        # that were merged into this (possibly normalized) gene name.
+        raw_genes = sorted(norm_to_raw_genes.get(gene, {gene}))
+        core_sequences = None
+        merged_target_taxon = set()
+        merged_top_refs = []
+        per_group_cap = max(1, MAX_REFS_GLOBAL // len(raw_genes))
+        for raw_gene in raw_genes:
+            if core_sequences is None:
+                cs = get_core_sequences(
+                    raw_gene,
+                    rocky.get_rock("rocks_orthoset_db"),
+                    args.verbose,
+                )
+                if cs:
+                    core_sequences = cs
+            merged_target_taxon.update(target_taxon.get(raw_gene, []))
+            raw_refs = top_refs.get(raw_gene, [])
+            merged_top_refs.extend(raw_refs[:per_group_cap])
 
         gff_merge_result = [
             (hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame)
@@ -2052,8 +2085,8 @@ def main(args: Namespace):
                 aa_core_sequences = print_core_sequences(
                     gene,
                     core_sequences,
-                    set(target_taxon.get(gene, [])),
-                    top_refs.get(gene, []),
+                    merged_target_taxon,
+                    merged_top_refs,
                 )
 
         out_data = defaultdict(list)
