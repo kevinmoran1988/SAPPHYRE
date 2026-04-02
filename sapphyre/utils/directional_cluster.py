@@ -18,13 +18,13 @@ def _dbg(msg, *args):
         _log_file.flush()
 
 
-def enable_cluster_debug():
-    """Open cluster_debug.log for writing. Called by genome_resolve when args.debug is set."""
+def enable_cluster_debug(log_path=None):
+    """Open cluster debug log for writing. Called by genome_resolve when args.debug is set."""
     global _log_file
     if _log_file is None:
-        _log_file = open(
-            os.path.join(os.getcwd(), "cluster_debug.log"), "w",
-        )
+        if log_path is None:
+            log_path = os.path.join(os.getcwd(), "cluster_debug.log")
+        _log_file = open(log_path, "w")
 
 
 class ClusterRec:
@@ -423,6 +423,79 @@ def finalize_cluster(
     _dbg("finalize_cluster(index=%d, members=%d): %s",
          cluster_index, len(current_cluster), "; ".join(all_node_names))
     if len(current_cluster) >= 2:
+        # ---- Subset fragment eviction ----
+        # After all members are known, evict tiny fragments whose MSA
+        # columns are a near-perfect subset of a larger member on the
+        # same parent/strand. These are pseudogenic echoes (e.g. from
+        # local duplications) that could not be detected during the
+        # forward pass because the larger member had not yet arrived.
+        evict = set()
+        sub_threshold = 0.90  # fraction of columns that must overlap
+        for i, rec_a in enumerate(current_cluster):
+            len_a = len(rec_a.seq_data_coords)
+            if len_a == 0:
+                continue
+            for j, rec_b in enumerate(current_cluster):
+                if i == j:
+                    continue
+                len_b = len(rec_b.seq_data_coords)
+                if len_b == 0:
+                    continue
+                # Only check smaller against larger.
+                if len_a >= len_b:
+                    continue
+                # Smaller must be sub-gene sized.
+                if median_ref_length is not None and len_a >= median_ref_length * 0.40:
+                    continue
+                # Must be on the same parent/strand at a distinct locus.
+                if rec_a.parent is None or rec_b.parent is None:
+                    continue
+                if rec_a.parent != rec_b.parent or rec_a.strand != rec_b.strand:
+                    continue
+                if rec_a.genomic_start is None or rec_b.genomic_start is None:
+                    continue
+                if abs(rec_a.genomic_start - rec_b.genomic_start) < _MIN_INTRON_BP:
+                    continue
+                # Check column subset.
+                shared = len(rec_a.seq_data_coords & rec_b.seq_data_coords)
+                if shared / len_a >= sub_threshold:
+                    evict.add(i)
+                    a_name = rec_a.header.split("|")[3].removeprefix("NODE_")
+                    b_name = rec_b.header.split("|")[3].removeprefix("NODE_")
+                    _dbg("  EVICT subset fragment %s (%d cols, gstart=%s)"
+                         " -- %.0f%% contained in %s (%d cols, gstart=%s)",
+                         a_name, len_a, rec_a.genomic_start,
+                         (shared / len_a) * 100, b_name, len_b, rec_b.genomic_start)
+                    break  # no need to check further partners
+
+        if evict:
+            current_cluster = [r for i, r in enumerate(current_cluster) if i not in evict]
+            current_indices = set()
+            for r in current_cluster:
+                current_indices.update(r.ids)
+            if cluster_coords is not None:
+                cluster_coords = set()
+                for r in current_cluster:
+                    cluster_coords.update(r.seq_data_coords)
+            all_node_names = sorted(
+                {r.header.split("|")[3].removeprefix("NODE_") for r in current_cluster}
+            )
+            _dbg("  after eviction: %d members remain: %s",
+                 len(current_cluster), "; ".join(all_node_names))
+
+        if len(current_cluster) < 2:
+            if not current_cluster:
+                # All members evicted; nothing to emit.
+                return cluster_index
+            # Eviction reduced cluster to a singleton; handle via singleton path.
+            return finalize_cluster(
+                cluster_index, current_cluster, current_indices,
+                ref_coords, clusters, kicks, req_seq_coverage,
+                median_ref_length, gene, csv_list,
+                cluster_coords=cluster_coords,
+            )
+        # ---- end subset fragment eviction ----
+
         # ---- Pseudogene detection ----
         # If any two members overlap or are separated by < _MIN_INTRON_BP in
         # genomic space, there is no room for a real intron. This

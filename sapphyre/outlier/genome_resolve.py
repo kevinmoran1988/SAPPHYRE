@@ -237,13 +237,15 @@ def log_resolved_consensus(
     gene, input_path, output_path, compress,
     resolve_region_overlap, resolve_consensus,
     resolve_maximum_depth, resolve_minimum_ambig,
-    node_to_gff_data, debug=False,
+    node_to_gff_data, debug=False, log_dir=None,
 ):
     """Resolve ambiguous regions using consensus over cluster members."""
     global _log_file
     if debug and _log_file is None:
+        if log_dir is None:
+            log_dir = os.getcwd()
         _log_file = open(
-            os.path.join(os.getcwd(), "resolve_debug.log"), "a",
+            os.path.join(log_dir, "resolve_debug.log"), "a",
         )
     elif not debug:
         _log_file = None
@@ -632,18 +634,20 @@ def main(args, sub_dir):
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 
     _debug = getattr(args, "debug", False)
+    log_dir = path.join(folder, "logs")
     if _debug:
+        makedirs(log_dir, exist_ok=True)
         # Truncate the log files at start of run
-        with open(os.path.join(os.getcwd(), "resolve_debug.log"), "w"):
+        with open(path.join(log_dir, "resolve_debug.log"), "w"):
             pass
-        enable_cluster_debug()
+        enable_cluster_debug(path.join(log_dir, "cluster_debug.log"))
 
     arguments = [
         (
             gene, input_folder, output_folder, compress,
             resolve_region_overlap, resolve_consensus,
             args.resolve_maximum_depth, args.resolve_minimum_ambig,
-            node_to_gff_data, _debug,
+            node_to_gff_data, _debug, log_dir,
         )
         for gene in genes
     ]
@@ -749,12 +753,11 @@ def main(args, sub_dir):
     )
 
     if args.debug:
-        log_path = Path(output_folder, "resolve_regions.txt")
-        gene_log_path = Path(output_folder, "resolve_genes.txt")
-        with open(log_path, "w") as f:
+        makedirs(log_dir, exist_ok=True)
+        with open(path.join(log_dir, "resolve_regions.txt"), "w") as f:
             f.write("Gene,Cut-Indices,Consensus Sequence\n")
             f.write("\n".join(log_output))
-        with open(gene_log_path, "w") as f:
+        with open(path.join(log_dir, "resolve_genes.txt"), "w") as f:
             f.write(f"{len(kicked_no_resolve)} gene(s) kicked due to no seqs with resolution:\n")
             f.write("\n".join(kicked_no_resolve))
             f.write("\n\n")
@@ -767,7 +770,7 @@ def main(args, sub_dir):
             f.write(f"{len(no_ambig)} gene(s) resolve with no ambig:\n")
             f.write("\n".join(no_ambig))
             f.write("\n\n")
-        with open(Path(output_folder, "rescues.txt"), "w") as f:
+        with open(path.join(log_dir, "rescues.txt"), "w") as f:
             f.write("\n".join(rescues))
 
     printv(f"Done! Took {timer.differential():.2f} seconds", args.verbose)
