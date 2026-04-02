@@ -136,8 +136,36 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
                 )
                 kicks = result.this_kicks
                 multi_kicks += result.kick_count
-                if pargs.debug:
-                    this_log.extend(result.log)
+
+                if pargs.debug and kicks:
+                    # Build a lookup of the top kept hit per gene for logging
+                    kept = {}
+                    for i in indices:
+                        hit = hits[i]
+                        if hit.uid not in kicks and hit.gene not in kept:
+                            kept[hit.gene] = hit
+
+                    for i in indices:
+                        hit = hits[i]
+                        if hit.uid not in kicks:
+                            continue
+                        # Find the top winner from a different gene
+                        winner = None
+                        for g, k in kept.items():
+                            if g != hit.gene:
+                                if winner is None or k.score > winner.score:
+                                    winner = k
+                        if winner:
+                            this_log.append(
+                                f"{hit.gene}, {hit.node}, {hit.score}, {hit.qstart}, {hit.qend}"
+                                f" Multi kicked out by"
+                                f" {winner.gene}, {winner.node}, {winner.score}, {winner.qstart}, {winner.qend}"
+                            )
+                        else:
+                            this_log.append(
+                                f"{hit.gene}, {hit.node}, {hit.score}, {hit.qstart}, {hit.qend}"
+                                f" Multi kicked"
+                            )
 
                 gene_done = set()
                 for i in indices:
@@ -152,9 +180,7 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
                 top_hit = hits[indices[0]]
                 output[top_hit.gene].append(top_hit)
 
-    log_result = "\n".join([",".join([str(i) for i in line]) for line in this_log])
-
-    return log_result, multi_kicks, output
+    return this_log, multi_kicks, output
 
 
 def count_taxa(df, gfm, genome_score_filter, evalue_thresh):
@@ -690,7 +716,7 @@ def main(args: Namespace) -> bool:
             multi_kicks += mkicks
 
             if args.debug:
-                global_log.append(this_log)
+                global_log.extend(this_log)
 
         del (
             this_output,
@@ -830,7 +856,9 @@ def main(args: Namespace) -> bool:
             pool.terminate()
 
         if global_log:
-            with open(path.join(input_path, "multi.log"), "w") as fp:
+            log_dir = path.join(input_path, "logs")
+            makedirs(log_dir, exist_ok=True)
+            with open(path.join(log_dir, "diamond.log"), "w") as fp:
                 fp.write("\n".join(global_log))
         printv(
             f"{multi_kicks} multi kicks",

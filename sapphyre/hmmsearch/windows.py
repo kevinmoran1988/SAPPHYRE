@@ -652,7 +652,7 @@ class Hmmsearch:
                         aligned_sequences.append((query, seq))
 
             if not aligned_sequences:
-                return gene, [], [], []
+                return gene, [], [], [], set()
 
             with NamedTemporaryFile(dir=self.temp_dir) as hmm_temp_file:
                 hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
@@ -688,7 +688,7 @@ class Hmmsearch:
 
         del (unaligned_sequences, aligned_sequences)
         if self.debug > 2:
-            return "", [], [], []
+            return "", [], [], [], set()
 
         if queries is None:
             queries = get_results(this_hmm_output)
@@ -714,6 +714,7 @@ class Hmmsearch:
             )
 
         diamond_kicks = []
+        rescued_uids = set()
         sorted_passed_ids = sorted(passed_ids)
         for hit in diamond_hits:
             if not query_template.format(hit.node, hit.frame) in parents_done:
@@ -751,6 +752,7 @@ class Hmmsearch:
                             new_start = hit.qstart
                             new_end = new_start + len(hit.seq)
 
+                        this_uid = uuid.uuid4().hex
                         new_hit = HmmHit(
                             node=hit.node,
                             score=hit.score,
@@ -762,10 +764,11 @@ class Hmmsearch:
                             hmm_end=None,
                             gene=hit.gene,
                             query=hit.query,
-                            uid=uuid.uuid4().hex,
+                            uid=this_uid,
                             seq=hit.seq,
                         )
                         output.append(new_hit)
+                        rescued_uids.add(this_uid)
                         parents_done.add(query_template.format(hit.node, hit.frame))
                         if self.debug:
                             hmm_log.append(
@@ -788,7 +791,7 @@ class Hmmsearch:
                         )
                     )
 
-        return gene, output, hmm_log, diamond_kicks
+        return gene, output, hmm_log, diamond_kicks, rescued_uids
 
 
 def main(args):
@@ -901,14 +904,17 @@ def main(args):
         # Threaded fanout avoids process-level duplication of sequence memory.
         with ThreadPool(args.processes) as p:
             all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to)
-    klog = ["Gene,Node,Frame"]
-    kick_log = ["Gene,Node,Frame"]
+    klog = ["Gene,Node,Frame,Info"]
+    kick_log = ["Gene,Node,Frame,Info"]
     gene_based_results = {gene: [] for gene in diamond_genes}
+    all_rescued_uids = set()
     printv("Assigning genomic coords to hits", args.verbose, 1)
 
-    for gene, hits, klogs, dkicks in all_hits:
+    for gene, hits, klogs, dkicks, rescued_uids in all_hits:
         if not gene:
             continue
+
+        all_rescued_uids.update(rescued_uids)
 
         for hit in hits:
             parent, chomp_start, chomp_end, _, chomp_len = original_coords.get(
@@ -942,12 +948,26 @@ def main(args):
     hits_db.flush()
 
     if args.debug:
-        if klog:
-            with open(path.join(input_folder, "hmmsearch_log.log"), "w") as f:
+        log_dir = path.join(input_folder, "logs")
+        makedirs(log_dir, exist_ok=True)
+        if len(klog) > 1:
+            with open(path.join(log_dir, "hmmsearch.log"), "w") as f:
                 f.write("\n".join(klog))
-        if kick_log:
-            with open(path.join(input_folder, "hmmsearch_kick.log"), "w") as f:
+        if len(kick_log) > 1:
+            with open(path.join(log_dir, "hmmsearch_kick.log"), "w") as f:
                 f.write("\n".join(kick_log))
+
+        csv_lines = ["Gene,Node,Frame,Score,Evalue,Qstart,Qend,HmmStart,HmmEnd,Scaffold,GenomicStart,GenomicEnd,Strand,Source"]
+        for gene, hits in gene_based_results.items():
+            for hit in hits:
+                source = "rescued" if hit.uid in all_rescued_uids else "hmm"
+                csv_lines.append(
+                    f"{hit.gene},{hit.node},{hit.frame},{hit.score},{hit.evalue},"
+                    f"{hit.qstart},{hit.qend},{hit.hmm_start},{hit.hmm_end},"
+                    f"{hit.parent},{hit.chomp_start},{hit.chomp_end},{hit.strand},{source}"
+                )
+        with open(path.join(log_dir, "hmmsearch_hits.csv"), "w") as f:
+            f.write("\n".join(csv_lines))
 
     del hits_db
     printv(f"Done with {input_folder}. Took {tk.lap():.2f}s", args.verbose, 1)
