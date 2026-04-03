@@ -668,18 +668,27 @@ class Aligner:
         if not path.exists(reference_gene_path):
             reference_gene_path += ".gz"
 
-        # When the exact reference file does not exist (e.g. after
-        # iteration/group subgroups were merged under a normalized gene
-        # name), search for subgroup ref files that contain the base
-        # gene name and merge them with a per-file cap.
         ref_paths = []
+        subgroups_merged = False
         if path.exists(reference_gene_path):
             ref_paths = [reference_gene_path]
-        else:
-            ref_dir = path.dirname(self.reference_input)
-            # Derive the file suffix from the template, e.g. "{}.aln.fa" -> ".aln.fa"
+            # Check for iteration subgroup files alongside the base file.
+            # Subgroups use an underscore separator (e.g. gene_group1.aln.fa).
+            ref_dir = path.dirname(reference_gene_path)
             template_base = path.basename(self.reference_input)
             suffix = template_base.replace("{}", "")  # e.g. ".aln.fa"
+            base_variants = {reference_gene_path, reference_gene_path + ".gz",
+                             reference_gene_path.removesuffix(".gz")}
+            for pattern in [f"*{gene}_*{suffix}", f"*{gene}_*{suffix}.gz"]:
+                for p in sorted(glob.glob(path.join(ref_dir, pattern))):
+                    if p not in base_variants:
+                        ref_paths.append(p)
+            subgroups_merged = len(ref_paths) > 1
+        else:
+            # Fallback: no base file at all — search broadly
+            ref_dir = path.dirname(self.reference_input)
+            template_base = path.basename(self.reference_input)
+            suffix = template_base.replace("{}", "")
             for pattern in [f"*{gene}*{suffix}", f"*{gene}*{suffix}.gz"]:
                 ref_paths.extend(sorted(glob.glob(path.join(ref_dir, pattern))))
             if not ref_paths:
@@ -688,19 +697,37 @@ class Aligner:
                     self.verbose,
                     0,
                 )
+            subgroups_merged = len(ref_paths) > 1
+
+        # When subgroup files are merged, all refs must be degapped
+        # regardless of reference_align_method since MSA lengths differ.
+        force_degap = subgroups_merged
 
         MAX_REFS_PER_FILE = 100
+        MAX_MERGED_REFS = 300
+        # When merging subgroups, distribute the global cap evenly across files.
+        # Otherwise each file is independently capped.
+        num_files = len(ref_paths) or 1
+        per_file_cap = max(1, MAX_MERGED_REFS // num_files) if subgroups_merged else MAX_REFS_PER_FILE
+
+        seen_headers = set()
         for ref_path in ref_paths:
             file_count = 0
             for header, seq in parse_fasta(ref_path, True):
                 header = header.split(" ", 1)[0]
+                # Deduplicate refs across base + subgroup files
+                if header in seen_headers:
+                    continue
+                seen_headers.add(header)
+
                 if (
-                    self.reference_align_method not in {"base", "existing"}
+                    force_degap
+                    or self.reference_align_method not in {"base", "existing"}
                     or self.candidate_align_method == "famsa"
                 ):
                     seq = seq.replace("-", "")
 
-                if self.reference_align_method == "existing":
+                if self.reference_align_method == "existing" and not subgroups_merged:
                     references.append((header, seq))
                     file_count += 1
                     continue
@@ -715,8 +742,11 @@ class Aligner:
 
                 references.append((target_dict[header], seq))
                 file_count += 1
-                if len(ref_paths) > 1 and file_count >= MAX_REFS_PER_FILE:
+                if num_files > 1 and file_count >= per_file_cap:
                     break
+
+            if subgroups_merged and len(references) >= MAX_MERGED_REFS:
+                break
 
         if self.candidate_align_method == "famsa":
             sequences = candidates + references
@@ -736,13 +766,20 @@ class Aligner:
                 candidate_input_order,
             )
 
-        if self.reference_align_method == "base":
+        # Determine effective reference alignment method for this gene.
+        # When subgroup files were merged, refs are degapped and must be
+        # realigned even if the configured method is "existing" or "base".
+        effective_ref_method = self.reference_align_method
+        if subgroups_merged and effective_ref_method in {"base", "existing"}:
+            effective_ref_method = "famsa"
+
+        if effective_ref_method == "base":
             reference_alignment = delete_empty_columns(references)
 
-        elif self.reference_align_method == "existing":
+        elif effective_ref_method == "existing":
             reference_alignment = references
 
-        elif self.reference_align_method == "clustalo":
+        elif effective_ref_method == "clustalo":
             # IMPORTANT: clustalo reference alignment should always be 1 thread
             reference_alignment = clustalo.align(
                 references,
@@ -750,13 +787,17 @@ class Aligner:
                 self.tmpdir,
             )
 
-        elif self.reference_align_method == "mafft":
+        elif effective_ref_method == "mafft":
             # MAFFT benefits from threads
             reference_alignment = mafft.align(
                 references,
                 assigned_threads,
                 self.tmpdir,
             )
+
+        elif effective_ref_method == "famsa":
+            famsa_runner = famsa.FamsaAligner(1)
+            reference_alignment = famsa_runner.align(references)
 
         if self.candidate_align_method == "frags":
             # MAFFT addfrags benefits from threads
