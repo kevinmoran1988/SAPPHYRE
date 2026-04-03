@@ -119,6 +119,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     # Post-processing: hmm_align, column_cull, codon_map_nt
     kicked_headers: set = set()
+    all_kicked_nodes: set = set()
     compress = getattr(args, "compress", "")
     input_nt_path = str(input_folder / "nt")
     table = args.table
@@ -191,6 +192,17 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         for rec in recovered:
             if rec[1] not in culled_header_set:
                 kicked_headers.add(rec[1])
+
+        # Track all culled candidate nodes for GFF filtering
+        for header, _seq in existing:
+            if isinstance(header, int):
+                header = str(header)
+            if not header.endswith(".") and header not in culled_header_set:
+                fields = header.split("|")
+                node_field = fields[3] if len(fields) > 3 else ""
+                node_name = node_field.replace("NODE_", "")
+                if node_name:
+                    all_kicked_nodes.add(node_name)
 
         def _genomic_sort_key(record):
             header = record[0]
@@ -313,11 +325,25 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     insertions = cluster_insertions.get((gene_file, c_key))
 
                 if not insertions:
-                    fp.write(line)
+                    # Still need to filter culled nodes for realigned genes
+                    if all_kicked_nodes and gene_file in gene_to_recovered:
+                        node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+                        node_tokens = [t for t in node_tokens if t not in all_kicked_nodes]
+                        if not node_tokens:
+                            continue
+                        fields[6] = "; ".join(node_tokens)
+                        fields[2] = str(len(node_tokens))
+                        fp.write(",".join(fields) + "\n")
+                    else:
+                        fp.write(line)
                     continue
 
                 node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
                 node_tokens = _apply_insertions(node_tokens, insertions)
+                if all_kicked_nodes:
+                    node_tokens = [t for t in node_tokens if t not in all_kicked_nodes]
+                if not node_tokens:
+                    continue
 
                 fields[6] = "; ".join(node_tokens)
                 fields[2] = str(len(node_tokens))
@@ -342,6 +368,26 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 data_lines.append(line)
 
         data_lines.extend(all_gff_lines)
+
+        # Remove GFF entries for sequences culled by column_cull
+        if all_kicked_nodes:
+            filtered_data = []
+            for line in data_lines:
+                parts = line.split("\t")
+                if len(parts) >= 9:
+                    attrs = parts[8]
+                    skip = False
+                    for attr in attrs.split(";"):
+                        attr = attr.strip()
+                        if attr.startswith("Name="):
+                            node_name = attr[5:].replace("NODE_", "")
+                            if node_name in all_kicked_nodes:
+                                skip = True
+                                break
+                    if skip:
+                        continue
+                filtered_data.append(line)
+            data_lines = filtered_data
 
         def _gff_sort_key(line):
             parts = line.split("\t")
