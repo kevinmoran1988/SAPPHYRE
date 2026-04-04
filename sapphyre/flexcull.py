@@ -852,7 +852,7 @@ class Flexcull:
         # Column cull and empty column removal
         if this_seqs:
             this_seqs, col_kicks, this_column_cull = column_cull_seqs(
-                this_seqs, column_cull, self.gap_threshold
+                this_seqs, column_cull, self.bp
             )
             for header in col_kicks:
                 follow_through[header] = True, 0, 0, []
