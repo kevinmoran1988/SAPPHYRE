@@ -478,7 +478,7 @@ def process_batch(
                     kicked_headers.add(hit_b.header)
                     if args.debug:
                         overlap_kicks.append(
-                            f"{hit_b.header},{hit_b.score},{hit_b.start},{hit_b.end},Same Header Overlap Lowest Score,{hit.header},{hit.score},{start},{end}"
+                            f"{hit_b.header},{hit_b.score},{hit_b.start},{hit_b.end},Same Header Overlap Lowest Score,{hit.header},{hit.score},{hit.start},{hit.end}"
                         )
 
         nodes = [i for i in nodes if i.header not in kicked_headers]
