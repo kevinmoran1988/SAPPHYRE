@@ -274,12 +274,8 @@ def _mask_retained_introns(
         result.append((header, seq))
 
     # Write debug log if requested.
-    if intron_log and debug >= 1:
-        log_path = (
-            path.join(log_dir, "retained_intron_debug.csv")
-            if log_dir
-            else "retained_intron_debug.csv"
-        )
+    if intron_log and debug >= 1 and log_dir:
+        log_path = path.join(log_dir, "retained_intron_debug.csv")
         write_header = not path.exists(log_path)
         with open(log_path, "a") as f:
             if write_header:
@@ -986,12 +982,8 @@ def cull_columns(
             exon_split_map[header] = exons
 
     # Write gap cull debug CSV
-    if gap_cull_log and debug >= 1:
-        log_path = (
-            path.join(log_dir, "gap_cull_debug.csv")
-            if log_dir
-            else "gap_cull_debug.csv"
-        )
+    if gap_cull_log and debug >= 1 and log_dir:
+        log_path = path.join(log_dir, "gap_cull_debug.csv")
         write_header = not path.exists(log_path)
         with open(log_path, "a") as f:
             if write_header:

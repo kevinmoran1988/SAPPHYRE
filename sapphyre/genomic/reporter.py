@@ -5,6 +5,7 @@ from decimal import Decimal
 from itertools import combinations, product
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
+import os
 from os import makedirs, path
 import re
 from shutil import rmtree
@@ -2040,8 +2041,8 @@ def main(args: Namespace):
         nt_output[gene] = nt_out
 
     # Final writing and filtering logic
-    if coords_path:
-        with open(path.join(coords_path, "Diamond_merges.txt"), "w") as fp:
+    if args.debug and coords_path:
+        with open(path.join(log_dir, "Diamond_merges.txt"), "w") as fp:
             fp.write("\n".join(global_merge_log))
 
     removed_gff_tuples = set()  # To store (gene, node, frame)
@@ -2067,7 +2068,8 @@ def main(args: Namespace):
 
         return (gene_val, node_val, frame_val)
 
-    with open(path.join(log_dir, "reporter_gff_fails.gff"), "w") as log_fp:
+    _gff_fail_path = path.join(log_dir, "reporter_gff_fails.gff") if args.debug else os.devnull
+    with open(_gff_fail_path, "w") as log_fp:
         for parent, rows in parent_gff_output.items():
             if parent in end_bp:
                 end = end_bp[parent]
@@ -2218,12 +2220,13 @@ def main(args: Namespace):
         with open(path.join(log_dir, "repeats_removed.log"), "w") as fp:
             fp.write("\n".join(global_repeats_log))
 
-    if global_change_log:
-        with open(path.join(log_dir, "reporter.log"), "w") as fp:
-            fp.write(_format_change_log(global_change_log))
-    else:
-        with open(path.join(log_dir, "reporter.log"), "w") as fp:
-            fp.write("No changes recorded.")
+    if args.debug:
+        if global_change_log:
+            with open(path.join(log_dir, "reporter.log"), "w") as fp:
+                fp.write(_format_change_log(global_change_log))
+        else:
+            with open(path.join(log_dir, "reporter.log"), "w") as fp:
+                fp.write("No changes recorded.")
 
     if gff_output:
         with open(path.join(coords_path, args.orthoset + "_coords.gff"), "w") as fp:

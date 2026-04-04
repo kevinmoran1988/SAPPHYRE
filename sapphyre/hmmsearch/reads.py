@@ -6,7 +6,7 @@ import subprocess
 from collections import defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
-from os import path, remove, system
+from os import makedirs, path, remove, system
 from multiprocessing import Manager, Pool
 from isal import igzip
 from wrap_rocks import RocksDB
@@ -884,15 +884,17 @@ def main(args):
     hits_db.flush()
     del hits_db
     if args.debug:
+        hmm_log_dir = path.join(input_folder, "logs")
+        makedirs(hmm_log_dir, exist_ok=True)
         if klog:
-            with open(path.join(input_folder, "hmmsearch_log.log"), "w") as f:
+            with open(path.join(hmm_log_dir, "hmmsearch_log.log"), "w") as f:
                 f.write("\n".join(klog))
         if kick_log:
-            with open(path.join(input_folder, "hmmsearch_kick.log"), "w") as f:
+            with open(path.join(hmm_log_dir, "hmmsearch_kick.log"), "w") as f:
                 f.write("\n".join(kick_log))
-        with open(path.join(input_folder, "hmmsearch_multi.log"), "w") as f:
+        with open(path.join(hmm_log_dir, "hmmsearch_multi.log"), "w") as f:
             f.write("\n".join(mlog))
-        with open(path.join(input_folder, "hmmsearch_zero_multis.log"), "w") as f:
+        with open(path.join(hmm_log_dir, "hmmsearch_zero_multis.log"), "w") as f:
             f.write("\n".join(multi_causing_log))
 
     printv(f"Done with {input_folder}. Took {tk.lap():.2f}s", args.verbose, 1)

@@ -3,7 +3,7 @@ from collections import defaultdict
 from itertools import combinations
 from math import ceil
 from multiprocessing import Pool
-from os import listdir, mkdir, path
+from os import listdir, makedirs, mkdir, path
 
 from msgspec import Struct, json
 from sapphyre_tools import (
@@ -719,22 +719,24 @@ def do_folder(args: HmmfilterArgs, input_path: str):
 
     if args.debug:
         print(f"Internal Kicks: {len(internal_log)}")
+        hmm_log_dir = path.join(input_path, "logs")
+        makedirs(hmm_log_dir, exist_ok=True)
 
-        with open(path.join(hmmfilter_path, "kicked_consensus.txt"), "w") as fp:
+        with open(path.join(hmm_log_dir, "hmmfilter_kicked_consensus.txt"), "w") as fp:
             fp.write("Kicked Gene,Header,Score,Start,End\n")
             fp.write("\n".join(consensus_log))
 
-        with open(path.join(hmmfilter_path, "region_of_X.txt"), "w") as fp:
+        with open(path.join(hmm_log_dir, "hmmfilter_region_of_X.txt"), "w") as fp:
             fp.write("Gene,Position,Coverage\n")
             fp.write("\n".join(reported_regions))
 
-        with open(path.join(hmmfilter_path, "internal_kicks.txt"), "w") as fp:
+        with open(path.join(hmm_log_dir, "hmmfilter_internal_kicks.txt"), "w") as fp:
             fp.write(
                 "Kicked Gene,Header,Frame,Score,Start,End,Reason,Master Gene,Header,Frame,Score,Start,End\n"
             )
             fp.write("\n".join(internal_log))
 
-        with open(path.join(hmmfilter_path, "overlap_kicks.txt"), "w") as fp:
+        with open(path.join(hmm_log_dir, "hmmfilter_overlap_kicks.txt"), "w") as fp:
             fp.write("Header,Score,Start,End,Reason,Header,Frame,Score,Start,End\n")
             fp.write("\n".join(overlap_log))
 

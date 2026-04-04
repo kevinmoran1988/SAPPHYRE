@@ -31,13 +31,25 @@ node_to_components = _dc.node_to_components
 node_to_ids = _dc.node_to_ids
 get_min_distance = _dc.get_min_distance
 
-WRITE_DEBUG_LOGS = True
+_alt_splice_debug = False
+_alt_splice_log_dir = None
+
+
+def enable_alt_splice_debug(log_dir=None):
+    """Enable alt-splice debug logging. Called when args.debug is set."""
+    global _alt_splice_debug, _alt_splice_log_dir
+    _alt_splice_debug = True
+    _alt_splice_log_dir = log_dir
 
 
 def _open_log(gene):
-    if not WRITE_DEBUG_LOGS:
+    if not _alt_splice_debug:
         return None
-    return open(f"{gene}.log", "w")
+    if _alt_splice_log_dir:
+        import os
+        os.makedirs(_alt_splice_log_dir, exist_ok=True)
+        return open(os.path.join(_alt_splice_log_dir, f"alt_splice_{gene}.log"), "w")
+    return None
 
 
 def _log(fh, msg):

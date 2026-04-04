@@ -373,7 +373,9 @@ def main(args, sub_dir):
     printv(f"Recovered {sum(len(i) for i in results)} sequences.", args.verbose)
 
     if args.debug:
-        with open(Path(output_folder, "recovered_sequences.txt"), "w") as f:
+        recover_log_dir = Path(folder, "logs")
+        recover_log_dir.mkdir(parents=True, exist_ok=True)
+        with open(recover_log_dir / "recovered_sequences.txt", "w") as f:
             for gene_result in results:
                 for header in gene_result:
                     if header:

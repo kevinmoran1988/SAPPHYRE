@@ -1140,10 +1140,12 @@ def main(args, sub_dir):
     )
 
     if args.debug:
-        with open(output_folder.joinpath("resolve.log"), "w") as log_file:
+        resolve_log_dir = Path(folder, "logs")
+        resolve_log_dir.mkdir(parents=True, exist_ok=True)
+        with open(resolve_log_dir / "resolve.log", "w") as log_file:
             for line in log_final:
                 log_file.write(line + "\n")
-        with open(output_folder.joinpath("unresolved.log"), "w") as log_file:
+        with open(resolve_log_dir / "unresolved.log", "w") as log_file:
             for line in total_unresolved:
                 log_file.write(line + "\n")
 

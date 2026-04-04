@@ -855,7 +855,7 @@ def main(args: Namespace) -> bool:
             pool.close()
             pool.terminate()
 
-        if global_log:
+        if args.debug and global_log:
             log_dir = path.join(input_path, "logs")
             makedirs(log_dir, exist_ok=True)
             with open(path.join(log_dir, "diamond.log"), "w") as fp:

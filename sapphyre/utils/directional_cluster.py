@@ -19,12 +19,21 @@ def _dbg(msg, *args):
 
 
 def enable_cluster_debug(log_path=None):
-    """Open cluster debug log for writing. Called by genome_resolve when args.debug is set."""
+    """Open cluster debug log for writing. Called when args.debug is set."""
     global _log_file
     if _log_file is None:
         if log_path is None:
             log_path = os.path.join(os.getcwd(), "cluster_debug.log")
         _log_file = open(log_path, "w")
+
+
+def disable_cluster_debug():
+    """Flush and close the cluster debug log."""
+    global _log_file
+    if _log_file is not None:
+        _log_file.flush()
+        _log_file.close()
+        _log_file = None
 
 
 class ClusterRec:

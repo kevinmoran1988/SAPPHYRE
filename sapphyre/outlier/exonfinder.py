@@ -180,11 +180,14 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         for _gene, exon_header, _aa_seq, nt_seq, _region, _score, _ckey, _na, _nb in recovered:
             cull_nt_seqs[exon_header] = nt_seq
 
+        _debug_level = getattr(args, "debug", 0) or 0
+        _log_dir = path.join(folder, "logs") if _debug_level else None
         culled_records, nt_cull_map, _gff_cull_map, _gff_intron_map, _exon_split_map = (
             column_cull.cull_columns(
                 aligned,
                 nt_seqs=cull_nt_seqs,
-                debug=getattr(args, "debug", 0) or 0,
+                debug=_debug_level,
+                log_dir=_log_dir,
             )
         )
 
@@ -267,16 +270,16 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         all_recovered = filtered_recovered
 
     # Write logs
-    log_path = path.join(output_folder, "exonfinder.log")
-    with open(log_path, "w") as f:
-        f.write("\n".join(all_log))
-
-    recovered_log_path = path.join(output_folder, "exonfinder_recovered.log")
-    with open(recovered_log_path, "w") as f:
-        f.write(f"# ExonFinder recovered exons: {len(all_recovered)}\n")
-        f.write(f"# Gene\tHeader\tScaffold_Region\tScore\tAA_Sequence\tNT_Sequence\n")
-        for gene_name, header, aa_seq, nt_seq, region, score, _ckey, _na, _nb in all_recovered:
-            f.write(f"{gene_name}\t{header}\t{region}\t{score:.1f}\t{aa_seq}\t{nt_seq}\n")
+    if args.debug:
+        exon_log_dir = path.join(folder, "logs")
+        makedirs(exon_log_dir, exist_ok=True)
+        with open(path.join(exon_log_dir, "exonfinder.log"), "w") as f:
+            f.write("\n".join(all_log))
+        with open(path.join(exon_log_dir, "exonfinder_recovered.log"), "w") as f:
+            f.write(f"# ExonFinder recovered exons: {len(all_recovered)}\n")
+            f.write(f"# Gene\tHeader\tScaffold_Region\tScore\tAA_Sequence\tNT_Sequence\n")
+            for gene_name, header, aa_seq, nt_seq, region, score, _ckey, _na, _nb in all_recovered:
+                f.write(f"{gene_name}\t{header}\t{region}\t{score:.1f}\t{aa_seq}\t{nt_seq}\n")
 
     # Rebuild cluster CSV
     cluster_insertions: Dict[Tuple[str, str], List[Tuple[str, str, str]]] = defaultdict(list)

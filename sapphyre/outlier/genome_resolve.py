@@ -19,6 +19,7 @@ from sapphyre_tools import (
 from ..utils.directional_cluster import (
     cluster_gene,
     enable_cluster_debug,
+    disable_cluster_debug,
     _MIN_CASSETTE_OVERLAP,
     _MIN_INTRON_BP,
 )
@@ -251,7 +252,6 @@ def log_resolved_consensus(
         _log_file = None
 
     log_output = []
-    this_rescues = []
     trim_info = {}
     kept_nodes = set()
 
@@ -267,7 +267,7 @@ def log_resolved_consensus(
         raw_aa = list(parse_fasta(str(aa_in)))
     except (ValueError, OSError):
         print(f"[genome_resolve] Failed to parse AA fasta for gene '{gene}': {traceback.format_exc()}")
-        return ([], False, gene, False, None, 0, [], [], {}, set())
+        return ([], False, gene, False, None, 0, [], {}, set())
 
     ref_lens = []
     aa_nodes = []
@@ -303,7 +303,7 @@ def log_resolved_consensus(
         }
     except (ValueError, OSError):
         print(f"[genome_resolve] Failed to parse NT fasta for gene '{gene}': {traceback.format_exc()}")
-        return ([], False, gene, False, None, 0, [], [], {}, set())
+        return ([], False, gene, False, None, 0, [], {}, set())
     for node in aa_nodes:
         node.nt_sequence = raw_sequences[node.header]
 
@@ -542,7 +542,7 @@ def log_resolved_consensus(
             )
             return (
                 log_output, False, False, gene, False,
-                len(aa_nodes), this_rescues, cluster_csv_data,
+                len(aa_nodes), cluster_csv_data,
                 trim_info, kept_nodes,
             )
 
@@ -569,7 +569,7 @@ def log_resolved_consensus(
 
         return (
             log_output, had_region, False, False, gene,
-            len(kicked_headers), this_rescues, cluster_csv_data,
+            len(kicked_headers), cluster_csv_data,
             trim_info, kept_nodes,
         )
 
@@ -641,6 +641,11 @@ def main(args, sub_dir):
         with open(path.join(log_dir, "resolve_debug.log"), "w"):
             pass
         enable_cluster_debug(path.join(log_dir, "cluster_debug.log"))
+        try:
+            from ..utils.alt_splice_cluster import enable_alt_splice_debug
+            enable_alt_splice_debug(log_dir)
+        except ImportError:
+            pass
 
     arguments = [
         (
@@ -665,7 +670,6 @@ def main(args, sub_dir):
     kicked_coverage = []
     has_resolution = []
     no_ambig = []
-    rescues = []
     csv_log = []
     trim_info = {}
     kept_nodes = set()
@@ -673,10 +677,9 @@ def main(args, sub_dir):
     for (
         gene_log, gene_has_ambig, gene_has_no_resolution,
         gene_coverage_kick, gene_has_resolution, gene_kicked_seq,
-        gene_rescues, gene_csv_data, gene_trim_info, gene_kept_nodes,
+        gene_csv_data, gene_trim_info, gene_kept_nodes,
     ) in results:
         log_output.extend(gene_log)
-        rescues.extend(gene_rescues)
         if gene_trim_info:
             trim_info.update(gene_trim_info)
         if gene_kept_nodes:
@@ -745,6 +748,9 @@ def main(args, sub_dir):
             with resolve_gff_path.open("w") as fp:
                 fp.write("\n".join(gff_lines))
 
+    if _debug:
+        disable_cluster_debug()
+
     printv(
         f"{input_folder}: {loci_containing_bad_regions} ambiguous loci found. "
         f"{len(kicked_coverage)} genes kicked due to low coverage. "
@@ -770,8 +776,6 @@ def main(args, sub_dir):
             f.write(f"{len(no_ambig)} gene(s) resolve with no ambig:\n")
             f.write("\n".join(no_ambig))
             f.write("\n\n")
-        with open(path.join(log_dir, "rescues.txt"), "w") as f:
-            f.write("\n".join(rescues))
 
     printv(f"Done! Took {timer.differential():.2f} seconds", args.verbose)
     if not genes:

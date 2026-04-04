@@ -1742,9 +1742,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             gene_name = genes[gene_idx] if gene_idx < len(genes) else ""
             all_new_headers[gene_name] = gene_new_headers
 
-    motif_log = path.join(output_folder, "motif.log")
-    with open(motif_log, "w") as f:
-        f.write("\n".join(final_log))
+    if args.debug:
+        motif_log_dir = path.join(folder, "logs")
+        makedirs(motif_log_dir, exist_ok=True)
+        with open(path.join(motif_log_dir, "motif.log"), "w") as f:
+            f.write("\n".join(final_log))
 
     # Copy the upstream cluster CSV through for downstream compatibility
     resolve_csv_out = path.join(output_folder, "resolve_clusters.csv")
