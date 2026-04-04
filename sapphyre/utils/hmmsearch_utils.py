@@ -221,6 +221,9 @@ def miniscule_multi_filter(
                 candidate.qstart,
                 candidate.qend,
             )
+            
+            if distance == 0:
+                continue
             percentage_of_overlap = amount_of_overlap / distance
 
             # If the overlap is greater than 30% and the score difference is greater than 5%
