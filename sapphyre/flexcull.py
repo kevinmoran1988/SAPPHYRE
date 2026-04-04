@@ -618,10 +618,10 @@ def trim_large_gaps(
 
 
 def align_to_aa_order(nt_out, aa_content):
-    """Yield NT records in AA header order (candidates only)."""
+    """Yield NT records in AA header order."""
     nt_out_map = dict(nt_out)
     for header, _ in aa_content:
-        if not header.endswith("."):
+        if header in nt_out_map:
             yield header, nt_out_map[header]
 
 
