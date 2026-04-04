@@ -373,7 +373,7 @@ def log_resolved_consensus(
                     )
                     if overlap_coords:
                         overlap_amount = overlap_coords[1] - overlap_coords[0]
-                        overlap_percent = overlap_amount / (node.end - node.start)
+                        overlap_percent = overlap_amount / ((node.end - node.start) * 3)
                         if overlap_percent >= resolve_region_overlap:
                             sequences_in_region.append(aa_subset[i])
 
