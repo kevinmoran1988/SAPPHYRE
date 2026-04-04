@@ -1465,7 +1465,7 @@ def do_gene(
         print(f"Error parsing FASTA for gene {gene}: {e}\n{traceback.format_exc()}")
         return None
 
-    if not aa_nodes:
+    if not aa_nodes or not ref_starts:
         return [], [], []
 
     ref_median_start = floor(median(ref_starts))
