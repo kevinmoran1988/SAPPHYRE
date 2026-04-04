@@ -189,10 +189,10 @@ def calculate_split(
     for i in range(overlap_start, overlap_end):
         character_a = sequence_a[i]
         character_b = sequence_b[i]
-        if character_b in comparison_sequences[i]:
-            base_score -= comparison_sequences[i].count(character_b)
         if character_a in comparison_sequences[i]:
-            base_score += comparison_sequences[i].count(character_a)
+            base_score -= comparison_sequences[i].count(character_a)
+        if character_b in comparison_sequences[i]:
+            base_score += comparison_sequences[i].count(character_b)
         if base_score >= highest_score:
             highest_score = base_score
             highest_scoring_pos = i
