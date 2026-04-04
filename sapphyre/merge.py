@@ -301,7 +301,7 @@ def non_overlap_chunks(sequence_list: list) -> list[Sequence]:
             or get_overlap(
                 sequence.start, sequence.end, current_region[0], current_region[1], 1
             )
-            is not None
+            is None
         ):
             if current_group:
                 result.append((current_region, current_group))
