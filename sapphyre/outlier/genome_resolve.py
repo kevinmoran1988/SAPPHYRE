@@ -360,7 +360,7 @@ def log_resolved_consensus(
                     continue
             last_region[cluster_i] = region_start
 
-            if region_start:
+            if region_start is not None:
                 has_region = True
                 had_region = True
                 sequences_in_region = []
