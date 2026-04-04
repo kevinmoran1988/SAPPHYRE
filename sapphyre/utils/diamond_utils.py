@@ -462,6 +462,8 @@ def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
             internal_start = min(hit_a.qstart, hit_b.qstart)
             internal_end = max(hit_a.qend, hit_b.qend)
             internal_length = internal_end - internal_start
+            if internal_length == 0:
+                continue
             percent = overlap_amount / internal_length
 
             # If bp overlap and the percent of overlap is greater than or equal to the internal percent arg
