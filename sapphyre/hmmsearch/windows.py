@@ -641,7 +641,7 @@ class Hmmsearch:
                         has_neighbour = True
                         neighbour = "Exonfinder"
                     else:
-                        pos = bisect.bisect_left(sorted_passed_ids, this_id - self.cluster_max_distance)
+                        pos = bisect_left(sorted_passed_ids, this_id - self.cluster_max_distance)
                         if pos < len(sorted_passed_ids) and sorted_passed_ids[pos] <= this_id + self.cluster_max_distance:
                             neighbour = str(sorted_passed_ids[pos])
                             has_neighbour = True
