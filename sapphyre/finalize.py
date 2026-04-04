@@ -973,6 +973,9 @@ def process_folder(args, input_path):
             aa_folder = taxa_folder.joinpath(pos_aa)
             nt_folder = taxa_folder.joinpath(pos_nt)
             break
+    else:
+        print(f"WARNING: No aa/nt folder pair found for {basename}")
+        return
 
     printv("Grabbing necessary files and directories", args.verbose)
     processed_folder = taxa_folder.joinpath("Processed")
