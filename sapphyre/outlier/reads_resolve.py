@@ -377,7 +377,7 @@ def scan_extend(node, nodes, i, merged, log_output=None, debug=0, record_merges=
                 kmer_a = node.nt_sequence[overlap_coords[0] : overlap_coords[1]]
                 kmer_b = node_b.nt_sequence[overlap_coords[0] : overlap_coords[1]]
 
-                ok_merge = can_merge(overlap_amount, kmer_a, kmer_b)
+                ok_merge, _, _ = can_merge(overlap_amount, kmer_a, kmer_b)
                 if not ok_merge:
                     continue
 
