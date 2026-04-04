@@ -255,9 +255,6 @@ def miniscule_multi_filter(
                             hit for hit in hits if hit and hit.uid not in saved_hits
                         ]
 
-                        # for hit in hits_with_cluster_genes:
-                        #     print("Rescued:",hit)
-
                         if debug:
                             log = [
                                 internal_template.format(

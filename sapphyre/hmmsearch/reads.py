@@ -1,6 +1,5 @@
 from time import time
 from isal import igzip
-import traceback
 import uuid
 import subprocess
 from collections import defaultdict
@@ -8,7 +7,6 @@ from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from os import makedirs, path, remove, system
 from multiprocessing import Manager, Pool
-from isal import igzip
 from wrap_rocks import RocksDB
 from msgspec import json
 from sapphyre_tools import get_overlap, translate
@@ -102,68 +100,6 @@ def get_overlap_amount(a_start: int, a_end: int, b_start: int, b_end: int) -> in
 
     return overlap_coords[1] - overlap_coords[0]
 
-
-def internal_filter_gene(
-    this_gene_hits, debug, min_overlap_internal=0.9, score_diff_internal=1.5
-):
-    """Remove lower-scoring overlapping hits from different nodes.
-
-    Args:
-    ----
-        this_gene_hits (Any): Value for this gene hits.
-        debug (Any): Debug level.
-        min_overlap_internal (Any): Value for min overlap internal.
-        score_diff_internal (Any): Value for score diff internal.
-    Returns:
-    -------
-        Any: Tuple containing computed output values.
-    """
-    this_gene_hits.sort(key=lambda hit: hit[0].score, reverse=True)
-    filtered_sequences_log = []
-
-    internal_log_template = (
-        "{},{},{},{},{},{},Internal Overlapped with Highest Score,{},{},{},{},{},{}"
-    )
-
-    for i, (hit_a, start_a, end_a) in enumerate(this_gene_hits):
-        if not hit_a:
-            continue
-        for j in range(len(this_gene_hits) - 1, i, -1):
-            hit_b, start_b, end_b = this_gene_hits[j]
-            if hit_b:
-                if hit_a.node != hit_b.node:
-                    if (
-                        (hit_a.score / hit_b.score) if hit_b.score != 0 else 0
-                    ) < score_diff_internal:
-                        break
-
-                    amount_of_overlap = get_overlap_amount(
-                        start_a, end_a, start_b, end_b
-                    )
-                    distance = (end_b - start_b) + 1  # Inclusive
-                    percentage_of_overlap = amount_of_overlap / distance
-
-                    if percentage_of_overlap >= min_overlap_internal:
-                        this_gene_hits[j] = None, None, None
-                        if debug:
-                            filtered_sequences_log.append(
-                                internal_log_template.format(
-                                    hit_b.gene,
-                                    hit_b.node,
-                                    hit_b.frame,
-                                    hit_b.score,
-                                    start_b,
-                                    end_b,
-                                    hit_a.gene,
-                                    hit_a.node,
-                                    hit_a.frame,
-                                    hit_a.score,
-                                    start_a,
-                                    end_a,
-                                )
-                            )
-
-    return [i[0] for i in this_gene_hits if i[0] is not None], filtered_sequences_log
 
 
 def shift_targets(
@@ -472,7 +408,6 @@ class Hmmsearch:
                 )
                 if result.returncode != 0:
                     print(f"Warning: hmmbuild failed with code {result.returncode} for {gene}")
-                # system(f"hmmbuild '{hmm_temp_file.name}' '{aln_file}' > /dev/null")
 
                 if self.debug > 2:
                     this_hmm_in = path.join(self.hmm_output_folder, f"{gene}_input.fa")
@@ -507,9 +442,6 @@ class Hmmsearch:
                         result = subprocess.run(hmms, stdout=subprocess.DEVNULL)
                         if result.returncode != 0:
                             print(f"Warning: hmmsearch failed with code {result.returncode} for {gene}")
-                        # system(
-                        # f"hmmsearch --nobias --domtblout {this_hmm_output} --domT 20.0 {hmm_temp_file.name} {aligned_files.name} > /dev/null",
-                        # )
 
         del queries_for_search
         if self.debug > 2:
@@ -545,69 +477,6 @@ class Hmmsearch:
 
         return gene, output, hmm_log, diamond_kicks
 
-
-def gff_overlap_filter(hits, debug):
-    """Filter overlapping neighboring hits from different genes.
-
-    Args:
-    ----
-        hits (Any): Collection of hits to process.
-        debug (Any): Debug level.
-    Returns:
-    -------
-        Any: Tuple containing computed output values.
-    """
-    hits.sort(key=lambda hit: hit.node)
-
-    OVERLAP_PERCENT = 0.33
-
-    log = []
-    kicked_indices = set()
-    kicked_uids = set()
-    for i in range(len(hits) - 1):
-        if i in kicked_indices:
-            continue
-        hit_a = hits[i]
-        for j in range(i + 1, len(hits)):
-            if j in kicked_indices:
-                continue
-            hit_b = hits[j]
-
-            if hit_a.node == hit_b.node:
-                continue
-
-            distance = abs(hit_a.node - hit_b.node)
-            if distance > 1:
-                break
-
-            if hit_a.gene == hit_b.gene:
-                continue
-
-            hit_a_start = hit_a.chomp_start
-            hit_a_end = hit_a.chomp_end
-            hit_b_start = hit_b.chomp_start
-            hit_b_end = hit_b.chomp_end
-
-            amount_of_overlap = get_overlap_amount(
-                hit_a_start,
-                hit_a_end,
-                hit_b_start,
-                hit_b_end,
-            )
-            percentage_of_overlap = amount_of_overlap / min(
-                hit_a_end - hit_a_start, hit_b_end - hit_b_start
-            )
-
-            if percentage_of_overlap >= OVERLAP_PERCENT:
-                kicked_indices.add(j)
-                kicked_uids.add(hit_b.uid)
-                if debug:
-                    log.append(
-                        f"{hit_b.gene},{hit_b.node},{hit_b.score},{hit_a_start},{hit_a_end},Kicked By,{hit_a.gene},{hit_a.node},{hit_a.score},{hit_b_start},{hit_b_end}"
-                    )
-            else:
-                break
-    return kicked_uids, len(kicked_uids), log
 
 
 def reads_miniscule_multi_filter(hits, debug, genes_present):
@@ -825,9 +694,7 @@ def main(args):
     multi_causing_log = ["Gene,Node,Frame,Evalue,Master Gene"]
     header_based_results = defaultdict(list)
     gene_based_results = {gene: [] for gene in diamond_genes}
-    # MAX_DISTANCE = 30
     printv("Processing results", args.verbose, 1)
-    original_coords = {}
 
     for gene, hits, klogs, dkicks in all_hits:
         if not gene:

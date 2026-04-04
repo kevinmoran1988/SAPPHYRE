@@ -300,8 +300,6 @@ def top_reference_realign(
 
             recs = list(parse_fasta(tmp_result.name, True))
 
-    # out = cull_ref_columns(recs, GAP_PERCENT, MIN_GAP_LENGTH)
-
     write_fasta(out_path, recs, compress)
 
     return gene, top_chosen
@@ -426,25 +424,6 @@ def multi_filter(this_args: MultiArgs) -> tuple[list, int, list]:
                                 master.qend,
                             ),
                         )
-                    # log.append(
-                    #     (
-                    #         candidate.gene,
-                    #         candidate.node,
-                    #         candidate.frame,
-                    #         candidate.ref,
-                    #         candidate.score,
-                    #         candidate.qstart,
-                    #         candidate.qend,
-                    #         "Kicked out by",
-                    #         master.gene,
-                    #         master.node,
-                    #         master.frame,
-                    #         master.ref,
-                    #         master.score,
-                    #         master.qstart,
-                    #         master.qend,
-                    #     ),
-                    # )
     return MultiReturn(len(this_args.hits) - passes, log, kicks)
 
 
@@ -599,8 +578,6 @@ def parse_csv(out_path: str) -> DataFrame:
     if out_path.endswith(".gz"):
         with isal_gzip.open(out_path, "rt") as f:
             tabs = f.readline().count("\t") + 1
-        # with gzip.open(out_path, "rt") as f:
-        # tabs = f.readline().count("\t") + 1
     else:
         with open(out_path, "r") as f:
             tabs = f.readline().count("\t") + 1

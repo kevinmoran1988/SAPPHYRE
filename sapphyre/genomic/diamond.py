@@ -752,7 +752,6 @@ def main(args: Namespace) -> bool:
                 internal_order.append((gene, this_hits))
         internal_order.sort(key=lambda x: x[1], reverse=True)
         if post_threads > 1:
-            # with Pool(post_threads) as pool:
             internal_results = pool.map(
                 internal_filter,
                 [
@@ -812,7 +811,6 @@ def main(args: Namespace) -> bool:
             )
 
         if post_threads > 1:
-            # with Pool(post_threads) as pool:
             output = pool.map(convert_and_cull, arguments)
         else:
             output = [convert_and_cull(arg) for arg in arguments]

@@ -81,7 +81,6 @@ def worker(
                     translate(genome_seq, table).strip("*"),
                 )
             )
-            # pub_to_transcripts[pub_gene_id].append((description, json_data["genome_sequence"]))
     if align_method == "famsa":
         sequences = [
             Sequence(header.encode(), seq.encode()) for header, seq in sequences
@@ -170,7 +169,6 @@ def worker(
         if pub_gene_id in og_pubs:
             if best_seq != og_pubs[pub_gene_id][1]:
                 i = og_pubs[pub_gene_id][2]
-                # insertions.append((i, (best_head, best_seq), pub_gene_id))
                 replacements.append((i, (best_head, best_seq), pub_gene_id))
                 log.append(
                     "Replaced: " + og_pubs[pub_gene_id][0] + " with " + best_head

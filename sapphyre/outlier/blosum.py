@@ -10,7 +10,6 @@ from multiprocessing.pool import Pool
 from os import mkdir, path, remove
 from pathlib import Path
 from statistics import median
-from sys import exit
 
 from msgspec import Struct
 from numpy import float16, isnan, nan, nanpercentile, nanmedian

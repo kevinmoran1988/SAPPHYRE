@@ -706,67 +706,6 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
     return clusters
 
 
-def cull_reference_outliers(reference_records, debug):
-    """Iteratively remove references with unusually large median distance.
-
-    Returns (kept_records, filtered_log, total_median, allowable, iqr).
-    """
-    needs_to_check = True
-    filtered = []
-    while needs_to_check:
-        needs_to_check = False
-        distances_by_index = defaultdict(list)
-        all_distances = []
-        indices = {
-            i: find_index_pair(rec[1], "-")
-            for i, rec in enumerate(reference_records)
-        }
-
-        for i, ref1 in enumerate(reference_records[:-1]):
-            start1, stop1 = indices[i]
-            for j, ref2 in enumerate(reference_records[i + 1:], i + 1):
-                start2, stop2 = indices[j]
-                start = max(start1, start2)
-                stop = min(stop1, stop2)
-                if start >= stop:
-                    distances_by_index[i].append(1)
-                    distances_by_index[j].append(1)
-                    continue
-                dist = blosum62_distance(ref1[1][start:stop], ref2[1][start:stop]) ** 2
-                distances_by_index[i].append(dist)
-                distances_by_index[j].append(dist)
-                all_distances.append(dist)
-
-        if not all_distances:
-            return reference_records, filtered, 0, 0, 0
-
-        total_median = median(all_distances)
-        q3, q1 = percentile(all_distances, [75, 25])
-        iqr = q3 - q1
-        allowable = max(total_median + iqr, 0.02)
-
-        for index, distances in distances_by_index.items():
-            this_median = median(distances)
-            if this_median > allowable:
-                distances_by_index[index] = None
-                filtered.append((reference_records[index], this_median, "kicked"))
-                needs_to_check = True
-            if debug == 2:
-                filtered.append((reference_records[index], this_median, ""))
-
-        reference_records = [
-            reference_records[i]
-            for i in range(len(reference_records))
-            if distances_by_index[i] is not None
-        ]
-
-    output = [
-        reference_records[i]
-        for i in range(len(reference_records))
-        if distances_by_index[i] is not None
-    ]
-    return output, filtered, total_median, allowable, iqr
-
 
 class Flexcull:
     def __init__(

@@ -1,8 +1,6 @@
 from os import path
 import re
 
-# from sapphyre_tools import find_index_pair
-
 
 # ---------------------------------------------------------------------------
 # Splice-site dinucleotides used by _mask_retained_introns to detect intron

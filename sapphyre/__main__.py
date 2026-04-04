@@ -150,7 +150,6 @@ class CaseInsensitiveArgumentParser(argparse.ArgumentParser):
                     # Only replace first and only instance of command
                     return super()._parse_known_args(arg_strings, *args, **kwargs)
 
-        # print(arg_strings)
         return super()._parse_known_args(arg_strings, *args, **kwargs)
 
 
@@ -2086,13 +2085,6 @@ def subcmd_auto(subparsers):
         action="store_true",
         default=False,
         help="Skip trying to glob *.fa from the input directory.",
-    )
-    par.add_argument(
-        "-sm",
-        "--skip_motif",
-        action="store_true",
-        default=False,
-        help="Skip motif.",
     )
     par.add_argument(
         "-c",

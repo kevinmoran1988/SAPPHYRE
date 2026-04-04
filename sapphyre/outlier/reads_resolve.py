@@ -499,11 +499,6 @@ def contigs_that_resolve(possible_contigs, nodes_out_of_region, min_overlap=0.25
             if percent < min_overlap:
                 continue
 
-            # Overlap with kmer match
-            # kmer_node = node.nt_sequence[overlap_coords[0]:overlap_coords[1]]
-            # kmer_contig = contig.nt_sequence[overlap_coords[0]:overlap_coords[1]]
-
-            # if is_same_kmer(kmer_node, kmer_contig):
             contigs.append(contig)
             break
 
@@ -551,23 +546,6 @@ def get_regions(
         rstart, rend = find_index_pair(consensus_seq, "X")
         return consensus_seq[rstart:rend].find("X") != -1
 
-
-def del_cols(sequence, columns, nt=False):
-    """Remove selected AA columns or NT codons from a sequence.
-
-    Args:
-    ----
-        sequence (Any): Value for sequence.
-        columns (Any): Value for columns.
-        nt (Any): Value for nt.
-    Returns:
-    -------
-        Any: Computed result for del cols.
-    """
-    if nt:
-        return join_triplets_with_exclusions(sequence, set(), columns)
-
-    return join_with_exclusions(sequence, columns)
 
 
 def get_score_difference(score_a: float, score_b: float) -> float:

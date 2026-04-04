@@ -1,6 +1,5 @@
 import csv
 import os
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from subprocess import PIPE, Popen

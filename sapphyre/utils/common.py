@@ -67,58 +67,6 @@ def has_non_refrence_entry(
     return False
 
 
-def find_gap_regions(consensus: str, gap="-", min_length=6) -> str:
-    """Find gap regions.
-
-    Args:
-    ----
-        consensus (str): str value for consensus.
-        gap (Any): Value for gap.
-        min_length (Any): Value for min length.
-    Returns:
-    -------
-        str: Computed result for find gap regions.
-    """
-    start = None
-    indices = []
-    for i, letter in enumerate(consensus):
-        if letter == gap:
-            if start is None:
-                start = i
-                continue
-        else:
-            if start is not None:
-                if i - start > min_length:
-                    indices.extend(range(start, i))
-                start = None
-    if start is not None:
-        if len(consensus) - start > min_length:
-            indices.extend(range(start, len(consensus)))
-    return indices
-
-
-def cull_columns(
-    sequences: list[str], consensus_threshold: 0.6, min_length=6
-) -> list[str]:
-    """Cull columns.
-
-    Args:
-    ----
-        sequences (list[str]): Sequence records to process.
-        consensus_threshold (0.6): Threshold used for consensus threshold.
-        min_length (Any): Value for min length.
-    Returns:
-    -------
-        list[str]: Computed result for cull columns.
-    """
-    unmasked = sapphyre_tools.dumb_consensus(sequences, consensus_threshold, 0)
-    mask = set(find_gap_regions(unmasked, gap="-", min_length=min_length))
-    output = []
-    for seq in sequences:
-        output.append("".join(seq[i] for i in range(len(unmasked)) if i not in mask))
-    return output
-
-
 def get_node_to_seq(nt_db):
     """Get a dictionary of headers to sequences.
 

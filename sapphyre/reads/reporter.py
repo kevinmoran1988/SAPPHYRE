@@ -1,5 +1,5 @@
 from argparse import Namespace
-from collections import Counter, defaultdict, namedtuple
+from collections import Counter, defaultdict
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import makedirs, path
@@ -14,26 +14,6 @@ from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import iter_queue, printv
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
-
-MainArgs = namedtuple(
-    "MainArgs",
-    [
-        "verbose",
-        "processes",
-        "debug",
-        "INPUT",
-        "orthoset_input",
-        "orthoset",
-        "compress",
-        "minimum_bp",
-        "whitelist",
-        "blacklist",
-        "keep_output",
-        "table",
-        "gene_finding_mode",
-    ],
-)
-
 
 # Extend hit with new functions
 class Hit(HmmHit):  # , frozen=True):
@@ -486,8 +466,6 @@ def main(args: Namespace):
 
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
     gene_dupes = get_prepare_dupes(rocky.get_rock("rocks_nt_db"))
-
-    coords_path = None
 
     debug_path = path.join(taxa_path, "pairwise_debug")
     if path.exists(debug_path):

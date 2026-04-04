@@ -70,8 +70,6 @@ def parse_fasta_headers(path: str, has_interleave=False) -> Generator[str, None,
                     yield line.lstrip(">").strip()
 
 
-HEADER_TEMPLATE = ">{}\n{}\n"
-
 
 def write_fasta(path: str, records: tuple[str, str], compress=False):
     """Writes sequence records to a Fasta format file.

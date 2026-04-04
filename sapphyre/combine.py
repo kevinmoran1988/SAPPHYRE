@@ -57,9 +57,6 @@ def parse_gene(path):
                 already_grabbed_references.add(fields[2])
                 this_refs[fields[2]] = header, sequence.replace("-", "")
         else:
-            if "NODE_11685&&NODE_11686_1&&NODE_11686&&11687" in header:
-                print(path)
-                print(sequence)
             this_out.append((header, sequence.replace("-", "")))
     return path, (this_out, taxon_to_target, this_refs)
 

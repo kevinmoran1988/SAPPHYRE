@@ -46,7 +46,6 @@ MINIMUM_CHUNKSIZE = 5000
 MAP_MODES = frozenset({"map", "mapmulti"})
 BATCH_SIZE = 500_000
 DIAMOND_EXTENSIONS = [".tsv.gz", ".tsv.tar.gz", ".tsv"]
-SQLITE_EXTENSIONS = {"sql", "sqlite", "sqlite3", "db", "db3", "s3db", "sl3"}
 
 
 # ---------------------------------------------------------------------------

@@ -575,7 +575,7 @@ def log_resolved_consensus(
 
     return (
         log_output, had_region, gene, False, None,
-        len(kicked_headers), this_rescues, cluster_csv_data,
+        len(kicked_headers), cluster_csv_data,
         trim_info, kept_nodes,
     )
 
@@ -584,8 +584,6 @@ def main(args, sub_dir):
     """Run the genome resolve entry point."""
     timer = TimeKeeper(KeeperMode.DIRECT)
 
-    resolve_overlap_merge = to_percent(args.resolve_overlap_merge, "resolve_overlap_merge")
-    resolve_overlap_ambig = to_percent(args.resolve_overlap_ambig, "resolve_overlap_ambig")
     resolve_consensus = to_percent(args.resolve_consensus, "resolve_consensus")
     resolve_region_overlap = to_percent(args.resolve_region_overlap, "resolve_region_overlap")
 

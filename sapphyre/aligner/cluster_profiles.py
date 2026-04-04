@@ -162,12 +162,4 @@ def generate_clusters(
         for i, group in enumerate(cluster_header_lists)
     }
 
-    # Write debug output if requested
-    # TODO Improve debug output to include more information
-    # if debug:
-    #     debug_dir = os.path.join(tmpdir, "debug_clusters")
-    #     os.makedirs(debug_dir, exist_ok=True)
-    #     for idx, records in final_clusters.items():
-    #         write_fasta(os.path.join(debug_dir, f"cluster_{idx}.fa"), records)
-
     return final_clusters

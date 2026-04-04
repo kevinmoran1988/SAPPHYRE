@@ -678,23 +678,6 @@ def do_protein(
                     frame = fields[4] if len(fields) > 4 else ""
                     gene_out.append((f"{node}|{frame}|{count}", sequence))
 
-    # if protein == "nt" and gene_out:  # Remove empty columns
-    #     to_keep = set()
-    #     for i in range(len(gene_out[-1][1])):
-    #         keep_this = False
-    #         for record in gene_out:  # Every second element will be a sequence
-    #             if record[1][i] != "-":
-    #                 keep_this = True
-    #                 break
-    #         if keep_this:
-    #             to_keep.add(i)
-
-    #     for i, record in enumerate(gene_out):
-    #         gene_out[i] = (
-    #             record[0],
-    #             "".join([let for i, let in enumerate(record[1]) if i in to_keep]),
-    #         )
-
     output_path = path.join(output_dir, "merge", protein, gene.removesuffix(".gz"))
 
     return output_path, gene_out, aa_order_feed

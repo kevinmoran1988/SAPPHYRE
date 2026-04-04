@@ -30,18 +30,6 @@ def clean(string):
     return string.split("_")[0]
 
 
-def clean_bytes(bytes_like):
-    """Clean bytes.
-
-    Args:
-    ----
-        bytes_like (Any): Value for bytes like.
-    Returns:
-    -------
-        Any: Computed result for clean bytes.
-    """
-    return bytes_like.split(b"_")[0]
-
 
 def resolve_top_path(folder, gene_filename):
     """Return the path to the top alignment file for a gene, or None if not found.

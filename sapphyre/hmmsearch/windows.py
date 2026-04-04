@@ -3,12 +3,9 @@
 from bisect import bisect_left, bisect_right
 from decimal import Decimal
 from time import time
-import bisect
 import math
-import traceback
 import uuid
 import subprocess
-from functools import lru_cache
 from collections import Counter, defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
@@ -24,13 +21,6 @@ from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
 
-
-class Cluster(Struct):
-    """Container for clustered hits and their inferred direction."""
-
-    hits: list[Hit]
-    direction: str
-    sign: int
 
 
 
@@ -220,86 +210,6 @@ def add_new_result(
         return
 
     return
-
-
-def finalize_cluster(idx, cluster, viable_targets, viable_ranges, f, hit_to_genes):
-    """Resolve a cluster into a dominant gene, track viable ranges, and log discrepancies.
-
-    Args:
-    ----
-        idx (Any): Value for idx.
-        cluster (Any): Value for cluster.
-        viable_targets (Any): Value for viable targets.
-        viable_ranges (Any): Value for viable ranges.
-        f (Any): Value for f.
-        hit_to_genes (Any): Value for hit to genes.
-    Returns:
-    -------
-        None: None.
-    """
-    hits = cluster.hits
-    # Select the most likely gene based on cumulative score across hits.
-    genes_present = {hit.gene: 0 for hit in hits}
-    for hit in hits:
-        genes_present[hit.gene] += hit.score
-    most_common_gene = max(genes_present, key=genes_present.get)
-    common_count = len([1 for hit in hits if hit.gene == most_common_gene])
-    most_common_query = None
-    if common_count < 2:
-        most_common_gene = None
-    else:
-        most_common_query = Counter(
-            [hit.query for hit in hits if hit.gene == most_common_gene]
-        ).most_common(1)[0][0]
-    if f:
-        f.write(f"Cluster {idx}:\n")
-        f.write("Targets, Queries, Scores, and Coordinates:\n")
-        for hit in hits:
-            f.write(
-                f"  - Target Name: {hit.node}|{hit.frame}, Query Name: {hit.gene}, "
-                f"Score: {hit.score}, HMM From: {hit.hmm_start}, HMM To: {hit.hmm_end}\n"
-            )
-
-    cluster_ids = [hit.node for hit in hits]
-    rstart = min(cluster_ids)
-    rend = max(cluster_ids) + 1
-
-    viable_ranges.append((rstart, rend, most_common_gene))
-
-    keep_set = set()
-    keep_threshold = Decimal("0.1") ** Decimal(10)
-    for hit in hits:
-        # Preserve ultra-significant hits even if they disagree with the cluster gene.
-        if (
-            hit.evalue <= keep_threshold
-            and most_common_gene not in hit_to_genes[f"{hit.node}|{hit.frame}"]
-        ):
-            keep_set.add(hit.uid)
-            viable_targets[f"{hit.node}|{hit.frame}"] = idx, hit.gene, hit.query
-        else:
-            viable_targets[f"{hit.node}|{hit.frame}"] = (
-                idx,
-                most_common_gene,
-                most_common_query,
-            )
-
-    if f:
-        discrepancies = []
-
-        for hit in hits:
-            if hit.gene != most_common_gene and most_common_gene is not None:
-                if hit.uid in keep_set:
-                    continue
-                discrepancies.append((f"{hit.node}|{hit.frame}", hit.gene, hit.evalue))
-
-        if discrepancies:
-            f.write("Discrepancies:\n")
-            for name, query, evalue in discrepancies:
-                f.write(
-                    f"  - Target Name: {name}, Query Name: {query}, Expected Query Name: {most_common_gene}, Evalue: {evalue}\n"
-                )
-    if f:
-        f.write("\n")
 
 
 def shift(frame, by):

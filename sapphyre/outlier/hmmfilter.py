@@ -13,7 +13,6 @@ from sapphyre_tools import (
     find_index_pair,
     get_overlap,
     is_same_kmer,
-    # del_cols,
     OverlapTree,
 )
 from wrap_rocks import RocksDB
@@ -152,14 +151,10 @@ def process_kicks(nodes, debug, gene, filtered_sequences_log):
                 filtered_sequences_log.append(
                     f"{gene},{hit_b.header},{hit_b.score},{hit_b.start},{hit_b.end},Internal Overlapped with Highest Score,{gene},{hit_a.header},{hit_a.score},{hit_a.start},{hit_a.end}\nHit A Kmer: {kmer_a}\nHit B Kmer: {kmer_b}\n"
                 )
-                filtered_sequences_log.append(
-                    f"{gene},{hit_b.header},{hit_b.score},{hit_b.start},{hit_b.end},Internal Overlapped with Highest Score,{gene},{hit_a.header},{hit_a.score},{hit_a.start},{hit_a.end}\nHit A Kmer: {kmer_a}\nHit B Kmer: {kmer_b}\n"
-                )
             nodes[b_index] = None
     return [node for node in nodes if node], kicks, filtered_sequences_log
 
 
-# def compare_hit_to_leaf(hit_a, targets, overlap, score_diff, kicks, safe, debug, gene, filtered_sequences_log) -> None:
 def compare_hit_to_leaf(hit_a, targets, overlap, score_diff) -> None:
     """Compare one hit to overlapping targets and mark kicks or saves.
 
@@ -174,18 +169,8 @@ def compare_hit_to_leaf(hit_a, targets, overlap, score_diff) -> None:
         None: None.
     """
     for hit_b in targets:
-        # if hit_b is None:
-        #     continue
-        # if hit_b.index in kicks:
-        #     continue
         if hit_a.bh_id == hit_b.bh_id:
             continue
-        # if hit_a.score > hit_b.score:
-        # higher, lower = hit_a, hit_b
-        # else:
-        #     higher, lower = hit_b, hit_a
-        # if lower.index in safe:
-        #     continue
         if hit_b.score == 0:
             continue
         if hit_a.score / hit_b.score < score_diff:
@@ -194,87 +179,9 @@ def compare_hit_to_leaf(hit_a, targets, overlap, score_diff) -> None:
         kmer_b = hit_b.sequence[overlap[0] : overlap[1]]
         if not is_same_kmer(kmer_b, kmer_a):
             hit_a.kicks.append(hit_b.index)
-            # if debug:
-            #     filtered_sequences_log.append(
-            #         f"{gene},{hit_b.header},{hit_b.score},{hit_b.start},{hit_b.end},Internal Overlapped with Highest Score,{gene},{hit_a.header},{hit_a.score},{hit_a.start},{hit_a.end}\nHit A Kmer: {kmer_a}\nHit B Kmer: {kmer_b}\n"
-            #     )
         else:
             hit_a.saves.append(hit_b.index)
 
-
-def internal_filter_gene2(
-    nodes, debug, gene, min_overlap_hmmfilter, score_diff_internal
-):
-    """Filter internal overlaps using overlap-tree acceleration.
-
-    Args:
-    ----
-        nodes (Any): Value for nodes.
-        debug (Any): Debug level.
-        gene (Any): Gene identifier.
-        min_overlap_hmmfilter (Any): Value for min overlap hmmfilter.
-        score_diff_internal (Any): Value for score diff internal.
-    Returns:
-    -------
-        Any: Computed result for internal filter gene2.
-    """
-    intervals = {(node.start, node.end) for node in nodes}
-    intervals = {tup: Leaf(tup[1] - tup[0]) for tup in intervals}
-    tree = OverlapTree()
-    tree.insert_vector(list(intervals.keys()))
-    # tree = IntervalTree.from_tuples(intervals)
-    for i, node in enumerate(nodes):
-        node.index = i
-        intervals[(node.start, node.end)].children.append(node)
-    # kicks = [False] * len()
-    # safe = set()
-    filtered_sequence_log = []
-    memoize = {}
-    for node in nodes:
-        if node.score == 0:
-            continue
-        # if node.index in kicks:
-        #     continue
-        index_tuple = (node.start, node.end)
-        if index_tuple not in memoize:
-            overlap = tree.query_overlap(index_tuple)
-            node_length = node.end - node.start
-            working = []
-            # print(f"made for ({node.start}, {node.end})")
-            for interval in overlap:
-                interval_start, interval_end = interval[0], interval[1]
-                i_length = interval[1] - interval[0]
-                if i_length < node_length:
-                    length = i_length
-                else:
-                    length = node_length
-                length = length + 1
-                coords = get_overlap(
-                    node.start, node.end, interval_start, interval_end, 0
-                )
-                start, end = coords
-                if (end - start) / length < min_overlap_hmmfilter:
-                    continue
-                working.append(((interval[0], interval[1]), coords))
-                memoize[(node.start, node.end)] = working
-        # else:
-        #     print(f"hit for ({node.start}, {node.end})")
-        score_target = node.score / score_diff_internal
-        for interval, coords in memoize[(node.start, node.end)]:
-            targets = (
-                hit_b
-                for hit_b in intervals[(interval[0], interval[1])].children
-                if hit_b.score <= score_target
-            )
-
-            # hit_b.score <= score_target and
-            # hit_b.index not in kicks and
-            # hit_b.index not in safe)
-            # compare_hit_to_leaf(node, targets, coords, score_diff_internal, kicks, safe, debug, gene, filtered_sequence_log)
-            compare_hit_to_leaf(node, targets, coords, score_diff_internal)
-
-    # return [node for node in nodes if node.index not in kicks], [node.header for node in nodes if node.index in kicks], filtered_sequence_log
-    return process_kicks(nodes, debug, gene, filtered_sequence_log)
 
 
 def internal_filter_gene(
@@ -575,7 +482,6 @@ def process_batch(
                         )
 
         nodes = [i for i in nodes if i.header not in kicked_headers]
-        # nodes, internal_header_kicks, internal_log = internal_filter_gene2(nodes.copy(), args.debug, gene, args.min_overlap_hmmfilter, args.score_diff_internal)
         nodes, internal_log, internal_header_kicks = internal_filter_gene(
             nodes,
             args.debug,
@@ -583,8 +489,6 @@ def process_batch(
             args.min_overlap_hmmfilter,
             args.score_diff_internal,
         )
-        # assert nodes == nodes2, "nodes have changed"
-        # assert internal_header_kicks == internal_header_kicks2, "kicks have changed"
         kicked_headers.update(internal_header_kicks)
         internal_kicks.extend(internal_log)
 
@@ -597,8 +501,6 @@ def process_batch(
         aa_output = [
             (header, seq) for header, seq in aa_output if header not in kicked_headers
         ]
-        # aa_output = [(header, _del_cols(seq, x_positions[header])) for header, seq in aa_output if header not in kicked_headers]
-        # assert aa_output == aa_output2, "aa_output has changed"
         # Align kicks to the NT
         nt_sequences = [
             (header, sequence)

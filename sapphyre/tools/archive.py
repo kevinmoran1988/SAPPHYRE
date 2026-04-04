@@ -78,7 +78,6 @@ def process_folder(args, superfolder_path):
     if not args.specific_directories:
         sub_folders = {
             "blosum",
-            "blosum",
             "hmmfilter",
             "clusters",
             "excise",
