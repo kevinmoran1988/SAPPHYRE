@@ -241,6 +241,7 @@ def top_reference_realign(
 
     if gfm in special_logic_for and len(out) < top_ref_arg_min:
         out = []
+        top_chosen = []
         for header, seq in source:
             header = header.split(" ", 1)[0]
             key = f"{gene}|{header}"
