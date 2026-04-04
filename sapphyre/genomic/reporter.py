@@ -2098,19 +2098,6 @@ def main(args: Namespace):
                             curr_info = extract_gff_info(curr_line)
                             next_info = extract_gff_info(next_line)
 
-                            # Same gene, different frame: frameshift fragments
-                            # that must both survive.
-                            same_gene = curr_info[0] == next_info[0]
-                            diff_frame = curr_info[2] != next_info[2]
-                            if same_gene and diff_frame:
-                                filtered_rows.append(curr_line)
-                                curr_start, curr_end, curr_line = (
-                                    next_start,
-                                    next_end,
-                                    next_line,
-                                )
-                                continue
-
                             curr_score = gff_score_by_key.get(curr_info, float("-inf"))
                             next_score = gff_score_by_key.get(next_info, float("-inf"))
                             if (next_score, next_end - next_start) > (
