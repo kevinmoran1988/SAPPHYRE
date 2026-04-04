@@ -103,7 +103,7 @@ def get_results(hmm_output):
             is_gz = False
 
     if not file_content:
-        return None, None
+        return None
 
     # Replace with gunzip
     if not is_gz:
