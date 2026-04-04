@@ -275,7 +275,7 @@ def run_internal(
                 for tup in aa_fail_dict.values():
                     candidate, start, stop, distance, threshold = tup
                     f.write(
-                        f"{candidate.id}\tstart:{start}\tstop:{stop}distance:{distance}\tthreshold:{threshold}\n"
+                        f"{candidate.id}\tstart:{start}\tstop:{stop}\tdistance:{distance}\tthreshold:{threshold}\n"
                     )
                     f.write(f"cand seq:{candidate.seq}\ncons seq:{aa_consensus}\n")
         if nt_fail_dict:
