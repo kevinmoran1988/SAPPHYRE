@@ -187,7 +187,7 @@ def get_results(hmm_output):
         end = int(line[18])
         score = float(line[13])
 
-        evalue = float(line[6])
+        evalue = float(line[11])
 
         data[query].append((start, end, score, hmm_start, hmm_end, evalue))
 
