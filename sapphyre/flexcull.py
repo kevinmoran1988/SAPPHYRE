@@ -321,7 +321,7 @@ def do_cull(
             cull_start = i + skip_first
             break
 
-    if not kick:
+    if not kick and cull_start is not None:
         # Reverse scan for cull_end
         window_end = -1
         for i in range(seq_len - 1, -1, -1):
