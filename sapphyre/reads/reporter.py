@@ -181,8 +181,6 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
                     hit.header = header_template.format(
                         hit.gene, hit.query, taxa_id, hit.node, hit.frame
                     )
-
-                    header_mapped_x_times[base_header] += 1
             else:
                 base_header_mapped_already[base_header] = i, hit
 
