@@ -655,8 +655,7 @@ class Hmmsearch:
 
                         if hit.frame < 0:
                             new_start = hit.qend
-                            # -1 for len inclusive and -1 for 0 based
-                            new_start = len(seq) - 2 - new_start
+                            new_start = len(seq) - 1 - new_start
                             new_end = new_start + len(hit.seq)
                         else:
                             new_start = hit.qstart
