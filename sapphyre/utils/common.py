@@ -22,7 +22,7 @@ def to_percent(value, name="value"):
     """
     if value is None:
         return None
-    if 0 < value <= 1.0:
+    if 0 <= value <= 1.0:
         return value
     if value > 1.0:
         return value / 100
