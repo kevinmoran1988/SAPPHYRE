@@ -14,7 +14,8 @@ import traceback
 from collections import defaultdict
 from os import listdir, makedirs, path
 from pathlib import Path
-from shutil import copy, rmtree
+from glob import glob as globfn
+from shutil import copy, move, rmtree
 from typing import Dict, List, Tuple
 
 from sapphyre_tools import exon_dp
@@ -25,6 +26,7 @@ from ..utils.common import is_genome_by_flag
 from ..utils.core import get_temp_dir, printv
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.timekeeper import KeeperMode, TimeKeeper
+from . import pseudogene_detect
 
 
 def do_folder(folder: str, args, sub_dir: str) -> bool:
@@ -426,6 +428,20 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         out_gff_path = path.join(output_folder, out_gff_name)
         with open(out_gff_path, "w") as fp:
             fp.write("\n".join(gff_lines_out))
+
+    # --- Pseudogene detection ---
+    out_gff_for_pseudo = None
+    if resolve_gff_path and path.exists(resolve_gff_path):
+        out_gff_for_pseudo = out_gff_path
+    if out_gff_for_pseudo and path.exists(csv_out):
+        pseudogene_detect.run(
+            folder=folder,
+            gff_path=out_gff_for_pseudo,
+            csv_path=csv_out,
+            aa_dir=out_aa_path,
+            verbose=args.verbose,
+            refine_splice=getattr(args, "refine_splice", False),
+        )
 
     printv(
         f"ExonFinder: {total_gaps} gaps examined, {total_hits} exons recovered, "
