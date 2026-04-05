@@ -322,7 +322,8 @@ def _classify_cassette_groups(cassette_groups, shared_recs):
         is_n_terminal = grp_min <= shared_min
         is_c_terminal = grp_max >= shared_max
         if is_n_terminal or is_c_terminal:
-            terminal.append(grp)
+            label = "N-terminal" if is_n_terminal else "C-terminal"
+            terminal.append((grp, label))
         else:
             internal.append(grp)
 
@@ -664,7 +665,9 @@ def finalize_cluster(
                 # Terminal cassette members are folded into every row
                 # (they don't create a combinatorial problem).
                 terminal_names = []
-                for grp in terminal_groups:
+                terminal_label = ""
+                for grp, label in terminal_groups:
+                    terminal_label = label
                     for rec in grp:
                         terminal_names.append(
                             rec.header.split("|")[3].removeprefix("NODE_")
@@ -682,7 +685,7 @@ def finalize_cluster(
                         f"{gene},{cluster_index},{len(iso_nodes)},"
                         f"{cluster_coverage},"
                         f"{ambiguous_positions},{ambiguous_fraction},"
-                        f"{'; '.join(iso_nodes)},{pseudo_tag}"
+                        f"{'; '.join(iso_nodes)},{pseudo_tag},{terminal_label}"
                     )
                 else:
                     # For each internal group, pick a representative
@@ -744,7 +747,7 @@ def finalize_cluster(
                                 f"{cluster_coverage},"
                                 f"{ambiguous_positions},"
                                 f"{ambiguous_fraction},"
-                                f"{'; '.join(iso_nodes)},{pseudo_tag}"
+                                f"{'; '.join(iso_nodes)},{pseudo_tag},MXE"
                             )
                             iso_counter += 1
                     _dbg("  emitted %d isoform rows", iso_counter)
