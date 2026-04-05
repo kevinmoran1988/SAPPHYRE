@@ -314,7 +314,7 @@ def log_resolved_consensus(
     ]
 
     alignment_len = len(aa_nodes[0].sequence) if aa_nodes else 0
-    clusters, _, cluster_csv_data = cluster_gene(
+    clusters, _, cluster_csv_data, cassette_group_data = cluster_gene(
         gene.removesuffix(".gz"), candidates, node_to_gff_data, reference_cluster_data,
         median(ref_lens), alignment_len, output_csv=True,
     )
@@ -492,6 +492,74 @@ def log_resolved_consensus(
                     log_output.append("\n")
         if recursion_max <= 0:
             break
+
+    # ---- Cassette trim propagation ----
+    # The resolve loop only processes nodes in cluster_sets (post-eviction).
+    # Evicted cassette members pass through untrimmed. Propagate the
+    # representative's trim window to all cassette group members.
+    if cassette_group_data:
+        # Build a lookup from node name (NODE_xxx) to aa_node object.
+        node_lookup = {
+            node.header.split("|")[3]: node
+            for node in aa_nodes
+            if node.header not in kicked_headers
+        }
+
+        # Build set of all nodes in any cluster_set for quick membership check.
+        all_clustered_nodes = set()
+        for cs in cluster_sets:
+            all_clustered_nodes.update(cs)
+
+        for cluster_node_set, groups in cassette_group_data:
+            for group_node_names in groups:
+                # Find the representative: the group member that is in the
+                # cluster_node_set (survived eviction).
+                rep_node = None
+                other_nodes = []
+                for node_name in group_node_names:
+                    if node_name in cluster_node_set:
+                        rep_node = node_lookup.get(node_name)
+                    else:
+                        other_nodes.append(node_name)
+
+                if rep_node is None or not other_nodes:
+                    continue
+
+                rep_start = rep_node.start
+                rep_end = rep_node.end
+                _dbg("[%s] cassette_trim: rep=%s window=%d-%d, propagating to %d members",
+                     gene, rep_node.header.split("|")[3].removeprefix("NODE_"),
+                     rep_start, rep_end, len(other_nodes))
+
+                for other_name in other_nodes:
+                    other_node = node_lookup.get(other_name)
+                    if other_node is None or other_node.header in kicked_headers:
+                        continue
+
+                    # Compute columns to trim: anything outside the rep's window.
+                    trim_positions = set()
+                    for col in range(other_node.start, min(other_node.end, rep_start)):
+                        trim_positions.add(col)
+                    for col in range(max(other_node.start, rep_end), other_node.end):
+                        trim_positions.add(col)
+
+                    if not trim_positions:
+                        continue
+
+                    o_name = other_name.removeprefix("NODE_")
+                    _dbg("  cassette_trim %s: trimming %d cols outside [%d,%d)",
+                         o_name, len(trim_positions), rep_start, rep_end)
+
+                    other_node.sequence = del_cols(other_node.sequence, trim_positions)
+                    other_node.nt_sequence = del_cols(other_node.nt_sequence, trim_positions, True)
+                    other_node.start, other_node.end = find_index_pair(other_node.sequence, "-")
+                    x_positions[other_node.header].update(trim_positions)
+
+                    remaining = len(other_node.sequence) - other_node.sequence.count("-")
+                    if remaining < 10:
+                        _dbg("  KICKED %s: only %d AA remaining after cassette trim", o_name, remaining)
+                        kicked_headers.add(other_node.header)
+    # ---- end cassette trim propagation ----
 
     # Remove kicked nodes from cluster CSV data
     if kicked_headers:

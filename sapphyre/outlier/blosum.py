@@ -429,11 +429,11 @@ class Blosum:
             ]
             alignment_len = len(candidate_records[0].raw) if candidate_records else 0
             gene_name = filename.split(".")[0]
-            clusters, kicks, cluster_csv_data = cluster_gene(
+            clusters, kicks, cluster_csv_data, _ = cluster_gene(
                 gene_name, candidates, self.node_to_gff_data,
                 ref_coords, median_ref_len, alignment_len,
                 output_csv=True,
-            ) if candidates else ([], set(), [])
+            ) if candidates else ([], set(), [], [])
 
             # Rescue: compute coverage from the union of PASSED members'
             # data columns. If that coverage alone exceeds the threshold,

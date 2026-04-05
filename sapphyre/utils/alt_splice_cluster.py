@@ -372,7 +372,7 @@ def cluster_ids(
         fragment_ratio=fragment_ratio,
         wall_positions=wall_positions,
     )
-    p1_clusters, p1_kicks, p1_csv = p1_result
+    p1_clusters, p1_kicks, p1_csv, p1_cassette_groups = p1_result
 
     _log(fh, f"[{gene}] PASS1 clusters={len(p1_clusters)} kicks={len(p1_kicks)}")
 
@@ -443,5 +443,5 @@ def cluster_ids(
         fh.close()
 
     if output_csv:
-        return all_clusters, p1_kicks, all_csv
-    return all_clusters, p1_kicks, None
+        return all_clusters, p1_kicks, all_csv, p1_cassette_groups
+    return all_clusters, p1_kicks, None, p1_cassette_groups

@@ -424,6 +424,7 @@ def finalize_cluster(
     gene,
     csv_list,
     cluster_coords=None,
+    cassette_group_data=None,
 ):
     """Finalize current cluster, computing coverage and pseudogene status."""
     all_node_names = sorted(
@@ -444,6 +445,19 @@ def finalize_cluster(
             for gi, grp in enumerate(pre_cassette_groups):
                 grp_names = [r.header.split("|")[3].removeprefix("NODE_") for r in grp]
                 _dbg("    group %d: %s", gi, "; ".join(sorted(grp_names)))
+        # Record cassette groups for downstream consumers (genome_resolve).
+        # Each entry maps the post-eviction cluster node-set to its
+        # pre-eviction cassette groups (lists of node names).
+        if cassette_group_data is not None and pre_cassette_groups:
+            cg_entry = []
+            for grp in pre_cassette_groups:
+                cg_entry.append([
+                    r.header.split("|")[3] for r in grp
+                ])
+            # Deferred: cluster node-set appended after eviction (see below).
+            _pending_cassette_entry = cg_entry
+        else:
+            _pending_cassette_entry = None
         # ---- end pre-eviction cassette detection ----
 
         # ---- Subset fragment eviction ----
@@ -516,6 +530,7 @@ def finalize_cluster(
                 ref_coords, clusters, kicks, req_seq_coverage,
                 median_ref_length, gene, csv_list,
                 cluster_coords=cluster_coords,
+                cassette_group_data=cassette_group_data,
             )
         # ---- end subset fragment eviction ----
 
@@ -583,13 +598,18 @@ def finalize_cluster(
         cluster_coverage = (
             len(cluster_data_cols.intersection(ref_coords)) / median_ref_length
         )
+        cluster_node_set = {i.node for i in current_cluster}
         clusters.append(
             (
-                {i.node for i in current_cluster},
+                cluster_node_set,
                 (min(current_indices), max(current_indices)),
                 cluster_coverage,
             )
         )
+
+        # Emit deferred cassette group entry now that eviction is done.
+        if _pending_cassette_entry is not None and cassette_group_data is not None:
+            cassette_group_data.append((cluster_node_set, _pending_cassette_entry))
 
         nodes = sorted(
             {rec.header.split("|")[3].removeprefix("NODE_") for rec in current_cluster}
@@ -834,6 +854,7 @@ def cluster_ids(
 
     clusters = []
     kicks = set()
+    cassette_group_data = []
 
     negative_ids = sorted(
         [x for x in ids if x.strand == "-"],
@@ -897,6 +918,7 @@ def cluster_ids(
                     gene,
                     csv_data,
                     cluster_coords=cluster_coords,
+                    cassette_group_data=cassette_group_data,
                 )
                 current_cluster = [rec]
                 current_indices = set(rec.ids)
@@ -1083,6 +1105,7 @@ def cluster_ids(
                     gene,
                     csv_data,
                     cluster_coords=cluster_coords,
+                    cassette_group_data=cassette_group_data,
                 )
 
                 current_cluster = [rec]
@@ -1103,11 +1126,12 @@ def cluster_ids(
                 gene,
                 csv_data,
                 cluster_coords=cluster_coords,
+                cassette_group_data=cassette_group_data,
             )
 
     if output_csv:
-        return clusters, kicks, csv_data
-    return clusters, kicks, None
+        return clusters, kicks, csv_data, cassette_group_data
+    return clusters, kicks, None, cassette_group_data
 
 
 def compute_wall_positions(cluster_recs, node_to_gff_data):
@@ -1177,7 +1201,7 @@ def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
                              genomic_start, parent))
 
     if not ids:
-        return [], set(), [] if output_csv else None
+        return [], set(), [] if output_csv else None, []
 
     wall_positions = compute_wall_positions(ids, node_to_gff_data)
     max_gap_size = round(alignment_len * 0.3)
