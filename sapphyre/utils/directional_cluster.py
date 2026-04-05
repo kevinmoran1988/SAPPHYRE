@@ -432,6 +432,20 @@ def finalize_cluster(
     _dbg("finalize_cluster(index=%d, members=%d): %s",
          cluster_index, len(current_cluster), "; ".join(all_node_names))
     if len(current_cluster) >= 2:
+        # ---- Pre-eviction cassette detection ----
+        # Detect cassette exon groups BEFORE eviction. Eviction removes
+        # cassette variants from the cluster (they look like pseudogenic
+        # subsets of each other), which is correct for the resolve loop
+        # but wrong for the CSV: the isoform rows must list all variants.
+        # We save the groups here and use them for CSV emission below.
+        pre_cassette_groups = _find_cassette_groups(current_cluster, median_ref_length)
+        if pre_cassette_groups:
+            _dbg("  pre-eviction cassette groups: %d", len(pre_cassette_groups))
+            for gi, grp in enumerate(pre_cassette_groups):
+                grp_names = [r.header.split("|")[3].removeprefix("NODE_") for r in grp]
+                _dbg("    group %d: %s", gi, "; ".join(sorted(grp_names)))
+        # ---- end pre-eviction cassette detection ----
+
         # ---- Subset fragment eviction ----
         # After all members are known, evict tiny fragments whose MSA
         # columns are a near-perfect subset of a larger member on the
@@ -505,6 +519,37 @@ def finalize_cluster(
             )
         # ---- end subset fragment eviction ----
 
+        # ---- Pseudogene detection ----
+        # If any two members overlap or are separated by < _MIN_INTRON_BP in
+        # genomic space, there is no room for a real intron. This
+        # indicates a frameshift or other pseudogenic disruption.
+        # Tag the cluster but still output it.
+        is_pseudogenic = False
+        for i, rec_a in enumerate(current_cluster):
+            if rec_a.genomic_start is None:
+                continue
+            for rec_b in current_cluster[i + 1:]:
+                if rec_b.genomic_start is None:
+                    continue
+                if rec_a.parent != rec_b.parent:
+                    continue
+                # Estimate genomic end from data size (codons * 3).
+                span_a = len(rec_a.seq_data_coords) * 3
+                span_b = len(rec_b.seq_data_coords) * 3
+                # Determine which is upstream.
+                if rec_a.genomic_start <= rec_b.genomic_start:
+                    end_a = rec_a.genomic_start + span_a
+                    gap = rec_b.genomic_start - end_a
+                else:
+                    end_b = rec_b.genomic_start + span_b
+                    gap = rec_a.genomic_start - end_b
+                if gap < _MIN_INTRON_BP:
+                    is_pseudogenic = True
+                    break
+            if is_pseudogenic:
+                break
+        # ---- end pseudogene detection ----
+
         if cluster_coords is None:
             cluster_data_cols = set()
             for rec in current_cluster:
@@ -549,10 +594,13 @@ def finalize_cluster(
         nodes = sorted(
             {rec.header.split("|")[3].removeprefix("NODE_") for rec in current_cluster}
         )
-        pseudo_tag = ""
+        pseudo_tag = "Pseudogenic" if is_pseudogenic else ""
         if csv_list is not None:
-            # Detect cassette exon groups within this cluster.
-            cassette_groups = _find_cassette_groups(current_cluster, median_ref_length)
+            # Use the cassette groups detected BEFORE eviction.
+            # Eviction removes cassette variants from current_cluster
+            # (they are column-subsets of each other), but the CSV
+            # must list all variants as isoform rows.
+            cassette_groups = pre_cassette_groups
 
             _dbg("  cassette_groups found: %d", len(cassette_groups))
             for gi, grp in enumerate(cassette_groups):
