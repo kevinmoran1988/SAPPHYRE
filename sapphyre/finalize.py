@@ -523,6 +523,43 @@ def kick_gene(present_taxa, minimum_percentage, global_total_taxon):
     return (len(present_taxa) / len(global_total_taxon)) < minimum_percentage
 
 
+def strip_gap_columns(aa_content, nt_content):
+    """Remove alignment columns that are 100% gaps across all sequences.
+
+    Operates on AA columns; corresponding NT codons (3 columns each) are
+    removed in lockstep.
+    """
+    if not aa_content:
+        return aa_content, nt_content
+
+    aln_len = len(aa_content[0][1])
+    # Find columns where at least one sequence has a non-gap character
+    keep = [False] * aln_len
+    for _header, seq in aa_content:
+        for i, ch in enumerate(seq):
+            if ch != "-":
+                keep[i] = True
+
+    if all(keep):
+        return aa_content, nt_content
+
+    keep_indices = [i for i, k in enumerate(keep) if k]
+
+    aa_out = []
+    for header, seq in aa_content:
+        aa_out.append((header, "".join(seq[i] for i in keep_indices)))
+
+    nt_out = []
+    for header, seq in nt_content:
+        parts = []
+        for i in keep_indices:
+            k = i * 3
+            parts.append(seq[k:k + 3])
+        nt_out.append((header, "".join(parts)))
+
+    return aa_out, nt_out
+
+
 def convert_gaps(aa_content, nt_content, internal_char):
     """Convert gaps.
 
@@ -1227,6 +1264,8 @@ def process_folder(args, input_path):
         aa_path, nt_path = path_to
         aa_write = taxon_only(aa_content) if args.rename else aa_content
         nt_write = taxon_only(nt_content) if args.rename else nt_content
+        if args.strip_gaps:
+            aa_write, nt_write = strip_gap_columns(aa_write, nt_write)
         write_fasta(aa_path, aa_write, args.compress)
         if nt_content:
             write_fasta(nt_path, nt_write, args.compress)

@@ -1564,6 +1564,12 @@ def subcmd_finalize(subparsers):
         default=0,
         help="Minimum coverage percent needed for a sequence to pass the post kick-column filter.",
     )
+    par.add_argument(
+        "-sg",
+        "--strip_gaps",
+        action="store_true",
+        help="Remove alignment columns that are 100%% gaps across all sequences.",
+    )
     par.set_defaults(func=finalize, formathelp=par.format_help)
 
 
