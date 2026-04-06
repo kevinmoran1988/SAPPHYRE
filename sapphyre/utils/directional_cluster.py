@@ -70,7 +70,7 @@ class ClusterRec:
 
 
 def determine_direction(
-    start, end, current_start, current_end, current_direction, force_overlap=0.5
+    start, end, current_start, current_end, current_direction, force_overlap=0.55
 ):
     """Infer traversal direction from overlap and start positions."""
     overlap_amount = 0
@@ -874,6 +874,7 @@ def cluster_ids(
     for strand_ids in (negative_ids, positive_ids):
         current_cluster = None
         cluster_coords = None  # union of seq_data_coords for current cluster (maintained incrementally)
+        speedbump_stash = []   # nodes skipped by speedbump, may join next cluster
 
         for rec in strand_ids:
             rec_name = rec.header.split("|")[3].removeprefix("NODE_")
@@ -927,6 +928,7 @@ def cluster_ids(
                 current_indices = set(rec.ids)
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
+                speedbump_stash.clear()
                 continue
 
             # Forced pairs is a hard override: allows a pass regardless of other heuristics.
@@ -961,15 +963,44 @@ def cluster_ids(
                             overlap_vs_candidate, overlap_vs_cluster
                         )
 
+                        _dbg("  overlap: %d ov_cols, ov_vs_cand=%.3f, "
+                             "ov_vs_clust=%.3f, cand_ov=%.3f (threshold=%.3f), "
+                             "new_frac=%.3f, new_cov=%.3f, "
+                             "cand_cols=%d, clust_cols=%d",
+                             len(overlap_cols), overlap_vs_candidate,
+                             overlap_vs_cluster, candidate_overlap,
+                             max_candidate_overlap, new_fraction, new_coverage,
+                             len(rec.seq_data_coords), len(cluster_coords))
+
                         if candidate_overlap >= max_candidate_overlap:
                             # Cassette exons overlap heavily in MSA space
                             # but sit at distinct genomic loci. Allow them.
                             if not _is_cassette_of_any(rec, current_cluster, median_ref_length):
-                                fail_coverage = True
+                                # Small exons with overshot boundaries may
+                                # overlap heavily relative to themselves but
+                                # pose no threat to cluster identity.  Allow
+                                # if the cluster's perspective is clean, the
+                                # candidate is a minor fraction of the
+                                # cluster, and the candidate still has
+                                # meaningful unique content (ov_vs_cand
+                                # capped at 0.80 to block near-duplicates).
+                                if (overlap_vs_candidate <= 0.80
+                                        and overlap_vs_cluster < max_candidate_overlap
+                                        and len(rec.seq_data_coords)
+                                            < 0.50 * len(cluster_coords)):
+                                    _dbg("  -> small-exon exemption "
+                                         "(ov_vs_cand=%.3f, ov_vs_clust=%.3f, "
+                                         "cand/clust=%.3f)",
+                                         overlap_vs_candidate, overlap_vs_cluster,
+                                         len(rec.seq_data_coords) / max(1, len(cluster_coords)))
+                                else:
+                                    _dbg("  -> FAIL aggregate overlap gate")
+                                    fail_coverage = True
                         elif (
                             new_fraction < min_new_fraction
                             and new_coverage < min_new_coverage
                         ):
+                            _dbg("  -> FAIL new-contribution gate")
                             fail_coverage = True
 
                     # ---- end overlap check ----
@@ -998,6 +1029,15 @@ def cluster_ids(
                             # real module, not a paralog signal. Skip.
                             if ov_vs_rec < 0.20:
                                 continue
+                            m_name = member.header.split("|")[3].removeprefix("NODE_")
+                            _dbg("  pairwise %s vs %s: ov=%d, ov_vs_rec=%.3f, "
+                                 "ov_vs_member=%.3f, max=%.3f (threshold=%.3f), "
+                                 "rec_cols=%d, member_cols=%d",
+                                 rec_name, m_name, len(member_overlap),
+                                 ov_vs_rec, ov_vs_member,
+                                 max(ov_vs_rec, ov_vs_member),
+                                 max_candidate_overlap,
+                                 len(rec.seq_data_coords), len(member.seq_data_coords))
                             if max(ov_vs_rec, ov_vs_member) >= max_candidate_overlap:
                                 # Same exemption: cassette exons are allowed
                                 # to overlap a single member heavily.
@@ -1009,10 +1049,25 @@ def cluster_ids(
                                         and rec.parent == member.parent
                                         and rec.strand == member.strand
                                         and abs(rec.genomic_start - member.genomic_start) >= _MIN_INTRON_BP
-                                        and min(len_r, len_m) / max(1, max(len_r, len_m)) >= 0.50
+                                        and min(len_r, len_m) / max(1, max(len_r, len_m)) >= 0.55
                                         and len_r < median_ref_length * 0.40
                                         and len_m < median_ref_length * 0.40):
+                                    _dbg("  -> pairwise cassette exemption for %s vs %s", rec_name, m_name)
                                     continue
+                                # Small exon: high overlap relative to
+                                # itself but minor from the member's
+                                # perspective, with a cap to block
+                                # near-duplicates.
+                                if (ov_vs_rec <= 0.80
+                                        and ov_vs_member < max_candidate_overlap
+                                        and len_r < 0.50 * len_m):
+                                    _dbg("  -> pairwise small-exon exemption for %s vs %s "
+                                         "(ov_vs_rec=%.3f, ov_vs_member=%.3f, "
+                                         "rec/member=%.3f)",
+                                         rec_name, m_name, ov_vs_rec,
+                                         ov_vs_member, len_r / max(1, len_m))
+                                    continue
+                                _dbg("  -> FAIL pairwise overlap gate (%s vs %s)", rec_name, m_name)
                                 fail_coverage = True
                                 break
                     # ---- end pairwise member check ----
@@ -1086,11 +1141,13 @@ def cluster_ids(
                 # ---- MXE speedbump check ----
                 # Before breaking the cluster, check if the candidate is
                 # a small pseudogenic remnant of an MXE exon. If so, skip
-                # it silently rather than destroying the downstream cluster.
+                # it for now but stash it -- it may belong with the next
+                # cluster if the current one breaks.
                 if _is_mxe_speedbump(rec, current_cluster, cluster_coords, median_ref_length,
                                      current_direction):
-                    _dbg("  => SPEEDBUMP %s (%d cols) -- skipping degraded MXE remnant",
+                    _dbg("  => SPEEDBUMP %s (%d cols) -- stashing for possible recovery",
                          rec_name, len(rec.seq_data_coords))
+                    speedbump_stash.append(rec)
                     continue
                 # ---- end speedbump check ----
 
@@ -1115,6 +1172,32 @@ def cluster_ids(
                 current_indices = set(rec.ids)
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
+
+                # ---- Speedbump recovery ----
+                # Check if any stashed speedbump nodes belong with the
+                # new cluster seed.  They were skipped because they
+                # looked like degraded remnants of the old cluster, but
+                # they may be fragments of the same gene as the new seed.
+                if speedbump_stash:
+                    recovered = []
+                    for stashed in speedbump_stash:
+                        st_name = stashed.header.split("|")[3].removeprefix("NODE_")
+                        ov = len(stashed.seq_data_coords & cluster_coords)
+                        ov_vs_stashed = ov / max(1, len(stashed.seq_data_coords))
+                        ov_vs_cluster = ov / max(1, len(cluster_coords))
+                        if max(ov_vs_stashed, ov_vs_cluster) < max_candidate_overlap:
+                            _dbg("  => RECOVERED speedbump %s into new cluster "
+                                 "(ov_vs_stashed=%.3f, ov_vs_cluster=%.3f)",
+                                 st_name, ov_vs_stashed, ov_vs_cluster)
+                            current_cluster.append(stashed)
+                            current_indices.update(stashed.ids)
+                            cluster_coords.update(stashed.seq_data_coords)
+                            recovered.append(stashed)
+                        else:
+                            _dbg("  => stashed %s does not fit new cluster "
+                                 "(ov_vs_stashed=%.3f, ov_vs_cluster=%.3f)",
+                                 st_name, ov_vs_stashed, ov_vs_cluster)
+                    speedbump_stash.clear()
 
         if current_cluster:
             cluster_index = finalize_cluster(
