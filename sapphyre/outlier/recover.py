@@ -136,40 +136,42 @@ def find_non_depth_regions(sequence, buffer=10):
     -------
         Any: Computed result for find non depth regions.
     """
-    regions = []
-    start = None  # To track the start of a region
+    # Single pass: identify non-'X'/'?' regions and merge any whose gap is
+    # within `buffer` directly into the running merged region.
+    merged_regions = []
+    region_start = None  # start of the current open non-X/? region
+    current_start = None
+    current_end = None
 
-    # First pass: Identify all regions of non-'X' and non-'?'
     for i, char in enumerate(sequence):
         if char != "X" and char != "?":
-            if start is None:
-                start = i  # Start of a new region
+            if region_start is None:
+                region_start = i
         else:
-            if start is not None:
-                regions.append((start, i))  # End of a region
-                start = None
+            if region_start is not None:
+                # Close this region at i and try to merge into the running one.
+                if current_start is None:
+                    current_start, current_end = region_start, i
+                elif region_start <= current_end + buffer:
+                    current_end = max(current_end, i)
+                else:
+                    merged_regions.append((current_start, current_end))
+                    current_start, current_end = region_start, i
+                region_start = None
 
-    # If the last character is not 'X' or '?', we need to close the final region
-    if start is not None:
-        regions.append((start, len(sequence)))
-
-    # Second pass: Merge regions within the buffer distance
-    if not regions:
-        return []
-    merged_regions = []
-    current_start, current_end = regions[0]
-
-    for start, end in regions[1:]:
-        if start <= current_end + buffer:
-            current_end = max(current_end, end)  # Extend the current region
+    # Close the trailing region if the sequence ends mid-region.
+    if region_start is not None:
+        end = len(sequence)
+        if current_start is None:
+            current_start, current_end = region_start, end
+        elif region_start <= current_end + buffer:
+            current_end = max(current_end, end)
         else:
-            merged_regions.append(
-                (current_start, current_end)
-            )  # Finalize the current region
-            current_start, current_end = start, end  # Start a new region
+            merged_regions.append((current_start, current_end))
+            current_start, current_end = region_start, end
 
-    # Add the last merged region
-    merged_regions.append((current_start, current_end))
+    if current_start is not None:
+        merged_regions.append((current_start, current_end))
 
     return merged_regions
 
@@ -219,6 +221,11 @@ def do_gene(
     kicked_sequences = [
         (header, sequence) for header, sequence in trimmed_seqs if header in kicked
     ]
+    # Sequences in `kicked_sequences` are not mutated across the while-loop
+    # passes below, so compute their non-gap (start, end) bounds once.
+    kicked_bounds = {
+        header: find_index_pair(sequence, "-") for header, sequence in kicked_sequences
+    }
     recovered = []
     saved_headers = set()
 
@@ -241,7 +248,7 @@ def do_gene(
         regions = find_non_depth_regions(consensus_seq)
         to_check = []
         for header, sequence in kicked_sequences:
-            start, end = find_index_pair(sequence, "-")
+            start, end = kicked_bounds[header]
 
             doesnt_overlap = True
             best_small_overlap = min_overlap
