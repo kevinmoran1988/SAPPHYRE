@@ -1322,63 +1322,6 @@ def flexcull_args(par):
     )
 
 
-def subcmd_motif(subparsers):
-    """Register the motif subcommand parser.
-
-    Args:
-    ----
-        subparsers (Any): Subparser collection returned by `argparse.ArgumentParser.add_subparsers()`.
-    Returns:
-    -------
-        None: None.
-    """
-    par = subparsers.add_parser(
-        "motif",
-        help="Searches for motifs in the input sequences.",
-    )
-    par.add_argument(
-        "INPUT",
-        help="Path to input directory",
-        action="extend",
-        nargs="+",
-    )
-    motif_args(par)
-    par.set_defaults(func=motif, formathelp=par.format_help)
-
-
-def motif_args(par):
-    """Register CLI arguments for motif.
-
-    Args:
-    ----
-        par (Any): Argument parser instance to configure.
-    Returns:
-    -------
-        None: None.
-    """
-    par.add_argument(
-        "--force",
-        action="store_true",
-        help="Force motif to run.",
-    )
-
-
-def motif(args):
-    """Run motif and show format help on failure.
-
-    Args:
-    ----
-        args (Any): Parsed command-line arguments.
-    Returns:
-    -------
-        None: None.
-    """
-    from . import motif
-
-    if not motif.main(args):
-        _show_format_help(args, add_blank_line=True)
-
-
 def flexcull(args):
     """Run flexcull per input and show format help on failure.
 
@@ -2474,7 +2417,6 @@ def main():
 
     subcmd_align(subparsers)
     subcmd_flexcull(subparsers)
-    subcmd_motif(subparsers)
     subcmd_outlier(subparsers)
     subcmd_Merge(subparsers)
     subcmd_Combine(subparsers)

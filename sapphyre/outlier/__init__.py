@@ -12,7 +12,6 @@ from . import (
     reads_resolve,
     recover,
 )
-from .. import motif
 from ..utils.common import is_genome_by_flag
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import printv
@@ -68,9 +67,8 @@ def main(argsobj):
                     "blosum",
                     genome_resolve.main,
                 ),
-                "excise": ("resolve", motif.main),
                 "exonfinder": ("resolve", exonfinder.main),
-                "clusters": ("excise", cluster_consensus.main),
+                "clusters": ("exonfinder", cluster_consensus.main),
                 "assembly": ("blosum", reads_resolve.main),
                 "internal": ("resolve", internal.main),
                 "recover": ("internal", recover.main),
@@ -119,41 +117,28 @@ def main(argsobj):
                 continue
 
             elif is_genome:
-                if not argsobj.gene_finding_mode in {"exonfinder", "multi"}:
-                    printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
-                    resolve_passed = genome_resolve.main(this_args, from_folder)
-                    if not resolve_passed:
-                        print()
-                        print(argsobj.formathelp())
-                        return
-                    from_folder = "resolve"
+                printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
+                resolve_passed = genome_resolve.main(this_args, from_folder)
+                if not resolve_passed:
+                    print()
+                    print(argsobj.formathelp())
+                    return
+                from_folder = "resolve"
 
-                    printv("Recovering Missing Exons.", argsobj.verbose)
-                    if not motif.main(this_args, from_folder):
-                        print()
-                        print(argsobj.formathelp())
-                        return
-                    from_folder = "excise"
+                printv("Recovering Missing Exons (ExonFinder).", argsobj.verbose)
+                if not exonfinder.main(this_args, from_folder):
+                    print()
+                    print(argsobj.formathelp())
+                    return
+                from_folder = "exonfinder"
 
+                if argsobj.gene_finding_mode not in {"exonfinder", "multi"}:
                     printv("Filtering Clusters.", argsobj.verbose)
                     if not cluster_consensus.main(this_args, from_folder):
                         print()
                         print(argsobj.formathelp())
                         return
                     from_folder = "clusters"
-                else:
-                    printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
-                    resolve_passed = genome_resolve.main(this_args, from_folder)
-                    if not resolve_passed:
-                        print()
-                        print(argsobj.formathelp())
-                    from_folder = "resolve"
-
-                    printv("Recovering Missing Exons (ExonFinder).", argsobj.verbose)
-                    if not exonfinder.main(this_args, from_folder):
-                        print()
-                        print(argsobj.formathelp())
-                    from_folder = "exonfinder"
             else:
                 printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
                 resolve_passed = reads_resolve.main(this_args, from_folder)

@@ -82,12 +82,11 @@ def process_folder(args, superfolder_path):
             "blosum",
             "hmmfilter",
             "clusters",
-            "excise",
+            "exonfinder",
             "resolve",
             "internal",
             "recovered",
             "trimmed",
-            "motif",
             "miniprot",
         }
         directories_to_archive = {
@@ -100,7 +99,6 @@ def process_folder(args, superfolder_path):
             "merge",
             "hmmsearch",
             "rocksdb",
-            "motif",
             "miniprot",
             "exonerate",
             "coords",

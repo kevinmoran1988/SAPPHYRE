@@ -617,10 +617,7 @@ def do_folder(folder, args, is_genome, gene_source):
     search_paths = [
         (Path(folder, "outlier", gene_source, "aa"), Path(folder, "outlier", gene_source, "nt")),
     ]
-    if gene_source == "motif":
-        search_paths.append((Path(folder, "motif", "aa"), Path(folder, "motif", "nt")))
-        search_paths.append((Path(folder, "trimmed", "aa"), Path(folder, "trimmed", "nt")))
-    elif gene_source == "trimmed":
+    if gene_source == "trimmed":
         search_paths.append((Path(folder, "trimmed", "aa"), Path(folder, "trimmed", "nt")))
     search_paths.append((Path(folder, "align", "aa"), Path(folder, "align", "nt")))
 

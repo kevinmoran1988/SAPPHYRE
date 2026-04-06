@@ -194,7 +194,7 @@ def main(args):
             elif gfm in {"mapmulti", "mapreads"} and script == "hmmsearch":
                 continue
             sargs = config.get(script, {})
-            if script not in ("motif", "iterate"):
+            if script != "iterate":
                 print(f"\nExecuting: {script.title()}")
             this_args = global_args.copy()
             this_args.update(sargs)
