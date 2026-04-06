@@ -383,14 +383,16 @@ def run(
     gff_path: str,
     csv_path: str,
     aa_dir: str,
+    output_path: str,
     verbose: int = 1,
 ) -> bool:
-    """Run pseudogene detection and tag the cluster CSV in-place.
+    """Run pseudogene detection, write results CSV and tag cluster CSV.
 
     Args:
         gff_path: Path to exonfinder_coords.gff.
-        csv_path: Path to exonfinder_clusters.csv (will be updated in-place).
+        csv_path: Path to exonfinder_clusters.csv (pseudogenic column updated).
         aa_dir: Directory containing per-node protein MSA files.
+        output_path: Path for the pseudogene results CSV.
         verbose: Verbosity level.
 
     Returns:
@@ -461,25 +463,51 @@ def run(
         results.append(result)
         analyzed += 1
 
-    # --- Build set of pseudogenic cluster IDs ---
-    pseudo_cids = {r.cluster_id for r in results if r.pseudo_score > 0}
+    # --- Build lookup: cluster_id -> PseudoResult ---
+    result_by_cid = {r.cluster_id: r for r in results}
 
-    # --- Update the cluster CSV in-place ---
-    tagged_count = 0
+    # --- Write results CSV ---
+    results.sort(key=lambda r: r.pseudo_score, reverse=True)
+
+    fields = [
+        "cluster_id", "family", "cluster_idx",
+        "pseudo_score", "pseudogenic", "stops", "deletions",
+        "csv_coverage", "missing_internal_cols",
+        "total_exons", "scaffold", "gff_start", "gff_end",
+        "nodes_in_cluster", "disablement_flags",
+    ]
+
+    with open(output_path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(fields)
+        for r in results:
+            writer.writerow([
+                r.cluster_id, r.family, r.cluster_idx,
+                r.pseudo_score, r.pseudo_score > 0,
+                r.stops, r.deletions,
+                r.csv_coverage, r.missing_internal_cols,
+                r.total_exons, r.scaffold, r.gff_start, r.gff_end,
+                r.nodes_in_cluster, _disablement_flags(r),
+            ])
+
+    # --- Update cluster CSV: write pseudogenic column after isoform_type ---
     rows_out = []
     with open(csv_path, newline="") as fin:
         reader = csv.DictReader(fin)
         fieldnames = list(reader.fieldnames)
         if "pseudogenic" not in fieldnames:
-            fieldnames.append("pseudogenic")
+            if "isoform_type" in fieldnames:
+                idx = fieldnames.index("isoform_type") + 1
+                fieldnames.insert(idx, "pseudogenic")
+            else:
+                fieldnames.append("pseudogenic")
         for row in reader:
             gene = row["gene"]
             family = gene.replace(".aa.fa", "")
-            idx = row["cluster_index"]
-            cid = f"{family}_clus_{idx}"
-            if cid in pseudo_cids:
-                row["pseudogenic"] = "Pseudogenic"
-                tagged_count += 1
+            cidx = row["cluster_index"]
+            cid = f"{family}_clus_{cidx}"
+            r = result_by_cid.get(cid)
+            row["pseudogenic"] = r.pseudo_score > 0 if r else False
             rows_out.append(row)
 
     with open(csv_path, "w", newline="") as fout:
@@ -489,11 +517,13 @@ def run(
 
     with_stops = sum(1 for r in results if r.stops > 0)
     with_del = sum(1 for r in results if r.deletions > 0)
+    flagged = sum(1 for r in results if r.pseudo_score > 0)
 
     printv(
         f"Pseudogene detect: {analyzed} clusters analyzed, "
-        f"{tagged_count} tagged pseudogenic "
-        f"(stops={with_stops}, deletions={with_del}).",
+        f"{flagged} flagged "
+        f"(stops={with_stops}, deletions={with_del}). "
+        f"Wrote {output_path}",
         verbose,
     )
 

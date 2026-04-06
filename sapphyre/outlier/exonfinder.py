@@ -434,10 +434,12 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     if resolve_gff_path and path.exists(resolve_gff_path):
         out_gff_for_pseudo = out_gff_path
     if out_gff_for_pseudo and path.exists(csv_out):
+        pseudo_out = path.join(output_folder, "pseudogene_results.csv")
         pseudogene_detect.run(
             gff_path=out_gff_for_pseudo,
             csv_path=csv_out,
             aa_dir=out_aa_path,
+            output_path=pseudo_out,
             verbose=args.verbose,
         )
 
