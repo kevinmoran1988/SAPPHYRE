@@ -1,5 +1,6 @@
 """Genomic hmmsearch in exhaustive mode (full search space)."""
 
+from bisect import bisect_left, insort
 from time import time
 import math
 import uuid
@@ -97,6 +98,7 @@ def add_new_result(
     parents,
     parents_done,
     passed_ids,
+    passed_ids_sorted,
     output,
     hmm_log,
     hmm_log_template,
@@ -142,7 +144,9 @@ def add_new_result(
             else:
                 new_qstart += frame
 
-            passed_ids.add(hit.node)
+            if hit.node not in passed_ids:
+                passed_ids.add(hit.node)
+                insort(passed_ids_sorted, hit.node)
             parents_done.add(f"{hit.node}|{frame}")
 
             new_hit = HmmHit(
@@ -196,7 +200,9 @@ def add_new_result(
         else:
             new_qstart += frame
 
-        passed_ids.add(id)
+        if id not in passed_ids:
+            passed_ids.add(id)
+            insort(passed_ids_sorted, id)
         parents_done.add(query)
 
         new_hit = HmmHit(
@@ -286,6 +292,7 @@ class Hmmsearch:
         output = []
         parents_done = set()
         passed_ids = set()
+        passed_ids_sorted = []
         hmm_log = []
         hmm_log_template = "{},{},{},{}"
         queries = None
@@ -347,6 +354,7 @@ class Hmmsearch:
                 parents,
                 parents_done,
                 passed_ids,
+                passed_ids_sorted,
                 output,
                 hmm_log,
                 hmm_log_template,
@@ -370,11 +378,14 @@ class Hmmsearch:
                         has_neighbour = True
                         neighbour = "Exonfinder"
                     else:
-                        for id in passed_ids:
-                            if abs(this_id - id) <= self.cluster_max_distance:
-                                neighbour = str(id)
-                                has_neighbour = True
-                                break
+                        # Bisect to find nearest ids in O(log n) instead of linear scan
+                        pos = bisect_left(passed_ids_sorted, this_id)
+                        for idx in (pos - 1, pos):
+                            if 0 <= idx < len(passed_ids_sorted):
+                                if abs(this_id - passed_ids_sorted[idx]) <= self.cluster_max_distance:
+                                    neighbour = str(passed_ids_sorted[idx])
+                                    has_neighbour = True
+                                    break
 
                     if has_neighbour:
                         printv(f"Rescued {hit.node}", self.verbose, 2)
