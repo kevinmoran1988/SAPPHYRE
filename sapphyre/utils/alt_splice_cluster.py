@@ -345,15 +345,15 @@ def cluster_ids(
     ref_coords,
     median_ref_length,
     output_csv=False,
-    req_seq_coverage=0.5,
-    forced_pairs=None,
-    max_candidate_overlap=0.50,
-    min_new_fraction=0.20,
-    min_new_coverage=0.03,
-    fragment_ratio=0.90,
-    wall_positions=None,
+    **kwargs,
 ):
-    """Two-pass clustering with alt-splice detection."""
+    """Two-pass clustering with alt-splice detection.
+
+    All keyword arguments (req_seq_coverage, forced_pairs,
+    max_candidate_overlap, min_new_fraction, min_new_coverage,
+    fragment_ratio, wall_positions) are forwarded to
+    directional_cluster.cluster_ids, which owns their defaults.
+    """
     fh = _open_log(gene)
     ref_coords_set = (frozenset(ref_coords)
                       if not isinstance(ref_coords, frozenset) else ref_coords)
@@ -364,13 +364,7 @@ def cluster_ids(
     p1_result = _original_cluster_ids(
         gene, ids, max_id_distance, max_gap, ref_coords,
         median_ref_length, output_csv=True,
-        req_seq_coverage=req_seq_coverage,
-        forced_pairs=forced_pairs,
-        max_candidate_overlap=max_candidate_overlap,
-        min_new_fraction=min_new_fraction,
-        min_new_coverage=min_new_coverage,
-        fragment_ratio=fragment_ratio,
-        wall_positions=wall_positions,
+        **kwargs,
     )
     p1_clusters, p1_kicks, p1_csv, p1_cassette_groups = p1_result
 
