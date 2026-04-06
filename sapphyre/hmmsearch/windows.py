@@ -586,6 +586,8 @@ class Hmmsearch:
                         aligned_files.flush()
                         hmms = [
                             "hmmsearch",
+                            "--cpu",
+                            "1",
                             "--nobias",
                             "--domtblout",
                             this_hmm_output,

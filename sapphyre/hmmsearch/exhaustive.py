@@ -326,6 +326,8 @@ class Hmmsearch:
                 else:
                     hmms = [
                         "hmmsearch",
+                        "--cpu",
+                        "1",
                         "--nobias",
                         "--domtblout",
                         this_hmm_output,
