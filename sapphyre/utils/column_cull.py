@@ -1161,8 +1161,59 @@ def apply_gff_culls(
                 fields[4] = str(end)
                 gff_lines.append("\t".join(fields))
 
+    # ---- Genomic containment post-pass ----
+    # After intron splits, a node may be genomically contained within
+    # another node of the same gene on the same contig/strand.
+    # Same-frame merging has already happened upstream in reporter,
+    # so any remaining containment is an artifact (frameshift
+    # recovery, pseudogenic fragment, etc.).  Drop the contained
+    # row and report its Name so the caller can mirror the kick
+    # to the AA and NT FASTA files.
+    contained_kicked_names = set()
+    parsed_rows = []  # (line_index, contig, start, end, strand, gene, name)
+    for li, line in enumerate(gff_lines):
+        if line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) < 9:
+            continue
+        nm = re.search(r"Name=([^; ]+)", parts[8])
+        pm = re.search(r"Parent=([^;]+)", parts[8])
+        if not nm or not pm:
+            continue
+        parsed_rows.append((
+            li, parts[0], int(parts[3]), int(parts[4]),
+            parts[6], pm.group(1), nm.group(1),
+        ))
+
+    # Group by (gene, contig, strand) and check for containment.
+    from collections import defaultdict as _defaultdict
+    _cg = _defaultdict(list)
+    for row in parsed_rows:
+        _cg[(row[5], row[1], row[4])].append(row)
+
+    drop_indices = set()
+    for members in _cg.values():
+        if len(members) < 2:
+            continue
+        for a in members:
+            for b in members:
+                if a is b:
+                    continue
+                # a genomically contained in b
+                if a[2] >= b[2] and a[3] <= b[3]:
+                    drop_indices.add(a[0])
+                    contained_kicked_names.add(a[6])
+
+    if drop_indices:
+        gff_lines = [
+            line for li, line in enumerate(gff_lines)
+            if li not in drop_indices
+        ]
+    # ---- end genomic containment post-pass ----
+
     if gff_lines:
         with open(output_gff_path, "w") as fp:
             fp.write("\n".join(gff_lines))
-        return True
-    return False
+        return True, contained_kicked_names
+    return False, contained_kicked_names
