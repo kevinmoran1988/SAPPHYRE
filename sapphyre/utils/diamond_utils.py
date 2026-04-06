@@ -131,12 +131,13 @@ def get_valid_variants(df, gfm, target_to_taxon, present_genes):
             if len(targets) == 1:
                 continue
 
-            # If there are multiple targets, check if they are in target_has_hit
-            for target in targets:
-                if target in target_has_hit:
-                    continue
-                # Remove targets not found in target_has_hit
-                gene_targets[gene].remove((taxon, target))
+            # Remove targets not found in target_has_hit. Build a fresh list
+            # rather than mutating gene_targets[gene] while computing membership.
+            gene_targets[gene] = [
+                (t, tgt)
+                for (t, tgt) in gene_targets[gene]
+                if t != taxon or tgt in target_has_hit
+            ]
 
         # Store the valid variants for this gene
         valid_variants[gene] = [target for _, target in gene_targets[gene]]
