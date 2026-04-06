@@ -1,5 +1,6 @@
 import csv
 import os
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from subprocess import PIPE, Popen
@@ -11,6 +12,8 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from ..utils.core import printv
+
+_DOWNLOAD_BUFFER = 1 << 20  # 1 MiB
 
 
 def _make_retrying_session() -> requests.Session:
@@ -75,12 +78,13 @@ def download_parallel_wgs(arguments):
     file_name = download_link.split("/")[-1]
 
     printv(f"Download {file_name} to {path_to_download}...", verbose)
-    download = _HTTP.get(download_link, timeout=(30, None))
-
     path = os.path.join(path_to_download, file_name)
 
-    with open(path, "wb") as fp:
-        fp.write(download.content)
+    with _HTTP.get(download_link, timeout=(30, None), stream=True) as resp:
+        resp.raise_for_status()
+        resp.raw.decode_content = True
+        with open(path, "wb") as fp:
+            shutil.copyfileobj(resp.raw, fp, length=_DOWNLOAD_BUFFER)
 
 
 def search_and_download(arguments):
