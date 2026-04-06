@@ -438,6 +438,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             gff_path=out_gff_for_pseudo,
             csv_path=csv_out,
             aa_dir=out_aa_path,
+            output_path=path.join(output_folder, "pseudogene_results.csv"),
             verbose=args.verbose,
         )
 
