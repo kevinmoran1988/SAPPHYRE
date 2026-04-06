@@ -1,10 +1,8 @@
 from multiprocessing import Pool
 from os import listdir, makedirs, path
 from pathlib import Path
-from msgspec import Struct
 from sapphyre_tools import (
     convert_consensus,
-    dumb_consensus,
     dumb_consensus_dupe,
     find_index_pair,
     get_overlap,
@@ -13,97 +11,6 @@ from sapphyre_tools import (
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import printv
 from ..utils.parsers import parse_fasta, write_fasta
-
-
-class NODE(Struct):
-    header: str
-    count: int
-    nt_sequence: str
-    sequence: str
-    start: int
-    end: int
-    children: list
-    codename: str
-    is_contig: bool
-
-    def extend(self, node_2, overlap_coord):
-        """
-        Merges two nodes together, extending the current node to include the other node.
-        Merges only occur if the overlapping kmer is a perfect match.
-
-        Args:
-        ----
-            node_2 (NODE): The node to be merged into the current node
-            overlap_coord (int): The index of the first matching character in the overlapping kmer
-        Returns:
-        -------
-            None
-        """
-        before = len(self.nt_sequence) - self.nt_sequence.count("-")
-        # If node_2 is contained inside self
-        if node_2.start >= self.start and node_2.end <= self.end:
-            self.nt_sequence = (
-                self.nt_sequence[:overlap_coord]
-                + node_2.nt_sequence[overlap_coord : node_2.end]
-                + self.nt_sequence[node_2.end :]
-            )
-
-        # If node_2 contains self
-        elif self.start >= node_2.start and self.end <= node_2.end:
-            self.nt_sequence = (
-                node_2.nt_sequence[:overlap_coord]
-                + self.nt_sequence[overlap_coord : self.end]
-                + node_2.nt_sequence[self.end :]
-            )
-
-            self.start = node_2.start
-            self.end = node_2.end
-        # If node_2 is to the right of self
-        elif node_2.start >= self.start:
-            self.nt_sequence = (
-                self.nt_sequence[:overlap_coord] + node_2.nt_sequence[overlap_coord:]
-            )
-
-            self.end = node_2.end
-        # If node_2 is to the left of self
-        else:
-            self.nt_sequence = (
-                node_2.nt_sequence[:overlap_coord] + self.nt_sequence[overlap_coord:]
-            )
-
-            self.start = node_2.start
-
-        # Save node_2 and the children of node_2 to self
-        self.children.append(node_2.header)
-        self.children.extend(node_2.children)
-        if (len(self.nt_sequence) - self.nt_sequence.count("-")) > before:
-            self.is_contig = True
-
-    def get_children(self):
-        """Returns the children of the current node.
-
-        Args:
-        ----
-            None
-        Returns:
-        -------
-            Any: Computed result for get children.
-        """
-        return [self.header.split("|")[3]] + [i.split("|")[3] for i in self.children]
-
-    def contig_header(self):
-        """Generates a header containg the contig node and all children nodes for debug.
-
-        Args:
-        ----
-            None
-        Returns:
-        -------
-            Any: Computed result for contig header.
-        """
-        contig_node = self.header.split("|")[3]
-        children_nodes = "|".join([i.split("|")[3] for i in self.children])
-        return f"CONTIG_{contig_node}|{children_nodes}"
 
 
 def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
