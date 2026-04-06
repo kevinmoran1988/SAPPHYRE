@@ -207,7 +207,6 @@ def do_gene(
     min_overlap = 12  # Minimum overlap between read and consensus data
 
     aa_gene = gene.replace(".nt.", ".aa.")
-    no_dupes = False
 
     internal_seqs = list(parse_fasta(Path(nt_input, gene)))
     blosum_headers = {header for header, _ in parse_fasta(Path(blosum_nt_folder, gene))}
@@ -228,10 +227,7 @@ def do_gene(
     while new_seq_added:
         new_seq_added = False
         internal_sequences = [x[1] for x in internal_seqs]
-        if no_dupes:
-            consensus_seq = dumb_consensus(internal_sequences, 0.5, 0)
-        else:
-            consensus_seq = make_duped_consensus(internal_seqs, 0.5)
+        consensus_seq = make_duped_consensus(internal_seqs, 0.5)
 
         kicked_sequences = [
             (header, sequence)
