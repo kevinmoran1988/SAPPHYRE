@@ -212,20 +212,18 @@ def do_gene(
 
     internal_seqs = list(parse_fasta(Path(nt_input, gene)))
     blosum_headers = {header for header, _ in parse_fasta(Path(blosum_nt_folder, gene))}
-    trimmed_seqs = list(parse_fasta(Path(trimmed_folder, "nt", gene)))
+    internal_headers = {header for header, _ in internal_seqs}
 
-    kicked = (
-        {header for header, _ in trimmed_seqs} - blosum_headers
-    ) - {header for header, _ in internal_seqs}
-
-    kicked_sequences = [
-        (header, sequence) for header, sequence in trimmed_seqs if header in kicked
-    ]
-    # Sequences in `kicked_sequences` are not mutated across the while-loop
-    # passes below, so compute their non-gap (start, end) bounds once.
-    kicked_bounds = {
-        header: find_index_pair(sequence, "-") for header, sequence in kicked_sequences
-    }
+    # Single pass over trimmed_seqs: build kicked_sequences + per-header non-gap
+    # bounds. Sequences are not mutated across the recovery loop, so caching
+    # the (start, end) here saves an O(passes * kicked) rescan later.
+    kicked_sequences = []
+    kicked_bounds = {}
+    for header, sequence in parse_fasta(Path(trimmed_folder, "nt", gene)):
+        if header in blosum_headers or header in internal_headers:
+            continue
+        kicked_sequences.append((header, sequence))
+        kicked_bounds[header] = find_index_pair(sequence, "-")
     recovered = []
     saved_headers = set()
 
