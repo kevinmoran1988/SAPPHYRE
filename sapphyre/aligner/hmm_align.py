@@ -45,7 +45,9 @@ def align(
         write_fasta(temp_aln.name, reference_sequences)
         # hmmbuild
         subprocess.run(
-            ["hmmbuild", temp_hmm.name, temp_aln.name], stdout=subprocess.DEVNULL
+            ["hmmbuild", temp_hmm.name, temp_aln.name],
+            stdout=subprocess.DEVNULL,
+            check=True,
         )
 
         write_fasta(temp_candidates.name, sequences)
@@ -61,7 +63,8 @@ def align(
                 temp_result.name,
                 temp_hmm.name,
                 temp_candidates.name,
-            ]
+            ],
+            check=True,
         )
         recs = list(parse_fasta(temp_result.name, True))
     return clean_sequences(recs)
