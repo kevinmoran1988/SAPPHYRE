@@ -888,6 +888,8 @@ def scrape_taxa(taxas):
 
             result[taxa] = title.split(" genome")[0]
         except Exception:
+            print(f"Warning: failed to scrape genome page for {taxa}")
+            traceback.print_exc()
             continue
 
         if taxa in result:
@@ -901,6 +903,8 @@ def scrape_taxa(taxas):
                     result[taxa] = anchor.contents[0]
                     break
         except Exception:
+            print(f"Warning: failed to scrape SRA page for {taxa}")
+            traceback.print_exc()
             continue
 
     return json.dumps(result)
