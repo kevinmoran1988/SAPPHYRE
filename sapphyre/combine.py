@@ -23,7 +23,11 @@ def delete_all_files(path: str) -> None:
     -------
         None: None.
     """
-    fastas = [os.path.join(path, x) for x in os.listdir(path) if ".fa" in x]
+    fastas = [
+        os.path.join(path, x)
+        for x in os.listdir(path)
+        if x.endswith((".fa", ".fa.gz"))
+    ]
     for fasta in fastas:
         try:
             os.remove(fasta)
@@ -220,14 +224,15 @@ def main(args):
             with Pool(args.processes) as pool:
                 pool.starmap(write_gene, aa_arguments)
 
+        nt_per_thread = ceil(len(nt_sequences) / args.processes) if nt_sequences else per_thread
         nt_arguments = [
             (
                 nt_out_path,
-                nt_sequences[i : i + per_thread],
+                nt_sequences[i : i + nt_per_thread],
                 ".nt.fa",
                 args.compress,
             )
-            for i in range(0, len(nt_sequences), per_thread)
+            for i in range(0, len(nt_sequences), nt_per_thread)
         ]
 
         if args.processes <= 1:
