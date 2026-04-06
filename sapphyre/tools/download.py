@@ -7,8 +7,28 @@ from subprocess import PIPE, Popen
 import openpyxl
 import requests
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from ..utils.core import printv
+
+
+def _make_retrying_session() -> requests.Session:
+    """Build a requests Session with retry/backoff on 5xx and 429."""
+    session = requests.Session()
+    retries = Retry(
+        total=5,
+        backoff_factor=1.5,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=("GET",),
+    )
+    adapter = HTTPAdapter(max_retries=retries)
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    return session
+
+
+_HTTP = _make_retrying_session()
 
 
 def download_parallel_srr(arguments):
@@ -55,7 +75,7 @@ def download_parallel_wgs(arguments):
     file_name = download_link.split("/")[-1]
 
     printv(f"Download {file_name} to {path_to_download}...", verbose)
-    download = requests.get(download_link, timeout=(30, None))
+    download = _HTTP.get(download_link, timeout=(30, None))
 
     path = os.path.join(path_to_download, file_name)
 
@@ -79,7 +99,7 @@ def search_and_download(arguments):
     else:
         url = f"https://www.ncbi.nlm.nih.gov/sra/{acession}[accn]"
 
-    req = requests.get(url, timeout=(30, None))
+    req = _HTTP.get(url, timeout=(30, None))
     soup = BeautifulSoup(req.content, "html.parser")
 
     if wgs_flag:
