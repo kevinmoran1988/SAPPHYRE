@@ -473,8 +473,10 @@ class Hmmsearch:
                 loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
 
         # Step 3: Rank loci by total Diamond score, keep top max_loci_per_gene
-        loci.sort(key=lambda x: sum(h.score for h in x[3]), reverse=True)
-        loci = loci[:self.max_loci_per_gene]
+        # Pre-compute scores to avoid recomputing sum() per comparison
+        loci_scored = [(sum(h.score for h in locus[3]), locus) for locus in loci]
+        loci_scored.sort(key=lambda x: x[0], reverse=True)
+        loci = [locus for _score, locus in loci_scored[:self.max_loci_per_gene]]
 
         # Step 4: Expand each locus by flank_bp and collect nodes
         for locus_idx, (scaffold_id, locus_start, locus_end, locus_hits, locus_strands) in enumerate(loci):
