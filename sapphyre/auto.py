@@ -215,8 +215,9 @@ def main(args):
                 ("whitelist", "whitelist", None),
                 ("input_type", "input_type", None),
             ]
+            _args_dict = vars(args)
             for _arg_attr, _target_key, _literal in _arg_overrides:
-                _val = getattr(args, _arg_attr)
+                _val = _args_dict.get(_arg_attr)
                 if _val and _target_key in this_args:
                     this_args[_target_key] = True if _literal is True else _val
 
