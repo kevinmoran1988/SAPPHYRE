@@ -128,11 +128,15 @@ def do_gene(
     printv(f"Processing {gene}", verbose, 2)
     events = []
 
-    # Build reference consensus from fasta
+    # Parse FASTA files once and reuse
+    aa_parsed = list(parse_fasta(path.join(aa_gene_input_path, gene)))
+    nt_gene_name = gene.replace(".aa.", ".nt.")
+
+    # Build reference consensus from cached parse
     ref_consensus = defaultdict(set)
     sequences = {}  # header -> (seq, start, end)
 
-    for header, seq in parse_fasta(path.join(aa_gene_input_path, gene)):
+    for header, seq in aa_parsed:
         start, end = find_index_pair(seq, "-")
         if header.endswith("."):
             for i, let in enumerate(seq[start:end], start):
@@ -146,10 +150,9 @@ def do_gene(
 
     if not gene_clusters:
         # No clusters for this gene, pass everything through
-        aa_out = list(parse_fasta(path.join(aa_gene_input_path, gene)))
-        nt_out = list(parse_fasta(path.join(nt_gene_input_path, gene.replace(".aa.", ".nt."))))
-        write_fasta(path.join(aa_gene_output_path, gene), aa_out, compress=compress)
-        write_fasta(path.join(nt_gene_output_path, gene.replace(".aa.", ".nt.")), nt_out, compress=compress)
+        nt_out = list(parse_fasta(path.join(nt_gene_input_path, nt_gene_name)))
+        write_fasta(path.join(aa_gene_output_path, gene), aa_parsed, compress=compress)
+        write_fasta(path.join(nt_gene_output_path, nt_gene_name), nt_out, compress=compress)
         return events
 
     # Build ClusterObj instances from resolve CSV data
@@ -296,18 +299,18 @@ def do_gene(
         for header, _, _, _ in final_clusters[i].seq_data:
             allowed.add(header)
 
-    # Write filtered output
+    # Write filtered output using cached parses
     aa_out = [
-        (h, s) for h, s in parse_fasta(path.join(aa_gene_input_path, gene))
+        (h, s) for h, s in aa_parsed
         if h.endswith(".") or h in allowed
     ]
     nt_out = [
-        (h, s) for h, s in parse_fasta(path.join(nt_gene_input_path, gene.replace(".aa.", ".nt.")))
+        (h, s) for h, s in parse_fasta(path.join(nt_gene_input_path, nt_gene_name))
         if h.endswith(".") or h in allowed
     ]
 
     write_fasta(path.join(aa_gene_output_path, gene), aa_out, compress=compress)
-    write_fasta(path.join(nt_gene_output_path, gene.replace(".aa.", ".nt.")), nt_out, compress=compress)
+    write_fasta(path.join(nt_gene_output_path, nt_gene_name), nt_out, compress=compress)
 
     return events
 
