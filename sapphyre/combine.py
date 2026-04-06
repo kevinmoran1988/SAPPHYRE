@@ -176,19 +176,16 @@ def main(args):
 
             already_grabbed = grabbed_map[gene_name]
 
-            # Collect all targets into a set
-            all_targets = set()
+            # Stream targets directly: skip ones already grabbed and collect
+            # new references in the same pass. Avoids building two intermediate
+            # sets (all_targets and new_targets) per gene.
+            references = []
             for targets in taxon_to_target.values():
-                all_targets.update(targets)
-
-            # Compute new targets
-            new_targets = all_targets - already_grabbed
-
-            # Retrieve reference sequences
-            references = [ref_sequences[target] for target in new_targets]
-
-            # Update already grabbed targets
-            already_grabbed.update(new_targets)
+                for target in targets:
+                    if target in already_grabbed:
+                        continue
+                    already_grabbed.add(target)
+                    references.append(ref_sequences[target])
 
             # Extend the output
             out_dict.setdefault(gene_name, []).extend(references + out_candidates)
