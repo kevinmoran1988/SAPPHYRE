@@ -315,11 +315,17 @@ class Hmmsearch:
 
             with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:
                 hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
-                result = subprocess.run(
-                    hmmb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-                if result.returncode != 0:
-                    print(f"Warning: hmmbuild failed with code {result.returncode} for {gene}")
+                try:
+                    subprocess.run(
+                        hmmb,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=True,
+                    )
+                except subprocess.CalledProcessError as e:
+                    raise RuntimeError(
+                        f"hmmbuild failed with code {e.returncode} for {gene}"
+                    ) from e
 
                 if self.debug > 2:
                     this_hmm_in = path.join(self.hmm_output_folder, f"{gene}_input.fa")
@@ -341,9 +347,12 @@ class Hmmsearch:
                         hmm_temp_file.name,
                         aligned_input_path,
                     ]
-                    result = subprocess.run(hmms, stdout=subprocess.DEVNULL)
-                    if result.returncode != 0:
-                        print(f"Warning: hmmsearch failed with code {result.returncode} for {gene}")
+                    try:
+                        subprocess.run(hmms, stdout=subprocess.DEVNULL, check=True)
+                    except subprocess.CalledProcessError as e:
+                        raise RuntimeError(
+                            f"hmmsearch failed with code {e.returncode} for {gene}"
+                        ) from e
 
         if self.debug > 2:
             return "", [], [], [], set()
