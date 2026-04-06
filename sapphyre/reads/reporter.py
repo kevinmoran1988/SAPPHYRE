@@ -164,6 +164,8 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
                     if len(hit.aa_sequence) > len(already_mapped_sequence):
                         if already_mapped_sequence in hit.aa_sequence:
                             hits[already_mapped_index] = None
+                            base_header_mapped_already[base_header] = (i, hit)
+                            exact_hit_mapped_already.add(unique_hit)
                             continue
                     else:
                         if hit.aa_sequence in already_mapped_sequence:
