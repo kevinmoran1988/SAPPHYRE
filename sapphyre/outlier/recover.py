@@ -210,11 +210,11 @@ def do_gene(
     no_dupes = False
 
     internal_seqs = list(parse_fasta(Path(nt_input, gene)))
-    blosum_seqs = list(parse_fasta(Path(blosum_nt_folder, gene)))
+    blosum_headers = {header for header, _ in parse_fasta(Path(blosum_nt_folder, gene))}
     trimmed_seqs = list(parse_fasta(Path(trimmed_folder, "nt", gene)))
 
     kicked = (
-        {header for header, _ in trimmed_seqs} - {header for header, _ in blosum_seqs}
+        {header for header, _ in trimmed_seqs} - blosum_headers
     ) - {header for header, _ in internal_seqs}
 
     kicked_sequences = [
