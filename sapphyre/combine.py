@@ -161,9 +161,11 @@ def main(args):
         aa_result = list(map(parse_gene, all_aa_paths))
         nt_result = list(map(parse_gene, all_nt_paths))
     else:
+        aa_chunksize = max(1, len(all_aa_paths) // (args.processes * 4))
+        nt_chunksize = max(1, len(all_nt_paths) // (args.processes * 4))
         with Pool(args.processes) as pool:
-            aa_result = pool.map(parse_gene, all_aa_paths, chunksize=8)
-            nt_result = pool.map(parse_gene, all_nt_paths, chunksize=8)
+            aa_result = pool.map(parse_gene, all_aa_paths, chunksize=aa_chunksize)
+            nt_result = pool.map(parse_gene, all_nt_paths, chunksize=nt_chunksize)
 
     def _merge_parsed_results(results, grabbed_map, out_dict):
         """Merge parse_gene results into out_dict, tracking already-grabbed refs."""
