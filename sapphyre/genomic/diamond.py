@@ -5,7 +5,8 @@ from decimal import Decimal
 from numpy import where
 from math import ceil
 from multiprocessing.pool import Pool
-from os import listdir, makedirs, path, remove, stat, system
+from os import listdir, makedirs, path, remove, stat
+import subprocess
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from msgspec import Struct, json
@@ -328,8 +329,20 @@ def main(args: Namespace) -> bool:
                 == "y"
             ):
                 print("Attempting to generate DB")
-                system(
-                    f"python3 -m sapphyre -p {num_threads} Makeref {orthoset}.sqlite -s {orthoset} -all",
+                subprocess.run(
+                    [
+                        "python3",
+                        "-m",
+                        "sapphyre",
+                        "-p",
+                        str(num_threads),
+                        "Makeref",
+                        f"{orthoset}.sqlite",
+                        "-s",
+                        orthoset,
+                        "-all",
+                    ],
+                    check=True,
                 )
                 gen = True
         if not gen:
@@ -456,9 +469,46 @@ def main(args: Namespace) -> bool:
             else:
                 top_arg = f" --top {top_amount} "
 
-            system(
-                f"diamond blastx -d {diamond_db_path} -q {input_file.name} -o {out_path} --{sensitivity} --masking 0 -e {precise_diamond_threshold} --compress 1 --outfmt 6 qseqid sseqid qframe evalue bitscore qstart qend sstart send scovhsp {quiet}{top_arg}--min-orf 15 --max-hsps 0 -p {num_threads}",
-            )
+            cmd = [
+                "diamond",
+                "blastx",
+                "-d",
+                diamond_db_path,
+                "-q",
+                input_file.name,
+                "-o",
+                out_path,
+                f"--{sensitivity}",
+                "--masking",
+                "0",
+                "-e",
+                str(precise_diamond_threshold),
+                "--compress",
+                "1",
+                "--outfmt",
+                "6",
+                "qseqid",
+                "sseqid",
+                "qframe",
+                "evalue",
+                "bitscore",
+                "qstart",
+                "qend",
+                "sstart",
+                "send",
+                "scovhsp",
+                "--min-orf",
+                "15",
+                "--max-hsps",
+                "0",
+                "-p",
+                str(num_threads),
+            ]
+            if quiet.strip():
+                cmd.append(quiet.strip())
+            if top_arg.strip():
+                cmd.extend(top_arg.split())
+            subprocess.run(cmd, check=True)
             if not path.exists(path.join(out_path)) and path.exists(
                 path.join(out_path + ".gz")
             ):
