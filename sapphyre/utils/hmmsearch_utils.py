@@ -7,6 +7,8 @@ from wrap_rocks import RocksDB
 from msgspec import Struct
 from sapphyre_tools import get_overlap
 
+_GROUP_RE = re.compile(r"(_group\d+)+$")
+
 
 class HmmHit(Struct):
     node: int
@@ -199,7 +201,7 @@ def miniscule_multi_filter(
     internal_template_kick = "{},{},{},{},{},Kicked due to not being in highest scoring gene: {},{},{},{},{},{}"
 
     for master in masters:
-        master_normalised_gene = re.sub(r"(_group\d+)+$", "", master.gene)
+        master_normalised_gene = _GROUP_RE.sub("", master.gene)
 
         for i, candidate in candidates:
             # Skip if the candidate has been kicked already or if master and candidate are internal hits:
@@ -236,7 +238,7 @@ def miniscule_multi_filter(
                         not (
                             iterate_normalisation
                             and master_normalised_gene
-                            == re.sub(r"(_group\d+)+$", "", candidate.gene)
+                            == _GROUP_RE.sub("", candidate.gene)
                         )
                     )
                 ):
@@ -309,7 +311,7 @@ def miniscule_multi_filter(
     return (
         [hit.uid for i, hit in enumerate(hits) if i in kicked_indices],
         genes_present,
-        len(list(kicked_indices)),
+        len(kicked_indices),
         log,
         edge_log,
     )
