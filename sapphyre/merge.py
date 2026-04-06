@@ -23,6 +23,74 @@ from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import printv
 
+DNA_CODONS = {
+    "GCT": "A",
+    "GCC": "A",
+    "GCA": "A",
+    "GCG": "A",
+    "TGT": "C",
+    "TGC": "C",
+    "GAT": "D",
+    "GAC": "D",
+    "GAA": "E",
+    "GAG": "E",
+    "TTT": "F",
+    "TTC": "F",
+    "GGT": "G",
+    "GGC": "G",
+    "GGA": "G",
+    "GGG": "G",
+    "CAT": "H",
+    "CAC": "H",
+    "ATA": "I",
+    "ATT": "I",
+    "ATC": "I",
+    "AAA": "K",
+    "AAG": "K",
+    "TTA": "L",
+    "TTG": "L",
+    "CTT": "L",
+    "CTC": "L",
+    "CTA": "L",
+    "CTG": "L",
+    "ATG": "M",
+    "AAT": "N",
+    "AAC": "N",
+    "CCT": "P",
+    "CCC": "P",
+    "CCA": "P",
+    "CCG": "P",
+    "CAA": "Q",
+    "CAG": "Q",
+    "CGT": "R",
+    "CGC": "R",
+    "CGA": "R",
+    "CGG": "R",
+    "AGA": "R",
+    "AGG": "R",
+    "TCT": "S",
+    "TCC": "S",
+    "TCA": "S",
+    "TCG": "S",
+    "AGT": "S",
+    "AGC": "S",
+    "ACT": "T",
+    "ACC": "T",
+    "ACA": "T",
+    "ACG": "T",
+    "GTT": "V",
+    "GTC": "V",
+    "GTA": "V",
+    "GTG": "V",
+    "TGG": "W",
+    "TAT": "Y",
+    "TAC": "Y",
+    "TAA": "*",
+    "TAG": "*",
+    "TGA": "*",
+    "---": "---",
+}
+
 
 def make_nt_name(x):
     """Build NT name.
@@ -331,11 +399,10 @@ def do_protein(
     minimum_mr_amount,
     ignore_overlap_chunks,
     special_merge,
-    DNA_CODONS,
     debug,
     min_count,
     second_run,
-    aa_order_feed={},
+    aa_order_feed=None,
 ):
     """Run protein.
 
@@ -351,7 +418,6 @@ def do_protein(
         minimum_mr_amount (Any): Value for minimum mr amount.
         ignore_overlap_chunks (Any): Value for ignore overlap chunks.
         special_merge (Any): Value for special merge.
-        DNA_CODONS (Any): Value for DNA CODONS.
         debug (Any): Debug level.
         min_count (Any): Count value for min count.
         second_run (Any): Value for second run.
@@ -360,6 +426,9 @@ def do_protein(
     -------
         Any: Computed result for do protein.
     """
+    if aa_order_feed is None:
+        aa_order_feed = {}
+
     references, candidates = parse_fasta_file(gene_path)
 
     gene_out = []
@@ -411,7 +480,8 @@ def do_protein(
             aa_order_feed[group_taxa] = aa_order
         else:
             this_order = aa_order_feed[group_taxa]
-            sequences_to_merge.sort(key=lambda x: this_order.index(x.header))
+            order_index = {h: idx for idx, h in enumerate(this_order)}
+            sequences_to_merge.sort(key=lambda x: order_index.get(x.header, len(this_order)))
         # Disperse sequences into clusters of overlap
         if special_merge:
             overlap_groups = non_overlap_chunks(sequences_to_merge)
@@ -438,12 +508,15 @@ def do_protein(
                 count = sequence.get_count(second_run=second_run)
                 consists_of.append((sequence.header, sequence.sequence, count))
 
+            # Parse fields once per sequence for reuse
+            all_fields = [candidate_header_fields(seq.header) for seq in this_sequences]
+
             # Gets last pipe of each component of a merge
             stitch = "&&".join(
-                [candidate_header_fields(sequence.header)[3] for sequence in this_sequences[1:]],
+                [fields[3] for fields in all_fields[1:]],
             )
 
-            taxons = [candidate_header_fields(i.header)[1] for i in this_sequences]
+            taxons = [fields[1] for fields in all_fields]
             taxons_filtered = [i for i in taxons if i in ref_stats]
             if not taxons_filtered:
                 this_taxa = taxons[0]
@@ -611,7 +684,7 @@ def do_protein(
                     i = raw_i * 3
                     char = new_merge[raw_i]
 
-                    candidate_characters = []
+                    nt_counts = Counter()
                     total_characters = 0
 
                     for header, sequence, count in consists_of:
@@ -622,37 +695,29 @@ def do_protein(
                         if start <= i < end:
                             this_char = sequence[i : i + 3]
                             total_characters += count
-
-                            candidate_characters.extend([this_char] * count)
+                            nt_counts[this_char] += count
 
                     if total_characters >= minimum_mr_amount:
-                        # Translate all NT triplets into AA
-                        translated_characters = [
-                            DNA_CODONS.get(j, "X") for j in candidate_characters
-                        ]
+                        # Translate NT triplet counts into AA counts
+                        aa_counts = Counter()
+                        for codon, cnt in nt_counts.items():
+                            aa_counts[DNA_CODONS.get(codon, "X")] += cnt
 
                         # Figure out what AA occurs the most
-                        (
-                            most_occuring_translated_char,
-                            translated_char_count,
-                        ) = Counter(translated_characters).most_common(1)[0]
+                        most_occuring_translated_char, translated_char_count = aa_counts.most_common(1)[0]
 
                         # Check to see if its majority
                         perc_appearing = translated_char_count / total_characters
 
                         if perc_appearing >= majority:
                             # Grab all the NT that map to that AA that triggered majority
-                            candidate_chars_mapping_to_same_dna = [
-                                j
-                                for j in candidate_characters
-                                if DNA_CODONS.get(j, "X")
-                                == most_occuring_translated_char
-                            ]
+                            matching_codons = Counter()
+                            for codon, cnt in nt_counts.items():
+                                if DNA_CODONS.get(codon, "X") == most_occuring_translated_char:
+                                    matching_codons[codon] += cnt
 
                             # Grab the most occurring NT that maps to that AA from the current seq
-                            mode_cand_raw_character = Counter(
-                                candidate_chars_mapping_to_same_dna,
-                            ).most_common(1)[0][0]
+                            mode_cand_raw_character = matching_codons.most_common(1)[0][0]
                             if mode_cand_raw_character != char:
                                 new_merge[raw_i] = mode_cand_raw_character
                                 if debug:
@@ -724,74 +789,6 @@ def do_gene(
     already_calculated_splits = {}
     printv(f"Doing: {gene}", verbosity, 2)
 
-    DNA_CODONS = {
-        "GCT": "A",
-        "GCC": "A",
-        "GCA": "A",
-        "GCG": "A",
-        "TGT": "C",
-        "TGC": "C",
-        "GAT": "D",
-        "GAC": "D",
-        "GAA": "E",
-        "GAG": "E",
-        "TTT": "F",
-        "TTC": "F",
-        "GGT": "G",
-        "GGC": "G",
-        "GGA": "G",
-        "GGG": "G",
-        "CAT": "H",
-        "CAC": "H",
-        "ATA": "I",
-        "ATT": "I",
-        "ATC": "I",
-        "AAA": "K",
-        "AAG": "K",
-        "TTA": "L",
-        "TTG": "L",
-        "CTT": "L",
-        "CTC": "L",
-        "CTA": "L",
-        "CTG": "L",
-        "ATG": "M",
-        "AAT": "N",
-        "AAC": "N",
-        "CCT": "P",
-        "CCC": "P",
-        "CCA": "P",
-        "CCG": "P",
-        "CAA": "Q",
-        "CAG": "Q",
-        "CGT": "R",
-        "CGC": "R",
-        "CGA": "R",
-        "CGG": "R",
-        "AGA": "R",
-        "AGG": "R",
-        "TCT": "S",
-        "TCC": "S",
-        "TCA": "S",
-        "TCG": "S",
-        "AGT": "S",
-        "AGC": "S",
-        "ACT": "T",
-        "ACC": "T",
-        "ACA": "T",
-        "ACG": "T",
-        "GTT": "V",
-        "GTC": "V",
-        "GTA": "V",
-        "GTG": "V",
-        "TGG": "W",
-        "TAT": "Y",
-        "TAC": "Y",
-        "TAA": "*",
-        "TAG": "*",
-        "TGA": "*",
-        "---": "---",
-    }
-
     aa_out_path, aa_data, aa_order_feed = do_protein(
         "aa",
         aa_path,
@@ -803,7 +800,6 @@ def do_gene(
         minimum_mr_amount,
         ignore_overlap_chunks,
         special_merge,
-        DNA_CODONS,
         debug,
         min_count,
         second_run,
@@ -820,7 +816,6 @@ def do_gene(
         minimum_mr_amount,
         ignore_overlap_chunks,
         special_merge,
-        DNA_CODONS,
         debug,
         min_count,
         second_run,
