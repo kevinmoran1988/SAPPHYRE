@@ -40,9 +40,14 @@ def _build_all_nodes_aa(out_path, seq_source):
         with NamedTemporaryFile(
             dir=get_temp_dir(), prefix="hmmsearch_nodes_", suffix=".aa"
         ) as aa_tmp:
-            result = subprocess.run(["fastatranslate", nt_tmp.name], stdout=aa_tmp)
-            if result.returncode != 0:
-                print(f"Warning: fastatranslate failed with code {result.returncode} for {nt_tmp.name}")
+            try:
+                subprocess.run(
+                    ["fastatranslate", nt_tmp.name], stdout=aa_tmp, check=True
+                )
+            except subprocess.CalledProcessError as e:
+                raise RuntimeError(
+                    f"fastatranslate failed with code {e.returncode} for {nt_tmp.name}"
+                ) from e
             aa_tmp.flush()
             with open(out_path, "wb") as out_fp:
                 for header, seq in parse_fasta(aa_tmp.name, True):
