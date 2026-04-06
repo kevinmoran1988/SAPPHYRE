@@ -5,6 +5,7 @@ import json
 import os
 import argparse
 import re
+import subprocess
 import traceback
 from shutil import rmtree
 import shutil
@@ -264,14 +265,29 @@ def iterate(folder, args):
                     NamedTemporaryFile() as temp_hmm,
                     NamedTemporaryFile() as temp_to_hmm,
                 ):
-                    os.system(f"hmmbuild {temp_hmm.name} {top_path} > /dev/null")
+                    subprocess.run(
+                        ["hmmbuild", temp_hmm.name, top_path],
+                        check=True,
+                        stdout=subprocess.DEVNULL,
+                    )
 
                     with open(temp_to_hmm.name, "w") as seq_fp:
                         for id, (_, _, seq) in this_seqs.items():
                             seq_fp.write(f">{id}\n{seq}\n")
 
-                    os.system(
-                        f"hmmsearch --nobias --domtblout {hmm_result} --domT 10.0 {temp_hmm.name} {temp_to_hmm.name} > /dev/null"
+                    subprocess.run(
+                        [
+                            "hmmsearch",
+                            "--nobias",
+                            "--domtblout",
+                            hmm_result,
+                            "--domT",
+                            "10.0",
+                            temp_hmm.name,
+                            temp_to_hmm.name,
+                        ],
+                        check=True,
+                        stdout=subprocess.DEVNULL,
                     )
 
             scores = {}
@@ -344,9 +360,33 @@ def iterate(folder, args):
             printv("WARNING: No sequences passed HMM filtering. Nothing to iterate.", args.verbose, 0)
             return False
 
-        os.system(f"diamond makedb --in {temp_to_diamond.name} -d {temp_db_path.name}")
-        os.system(
-            f"diamond cluster --db {temp_db_path.name} --approx-id 30 --member-cover 70 --out {diamond_cluster_path} --threads {args.processes}"
+        subprocess.run(
+            [
+                "diamond",
+                "makedb",
+                "--in",
+                temp_to_diamond.name,
+                "-d",
+                temp_db_path.name,
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "diamond",
+                "cluster",
+                "--db",
+                temp_db_path.name,
+                "--approx-id",
+                "30",
+                "--member-cover",
+                "70",
+                "--out",
+                diamond_cluster_path,
+                "--threads",
+                str(args.processes),
+            ],
+            check=True,
         )
 
         clusters = defaultdict(lambda: defaultdict(list))
