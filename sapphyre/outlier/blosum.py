@@ -113,14 +113,17 @@ def candidate_pairwise_calls(candidate: Record, refs: list) -> list:
 
 def has_minimum_data(seq, cand_rejected_indices, min_data, start_offset, gap="-"):
     """Return True if the sequence has enough non-gap data after column culling."""
-    data_chars = [
-        character != gap
-        for raw_i, character in enumerate(seq)
-        if (raw_i + start_offset) not in cand_rejected_indices
-    ]
-    if not data_chars:
+    total = 0
+    non_gap = 0
+    for raw_i, character in enumerate(seq):
+        if (raw_i + start_offset) in cand_rejected_indices:
+            continue
+        total += 1
+        if character != gap:
+            non_gap += 1
+    if total == 0:
         return False
-    return sum(data_chars) / len(data_chars) >= min_data
+    return non_gap / total >= min_data
 
 
 def is_same_variant(header1, header2) -> bool:
@@ -386,9 +389,10 @@ class Blosum:
         # Calculate rejected column indices
         rejected_indices = set()
         ref_seqs = [ref.raw for ref in reference_records]
+        n_refs = len(ref_seqs)
         for i in range(len(ref_seqs[0])):
             non_dash = sum(1 for ref in ref_seqs if ref[i] != "-")
-            if non_dash / len(ref_seqs) <= self.col_cull_percent:
+            if non_dash / n_refs <= self.col_cull_percent:
                 rejected_indices.add(i)
 
         refs_in_file = len(ref_check) if ref_check else len(ref_seqs)
@@ -423,9 +427,12 @@ class Blosum:
                 ref_lens.append(ref_bp)
             median_ref_len = median(ref_lens)
 
+            # Split candidate ids once for reuse across multiple passes
+            cand_id_parts = [candidate.id.split("|") for candidate in candidate_records]
+
             candidates = [
-                (candidate.id, int(candidate.id.split("|")[4]), candidate.raw)
-                for candidate in candidate_records
+                (candidate.id, int(parts[4]), candidate.raw)
+                for candidate, parts in zip(candidate_records, cand_id_parts)
             ]
             alignment_len = len(candidate_records[0].raw) if candidate_records else 0
             gene_name = filename.split(".")[0]
@@ -438,10 +445,14 @@ class Blosum:
             # Rescue: compute coverage from the union of PASSED members'
             # data columns. If that coverage alone exceeds the threshold,
             # the cluster is trustworthy and we rescue all kicked members.
-            passing_nodes = {c.id.split("|")[3] for c in candidate_records if c.id in passed}
+            passing_nodes = {
+                parts[3]
+                for c, parts in zip(candidate_records, cand_id_parts)
+                if c.id in passed
+            }
             cand_data_cols = {}
-            for candidate in candidate_records:
-                node = candidate.id.split("|")[3]
+            for candidate, parts in zip(candidate_records, cand_id_parts):
+                node = parts[3]
                 cols = set()
                 for i, let in enumerate(
                     candidate.raw[candidate.start:candidate.end], candidate.start
@@ -488,8 +499,8 @@ class Blosum:
             passing = [
                 c for c in passing
                 if c.id.endswith(".")
-                or c.id.split("|")[3] not in all_cluster_nodes
-                or c.id.split("|")[3] in valid_nodes
+                or (_node := c.id.split("|")[3]) not in all_cluster_nodes
+                or _node in valid_nodes
             ]
 
         passing = original_order_sort(original_order, passing)
