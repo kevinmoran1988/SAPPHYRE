@@ -2,6 +2,7 @@ from argparse import Namespace
 import bisect
 from collections import Counter, defaultdict
 from decimal import Decimal
+from functools import lru_cache
 from itertools import combinations, product
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
@@ -344,10 +345,8 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap=1) -> tuple[list[Hit], list[s
                     b_align_seq += "-" * (alignment_length - len(b_align_seq))
 
                     merged_seq = "".join(
-                        [
-                            a_align_seq[i] if a_align_seq[i] != "-" else b_align_seq[i]
-                            for i in range(len(a_align_seq))
-                        ]
+                        a if a != "-" else b
+                        for a, b in zip(a_align_seq, b_align_seq)
                     )
 
                     # Keep the better (lower non-zero) evalue and its query.
@@ -373,6 +372,9 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap=1) -> tuple[list[Hit], list[s
                     hits[j] = None
                     merge_occured = True
                     indices.remove(j)
+                    # Break out of combinations after a merge — hit_a has mutated
+                    # and j was removed. Outer while loop will retry with fresh state.
+                    break
                 groups_sorted[parent][strand] = indices
 
     hits = [i for i in hits if i is not None]
@@ -383,6 +385,14 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap=1) -> tuple[list[Hit], list[s
     return hits, log
 
 
+_ITERATION_PREFIX_RE = re.compile(r"^iteration\d+_")
+_GROUP_SUFFIX_RE = re.compile(r"(_group\d+)+$")
+_GFF_NAME_RE = re.compile(r"Name=([^; ]+)")
+_GFF_PARENT_RE = re.compile(r"Parent=([^;]+)")
+_GFF_NOTE_RE = re.compile(r"Note=([^;]+)")
+
+
+@lru_cache(maxsize=None)
 def normalize_gene_name(gene: str) -> str:
     """Normalize a gene name by stripping iteration and group suffixes.
 
@@ -392,8 +402,8 @@ def normalize_gene_name(gene: str) -> str:
     Returns:
         str: Normalized gene name.
     """
-    gene = re.sub(r"^iteration\d+_", "", gene)
-    return re.sub(r"(_group\d+)+$", "", gene)
+    gene = _ITERATION_PREFIX_RE.sub("", gene)
+    return _GROUP_SUFFIX_RE.sub("", gene)
 
 
 def get_hmm_model_key(hit: Hit) -> str:
@@ -886,15 +896,16 @@ def cluster_correct_hits(
     target_clusters = []
     for node_hits in hits_by_node.values():
         best_hits = {}
+        best_tiebreak: dict[tuple, tuple] = {}
         for hit in node_hits:
             if hit.chomp_start is None or hit.chomp_end is None:
                 continue
             key = (hit.frame, hit.gene)
             prev = best_hits.get(key)
-            if prev is None or hit_quality_tiebreak_key(hit) > hit_quality_tiebreak_key(
-                prev
-            ):
+            hit_tb = hit_quality_tiebreak_key(hit)
+            if prev is None or hit_tb > best_tiebreak[key]:
                 best_hits[key] = hit
+                best_tiebreak[key] = hit_tb
         target_clusters.extend(best_hits.values())
 
     target_clusters.sort(
@@ -1105,15 +1116,16 @@ def cluster_correct_hits(
         score_by_norm = defaultdict(float)
         score_by_gene = defaultdict(float)
         best_by_norm_frame_node: dict[tuple[str, int, int], Hit] = {}
+        best_tiebreak_by_key: dict[tuple, tuple] = {}
         for hit in cluster:
             norm = normalize_gene_name(hit.gene)
             score_by_gene[hit.gene] += hit.score
             key = (norm, hit.frame, get_primary_node_int(hit))
             prev = best_by_norm_frame_node.get(key)
-            if prev is None or hit_quality_tiebreak_key(hit) > hit_quality_tiebreak_key(
-                prev
-            ):
+            hit_tb = hit_quality_tiebreak_key(hit)
+            if prev is None or hit_tb > best_tiebreak_by_key[key]:
                 best_by_norm_frame_node[key] = hit
+                best_tiebreak_by_key[key] = hit_tb
 
         for (norm, _frame, _node), best_hit in best_by_norm_frame_node.items():
             score_by_norm[norm] += best_hit.score
@@ -2057,9 +2069,9 @@ def main(args: Namespace):
         -------
             Any: Tuple containing computed output values.
         """
-        name = re.search(r"Name=([^; ]+)", line)  # regex ignores " Exon A" if present
-        parent = re.search(r"Parent=([^;]+)", line)
-        note = re.search(r"Note=([^;]+)", line)
+        name = _GFF_NAME_RE.search(line)  # regex ignores " Exon A" if present
+        parent = _GFF_PARENT_RE.search(line)
+        note = _GFF_NOTE_RE.search(line)
 
         node_val = name.group(1) if name else "Unknown"
         gene_val = parent.group(1) if parent else "Unknown"
