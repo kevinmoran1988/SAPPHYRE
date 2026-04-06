@@ -577,6 +577,11 @@ def _classify_intron_splits(
         return []
     total_res = len(res_positions)
 
+    # Prefix-count of non-gap characters: res_prefix[i] = number of non-gap chars in orig_seq[:i]
+    res_prefix = [0] * (len(orig_seq) + 1)
+    for i, c in enumerate(orig_seq):
+        res_prefix[i + 1] = res_prefix[i] + (1 if c != "-" else 0)
+
     # Group contiguous intron columns into blocks.
     sorted_cols = sorted(intron_cols)
     blocks: list[tuple[int, int]] = []
@@ -603,7 +608,7 @@ def _classify_intron_splits(
         # Map alignment columns to residue indices.
         first_res_col = intron_residues[0]
         last_res_col = intron_residues[-1]
-        res_start = sum(1 for c in orig_seq[:first_res_col] if c != "-")
+        res_start = res_prefix[first_res_col]
         res_end = res_start + len(intron_residues)
 
         # Determine if edge: are there kept residues on both sides?
@@ -621,8 +626,7 @@ def _classify_intron_splits(
         for block_start, block_end in blocks:
             for i in range(block_start, block_end):
                 if orig_seq[i] != "-":
-                    r = sum(1 for c in orig_seq[:i] if c != "-")
-                    kept_residues.discard(r)
+                    kept_residues.discard(res_prefix[i])
         if not kept_residues:
             return []
         first = min(kept_residues)
@@ -635,8 +639,7 @@ def _classify_intron_splits(
     for block_start, block_end in blocks:
         for i in range(block_start, block_end):
             if orig_seq[i] != "-":
-                r = sum(1 for c in orig_seq[:i] if c != "-")
-                all_intron_residues.add(r)
+                all_intron_residues.add(res_prefix[i])
 
     kept_residues = sorted(set(range(total_res)) - all_intron_residues)
     if not kept_residues:
@@ -749,12 +752,18 @@ def cull_columns(
 
     ref_seqs = [seq for header, seq in normalized if header.endswith(ref_suffix)]
     edge_columns = set()
-    if include_edge and ref_seqs:
+
+    # Compute ref_non_gap once — used for both edge trimming and ref_has_data
+    if ref_seqs:
         ref_non_gap = [0] * aln_len
         for seq in ref_seqs:
             for i, ch in enumerate(seq):
                 if ch != "-":
                     ref_non_gap[i] += 1
+    else:
+        ref_non_gap = None
+
+    if include_edge and ref_non_gap:
         # Trim alignment columns on both ends until at least a given fraction
         # of reference sequences have non-gap data in the column.
         # Example: edge_ref_data_fraction=0.5 means stop trimming once >=50% of refs are not "-".
@@ -774,12 +783,7 @@ def cull_columns(
             edge_columns.update(range(0, left))
             edge_columns.update(range(right + 1, aln_len))
 
-    if ref_seqs:
-        ref_non_gap = [0] * aln_len
-        for seq in ref_seqs:
-            for i, ch in enumerate(seq):
-                if ch != "-":
-                    ref_non_gap[i] += 1
+    if ref_non_gap:
         ref_has_data = [
             (1.0 - (ref_non_gap[i] / len(ref_seqs))) < max_allowed_gaps_in_ref
             for i in range(aln_len)
