@@ -12,6 +12,8 @@ from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import printv
 
+_GENE_NAME_RE = re.compile(r"^iteration\d+_(.+?)_group\d+$")
+
 
 def delete_all_files(path: str) -> None:
     """Delete all files.
@@ -168,7 +170,7 @@ def main(args):
         for path, out_tuple in results:
             out_candidates, taxon_to_target, ref_sequences = out_tuple
             gene_name = path.name.split(".")[0]
-            gene_name = re.sub(r"^iteration\d+_(.+?)_group\d+$", r"\1", gene_name)
+            gene_name = _GENE_NAME_RE.sub(r"\1", gene_name)
 
             already_grabbed = grabbed_map[gene_name]
 
