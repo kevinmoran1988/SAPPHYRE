@@ -725,6 +725,7 @@ def do_folder(input_folder, args):
             log_output.extend(log)
 
     csv_log_output = path.join(input_folder, "merge", "merge_cluster.csv")
+    all_clustered_nodes = set()
     if this_cluster_csv:
         with open(csv_log_output, "w") as csv_fp:
             csv_fp.write(
@@ -748,6 +749,8 @@ def do_folder(input_folder, args):
 
                 isoform_type = as_fields[8].strip() if len(as_fields) > 8 else ""
                 base_line = ",".join(as_fields[:8])
+
+                all_clustered_nodes.update(nodes)
 
                 if not any(n in gene_to_merged_aa_nodes.get(gene, set()) for n in nodes):
                     lowest_start = highest_end = None
@@ -776,6 +779,17 @@ def do_folder(input_folder, args):
                     highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
 
                 csv_fp.write(f"{base_line},{isoform_type},{this_parent},{lowest_start},{highest_end}\n")
+
+    # Emit unclustered nodes as pseudogenic_exon fragments
+    if alternative_gene_finding_mode and gff_data:
+        unclustered_nodes = set(gff_data.keys()) - all_clustered_nodes
+        for node_name in unclustered_nodes:
+            gff_parent, gff_start, gff_end, gff_frame = gff_data[node_name]
+            fragment_id = f"fragment_{node_name}"
+            gff_result[gff_parent].append((
+                gff_start,
+                f"{gff_parent}\tSapphyre\tpseudogenic_exon\t{gff_start}\t{gff_end}\t.\t{gff_frame}\t.\tID={fragment_id};Name={fragment_id};Note=unclustered_gene_fragment;",
+            ))
 
     new_gff_output = path.join(input_folder, "merge", "merge_coords.gff")
     with open(new_gff_output, "w") as gff_fp:
