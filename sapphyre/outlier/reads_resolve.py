@@ -586,6 +586,9 @@ def get_score(
     -------
         Any: Computed result for get score.
     """
+    if debug > 1:
+        _header_to_node = {n.header: n for n in nodes}
+
     with_identity = []
     for node in contigs:
         matches = 0
@@ -604,10 +607,9 @@ def get_score(
         consists_of = []
         if debug > 1:
             for header in node.children:
-                for candidate_node in nodes:
-                    if candidate_node.header == header:
-                        consists_of.append(candidate_node)
-                        break
+                child = _header_to_node.get(header)
+                if child is not None:
+                    consists_of.append(child)
 
         consists_of.sort(key=lambda x: x.start)
         for child_node in consists_of:
