@@ -47,6 +47,10 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
 
     df = pargs.grouped_data
 
+    # Hoist hot-loop attribute lookups to local names
+    target_to_taxon = pargs.target_to_taxon
+    gene_taxons = pargs.gene_taxons
+
     # Grab groups of data based on base header
     for _, header_df in df.groupby("header"):
         frame_to_hits = defaultdict(list)
@@ -83,9 +87,9 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
             else:
                 target = key
 
-            gene, ref, _ = pargs.target_to_taxon[key]
+            gene, ref, _ = target_to_taxon[key]
 
-            if not ref_taxa in pargs.gene_taxons[gene]:
+            if ref_taxa not in gene_taxons[gene]:
                 continue
 
             this_hit = Hit(
