@@ -328,6 +328,14 @@ def main(args, sub_dir):
     outlier_folder = Path(folder, "outlier")
     blosum_nt_folder = Path(outlier_folder, "blosum", "nt")
     trimmed_folder = Path(folder, "trimmed")
+    if not trimmed_folder.exists():
+        printv(
+            f"ERROR: trimmed folder not found at {trimmed_folder} — "
+            "did the trim stage run? Skipping recover.",
+            args.verbose,
+            0,
+        )
+        return False
     input_folder = Path(outlier_folder, sub_dir)
     if not input_folder.exists():
         input_folder = Path(folder, sub_dir)
