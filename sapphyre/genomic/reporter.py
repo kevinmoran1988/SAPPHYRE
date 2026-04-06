@@ -12,7 +12,7 @@ import re
 from shutil import rmtree
 import csv
 
-from msgspec import json
+from msgspec import field, json
 from ..utils.common import has_non_refrence_entry
 from wrap_rocks import RocksDB
 from sapphyre_tools import get_overlap
@@ -47,8 +47,8 @@ class Hit(HmmHit):  # , frozen=True):
     coords: list[tuple[int, int]] = None
     base_header: str = None
     aa_sequence: str = None
-    children: list = []
-    raw_children: list = []
+    children: list = field(default_factory=list)
+    raw_children: list = field(default_factory=list)
 
 
 class MapHit(ReporterHit):
