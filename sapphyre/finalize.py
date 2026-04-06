@@ -133,13 +133,13 @@ def apply_global_completeness(
 
     min_data = ceil(completeness * len(taxa_global))
 
+    # Pre-filter to sequences that are actually present (avoids dict.get() per column)
+    present_seqs = [aa_by_taxon[t] for t in taxa_global if t in aa_by_taxon]
+
     keep_cols = []
     for i in range(gene_len):
         data_count = 0
-        for taxon in taxa_global:
-            seq = aa_by_taxon.get(taxon)
-            if seq is None:
-                continue
+        for seq in present_seqs:
             if seq[i] not in nondata:
                 data_count += 1
         if data_count >= min_data:
@@ -847,8 +847,9 @@ def taxon_present(aa_content: list) -> dict:
     gene_taxon_to_taxa = {}
     taxa_present = set()
     for header, sequence in aa_content:
-        taxa = header.split("|")[2]
-        taxon = header.split("|")[1]
+        _parts = header.split("|")
+        taxa = _parts[2]
+        taxon = _parts[1]
 
         if not header.endswith("."):
             gene_taxon_to_taxa[taxon] = taxa
@@ -919,7 +920,7 @@ def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_pr
     -------
         Any: Computed result for generate stats.
     """
-    taxons_present = sorted(list(taxons_present), key=lambda x: taxon_to_taxa.get(x, x))
+    taxons_present = sorted(taxons_present, key=lambda x: taxon_to_taxa.get(x, x))
 
     # Custom sorting function
     def custom_sort_key(column_name):
@@ -941,7 +942,7 @@ def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_pr
             return (letters, number, subset_key, column_name)
         return (base_name, float("inf"), subclusters if subclusters else (-1,), column_name)
 
-    genes_present = sorted(list(counter_dict.keys()), key=custom_sort_key)
+    genes_present = sorted(counter_dict.keys(), key=custom_sort_key)
     this_stats = [
         ["Taxa Id", "Organism name"] + list(genes_present) + ["Total", "Stops", "Kicks"]
     ]
@@ -1085,8 +1086,9 @@ def process_folder(args, input_path):
         for aa_file in aa_folder.glob("*.fa*"):
             gene = gene_name_from_fasta_filename(aa_file.name)
             for header, _ in parse_fasta(str(aa_file)):
-                id = header.split("|")[2]
-                node = header.split("|")[3]
+                _parts = header.split("|")
+                id = _parts[2]
+                node = _parts[3]
 
                 has_isoform = "_Isoform" in node
                 isoform_id = node.split("_Isoform")[1] if has_isoform else None
@@ -1167,23 +1169,17 @@ def process_folder(args, input_path):
             for component in scrape_components:
                 scrape.update(json.loads(component))
 
+        _organism_name_table = str.maketrans(
+            {" ": "_", "\t": "_", "[": "{", "]": "}", "(": "{", ")": "}",
+             "*": "", ",": "", ":": "", ";": ""}
+        )
         with open(taxa_folder.joinpath("names.csv"), "w") as fp:
             writer = csv.writer(fp)
             for taxa in to_scrape:
                 organism_name = (
                     scrape.get(taxa, "" if args.scrape else taxa)
                     .strip()
-                    .replace(" ", "_")
-                    .replace("\t", "_")
-                    .replace("[", "{")
-                    .replace("]", "}")
-                    .replace("(", "{")
-                    .replace(")", "}")
-                    .replace("*", "")
-                    .replace(",", "")
-                    .replace(":", "")
-                    .replace(";", "")
-                    .replace("*", "")
+                    .translate(_organism_name_table)
                 )
                 writer.writerow([taxa, organism_name])
 
