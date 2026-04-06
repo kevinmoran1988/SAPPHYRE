@@ -46,10 +46,12 @@ def parse_gene(path):
     this_refs = {}
     already_grabbed_references = set()
     taxon_to_target = defaultdict(list)
+    malformed_count = 0
     for header, sequence in parse_fasta(str(path), True):
         if header.endswith("."):
             fields = header.split("|")
             if len(fields) < 3:
+                malformed_count += 1
                 print(f"Warning: Malformed reference header in {path}: {header!r}")
                 continue
             if fields[2] not in already_grabbed_references:
@@ -58,6 +60,11 @@ def parse_gene(path):
                 this_refs[fields[2]] = header, sequence.replace("-", "")
         else:
             this_out.append((header, sequence.replace("-", "")))
+    if malformed_count >= 5:
+        raise ValueError(
+            f"{malformed_count} malformed reference headers in {path}; "
+            "refusing to continue with corrupt input."
+        )
     return path, (this_out, taxon_to_target, this_refs)
 
 
