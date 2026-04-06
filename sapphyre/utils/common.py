@@ -174,4 +174,10 @@ def get_orthoset(orthoset_input, orthoset, input_dir=None):
         else:
             orthoset_input = "orthosets"
 
-    return os.path.join(orthoset_input, orthoset)
+    resolved = os.path.join(orthoset_input, orthoset)
+    if not os.path.exists(resolved):
+        raise FileNotFoundError(
+            f"Orthoset {orthoset!r} not found at {resolved!r} "
+            f"(searched orthoset_input={orthoset_input!r})"
+        )
+    return resolved
