@@ -433,10 +433,15 @@ def process_batch(
         # Create a flex consensus using the reference sequences
         for seq in reference_seqs:
             start, end = find_index_pair(seq, "-")
+            inner_gaps = 0
             for i in range(start, end):
-                ref_consensus[i].append(seq[i])
+                ch = seq[i]
+                ref_consensus[i].append(ch)
+                if ch == "-":
+                    inner_gaps += 1
 
-            ref_average_data_length.append(len(seq) - seq.count("-"))
+            # Non-gap count = (end - start) - inner_gaps; chars outside [start, end) are all gaps
+            ref_average_data_length.append((end - start) - inner_gaps)
 
         nodes = kick_read_consensus(
             ref_consensus,
