@@ -152,54 +152,35 @@ def main(args):
             aa_result = pool.map(parse_gene, all_aa_paths, chunksize=8)
             nt_result = pool.map(parse_gene, all_nt_paths, chunksize=8)
 
-    # Process AA results with optimized 'already_grabbed' checks
-    for path, out_tuple in aa_result:
-        out_candidates, taxon_to_target, ref_sequences = out_tuple
-        gene_name = path.name.split(".")[0]
-        gene_name = re.sub(r"^iteration\d+_(.+?)_group\d+$", r"\1", gene_name)
+    def _merge_parsed_results(results, grabbed_map, out_dict):
+        """Merge parse_gene results into out_dict, tracking already-grabbed refs."""
+        for path, out_tuple in results:
+            out_candidates, taxon_to_target, ref_sequences = out_tuple
+            gene_name = path.name.split(".")[0]
+            gene_name = re.sub(r"^iteration\d+_(.+?)_group\d+$", r"\1", gene_name)
 
-        already_grabbed = grabbed_aa_references[gene_name]
+            already_grabbed = grabbed_map[gene_name]
 
-        # Collect all targets into a set
-        all_targets = set()
-        for targets in taxon_to_target.values():
-            all_targets.update(targets)
+            # Collect all targets into a set
+            all_targets = set()
+            for targets in taxon_to_target.values():
+                all_targets.update(targets)
 
-        # Compute new targets
-        new_targets = all_targets - already_grabbed
+            # Compute new targets
+            new_targets = all_targets - already_grabbed
 
-        # Retrieve reference sequences
-        references = [ref_sequences[target] for target in new_targets]
+            # Retrieve reference sequences
+            references = [ref_sequences[target] for target in new_targets]
 
-        # Update already grabbed targets
-        already_grabbed.update(new_targets)
+            # Update already grabbed targets
+            already_grabbed.update(new_targets)
 
-        # Extend the output
-        aa_out.setdefault(gene_name, []).extend(references + out_candidates)
+            # Extend the output
+            out_dict.setdefault(gene_name, []).extend(references + out_candidates)
 
-    # Process NT results with optimized 'already_grabbed' checks
-    for path, out_tuple in nt_result:
-        out_candidates, taxon_to_target, ref_sequences = out_tuple
-        gene_name = path.name.split(".")[0]
-        gene_name = re.sub(r"^iteration\d+_(.+?)_group\d+$", r"\1", gene_name)
-        already_grabbed = grabbed_nt_references[gene_name]
-
-        # Collect all targets into a set
-        all_targets = set()
-        for targets in taxon_to_target.values():
-            all_targets.update(targets)
-
-        # Compute new targets
-        new_targets = all_targets - already_grabbed
-
-        # Retrieve reference sequences
-        references = [ref_sequences[target] for target in new_targets]
-
-        # Update already grabbed targets
-        already_grabbed.update(new_targets)
-
-        # Extend the output
-        nt_out.setdefault(gene_name, []).extend(references + out_candidates)
+    # Process AA and NT results with optimized 'already_grabbed' checks
+    _merge_parsed_results(aa_result, grabbed_aa_references, aa_out)
+    _merge_parsed_results(nt_result, grabbed_nt_references, nt_out)
 
     aa_out_path = Path(args.output_directory, "aa")
     nt_out_path = Path(args.output_directory, "nt")

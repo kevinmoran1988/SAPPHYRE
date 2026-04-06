@@ -203,42 +203,22 @@ def main(args):
             if args.iterate > 0:
                 this_args["orthoset_input"] = "iterate"  # Dynamic
 
-            if args.overwrite:
-                if "overwrite" in this_args:
-                    this_args["overwrite"] = True
-
-            if args.purge:
-                if "purge" in this_args:
-                    this_args["purge"] = True
-
-            if args.required_coverage_percent:
-                if "required_coverage_percent" in this_args:
-                    this_args["required_coverage_percent"] = (
-                        args.required_coverage_percent
-                    )
-
-            if args.merge_log:
-                if "cluster_log_output" in this_args:
-                    this_args["cluster_log_output"] = args.merge_log
-
-            if args.aligner_threads:
-                if "aligner_threads" in this_args:
-                    this_args["aligner_threads"] = args.aligner_threads
-            if args.disable_column_cull:
-                if "disable_column_cull" in this_args:
-                    this_args["disable_column_cull"] = True
-
-            if args.blacklist:
-                if "blacklist" in this_args:
-                    this_args["blacklist"] = args.blacklist
-
-            if args.whitelist:
-                if "whitelist" in this_args:
-                    this_args["whitelist"] = args.whitelist
-
-            if args.input_type:
-                if "input_type" in this_args:
-                    this_args["input_type"] = args.input_type
+            # (arg_attr, target_key, value_is_true_literal)
+            _arg_overrides = [
+                ("overwrite", "overwrite", True),
+                ("purge", "purge", True),
+                ("required_coverage_percent", "required_coverage_percent", None),
+                ("merge_log", "cluster_log_output", None),
+                ("aligner_threads", "aligner_threads", None),
+                ("disable_column_cull", "disable_column_cull", True),
+                ("blacklist", "blacklist", None),
+                ("whitelist", "whitelist", None),
+                ("input_type", "input_type", None),
+            ]
+            for _arg_attr, _target_key, _literal in _arg_overrides:
+                _val = getattr(args, _arg_attr)
+                if _val and _target_key in this_args:
+                    this_args[_target_key] = True if _literal is True else _val
 
             this_args = argparse.Namespace(**this_args)
             for input_path in list(this_args.INPUT):

@@ -402,8 +402,7 @@ def multi_filter(this_args: MultiArgs) -> tuple[list, int, list]:
             if score_difference >= MULTI_SCORE_DIFFERENCE:
                 # Kick the candidate
                 passes -= 1
-                kicks.add(this_args.hits[i].uid)
-                kicks.add(candidates[i - 1].uid)
+                kicks.add(candidate.uid)
                 if this_args.debug:
                     if candidate.frame != master.frame:
                         log.append(

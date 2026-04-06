@@ -75,29 +75,11 @@ def read_top_refs(top_path):
     if not top_path or not os.path.exists(top_path):
         return []
 
-    func = igzip.open if top_path.endswith(".gz") else open
     results = []
-    current_header = None
-    current_seq_parts = []
-
-    with func(top_path, "rt") as fp:
-        for line in fp:
-            line = line.rstrip("\n")
-            if line.startswith(">"):
-                if current_header is not None:
-                    seq = "".join(current_seq_parts).replace("-", "")
-                    if seq:
-                        results.append((current_header, seq))
-                current_header = line[1:]
-                current_seq_parts = []
-            elif line.strip():
-                current_seq_parts.append(line.strip())
-
-    if current_header is not None:
-        seq = "".join(current_seq_parts).replace("-", "")
-        if seq:
-            results.append((current_header, seq))
-
+    for header, seq in parse_fasta(top_path):
+        degapped = seq.replace("-", "")
+        if degapped:
+            results.append((header, degapped))
     return results
 
 
@@ -227,7 +209,7 @@ def iterate(folder, args):
         for gene, cluster_sets in clusters.items():
             gene_name = gene.split(".")[0]
             expected_merge_gene = merge_gene_paths.get(gene_name)
-            if expected_merge_gene == None or not os.path.exists(expected_merge_gene):
+            if expected_merge_gene is None or not os.path.exists(expected_merge_gene):
                 genes_skipped_no_merge += 1
                 printv(f"Skipping {gene}, unable to find merged alignment.", args.verbose, 1)
                 continue
