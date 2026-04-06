@@ -576,6 +576,7 @@ def _scan_frame(
     pssm: Dict[int, Dict[str, int]],
     ref_cols: List[int],
     col_maxes: List[int],
+    col_maxes_prefix: List[int],
     frame_idx: int,
     stop_penalty: int,
     log_output: List[str],
@@ -602,13 +603,16 @@ def _scan_frame(
     floor_score = (sum(col_maxes) / n_cols) * MINIMUM_AA * SCORE_THRESHOLD_RATIO
     candidates = []
 
+    # Pre-index pssm dicts into a list parallel to ref_cols for fast inner-loop access
+    pssm_list = [pssm[col] for col in ref_cols]
+
     for p in range(max_offset + 1):
         # Single pass: compute per-column scores and total simultaneously
         col_scores = []
         total = 0
         for ci in range(n_cols):
             aa = protein[p + ci]
-            s = pssm[ref_cols[ci]].get(aa, 0)
+            s = pssm_list[ci].get(aa, 0)
             if aa == "*":
                 s -= stop_penalty
             col_scores.append(s)
@@ -633,7 +637,7 @@ def _scan_frame(
                     consec_zeros += 1
                     if consec_zeros > MAX_COL_DROP:
                         _try_emit(
-                            candidates, col_scores, col_maxes,
+                            candidates, col_scores, col_maxes_prefix,
                             run_start, last_good + 1, p,
                             protein, frame_idx, log_output,
                         )
@@ -643,7 +647,7 @@ def _scan_frame(
 
         if run_start is not None and last_good >= run_start:
             _try_emit(
-                candidates, col_scores, col_maxes,
+                candidates, col_scores, col_maxes_prefix,
                 run_start, last_good + 1, p,
                 protein, frame_idx, log_output,
             )
@@ -654,7 +658,7 @@ def _scan_frame(
 def _try_emit(
     candidates: List,
     col_scores: List[int],
-    col_maxes: List[int],
+    col_maxes_prefix: List[int],
     col_start: int,
     col_end: int,
     prot_offset: int,
@@ -668,7 +672,7 @@ def _try_emit(
         return
 
     score = sum(col_scores[col_start:col_end])
-    exon_max = sum(col_maxes[col_start:col_end])
+    exon_max = col_maxes_prefix[col_end] - col_maxes_prefix[col_start]
     threshold = round(exon_max * SCORE_THRESHOLD_RATIO)
     score_frac = score / exon_max if exon_max > 0 else 0
 
@@ -701,7 +705,7 @@ def _try_emit(
 
 def _select_best_combination(
     candidates: List[Tuple[int, int, int, int, int, float, str]],
-    col_maxes: List[int],
+    col_maxes_prefix: List[int],
     min_intron_nt: int,
     log_output: List[str],
 ) -> List[Tuple[int, int, int, int, int, float, str]]:
@@ -771,7 +775,7 @@ def _select_best_combination(
         if id(c) in chain_set:
             continue
         p_s, p_e, g_s, g_e, fr, sc, aa = c
-        exon_max = sum(col_maxes[p_s:p_e])
+        exon_max = col_maxes_prefix[p_e] - col_maxes_prefix[p_s]
         frac = sc / exon_max if exon_max > 0 else 0
         if frac >= LOG_REJECT_RATIO:
             log_output.append(
@@ -825,6 +829,11 @@ def solve_gap(
         for col in ref_cols
     ]
 
+    # Prefix-sum array for O(1) range-sum queries on col_maxes
+    col_maxes_prefix = [0] * (len(col_maxes) + 1)
+    for _i, _v in enumerate(col_maxes):
+        col_maxes_prefix[_i + 1] = col_maxes_prefix[_i] + _v
+
     log_output.append(
         f"PSSM: {len(ref_cols)} cols, max_possible={highest_possible}, "
         f"gap_cols={gap_start}-{gap_end}, ref_gaps={len(ref_gaps)}"
@@ -837,7 +846,7 @@ def solve_gap(
         protein = translate(trimmed_nt, table)
 
         frame_cands = _scan_frame(
-            protein, pssm, ref_cols, col_maxes,
+            protein, pssm, ref_cols, col_maxes, col_maxes_prefix,
             frame_idx, STOP_PENALTY, log_output,
         )
         if frame_cands:
@@ -855,13 +864,13 @@ def solve_gap(
 
     # Phase 2: select best combination
     selected = _select_best_combination(
-        all_candidates, col_maxes, MIN_INTRON_NT, log_output,
+        all_candidates, col_maxes_prefix, MIN_INTRON_NT, log_output,
     )
 
     log_output.append(f"Phase 2 complete: {len(selected)} exon(s) selected")
     for exon in selected:
         p_s, p_e, g_s, g_e, fr, sc, aa = exon
-        exon_max = sum(col_maxes[p_s:p_e])
+        exon_max = col_maxes_prefix[p_e] - col_maxes_prefix[p_s]
         frac = sc / exon_max if exon_max > 0 else 0
         nt_seq = splice_region[g_s:g_e] if g_e <= len(splice_region) else ""
         log_output.append(
