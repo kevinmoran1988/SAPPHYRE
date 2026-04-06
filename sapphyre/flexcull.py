@@ -466,6 +466,11 @@ def cull_codons(
 
     Returns (out_line, positions_to_trim, kick).
     """
+    # Prefix-sum for gap_present_threshold over the cull range
+    _gpt_prefix = [0] * (cull_end + 2)
+    for _i in range(cull_end):
+        _gpt_prefix[_i + 1] = _gpt_prefix[_i] + (1 if gap_present_threshold.get(_i, False) else 0)
+
     positions_to_trim = set()
     codons = [i for i in range(cull_start, cull_end) if out_line[i] == "*"]
     kick = False
@@ -485,9 +490,9 @@ def cull_codons(
         left_after = out_line[cull_start:i]
         right_after = out_line[i:cull_end]
 
-        left_ref_data = sum(gap_present_threshold[x] for x in range(cull_start, i))
+        left_ref_data = _gpt_prefix[i] - _gpt_prefix[cull_start]
         left_data = len(left_after) - left_after.count("-")
-        right_ref_data = sum(gap_present_threshold[x] for x in range(i, cull_end))
+        right_ref_data = _gpt_prefix[cull_end] - _gpt_prefix[i]
         right_data = len(right_after) - right_after.count("-")
 
         def _highest_consecutive(segment, start_idx):
@@ -530,6 +535,15 @@ def trim_large_gaps(
 
     Returns (aa_out, gap_pass_through, log, kicks).
     """
+    # Prefix-sum for post_gap_present_threshold — size to max of threshold keys
+    # and sequence lengths so range queries never go out of bounds
+    _pgpt_len = max(post_gap_present_threshold.keys(), default=-1) + 1
+    _max_seq_len = max((len(s) for _, s in aa_out), default=0)
+    _pgpt_size = max(_pgpt_len, _max_seq_len)
+    _pgpt_prefix = [0] * (_pgpt_size + 1)
+    for _i in range(_pgpt_size):
+        _pgpt_prefix[_i + 1] = _pgpt_prefix[_i] + (1 if post_gap_present_threshold.get(_i, False) else 0)
+
     log = []
     kicks = []
     gap_pass_through = {}
@@ -565,9 +579,9 @@ def trim_large_gaps(
                     left_after = out_line[seq_start:i]
                     right_after = out_line[i:seq_end]
 
-                    left_ref_data = sum(post_gap_present_threshold[x] for x in range(seq_start, i))
+                    left_ref_data = _pgpt_prefix[i] - _pgpt_prefix[seq_start]
                     left_data = len(left_after) - left_after.count("-")
-                    right_ref_data = sum(post_gap_present_threshold[x] for x in range(i, seq_end))
+                    right_ref_data = _pgpt_prefix[seq_end] - _pgpt_prefix[i]
                     right_data = len(right_after) - right_after.count("-")
 
                     keep_left = False
