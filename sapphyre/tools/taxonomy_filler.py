@@ -1,6 +1,7 @@
 import csv
 from math import ceil
 import time
+import traceback
 import openpyxl
 import requests
 from bs4 import BeautifulSoup
@@ -124,6 +125,8 @@ def scrape(organisms, verbose):
 
             this_values[organism] = this_out
         except Exception:
+            print(f"Warning: failed to scrape organism {organism}")
+            traceback.print_exc()
             continue
 
     return this_values
