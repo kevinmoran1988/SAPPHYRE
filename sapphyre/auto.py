@@ -140,9 +140,9 @@ def main(args):
 
     start_script = args.start.title()
 
-    global_args = vars(args)
-    global_args.pop("config")
-    global_args.pop("start")
+    global_args = {
+        k: v for k, v in vars(args).items() if k not in ("config", "start")
+    }
 
     scripts = list(config.keys())
     if start_script.lower() not in scripts:
