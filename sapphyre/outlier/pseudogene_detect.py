@@ -507,7 +507,7 @@ def run(
             cidx = row["cluster_index"]
             cid = f"{family}_clus_{cidx}"
             r = result_by_cid.get(cid)
-            row["pseudogenic"] = "TRUE" if (r and r.pseudo_score > 0) else ""
+            row["pseudogenic"] = r.pseudo_score > 0 if r else False
             rows_out.append(row)
 
     with open(csv_path, "w", newline="") as fout:

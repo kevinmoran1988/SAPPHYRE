@@ -763,7 +763,7 @@ def do_folder(input_folder, args):
                 lowest_start = highest_end = None
                 this_parent = None
                 pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
-                feature_type = "pseudogene" if pseudo_tag == "TRUE" else "gene"
+                feature_type = "pseudogene" if pseudo_tag == "Pseudogenic" else "gene"
 
                 for node in nodes:
                     gff_parent, gff_start, gff_end, gff_frame = gff_data[node]
