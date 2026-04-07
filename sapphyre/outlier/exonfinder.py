@@ -98,8 +98,13 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         all_log.extend(result["log"])
         all_gff_lines.extend(result["gff_lines"])
         for rec in result["recovered"]:
+            # Guard: trim ≤2 nt overhang vs aa*3 (Rust refine_boundaries fix is canonical).
+            nt = rec["nt_seq"]
+            exp = sum(1 for c in rec["aa_seq"] if c not in "-.") * 3
+            if 0 < len(nt) - exp <= 2:
+                nt = nt[:exp]
             tup = (
-                rec["gene"], rec["header"], rec["aa_seq"], rec["nt_seq"],
+                rec["gene"], rec["header"], rec["aa_seq"], nt,
                 rec["region"], rec["score"], rec["cluster_key"],
                 rec["node_a_name"], rec["node_b_name"],
             )
