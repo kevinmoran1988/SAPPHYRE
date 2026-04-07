@@ -1088,9 +1088,35 @@ def main(args, is_genome, is_second_run):
             input_folder, "coords", f"{args.orthoset}_column_cull_coords.gff"
         )
         if path.exists(source_gff):
-            column_cull.apply_gff_culls(
+            _, contained_kicked = column_cull.apply_gff_culls(
                 source_gff, output_gff, gff_culls, gff_intron_culls
             )
+
+            # Mirror containment kicks to AA and NT FASTA files.
+            # The killed names are GFF Name values (e.g. "686393&&686393_1_E1").
+            # In the FASTA header the node field is "NODE_" + name.
+            if contained_kicked:
+                kicked_node_fields = {
+                    f"NODE_{n}" for n in contained_kicked
+                }
+                for gene in ran_genes:
+                    for fasta_path in (
+                        aa_result_path.format(gene),
+                        nt_result_path.format(gene),
+                    ):
+                        gz_path = fasta_path + ".gz"
+                        actual_path = (
+                            gz_path if path.exists(gz_path) else fasta_path
+                        )
+                        if not path.exists(actual_path):
+                            continue
+                        records = list(parse_fasta(actual_path))
+                        filtered = [
+                            (h, s) for h, s in records
+                            if h.split("|")[3] not in kicked_node_fields
+                        ]
+                        if len(filtered) < len(records):
+                            write_fasta(actual_path, filtered, args.compress)
 
     printv(
         f"Done! Took {tk.differential():.2f}s.",

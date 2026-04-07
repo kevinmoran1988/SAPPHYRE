@@ -78,7 +78,6 @@ class NODE(Struct):
     start: int
     end: int
     children: list
-    node_name: str = ""
 
 
 def del_cols(sequence, columns, nt=False):
@@ -292,7 +291,6 @@ def log_resolved_consensus(
         aa_nodes.append(NODE(
             header, frame,
             seq, None, *find_index_pair(seq, "-"), [],
-            node_name=header.split("|")[3],
         ))
 
     ref_avg_len = sum(ref_lens) / len(ref_lens)
@@ -343,7 +341,7 @@ def log_resolved_consensus(
             aa_subset = [
                 node for node in aa_nodes
                 if node.header not in kicked_headers
-                and node.node_name in cluster_set
+                and node.header.split("|")[3] in cluster_set
             ]
 
             sequences = [node.nt_sequence for node in aa_subset]
@@ -397,8 +395,8 @@ def log_resolved_consensus(
                     if not overlapping_coords:
                         continue
 
-                    prev_name = prev_node.node_name.removeprefix("NODE_")
-                    node_name = node.node_name.removeprefix("NODE_")
+                    prev_name = prev_node.header.split("|")[3].removeprefix("NODE_")
+                    node_name = node.header.split("|")[3].removeprefix("NODE_")
 
                     kmer = node.sequence[overlapping_coords[0]:overlapping_coords[1]]
                     prev_kmer = prev_node.sequence[overlapping_coords[0]:overlapping_coords[1]]
@@ -465,7 +463,7 @@ def log_resolved_consensus(
                     node.sequence = del_cols(node.sequence, node_positions)
 
                     for n, positions in [(prev_node, prev_positions), (node, node_positions)]:
-                        n_name = n.node_name.removeprefix("NODE_")
+                        n_name = n.header.split("|")[3].removeprefix("NODE_")
                         remaining = len(n.sequence) - n.sequence.count("-")
                         if remaining < 10:
                             _dbg("  KICKED %s: only %d AA remaining after resolve", n_name, remaining)
@@ -502,7 +500,7 @@ def log_resolved_consensus(
     if cassette_group_data:
         # Build a lookup from node name (NODE_xxx) to aa_node object.
         node_lookup = {
-            node.node_name: node
+            node.header.split("|")[3]: node
             for node in aa_nodes
             if node.header not in kicked_headers
         }
@@ -530,7 +528,7 @@ def log_resolved_consensus(
                 rep_start = rep_node.start
                 rep_end = rep_node.end
                 _dbg("[%s] cassette_trim: rep=%s window=%d-%d, propagating to %d members",
-                     gene, rep_node.node_name.removeprefix("NODE_"),
+                     gene, rep_node.header.split("|")[3].removeprefix("NODE_"),
                      rep_start, rep_end, len(other_nodes))
 
                 for other_name in other_nodes:

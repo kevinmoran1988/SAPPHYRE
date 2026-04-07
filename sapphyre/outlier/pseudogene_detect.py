@@ -24,6 +24,10 @@ from ..utils.core import printv
 
 MIN_INTRON_NT = 30
 
+# Minimum genomic gap (bp) between two exons on the same scaffold for a
+# real intron to exist.  Mirrors _MIN_INTRON_BP in directional_cluster.py.
+MIN_INTRON_GAP_BP = 15
+
 REF_COL_THRESHOLD = 0.33
 
 
@@ -64,6 +68,7 @@ class PseudoResult(NamedTuple):
     gff_end: int
     stops: int
     deletions: int
+    intron_violations: int
     csv_coverage: float
     missing_internal_cols: int
     total_exons: int
@@ -305,6 +310,22 @@ def analyze_cluster(
                 if genomic_gap < expected_coding_nt and genomic_gap < MIN_INTRON_NT:
                     deletions += 1
 
+    # --- Intron-gap violations ---
+    # All-pairs: if two nodes on the same scaffold have less than
+    # MIN_INTRON_GAP_BP genomic space between them, there is no room
+    # for a real intron (frameshift / pseudogenic disruption).
+    intron_violations = 0
+    for i, na in enumerate(nodes):
+        for nb in nodes[i + 1:]:
+            if na.scaffold != nb.scaffold:
+                continue
+            if na.start <= nb.start:
+                gap = nb.start - na.end
+            else:
+                gap = na.start - nb.end
+            if gap < MIN_INTRON_GAP_BP:
+                intron_violations += 1
+
     # --- Genomic span ---
     gff_start = min(n.start for n in nodes)
     gff_end = max(n.end for n in nodes)
@@ -312,16 +333,19 @@ def analyze_cluster(
     # --- Composite score ---
     stop_score = min(1.0, total_stops * 0.4)
     del_score = min(1.0, deletions * 0.4)
+    intron_score = min(1.0, intron_violations * 0.5)
 
     weights = {
         "stops": 3.0,
         "deletions": 2.0,
+        "intron_violations": 3.0,
     }
 
     total_weight = sum(weights.values())
     raw = (
         weights["stops"] * stop_score
         + weights["deletions"] * del_score
+        + weights["intron_violations"] * intron_score
     )
 
     pseudo_score = min(1.0, raw / total_weight)
@@ -337,6 +361,7 @@ def analyze_cluster(
         gff_end=gff_end,
         stops=total_stops,
         deletions=deletions,
+        intron_violations=intron_violations,
         csv_coverage=round(cluster_info.csv_coverage, 4),
         missing_internal_cols=missing_internal,
         total_exons=len(nodes),
@@ -355,7 +380,7 @@ def _empty_result(cluster_id, cluster_info):
         scaffold="",
         gff_start=0,
         gff_end=0,
-        stops=0, deletions=0,
+        stops=0, deletions=0, intron_violations=0,
         csv_coverage=round(cluster_info.csv_coverage, 4),
         missing_internal_cols=0,
         total_exons=0,
@@ -370,6 +395,8 @@ def _disablement_flags(r: PseudoResult) -> str:
         flags.append(f"stops:{r.stops}")
     if r.deletions > 0:
         flags.append(f"deletions:{r.deletions}")
+    if r.intron_violations > 0:
+        flags.append(f"intron_violations:{r.intron_violations}")
     if r.current_label == "Fragment":
         flags.append("fragment")
     return ";".join(flags) if flags else "none"
@@ -386,11 +413,11 @@ def run(
     output_path: str,
     verbose: int = 1,
 ) -> bool:
-    """Run pseudogene detection, write results CSV and tag cluster CSV.
+    """Run pseudogene detection and tag the cluster CSV in-place.
 
     Args:
         gff_path: Path to exonfinder_coords.gff.
-        csv_path: Path to exonfinder_clusters.csv (pseudogenic column updated).
+        csv_path: Path to exonfinder_clusters.csv (will be updated in-place).
         aa_dir: Directory containing per-node protein MSA files.
         output_path: Path for the pseudogene results CSV.
         verbose: Verbosity level.
@@ -463,8 +490,8 @@ def run(
         results.append(result)
         analyzed += 1
 
-    # --- Build lookup: cluster_id -> PseudoResult ---
-    result_by_cid = {r.cluster_id: r for r in results}
+    # --- Build set of pseudogenic cluster IDs ---
+    pseudo_cids = {r.cluster_id for r in results if r.pseudo_score > 0}
 
     # --- Write results CSV ---
     results.sort(key=lambda r: r.pseudo_score, reverse=True)
@@ -472,6 +499,7 @@ def run(
     fields = [
         "cluster_id", "family", "cluster_idx",
         "pseudo_score", "pseudogenic", "stops", "deletions",
+        "intron_violations",
         "csv_coverage", "missing_internal_cols",
         "total_exons", "scaffold", "gff_start", "gff_end",
         "nodes_in_cluster", "disablement_flags",
@@ -484,30 +512,28 @@ def run(
             writer.writerow([
                 r.cluster_id, r.family, r.cluster_idx,
                 r.pseudo_score, r.pseudo_score > 0,
-                r.stops, r.deletions,
+                r.stops, r.deletions, r.intron_violations,
                 r.csv_coverage, r.missing_internal_cols,
                 r.total_exons, r.scaffold, r.gff_start, r.gff_end,
                 r.nodes_in_cluster, _disablement_flags(r),
             ])
 
-    # --- Update cluster CSV: write pseudogenic column after isoform_type ---
+    # --- Update the cluster CSV in-place ---
+    tagged_count = 0
     rows_out = []
     with open(csv_path, newline="") as fin:
         reader = csv.DictReader(fin)
         fieldnames = list(reader.fieldnames)
         if "pseudogenic" not in fieldnames:
-            if "isoform_type" in fieldnames:
-                idx = fieldnames.index("isoform_type") + 1
-                fieldnames.insert(idx, "pseudogenic")
-            else:
-                fieldnames.append("pseudogenic")
+            fieldnames.append("pseudogenic")
         for row in reader:
             gene = row["gene"]
             family = gene.replace(".aa.fa", "")
-            cidx = row["cluster_index"]
-            cid = f"{family}_clus_{cidx}"
-            r = result_by_cid.get(cid)
-            row["pseudogenic"] = r.pseudo_score > 0 if r else False
+            idx = row["cluster_index"]
+            cid = f"{family}_clus_{idx}"
+            if cid in pseudo_cids:
+                row["pseudogenic"] = "Pseudogenic"
+                tagged_count += 1
             rows_out.append(row)
 
     with open(csv_path, "w", newline="") as fout:
@@ -517,12 +543,13 @@ def run(
 
     with_stops = sum(1 for r in results if r.stops > 0)
     with_del = sum(1 for r in results if r.deletions > 0)
-    flagged = sum(1 for r in results if r.pseudo_score > 0)
+    with_intron = sum(1 for r in results if r.intron_violations > 0)
 
     printv(
         f"Pseudogene detect: {analyzed} clusters analyzed, "
-        f"{flagged} flagged "
-        f"(stops={with_stops}, deletions={with_del}). "
+        f"{tagged_count} tagged pseudogenic "
+        f"(stops={with_stops}, deletions={with_del}, "
+        f"intron_violations={with_intron}). "
         f"Wrote {output_path}",
         verbose,
     )

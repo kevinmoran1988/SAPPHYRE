@@ -98,8 +98,13 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         all_log.extend(result["log"])
         all_gff_lines.extend(result["gff_lines"])
         for rec in result["recovered"]:
+            # Guard: trim ≤2 nt overhang vs aa*3 (Rust refine_boundaries fix is canonical).
+            nt = rec["nt_seq"]
+            exp = sum(1 for c in rec["aa_seq"] if c not in "-.") * 3
+            if 0 < len(nt) - exp <= 2:
+                nt = nt[:exp]
             tup = (
-                rec["gene"], rec["header"], rec["aa_seq"], rec["nt_seq"],
+                rec["gene"], rec["header"], rec["aa_seq"], nt,
                 rec["region"], rec["score"], rec["cluster_key"],
                 rec["node_a_name"], rec["node_b_name"],
             )
@@ -434,12 +439,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     if resolve_gff_path and path.exists(resolve_gff_path):
         out_gff_for_pseudo = out_gff_path
     if out_gff_for_pseudo and path.exists(csv_out):
-        pseudo_out = path.join(output_folder, "pseudogene_results.csv")
         pseudogene_detect.run(
             gff_path=out_gff_for_pseudo,
             csv_path=csv_out,
             aa_dir=out_aa_path,
-            output_path=pseudo_out,
+            output_path=path.join(output_folder, "pseudogene_results.csv"),
             verbose=args.verbose,
         )
 
