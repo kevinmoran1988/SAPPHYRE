@@ -35,6 +35,39 @@ _alt_splice_debug = False
 _alt_splice_log_dir = None
 
 
+def _make_synthetic_rec(members, largest):
+    """Collapse *members* into one synthetic ClusterRec.
+
+    The returned record has ``seq_data_coords`` equal to the union of
+    all members, so that it represents the full module region as a
+    single block — as if no intron had split it.  ``genomic_start`` is
+    chosen from the member closest to where scaffolds would sit
+    (lowest gpos on minus strand, highest on plus strand) so that the
+    direction and monotonicity checks work correctly.
+    """
+    union_coords = set()
+    for m in members:
+        union_coords.update(m.seq_data_coords)
+
+    strand = largest.strand
+    gpos_members = [m for m in members if m.genomic_start is not None]
+    if gpos_members:
+        if strand == "-":
+            genomic_start = min(m.genomic_start for m in gpos_members)
+        else:
+            genomic_start = max(m.genomic_start for m in gpos_members)
+    else:
+        genomic_start = largest.genomic_start
+
+    start = min(union_coords) if union_coords else 0
+    end = (max(union_coords) + 1) if union_coords else 0
+
+    return ClusterRec(
+        largest.header, largest.node, largest.seq, start, end,
+        genomic_start, largest.parent, union_coords, strand,
+    )
+
+
 def enable_alt_splice_debug(log_dir=None):
     """Enable alt-splice debug logging. Called when args.debug is set."""
     global _alt_splice_debug, _alt_splice_log_dir
@@ -157,17 +190,32 @@ def _check_monotonicity(cand_rec, scaff_mems, module_strand):
 
 def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                      donors, info, ref_coords, median_ref_length,
-                     max_id_distance, cand_parents, wall_positions=None):
+                     max_id_distance, cand_parents, wall_positions=None,
+                     is_kicked=False):
     """Find the closest same-strand donor for a candidate module.
 
     Returns (best_donor, best_scaff_nodes, best_scaff_members, best_cov)
     or (None, None, None, 0.0) if no suitable donor is found.
+
+    When *is_kicked* is True the candidate is a rescued kicked singleton
+    that is not part of a multi-member cluster.  Such candidates are
+    restricted to the nearest eligible donor (by node-ID distance) that
+    passes the basic eligibility checks (same strand, same parent,
+    within max_id_distance).  If that nearest donor fails any
+    downstream check, the candidate is rejected outright rather than
+    falling through to a more distant donor.  A kicked singleton that
+    cannot pair with its closest neighbor is an unpaired pseudogenic
+    fragment, not a legitimate alt-splice module.
     """
     best_dist = float("inf")
     best_donor = None
     best_scaff_nodes = None
     best_scaff_members = None
     best_cov = 0.0
+
+    # For kicked candidates, track the nearest eligible donor distance
+    # so we can reject any match that is further away.
+    nearest_eligible_dist = float("inf") if is_kicked else None
 
     for di in donors:
         members_d, ids_d, coords_d, largest_d, scaffolds_d, _ = info[di]
@@ -184,6 +232,12 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         # Same parent.
         if not (cand_parents & {m.parent for m in members_d}):
             continue
+
+        # For kicked candidates, track the nearest eligible donor
+        # (passes basic eligibility: same strand, same parent, within
+        # max_id_distance).
+        if nearest_eligible_dist is not None and dist < nearest_eligible_dist:
+            nearest_eligible_dist = dist
 
         # Module overlap (only for donors that have a module).
         # Scaffold-only donors skip this check since they have no
@@ -290,6 +344,14 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             best_scaff_members = scaff_mems
             best_cov = combined_cov
 
+    # Kicked fragment guard: if the best match is further than the
+    # nearest eligible donor, the candidate's closest neighbor did not
+    # accept it.  It is an unpaired pseudogenic fragment.
+    if (nearest_eligible_dist is not None
+            and best_donor is not None
+            and best_dist > nearest_eligible_dist):
+        return None, None, None, 0.0
+
     return best_donor, best_scaff_nodes, best_scaff_members, best_cov
 
 
@@ -313,6 +375,8 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
     alt_clusters = []
     alt_csv = []
     merged_indices = set()
+    merged_to_donor = {}   # candidate cluster idx -> acceptor cluster idx
+    merged_scaffolds = {}  # candidate cluster idx -> scaff_nodes borrowed
 
     # Build per-cluster info.
     info = []
@@ -375,24 +439,58 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
     # Build unified candidate list from both Pass 1 clusters and kicked nodes.
     candidates = []
 
-    # From Pass 1 clusters: module-only clusters (not pseudogenic).
-    # Clusters that already have scaffolds are complete genes, not
-    # alt-splice candidates -- leave them alone.
+    # From Pass 1 clusters (not pseudogenic).
     for ci in range(len(p1_clusters)):
         if info[ci] is None or ci in pseudo_indices:
             continue
         members_i, ids_i, coords_i, largest_i, scaffolds_i, is_module_i = info[ci]
-        if not is_module_i or scaffolds_i:
-            continue
-        candidates.append({
-            "source": "cluster",
-            "cluster_idx": ci,
-            "rec": largest_i,
-            "ids": set(largest_i.ids),
-            "cov": p1_clusters[ci][2],
-            "parents": {m.parent for m in members_i},
-            "exclude_donor": ci,
-        })
+
+        if is_module_i and not scaffolds_i:
+            # Original case: single-member module, no scaffolds.
+            candidates.append({
+                "source": "cluster",
+                "cluster_idx": ci,
+                "rec": largest_i,
+                "ids": set(largest_i.ids),
+                "cov": p1_clusters[ci][2],
+                "parents": {m.parent for m in members_i},
+                "exclude_donor": ci,
+            })
+        elif not is_module_i and len(members_i) > 1 \
+                and len(coords_i) >= large_thresh:
+            # Tiling exons: no single member is module-sized but their
+            # union is.  Cannot be a complete gene (no real module).
+            # Collapse into a synthetic record.
+            synth = _make_synthetic_rec(members_i, largest_i)
+            candidates.append({
+                "source": "cluster",
+                "cluster_idx": ci,
+                "rec": synth,
+                "ids": ids_i,
+                "cov": p1_clusters[ci][2],
+                "parents": {m.parent for m in members_i},
+                "exclude_donor": ci,
+                "original_nodes": {m.node for m in members_i},
+            })
+        elif is_module_i and scaffolds_i:
+            # Module with scaffolds — only accept if every scaffold
+            # is an exon-split sibling of the largest (e.g. _E1/_E2).
+            # Real scaffolds mean a complete gene; leave it alone.
+            largest_base = largest_i.node.rsplit("_E", 1)[0]
+            if all(s.node.rsplit("_E", 1)[0] == largest_base
+                   and "_E" in s.node
+                   for s in scaffolds_i):
+                synth = _make_synthetic_rec(members_i, largest_i)
+                candidates.append({
+                    "source": "cluster",
+                    "cluster_idx": ci,
+                    "rec": synth,
+                    "ids": ids_i,
+                    "cov": p1_clusters[ci][2],
+                    "parents": {m.parent for m in members_i},
+                    "exclude_donor": ci,
+                    "original_nodes": {m.node for m in members_i},
+                })
 
     # From kicked nodes: singletons that are module-sized.
     for kicked_node in p1_kicks:
@@ -423,15 +521,23 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
                 eligible_donors, info, ref_coords, median_ref_length,
                 max_id_distance, cand["parents"],
                 wall_positions=wall_positions,
+                is_kicked=(cand["source"] == "kicked"),
             )
         )
 
         if best_donor is None:
             continue
 
-        # Create merged cluster.
-        new_nodes = {rec.node} | best_scaff_nodes
-        new_ids = set(rec.ids)
+        # Create merged cluster.  For multi-member candidates the
+        # synthetic rec's node is just the largest; use original_nodes
+        # to include every member of the candidate cluster.
+        cand_nodes = cand.get("original_nodes", {rec.node})
+        new_nodes = cand_nodes | best_scaff_nodes
+        new_ids = set()
+        for n in cand_nodes:
+            nr = node_to_rec.get(n)
+            if nr is not None:
+                new_ids.update(nr.ids)
         for s in best_scaff_members:
             new_ids.update(s.ids)
 
@@ -443,6 +549,8 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
 
         if cand["source"] == "cluster":
             merged_indices.add(cand["cluster_idx"])
+            merged_to_donor[cand["cluster_idx"]] = best_donor
+            merged_scaffolds[cand["cluster_idx"]] = best_scaff_nodes
 
         # Build the isoform index: donor's cluster index + _N suffix.
         if best_donor not in donor_iso_count:
@@ -453,18 +561,77 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
 
         node_names = sorted(n.removeprefix("NODE_") for n in new_nodes)
         alt_csv.append(
-            f"{gene},{iso_index},{1 + len(best_scaff_members)},"
+            f"{gene},{iso_index},{len(cand_nodes) + len(best_scaff_members)},"
             f"{best_cov},0,0.0,{'; '.join(node_names)},,N-terminal"
         )
 
-        label = rec.node
-        if cand["source"] == "kicked":
-            label += " (kicked)"
+        if "original_nodes" in cand:
+            label = "+".join(sorted(
+                n.removeprefix("NODE_") for n in cand["original_nodes"]))
+        else:
+            label = rec.node
+            if cand["source"] == "kicked":
+                label += " (kicked)"
         _log(fh, f"[{gene}] ALT_SPLICE {label} + scaffolds "
                   f"from cluster[{best_donor}] cov={best_cov:.3f} "
                   f"iso={iso_index}")
 
-    return alt_clusters, alt_csv, merged_indices
+    # Re-parent orphaned alt_csv isoform rows whose base cluster was
+    # itself consumed as a multi-member candidate.  E.g. if cluster 135
+    # was an acceptor for a kicked node (producing 135_1) and then 135
+    # itself was consumed into cluster 133, the kicked node's module
+    # must now be paired with cluster 133's scaffolds instead.
+    if merged_to_donor:
+        reparent = {str(ci): int(di) for ci, di in merged_to_donor.items()}
+        fixed_csv = []
+        for line in alt_csv:
+            fields = line.split(",")
+            idx = fields[1]
+            parts = idx.split("_", 1)
+            if len(parts) > 1 and parts[0] in reparent:
+                old_base = int(parts[0])
+                new_base = reparent[parts[0]]
+
+                # Use the same scaffolds the multi-member candidate
+                # borrowed when it merged into the acceptor.
+                new_scaff_nodes = merged_scaffolds.get(old_base, set())
+                if not new_scaff_nodes:
+                    fixed_csv.append(line)
+                    continue
+
+                # Keep all nodes from the old isoform row and add the
+                # acceptor's scaffolds.
+                row_nodes = {
+                    f"NODE_{n.strip()}" for n in fields[6].split(";")
+                }
+                all_nodes = row_nodes | new_scaff_nodes
+                all_coords = set()
+                for nd in all_nodes:
+                    r = node_to_rec.get(nd)
+                    if r:
+                        all_coords.update(r.seq_data_coords)
+                combined_cov = len(
+                    all_coords & ref_coords
+                ) / median_ref_length
+
+                if new_base not in donor_iso_count:
+                    donor_iso_count[new_base] = 1
+                n_iso = donor_iso_count[new_base]
+                donor_iso_count[new_base] += 1
+
+                node_names = sorted(
+                    n.removeprefix("NODE_") for n in all_nodes
+                )
+                fixed_csv.append(
+                    f"{gene},{new_base}_{n_iso},{len(all_nodes)},"
+                    f"{combined_cov},0,0.0,"
+                    f"{'; '.join(node_names)},,N-terminal"
+                )
+            else:
+                fixed_csv.append(line)
+        alt_csv = fixed_csv
+
+    return alt_clusters, alt_csv, merged_indices, merged_to_donor
 
 
 # ---------------------------------------------------------------------------
@@ -507,18 +674,38 @@ def cluster_ids(
     # Pass 2: alt-splice merge.
     node_to_rec = {r.node: r for r in ids}
 
-    alt_clusters, alt_csv, merged_indices = _pass2(
+    alt_clusters, alt_csv, merged_indices, merged_to_donor = _pass2(
         p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords_set,
         median_ref_length, max_id_distance, gene, fh,
         wall_positions=kwargs.get("wall_positions"))
 
-    # Remove merged singletons from Pass 1.
+    # Remove merged clusters from Pass 1.  When a multi-member
+    # candidate gets consumed, any existing Pass 2 isoforms parented
+    # to that cluster become orphans.  Re-parent them to the acceptor
+    # the candidate joined.
     if merged_indices:
-        remove_prefixes = {f"{gene},{ci}," for ci in merged_indices}
+        # Map consumed cluster index -> acceptor cluster index so that
+        # child isoform rows can be re-parented.
+        reparent = {}
+        for ci, donor_idx in merged_to_donor.items():
+            reparent[str(ci)] = str(donor_idx)
+
         kept_clusters = [c for i, c in enumerate(p1_clusters)
                          if i not in merged_indices]
-        kept_csv = [line for line in (p1_csv or [])
-                    if not any(line.startswith(p) for p in remove_prefixes)]
+        kept_csv = []
+        for line in (p1_csv or []):
+            fields = line.split(",")
+            idx = fields[1]
+            parts = idx.split("_", 1)
+            base = parts[0]
+            if base in reparent:
+                if len(parts) > 1:
+                    # Isoform row: re-parent to the acceptor.
+                    fields[1] = f"{reparent[base]}_{parts[1]}"
+                    kept_csv.append(",".join(fields))
+                # else: base row of consumed cluster — drop it.
+            else:
+                kept_csv.append(line)
     else:
         kept_clusters = p1_clusters
         kept_csv = p1_csv or []
