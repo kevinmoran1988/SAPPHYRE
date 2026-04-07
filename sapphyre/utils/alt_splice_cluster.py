@@ -61,9 +61,103 @@ def _log(fh, msg):
 # Pass 2 helpers
 # ---------------------------------------------------------------------------
 
+def _check_monotonicity(cand_rec, scaff_mems, module_strand):
+    """Return the subset of scaff_mems that maintain monotonic column
+    progression relative to the candidate module.
+
+    The invariant exploited by Pass 1 is that within a single gene
+    copy, genomic position and protein-model (MSA column) position are
+    monotonically related.  On plus-strand genes the relationship is
+    co-directional: higher genomic position => higher MSA column.  On
+    minus-strand genes it is anti-directional: higher genomic position
+    => *lower* MSA column, because the gene is transcribed upstream
+    relative to the reference assembly.
+
+    Each scaffold is checked pairwise against the candidate module.
+    The scaffold's genomic position relative to the module must be
+    consistent with its MSA column position relative to the module
+    under the strand-appropriate monotonic relationship.  Scaffolds
+    that violate this are excluded.
+    """
+    if not scaff_mems:
+        return []
+
+    if cand_rec.genomic_start is None:
+        # Cannot verify without a genomic anchor; keep all.
+        return list(scaff_mems)
+
+    kept = []
+    for s in scaff_mems:
+        if s.genomic_start is None:
+            # No genomic coordinate to check; keep it (other
+            # filters already validated it).
+            kept.append(s)
+            continue
+
+        # Determine genomic relationship.
+        scaff_is_higher_gpos = s.genomic_start > cand_rec.genomic_start
+        scaff_is_lower_gpos = s.genomic_start < cand_rec.genomic_start
+        if not scaff_is_higher_gpos and not scaff_is_lower_gpos:
+            # Same genomic position; cannot determine ordering.
+            # Use determine_direction on MSA coords as a fallback.
+            d = determine_direction(
+                s.start, s.end,
+                cand_rec.start, cand_rec.end,
+                "reverse" if module_strand == "-" else "forward",
+            )
+            if d is not None:
+                kept.append(s)
+            continue
+
+        # Determine MSA column relationship using the non-gap data
+        # column ranges.  Use the median data column as a robust
+        # position estimate (avoids sensitivity to ragged edges).
+        if not s.seq_data_coords or not cand_rec.seq_data_coords:
+            kept.append(s)
+            continue
+
+        s_cols = sorted(s.seq_data_coords)
+        m_cols = sorted(cand_rec.seq_data_coords)
+        s_median = s_cols[len(s_cols) // 2]
+        m_median = m_cols[len(m_cols) // 2]
+
+        # On plus strand:
+        #   higher gpos => must have higher (or equal) MSA columns
+        #   lower gpos  => must have lower (or equal) MSA columns
+        # On minus strand (transcription runs upstream):
+        #   higher gpos => must have LOWER (or equal) MSA columns
+        #   lower gpos  => must have HIGHER (or equal) MSA columns
+        if module_strand == "+":
+            if scaff_is_higher_gpos and s_median < m_median:
+                # Scaffold is genomically downstream but covers
+                # earlier protein-model columns: violates monotonicity.
+                continue
+            if scaff_is_lower_gpos and s_median > m_median:
+                # Scaffold is genomically upstream but covers later
+                # protein-model columns: violates monotonicity.
+                continue
+        else:  # minus strand
+            if scaff_is_higher_gpos and s_median > m_median:
+                # Scaffold is at higher gpos (genomically upstream
+                # on minus strand = earlier in transcription = more
+                # N-terminal), but its MSA columns are HIGHER
+                # (more C-terminal): violates monotonicity.
+                continue
+            if scaff_is_lower_gpos and s_median < m_median:
+                # Scaffold is at lower gpos (genomically downstream
+                # on minus strand = later in transcription = more
+                # C-terminal), but its MSA columns are LOWER
+                # (more N-terminal): violates monotonicity.
+                continue
+
+        kept.append(s)
+
+    return kept
+
+
 def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                      donors, info, ref_coords, median_ref_length,
-                     max_id_distance, cand_parents):
+                     max_id_distance, cand_parents, wall_positions=None):
     """Find the closest same-strand donor for a candidate module.
 
     Returns (best_donor, best_scaff_nodes, best_scaff_members, best_cov)
@@ -115,13 +209,51 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             if s_frac >= 0.50:
                 continue
             scaff_mems.append(s)
+
+        if not scaff_mems:
+            continue
+
+        # ---- Wall enforcement (per-scaffold) ----
+        # Exclude scaffolds where a wall from another gene family
+        # intervenes between the candidate module and the scaffold,
+        # mirroring the hard-break logic in Pass 1.
+        if wall_positions and cand_rec.genomic_start is not None:
+            strand_walls = wall_positions.get(cand_rec.parent, {}).get(module_strand, [])
+            if strand_walls:
+                wall_ok = []
+                for s in scaff_mems:
+                    if s.genomic_start is None:
+                        wall_ok.append(s)
+                        continue
+                    if s.parent != cand_rec.parent:
+                        # Different contig; wall map does not apply.
+                        wall_ok.append(s)
+                        continue
+                    if _dc._has_wall_between(strand_walls,
+                                             cand_rec.genomic_start,
+                                             s.genomic_start):
+                        continue  # wall intervenes, reject scaffold
+                    wall_ok.append(s)
+                scaff_mems = wall_ok
+
+            if not scaff_mems:
+                continue
+
+        # ---- Monotonicity enforcement ----
+        # Verify that each scaffold, when placed in genomic order
+        # with the candidate module, maintains monotonic progression
+        # through the protein model. This is the same constraint
+        # Pass 1 enforces via determine_direction during its
+        # incremental walk. Scaffolds that break it are excluded.
+        scaff_mems = _check_monotonicity(cand_rec, scaff_mems, module_strand)
+
+        if not scaff_mems:
+            continue
+
         scaff_nodes = {s.node for s in scaff_mems}
         scaff_coords = set()
         for s in scaff_mems:
             scaff_coords.update(s.seq_data_coords)
-
-        if not scaff_nodes:
-            continue
 
         # Genomic direction: scaffolds must be in the correct reading
         # direction from the candidate module.
@@ -166,7 +298,8 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
 # ---------------------------------------------------------------------------
 
 def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
-           median_ref_length, max_id_distance, gene, fh):
+           median_ref_length, max_id_distance, gene, fh,
+           wall_positions=None):
     """Find alt-splice modules and pair them with donor scaffolds.
 
     Considers both Pass 1 cluster modules AND kicked module-sized nodes.
@@ -289,6 +422,7 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
                 rec, cand["ids"], cand["cov"], rec.strand,
                 eligible_donors, info, ref_coords, median_ref_length,
                 max_id_distance, cand["parents"],
+                wall_positions=wall_positions,
             )
         )
 
@@ -375,7 +509,8 @@ def cluster_ids(
 
     alt_clusters, alt_csv, merged_indices = _pass2(
         p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords_set,
-        median_ref_length, max_id_distance, gene, fh)
+        median_ref_length, max_id_distance, gene, fh,
+        wall_positions=kwargs.get("wall_positions"))
 
     # Remove merged singletons from Pass 1.
     if merged_indices:
