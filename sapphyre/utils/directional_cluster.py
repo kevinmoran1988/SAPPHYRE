@@ -1234,21 +1234,18 @@ def compute_wall_positions(cluster_recs, node_to_gff_data):
         A defaultdict of {parent: {strand: sorted_list_of_positions}}.
     """
     joining_nodes_by_strand = {"+": set(), "-": set()}
-    node_strand = {}
     for rec in cluster_recs:
         bare = rec.node.replace("NODE_", "")
         if rec.strand in ("+", "-"):
             joining_nodes_by_strand[rec.strand].add(bare)
-            node_strand[bare] = rec.strand
 
     wall_positions = defaultdict(lambda: {"+": [], "-": []})
-    for node, (parent, start) in node_to_gff_data.items():
+    for node, (parent, start, gff_strand) in node_to_gff_data.items():
         # A node is only a wall on its own strand.  Opposite-strand
         # exons are invisible and must not block same-strand pairings.
-        strand = node_strand.get(node)
-        if strand == "+" and node not in joining_nodes_by_strand["+"]:
+        if gff_strand == "+" and node not in joining_nodes_by_strand["+"]:
             wall_positions[parent]["+"].append(start)
-        elif strand == "-" and node not in joining_nodes_by_strand["-"]:
+        elif gff_strand == "-" and node not in joining_nodes_by_strand["-"]:
             wall_positions[parent]["-"].append(start)
 
     for parent in wall_positions:
@@ -1288,7 +1285,7 @@ def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
     for header, frame, seq in candidates:
         node_name = header.split("|")[3].replace("NODE_", "")
         start, end = find_index_pair(seq, "-")
-        parent, genomic_start = node_to_gff_data[node_name]
+        parent, genomic_start, _gff_strand = node_to_gff_data[node_name]
         ids.append(quick_rec(header, frame, seq, start, end,
                              genomic_start, parent))
 

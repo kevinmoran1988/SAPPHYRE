@@ -335,9 +335,10 @@ def _parse_gff(gff_path):
                 continue
             parent = fields[0]
             start = int(fields[3])
+            strand = fields[6]
             match = re.search(r"Name=([^;]+);", fields[8])
             if match:
-                node_to_gff_data[match.group(1)] = parent, start
+                node_to_gff_data[match.group(1)] = parent, start, strand
     return node_to_gff_data
 
 

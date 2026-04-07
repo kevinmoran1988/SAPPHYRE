@@ -204,8 +204,8 @@ def _is_cassette_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
     if gff_a is None or gff_b is None:
         return False
 
-    parent_a, gpos_a = gff_a
-    parent_b, gpos_b = gff_b
+    parent_a, gpos_a, _strand_a = gff_a
+    parent_b, gpos_b, _strand_b = gff_b
 
     if parent_a != parent_b:
         return False
@@ -694,8 +694,9 @@ def main(args, sub_dir):
                 fields = line.split("\t")
                 parent = fields[0]
                 start = int(fields[3])
+                strand = fields[6]
                 name = re.search(r"Name=([^;]+);", fields[8]).group(1)
-                node_to_gff_data[name] = parent, start
+                node_to_gff_data[name] = parent, start, strand
 
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 
