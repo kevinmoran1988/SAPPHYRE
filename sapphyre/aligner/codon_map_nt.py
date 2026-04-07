@@ -67,7 +67,7 @@ def _load_aa_records(aa_file: str) -> tuple[list[AARecord], list[AARecord], list
 
     for aa_header, aa_seq in parse_fasta(aa_file, True):
         clean_header = aa_header.strip()
-        clean_seq = aa_seq.strip()
+        clean_seq = aa_seq.strip().replace(".", "-")
 
         if clean_header.endswith("."):
             aa_refs.append((clean_header, clean_seq))
