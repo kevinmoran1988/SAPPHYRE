@@ -1234,15 +1234,21 @@ def compute_wall_positions(cluster_recs, node_to_gff_data):
         A defaultdict of {parent: {strand: sorted_list_of_positions}}.
     """
     joining_nodes_by_strand = {"+": set(), "-": set()}
+    node_strand = {}
     for rec in cluster_recs:
+        bare = rec.node.replace("NODE_", "")
         if rec.strand in ("+", "-"):
-            joining_nodes_by_strand[rec.strand].add(rec.node.replace("NODE_", ""))
+            joining_nodes_by_strand[rec.strand].add(bare)
+            node_strand[bare] = rec.strand
 
     wall_positions = defaultdict(lambda: {"+": [], "-": []})
     for node, (parent, start) in node_to_gff_data.items():
-        if node not in joining_nodes_by_strand["+"]:
+        # A node is only a wall on its own strand.  Opposite-strand
+        # exons are invisible and must not block same-strand pairings.
+        strand = node_strand.get(node)
+        if strand == "+" and node not in joining_nodes_by_strand["+"]:
             wall_positions[parent]["+"].append(start)
-        if node not in joining_nodes_by_strand["-"]:
+        elif strand == "-" and node not in joining_nodes_by_strand["-"]:
             wall_positions[parent]["-"].append(start)
 
     for parent in wall_positions:
