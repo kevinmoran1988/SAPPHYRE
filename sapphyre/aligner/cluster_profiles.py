@@ -66,6 +66,11 @@ def _run_diamond_with_zombie_detect(terminal_args: list[str]) -> int:
 def _parse_diamond_output(cluster_file: str) -> list[list[str]]:
     """Parses output from diamond cluster into a list of sequence header lists.
 
+    DIAMOND's `cluster` subcommand emits one `representative<TAB>member` line
+    per sequence, including a self-mapping line where representative == member.
+    This means every representative appears in its own cluster's member list,
+    so we don't need to add it explicitly.
+
     Args:
     ----
         cluster_file (str): File path for cluster.
