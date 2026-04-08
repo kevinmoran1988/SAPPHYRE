@@ -295,11 +295,38 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         dp_node_stripped = dp_node_field.replace("NODE_", "")
         cluster_insertions[(_gene, cluster_key)].append((dp_node_stripped, node_a_name, node_b_name))
 
+    def _node_matches(token, target):
+        """Check if a CSV node token matches a target node name.
+
+        Matches exactly, or by base ID (split on first '_'), but only
+        when neither side is a compound (&&) node mismatching the
+        other.  E.g. '116872_1' matches '116872', but '116872_1&&116873'
+        does NOT match '116872', and '116869' does NOT match
+        '116869_1&&116869'.
+        """
+        if token == target:
+            return True
+        # Compound vs non-compound: never match by base alone.
+        if ("&&" in token) != ("&&" in target):
+            return False
+        return token.split("_")[0] == target.split("_")[0]
+
     def _apply_insertions(node_tokens, insertions):
-        for dp_node, after_node, _before_node in insertions:
+        for dp_node, after_node, before_node in insertions:
+            # Only insert if both flanking nodes are present in this
+            # row.  For isoform rows with cassette exons, the gap
+            # between two alternatives only exists in the row that
+            # contains both flanking nodes.  Inserting into a row
+            # that lacks one flank would assign the DP node to the
+            # wrong isoform.
+            if before_node:
+                if not any(_node_matches(t, before_node)
+                           for t in node_tokens
+                           if not t.startswith("DP_")):
+                    continue
             inserted = False
             for ni, token in enumerate(node_tokens):
-                if token == after_node or token.split("_")[0] == after_node.split("_")[0]:
+                if _node_matches(token, after_node):
                     node_tokens.insert(ni + 1, dp_node)
                     inserted = True
                     break
@@ -330,7 +357,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
                 if "_" in c_key:
                     base_key = c_key.rsplit("_", 1)[0]
-                    insertions = cluster_insertions.get((gene_file, base_key))
+                    base_ins = cluster_insertions.get((gene_file, base_key), [])
+                    iso_ins = cluster_insertions.get((gene_file, c_key), [])
+                    insertions = base_ins + iso_ins if (base_ins or iso_ins) else None
                 else:
                     insertions = cluster_insertions.get((gene_file, c_key))
 
