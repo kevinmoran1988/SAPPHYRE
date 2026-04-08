@@ -6,18 +6,17 @@ This module contains functions that are used across different alignment methods.
 
 from collections import Counter
 from os import listdir, path
-from typing import List, Tuple, Dict, Set
 from sapphyre.utils.parsers import parse_fasta
 from sapphyre_tools import find_index_pair
 
 
 def get_insertions(
     parent_tmpdir: str,
-    target_dict: Dict[str, str],
+    target_dict: dict[str, str],
     ref_path: str,
-    candidate_headers: Set[str],
-) -> Tuple[
-    List[int], List[Tuple[List[Tuple[str, str]], Counter]], List[Tuple[str, str]]
+    candidate_headers: set[str],
+) -> tuple[
+    list[int], list[tuple[list[tuple[str, str]], Counter]], list[tuple[str, str]]
 ]:
     """
     Identifies insertion coordinates introduced by candidate sequences
@@ -59,24 +58,33 @@ def get_insertions(
             else:
                 candidates.append((header, seq))
 
+        # A part file with no reference sequences has no insertion columns
+        # to contribute to the global profile — skip it.
+        if not references:
+            continue
+
         # Find insertion positions: gaps in all refs, but bases in candidates
         insertion_coords = []
         for i in range(len(references[0])):
             if all(seq[i] == "-" for seq in references):
                 insertion_coords.append(i - len(insertion_coords))
 
-        this_counter = Counter(insertion_coords).items()
+        this_insertions = Counter(insertion_coords)
 
-        # Consolidate across all alignments
-        for key, value in this_counter:
-            if global_insertions.get(key, 0) < value:
-                global_insertions[key] = value
+        # The global profile holds the maximum gap count per position across
+        # all parts, so every part has enough gap columns reserved at that
+        # position. Counter's |= is an element-wise max union.
+        global_insertions |= this_insertions
 
-        subalignments[item] = (candidates, this_counter)
+        subalignments[item] = (candidates, this_insertions)
 
     alignment_insertion_coords = []
     for key, value in global_insertions.items():
         alignment_insertion_coords.extend([key] * value)
+
+    # insert_gaps requires positions in ascending order because it tracks
+    # gap_offset monotonically as it walks the list.
+    alignment_insertion_coords.sort()
 
     return alignment_insertion_coords, subalignments.values(), refs
 
@@ -122,16 +130,13 @@ def insert_refs(refs, alignment_insertion_coords):
     -------
         list[tuple[str, str]]: The reference sequences with gaps inserted
     """
-    final_refs = []
+    if not alignment_insertion_coords:
+        return list(refs)
 
-    alignment_insertion_coords.sort()
-    for header, seq in refs:
-        if alignment_insertion_coords:
-            seq = insert_gaps(seq, alignment_insertion_coords)
-
-        final_refs.append((header, seq))
-
-    return final_refs
+    return [
+        (header, insert_gaps(seq, alignment_insertion_coords))
+        for header, seq in refs
+    ]
 
 
 def insert_sequences(
@@ -149,12 +154,17 @@ def insert_sequences(
         list[tuple[str, str]]: The candidate sequences with gaps inserted
     """
     out_seqs = []
-    for seqs, this_msa_insertions in subalignments:
-        for header, seq in seqs:
-            if alignment_insertion_coords:
-                existing_gaps = {k: v for k, v in this_msa_insertions if v > 0}
+    if alignment_insertion_coords:
+        for seqs, this_msa_insertions in subalignments:
+            for header, seq in seqs:
+                # insert_gaps decrements existing_gaps as it consumes them,
+                # so each sequence needs its own copy of the per-part profile.
+                existing_gaps = dict(this_msa_insertions)
                 seq = insert_gaps(seq, alignment_insertion_coords, existing_gaps)
-            out_seqs.append((header, seq))
+                out_seqs.append((header, seq))
+    else:
+        for seqs, _ in subalignments:
+            out_seqs.extend(seqs)
 
     out_seqs.sort(key=lambda x: find_index_pair(x[1], "-")[0])
 
@@ -163,10 +173,10 @@ def insert_sequences(
 
 def postprocess_subalignments(
     parent_tmpdir: str,
-    target_dict: Dict[str, str],
+    target_dict: dict[str, str],
     ref_path: str,
-    candidate_headers: Set[str],
-) -> List[Tuple[str, str]]:
+    candidate_headers: set[str],
+) -> list[tuple[str, str]]:
     """
     Postprocesses subalignments to insert gaps and restore headers.
 
