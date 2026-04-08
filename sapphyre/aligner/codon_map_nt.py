@@ -84,11 +84,12 @@ def _load_aa_records(aa_file: str) -> tuple[list[AARecord], list[AARecord], list
 def _parse_aligned_result(aligned_result: str) -> list[tuple[str, str]]:
     """Parse pn2codon's two-line FASTA-style output into header/sequence records.
 
-    pn2codon emits strictly two lines per record (header, then sequence), always
-    terminated by a trailing newline, so splitlines() yields an even number of
-    lines. Any translation error raises ValueError mid-stream, so partial output
-    is never returned. Headers are written without a leading '>' — the lstrip
-    here is a defensive no-op in case that changes upstream.
+    pn2codon writes each record as exactly two lines — a header line followed
+    by its sequence line — and the whole string is newline-terminated, so
+    splitlines() always yields an even number of lines. Any translation error
+    raises ValueError mid-stream, so we never see partial output here. Header
+    lines are written without a leading '>'; the lstrip guards against a
+    future pn2codon change that adds one.
     """
     aligned_lines = aligned_result.splitlines()
     return [
@@ -174,8 +175,8 @@ def align_nt(
 
     printv(f"{gene}: AA/NT pairs={len(seqs)} order={len(order)}", verbose, 3)
 
-    # pn2codon ignores this argument (parameter name is `_file_steem`), but we
-    # still strip extensions for consistency with `gene` above.
+    # Basename stem of the output file, passed to pn2codon as its `_file_steem`
+    # argument. pn2codon currently ignores the value but still requires it.
     outfile_stem = path.basename(out_file).split(".")[0]
     try:
         aligned_result = pn2codon(
