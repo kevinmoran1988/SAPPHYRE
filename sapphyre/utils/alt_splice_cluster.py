@@ -290,8 +290,23 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
 # Pass 2 - cluster info & candidate construction
 # ---------------------------------------------------------------------------
 
-def _build_cluster_info(p1_clusters, node_to_rec, large_thresh):
+def _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
+                        cassette_group_data=None):
     """Build a list of ClusterInfo for each Pass 1 cluster."""
+    # Build a lookup of cassette node names per cluster node-set so
+    # that cassette members (mutually exclusive exon variants) are
+    # excluded from scaffolds.  They are alternatives, not tiling
+    # pieces, and including them as scaffolds causes the resolve loop
+    # to pit them against the candidate's own exons.
+    cassette_nodes_by_cluster = {}
+    if cassette_group_data:
+        for cluster_node_set, groups in cassette_group_data:
+            cn = set()
+            for group_names in groups:
+                cn.update(group_names)
+            key = frozenset(cluster_node_set)
+            cassette_nodes_by_cluster[key] = cn
+
     info = []
     for nodes, id_range, cov in p1_clusters:
         members = [node_to_rec[n] for n in nodes if n in node_to_rec]
@@ -308,17 +323,27 @@ def _build_cluster_info(p1_clusters, node_to_rec, large_thresh):
         largest = max(members, key=lambda m: len(m.seq_data_coords))
         is_module = len(largest.seq_data_coords) >= large_thresh
 
+        # Cassette members for this cluster (if any).
+        cassette_in_cluster = cassette_nodes_by_cluster.get(
+            frozenset(nodes), set())
+
         scaffolds = []
         if len(members) > 1:
             for m in members:
                 if m is largest:
+                    continue
+                # Cassette exon variants are mutually exclusive
+                # alternatives, not scaffolds.
+                if m.node in cassette_in_cluster:
                     continue
                 ov = len(m.seq_data_coords & largest.seq_data_coords)
                 if ov / max(1, len(m.seq_data_coords)) < 0.70:
                     scaffolds.append(m)
 
             if not is_module and not scaffolds:
-                scaffolds = [m for m in members if m is not largest]
+                scaffolds = [m for m in members
+                             if m is not largest
+                             and m.node not in cassette_in_cluster]
 
         info.append(ClusterInfo(members, all_ids, all_coords,
                                 largest, scaffolds, is_module))
@@ -413,7 +438,7 @@ def _build_candidates(p1_clusters, info, pseudo_indices, p1_kicks,
 
 def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
            median_ref_length, max_id_distance, gene, fh,
-           wall_positions=None):
+           wall_positions=None, cassette_group_data=None):
     """Find alt-splice modules and pair them with donor scaffolds.
 
     Returns (alt_clusters, alt_csv, merged_indices, merged_to_donor).
@@ -425,11 +450,13 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
     merged_to_donor = {}
     merged_scaffolds = {}
 
-    info = _build_cluster_info(p1_clusters, node_to_rec, large_thresh)
+    info = _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
+                               cassette_group_data=cassette_group_data)
     pseudo_indices = _parse_pseudo_indices(p1_csv)
 
     donors = [ci for ci in range(len(p1_clusters))
-              if info[ci] is not None and info[ci].scaffolds]
+              if info[ci] is not None and info[ci].scaffolds
+              and info[ci].is_module]
 
     _log(fh, f"[{gene}] PASS2 donors={len(donors)}")
 
@@ -437,12 +464,57 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
         p1_clusters, info, pseudo_indices, p1_kicks,
         node_to_rec, ref_coords, median_ref_length, large_thresh)
 
+    # Seed isoform counters from Pass 1 CSV so that Pass 2
+    # suffixes never collide with existing _N isoform rows
+    # (e.g. from MXE expansion in the first pass).
     donor_iso_count = {}
+    for line in (p1_csv or []):
+        fields = line.split(",")
+        parts = fields[1].split("_", 1)
+        try:
+            base = int(parts[0])
+        except ValueError:
+            continue
+        if len(parts) > 1:
+            try:
+                suffix = int(parts[1])
+            except ValueError:
+                continue
+            if suffix > donor_iso_count.get(base, 0):
+                donor_iso_count[base] = suffix
 
     for cand in candidates:
         rec = cand["rec"]
         eligible_donors = [di for di in donors
                            if di != cand["exclude_donor"]]
+
+        # Tiling-exon candidates must pair with their nearest
+        # same-strand neighbor cluster.  They cannot skip over
+        # intervening clusters to reach a distant donor.
+        if "original_nodes" in cand and cand["source"] == "cluster":
+            cand_ids_set = cand["ids"]
+            cand_strand = rec.strand
+            cand_parents = cand["parents"]
+            nearest_ci = None
+            nearest_dist = float("inf")
+            for ci_other in range(len(p1_clusters)):
+                if ci_other == cand["cluster_idx"]:
+                    continue
+                c_other = info[ci_other]
+                if c_other is None:
+                    continue
+                if not (cand_parents & {m.parent for m in c_other.members}):
+                    continue
+                if not any(m.strand == cand_strand for m in c_other.members):
+                    continue
+                d = get_min_distance(cand_ids_set, c_other.ids)
+                if d < nearest_dist:
+                    nearest_dist = d
+                    nearest_ci = ci_other
+            if nearest_ci is not None and nearest_ci in eligible_donors:
+                eligible_donors = [nearest_ci]
+            else:
+                continue
 
         best_donor, best_scaff_nodes, best_scaff_members, best_cov = (
             _find_best_donor(
@@ -636,7 +708,8 @@ def cluster_ids(
     alt_clusters, alt_csv, merged_indices, merged_to_donor = _pass2(
         p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords_set,
         median_ref_length, max_id_distance, gene, fh,
-        wall_positions=kwargs.get("wall_positions"))
+        wall_positions=kwargs.get("wall_positions"),
+        cassette_group_data=p1_cassette_groups)
 
     # Merge Pass 1 and Pass 2 results.
     if merged_indices:

@@ -662,67 +662,86 @@ def finalize_cluster(
                 _dbg("  terminal groups: %d, internal groups: %d",
                      len(terminal_groups), len(internal_groups))
 
-                # Terminal cassette members are folded into every row
-                # (they don't create a combinatorial problem).
-                terminal_names = []
-                terminal_label = ""
+                # N-terminal groups are excluded from first-pass
+                # expansion; Pass 2 (alt_splice_cluster) handles
+                # them with proper donor/scaffold context.  Fold
+                # N-terminal members back into the shared set.
+                # C-terminal groups are expanded here.
                 for grp, label in terminal_groups:
-                    terminal_label = label
-                    for rec in grp:
-                        terminal_names.append(
-                            rec.header.split("|")[3].removeprefix("NODE_")
-                        )
+                    if label == "N-terminal":
+                        for rec in grp:
+                            n = rec.header.split("|")[3].removeprefix("NODE_")
+                            if n not in shared_names:
+                                shared_names.append(n)
+                            _dbg("  N-terminal member %s folded into shared set", n)
 
-                # Base node set: constitutive + all terminal members.
-                base_names = shared_names + terminal_names
-                _dbg("  base_names (%d): %s", len(base_names), "; ".join(sorted(base_names)))
+                all_expand_groups = []  # list of (names_list, label)
+                for grp, label in terminal_groups:
+                    if label == "N-terminal":
+                        continue
+                    # Sort by genomic position in reading order:
+                    # ascending for plus strand, descending for minus.
+                    is_minus = any(r.strand == "-" for r in grp)
+                    sorted_grp = sorted(
+                        grp,
+                        key=lambda r: (
+                            r.genomic_start
+                            if r.genomic_start is not None
+                            else 0
+                        ),
+                        reverse=is_minus,
+                    )
+                    names = [
+                        r.header.split("|")[3].removeprefix("NODE_")
+                        for r in sorted_grp
+                    ]
+                    all_expand_groups.append((names, label))
 
-                if not internal_groups:
-                    # Only terminal cassettes; emit one row.
-                    iso_nodes = sorted(base_names)
-                    _dbg("  no internal groups -> emit single row with %d nodes", len(iso_nodes))
+                for grp in internal_groups:
+                    is_minus = any(r.strand == "-" for r in grp)
+                    sorted_grp = sorted(
+                        grp,
+                        key=lambda r: (
+                            r.genomic_start
+                            if r.genomic_start is not None
+                            else 0
+                        ),
+                        reverse=is_minus,
+                    )
+                    names = [
+                        r.header.split("|")[3].removeprefix("NODE_")
+                        for r in sorted_grp
+                    ]
+                    all_expand_groups.append((names, "MXE"))
+
+                if not all_expand_groups:
+                    # No groups to expand (shouldn't happen but safe).
                     csv_list.append(
-                        f"{gene},{cluster_index},{len(iso_nodes)},"
+                        f"{gene},{cluster_index},{len(nodes)},"
                         f"{cluster_coverage},"
                         f"{ambiguous_positions},{ambiguous_fraction},"
-                        f"{'; '.join(iso_nodes)},{pseudo_tag},{terminal_label}"
+                        f"{'; '.join(nodes)},{pseudo_tag}"
                     )
                 else:
-                    # For each internal group, pick a representative
-                    # (first variant by genomic position).  This
-                    # representative fills the cassette slot in rows
-                    # that expand a *different* group.
-                    grp_names = []  # list of lists of variant names
-                    grp_reps = []   # one representative name per group
-                    for grp in internal_groups:
-                        sorted_grp = sorted(
-                            grp,
-                            key=lambda r: (
-                                r.genomic_start
-                                if r.genomic_start is not None
-                                else 0
-                            ),
-                        )
-                        names = [
-                            r.header.split("|")[3].removeprefix("NODE_")
-                            for r in sorted_grp
-                        ]
-                        grp_names.append(names)
-                        grp_reps.append(names[0])
+                    grp_names = [g[0] for g in all_expand_groups]
+                    grp_labels = [g[1] for g in all_expand_groups]
+                    grp_reps = [n[0] for n in grp_names]
 
-                    for gi, (names, rep) in enumerate(zip(grp_names, grp_reps)):
-                        _dbg("  internal group %d: %d variants, rep=%s", gi, len(names), rep)
+                    for gi, (names, rep) in enumerate(
+                        zip(grp_names, grp_reps)
+                    ):
+                        _dbg("  expand group %d (%s): %d variants, rep=%s",
+                             gi, grp_labels[gi], len(names), rep)
 
-                    # Emit rows: for each internal group, one row per
-                    # variant.  Every other internal group contributes
-                    # its representative.  Track emitted node-sets to
-                    # avoid duplicate rows (can happen when a variant
-                    # is itself the representative for its group and
-                    # another group also expands to the same combo).
+                    # Emit rows: for each group, one row per
+                    # variant.  Every other group contributes
+                    # its representative.  Track emitted
+                    # node-sets to avoid duplicate rows.
                     iso_counter = 0
                     emitted = set()
-                    for gi, names in enumerate(grp_names):
-                        # Collect representatives from other groups.
+                    for gi, (names, label) in enumerate(
+                        zip(grp_names, grp_labels)
+                    ):
                         other_reps = [
                             grp_reps[j]
                             for j in range(len(grp_names))
@@ -730,7 +749,8 @@ def finalize_cluster(
                         ]
                         for variant_name in names:
                             iso_nodes = sorted(
-                                base_names + other_reps + [variant_name]
+                                shared_names + other_reps
+                                + [variant_name]
                             )
                             row_key = tuple(iso_nodes)
                             if row_key in emitted:
@@ -747,7 +767,8 @@ def finalize_cluster(
                                 f"{cluster_coverage},"
                                 f"{ambiguous_positions},"
                                 f"{ambiguous_fraction},"
-                                f"{'; '.join(iso_nodes)},{pseudo_tag},MXE"
+                                f"{'; '.join(iso_nodes)},"
+                                f"{pseudo_tag},{label}"
                             )
                             iso_counter += 1
                     _dbg("  emitted %d isoform rows", iso_counter)
