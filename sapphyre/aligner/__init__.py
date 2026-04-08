@@ -1,8 +1,7 @@
 import traceback
-from collections import defaultdict
-from multiprocessing import Process, Queue, connection as mp_connection
-from multiprocessing.pool import Pool
-from os import listdir, makedirs, path
+from collections import defaultdict, deque
+from multiprocessing import Pool, Process, Queue, connection as mp_connection
+from os import listdir, makedirs, path, unlink
 import glob
 import re
 from shutil import rmtree
@@ -60,16 +59,48 @@ def _candidate_header_fields(header: str) -> list[str]:
     return fields
 
 
+def _resolve_gz(p: str) -> str:
+    """Return ``p`` or ``p + '.gz'`` if only the gzipped variant exists."""
+    if not path.exists(p) and path.exists(p + ".gz"):
+        return p + ".gz"
+    return p
+
+
+def _parse_frame(hdr_fields: list[str]) -> int:
+    """Return the integer frame from a header field list, defaulting to 1."""
+    if len(hdr_fields) > 4 and hdr_fields[4].lstrip("-").isdigit():
+        return int(hdr_fields[4])
+    return 1
+
+
+def _exon_residue_mapping(exons, drops):
+    """Build the kept-residue list and orig-index→exon-index map for one record.
+
+    ``exons`` is a sequence of ``(start, count)`` tuples spanning original
+    residue indices; ``drops`` is the set of dropped residue indices.
+    Returns ``(kept_orig_indices, orig_to_exon)``.
+    """
+    all_res = {r for s, c in exons for r in range(s, s + c)}
+    kept = sorted(all_res - drops)
+    o2e = {}
+    for ei, (s, c) in enumerate(exons):
+        for r in range(s, s + c):
+            if r not in drops:
+                o2e[r] = ei
+    return kept, o2e
+
+
 def _sort_records_by_input_order(
     records: list[tuple[str, str]],
     input_order: dict[str, int],
 ) -> list[tuple[str, str]]:
     """Return records sorted by original input header order."""
-    indexed_records = list(enumerate(records))
-    indexed_records.sort(
-        key=lambda item: (input_order.get(item[1][0], float("inf")), item[0])
-    )
-    return [record for _, record in indexed_records]
+    return [
+        r for _, r in sorted(
+            enumerate(records),
+            key=lambda item: (input_order.get(item[1][0], float("inf")), item[0]),
+        )
+    ]
 
 
 def _init_pool_worker(aligner_instance):
@@ -182,9 +213,7 @@ class Aligner:
         -------
             Any: Computed result for calculate threads.
         """
-        file_path = self.aa_path.format(gene)
-        if not path.exists(file_path):
-            file_path += ".gz"
+        file_path = _resolve_gz(self.aa_path.format(gene))
 
         try:
             size = path.getsize(file_path)
@@ -271,9 +300,7 @@ class Aligner:
             # boundaries in addition to stop codons.
             cull_nt_seqs = None
             if self.is_genome:
-                nt_cull_src = nt_source_path.format(gene)
-                if not path.exists(nt_cull_src) and path.exists(nt_cull_src + ".gz"):
-                    nt_cull_src += ".gz"
+                nt_cull_src = _resolve_gz(nt_source_path.format(gene))
                 if path.exists(nt_cull_src):
                     cull_nt_seqs = {
                         h: s for h, s in parse_fasta(nt_cull_src)
@@ -301,9 +328,7 @@ class Aligner:
         # Flagged sequences are removed from final_records and added to
         # kicked_headers so they are excluded from AA, NT, and GFF output.
         if self.is_genome:
-            nt_check_path = self.nt_path.format(gene)
-            if not path.exists(nt_check_path) and path.exists(nt_check_path + ".gz"):
-                nt_check_path += ".gz"
+            nt_check_path = _resolve_gz(self.nt_path.format(gene))
             candidate_headers = {
                 header for header, _ in final_records if not header.endswith(".")
             }
@@ -331,9 +356,7 @@ class Aligner:
         if has_non_refrence_entry(final_records):
             write_fasta(aa_output_path.format(gene), final_records, self.compress)
 
-            nt_path = nt_source_path.format(gene)
-            if not path.exists(nt_path) and path.exists(nt_path + ".gz"):
-                nt_path += ".gz"
+            nt_path = _resolve_gz(nt_source_path.format(gene))
             nt_out = nt_output_path.format(gene)
             nt_path_for_codon = nt_path
             kept_headers = {
@@ -367,29 +390,13 @@ class Aligner:
                         exons = exon_split_map[header]
                         drops = nt_cull_map.get(header, set())
 
-                        # Build the set of original residue indices that were
-                        # kept (not dropped) — in order.
-                        orig_res_count = sum(1 for c in aa_seq if c != "-")
-                        # We need the total original residues for this header.
-                        # The exon segments span original residue space; kept
-                        # residues are those in an exon segment and not in drops.
-                        all_exon_residues = set()
-                        for ex_start, ex_count in exons:
-                            all_exon_residues.update(range(ex_start, ex_start + ex_count))
-
-                        # Map each non-gap position in the aligned AA to its
-                        # rank among kept residues, then assign to an exon.
-                        # The kept residues in the aligned AA appear in order of
-                        # their original residue index (minus dropped ones).
-                        # Reconstruct which original index each kept residue had.
-                        kept_orig_indices = sorted(all_exon_residues - drops)
-
-                        # Assign each kept original residue to its exon index.
-                        orig_to_exon = {}
-                        for ei, (ex_start, ex_count) in enumerate(exons):
-                            for r in range(ex_start, ex_start + ex_count):
-                                if r not in drops:
-                                    orig_to_exon[r] = ei
+                        # Map each kept original residue to its exon index, and
+                        # walk the aligned AA assigning each non-gap char to an
+                        # exon. The kept residues in the aligned AA appear in
+                        # order of their original residue index (minus drops).
+                        kept_orig_indices, orig_to_exon = _exon_residue_mapping(
+                            exons, drops
+                        )
 
                         # Walk the aligned AA and assign each non-gap char to an exon.
                         n_exons = len(exons)
@@ -407,8 +414,7 @@ class Aligner:
                         # its columns and gaps everything else.  The full
                         # alignment width is preserved so that all records
                         # remain compatible with the shared reference alignment.
-                        hdr_fields = header.split("|")
-                        frame_val = int(hdr_fields[4]) if len(hdr_fields) > 4 and hdr_fields[4].lstrip("-").isdigit() else 1
+                        frame_val = _parse_frame(header.split("|"))
                         emit_order = list(range(n_exons))
                         if frame_val < 0:
                             emit_order = emit_order[::-1]
@@ -439,12 +445,10 @@ class Aligner:
                                 continue
                             label += 1
                             cols_in_exon = {c for c, _ in exon_aa_chars[ei]}
-                            exon_seq_chars = []
-                            for col, ch in enumerate(aa_seq):
-                                if ch != "-" and col not in cols_in_exon:
-                                    exon_seq_chars.append("-")
-                                else:
-                                    exon_seq_chars.append(ch)
+                            exon_seq_chars = [
+                                "-" if ch != "-" and col not in cols_in_exon else ch
+                                for col, ch in enumerate(aa_seq)
+                            ]
                             if use_split_headers:
                                 exon_header = _make_exon_header(header, label)
                             else:
@@ -466,17 +470,9 @@ class Aligner:
                         # The adjusted NT has already had dropped codons removed.
                         # The remaining codons correspond to kept original residue
                         # indices, in order.
-                        all_exon_residues = set()
-                        for ex_start, ex_count in exons:
-                            all_exon_residues.update(range(ex_start, ex_start + ex_count))
-                        kept_orig_indices = sorted(all_exon_residues - drops)
-
-                        # Assign kept residues to exons.
-                        orig_to_exon = {}
-                        for ei, (ex_start, ex_count) in enumerate(exons):
-                            for r in range(ex_start, ex_start + ex_count):
-                                if r not in drops:
-                                    orig_to_exon[r] = ei
+                        kept_orig_indices, orig_to_exon = _exon_residue_mapping(
+                            exons, drops
+                        )
 
                         # Split NT codons by exon.
                         codons = [nt_seq[i:i + 3] for i in range(0, len(nt_seq), 3)]
@@ -487,8 +483,7 @@ class Aligner:
                                 ei = orig_to_exon.get(orig_r, 0)
                                 exon_codons[ei].append(codons[ci])
 
-                        nt_fields = orig_header.split("|")
-                        nt_frame_val = int(nt_fields[4]) if len(nt_fields) > 4 and nt_fields[4].lstrip("-").isdigit() else 1
+                        nt_frame_val = _parse_frame(orig_header.split("|"))
                         nt_emit_order = list(range(n_exons))
                         if nt_frame_val < 0:
                             nt_emit_order = nt_emit_order[::-1]
@@ -612,8 +607,11 @@ class Aligner:
                     continue
                 gff_culls[(gene_name, node_name, frame)] = None
 
-        if temp_nt:
-            del temp_nt
+        if temp_nt is not None:
+            try:
+                unlink(nt_path_for_codon)
+            except OSError:
+                pass
 
         return True, gff_culls, gff_intron_culls
 
@@ -633,9 +631,7 @@ class Aligner:
             assigned_threads = self.available_processes
 
         candidates = []
-        this_aa_path = self.aa_path.format(gene)
-        if not path.exists(this_aa_path):
-            this_aa_path += ".gz"
+        this_aa_path = _resolve_gz(self.aa_path.format(gene))
 
         original_headers = {}
         target_dict = {}
@@ -652,7 +648,7 @@ class Aligner:
 
             input_index += 1
             candidate_input_order[header] = input_index
-            seqhash = xxh3_64(seq)
+            seqhash = xxh3_64(seq).intdigest()
             if seqhash not in primary:
                 primary[seqhash] = header
             else:
@@ -664,31 +660,26 @@ class Aligner:
             candidates.append((str(sequence_index), seq))
 
         references = []
-        reference_gene_path = self.reference_input.format(gene)
-        if not path.exists(reference_gene_path):
-            reference_gene_path += ".gz"
+        reference_gene_path = _resolve_gz(self.reference_input.format(gene))
 
         ref_paths = []
-        subgroups_merged = False
+        # `self.reference_input` is a template like ".../<dir>/{}.aln.fa", so its
+        # dirname matches `path.dirname(reference_gene_path)` regardless of the
+        # `.gz` suffix that `_resolve_gz` may have appended.
+        ref_dir = path.dirname(self.reference_input)
+        suffix = path.basename(self.reference_input).replace("{}", "")  # e.g. ".aln.fa"
         if path.exists(reference_gene_path):
             ref_paths = [reference_gene_path]
             # Check for iteration subgroup files alongside the base file.
             # Subgroups use an underscore separator (e.g. gene_group1.aln.fa).
-            ref_dir = path.dirname(reference_gene_path)
-            template_base = path.basename(self.reference_input)
-            suffix = template_base.replace("{}", "")  # e.g. ".aln.fa"
             base_variants = {reference_gene_path, reference_gene_path + ".gz",
                              reference_gene_path.removesuffix(".gz")}
             for pattern in [f"*{gene}_*{suffix}", f"*{gene}_*{suffix}.gz"]:
                 for p in sorted(glob.glob(path.join(ref_dir, pattern))):
                     if p not in base_variants:
                         ref_paths.append(p)
-            subgroups_merged = len(ref_paths) > 1
         else:
             # Fallback: no base file at all — search broadly
-            ref_dir = path.dirname(self.reference_input)
-            template_base = path.basename(self.reference_input)
-            suffix = template_base.replace("{}", "")
             for pattern in [f"*{gene}*{suffix}", f"*{gene}*{suffix}.gz"]:
                 ref_paths.extend(sorted(glob.glob(path.join(ref_dir, pattern))))
             if not ref_paths:
@@ -697,18 +688,19 @@ class Aligner:
                     self.verbose,
                     0,
                 )
-            subgroups_merged = len(ref_paths) > 1
+        subgroups_merged = len(ref_paths) > 1
 
         # When subgroup files are merged, all refs must be degapped
         # regardless of reference_align_method since MSA lengths differ.
         force_degap = subgroups_merged
 
-        MAX_REFS_PER_FILE = 100
-        MAX_MERGED_REFS = 300
-        # When merging subgroups, distribute the global cap evenly across files.
-        # Otherwise each file is independently capped.
+        # Single-file genes are intentionally uncapped — only the merged-subgroup
+        # case has both a global cap and a per-file slice of that cap.
+        MAX_MERGED_REFS_TOTAL = 300
         num_files = len(ref_paths) or 1
-        per_file_cap = max(1, MAX_MERGED_REFS // num_files) if subgroups_merged else MAX_REFS_PER_FILE
+        merged_per_file_cap = (
+            max(1, MAX_MERGED_REFS_TOTAL // num_files) if subgroups_merged else None
+        )
 
         seen_headers = set()
         for ref_path in ref_paths:
@@ -742,10 +734,10 @@ class Aligner:
 
                 references.append((target_dict[header], seq))
                 file_count += 1
-                if num_files > 1 and file_count >= per_file_cap:
+                if subgroups_merged and file_count >= merged_per_file_cap:
                     break
 
-            if subgroups_merged and len(references) >= MAX_MERGED_REFS:
+            if subgroups_merged and len(references) >= MAX_MERGED_REFS_TOTAL:
                 break
 
         if self.candidate_align_method == "famsa":
@@ -799,6 +791,11 @@ class Aligner:
             famsa_runner = famsa.FamsaAligner(1)
             reference_alignment = famsa_runner.align(references)
 
+        else:
+            raise ValueError(
+                f"Unknown reference_align_method: {effective_ref_method!r}"
+            )
+
         if self.candidate_align_method == "frags":
             # MAFFT addfrags benefits from threads
             aligned_sequences = addfrags.align(
@@ -823,6 +820,11 @@ class Aligner:
                 reference_alignment,
                 self.tmpdir,
                 target_dict,
+            )
+
+        else:
+            raise ValueError(
+                f"Unknown candidate_align_method: {self.candidate_align_method!r}"
             )
 
         return self.output_sequences(
@@ -950,9 +952,15 @@ def main(args, is_genome, is_second_run):
     genes = [
         gene.split(".")[0]
         for gene in listdir(path.join(input_folder, "aa"))
-        if gene.rsplit(".", 1)[1] in {"fa", "gz", "fq", "fastq", "fasta"}
+        if gene.rsplit(".", 1)[-1] in {"fa", "gz", "fq", "fastq", "fasta"}
     ]
     ran_genes = []
+
+    def _skip_existing(g):
+        return not args.overwrite and (
+            path.exists(aa_result_path.format(g))
+            or path.exists(aa_result_path.format(g) + ".gz")
+        )
 
     if args.processes > 1:
         printv(
@@ -960,30 +968,20 @@ def main(args, is_genome, is_second_run):
             args.verbose,
             2,
         )
-        jobs_to_run = []
-        for gene in genes:
-            if not args.overwrite and (
-                path.exists(aa_result_path.format(gene))
-                or path.exists(aa_result_path.format(gene) + ".gz")
-            ):
-                continue
-            jobs_to_run.append(gene)
+        jobs_to_run = [gene for gene in genes if not _skip_existing(gene)]
         ran_genes = list(jobs_to_run)
-
-        prioritized_jobs = []
 
         mafft_involved = (reference_align_method == "mafft") or (
             candidate_align_method == "frags"
         )
 
-        for gene in jobs_to_run:
-            if mafft_involved:
-                cost = aligner.calculate_threads(gene)
-            else:
-                cost = 1
-            prioritized_jobs.append((gene, cost))
+        prioritized_jobs = [
+            (gene, aligner.calculate_threads(gene) if mafft_involved else 1)
+            for gene in jobs_to_run
+        ]
 
         prioritized_jobs.sort(key=lambda x: x[1], reverse=True)
+        prioritized_jobs = deque(prioritized_jobs)
 
         if not mafft_involved:
             # Fast path: many small genes, fixed 1-thread cost.
@@ -1011,19 +1009,29 @@ def main(args, is_genome, is_second_run):
                         p.join()
                         active_processes.remove((p, p_threads))
                         current_core_usage -= p_threads
-                        cluster_logs.append(results_queue.get())
+                        # The wrapper always enqueues a result on normal exit,
+                        # but a worker killed externally (OOM, SIGKILL) may not.
+                        # Use a timeout so the scheduler can't hang indefinitely.
+                        try:
+                            cluster_logs.append(results_queue.get(timeout=5.0))
+                        except Exception:
+                            printv(
+                                f"Warning: worker for a gene exited without a result (exitcode={p.exitcode}); marking as failed.",
+                                args.verbose,
+                                1,
+                            )
+                            cluster_logs.append(False)
 
                 if prioritized_jobs:
                     next_gene, next_req_threads = prioritized_jobs[0]
 
-                    can_run = False
-                    if current_core_usage == 0:
-                        can_run = True
-                    elif (current_core_usage + next_req_threads) <= available_processes:
-                        can_run = True
+                    can_run = (
+                        current_core_usage == 0
+                        or (current_core_usage + next_req_threads) <= available_processes
+                    )
 
                     if can_run:
-                        prioritized_jobs.pop(0)  # Remove from queue
+                        prioritized_jobs.popleft()  # Remove from queue
                         printv(
                             f"Adding {next_gene} with {next_req_threads} threads to queue.",
                             args.verbose,
@@ -1059,10 +1067,7 @@ def main(args, is_genome, is_second_run):
             aligner.aligner = famsa.FamsaAligner(1)
         cluster_logs = []
         for gene in genes:
-            if not args.overwrite and (
-                path.exists(aa_result_path.format(gene))
-                or path.exists(aa_result_path.format(gene) + ".gz")
-            ):
+            if _skip_existing(gene):
                 continue
             ran_genes.append(gene)
             cluster_logs.append(aligner.align(gene))
@@ -1072,12 +1077,12 @@ def main(args, is_genome, is_second_run):
     success = True
     for result in cluster_logs:
         if isinstance(result, tuple):
-            ok, culls, *rest = result
+            ok, culls, intron_culls = result
             success = success and ok
             if culls:
                 gff_culls.update(culls)
-            if rest and rest[0]:
-                gff_intron_culls.update(rest[0])
+            if intron_culls:
+                gff_intron_culls.update(intron_culls)
         else:
             success = success and bool(result)
 
