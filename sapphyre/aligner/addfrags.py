@@ -18,9 +18,10 @@ def align(
     the aligned sequence.
 
     Args:
-        sequences (list[tuple[str, str]]): A list of tuples containing candidate sequence IDs and sequences to be aligned.
+        msa (list[tuple[str, str]]): Reference multiple sequence alignment, as (header, sequence) tuples.
+        fragments (list[tuple[str, str]]): Candidate fragment sequences to add to the MSA, as (header, sequence) tuples.
         aligner_threads (int): Number of threads to use for alignment.
-        tmpdir (str): Temporary directory to store intermediate files.
+        tmpdir (str): Temporary directory under which a per-call workspace is created.
     Returns:
         list[tuple[str, str]]: A list of tuples containing sequence IDs and aligned sequences.
     """
