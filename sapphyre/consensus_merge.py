@@ -679,6 +679,31 @@ def do_folder(input_folder, args):
                         (row[1], float(row[3]), node_set, pseudo_tag, raw_line)
                     )
 
+    # Load disablement flags from pseudogene_results.csv
+    cluster_disablement_flags = {}
+    if alternative_gene_finding_mode:
+        pseudogene_csv_candidates = [
+            path.join(input_folder, "outlier", "exonfinder", "pseudogene_results.csv"),
+            path.join(input_folder, "outlier", "resolve", "pseudogene_results.csv"),
+            path.join(input_folder, "outlier", "excise", "pseudogene_results.csv"),
+        ]
+        for pseudo_csv_path in pseudogene_csv_candidates:
+            if path.exists(pseudo_csv_path):
+                with open(pseudo_csv_path) as pseudo_fp:
+                    pseudo_reader = csv_reader(pseudo_fp)
+                    pseudo_header = next(pseudo_reader)
+                    try:
+                        flags_col = pseudo_header.index("disablement_flags")
+                        id_col = pseudo_header.index("cluster_id")
+                    except ValueError:
+                        break
+                    for pseudo_row in pseudo_reader:
+                        if len(pseudo_row) > max(flags_col, id_col):
+                            flags = pseudo_row[flags_col].strip()
+                            if flags:
+                                cluster_disablement_flags[pseudo_row[id_col].strip()] = flags
+                break
+
     consensus_merge = ConsensusMerge(
         aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
         is_genome, alternative_gene_finding_mode, args.compress, args.debug,
@@ -768,11 +793,14 @@ def do_folder(input_folder, args):
                 pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
                 feature_type = "pseudogene" if pseudo_tag == "Pseudogenic" else "gene"
 
+                disable_flags = cluster_disablement_flags.get(cluster_name, "")
+                note_attr = f"Note={disable_flags};" if disable_flags else ""
+
                 for node in nodes:
                     gff_parent, gff_start, gff_end, gff_frame = gff_data[node]
                     gff_result[gff_parent].append((
                         gff_start,
-                        f"{gff_parent}\tSapphyre\t{feature_type}\t{gff_start}\t{gff_end}\t.\t{gff_frame}\t.\tID={cluster_name};Name={cluster_name};",
+                        f"{gff_parent}\tSapphyre\t{feature_type}\t{gff_start}\t{gff_end}\t.\t{gff_frame}\t.\tID={cluster_name};Name={cluster_name};{note_attr}",
                     ))
                     this_parent = this_parent or gff_parent
                     lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
