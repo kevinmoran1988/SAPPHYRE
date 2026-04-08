@@ -1,7 +1,6 @@
 import os
 from subprocess import run
 from tempfile import TemporaryDirectory
-from typing import List, Tuple
 
 from ..utils.parsers import write_fasta
 from .cluster_profiles import generate_clusters
@@ -9,22 +8,22 @@ from .common import postprocess_subalignments
 
 
 def align(
-    sequences: List[Tuple[str, str]],
-    reference_alignment: List[Tuple[str, str]],
+    sequences: list[tuple[str, str]],
+    reference_alignment: list[tuple[str, str]],
     aligner_threads: int,
     tmpdir: str,
     target_dict: dict,
-) -> List[Tuple[str, str]]:
+) -> list[tuple[str, str]]:
     """
     Cluster-aligns sequences using Clustal Omega for cluster alignment and profile merging,
     then postprocesses insertions using gap-aware subalignment correction.
 
     Args:
         sequences: Candidate sequences (header, seq)
-        references: Aligned reference sequences (header, seq)
-        gene: Gene name (used for debug file naming)
-        debug: If True, intermediate files are written
+        reference_alignment: Aligned reference sequences (header, seq)
         aligner_threads: Thread count for Clustal Omega
+        tmpdir: Parent temp directory under which a per-call workspace is created
+        target_dict: Header-rewrite map passed through to postprocess_subalignments
 
     Returns:
         Final list of aligned (header, sequence) tuples (refs + candidates)
@@ -45,8 +44,16 @@ def align(
         ref_path = os.path.join(gene_tmpdir, "ref_initial.fa")
         write_fasta(ref_path, reference_alignment)
 
-        # Step 3: Align each cluster and profile-align into reference
-        for idx, cluster_seqs in list(clusters.items()):
+        # Step 3: Align each cluster and profile-align into reference.
+        #
+        # NOTE: ref_path is intentionally NOT updated between iterations.
+        # Each cluster must be profile-aligned against the SAME original
+        # reference so that every part_*.fa shares one coordinate system.
+        # postprocess_subalignments / get_insertions then takes the union
+        # of insertions across all parts and reinserts them into the
+        # original ref. Updating ref_path iteratively would shift the
+        # reference coordinates per cluster and break that union logic.
+        for idx, cluster_seqs in clusters.items():
             cluster_fa = os.path.join(gene_tmpdir, f"cluster_{idx}.fa")
             cluster_aln = os.path.join(gene_tmpdir, f"cluster_{idx}.aln")
             part_output = os.path.join(gene_tmpdir, f"part_{idx}.fa")
