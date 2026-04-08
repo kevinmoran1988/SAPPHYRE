@@ -5,9 +5,11 @@ per-node protein MSA column coverage with genomic coordinates.
 
 Detection features:
   1. Premature stop codons in per-node AA sequences
-  2. Internal deletions (ref-occupied MSA columns between nodes that
-     the cluster doesn't cover, with insufficient genomic space)
-  3. Truncation (csv_coverage: fraction of ref-occupied columns covered)
+  2. Internal deletions (ref-occupied MSA columns between consecutive
+     exons that the cluster doesn't cover, with insufficient genomic space)
+  3. Intron violations (consecutive exons too close genomically for a
+     real intron)
+  4. Truncation (csv_coverage: fraction of ref-occupied columns covered)
 """
 from __future__ import annotations
 
@@ -22,13 +24,19 @@ from ..utils.core import printv
 # Constants
 # ---------------------------------------------------------------------------
 
-MIN_INTRON_NT = 30
+# Minimum genomic gap (bp) between two exons for a real intron to exist.
+# Used by both the deletion and intron-violation detectors.
+MIN_INTRON_BP = 30
 
-# Minimum genomic gap (bp) between two exons on the same scaffold for a
-# real intron to exist.  Mirrors _MIN_INTRON_BP in directional_cluster.py.
-MIN_INTRON_GAP_BP = 15
-
+# Minimum fraction of spanning refs that must occupy a column for it to
+# count as a "ref column".
 REF_COL_THRESHOLD = 0.33
+
+# Composite score weights.
+_W_STOPS = 3.0
+_W_DELETIONS = 2.0
+_W_INTRON = 3.0
+_W_TOTAL = _W_STOPS + _W_DELETIONS + _W_INTRON
 
 
 # ---------------------------------------------------------------------------
@@ -41,7 +49,6 @@ class NodeInfo(NamedTuple):
     start: int
     end: int
     strand: str
-    family: str
     covered_cols: frozenset
     aa_seq: str
 
@@ -80,22 +87,17 @@ class PseudoResult(NamedTuple):
 # I/O helpers
 # ---------------------------------------------------------------------------
 
-def _open_maybe_gz(path):
-    if path.endswith(".gz"):
-        return gzip.open(path, "rt")
-    return open(path, "r")
+def _open_maybe_gz(filepath):
+    if filepath.endswith(".gz"):
+        return gzip.open(filepath, "rt")
+    return open(filepath, "r")
 
 
 def _find_msa_file(aa_dir: str, family: str) -> Optional[str]:
-    candidates = [
-        os.path.join(aa_dir, f"{family}.aa.fa"),
-        os.path.join(aa_dir, f"{family}.aa.fa.gz"),
-        os.path.join(aa_dir, f"{family}.fa"),
-        os.path.join(aa_dir, f"{family}.fa.gz"),
-    ]
-    for path in candidates:
-        if os.path.isfile(path):
-            return path
+    for suffix in (".aa.fa", ".aa.fa.gz", ".fa", ".fa.gz"):
+        candidate = os.path.join(aa_dir, family + suffix)
+        if os.path.isfile(candidate):
+            return candidate
     return None
 
 
@@ -133,9 +135,8 @@ def parse_gff_nodes(gff_path: str) -> Dict[str, Tuple[str, int, int, str, str]]:
                     attrs[key] = val
 
             name = attrs.get("Name", "")
-            family = attrs.get("Parent", "")
             if name:
-                nodes[name] = (scaffold, start, end, strand, family)
+                nodes[name] = (scaffold, start, end, strand, attrs.get("Parent", ""))
     return nodes
 
 
@@ -143,17 +144,12 @@ def parse_clusters(csv_path: str) -> Dict[str, ClusterInfo]:
     """Parse pre-merge cluster CSV. Returns {cluster_id: ClusterInfo}."""
     clusters = {}
     with open(csv_path) as f:
-        reader = csv.DictReader(f)
-        for row in reader:
+        for row in csv.DictReader(f):
             gene = row["gene"]
             family = gene.replace(".aa.fa", "")
             idx = row["cluster_index"]
-            cid = f"{family}_clus_{idx}"
 
-            raw_nodes = row["nodes_in_cluster"]
-            node_names = [n.strip() for n in raw_nodes.split("; ") if n.strip()]
-
-            clusters[cid] = ClusterInfo(
+            clusters[f"{family}_clus_{idx}"] = ClusterInfo(
                 gene=gene,
                 family=family,
                 cluster_idx=idx,
@@ -161,7 +157,7 @@ def parse_clusters(csv_path: str) -> Dict[str, ClusterInfo]:
                 csv_coverage=float(row["cluster_coverage"]),
                 total_nodes=int(row["total_nodes_in_cluster"]),
                 isoform_type=(row.get("isoform_type") or "").strip(),
-                node_names=node_names,
+                node_names=[n.strip() for n in row["nodes_in_cluster"].split("; ") if n.strip()],
             )
     return clusters
 
@@ -171,14 +167,14 @@ def parse_msa_nodes(fasta_path: str) -> Tuple[Dict[str, Tuple[str, frozenset, st
 
     Returns:
         node_seqs: {node_name: (header, covered_columns_frozenset, ungapped_aa)}
-        ref_columns: set of MSA columns where >= 33% of spanning refs have content
+        ref_columns: set of MSA columns where >= REF_COL_THRESHOLD of spanning refs
+                     have content
     """
     seqs = {}
     current = None
-    chunks = []
+    chunks: list[str] = []
     with _open_maybe_gz(fasta_path) as f:
-        for raw_line in f:
-            line = raw_line if isinstance(raw_line, str) else raw_line.decode("utf-8", errors="replace")
+        for line in f:
             line = line.rstrip("\n\r")
             if line.startswith(">"):
                 if current is not None:
@@ -194,45 +190,36 @@ def parse_msa_nodes(fasta_path: str) -> Tuple[Dict[str, Tuple[str, frozenset, st
         return {}, set()
 
     aln_len = len(next(iter(seqs.values())))
-
-    ref_seqs = []
+    col_occupied = [0] * aln_len
+    col_spanning = [0] * aln_len
     node_seqs = {}
 
     for header, seq in seqs.items():
         if header.endswith("."):
-            ref_seqs.append(seq)
+            # Reference sequence: track column occupancy.
+            first = last = None
+            for i, c in enumerate(seq):
+                if c != "-":
+                    if first is None:
+                        first = i
+                    last = i
+            if first is None:
+                continue
+            for i in range(first, last + 1):
+                col_spanning[i] += 1
+                if seq[i] != "-":
+                    col_occupied[i] += 1
         else:
             parts = header.split("|")
             if len(parts) >= 4:
-                raw_node = parts[3].strip()
-                node_name = raw_node.replace("NODE_", "")
+                node_name = parts[3].strip().replace("NODE_", "")
                 covered = frozenset(i for i, c in enumerate(seq) if c != "-")
-                ungapped_aa = seq.replace("-", "")
-                node_seqs[node_name] = (header, covered, ungapped_aa)
+                node_seqs[node_name] = (header, covered, seq.replace("-", ""))
 
-    # Build ref columns with occupancy threshold
-    col_occupied = [0] * aln_len
-    col_spanning = [0] * aln_len
-
-    for seq in ref_seqs:
-        first = last = None
-        for i, c in enumerate(seq):
-            if c != "-":
-                if first is None:
-                    first = i
-                last = i
-        if first is None:
-            continue
-        for i in range(first, last + 1):
-            col_spanning[i] += 1
-            if seq[i] != "-":
-                col_occupied[i] += 1
-
-    ref_columns = set()
-    for i in range(aln_len):
-        if col_spanning[i] > 0:
-            if col_occupied[i] / col_spanning[i] >= REF_COL_THRESHOLD:
-                ref_columns.add(i)
+    ref_columns = {
+        i for i in range(aln_len)
+        if col_spanning[i] > 0 and col_occupied[i] / col_spanning[i] >= REF_COL_THRESHOLD
+    }
 
     return node_seqs, ref_columns
 
@@ -240,6 +227,13 @@ def parse_msa_nodes(fasta_path: str) -> Tuple[Dict[str, Tuple[str, frozenset, st
 # ---------------------------------------------------------------------------
 # Core analysis
 # ---------------------------------------------------------------------------
+
+def _genomic_gap(na: NodeInfo, nb: NodeInfo) -> int:
+    """Signed genomic gap between two consecutive nodes in transcript order."""
+    if na.strand == "+":
+        return nb.start - na.end - 1
+    return na.start - nb.end - 1
+
 
 def analyze_cluster(
     cluster_id: str,
@@ -251,80 +245,62 @@ def analyze_cluster(
     if not node_infos:
         return _empty_result(cluster_id, cluster_info)
 
-    strand = node_infos[0].strand
     scaffold = node_infos[0].scaffold
 
-    # Sort nodes in transcript direction
-    if strand == "-":
-        nodes = sorted(node_infos, key=lambda n: n.start, reverse=True)
-    else:
-        nodes = sorted(node_infos, key=lambda n: n.start)
+    # Sort nodes in transcript direction.
+    nodes = sorted(
+        node_infos,
+        key=lambda n: n.start,
+        reverse=(node_infos[0].strand == "-"),
+    )
 
-    # --- Count stops from existing AA sequences ---
-    total_stops = 0
-    for node in nodes:
-        if node.aa_seq:
-            total_stops += node.aa_seq.count("*")
+    # --- Premature stop codons ---
+    total_stops = sum(n.aa_seq.count("*") for n in nodes if n.aa_seq)
 
-    # --- Deletion detection using per-node MSA columns ---
+    # --- Missing internal ref columns ---
     missing_internal = 0
-    deletions = 0
-
     if ref_columns:
-        all_covered = set()
-        for node in nodes:
-            all_covered |= set(node.covered_cols)
-
+        all_covered = frozenset().union(*(n.covered_cols for n in nodes))
         if all_covered:
-            first_col = min(all_covered)
-            last_col = max(all_covered)
-            for col in range(first_col, last_col + 1):
-                if col not in all_covered and col in ref_columns:
-                    missing_internal += 1
+            internal_range = range(min(all_covered), max(all_covered) + 1)
+            missing_internal = len(ref_columns.intersection(internal_range) - all_covered)
 
-        for idx in range(len(nodes) - 1):
-            na = nodes[idx]
-            nb = nodes[idx + 1]
-
-            if na.covered_cols and nb.covered_cols:
-                col_end_a = max(na.covered_cols)
-                col_start_b = min(nb.covered_cols)
-
-                expected_cols = sum(
-                    1 for col in range(col_end_a + 1, col_start_b)
-                    if col in ref_columns
-                )
-
-                if expected_cols <= 0:
-                    continue
-
-                if strand == "+":
-                    genomic_gap = nb.start - na.end - 1
-                else:
-                    genomic_gap = na.start - nb.end - 1
-
-                if genomic_gap < 0:
-                    continue
-
-                expected_coding_nt = expected_cols * 3
-                if genomic_gap < expected_coding_nt and genomic_gap < MIN_INTRON_NT:
-                    deletions += 1
-
-    # --- Intron-gap violations ---
-    # All-pairs: if two nodes on the same scaffold have less than
-    # MIN_INTRON_GAP_BP genomic space between them, there is no room
-    # for a real intron (frameshift / pseudogenic disruption).
+    # --- Consecutive-pair checks: deletions and intron violations ---
+    #
+    # Single loop over adjacent node pairs replaces the former separate
+    # passes (consecutive-only deletion + all-pairs intron violation).
+    # All-pairs was unnecessary because non-adjacent exons on the same
+    # scaffold cannot have a sub-threshold gap without overlapping.
+    deletions = 0
     intron_violations = 0
-    for i, na in enumerate(nodes):
-        for nb in nodes[i + 1:]:
-            if na.scaffold != nb.scaffold:
-                continue
-            if na.start <= nb.start:
-                gap = nb.start - na.end
-            else:
-                gap = na.start - nb.end
-            if gap < MIN_INTRON_GAP_BP:
-                intron_violations += 1
+
+    for i in range(len(nodes) - 1):
+        na, nb = nodes[i], nodes[i + 1]
+
+        if na.scaffold != nb.scaffold:
+            continue
+
+        gap = _genomic_gap(na, nb)
+
+        # Intron violation: exons too close for a real intron.
+        if 0 <= gap < MIN_INTRON_BP:
+            intron_violations += 1
+
+        # Deletion: ref-occupied MSA columns between exons that the
+        # cluster doesn't cover, and insufficient genomic space.
+        if gap < 0 or not na.covered_cols or not nb.covered_cols:
+            continue
+
+        col_end_a = max(na.covered_cols)
+        col_start_b = min(nb.covered_cols)
+        expected_cols = sum(
+            1 for col in range(col_end_a + 1, col_start_b)
+            if col in ref_columns
+        )
+        if expected_cols > 0:
+            expected_nt = expected_cols * 3
+            if gap < expected_nt and gap < MIN_INTRON_BP:
+                deletions += 1
 
     # --- Genomic span ---
     gff_start = min(n.start for n in nodes)
@@ -335,20 +311,10 @@ def analyze_cluster(
     del_score = min(1.0, deletions * 0.4)
     intron_score = min(1.0, intron_violations * 0.5)
 
-    weights = {
-        "stops": 3.0,
-        "deletions": 2.0,
-        "intron_violations": 3.0,
-    }
-
-    total_weight = sum(weights.values())
-    raw = (
-        weights["stops"] * stop_score
-        + weights["deletions"] * del_score
-        + weights["intron_violations"] * intron_score
+    pseudo_score = min(
+        1.0,
+        (_W_STOPS * stop_score + _W_DELETIONS * del_score + _W_INTRON * intron_score) / _W_TOTAL,
     )
-
-    pseudo_score = min(1.0, raw / total_weight)
 
     return PseudoResult(
         cluster_id=cluster_id,
@@ -429,45 +395,36 @@ def run(
         printv("Pseudogene detect: missing GFF or CSV, skipping.", verbose)
         return True
 
-    # --- Parse GFF ---
     gff_nodes = parse_gff_nodes(gff_path)
     printv(f"  {len(gff_nodes)} exon nodes from GFF.", verbose)
 
-    # --- Parse clusters ---
     clusters = parse_clusters(csv_path)
     printv(f"  {len(clusters)} clusters from CSV.", verbose)
 
-    # --- Discover families ---
+    # Load MSA data per family.
     csv_families = {cinfo.family for cinfo in clusters.values()}
-
-    # --- Load MSA files ---
     all_node_seqs: Dict[str, Dict[str, Tuple[str, frozenset, str]]] = {}
     all_ref_columns: Dict[str, Set[int]] = {}
 
     for family in sorted(csv_families):
         msa_path = _find_msa_file(aa_dir, family)
-        if msa_path is None:
-            continue
-        node_seqs, ref_cols = parse_msa_nodes(msa_path)
-        all_node_seqs[family] = node_seqs
-        all_ref_columns[family] = ref_cols
+        if msa_path is not None:
+            node_seqs, ref_cols = parse_msa_nodes(msa_path)
+            all_node_seqs[family] = node_seqs
+            all_ref_columns[family] = ref_cols
 
-    # --- Analyze each cluster ---
+    # Analyze each cluster.
     results: List[PseudoResult] = []
-    analyzed = 0
 
     for cid, cinfo in sorted(clusters.items()):
-        node_infos = []
         family_node_seqs = all_node_seqs.get(cinfo.family, {})
+        node_infos = []
 
         for node_name in cinfo.node_names:
             if node_name not in gff_nodes:
                 continue
-            scaffold, start, end, strand, family = gff_nodes[node_name]
-
+            scaffold, start, end, strand, _family = gff_nodes[node_name]
             msa_entry = family_node_seqs.get(node_name)
-            covered_cols = msa_entry[1] if msa_entry else frozenset()
-            aa_seq = msa_entry[2] if msa_entry else ""
 
             node_infos.append(NodeInfo(
                 name=node_name,
@@ -475,25 +432,21 @@ def run(
                 start=start,
                 end=end,
                 strand=strand,
-                family=family,
-                covered_cols=covered_cols,
-                aa_seq=aa_seq,
+                covered_cols=msa_entry[1] if msa_entry else frozenset(),
+                aa_seq=msa_entry[2] if msa_entry else "",
             ))
 
         if not node_infos:
             continue
 
-        ref_cols = all_ref_columns.get(cinfo.family, set())
-        result = analyze_cluster(
-            cid, cinfo, node_infos, ref_cols,
-        )
-        results.append(result)
-        analyzed += 1
+        results.append(analyze_cluster(
+            cid, cinfo, node_infos, all_ref_columns.get(cinfo.family, set()),
+        ))
 
-    # --- Build set of pseudogenic cluster IDs ---
+    # Build set of pseudogenic cluster IDs.
     pseudo_cids = {r.cluster_id for r in results if r.pseudo_score > 0}
 
-    # --- Write results CSV ---
+    # Write results CSV.
     results.sort(key=lambda r: r.pseudo_score, reverse=True)
 
     fields = [
@@ -518,7 +471,7 @@ def run(
                 r.nodes_in_cluster, _disablement_flags(r),
             ])
 
-    # --- Update the cluster CSV in-place ---
+    # Update the cluster CSV in-place.
     tagged_count = 0
     rows_out = []
     with open(csv_path, newline="") as fin:
@@ -527,10 +480,8 @@ def run(
         if "pseudogenic" not in fieldnames:
             fieldnames.append("pseudogenic")
         for row in reader:
-            gene = row["gene"]
-            family = gene.replace(".aa.fa", "")
-            idx = row["cluster_index"]
-            cid = f"{family}_clus_{idx}"
+            family = row["gene"].replace(".aa.fa", "")
+            cid = f"{family}_clus_{row['cluster_index']}"
             if cid in pseudo_cids:
                 row["pseudogenic"] = "Pseudogenic"
                 tagged_count += 1
@@ -546,7 +497,7 @@ def run(
     with_intron = sum(1 for r in results if r.intron_violations > 0)
 
     printv(
-        f"Pseudogene detect: {analyzed} clusters analyzed, "
+        f"Pseudogene detect: {len(results)} clusters analyzed, "
         f"{tagged_count} tagged pseudogenic "
         f"(stops={with_stops}, deletions={with_del}, "
         f"intron_violations={with_intron}). "
