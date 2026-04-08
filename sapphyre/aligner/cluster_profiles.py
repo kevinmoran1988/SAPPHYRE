@@ -4,9 +4,12 @@ from subprocess import Popen, TimeoutExpired
 from time import time
 from math import ceil
 
-from psutil import Process
+from psutil import NoSuchProcess, Process
 from ..utils.parsers import write_fasta
 from sapphyre_tools import sigclust  # or wherever sigclust is defined
+
+# Kmer length passed to sigclust for signature-based subclustering.
+SIGCLUST_KMER_LENGTH = 8
 
 
 def _run_diamond_with_zombie_detect(terminal_args: list[str]) -> int:
@@ -18,17 +21,26 @@ def _run_diamond_with_zombie_detect(terminal_args: list[str]) -> int:
     """
     DIAMOND_WAIT = 10
     with Popen(terminal_args) as diamond_run:
-        diamond_process = Process(diamond_run.pid)
+        try:
+            diamond_process = Process(diamond_run.pid)
+            # Prime cpu_percent so the next read is measured over a real interval.
+            diamond_process.cpu_percent(interval=None)
+        except NoSuchProcess:
+            # DIAMOND already exited; just reap and return its code.
+            diamond_run.wait()
+            return diamond_run.returncode
         first_zero_time = None
-        # Prime cpu_percent so the next read is measured over a real interval.
-        diamond_process.cpu_percent(interval=None)
         while True:
             try:
                 # Block for DIAMOND_WAIT seconds instead of tight polling.
                 diamond_run.wait(timeout=DIAMOND_WAIT)
                 break
             except TimeoutExpired:
-                cpu_percent = diamond_process.cpu_percent(interval=None)
+                try:
+                    cpu_percent = diamond_process.cpu_percent(interval=None)
+                except NoSuchProcess:
+                    # Process exited between polls; loop back to wait().
+                    continue
                 if cpu_percent == 0.0:
                     if first_zero_time is None:
                         first_zero_time = time()
@@ -90,15 +102,12 @@ def _split_large_clusters(
     output_clusters = []
 
     for group in clusters:
-        if not group:
-            continue
-
         if len(group) > subcluster_threshold:
             clusters_to_create = ceil(len(group) / target_subcluster_size)
             records = [(header, sequence_data[header]) for header in group]
-            subclustered = sigclust(records, 8, clusters_to_create)
+            subclustered = sigclust(records, SIGCLUST_KMER_LENGTH, clusters_to_create)
             output_clusters.extend(subclustered)
-        else:
+        elif group:
             output_clusters.append(group)
 
     return output_clusters
@@ -130,8 +139,9 @@ def generate_clusters(
     Returns:
         dict[int, list[tuple[str, str]]]: Dictionary where keys are cluster IDs and values are lists of tuples containing sequence headers and sequences.
     """
+    # For very small inputs, skip DIAMOND (its startup overhead dwarfs any
+    # clustering benefit) and return each sequence as its own singleton cluster.
     if len(sequences) <= 5:
-        # Return each seq as a cluster
         return {i: [rec] for i, rec in enumerate(sequences)}
     # Convert input list to a lookup dict for fast access
     sequence_dict = dict(sequences)
@@ -178,9 +188,7 @@ def generate_clusters(
     )
 
     # Convert header groups into (header, seq) format
-    final_clusters = {
+    return {
         i: [(header, sequence_dict[header]) for header in group]
         for i, group in enumerate(cluster_header_lists)
     }
-
-    return final_clusters
