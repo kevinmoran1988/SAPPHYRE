@@ -82,11 +82,18 @@ def _load_aa_records(aa_file: str) -> tuple[list[AARecord], list[AARecord], list
 
 
 def _parse_aligned_result(aligned_result: str) -> list[tuple[str, str]]:
-    """Parse pn2codon's two-line FASTA-style output into header/sequence records."""
+    """Parse pn2codon's two-line FASTA-style output into header/sequence records.
+
+    pn2codon emits strictly two lines per record (header, then sequence), always
+    terminated by a trailing newline, so splitlines() yields an even number of
+    lines. Any translation error raises ValueError mid-stream, so partial output
+    is never returned. Headers are written without a leading '>' — the lstrip
+    here is a defensive no-op in case that changes upstream.
+    """
     aligned_lines = aligned_result.splitlines()
     return [
         (aligned_lines[i].lstrip(">"), aligned_lines[i + 1])
-        for i in range(0, len(aligned_lines) - 1, 2)
+        for i in range(0, len(aligned_lines), 2)
     ]
 
 
@@ -115,7 +122,6 @@ def _read_and_convert_fasta_files(
         return None, []
 
     result: Pn2CodonInput = {}
-    index = -1
     for header, aa_seq in aa_final:
         if header not in nt_records:
             printv(
@@ -129,10 +135,8 @@ def _read_and_convert_fasta_files(
             printv(f"SEQUENCE MISSING: {header!r}", verbose, 0)
             return None, []
 
-        if header not in result:
-            index += 1
         nt_header, nt_seq = nt_records[header]
-        result[header] = ((header, aa_seq), (index, nt_header, nt_seq))
+        result[header] = ((header, aa_seq), (len(result), nt_header, nt_seq))
 
     return result, aa_order
 
@@ -142,11 +146,12 @@ def align_nt(
     nt_file: str,
     out_file: str,
     specified_dna_table: int,
-    verbose: bool,
+    verbose: int,
     compress: bool,
 ) -> bool:
     """Run pn2codon on a single gene and write aligned NT output."""
 
+    # Strip all extensions (e.g. "gene.aa.fa" -> "gene") for user-facing logs.
     gene = path.basename(aa_file).split(".")[0]
     printv(f"Doing: {gene}", verbose, 2)
 
@@ -169,6 +174,8 @@ def align_nt(
 
     printv(f"{gene}: AA/NT pairs={len(seqs)} order={len(order)}", verbose, 3)
 
+    # pn2codon ignores this argument (parameter name is `_file_steem`), but we
+    # still strip extensions for consistency with `gene` above.
     outfile_stem = path.basename(out_file).split(".")[0]
     try:
         aligned_result = pn2codon(
