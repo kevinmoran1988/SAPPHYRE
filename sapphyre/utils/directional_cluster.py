@@ -169,6 +169,28 @@ def _is_cassette_of_any(rec, cluster_members, median_ref_length=None):
             continue
         # Must be similar size to be cassette exons.
         if min(len_r, len_m) / max(len_r, len_m) < 0.75:
+            # Strict size match failed.  Try containment fallback:
+            # a truncated cassette exon's columns will be a near-
+            # complete subset of its full-length sibling.  Gate on
+            # upstream (N-terminal-side) cluster content to prevent
+            # alternative first exons from exploiting this path.
+            ov = len(rec.seq_data_coords & member.seq_data_coords)
+            if len_r > 0 and (ov / len_r) >= _MIN_CASSETTE_OVERLAP:
+                # Partner must also be sub-gene sized.
+                if median_ref_length is not None and len_m >= median_ref_length * 0.40:
+                    continue
+                cand_min = min(rec.seq_data_coords)
+                has_upstream = any(
+                    m.seq_data_coords and max(m.seq_data_coords) < cand_min
+                    for m in cluster_members
+                )
+                if has_upstream:
+                    m_name = member.header.split("|")[3].removeprefix("NODE_")
+                    _dbg("  _is_cassette_of_any(%s): CONTAINMENT match with "
+                         "%s (ov/cand=%.3f, size_ratio=%.3f) -> True",
+                         node_name, m_name, ov / len_r,
+                         min(len_r, len_m) / max(len_r, len_m))
+                    return True
             continue
         # The partner must also be sub-gene sized.
         if median_ref_length is not None and len_m >= median_ref_length * 0.40:
@@ -222,6 +244,22 @@ def _find_cassette_groups(cluster_members, median_ref_length=None):
             # speedbump logic in cluster_ids instead.
             size_ratio = min(len_i, len_j) / max(len_i, len_j)
             if size_ratio < 0.75:
+                # Containment fallback: a truncated cassette exon's
+                # columns are a near-complete subset of its sibling.
+                # Gate on upstream cluster content to block N-terminal
+                # first exons.
+                ov = len(r_i.seq_data_coords & r_j.seq_data_coords)
+                smaller_rec = r_i if len_i <= len_j else r_j
+                len_smaller = min(len_i, len_j)
+                if len_smaller > 0 and (ov / len_smaller) >= _MIN_CASSETTE_OVERLAP:
+                    cand_min = min(smaller_rec.seq_data_coords)
+                    has_upstream = any(
+                        m.seq_data_coords and max(m.seq_data_coords) < cand_min
+                        for m in cluster_members
+                    )
+                    if has_upstream:
+                        partners[r_i.node].add(r_j.node)
+                        partners[r_j.node].add(r_i.node)
                 continue
             ov = len(r_i.seq_data_coords & r_j.seq_data_coords)
             smaller = min(len_i, len_j)
