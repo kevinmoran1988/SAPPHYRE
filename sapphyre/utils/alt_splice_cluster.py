@@ -330,11 +330,15 @@ def _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
         scaffolds = []
         if len(members) > 1:
             for m in members:
-                if m is largest:
+                if m is largest and is_module:
                     continue
                 # Cassette exon variants are mutually exclusive
                 # alternatives, not scaffolds.
                 if m.node in cassette_in_cluster:
+                    continue
+                if m is largest:
+                    # Non-module largest: always a scaffold.
+                    scaffolds.append(m)
                     continue
                 ov = len(m.seq_data_coords & largest.seq_data_coords)
                 if ov / max(1, len(m.seq_data_coords)) < 0.70:
@@ -342,8 +346,7 @@ def _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
 
             if not is_module and not scaffolds:
                 scaffolds = [m for m in members
-                             if m is not largest
-                             and m.node not in cassette_in_cluster]
+                             if m.node not in cassette_in_cluster]
 
         info.append(ClusterInfo(members, all_ids, all_coords,
                                 largest, scaffolds, is_module))
@@ -455,8 +458,7 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
     pseudo_indices = _parse_pseudo_indices(p1_csv)
 
     donors = [ci for ci in range(len(p1_clusters))
-              if info[ci] is not None and info[ci].scaffolds
-              and info[ci].is_module]
+              if info[ci] is not None and info[ci].scaffolds]
 
     _log(fh, f"[{gene}] PASS2 donors={len(donors)}")
 
