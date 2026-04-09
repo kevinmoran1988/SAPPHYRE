@@ -294,18 +294,29 @@ def _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
                         cassette_group_data=None):
     """Build a list of ClusterInfo for each Pass 1 cluster."""
     # Build a lookup of cassette node names per cluster node-set so
-    # that cassette members (mutually exclusive exon variants) are
-    # excluded from scaffolds.  They are alternatives, not tiling
-    # pieces, and including them as scaffolds causes the resolve loop
-    # to pit them against the candidate's own exons.
-    cassette_nodes_by_cluster = {}
+    # that non-representative cassette members are excluded from
+    # scaffolds.  They are alternatives, not tiling pieces.  The
+    # representative (the member that survived eviction and appears
+    # in the base isoform row) IS kept as a scaffold so that
+    # N-terminal isoforms inherit the base row's cassette choice.
+    cassette_exclude_by_cluster = {}
     if cassette_group_data:
         for cluster_node_set, groups in cassette_group_data:
-            cn = set()
+            exclude = set()
             for group_names in groups:
-                cn.update(group_names)
+                # The representative is the group member that is in
+                # the post-eviction cluster node set.
+                rep = None
+                for gn in group_names:
+                    if gn in cluster_node_set:
+                        rep = gn
+                        break
+                # Exclude all non-representative members.
+                for gn in group_names:
+                    if gn != rep:
+                        exclude.add(gn)
             key = frozenset(cluster_node_set)
-            cassette_nodes_by_cluster[key] = cn
+            cassette_exclude_by_cluster[key] = exclude
 
     info = []
     for nodes, id_range, cov in p1_clusters:
@@ -323,8 +334,8 @@ def _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
         largest = max(members, key=lambda m: len(m.seq_data_coords))
         is_module = len(largest.seq_data_coords) >= large_thresh
 
-        # Cassette members for this cluster (if any).
-        cassette_in_cluster = cassette_nodes_by_cluster.get(
+        # Non-rep cassette members for this cluster (if any).
+        cassette_in_cluster = cassette_exclude_by_cluster.get(
             frozenset(nodes), set())
 
         scaffolds = []
