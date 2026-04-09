@@ -1,4 +1,5 @@
 import traceback
+import time
 from collections import defaultdict
 from itertools import combinations
 from multiprocessing import Pool
@@ -314,13 +315,16 @@ def log_resolved_consensus(
     ]
 
     alignment_len = len(aa_nodes[0].sequence) if aa_nodes else 0
+    _t_cluster_gene = time.perf_counter()
     clusters, _, cluster_csv_data, cassette_group_data = cluster_gene(
         gene.removesuffix(".gz"), candidates, node_to_gff_data, reference_cluster_data,
         median(ref_lens), alignment_len, output_csv=True,
     )
+    _dt_cluster_gene = time.perf_counter() - _t_cluster_gene
     cluster_sets = [i[0] for i in clusters] if clusters else []
 
-    _dbg("[%s] cluster_gene returned %d clusters", gene, len(cluster_sets))
+    _dbg("[%s] cluster_gene took %.4fs (%d candidates -> %d clusters)",
+         gene, _dt_cluster_gene, len(candidates), len(cluster_sets))
     for ci, cs in enumerate(cluster_sets):
         node_names = sorted(n.removeprefix("NODE_") for n in cs)
         _dbg("  cluster %d: %d nodes: %s", ci, len(cs), "; ".join(node_names))
@@ -328,20 +332,32 @@ def log_resolved_consensus(
     for node in aa_nodes:
         node.start, node.end = find_index_pair(node.sequence, "-")
 
+    # Pre-build lookup: cluster node name -> node object.
+    # cluster_set keys are header.split("|")[3] (e.g. "NODE_12345").
+    _node_by_cluster_name = {}
+    for node in aa_nodes:
+        _node_by_cluster_name[node.header.split("|")[3]] = node
+
     # Iteratively find and resolve ambiguous regions
     has_region = True
     had_region = False
     recursion_max = 5 * len(cluster_sets)
     last_region = {}
     consensus_seq = ""
+    _resolve_iter = 0
+    _t_resolve_loop_start = time.perf_counter()
     while has_region:
         has_region = False
+        _resolve_iter += 1
+        _t_iter_start = time.perf_counter()
 
         for cluster_i, cluster_set in enumerate(cluster_sets):
+            # O(cluster_size) lookup instead of O(all_nodes) scan.
             aa_subset = [
-                node for node in aa_nodes
-                if node.header not in kicked_headers
-                and node.header.split("|")[3] in cluster_set
+                _node_by_cluster_name[name]
+                for name in cluster_set
+                if name in _node_by_cluster_name
+                and _node_by_cluster_name[name].header not in kicked_headers
             ]
 
             sequences = [node.nt_sequence for node in aa_subset]
@@ -492,6 +508,12 @@ def log_resolved_consensus(
                     log_output.append("\n")
         if recursion_max <= 0:
             break
+        _dbg("[%s] resolve iteration %d took %.4fs",
+             gene, _resolve_iter, time.perf_counter() - _t_iter_start)
+
+    _t_resolve_total = time.perf_counter() - _t_resolve_loop_start
+    _dbg("[%s] resolve loop total: %.4fs (%d iterations, %d clusters)",
+         gene, _t_resolve_total, _resolve_iter, len(cluster_sets))
 
     # ---- Cassette trim propagation ----
     # The resolve loop only processes nodes in cluster_sets (post-eviction).
