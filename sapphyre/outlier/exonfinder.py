@@ -72,7 +72,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     printv(f"Running exon_dp...", args.verbose)
     start = time()
     rust_output = exon_dp(folder, sub_dir)
-    print(f"Rust took {time()-start}")
+    print(f"Rust took {time()-start:.2f}s")
 
     gff_nodes: Dict[str, Tuple[str, int, int, str]] = {
         name: (e["scaffold"], e["start"], e["end"], e["strand"])
@@ -93,8 +93,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         gene_name = genes[gi] if gi < len(genes) else "?"
         gaps = result["gaps"]
         hits = result["hits"]
-        if hits:
-            printv(f"  {gene_name}: {hits} exon(s) recovered from {gaps} gap(s)", args.verbose)
         all_log.extend(result["log"])
         all_gff_lines.extend(result["gff_lines"])
         for rec in result["recovered"]:
@@ -147,7 +145,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             continue
 
         recovered = gene_to_recovered[gene_key]
-        printv(f"  Realigning {aa_file} with {len(recovered)} new seq(s)...", args.verbose)
 
         try:
             existing = list(parse_fasta(src_aa))
@@ -268,11 +265,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             if rec[1] not in kicked_headers:
                 filtered_gff.append(gff_line)
                 filtered_recovered.append(rec)
-        printv(
-            f"  Column cull removed {len(all_recovered) - len(filtered_recovered)} "
-            f"recovered sequence(s) (too short after culling).",
-            args.verbose,
-        )
         all_gff_lines = filtered_gff
         all_recovered = filtered_recovered
 
