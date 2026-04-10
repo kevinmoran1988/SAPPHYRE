@@ -241,6 +241,41 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         if not scaff_mems:
             continue
 
+        # Protein-model progression guard: adding a scaffold must not
+        # require backtracking on the MSA.  A scaffold downstream of
+        # the candidate in transcription order (lower gpos on minus
+        # strand, higher on plus) must have its columns above the
+        # candidate's column range; a scaffold upstream must have its
+        # columns below.  A small tolerance (10% of the scaffold's
+        # columns) is allowed for splice-junction boundary overlap.
+        cand_min_col = min(cand_coords)
+        cand_max_col = max(cand_coords)
+        _progr_kept = []
+        for s in scaff_mems:
+            if not s.seq_data_coords or s.genomic_start is None:
+                _progr_kept.append(s)
+                continue
+            if module_strand == "-":
+                downstream = s.genomic_start < cand_gpos
+            else:
+                downstream = s.genomic_start > cand_gpos
+            if downstream:
+                # Scaffold is later in transcription: its columns
+                # should sit above the candidate's column range.
+                violating = sum(1 for c in s.seq_data_coords
+                                if c <= cand_max_col)
+            else:
+                # Scaffold is earlier in transcription: its columns
+                # should sit below the candidate's column range.
+                violating = sum(1 for c in s.seq_data_coords
+                                if c >= cand_min_col)
+            if violating / len(s.seq_data_coords) >= 0.10:
+                continue
+            _progr_kept.append(s)
+        scaff_mems = _progr_kept
+        if not scaff_mems:
+            continue
+
         scaff_coords = set().union(*(s.seq_data_coords for s in scaff_mems))
 
         # Genomic direction: scaffolds must be in the correct reading

@@ -505,6 +505,19 @@ def finalize_cluster(
         # same parent/strand. These are pseudogenic echoes (e.g. from
         # local duplications) that could not be detected during the
         # forward pass because the larger member had not yet arrived.
+        #
+        # IMPORTANT: Members that belong to the same pre-eviction
+        # cassette group are protected. Cassette exons overlap almost
+        # perfectly in MSA column space by definition, so they would
+        # otherwise be mis-evicted as pseudogenic subsets of each other.
+        cassette_protected = set()  # frozenset pairs of node names
+        if pre_cassette_groups:
+            for grp in pre_cassette_groups:
+                grp_nodes = frozenset(
+                    r.header.split("|")[3] for r in grp
+                )
+                cassette_protected.add(grp_nodes)
+
         evict = set()
         sub_threshold = 0.90  # fraction of columns that must overlap
         for i, rec_a in enumerate(current_cluster):
@@ -531,6 +544,19 @@ def finalize_cluster(
                 if rec_a.genomic_start is None or rec_b.genomic_start is None:
                     continue
                 if abs(rec_a.genomic_start - rec_b.genomic_start) < _MIN_INTRON_BP:
+                    continue
+                # Skip if both belong to the same cassette group.
+                node_a = rec_a.header.split("|")[3]
+                node_b = rec_b.header.split("|")[3]
+                in_same_cassette = any(
+                    node_a in grp_nodes and node_b in grp_nodes
+                    for grp_nodes in cassette_protected
+                )
+                if in_same_cassette:
+                    a_name = node_a.removeprefix("NODE_")
+                    b_name = node_b.removeprefix("NODE_")
+                    _dbg("  SKIP eviction of %s vs %s -- same cassette group",
+                         a_name, b_name)
                     continue
                 # Check column subset.
                 shared = len(rec_a.seq_data_coords & rec_b.seq_data_coords)
