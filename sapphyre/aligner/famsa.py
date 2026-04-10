@@ -8,9 +8,6 @@ class FamsaAligner:
         Args:
         ----
             threads (int): Number of worker threads/processes to use.
-        Returns:
-        -------
-            None: None.
         """
         self.aligner = Aligner(threads=threads)
 
@@ -18,22 +15,26 @@ class FamsaAligner:
         self,
         sequences: list[tuple[str, str]],
     ) -> list[tuple[str, str]]:
-        """Aligns sequences using the FAMSA algorithm.
-        This function takes a list of sequences and performs
-        multiple sequence alignment using the FAMSA algorithm. The aligned sequences
-        are returned as a list of tuples, where each tuple contains the sequence ID and
-        the aligned sequence.
+        """Align sequences using the FAMSA algorithm.
+
+        Input gaps are stripped before alignment. If fewer than two
+        sequences are provided, the gap-stripped input is returned
+        unchanged since there is nothing to align.
 
         Args:
-            sequences (list[tuple[str, str]]): A list of tuples containing candidate sequence IDs and sequences to be aligned.
-            aligner_threads (int): Number of threads to use for alignment.
+            sequences (list[tuple[str, str]]): A list of (header, sequence) tuples to be aligned.
 
         Returns:
-            list[tuple[str, str]]: A list of tuples containing sequence IDs and aligned sequences.
+            list[tuple[str, str]]: A list of (header, aligned_sequence) tuples.
         """
-        # TODO: Add debug logging for the alignment process with raw file output and printv
-        # Combine sequences and references, removing gaps from the reference sequences
+        # Strip gaps from all input sequences before handing them to FAMSA.
         raw_seqs = [(header, seq.replace("-", "")) for header, seq in sequences]
+
+        # FAMSA needs at least two sequences to produce an alignment; for
+        # zero/one inputs there's nothing to align, so just return the
+        # gap-stripped sequences directly.
+        if len(raw_seqs) < 2:
+            return raw_seqs
 
         # Create FAMSA sequences
         famsa_sequences = [
