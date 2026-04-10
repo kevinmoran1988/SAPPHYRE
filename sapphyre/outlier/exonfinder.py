@@ -322,7 +322,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     inserted = True
                     break
             if not inserted:
-                node_tokens.append(dp_node)
+                continue
         return node_tokens
 
     csv_out = path.join(output_folder, "exonfinder_clusters.csv")
