@@ -17,7 +17,21 @@ from ..utils.common import get_orthoset
 from wrap_rocks import RocksDB
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import printv, get_temp_dir
-from ..utils.diamond_utils import *
+from ..utils.diamond_utils import (
+    ConvertArgs,
+    ConvertReturn,
+    Hit,
+    InternalArgs,
+    MultiArgs,
+    ReporterHit,
+    empty_file,
+    get_head_to_seq,
+    get_valid_variants,
+    internal_filter,
+    multi_filter,
+    parse_csv,
+    top_reference_realign,
+)
 
 
 class ProcessingArgs(Struct, frozen=True):
@@ -51,14 +65,15 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
     target_to_taxon = pargs.target_to_taxon
     gene_taxons = pargs.gene_taxons
 
-    # Grab groups of data based on base header
-    for _, header_df in df.groupby("header"):
+    # Grab groups of data based on base header. sort=False since the
+    # chunking logic already hands us rows contiguously grouped by header,
+    # so pandas re-sorting them is pure overhead.
+    for _, header_df in df.groupby("header", sort=False):
         frame_to_hits = defaultdict(list)
         target_to_hits = defaultdict(list)
-        pool_scores = {}
+        pool_scores = defaultdict(float)
 
         hits = []
-        uid_template = "{}{}{}"
         has_gene_key = False
         for i, row in enumerate(header_df.values):
             # These values are referenced multiple times
@@ -68,6 +83,10 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
             frame = row[2]
             qstart = row[5]
             qend = row[6]
+            # Current Diamond outfmt produces 10 columns (incl. scovhsp at
+            # index 9), plus ref_taxa merged as column 10 → 11 total.
+            # Legacy cached TSVs may lack scovhsp, giving only 10 columns
+            # with ref_taxa at index 9 instead.
             if len(row) < 11:
                 ref_taxa = row[9]
                 match = None
@@ -87,7 +106,18 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
             else:
                 target = key
 
-            gene, ref, _ = target_to_taxon[key]
+            try:
+                gene, ref, _ = target_to_taxon[key]
+            except KeyError:
+                print(
+                    f"Diamond hit references unknown target {key!r} (header {row[0]!r}). "
+                    f"This usually means the cached Diamond output at 'diamond/<sensitivity>.tsv[.gz]' "
+                    f"is stale relative to the current orthoset. Delete the cached file and rerun, "
+                    f"or regenerate the orthoset with Makeref --diamond."
+                )
+                raise RuntimeError(
+                    f"Diamond hit references unknown target {key!r}"
+                ) from None
 
             if ref_taxa not in gene_taxons[gene]:
                 continue
@@ -103,16 +133,13 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
                 sstart,
                 send,
                 gene,
-                uid_template.format(row[0], target, qstart),
+                f"{row[0]}{target}{qstart}",
                 ref,
                 match,
             )
 
             # Used to calculate the sum of each targets' individual scores
-            if target not in pool_scores:
-                pool_scores[target] = this_hit.score
-            else:
-                pool_scores[target] += this_hit.score
+            pool_scores[target] += this_hit.score
 
             # Add the hit to a dict based on target
             target_to_hits[target].append(len(hits))
@@ -188,25 +215,24 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
     return this_log, multi_kicks, output
 
 
-def count_taxa(df, gfm, genome_score_filter, evalue_thresh):
-    # Initialize structures
-    """Count taxa.
+def count_taxa(df, gfm, genome_score_filter, evalue_thresh, verbose=0):
+    """Count unique (header, ref_taxa) pairs after applying score/evalue filters.
 
-    Args:
-    ----
-        df (Any): Value for df.
-        gfm (Any): Value for gfm.
-        genome_score_filter (Any): Value for genome score filter.
-        evalue_thresh (Any): Value for evalue thresh.
+    Filters the DataFrame according to the gene-finding-mode:
+      - "normal": keep hits where score > genome_score_filter
+      - "map"/"mapmulti": keep hits where evalue <= evalue_thresh
+      - other: no filter
+
     Returns:
-    -------
-        Any: Computed result for count taxa.
+        list[tuple[str, int]]: (taxon, count) pairs in descending frequency order,
+            as produced by Counter.most_common().
     """
+    # Initialize structures
     combined_count = Counter()
 
     # Average length abs(qend - qstart)
     average_length = (df["qend"] - df["qstart"]).abs().mean()
-    print("Average length: ", average_length)
+    printv(f"Average length: {average_length}", verbose, 1)
 
     # Apply score filters
     if gfm != "normal":
@@ -217,7 +243,7 @@ def count_taxa(df, gfm, genome_score_filter, evalue_thresh):
     else:
         filtered_df = df[df["score"] > genome_score_filter]
 
-    print("Hits after filter:", len(filtered_df))
+    printv(f"Hits after filter: {len(filtered_df)}", verbose, 1)
 
     # 2. Drop duplicates to keep only unique (header, ref_taxa) pairs
     unique_pairs = filtered_df[["header", "ref_taxa"]].drop_duplicates()
@@ -281,7 +307,7 @@ def main(args: Namespace) -> bool:
     THREAD_CAP = 32
     # Amount of overshoot in estimating end
     OVERSHOOT_AMOUNT = 1.5
-    # Minimum headers to try to estimate thread distrubution
+    # Minimum headers to try to estimate thread distribution
     MINIMUM_HEADERS = 32000
     # Minimum amount of hits to delegate to a process
     MINIMUM_CHUNKSIZE = 5000
@@ -313,6 +339,7 @@ def main(args: Namespace) -> bool:
     printv("Grabbing necessary directories.", args.verbose)
     num_threads = args.processes
     post_threads = args.processes if args.processes < THREAD_CAP else THREAD_CAP
+    pool = None
     if post_threads > 1:
         pool = Pool(post_threads)
     orthoset_db_path = path.join(orthoset_path, "rocksdb")
@@ -363,7 +390,7 @@ def main(args: Namespace) -> bool:
         )
         raise FileNotFoundError(nt_db_path)
 
-        # make dirs
+    # make dirs
     diamond_path = path.join(input_path, "diamond")
     if args.overwrite and path.exists(diamond_path):
         rmtree(diamond_path)
@@ -421,7 +448,7 @@ def main(args: Namespace) -> bool:
         raise ValueError(
             msg,
         )
-    out_path = path.join(diamond_path, f"{sensitivity}")
+    out_path = path.join(diamond_path, sensitivity)
     extension_found = False
     for extension in [".tsv.gz", ".tsv.tar.gz", ".tsv"]:
         possible = out_path + extension
@@ -448,18 +475,16 @@ def main(args: Namespace) -> bool:
             if args.verbose > 1:
                 print(e)
 
-    if df is None or stat(out_path).st_size == 0:
+    if df is None:
         with (
-            TemporaryDirectory(dir=get_temp_dir()) as dir,
+            TemporaryDirectory(dir=get_temp_dir()) as tmpdir,
             NamedTemporaryFile(
-                dir=dir,
+                dir=tmpdir,
             ) as input_file,
         ):
             for i in recipe:
                 input_file.write(nt_db.get_bytes(f"ntbatch:{i}"))
             input_file.flush()
-
-            quiet = "--quiet" if args.verbose == 0 else ""
 
             if not extension_found:
                 out_path += ".tsv"
@@ -467,11 +492,6 @@ def main(args: Namespace) -> bool:
             time_keeper.lap()  # Reset timer
             if sensitivity in {"more", "very", "mid", "ultra"}:
                 sensitivity += "-sensitive"
-
-            if args.gene_finding_mode != "normal":
-                top_arg = " "
-            else:
-                top_arg = f" --top {top_amount} "
 
             cmd = [
                 "diamond",
@@ -508,17 +528,13 @@ def main(args: Namespace) -> bool:
                 "-p",
                 str(num_threads),
             ]
-            if quiet.strip():
-                cmd.append(quiet.strip())
-            if top_arg.strip():
-                cmd.extend(top_arg.split())
+            if args.verbose == 0:
+                cmd.append("--quiet")
+            if args.gene_finding_mode == "normal":
+                cmd.extend(["--top", str(top_amount)])
             subprocess.run(cmd, check=True)
-            if not path.exists(path.join(out_path)) and path.exists(
-                path.join(out_path + ".gz")
-            ):
+            if not path.exists(out_path) and path.exists(out_path + ".gz"):
                 out_path += ".gz"
-
-            input_file.seek(0)
 
         printv(
             f"Diamond completed successfully. Took: {time_keeper.lap():.2f}s. Elapsed time {time_keeper.differential():.2f}s. Reading file to memory",
@@ -559,12 +575,14 @@ def main(args: Namespace) -> bool:
     df = df.merge(target_taxon_df, left_on="target", right_index=True, how="left")
 
     # Total Hits
-    print("Total hits: ", len(df))
+    printv(f"Total hits: {len(df)}", args.verbose, 1)
     # Average score
-    print("Average score: ", df["score"].mean())
+    printv(f"Average score: {df['score'].mean()}", args.verbose, 1)
     # Average evalue
-    print("Average evalue: ", df["evalue"].mean())
-    most_common = count_taxa(df, gfm, genome_score_filter, precise_hit_threshold)
+    printv(f"Average evalue: {df['evalue'].mean()}", args.verbose, 1)
+    most_common = count_taxa(
+        df, gfm, genome_score_filter, precise_hit_threshold, args.verbose
+    )
 
     with open(path.join(input_path, "diamond_top_ref.csv"), "w") as fp:
         fp.write("Global count\n")
@@ -701,45 +719,30 @@ def main(args: Namespace) -> bool:
             chunks = post_threads
 
         arguments = []
-        if len(headers) < MINIMUM_HEADERS:
-            estimated_end = ceil(len(df) / chunks)
-            indices = []
-            for x, i in enumerate(range(0, len(headers), per_thread), 1):
-                start_index = 0 if x == 1 else end_index + 1
+        # Large header sets get a safety multiplier on the estimated chunk end
+        # to absorb uneven distributions; small sets stay tight.
+        overshoot = 1.0 if len(headers) < MINIMUM_HEADERS else OVERSHOOT_AMOUNT
+        estimated_end = ceil((len(df) / chunks) * overshoot)
 
-                if x != chunks:
-                    last_header = headers[i + per_thread - 1]
-                    end_index = _find_header_end_index(
-                        df,
-                        start_index,
-                        last_header,
-                        start_index + estimated_end - 1,
-                    )
+        indices = []
+        end_index = 0  # Defensive init so the x>1 branch can never see an unbound name
+        for x, i in enumerate(range(0, len(headers), per_thread), 1):
+            start_index = 0 if x == 1 else end_index + 1
 
-                else:
-                    end_index = len(df) - 1
+            if x != chunks:
+                # Clamp to avoid IndexError if chunks/per_thread ever
+                # desync from the actual loop count in a future refactor.
+                last_header = headers[min(i + per_thread - 1, len(headers) - 1)]
+                end_index = _find_header_end_index(
+                    df,
+                    start_index,
+                    last_header,
+                    start_index + estimated_end - 1,
+                )
+            else:
+                end_index = len(df) - 1
 
-                indices.append((start_index, end_index))
-        else:
-            estimated_end = ceil((len(df) / chunks) * OVERSHOOT_AMOUNT)
-
-            indices = []
-            for x, i in enumerate(range(0, len(headers), per_thread), 1):
-                start_index = 0 if x == 1 else end_index + 1
-
-                if x != chunks:
-                    last_header = headers[i + per_thread - 1]
-                    end_index = _find_header_end_index(
-                        df,
-                        start_index,
-                        last_header,
-                        start_index + estimated_end - 1,
-                    )
-
-                else:
-                    end_index = len(df) - 1
-
-                indices.append((start_index, end_index))
+            indices.append((start_index, end_index))
 
         arguments = (
             ProcessingArgs(
@@ -854,12 +857,17 @@ def main(args: Namespace) -> bool:
         head_to_seq = get_head_to_seq(nt_db, recipe, nodes_present)
 
         arguments = []
+        # Convert the Decimal threshold to float once here so convert_and_cull's
+        # hot-loop comparison is float-vs-float (hit.evalue is a pandas float).
+        # Decimal<->float comparisons go through float conversion per element,
+        # which is correct but ~10-100x slower than a native float compare.
+        hit_evalue_cutoff = float(precise_hit_threshold)
         for gene, hits in output:
             arguments.append(
                 ConvertArgs(
                     hits,
                     gene,
-                    precise_hit_threshold,
+                    hit_evalue_cutoff,
                     gfm,
                 ),
             )
@@ -905,7 +913,7 @@ def main(args: Namespace) -> bool:
         db.put_bytes("getall:gene_counts", json_encoder.encode(gene_to_hit_count))
         if post_threads > 1:
             pool.close()
-            pool.terminate()
+            pool.join()
 
         if args.debug and global_log:
             log_dir = path.join(input_path, "logs")
@@ -954,9 +962,9 @@ def main(args: Namespace) -> bool:
                 )
                 batches.append(str(len(batches)))
 
-            nt_db.put(f"getall:filtered_batches", ",".join(batches))
+            nt_db.put("getall:filtered_batches", ",".join(batches))
         else:
-            nt_db.put(f"getall:filtered_batches", "0")
+            nt_db.put("getall:filtered_batches", "0")
             nt_db.put_bytes("getall:nodetoseq:0", json_encoder.encode(head_to_seq))
 
         del head_to_seq
