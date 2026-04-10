@@ -819,7 +819,6 @@ class Aligner:
                 candidates,
                 reference_alignment,
                 self.tmpdir,
-                target_dict,
             )
 
         else:

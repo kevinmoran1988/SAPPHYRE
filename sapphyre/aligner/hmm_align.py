@@ -3,34 +3,21 @@ from tempfile import NamedTemporaryFile
 from ..utils.parsers import parse_fasta, write_fasta
 
 
-def clean_sequences(recs):
-    """Clean sequences by removing any existing alignment and forcing uppercase.
-
-    Args:
-    ----
-        recs (list): List of tuples containing header and sequence to clean.
-    Returns:
-    -------
-        Generator: Generator yielding cleaned `(header, sequence)` tuples.
-    """
-    for header, sequence in recs:
-        yield header, sequence.replace(".", "-").upper()
-
-
 def align(
     sequences: list[tuple[str, str]],
     reference_sequences: list[tuple[str, str]],
     tmpdir: str,
-    target_dict: dict,
 ):
     """Align sequences.
+
+    Header remapping (normalized -> original) is handled uniformly in
+    output_sequences after alignment, so no target_dict is needed here.
 
     Args:
     ----
         sequences (list[tuple[str, str]]): Sequence records to process.
         reference_sequences (list[tuple[str, str]]): Reference sequence records.
         tmpdir (str): Temporary directory used to create intermediate alignment files.
-        target_dict (dict): Mapping of normalized headers to original headers.
     Returns:
     -------
         Generator: Generator yielding aligned `(header, sequence)` tuples.
@@ -67,4 +54,6 @@ def align(
             check=True,
         )
         recs = list(parse_fasta(temp_result.name, True))
-    return clean_sequences(recs)
+    # Normalize hmmalign output: convert insertion dots to gap dashes and
+    # force uppercase so downstream consumers see a single canonical form.
+    return ((header, seq.replace(".", "-").upper()) for header, seq in recs)

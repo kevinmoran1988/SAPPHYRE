@@ -164,8 +164,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         for _gene, exon_header, aa_seq, nt_seq, _region, _score, _ckey, _na, _nb in recovered:
             cands_aa.append((exon_header, aa_seq))
 
-        target_dict = {}
-        aligned = list(hmm_align.align(cands_aa, refs_aa, tmpdir, target_dict))
+        aligned = list(hmm_align.align(cands_aa, refs_aa, tmpdir))
 
         nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
         src_nt = path.join(input_nt_path, nt_file)
