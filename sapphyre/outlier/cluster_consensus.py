@@ -110,7 +110,7 @@ def _load_resolve_clusters(resolve_csv_path):
         reader = csv_reader(fp)
         next(reader)  # skip header
         for row in reader:
-            gene_file = row[0]
+            gene_file = row[0].split(".")[0]
             cluster_index = row[1]
             coverage = float(row[3])
             node_set = {n.strip() for n in row[6].split("; ") if n.strip()}
@@ -393,7 +393,7 @@ def do_folder(args, folder, from_folder):
             aa_gene_output_path, nt_gene_output_path,
             args.compress, args.verbose,
             args.cluster_overlap_requirement,
-            all_clusters.get(gene, all_clusters.get(gene + ".gz", [])),
+            all_clusters.get(gene.split(".")[0], []),
         )
         for gene in genes
     ]
