@@ -58,6 +58,10 @@ MIN_AA = 15
 DEFAULT_ALLOWED_ADJACENCY = 3
 DEFAULT_MAXIMUM_OVERLAP = 0.5
 
+# Isoform handling defaults
+ISOFORM_IDENTITY_THRESHOLD = 0.95
+ISOFORM_CONTAINMENT_FRACTION = 0.80
+
 SQLITE_EXTENSIONS = {"sql", "sqlite", "sqlite3", "db", "db3", "s3db", "sl3"}
 FASTA_SUFFIXES = {".fa", ".fasta", ".fa.gz", ".fasta.gz"}
 
@@ -484,7 +488,12 @@ def filter_deviation(
     cutoff_floor: float = 0.03,
     min_aa: int = 0,
 ) -> tuple[list[AlignedRecord], list[AlignedRecord]]:
-    """Iteratively remove outlier sequences by BLOSUM62 distance from median."""
+    """Iteratively remove outlier sequences by BLOSUM62 distance from median.
+
+    Pairwise distances are computed once and cached.  When a record is
+    removed, its entries are purged from the cache and per-record medians
+    are recomputed from the surviving pairs -- no new distance calls.
+    """
     failed: list[AlignedRecord] = []
     too_short: list[AlignedRecord] = []
 
@@ -493,27 +502,41 @@ def filter_deviation(
         if not records:
             return too_short, failed
 
+    # --- Build pairwise distance cache (one-time O(n^2) pass) ---
+    # dist_cache[(ha, hb)] = distance  (symmetric: store both directions)
+    # per_record[ha] = [list of distances to all overlapping partners]
+    dist_cache: dict[tuple[str, str], float] = {}
+    per_record: dict[str, list[float]] = defaultdict(list)
+
+    for i, rec1 in enumerate(records):
+        for j in range(i + 1, len(records)):
+            rec2 = records[j]
+            # Overlap check
+            ov_start = max(rec1.start, rec2.start)
+            ov_end = min(rec1.end, rec2.end)
+            if ov_end <= ov_start:
+                continue
+            dist = blosum62_distance(
+                rec1.seq[ov_start:ov_end],
+                rec2.seq[ov_start:ov_end],
+            )
+            ha, hb = rec1.header, rec2.header
+            dist_cache[(ha, hb)] = dist
+            dist_cache[(hb, ha)] = dist
+            per_record[ha].append(dist)
+            per_record[hb].append(dist)
+
+    # --- Iterative outlier removal using cached distances ---
+    alive = {r.header for r in records}
+    record_map = {r.header: r for r in records}
+
     has_changed = True
     while has_changed and repeats > 0:
         repeats -= 1
         has_changed = False
 
-        for i, rec1 in enumerate(records):
-            overlapping = [
-                rec2
-                for j, rec2 in enumerate(records)
-                if j != i and min(rec1.end, rec2.end) > max(rec1.start, rec2.start)
-            ]
-            rec1.distances = [
-                blosum62_distance(
-                    rec1.seq[max(rec1.start, r.start) : min(rec1.end, r.end)],
-                    r.seq[max(rec1.start, r.start) : min(rec1.end, r.end)],
-                )
-                for r in overlapping
-            ]
-
         all_medians = [
-            median(r.distances) for r in records if r.distances
+            median(per_record[h]) for h in alive if per_record[h]
         ]
         if not all_medians:
             break
@@ -521,21 +544,38 @@ def filter_deviation(
         q3, med, q1 = np.percentile(all_medians, [75, 50, 25])
         cutoff = max(med + iqr_coefficient * (q3 - q1), cutoff_floor)
 
-        for i, record in enumerate(records):
-            if not record.distances:
+        to_remove: list[str] = []
+        for h in list(alive):
+            record = record_map[h]
+            dists = per_record[h]
+            if not dists:
                 too_short.append(record)
-                records[i] = None
+                to_remove.append(h)
                 continue
-            avg = np.median(record.distances)
+            avg = np.median(dists)
             record.mean = avg
             record.all_mean = cutoff
             record.distances = []
             if avg > cutoff:
                 failed.append(record)
-                records[i] = None
+                to_remove.append(h)
                 has_changed = True
 
-        records = [r for r in records if r is not None]
+        # Purge removed records from cache and per-record lists
+        if to_remove:
+            removed_set = set(to_remove)
+            alive -= removed_set
+
+            # Rebuild per_record for surviving records by removing
+            # distances that involved any kicked record
+            for h in alive:
+                per_record[h] = [
+                    dist_cache[(h, partner)]
+                    for partner in alive
+                    if partner != h and (h, partner) in dist_cache
+                ]
+
+    records = [record_map[h] for h in alive]
 
     if min_aa:
         records.extend(too_short)
@@ -583,8 +623,45 @@ def severe_violation(
 
 
 # ---------------------------------------------------------------------------
-# Splice / overlap merging
+# Splice / overlap merging (isoform-aware)
 # ---------------------------------------------------------------------------
+
+
+def _ungapped_len(seq: str, start: int, end: int) -> int:
+    """Count non-gap characters in seq[start:end]."""
+    return sum(1 for c in seq[start:end] if c != "-")
+
+
+def _overlap_identity(seq_a: str, seq_b: str, start: int, end: int) -> float:
+    """Fraction of identical non-gap residues in the overlap window.
+
+    Positions where both sequences have a residue (not '-') are compared.
+    Returns 1.0 if there are no comparable positions.
+    """
+    match = 0
+    total = 0
+    for i in range(start, end):
+        a, b = seq_a[i], seq_b[i]
+        if a == "-" or b == "-":
+            continue
+        total += 1
+        if a == b:
+            match += 1
+    return match / total if total else 1.0
+
+
+def _is_contained(
+    short_rec, long_rec, containment_fraction: float,
+) -> bool:
+    """True if short_rec's non-gap span is mostly contained within long_rec's."""
+    ov_start = max(short_rec.start, long_rec.start)
+    ov_end = min(short_rec.end, long_rec.end)
+    if ov_end <= ov_start:
+        return False
+    short_span = short_rec.end - short_rec.start
+    if short_span == 0:
+        return True
+    return (ov_end - ov_start) / short_span >= containment_fraction
 
 
 def calculate_splice(kmer_a, kmer_b, overlap_start, candidate_consensus):
@@ -607,18 +684,64 @@ def splice_overlap(
     candidate_consensus: dict,
     allowed_adjacency: int,
     maximum_overlap: float,
+    identity_threshold: float = ISOFORM_IDENTITY_THRESHOLD,
+    containment_fraction: float = ISOFORM_CONTAINMENT_FRACTION,
 ) -> tuple[list[AlignedRecord], dict[str, str], list[str]]:
-    """Merge overlapping same-component records at the best splice point."""
+    """Isoform-aware merge of same-component records.
+
+    Two-pass approach:
+      Pass 1 -- Redundant isoform collapse: if one record is a high-identity
+                subset of another (contained in alignment space, >=threshold
+                identity), drop the shorter one.
+      Pass 2 -- Fragment merging with identity gate: tiling/adjacent fragments
+                are spliced together only if their overlap region is highly
+                similar.  Divergent overlaps are left as separate records
+                (genuine variants).
+    """
     logs: list[str] = []
     merged_out: set[str] = set()
+    dropped_out: set[str] = set()
     has_merge: dict[str, str] = {}
 
     component_dict: dict[str, list] = defaultdict(list)
     for rec in records:
         component_dict[rec.header.split(":")[0]].append(rec)
 
-    for comp_records in component_dict.values():
+    for component, comp_records in component_dict.items():
+        if len(comp_records) < 2:
+            continue
+
         comp_records.sort(key=lambda x: x.start)
+
+        # --- Pass 1: drop redundant isoforms ---
+        for ra, rb in combinations(comp_records, 2):
+            if ra.header in dropped_out or rb.header in dropped_out:
+                continue
+
+            len_a = _ungapped_len(ra.seq, ra.start, ra.end)
+            len_b = _ungapped_len(rb.seq, rb.start, rb.end)
+            short, long = (ra, rb) if len_a <= len_b else (rb, ra)
+
+            if not _is_contained(short, long, containment_fraction):
+                continue
+
+            ov_start = max(short.start, long.start)
+            ov_end = min(short.end, long.end)
+            if ov_end <= ov_start:
+                continue
+
+            ident = _overlap_identity(short.seq, long.seq, ov_start, ov_end)
+            if ident >= identity_threshold:
+                dropped_out.add(short.header)
+                logs.append(
+                    f"Dropped redundant isoform {short.gene}|{short.header} "
+                    f"(contained in {long.header}, {ident:.1%} identity)\n"
+                )
+
+        # Rebuild working list for this component
+        comp_records = [r for r in comp_records if r.header not in dropped_out]
+
+        # --- Pass 2: merge tiling fragments (with identity gate) ---
         merge_occurred = True
         while merge_occurred:
             merge_occurred = False
@@ -633,17 +756,31 @@ def splice_overlap(
                     continue
 
                 amount = overlap[1] - overlap[0]
-                pct = amount / min(rb.end - rb.start, ra.end - ra.start)
+                shorter_span = min(rb.end - rb.start, ra.end - ra.start)
+                if shorter_span == 0:
+                    continue
+                pct = amount / shorter_span
                 if pct > maximum_overlap:
                     continue
 
                 if amount > 0:
+                    # Check identity before merging
+                    ident = _overlap_identity(
+                        ra.seq, rb.seq, overlap[0], overlap[1],
+                    )
+                    if ident < identity_threshold:
+                        logs.append(
+                            f"Kept as variants: {ra.gene}|{ra.header} and "
+                            f"{rb.header} ({ident:.1%} identity in overlap)\n"
+                        )
+                        continue
+
                     ka = ra.seq[overlap[0] : overlap[1]]
                     kb = rb.seq[overlap[0] : overlap[1]]
                     if constrained_distance(ka, kb) == 0:
                         continue
                     splice_idx = calculate_splice(
-                        ka, kb, overlap[0], candidate_consensus
+                        ka, kb, overlap[0], candidate_consensus,
                     )
                 else:
                     splice_idx = ra.end
@@ -659,7 +796,8 @@ def splice_overlap(
                     )
                     break
 
-    records = [r for r in records if r.header not in merged_out]
+    removed = merged_out | dropped_out
+    records = [r for r in records if r.header not in removed]
     for rec in records:
         if "&&" in rec.header:
             has_merge[rec.raw_header] = rec.header
@@ -854,7 +992,8 @@ def aln_function(
     aligned_result = [
         (header_map[h[:127]], s.upper()) for h, s in parsed
     ]
-    write_fasta(aln_file, aligned_result, args.compress)
+    if existing_aln is None:
+        write_fasta(aln_file, aligned_result, args.compress)
 
     aligned_result = [
         AlignedRecord(h.split(" ")[0], s, args.gene) for h, s in aligned_result
