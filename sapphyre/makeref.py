@@ -61,6 +61,7 @@ DEFAULT_MAXIMUM_OVERLAP = 0.5
 # Isoform handling defaults
 ISOFORM_IDENTITY_THRESHOLD = 0.95
 ISOFORM_CONTAINMENT_FRACTION = 0.80
+MULTICOPY_OVERLAP_THRESHOLD = 0.80  # min reciprocal overlap to consider copies "same region"
 
 SQLITE_EXTENSIONS = {"sql", "sqlite", "sqlite3", "db", "db3", "s3db", "sl3"}
 FASTA_SUFFIXES = {".fa", ".fasta", ".fa.gz", ".fasta.gz"}
@@ -686,17 +687,20 @@ def splice_overlap(
     maximum_overlap: float,
     identity_threshold: float = ISOFORM_IDENTITY_THRESHOLD,
     containment_fraction: float = ISOFORM_CONTAINMENT_FRACTION,
+    multicopy_overlap: float = MULTICOPY_OVERLAP_THRESHOLD,
 ) -> tuple[list[AlignedRecord], dict[str, str], list[str]]:
     """Isoform-aware merge of same-component records.
 
-    Two-pass approach:
-      Pass 1 -- Redundant isoform collapse: if one record is a high-identity
+    Three-pass approach:
+      Pass 1 -- Fragment merging with identity gate: tiling/adjacent fragments
+                are spliced together only if their overlap region is highly
+                similar.  Divergent overlaps are left as separate records.
+      Pass 2 -- Redundant isoform collapse: if one record is a high-identity
                 subset of another (contained in alignment space, >=threshold
                 identity), drop the shorter one.
-      Pass 2 -- Fragment merging with identity gate: tiling/adjacent fragments
-                are spliced together only if their overlap region is highly
-                similar.  Divergent overlaps are left as separate records
-                (genuine variants).
+      Pass 3 -- Multi-copy collapse: for same-component records that heavily
+                overlap each other in alignment space, keep only the most
+                representative copy (lowest median pairwise distance).
     """
     logs: list[str] = []
     merged_out: set[str] = set()
@@ -713,35 +717,7 @@ def splice_overlap(
 
         comp_records.sort(key=lambda x: x.start)
 
-        # --- Pass 1: drop redundant isoforms ---
-        for ra, rb in combinations(comp_records, 2):
-            if ra.header in dropped_out or rb.header in dropped_out:
-                continue
-
-            len_a = _ungapped_len(ra.seq, ra.start, ra.end)
-            len_b = _ungapped_len(rb.seq, rb.start, rb.end)
-            short, long = (ra, rb) if len_a <= len_b else (rb, ra)
-
-            if not _is_contained(short, long, containment_fraction):
-                continue
-
-            ov_start = max(short.start, long.start)
-            ov_end = min(short.end, long.end)
-            if ov_end <= ov_start:
-                continue
-
-            ident = _overlap_identity(short.seq, long.seq, ov_start, ov_end)
-            if ident >= identity_threshold:
-                dropped_out.add(short.header)
-                logs.append(
-                    f"Dropped redundant isoform {short.gene}|{short.header} "
-                    f"(contained in {long.header}, {ident:.1%} identity)\n"
-                )
-
-        # Rebuild working list for this component
-        comp_records = [r for r in comp_records if r.header not in dropped_out]
-
-        # --- Pass 2: merge tiling fragments (with identity gate) ---
+        # --- Pass 1: merge tiling fragments (with identity gate) ---
         merge_occurred = True
         while merge_occurred:
             merge_occurred = False
@@ -795,6 +771,93 @@ def splice_overlap(
                         f"Spliced {ra.gene}|{ra.header} and {rb.gene}|{rb.header} at {splice_idx}\n"
                     )
                     break
+
+        comp_records = [r for r in comp_records if r.header not in merged_out]
+
+        # --- Pass 2: drop redundant isoforms ---
+        for ra, rb in combinations(comp_records, 2):
+            if ra.header in dropped_out or rb.header in dropped_out:
+                continue
+
+            len_a = _ungapped_len(ra.seq, ra.start, ra.end)
+            len_b = _ungapped_len(rb.seq, rb.start, rb.end)
+            short, long = (ra, rb) if len_a <= len_b else (rb, ra)
+
+            if not _is_contained(short, long, containment_fraction):
+                continue
+
+            ov_start = max(short.start, long.start)
+            ov_end = min(short.end, long.end)
+            if ov_end <= ov_start:
+                continue
+
+            ident = _overlap_identity(short.seq, long.seq, ov_start, ov_end)
+            if ident >= identity_threshold:
+                dropped_out.add(short.header)
+                logs.append(
+                    f"Dropped redundant isoform {short.gene}|{short.header} "
+                    f"(contained in {long.header}, {ident:.1%} identity)\n"
+                )
+
+        comp_records = [r for r in comp_records if r.header not in dropped_out]
+
+        # --- Pass 3: multi-copy collapse ---
+        if len(comp_records) > 2:
+            overlap_groups: list[list[AlignedRecord]] = []
+            assigned: set[str] = set()
+
+            for i, ra in enumerate(comp_records):
+                if ra.header in assigned:
+                    continue
+                group = [ra]
+                assigned.add(ra.header)
+                span_a = ra.end - ra.start
+                if span_a == 0:
+                    continue
+
+                for j in range(i + 1, len(comp_records)):
+                    rb = comp_records[j]
+                    if rb.header in assigned:
+                        continue
+                    span_b = rb.end - rb.start
+                    if span_b == 0:
+                        continue
+                    ov_start = max(ra.start, rb.start)
+                    ov_end = min(ra.end, rb.end)
+                    if ov_end <= ov_start:
+                        continue
+                    ov_len = ov_end - ov_start
+                    if ov_len / span_a >= multicopy_overlap and ov_len / span_b >= multicopy_overlap:
+                        group.append(rb)
+                        assigned.add(rb.header)
+
+                if len(group) > 1:
+                    overlap_groups.append(group)
+
+            for group in overlap_groups:
+                if len(group) < 3:
+                    continue
+
+                group_dists: dict[str, list[float]] = {r.header: [] for r in group}
+                for i, ra in enumerate(group):
+                    for j in range(i + 1, len(group)):
+                        rb = group[j]
+                        ov_start = max(ra.start, rb.start)
+                        ov_end = min(ra.end, rb.end)
+                        ident = _overlap_identity(ra.seq, rb.seq, ov_start, ov_end)
+                        dist = 1.0 - ident
+                        group_dists[ra.header].append(dist)
+                        group_dists[rb.header].append(dist)
+
+                best_header = min(group_dists, key=lambda h: median(group_dists[h]) if group_dists[h] else float("inf"))
+                for rec in group:
+                    if rec.header != best_header:
+                        dropped_out.add(rec.header)
+                        logs.append(
+                            f"Dropped multi-copy {rec.gene}|{rec.header} "
+                            f"(kept representative {best_header}, "
+                            f"{len(group)} copies in group)\n"
+                        )
 
     removed = merged_out | dropped_out
     records = [r for r in records if r.header not in removed]
@@ -1421,7 +1484,7 @@ def _parse_one_record(
     if gfm:
         seq = str(seq_record.seq)
         taxon = desc.split("|")[0].replace(" ", "_")
-        gene = os.path.basename(file).split(".")[0].replace(" ", "_")
+        gene = os.path.basename(raw_file).split(".")[0].replace(" ", "_")
         header = taxon if taxon.startswith(f"{gene}_") else f"{gene}_{taxon}"
         if taxon.startswith(f"{gene}_"):
             taxon = taxon[len(gene) + 1 :]
@@ -1479,8 +1542,27 @@ def _parse_one_record(
     else:
         header = desc.split(" ")[0].replace(" ", "_")
         header = _dedup_header(header)
-        seq_id, taxid = header.split(":", 1)
-        gene = os.path.basename(file).split(".")[0].replace(" ", "_")
+        gene = os.path.basename(raw_file).split(".")[0].replace(" ", "_")
+
+        # Default (v9): gene from filename
+        #   >TAXID:ISOFORM  e.g. 10090:000517  -> taxon=10090
+        #   >TAXID           e.g. 10090         -> taxon=10090 (no isoform)
+        # v10: detected by underscore before the colon
+        #   >GENE_TAXID_COPY:ISOFORM  e.g. 5951at33208_10020_0:001a48
+        #   strip gene prefix -> taxon=10020_0, header=10020_0:001a48
+        if ":" in header:
+            seq_id, isoform = header.split(":", 1)
+            if "_" in seq_id:
+                # v10: strip gene prefix
+                taxid = seq_id.split("_", 1)[1]
+                header = f"{taxid}:{isoform}"
+            else:
+                # v9 with isoform
+                taxid = seq_id
+        else:
+            # No colon: entire header is the taxon
+            taxid = header
+
         if taxid.lower().strip() in taxon_to_kick:
             return
         subset.add_sequence(
