@@ -338,182 +338,187 @@ def log_resolved_consensus(
     for node in aa_nodes:
         _node_by_cluster_name[node.header.split("|")[3]] = node
 
-    # Iteratively find and resolve ambiguous regions
-    has_region = True
+
+    # Build set of non-representative cassette members so the resolve
+    # loop only processes shared exons + one rep per cassette group.
+    # The rep's trim window is propagated to other members afterward
+    # (see cassette trim propagation below).  Without this exclusion,
+    # all N cassette variants end up in aa_subset and the shared exon
+    # gets resolved against each one individually, stripping columns
+    # until the cassette members are destroyed.
+    _cassette_non_reps = set()  # NODE_xxx names to exclude
+    if cassette_group_data:
+        for _cluster_ns, groups in cassette_group_data:
+            for group_node_names in groups:
+                # First member in each group (by insertion order from
+                # directional_cluster, which sorts by genomic position)
+                # is the representative.  All others are excluded from
+                # resolve pairwise comparisons.
+                for nn in group_node_names[1:]:
+                    _cassette_non_reps.add(nn)
+
+    # Single pass over all clusters.  Genome mode does not need
+    # iterative resolution: each pairwise overlap has a deterministic
+    # split based on BLOSUM score against the reference consensus.
     had_region = False
-    recursion_max = 5 * len(cluster_sets)
-    last_region = {}
-    consensus_seq = ""
-    _resolve_iter = 0
-    _t_resolve_loop_start = time.perf_counter()
-    while has_region:
-        has_region = False
-        _resolve_iter += 1
-        _t_iter_start = time.perf_counter()
+    _t_resolve_start = time.perf_counter()
 
-        for cluster_i, cluster_set in enumerate(cluster_sets):
-            # O(cluster_size) lookup instead of O(all_nodes) scan.
-            aa_subset = [
-                _node_by_cluster_name[name]
-                for name in cluster_set
-                if name in _node_by_cluster_name
-                and _node_by_cluster_name[name].header not in kicked_headers
-            ]
+    for cluster_i, cluster_set in enumerate(cluster_sets):
+        # Exclude non-representative cassette members; only the
+        # rep participates in resolve pairwise comparisons.
+        aa_subset = [
+            _node_by_cluster_name[name]
+            for name in cluster_set
+            if name in _node_by_cluster_name
+            and _node_by_cluster_name[name].header not in kicked_headers
+            and name not in _cassette_non_reps
+        ]
 
-            sequences = [node.nt_sequence for node in aa_subset]
-            if not sequences:
-                break
-
-            consensus_seq = dumb_consensus(sequences, resolve_consensus, 0)
-            consensus_seq = convert_consensus(sequences, consensus_seq)
-            region_start, region_end = check_covered_bad_regions(
-                consensus_seq, resolve_minimum_ambig
-            )
-            if region_start == last_region.get(cluster_i, -1):
-                recursion_max -= 1
-                if recursion_max <= 0:
-                    region_start = None
-                    continue
-            last_region[cluster_i] = region_start
-
-            if region_start is not None:
-                has_region = True
-                had_region = True
-                sequences_in_region = []
-
-                for i, node in enumerate(aa_subset):
-                    if node.header in kicked_headers:
-                        continue
-                    overlap_coords = get_overlap(
-                        region_start, region_end, node.start * 3, node.end * 3, 1
-                    )
-                    if overlap_coords:
-                        overlap_amount = overlap_coords[1] - overlap_coords[0]
-                        overlap_percent = overlap_amount / ((node.end - node.start) * 3)
-                        if overlap_percent >= resolve_region_overlap:
-                            sequences_in_region.append(aa_subset[i])
-
-                if len(sequences_in_region) > resolve_maximum_depth:
-                    continue
-
-                log_output.append(
-                    f">{gene}_ambig_{region_start}:{region_end}\n{consensus_seq}"
-                )
-
-                aa_subset.sort(key=lambda node: node.start)
-                for (_, prev_node), (i, node) in combinations(enumerate(aa_subset), 2):
-                    if prev_node.header in kicked_headers or node.header in kicked_headers:
-                        continue
-
-                    overlapping_coords = get_overlap(
-                        node.start, node.end, prev_node.start, prev_node.end, 1
-                    )
-                    if not overlapping_coords:
-                        continue
-
-                    prev_name = prev_node.header.split("|")[3].removeprefix("NODE_")
-                    node_name = node.header.split("|")[3].removeprefix("NODE_")
-
-                    kmer = node.sequence[overlapping_coords[0]:overlapping_coords[1]]
-                    prev_kmer = prev_node.sequence[overlapping_coords[0]:overlapping_coords[1]]
-
-                    if is_same_kmer(kmer, prev_kmer):
-                        continue
-
-                    # Skip cassette exon pairs; their ambiguity is real isoform variation
-                    if _is_cassette_pair(prev_node, node, node_to_gff_data):
-                        _dbg("[%s] cassette_pair SKIP: %s vs %s", gene, prev_name, node_name)
-                        continue
-
-                    prev_data = len([c for c in prev_node.sequence if c != "-"])
-                    node_data = len([c for c in node.sequence if c != "-"])
-                    _dbg("[%s] RESOLVE: %s (%d cols, MSA %d-%d) vs %s (%d cols, MSA %d-%d) "
-                         "overlap=(%d-%d)",
-                         gene, prev_name, prev_data, prev_node.start, prev_node.end,
-                         node_name, node_data, node.start, node.end,
-                         overlapping_coords[0], overlapping_coords[1])
-
-                    # Log why _is_cassette_pair failed
-                    gff_prev = node_to_gff_data.get(prev_name)
-                    gff_node = node_to_gff_data.get(node_name)
-                    if gff_prev and gff_node:
-                        coords_a = {
-                            ix for ix, c in enumerate(prev_node.sequence[prev_node.start:prev_node.end], prev_node.start)
-                            if c != "-"
-                        }
-                        coords_b = {
-                            ix for ix, c in enumerate(node.sequence[node.start:node.end], node.start)
-                            if c != "-"
-                        }
-                        if coords_a and coords_b:
-                            sr = min(len(coords_a), len(coords_b)) / max(len(coords_a), len(coords_b))
-                            ov = len(coords_a & coords_b)
-                            smaller = min(len(coords_a), len(coords_b))
-                            ov_ratio = ov / smaller if smaller > 0 else 0
-                            _dbg("  cassette_pair FAILED: parent=%s/%s gdist=%d size_ratio=%.3f "
-                                 "ov/smaller=%.3f (need size>=0.8 and ov>=0.8)",
-                                 gff_prev[0], gff_node[0],
-                                 abs(gff_prev[1] - gff_node[1]),
-                                 sr, ov_ratio)
-
-                    resolve_index = calculate_split(
-                        prev_node, node, overlapping_coords, ref_consensus
-                    )
-                    prev_positions = set()
-                    node_positions = set()
-
-                    for x in range(resolve_index - 1, node.start - 1, -1):
-                        node_positions.add(x)
-
-                    for x in range(resolve_index, prev_node.end):
-                        prev_positions.add(x)
-
-                    _dbg("  split_at=%d, trimming %s by %d cols, %s by %d cols",
-                         resolve_index, prev_name, len(prev_positions),
-                         node_name, len(node_positions))
-
-                    log_output.append(f">{prev_node.header} vs {node.header}")
-                    log_output.append(f"Split at {resolve_index}")
-
-                    prev_node.sequence = del_cols(prev_node.sequence, prev_positions)
-                    node.sequence = del_cols(node.sequence, node_positions)
-
-                    for n, positions in [(prev_node, prev_positions), (node, node_positions)]:
-                        n_name = n.header.split("|")[3].removeprefix("NODE_")
-                        remaining = len(n.sequence) - n.sequence.count("-")
-                        if remaining < 10:
-                            _dbg("  KICKED %s: only %d AA remaining after resolve", n_name, remaining)
-                            log_output.append(f"Kicking {n.header} due to < 10 AA after resolve")
-                            kicked_headers.add(n.header)
-                        else:
-                            _dbg("  %s now has %d AA remaining", n_name, remaining)
-
-                    prev_node.nt_sequence = del_cols(prev_node.nt_sequence, prev_positions, True)
-                    node.nt_sequence = del_cols(node.nt_sequence, node_positions, True)
-
-                    node.start, node.end = find_index_pair(node.sequence, "-")
-                    prev_node.start, prev_node.end = find_index_pair(prev_node.sequence, "-")
-
-                    x_positions[node.header].update(node_positions)
-                    x_positions[prev_node.header].update(prev_positions)
-
-                if sequences_in_region:
-                    log_output.append(
-                        f">{gene}_ambig_{region_start}:{region_end}\n{consensus_seq}"
-                    )
-                    log_output.extend(
-                        f">{node.header}_{'kept' if node.header not in kicked_headers else 'kicked'}\n{node.nt_sequence}"
-                        for node in sequences_in_region
-                    )
-                    log_output.append("\n")
-        if recursion_max <= 0:
+        sequences = [node.nt_sequence for node in aa_subset]
+        if not sequences:
             break
-        _dbg("[%s] resolve iteration %d took %.4fs",
-             gene, _resolve_iter, time.perf_counter() - _t_iter_start)
 
-    _t_resolve_total = time.perf_counter() - _t_resolve_loop_start
-    _dbg("[%s] resolve loop total: %.4fs (%d iterations, %d clusters)",
-         gene, _t_resolve_total, _resolve_iter, len(cluster_sets))
+        consensus_seq = dumb_consensus(sequences, resolve_consensus, 0)
+        consensus_seq = convert_consensus(sequences, consensus_seq)
+        region_start, region_end = check_covered_bad_regions(
+            consensus_seq, resolve_minimum_ambig
+        )
+
+        if region_start is None:
+            continue
+
+        had_region = True
+        sequences_in_region = []
+
+        for i, node in enumerate(aa_subset):
+            if node.header in kicked_headers:
+                continue
+            overlap_coords = get_overlap(
+                region_start, region_end, node.start * 3, node.end * 3, 1
+            )
+            if overlap_coords:
+                overlap_amount = overlap_coords[1] - overlap_coords[0]
+                overlap_percent = overlap_amount / ((node.end - node.start) * 3)
+                if overlap_percent >= resolve_region_overlap:
+                    sequences_in_region.append(aa_subset[i])
+
+        if len(sequences_in_region) > resolve_maximum_depth:
+            continue
+
+        log_output.append(
+            f">{gene}_ambig_{region_start}:{region_end}\n{consensus_seq}"
+        )
+
+        aa_subset.sort(key=lambda node: node.start)
+        for (_, prev_node), (i, node) in combinations(enumerate(aa_subset), 2):
+            if prev_node.header in kicked_headers or node.header in kicked_headers:
+                continue
+
+            overlapping_coords = get_overlap(
+                node.start, node.end, prev_node.start, prev_node.end, 1
+            )
+            if not overlapping_coords:
+                continue
+
+            prev_name = prev_node.header.split("|")[3].removeprefix("NODE_")
+            node_name = node.header.split("|")[3].removeprefix("NODE_")
+
+            kmer = node.sequence[overlapping_coords[0]:overlapping_coords[1]]
+            prev_kmer = prev_node.sequence[overlapping_coords[0]:overlapping_coords[1]]
+
+            if is_same_kmer(kmer, prev_kmer):
+                continue
+
+            # Skip cassette exon pairs; their ambiguity is real isoform variation
+            if _is_cassette_pair(prev_node, node, node_to_gff_data):
+                _dbg("[%s] cassette_pair SKIP: %s vs %s", gene, prev_name, node_name)
+                continue
+
+            prev_data = len([c for c in prev_node.sequence if c != "-"])
+            node_data = len([c for c in node.sequence if c != "-"])
+            _dbg("[%s] RESOLVE: %s (%d cols, MSA %d-%d) vs %s (%d cols, MSA %d-%d) "
+                 "overlap=(%d-%d)",
+                 gene, prev_name, prev_data, prev_node.start, prev_node.end,
+                 node_name, node_data, node.start, node.end,
+                 overlapping_coords[0], overlapping_coords[1])
+
+            # Log why _is_cassette_pair failed
+            gff_prev = node_to_gff_data.get(prev_name)
+            gff_node = node_to_gff_data.get(node_name)
+            if gff_prev and gff_node:
+                coords_a = {
+                    ix for ix, c in enumerate(prev_node.sequence[prev_node.start:prev_node.end], prev_node.start)
+                    if c != "-"
+                }
+                coords_b = {
+                    ix for ix, c in enumerate(node.sequence[node.start:node.end], node.start)
+                    if c != "-"
+                }
+                if coords_a and coords_b:
+                    sr = min(len(coords_a), len(coords_b)) / max(len(coords_a), len(coords_b))
+                    ov = len(coords_a & coords_b)
+                    smaller = min(len(coords_a), len(coords_b))
+                    ov_ratio = ov / smaller if smaller > 0 else 0
+                    _dbg("  cassette_pair FAILED: parent=%s/%s gdist=%d size_ratio=%.3f "
+                         "ov/smaller=%.3f (need size>=0.8 and ov>=0.8)",
+                         gff_prev[0], gff_node[0],
+                         abs(gff_prev[1] - gff_node[1]),
+                         sr, ov_ratio)
+
+            resolve_index = calculate_split(
+                prev_node, node, overlapping_coords, ref_consensus
+            )
+            prev_positions = set()
+            node_positions = set()
+
+            for x in range(resolve_index - 1, node.start - 1, -1):
+                node_positions.add(x)
+
+            for x in range(resolve_index, prev_node.end):
+                prev_positions.add(x)
+
+            _dbg("  split_at=%d, trimming %s by %d cols, %s by %d cols",
+                 resolve_index, prev_name, len(prev_positions),
+                 node_name, len(node_positions))
+
+            log_output.append(f">{prev_node.header} vs {node.header}")
+            log_output.append(f"Split at {resolve_index}")
+
+            prev_node.sequence = del_cols(prev_node.sequence, prev_positions)
+            node.sequence = del_cols(node.sequence, node_positions)
+
+            for n, positions in [(prev_node, prev_positions), (node, node_positions)]:
+                n_name = n.header.split("|")[3].removeprefix("NODE_")
+                remaining = len(n.sequence) - n.sequence.count("-")
+                if remaining < 10:
+                    _dbg("  KICKED %s: only %d AA remaining after resolve", n_name, remaining)
+                    log_output.append(f"Kicking {n.header} due to < 10 AA after resolve")
+                    kicked_headers.add(n.header)
+                else:
+                    _dbg("  %s now has %d AA remaining", n_name, remaining)
+
+            prev_node.nt_sequence = del_cols(prev_node.nt_sequence, prev_positions, True)
+            node.nt_sequence = del_cols(node.nt_sequence, node_positions, True)
+
+            node.start, node.end = find_index_pair(node.sequence, "-")
+            prev_node.start, prev_node.end = find_index_pair(prev_node.sequence, "-")
+
+            x_positions[node.header].update(node_positions)
+            x_positions[prev_node.header].update(prev_positions)
+
+        if sequences_in_region:
+            log_output.append(
+                f">{gene}_ambig_{region_start}:{region_end}\n{consensus_seq}"
+            )
+            log_output.extend(
+                f">{node.header}_{'kept' if node.header not in kicked_headers else 'kicked'}\n{node.nt_sequence}"
+                for node in sequences_in_region
+            )
+            log_output.append("\n")
+
+    _t_resolve_total = time.perf_counter() - _t_resolve_start
+    _dbg("[%s] resolve: %.4fs (single pass, %d clusters)",
+         gene, _t_resolve_total, len(cluster_sets))
 
     # ---- Cassette trim propagation ----
     # The resolve loop only processes nodes in cluster_sets (post-eviction).
@@ -534,15 +539,16 @@ def log_resolved_consensus(
 
         for cluster_node_set, groups in cassette_group_data:
             for group_node_names in groups:
-                # Find the representative: the group member that is in the
-                # cluster_node_set (survived eviction).
-                rep_node = None
-                other_nodes = []
-                for node_name in group_node_names:
-                    if node_name in cluster_node_set:
-                        rep_node = node_lookup.get(node_name)
-                    else:
-                        other_nodes.append(node_name)
+                # The representative is the first member of each group
+                # (sorted by genomic position in directional_cluster).
+                # With cassette eviction protection, all members survive
+                # into the cluster, so we cannot use cluster_node_set
+                # membership to distinguish rep from non-rep.
+                if not group_node_names:
+                    continue
+                rep_name = group_node_names[0]
+                rep_node = node_lookup.get(rep_name)
+                other_nodes = group_node_names[1:]
 
                 if rep_node is None or not other_nodes:
                     continue
