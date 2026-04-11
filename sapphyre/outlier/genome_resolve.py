@@ -361,6 +361,7 @@ def log_resolved_consensus(
     # iterative resolution: each pairwise overlap has a deterministic
     # split based on BLOSUM score against the reference consensus.
     had_region = False
+    consensus_seq = ""
     _t_resolve_start = time.perf_counter()
 
     for cluster_i, cluster_set in enumerate(cluster_sets):
