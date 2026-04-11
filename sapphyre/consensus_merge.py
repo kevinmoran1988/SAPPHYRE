@@ -584,7 +584,7 @@ def do_folder(input_folder, args):
     else:
         p_path = None
         for p_folder in [
-            "recovered", "internal", "exonfinder", "excise", "clusters",
+            "recovered", "internal", "clusters", "exonfinder", "excise",
             "resolve", "hmmfilter", "blosum",
         ]:
             candidate = path.join(input_folder, "outlier", p_folder)
