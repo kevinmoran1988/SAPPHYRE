@@ -486,14 +486,24 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
         parent_batch_index = 0
         PARENT_BATCH_SIZE = 500_000
         char_count = 0
+        # Build an index: scaffold_name -> (batch_index, byte_offset, seq_length)
+        # so Rust can do targeted reads instead of scanning all batches.
+        scaffold_index: list[str] = []
+        batch_byte_offset = 0
         for parent_name, parent_seq in processor.parent_sequences.items():
-            parent_batch.append(SEQUENCE_TEMPLATE.format(parent_name, parent_seq))
+            entry = SEQUENCE_TEMPLATE.format(parent_name, parent_seq)
+            entry_header_len = len(parent_name) + 2  # '>' + name + '\n'
+            seq_offset = batch_byte_offset + entry_header_len
+            scaffold_index.append(f"{parent_name}\t{parent_batch_index + 1}\t{seq_offset}\t{len(parent_seq)}")
+            parent_batch.append(entry)
+            batch_byte_offset += len(entry)
             char_count += len(parent_seq)
             if char_count >= PARENT_BATCH_SIZE:
                 parent_batch_index += 1
                 nt_db.put(f"parentbatch:{parent_batch_index}", "".join(parent_batch))
                 parent_batch.clear()
                 char_count = 0
+                batch_byte_offset = 0
         if parent_batch:
             parent_batch_index += 1
             nt_db.put(f"parentbatch:{parent_batch_index}", "".join(parent_batch))
@@ -501,6 +511,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             "getall:parentbatches",
             ",".join(str(i) for i in range(1, parent_batch_index + 1)),
         )
+        nt_db.put("scaffold_index", "\n".join(scaffold_index))
 
         original_coords = processor.original_coords
         n_coords = processor.n_coords
