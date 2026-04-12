@@ -107,6 +107,20 @@ def _log(fh, msg):
         fh.write(msg + "\n")
 
 
+# Debug helper that writes to the same log file when debug is enabled.
+_dbg_fh = None
+
+def _dbg_ci(fmt, *args):
+    """Cluster-info level debug. Written to alt-splice log."""
+    if _dbg_fh is not None:
+        _dbg_fh.write((fmt % args) + "\n")
+
+def _dbg(fmt, *args):
+    """General pass-2 debug. Written to alt-splice log."""
+    if _dbg_fh is not None:
+        _dbg_fh.write((fmt % args) + "\n")
+
+
 # ---------------------------------------------------------------------------
 # Pass 2 helpers
 # ---------------------------------------------------------------------------
@@ -191,15 +205,19 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
 
         # Same strand.
         if not any(s.strand == module_strand for s in ci.scaffolds):
+            _dbg("    donor[%d] SKIP wrong strand", di)
             continue
 
         # ID distance.
         dist = get_min_distance(cand_ids, ci.ids)
         if dist > max_id_distance:
+            _dbg("    donor[%d] SKIP id_dist=%d > max=%d", di, dist,
+                 max_id_distance)
             continue
 
         # Same parent.
         if not (cand_parents & {m.parent for m in ci.members}):
+            _dbg("    donor[%d] SKIP no shared parent", di)
             continue
 
         # Track nearest eligible donor for kicked fragment guard.
@@ -211,6 +229,8 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             ov = len(cand_coords & ci.largest.seq_data_coords)
             denom = min(len(cand_coords), len(ci.largest.seq_data_coords))
             if ov / max(1, denom) < 0.50:
+                _dbg("    donor[%d] SKIP module_overlap=%.3f < 0.50",
+                     di, ov / max(1, denom))
                 continue
 
         # Collect same-strand scaffolds, excluding any that overlap
@@ -222,6 +242,7 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                 / max(1, len(s.seq_data_coords)) < 0.50
         ]
         if not scaff_mems:
+            _dbg("    donor[%d] SKIP no non-overlapping scaffolds", di)
             continue
 
         # Wall enforcement (per-scaffold).
@@ -234,67 +255,70 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                     if _no_wall(s, cand_gpos, cand_rec.parent,
                                 strand_walls)]
                 if not scaff_mems:
+                    _dbg("    donor[%d] SKIP wall enforcement", di)
                     continue
 
         # Monotonicity enforcement.
+        pre_mono = len(scaff_mems)
         scaff_mems = _check_monotonicity(cand_rec, scaff_mems, module_strand)
         if not scaff_mems:
+            _dbg("    donor[%d] SKIP monotonicity (%d -> 0)", di, pre_mono)
             continue
 
-        # Protein-model progression guard: adding a scaffold must not
-        # require backtracking on the MSA.  A scaffold downstream of
-        # the candidate in transcription order (lower gpos on minus
-        # strand, higher on plus) must have its columns above the
-        # candidate's column range; a scaffold upstream must have its
-        # columns below.  A small tolerance (10% of the scaffold's
-        # columns) is allowed for splice-junction boundary overlap.
+        # Protein-model progression guard.
+        # If any scaffold fails, the donor is incompatible with this
+        # candidate -- reject the whole donor rather than silently
+        # dropping individual scaffolds.
         cand_min_col = min(cand_coords)
         cand_max_col = max(cand_coords)
-        _progr_kept = []
+        progr_failed = False
         for s in scaff_mems:
             if not s.seq_data_coords or s.genomic_start is None:
-                _progr_kept.append(s)
                 continue
             if module_strand == "-":
                 downstream = s.genomic_start < cand_gpos
             else:
                 downstream = s.genomic_start > cand_gpos
             if downstream:
-                # Scaffold is later in transcription: its columns
-                # should sit above the candidate's column range.
                 violating = sum(1 for c in s.seq_data_coords
                                 if c <= cand_max_col)
             else:
-                # Scaffold is earlier in transcription: its columns
-                # should sit below the candidate's column range.
                 violating = sum(1 for c in s.seq_data_coords
                                 if c >= cand_min_col)
-            if violating / len(s.seq_data_coords) >= 0.10:
-                continue
-            _progr_kept.append(s)
-        scaff_mems = _progr_kept
-        if not scaff_mems:
+            if violating / len(s.seq_data_coords) >= 0.50:
+                _dbg("    donor[%d] SKIP scaffold %s failed progression "
+                     "(%.1f%% violating)",
+                     di, s.node.removeprefix("NODE_"),
+                     100 * violating / len(s.seq_data_coords))
+                progr_failed = True
+                break
+        if progr_failed:
             continue
 
         scaff_coords = set().union(*(s.seq_data_coords for s in scaff_mems))
 
-        # Genomic direction: scaffolds must be in the correct reading
-        # direction from the candidate module.
-        # Minus strand: scaffolds at lower gpos than module.
-        # Plus strand: scaffolds at higher gpos than module.
+        # Genomic direction.
         if cand_gpos is not None:
             scaff_gpos = [s.genomic_start for s in scaff_mems
                           if s.genomic_start is not None]
             if scaff_gpos:
                 avg_scaff_gpos = sum(scaff_gpos) / len(scaff_gpos)
                 if module_strand == "-" and avg_scaff_gpos > cand_gpos:
+                    _dbg("    donor[%d] SKIP genomic direction "
+                         "(- strand, avg_scaff=%.0f > cand=%.0f)",
+                         di, avg_scaff_gpos, cand_gpos)
                     continue
                 if module_strand == "+" and avg_scaff_gpos < cand_gpos:
+                    _dbg("    donor[%d] SKIP genomic direction "
+                         "(+ strand, avg_scaff=%.0f < cand=%.0f)",
+                         di, avg_scaff_gpos, cand_gpos)
                     continue
 
         # Module vs scaffolds complementary (low overlap).
         ms_ov = len(cand_coords & scaff_coords)
         if ms_ov / max(1, min(len(cand_coords), len(scaff_coords))) >= 0.50:
+            _dbg("    donor[%d] SKIP module/scaffold overlap=%.3f >= 0.50",
+                 di, ms_ov / max(1, min(len(cand_coords), len(scaff_coords))))
             continue
 
         # Coverage improvement.
@@ -302,7 +326,13 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             len((cand_coords | scaff_coords) & ref_coords)
             / median_ref_length)
         if combined_cov <= cand_cov:
+            _dbg("    donor[%d] SKIP no coverage improvement "
+                 "(combined=%.3f <= cand=%.3f)", di, combined_cov, cand_cov)
             continue
+
+        _dbg("    donor[%d] ACCEPT dist=%d cov=%.3f scaffolds=%s",
+             di, dist, combined_cov,
+             "; ".join(s.node.removeprefix("NODE_") for s in scaff_mems))
 
         if dist < best_dist:
             best_dist = dist
@@ -373,9 +403,66 @@ def _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
         cassette_in_cluster = cassette_exclude_by_cluster.get(
             frozenset(nodes), set())
 
+        # --- Virtual module detection ---
+        # If two or more members overlap genomically, they are split
+        # alignment hits covering the same coding region.  Together
+        # they form the module even if individually neither is
+        # module-sized.  Detect this before scaffold classification
+        # so the combined module is used as the reference.
+        virtual_module = None
+        if len(members) > 1:
+            # Find groups of members that overlap genomically.
+            # Use pairwise check; clusters are small so this is cheap.
+            module_parts = set()
+            for i, ma in enumerate(members):
+                if ma.genomic_start is None:
+                    continue
+                for mb in members[i + 1:]:
+                    if mb.genomic_start is None:
+                        continue
+                    if ma.parent != mb.parent or ma.strand != mb.strand:
+                        continue
+                    span_a = len(ma.seq_data_coords) * 3
+                    span_b = len(mb.seq_data_coords) * 3
+                    if ma.strand == "+":
+                        a_end = ma.genomic_start + span_a
+                        b_end = mb.genomic_start + span_b
+                    else:
+                        a_end = ma.genomic_start - span_a
+                        b_end = mb.genomic_start - span_b
+                    a_lo, a_hi = sorted([ma.genomic_start, a_end])
+                    b_lo, b_hi = sorted([mb.genomic_start, b_end])
+                    if a_lo < b_hi and b_lo < a_hi:
+                        module_parts.add(id(ma))
+                        module_parts.add(id(mb))
+
+            if module_parts:
+                vm_members = [m for m in members if id(m) in module_parts]
+                vm_coords = set()
+                for m in vm_members:
+                    vm_coords.update(m.seq_data_coords)
+                if len(vm_coords) >= large_thresh:
+                    virtual_module = vm_members
+                    # Treat the combined group as the module.
+                    largest = max(vm_members,
+                                  key=lambda m: len(m.seq_data_coords))
+                    is_module = True
+                    _dbg_ci("  VIRTUAL_MODULE %d members (%s), "
+                            "union=%d cols, largest=%s (%d cols)",
+                            len(vm_members),
+                            "; ".join(m.node.removeprefix("NODE_")
+                                      for m in vm_members),
+                            len(vm_coords),
+                            largest.node.removeprefix("NODE_"),
+                            len(largest.seq_data_coords))
+
         scaffolds = []
         if len(members) > 1:
+            vm_set = set(id(m) for m in virtual_module) if virtual_module else set()
             for m in members:
+                # Virtual module members are part of the module.
+                if id(m) in vm_set:
+                    continue
                 if m is largest and is_module:
                     continue
                 # Cassette exon variants are mutually exclusive
@@ -394,22 +481,20 @@ def _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
                 scaffolds = [m for m in members
                              if m.node not in cassette_in_cluster]
 
+        ci_idx = len(info)
+        member_names = "; ".join(
+            sorted(m.node.removeprefix("NODE_") for m in members))
+        scaff_names = "; ".join(
+            sorted(s.node.removeprefix("NODE_") for s in scaffolds))
+        _dbg_ci("cluster[%d] members=%d (%s) is_module=%s "
+                "scaffolds=%d (%s) vm=%s",
+                ci_idx, len(members), member_names, is_module,
+                len(scaffolds), scaff_names or "none",
+                virtual_module is not None)
+
         info.append(ClusterInfo(members, all_ids, all_coords,
                                 largest, scaffolds, is_module))
     return info
-
-
-def _parse_pseudo_indices(p1_csv):
-    """Return set of cluster indices tagged Pseudogenic in Pass 1 CSV."""
-    pseudo = set()
-    for line in (p1_csv or []):
-        fields = line.split(",")
-        if len(fields) >= 8 and fields[7].strip() == "Pseudogenic":
-            try:
-                pseudo.add(int(fields[1]))
-            except ValueError:
-                pass
-    return pseudo
 
 
 def _build_candidate(source, ci, rec, ids, cov, parents,
@@ -429,23 +514,42 @@ def _build_candidate(source, ci, rec, ids, cov, parents,
     return cand
 
 
-def _build_candidates(p1_clusters, info, pseudo_indices, p1_kicks,
+def _build_candidates(p1_clusters, info, p1_kicks,
                       node_to_rec, ref_coords, median_ref_length,
                       large_thresh):
     """Build the unified candidate list from Pass 1 clusters and kicks."""
     candidates = []
 
     for ci in range(len(p1_clusters)):
-        if info[ci] is None or ci in pseudo_indices:
+        if info[ci] is None:
             continue
         c = info[ci]
         parents = {m.parent for m in c.members}
 
         if c.is_module and not c.scaffolds:
-            # Single-member module, no scaffolds.
-            candidates.append(_build_candidate(
-                "cluster", ci, c.largest,
-                set(c.largest.ids), p1_clusters[ci][2], parents, ci))
+            # Module with no scaffolds.  If multiple members remain
+            # (e.g. genomically overlapping split hits), synthesize
+            # them into a single candidate so all columns are used.
+            if len(c.members) > 1:
+                synth = _make_synthetic_rec(c.members, c.largest)
+                cand = _build_candidate(
+                    "cluster", ci, synth, c.ids, p1_clusters[ci][2],
+                    parents, ci,
+                    original_nodes={m.node for m in c.members})
+                cand["is_virtual_module"] = True
+                candidates.append(cand)
+                _dbg("  CANDIDATE cluster[%d] virtual_module (%s) "
+                     "synth=%d cols, cov=%.3f",
+                     ci, "; ".join(
+                         m.node.removeprefix("NODE_") for m in c.members),
+                     len(synth.seq_data_coords), p1_clusters[ci][2])
+            else:
+                candidates.append(_build_candidate(
+                    "cluster", ci, c.largest,
+                    set(c.largest.ids), p1_clusters[ci][2], parents, ci))
+                _dbg("  CANDIDATE cluster[%d] module %s (%d cols) cov=%.3f",
+                     ci, c.largest.node.removeprefix("NODE_"),
+                     len(c.largest.seq_data_coords), p1_clusters[ci][2])
 
         elif not c.is_module and len(c.members) > 1 \
                 and len(c.coords) >= large_thresh:
@@ -456,18 +560,24 @@ def _build_candidates(p1_clusters, info, pseudo_indices, p1_kicks,
                 "cluster", ci, synth, c.ids, p1_clusters[ci][2],
                 parents, ci,
                 original_nodes={m.node for m in c.members}))
+            _dbg("  CANDIDATE cluster[%d] tiling (%s) "
+                 "synth=%d cols, cov=%.3f",
+                 ci, "; ".join(
+                     m.node.removeprefix("NODE_") for m in c.members),
+                 len(synth.seq_data_coords), p1_clusters[ci][2])
 
-        elif c.is_module and c.scaffolds:
-            # Module with scaffolds: accept only if every scaffold is
-            # an exon-split sibling (_E1/_E2) of the largest.
-            base = c.largest.node.rsplit("_E", 1)[0]
-            if all("_E" in s.node and s.node.rsplit("_E", 1)[0] == base
-                   for s in c.scaffolds):
-                synth = _make_synthetic_rec(c.members, c.largest)
-                candidates.append(_build_candidate(
-                    "cluster", ci, synth, c.ids, p1_clusters[ci][2],
-                    parents, ci,
-                    original_nodes={m.node for m in c.members}))
+        else:
+            if c.is_module and c.scaffolds:
+                _dbg("  SKIP cluster[%d] module+scaffolds (complete gene)",
+                     ci)
+            elif not c.is_module and len(c.members) == 1:
+                _dbg("  SKIP cluster[%d] singleton sub-module (%s, %d cols)",
+                     ci, c.largest.node.removeprefix("NODE_"),
+                     len(c.largest.seq_data_coords))
+            elif not c.is_module and len(c.coords) < large_thresh:
+                _dbg("  SKIP cluster[%d] tiling too small "
+                     "(%d union cols < %.0f thresh)",
+                     ci, len(c.coords), large_thresh)
 
     # Kicked singletons that are module-sized.
     for kicked_node in p1_kicks:
@@ -477,7 +587,11 @@ def _build_candidates(p1_clusters, info, pseudo_indices, p1_kicks,
         cov = len(rec.seq_data_coords & ref_coords) / median_ref_length
         candidates.append(_build_candidate(
             "kicked", None, rec, set(rec.ids), cov, {rec.parent}, None))
+        _dbg("  CANDIDATE kicked %s (%d cols) cov=%.3f",
+             kicked_node.removeprefix("NODE_"),
+             len(rec.seq_data_coords), cov)
 
+    _dbg("  total candidates: %d", len(candidates))
     return candidates
 
 
@@ -492,7 +606,11 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
 
     Returns (alt_clusters, alt_csv, merged_indices, merged_to_donor).
     """
+    global _dbg_fh
+    _dbg_fh = fh
     large_thresh = median_ref_length * 0.40
+    _dbg("[%s] large_thresh=%.1f (median_ref=%.1f)", gene, large_thresh,
+         median_ref_length)
     alt_clusters = []
     alt_csv = []
     merged_indices = set()
@@ -501,7 +619,6 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
 
     info = _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
                                cassette_group_data=cassette_group_data)
-    pseudo_indices = _parse_pseudo_indices(p1_csv)
 
     donors = [ci for ci in range(len(p1_clusters))
               if info[ci] is not None and info[ci].scaffolds]
@@ -509,7 +626,7 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
     _log(fh, f"[{gene}] PASS2 donors={len(donors)}")
 
     candidates = _build_candidates(
-        p1_clusters, info, pseudo_indices, p1_kicks,
+        p1_clusters, info, p1_kicks,
         node_to_rec, ref_coords, median_ref_length, large_thresh)
 
     # Seed isoform counters from Pass 1 CSV so that Pass 2
@@ -533,13 +650,26 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
 
     for cand in candidates:
         rec = cand["rec"]
+        cand_label = rec.node.removeprefix("NODE_")
+        if "original_nodes" in cand:
+            cand_label = "+".join(sorted(
+                n.removeprefix("NODE_") for n in cand["original_nodes"]))
+        _dbg("  EVAL %s (source=%s, cluster=%s, strand=%s, "
+             "cols=%d, cov=%.3f, gpos=%s)",
+             cand_label, cand["source"], cand.get("cluster_idx"),
+             rec.strand, len(rec.seq_data_coords), cand["cov"],
+             rec.genomic_start)
+
         eligible_donors = [di for di in donors
                            if di != cand["exclude_donor"]]
 
         # Tiling-exon candidates must pair with their nearest
         # same-strand neighbor cluster.  They cannot skip over
         # intervening clusters to reach a distant donor.
-        if "original_nodes" in cand and cand["source"] == "cluster":
+        # Virtual modules are exempt: they are a single module
+        # formed from genomically overlapping hits, not tiling pieces.
+        if ("original_nodes" in cand and cand["source"] == "cluster"
+                and not cand.get("is_virtual_module")):
             cand_ids_set = cand["ids"]
             cand_strand = rec.strand
             cand_parents = cand["parents"]
@@ -561,9 +691,14 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
                     nearest_ci = ci_other
             if nearest_ci is not None and nearest_ci in eligible_donors:
                 eligible_donors = [nearest_ci]
+                _dbg("    tiling: nearest_ci=%d is donor, restricting",
+                     nearest_ci)
             else:
+                _dbg("    tiling: nearest_ci=%s not a donor -> SKIP",
+                     nearest_ci)
                 continue
 
+        _dbg("    eligible_donors=%s", eligible_donors)
         best_donor, best_scaff_nodes, best_scaff_members, best_cov = (
             _find_best_donor(
                 rec, cand["ids"], cand["cov"], rec.strand,
@@ -575,6 +710,7 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
         )
 
         if best_donor is None:
+            _dbg("    -> NO DONOR FOUND")
             continue
 
         # Build merged cluster.
