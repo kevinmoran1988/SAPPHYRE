@@ -15,8 +15,7 @@ import traceback
 from collections import defaultdict
 from os import listdir, makedirs, path
 from pathlib import Path
-from glob import glob as globfn
-from shutil import copy, move, rmtree
+from shutil import copy, rmtree
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 from sapphyre_tools import exon_dp
@@ -30,7 +29,7 @@ from ..utils.timekeeper import KeeperMode, TimeKeeper
 from . import pseudogene_detect
 
 
-class _GeneJob(NamedTuple):
+class GeneJob(NamedTuple):
     aa_file: str
     input_aa_path: str
     input_nt_path: str
@@ -44,18 +43,18 @@ class _GeneJob(NamedTuple):
     log_dir: Optional[str]
 
 
-# Module-level globals set by _init_pool_worker for multiprocessing Pool
-_pool_gff_nodes: Dict[str, Tuple[str, int, int, str]] = {}
-_pool_tmpdir: str = ""
+# Module-level globals set by init_pool_worker for multiprocessing Pool
+pool_gff_nodes: Dict[str, Tuple[str, int, int, str]] = {}
+pool_tmpdir: str = ""
 
 
-def _init_pool_worker(gff_nodes, tmpdir):
-    global _pool_gff_nodes, _pool_tmpdir
-    _pool_gff_nodes = gff_nodes
-    _pool_tmpdir = tmpdir
+def init_pool_worker(gff_nodes, tmpdir):
+    global pool_gff_nodes, pool_tmpdir
+    pool_gff_nodes = gff_nodes
+    pool_tmpdir = tmpdir
 
 
-def _genomic_sort_key(record, gff_nodes):
+def genomic_sort_key(record, gff_nodes):
     header = record[0]
     fields = header.split("|")
     node_field = fields[3] if len(fields) > 3 else ""
@@ -74,24 +73,30 @@ def _genomic_sort_key(record, gff_nodes):
     return (parent, start, end, node_int, node_field)
 
 
-def _process_gene(job: _GeneJob) -> Tuple[Set[str], Set[str]]:
+def parse_fasta_str(filepath):
+    """Wrap parse_fasta, normalising any int headers to str."""
+    for header, seq in parse_fasta(filepath):
+        yield (str(header) if isinstance(header, int) else header), seq
+
+
+def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str]]:
     """Process a single gene: hmm_align, column_cull, codon_map_nt.
 
     Returns (kicked_headers, kicked_nodes) for this gene.
     """
-    gff_nodes = _pool_gff_nodes
-    tmpdir = _pool_tmpdir
+    gff_nodes = pool_gff_nodes
+    tmpdir = pool_tmpdir
 
     aa_file = job.aa_file
+    nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
     src_aa = path.join(job.input_aa_path, aa_file)
     dst_aa = path.join(job.out_aa_path, aa_file)
+    src_nt = path.join(job.input_nt_path, nt_file)
+    dst_nt = path.join(job.out_nt_path, nt_file)
 
     # No recovered exons — just copy
     if job.recovered is None:
         copy(src_aa, dst_aa)
-        nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
-        src_nt = path.join(job.input_nt_path, nt_file)
-        dst_nt = path.join(job.out_nt_path, nt_file)
         if path.exists(src_nt):
             copy(src_nt, dst_nt)
         return set(), set()
@@ -99,7 +104,7 @@ def _process_gene(job: _GeneJob) -> Tuple[Set[str], Set[str]]:
     recovered = job.recovered
 
     try:
-        existing = list(parse_fasta(src_aa))
+        existing = list(parse_fasta_str(src_aa))
     except (ValueError, OSError):
         print(f"[exonfinder] Failed to parse fasta '{src_aa}': {traceback.format_exc()}")
         return set(), set()
@@ -107,8 +112,6 @@ def _process_gene(job: _GeneJob) -> Tuple[Set[str], Set[str]]:
     refs_aa = []
     cands_aa = []
     for header, seq in existing:
-        if isinstance(header, int):
-            header = str(header)
         if header.endswith("."):
             refs_aa.append((header, seq))
         else:
@@ -119,16 +122,10 @@ def _process_gene(job: _GeneJob) -> Tuple[Set[str], Set[str]]:
 
     aligned = list(hmm_align.align(cands_aa, refs_aa, tmpdir))
 
-    nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
-    src_nt = path.join(job.input_nt_path, nt_file)
-    dst_nt = path.join(job.out_nt_path, nt_file)
-
     cull_nt_seqs = {}
     if path.exists(src_nt):
         try:
-            for header, seq in parse_fasta(src_nt):
-                if isinstance(header, int):
-                    header = str(header)
+            for header, seq in parse_fasta_str(src_nt):
                 cull_nt_seqs[header] = seq.replace("-", "").replace(".", "")
         except (ValueError, OSError):
             print(f"[exonfinder] Failed to parse NT fasta '{src_nt}': {traceback.format_exc()}")
@@ -154,8 +151,6 @@ def _process_gene(job: _GeneJob) -> Tuple[Set[str], Set[str]]:
             kicked_headers.add(rec[1])
 
     for header, _seq in existing:
-        if isinstance(header, int):
-            header = str(header)
         if not header.endswith(".") and header not in culled_header_set:
             fields = header.split("|")
             node_field = fields[3] if len(fields) > 3 else ""
@@ -165,7 +160,7 @@ def _process_gene(job: _GeneJob) -> Tuple[Set[str], Set[str]]:
 
     refs_out = [(h, s.upper()) for h, s in culled_records if h.endswith(".")]
     cands_out = [(h, s.upper()) for h, s in culled_records if not h.endswith(".")]
-    cands_out.sort(key=lambda r: _genomic_sort_key(r, gff_nodes))
+    cands_out.sort(key=lambda r: genomic_sort_key(r, gff_nodes))
     culled_records = refs_out + cands_out
 
     write_fasta(dst_aa, culled_records, job.compress)
@@ -235,7 +230,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     cluster_csv_path = str(input_folder / "resolve_clusters.csv")
 
     # Call Rust via pyo3 — reads RocksDB, GFF, clusters, FASTAs directly
-    printv(f"Running exon_dp...", args.verbose)
+    printv("Running exon_dp...", args.verbose)
     start = time()
     rust_output = exon_dp(folder, sub_dir)
     print(f"Rust took {time()-start:.2f}s")
@@ -265,8 +260,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             # Guard: trim ≤2 nt overhang vs aa*3 (Rust refine_boundaries fix is canonical).
             nt = rec["nt_seq"]
             exp = sum(1 for c in rec["aa_seq"] if c not in "-.") * 3
-            if 0 < len(nt) - exp <= 2:
+            surplus = len(nt) - exp
+            if 0 < surplus <= 2:
                 nt = nt[:exp]
+            elif surplus > 2:
+                print(f"[exonfinder] WARNING: NT surplus {surplus}bp for {rec['header']}, not trimmed")
             tup = (
                 rec["gene"], rec["header"], rec["aa_seq"], nt,
                 rec["region"], rec["score"], rec["cluster_key"],
@@ -280,8 +278,12 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     # Register recovered DP nodes in gff_nodes for genomic sort
     for _gene, exon_header, _aa, _nt, region_str, _score, _ckey, _na, _nb in all_recovered:
         dp_name = exon_header.split("|")[3].replace("NODE_", "")
-        colon = region_str.index(":")
-        paren = region_str.index("(")
+        try:
+            colon = region_str.index(":")
+            paren = region_str.index("(")
+        except ValueError:
+            print(f"[exonfinder] Malformed region_str '{region_str}' for {exon_header}, skipping GFF registration")
+            continue
         scaffold = region_str[:colon]
         coords = region_str[colon + 1:paren]
         strand = region_str[paren + 1:paren + 2]
@@ -291,19 +293,19 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     # Post-processing: hmm_align, column_cull, codon_map_nt
     kicked_headers: set = set()
     all_kicked_nodes: set = set()
-    compress = getattr(args, "compress", "")
+    compress = args.compress
     input_nt_path = str(input_folder / "nt")
     table = args.table
     tmpdir = get_temp_dir()
 
-    _debug_level = getattr(args, "debug", 0) or 0
+    _debug_level = args.debug
     _log_dir = path.join(folder, "logs") if _debug_level else None
 
     jobs = []
     for aa_file in all_genes:
         gene_key = aa_file.removesuffix(".gz")
         recovered = gene_to_recovered.get(gene_key)
-        jobs.append(_GeneJob(
+        jobs.append(GeneJob(
             aa_file=aa_file,
             input_aa_path=input_aa_path,
             input_nt_path=input_nt_path,
@@ -318,16 +320,16 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         ))
 
     if args.processes <= 1:
-        _init_pool_worker(gff_nodes, tmpdir)
-        results = [_process_gene(job) for job in jobs]
+        init_pool_worker(gff_nodes, tmpdir)
+        results = [post_process_gene(job) for job in jobs]
     else:
         chunksize = max(1, len(jobs) // (args.processes * 4))
         with Pool(
             args.processes,
-            initializer=_init_pool_worker,
+            initializer=init_pool_worker,
             initargs=(gff_nodes, tmpdir),
         ) as pool:
-            results = pool.map(_process_gene, jobs, chunksize=chunksize)
+            results = pool.map(post_process_gene, jobs, chunksize=chunksize)
 
     for gene_kicked, gene_nodes in results:
         kicked_headers.update(gene_kicked)
@@ -335,17 +337,36 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     # Filter kicked headers from GFF and recovered
     if kicked_headers:
+        all_recovered = [r for r in all_recovered if r[1] not in kicked_headers]
+
+        # Build set of kicked node names for GFF line filtering
+        kicked_gff_nodes = set()
+        for header in kicked_headers:
+            fields = header.split("|")
+            node_field = fields[3] if len(fields) > 3 else ""
+            node_name = node_field.replace("NODE_", "")
+            if node_name:
+                kicked_gff_nodes.add(node_name)
+
         filtered_gff = []
-        filtered_recovered = []
-        for gff_line, rec in zip(all_gff_lines, all_recovered):
-            if rec[1] not in kicked_headers:
-                filtered_gff.append(gff_line)
-                filtered_recovered.append(rec)
+        for line in all_gff_lines:
+            parts = line.split("\t")
+            if len(parts) >= 9:
+                skip = False
+                for attr in parts[8].split(";"):
+                    attr = attr.strip()
+                    if attr.startswith("Name="):
+                        node_name = attr[5:].replace("NODE_", "")
+                        if node_name in kicked_gff_nodes:
+                            skip = True
+                            break
+                if skip:
+                    continue
+            filtered_gff.append(line)
         all_gff_lines = filtered_gff
-        all_recovered = filtered_recovered
 
     # Write logs
-    if args.debug:
+    if _debug_level:
         exon_log_dir = path.join(folder, "logs")
         makedirs(exon_log_dir, exist_ok=True)
         with open(path.join(exon_log_dir, "exonfinder.log"), "w") as f:
@@ -380,6 +401,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         return token.split("_")[0] == target.split("_")[0]
 
     def _apply_insertions(node_tokens, insertions):
+        """Insert DP nodes into node_tokens in-place. Returns the mutated list."""
         for dp_node, after_node, before_node in insertions:
             # Only insert if both flanking nodes are present in this
             # row.  For isoform rows with cassette exons, the gap
@@ -427,7 +449,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     base_key = c_key.rsplit("_", 1)[0]
                     base_ins = cluster_insertions.get((gene_file, base_key), [])
                     iso_ins = cluster_insertions.get((gene_file, c_key), [])
-                    insertions = base_ins + iso_ins if (base_ins or iso_ins) else None
+                    combined = base_ins + iso_ins
+                    insertions = combined if combined else None
                 else:
                     insertions = cluster_insertions.get((gene_file, c_key))
 
@@ -529,7 +552,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             out_gff_name = path.basename(resolve_gff_path).replace("_resolve_", "_exonfinder_")
         out_gff_path = path.join(output_folder, out_gff_name)
         with open(out_gff_path, "w") as fp:
-            fp.write("\n".join(gff_lines_out))
+            fp.write("\n".join(gff_lines_out) + "\n")
 
     # --- Pseudogene detection ---
     out_gff_for_pseudo = None
@@ -543,6 +566,10 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             output_path=path.join(output_folder, "pseudogene_results.csv"),
             verbose=args.verbose,
         )
+
+    # Clean up temp directory
+    if path.exists(tmpdir):
+        rmtree(tmpdir, ignore_errors=True)
 
     printv(
         f"ExonFinder: {total_gaps} gaps examined, {total_hits} exons recovered, "
