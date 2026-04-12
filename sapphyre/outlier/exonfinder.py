@@ -9,6 +9,7 @@ alignment) happens in Rust. Python handles only:
 """
 from __future__ import annotations
 
+from multiprocessing import Pool
 from time import time
 import traceback
 from collections import defaultdict
@@ -16,7 +17,7 @@ from os import listdir, makedirs, path
 from pathlib import Path
 from glob import glob as globfn
 from shutil import copy, move, rmtree
-from typing import Dict, List, Tuple
+from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 from sapphyre_tools import exon_dp
 
@@ -27,6 +28,171 @@ from ..utils.core import get_temp_dir, printv
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from . import pseudogene_detect
+
+
+class _GeneJob(NamedTuple):
+    aa_file: str
+    input_aa_path: str
+    input_nt_path: str
+    out_aa_path: str
+    out_nt_path: str
+    recovered: Optional[List[Tuple]]
+    compress: str
+    table: int
+    verbose: int
+    debug_level: int
+    log_dir: Optional[str]
+
+
+# Module-level globals set by _init_pool_worker for multiprocessing Pool
+_pool_gff_nodes: Dict[str, Tuple[str, int, int, str]] = {}
+_pool_tmpdir: str = ""
+
+
+def _init_pool_worker(gff_nodes, tmpdir):
+    global _pool_gff_nodes, _pool_tmpdir
+    _pool_gff_nodes = gff_nodes
+    _pool_tmpdir = tmpdir
+
+
+def _genomic_sort_key(record, gff_nodes):
+    header = record[0]
+    fields = header.split("|")
+    node_field = fields[3] if len(fields) > 3 else ""
+    node_name = node_field.replace("NODE_", "")
+    gff_entry = gff_nodes.get(node_name)
+    if gff_entry:
+        parent, start, end, _ = gff_entry
+    else:
+        parent = ""
+        start = end = 0
+    primary = node_name.split("&&")[0].split("_")[0]
+    try:
+        node_int = int(primary)
+    except (ValueError, TypeError):
+        node_int = 0
+    return (parent, start, end, node_int, node_field)
+
+
+def _process_gene(job: _GeneJob) -> Tuple[Set[str], Set[str]]:
+    """Process a single gene: hmm_align, column_cull, codon_map_nt.
+
+    Returns (kicked_headers, kicked_nodes) for this gene.
+    """
+    gff_nodes = _pool_gff_nodes
+    tmpdir = _pool_tmpdir
+
+    aa_file = job.aa_file
+    src_aa = path.join(job.input_aa_path, aa_file)
+    dst_aa = path.join(job.out_aa_path, aa_file)
+
+    # No recovered exons — just copy
+    if job.recovered is None:
+        copy(src_aa, dst_aa)
+        nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
+        src_nt = path.join(job.input_nt_path, nt_file)
+        dst_nt = path.join(job.out_nt_path, nt_file)
+        if path.exists(src_nt):
+            copy(src_nt, dst_nt)
+        return set(), set()
+
+    recovered = job.recovered
+
+    try:
+        existing = list(parse_fasta(src_aa))
+    except (ValueError, OSError):
+        print(f"[exonfinder] Failed to parse fasta '{src_aa}': {traceback.format_exc()}")
+        return set(), set()
+
+    refs_aa = []
+    cands_aa = []
+    for header, seq in existing:
+        if isinstance(header, int):
+            header = str(header)
+        if header.endswith("."):
+            refs_aa.append((header, seq))
+        else:
+            cands_aa.append((header, seq.replace("-", "").replace(".", "")))
+
+    for _gene, exon_header, aa_seq, nt_seq, _region, _score, _ckey, _na, _nb in recovered:
+        cands_aa.append((exon_header, aa_seq))
+
+    aligned = list(hmm_align.align(cands_aa, refs_aa, tmpdir))
+
+    nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
+    src_nt = path.join(job.input_nt_path, nt_file)
+    dst_nt = path.join(job.out_nt_path, nt_file)
+
+    cull_nt_seqs = {}
+    if path.exists(src_nt):
+        try:
+            for header, seq in parse_fasta(src_nt):
+                if isinstance(header, int):
+                    header = str(header)
+                cull_nt_seqs[header] = seq.replace("-", "").replace(".", "")
+        except (ValueError, OSError):
+            print(f"[exonfinder] Failed to parse NT fasta '{src_nt}': {traceback.format_exc()}")
+
+    for _gene, exon_header, _aa_seq, nt_seq, _region, _score, _ckey, _na, _nb in recovered:
+        cull_nt_seqs[exon_header] = nt_seq
+
+    culled_records, nt_cull_map, _gff_cull_map, _gff_intron_map, _exon_split_map = (
+        column_cull.cull_columns(
+            aligned,
+            nt_seqs=cull_nt_seqs,
+            debug=job.debug_level,
+            log_dir=job.log_dir,
+        )
+    )
+
+    kicked_headers: Set[str] = set()
+    kicked_nodes: Set[str] = set()
+
+    culled_header_set = {h for h, _ in culled_records}
+    for rec in recovered:
+        if rec[1] not in culled_header_set:
+            kicked_headers.add(rec[1])
+
+    for header, _seq in existing:
+        if isinstance(header, int):
+            header = str(header)
+        if not header.endswith(".") and header not in culled_header_set:
+            fields = header.split("|")
+            node_field = fields[3] if len(fields) > 3 else ""
+            node_name = node_field.replace("NODE_", "")
+            if node_name:
+                kicked_nodes.add(node_name)
+
+    refs_out = [(h, s.upper()) for h, s in culled_records if h.endswith(".")]
+    cands_out = [(h, s.upper()) for h, s in culled_records if not h.endswith(".")]
+    cands_out.sort(key=lambda r: _genomic_sort_key(r, gff_nodes))
+    culled_records = refs_out + cands_out
+
+    write_fasta(dst_aa, culled_records, job.compress)
+
+    if cull_nt_seqs:
+        nt_input = []
+        for header, _ in culled_records:
+            if header.endswith(".") or header not in cull_nt_seqs:
+                continue
+            nt_seq = cull_nt_seqs[header]
+            drops = nt_cull_map.get(header)
+            if drops:
+                codons = [nt_seq[i:i + 3] for i in range(0, len(nt_seq), 3)]
+                for idx in sorted(set(drops), reverse=True):
+                    if 0 <= idx < len(codons):
+                        codons.pop(idx)
+                nt_seq = "".join(codons)
+            nt_input.append((header, nt_seq.upper()))
+        if nt_input:
+            safe_name = aa_file.replace("/", "_").replace("\\", "_")
+            tmp_nt = path.join(tmpdir, f"exonfinder_nt_{safe_name}")
+            write_fasta(tmp_nt, nt_input, False)
+            codon_map_nt.align_nt(
+                dst_aa, tmp_nt, dst_nt, job.table, job.verbose, job.compress,
+            )
+
+    return kicked_headers, kicked_nodes
 
 
 def do_folder(folder: str, args, sub_dir: str) -> bool:
@@ -130,131 +296,42 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     table = args.table
     tmpdir = get_temp_dir()
 
+    _debug_level = getattr(args, "debug", 0) or 0
+    _log_dir = path.join(folder, "logs") if _debug_level else None
+
+    jobs = []
     for aa_file in all_genes:
-        src_aa = path.join(input_aa_path, aa_file)
-        dst_aa = path.join(out_aa_path, aa_file)
-
         gene_key = aa_file.removesuffix(".gz")
-        if gene_key not in gene_to_recovered:
-            copy(src_aa, dst_aa)
-            nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
-            src_nt = path.join(input_nt_path, nt_file)
-            dst_nt = path.join(out_nt_path, nt_file)
-            if path.exists(src_nt):
-                copy(src_nt, dst_nt)
-            continue
+        recovered = gene_to_recovered.get(gene_key)
+        jobs.append(_GeneJob(
+            aa_file=aa_file,
+            input_aa_path=input_aa_path,
+            input_nt_path=input_nt_path,
+            out_aa_path=out_aa_path,
+            out_nt_path=out_nt_path,
+            recovered=recovered,
+            compress=compress,
+            table=table,
+            verbose=args.verbose,
+            debug_level=_debug_level,
+            log_dir=_log_dir,
+        ))
 
-        recovered = gene_to_recovered[gene_key]
+    if args.processes <= 1:
+        _init_pool_worker(gff_nodes, tmpdir)
+        results = [_process_gene(job) for job in jobs]
+    else:
+        chunksize = max(1, len(jobs) // (args.processes * 4))
+        with Pool(
+            args.processes,
+            initializer=_init_pool_worker,
+            initargs=(gff_nodes, tmpdir),
+        ) as pool:
+            results = pool.map(_process_gene, jobs, chunksize=chunksize)
 
-        try:
-            existing = list(parse_fasta(src_aa))
-        except (ValueError, OSError):
-            print(f"[exonfinder] Failed to parse fasta '{src_aa}': {traceback.format_exc()}")
-            continue
-        refs_aa = []
-        cands_aa = []
-        for header, seq in existing:
-            if isinstance(header, int):
-                header = str(header)
-            if header.endswith("."):
-                refs_aa.append((header, seq))
-            else:
-                cands_aa.append((header, seq.replace("-", "").replace(".", "")))
-
-        for _gene, exon_header, aa_seq, nt_seq, _region, _score, _ckey, _na, _nb in recovered:
-            cands_aa.append((exon_header, aa_seq))
-
-        aligned = list(hmm_align.align(cands_aa, refs_aa, tmpdir))
-
-        nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
-        src_nt = path.join(input_nt_path, nt_file)
-        dst_nt = path.join(out_nt_path, nt_file)
-
-        cull_nt_seqs = {}
-        if path.exists(src_nt):
-            try:
-                for header, seq in parse_fasta(src_nt):
-                    if isinstance(header, int):
-                        header = str(header)
-                    cull_nt_seqs[header] = seq.replace("-", "").replace(".", "")
-            except (ValueError, OSError):
-                print(f"[exonfinder] Failed to parse NT fasta '{src_nt}': {traceback.format_exc()}")
-
-        for _gene, exon_header, _aa_seq, nt_seq, _region, _score, _ckey, _na, _nb in recovered:
-            cull_nt_seqs[exon_header] = nt_seq
-
-        _debug_level = getattr(args, "debug", 0) or 0
-        _log_dir = path.join(folder, "logs") if _debug_level else None
-        culled_records, nt_cull_map, _gff_cull_map, _gff_intron_map, _exon_split_map = (
-            column_cull.cull_columns(
-                aligned,
-                nt_seqs=cull_nt_seqs,
-                debug=_debug_level,
-                log_dir=_log_dir,
-            )
-        )
-
-        culled_header_set = {h for h, _ in culled_records}
-        for rec in recovered:
-            if rec[1] not in culled_header_set:
-                kicked_headers.add(rec[1])
-
-        # Track all culled candidate nodes for GFF filtering
-        for header, _seq in existing:
-            if isinstance(header, int):
-                header = str(header)
-            if not header.endswith(".") and header not in culled_header_set:
-                fields = header.split("|")
-                node_field = fields[3] if len(fields) > 3 else ""
-                node_name = node_field.replace("NODE_", "")
-                if node_name:
-                    all_kicked_nodes.add(node_name)
-
-        def _genomic_sort_key(record):
-            header = record[0]
-            fields = header.split("|")
-            node_field = fields[3] if len(fields) > 3 else ""
-            node_name = node_field.replace("NODE_", "")
-            gff_entry = gff_nodes.get(node_name)
-            if gff_entry:
-                parent, start, end, _ = gff_entry
-            else:
-                parent = ""
-                start = end = 0
-            primary = node_name.split("&&")[0].split("_")[0]
-            try:
-                node_int = int(primary)
-            except (ValueError, TypeError):
-                node_int = 0
-            return (parent, start, end, node_int, node_field)
-
-        refs_out = [(h, s.upper()) for h, s in culled_records if h.endswith(".")]
-        cands_out = [(h, s.upper()) for h, s in culled_records if not h.endswith(".")]
-        cands_out.sort(key=_genomic_sort_key)
-        culled_records = refs_out + cands_out
-
-        write_fasta(dst_aa, culled_records, compress)
-
-        if cull_nt_seqs:
-            nt_input = []
-            for header, _ in culled_records:
-                if header.endswith(".") or header not in cull_nt_seqs:
-                    continue
-                nt_seq = cull_nt_seqs[header]
-                drops = nt_cull_map.get(header)
-                if drops:
-                    codons = [nt_seq[i:i + 3] for i in range(0, len(nt_seq), 3)]
-                    for idx in sorted(set(drops), reverse=True):
-                        if 0 <= idx < len(codons):
-                            codons.pop(idx)
-                    nt_seq = "".join(codons)
-                nt_input.append((header, nt_seq.upper()))
-            if nt_input:
-                tmp_nt = path.join(tmpdir, "exonfinder_nt_ungapped.fa")
-                write_fasta(tmp_nt, nt_input, False)
-                codon_map_nt.align_nt(
-                    dst_aa, tmp_nt, dst_nt, table, args.verbose, compress,
-                )
+    for gene_kicked, gene_nodes in results:
+        kicked_headers.update(gene_kicked)
+        all_kicked_nodes.update(gene_nodes)
 
     # Filter kicked headers from GFF and recovered
     if kicked_headers:
