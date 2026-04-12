@@ -399,19 +399,6 @@ def _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
     return info
 
 
-def _parse_pseudo_indices(p1_csv):
-    """Return set of cluster indices tagged Pseudogenic in Pass 1 CSV."""
-    pseudo = set()
-    for line in (p1_csv or []):
-        fields = line.split(",")
-        if len(fields) >= 8 and fields[7].strip() == "Pseudogenic":
-            try:
-                pseudo.add(int(fields[1]))
-            except ValueError:
-                pass
-    return pseudo
-
-
 def _build_candidate(source, ci, rec, ids, cov, parents,
                      exclude_donor, original_nodes=None):
     """Build a candidate dict with a consistent key set."""
@@ -429,14 +416,14 @@ def _build_candidate(source, ci, rec, ids, cov, parents,
     return cand
 
 
-def _build_candidates(p1_clusters, info, pseudo_indices, p1_kicks,
+def _build_candidates(p1_clusters, info, p1_kicks,
                       node_to_rec, ref_coords, median_ref_length,
                       large_thresh):
     """Build the unified candidate list from Pass 1 clusters and kicks."""
     candidates = []
 
     for ci in range(len(p1_clusters)):
-        if info[ci] is None or ci in pseudo_indices:
+        if info[ci] is None:
             continue
         c = info[ci]
         parents = {m.parent for m in c.members}
@@ -501,7 +488,6 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
 
     info = _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
                                cassette_group_data=cassette_group_data)
-    pseudo_indices = _parse_pseudo_indices(p1_csv)
 
     donors = [ci for ci in range(len(p1_clusters))
               if info[ci] is not None and info[ci].scaffolds]
@@ -509,7 +495,7 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
     _log(fh, f"[{gene}] PASS2 donors={len(donors)}")
 
     candidates = _build_candidates(
-        p1_clusters, info, pseudo_indices, p1_kicks,
+        p1_clusters, info, p1_kicks,
         node_to_rec, ref_coords, median_ref_length, large_thresh)
 
     # Seed isoform counters from Pass 1 CSV so that Pass 2

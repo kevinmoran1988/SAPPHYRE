@@ -267,10 +267,16 @@ def analyze_cluster(
 
     # --- Consecutive-pair checks: deletions and intron violations ---
     #
-    # Single loop over adjacent node pairs replaces the former separate
-    # passes (consecutive-only deletion + all-pairs intron violation).
-    # All-pairs was unnecessary because non-adjacent exons on the same
-    # scaffold cannot have a sub-threshold gap without overlapping.
+    # For each adjacent pair on the same scaffold, try the more specific
+    # diagnosis first (deletion), then fall through to the catch-all
+    # (intron violation).  Each pair gets at most one tag.
+    #
+    #   Deletion:         missing ref-occupied MSA columns between the
+    #                     pair AND the genomic gap can't hold them.
+    #                     Gap can be any size (the MSA sets the bar).
+    #   Intron violation: gap < MIN_INTRON_BP but no missing ref columns
+    #                     to explain it as a deletion.  Pure structural
+    #                     disruption (frameshift, fused exons, etc.).
     deletions = 0
     intron_violations = 0
 
@@ -282,25 +288,24 @@ def analyze_cluster(
 
         gap = _genomic_gap(na, nb)
 
-        # Intron violation: exons too close for a real intron.
-        if 0 <= gap < MIN_INTRON_BP:
+        # --- Try deletion first (more specific) ---
+        is_deletion = False
+        if gap >= 0 and na.covered_cols and nb.covered_cols:
+            col_end_a = max(na.covered_cols)
+            col_start_b = min(nb.covered_cols)
+            expected_cols = sum(
+                1 for col in range(col_end_a + 1, col_start_b)
+                if col in ref_columns
+            )
+            if expected_cols > 0:
+                expected_nt = expected_cols * 3
+                if gap < expected_nt:
+                    deletions += 1
+                    is_deletion = True
+
+        # --- Fall through to intron violation ---
+        if not is_deletion and gap < MIN_INTRON_BP:
             intron_violations += 1
-
-        # Deletion: ref-occupied MSA columns between exons that the
-        # cluster doesn't cover, and insufficient genomic space.
-        if gap < 0 or not na.covered_cols or not nb.covered_cols:
-            continue
-
-        col_end_a = max(na.covered_cols)
-        col_start_b = min(nb.covered_cols)
-        expected_cols = sum(
-            1 for col in range(col_end_a + 1, col_start_b)
-            if col in ref_columns
-        )
-        if expected_cols > 0:
-            expected_nt = expected_cols * 3
-            if gap < expected_nt and gap < MIN_INTRON_BP:
-                deletions += 1
 
     # --- Genomic span ---
     gff_start = min(n.start for n in nodes)
