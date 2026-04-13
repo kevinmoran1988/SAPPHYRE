@@ -286,6 +286,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     # Process motif scan results
     motif_log: List[str] = rust_output.get("motif_log", [])
     motif_results = rust_output.get("motif_results", [])
+    motif_gff_lines: List[str] = rust_output.get("motif_gff_lines", [])
+    all_gff_lines.extend(motif_gff_lines)
     gene_to_motif: Dict[str, List[Tuple[str, str, str]]] = defaultdict(list)
     motif_total_hits = 0
     for mr in motif_results:
@@ -311,6 +313,22 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         strand = region_str[paren + 1:paren + 2]
         r_start, r_end = coords.split("-")
         gff_nodes[dp_name] = (scaffold, int(r_start), int(r_end), strand)
+
+    # Register motif scan nodes in gff_nodes for genomic sort
+    for mr in motif_results:
+        for hit in mr["hits"]:
+            motif_node = hit["header"].split("|")[3].replace("NODE_", "") if len(hit["header"].split("|")) > 3 else ""
+            region_str = hit["region"]
+            try:
+                colon = region_str.index(":")
+                paren = region_str.index("(")
+            except ValueError:
+                continue
+            scaffold = region_str[:colon]
+            coords = region_str[colon + 1:paren]
+            strand = region_str[paren + 1:paren + 2]
+            r_start, r_end = coords.split("-")
+            gff_nodes[motif_node] = (scaffold, int(r_start), int(r_end), strand)
 
     # Post-processing: hmm_align, column_cull, codon_map_nt
     kicked_headers: set = set()
@@ -411,6 +429,15 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         dp_node_stripped = dp_node_field.replace("NODE_", "")
         cluster_insertions[(_gene, cluster_key)].append((dp_node_stripped, node_a_name, node_b_name))
 
+    # Motif scan insertions: leading goes before the adjacent node, trailing goes after
+    motif_insertions: Dict[str, List[Tuple[str, str, bool]]] = defaultdict(list)
+    for mr in motif_results:
+        gene = mr["gene"]
+        for hit in mr["hits"]:
+            motif_node = hit["header"].split("|")[3].replace("NODE_", "") if len(hit["header"].split("|")) > 3 else ""
+            if motif_node:
+                motif_insertions[gene].append((motif_node, hit["node_name"], hit["is_leading"]))
+
     def _node_matches(token, target):
         """Check if a CSV node token matches a target node name.
 
@@ -481,9 +508,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 else:
                     insertions = cluster_insertions.get((gene_file, c_key))
 
-                if not insertions:
+                m_ins = motif_insertions.get(gene_file, [])
+
+                if not insertions and not m_ins:
                     # Still need to filter culled nodes for realigned genes
-                    if all_kicked_nodes and gene_file in gene_to_recovered:
+                    if all_kicked_nodes and (gene_file in gene_to_recovered or gene_file in gene_to_motif):
                         node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
                         node_tokens = [t for t in node_tokens if t not in all_kicked_nodes]
                         if not node_tokens:
@@ -496,7 +525,19 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     continue
 
                 node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
-                node_tokens = _apply_insertions(node_tokens, insertions)
+                if insertions:
+                    node_tokens = _apply_insertions(node_tokens, insertions)
+
+                # Apply motif insertions: leading → before adjacent node, trailing → after
+                for motif_node, adj_node, is_leading in m_ins:
+                    for ni, token in enumerate(node_tokens):
+                        if _node_matches(token, adj_node):
+                            if is_leading:
+                                node_tokens.insert(ni, motif_node)
+                            else:
+                                node_tokens.insert(ni + 1, motif_node)
+                            break
+
                 if all_kicked_nodes:
                     node_tokens = [t for t in node_tokens if t not in all_kicked_nodes]
                 if not node_tokens:
