@@ -36,6 +36,7 @@ class GeneJob(NamedTuple):
     out_aa_path: str
     out_nt_path: str
     recovered: Optional[List[Tuple]]
+    motif_hits: Optional[List[Tuple]]
     compress: str
     table: int
     verbose: int
@@ -94,14 +95,15 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str]]:
     src_nt = path.join(job.input_nt_path, nt_file)
     dst_nt = path.join(job.out_nt_path, nt_file)
 
-    # No recovered exons — just copy
-    if job.recovered is None:
+    # No recovered exons or motif hits — just copy
+    if job.recovered is None and job.motif_hits is None:
         copy(src_aa, dst_aa)
         if path.exists(src_nt):
             copy(src_nt, dst_nt)
         return set(), set()
 
-    recovered = job.recovered
+    recovered = job.recovered or []
+    motif_hits = job.motif_hits or []
 
     try:
         existing = list(parse_fasta_str(src_aa))
@@ -120,6 +122,9 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str]]:
     for _gene, exon_header, aa_seq, nt_seq, _region, _score, _ckey, _na, _nb in recovered:
         cands_aa.append((exon_header, aa_seq))
 
+    for motif_header, motif_aa, motif_nt in motif_hits:
+        cands_aa.append((motif_header, motif_aa))
+
     aligned = list(hmm_align.align(cands_aa, refs_aa, tmpdir))
 
     cull_nt_seqs = {}
@@ -132,6 +137,9 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str]]:
 
     for _gene, exon_header, _aa_seq, nt_seq, _region, _score, _ckey, _na, _nb in recovered:
         cull_nt_seqs[exon_header] = nt_seq
+
+    for motif_header, motif_aa, motif_nt in motif_hits:
+        cull_nt_seqs[motif_header] = motif_nt
 
     culled_records, nt_cull_map, _gff_cull_map, _gff_intron_map, _exon_split_map = (
         column_cull.cull_columns(
@@ -275,6 +283,20 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         total_gaps += gaps
         total_hits += hits
 
+    # Process motif scan results
+    motif_log: List[str] = rust_output.get("motif_log", [])
+    motif_results = rust_output.get("motif_results", [])
+    gene_to_motif: Dict[str, List[Tuple[str, str, str]]] = defaultdict(list)
+    motif_total_hits = 0
+    for mr in motif_results:
+        gene = mr["gene"]
+        for hit in mr["hits"]:
+            # Strip gap padding from aa/nt for post-processing
+            aa_clean = hit["aa_seq"].replace("-", "")
+            nt_clean = hit["nt_seq"].replace("-", "")
+            gene_to_motif[gene].append((hit["header"], aa_clean, nt_clean))
+            motif_total_hits += 1
+
     # Register recovered DP nodes in gff_nodes for genomic sort
     for _gene, exon_header, _aa, _nt, region_str, _score, _ckey, _na, _nb in all_recovered:
         dp_name = exon_header.split("|")[3].replace("NODE_", "")
@@ -305,6 +327,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     for aa_file in all_genes:
         gene_key = aa_file.removesuffix(".gz")
         recovered = gene_to_recovered.get(gene_key)
+        motif = gene_to_motif.get(gene_key)
         jobs.append(GeneJob(
             aa_file=aa_file,
             input_aa_path=input_aa_path,
@@ -312,6 +335,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             out_aa_path=out_aa_path,
             out_nt_path=out_nt_path,
             recovered=recovered,
+            motif_hits=motif,
             compress=compress,
             table=table,
             verbose=args.verbose,
@@ -376,6 +400,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             f.write(f"# Gene\tHeader\tScaffold_Region\tScore\tAA_Sequence\tNT_Sequence\n")
             for gene_name, header, aa_seq, nt_seq, region, score, _ckey, _na, _nb in all_recovered:
                 f.write(f"{gene_name}\t{header}\t{region}\t{score:.1f}\t{aa_seq}\t{nt_seq}\n")
+        if motif_log:
+            with open(path.join(exon_log_dir, "motif_scan.log"), "w") as f:
+                f.write("\n".join(motif_log))
 
     # Rebuild cluster CSV
     cluster_insertions: Dict[Tuple[str, str], List[Tuple[str, str, str]]] = defaultdict(list)
@@ -573,6 +600,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     printv(
         f"ExonFinder: {total_gaps} gaps examined, {total_hits} exons recovered, "
+        f"{motif_total_hits} motif hits, "
         f"{genome_count} scaffolds cached. Took {tk.differential():.2f}s",
         args.verbose,
     )
