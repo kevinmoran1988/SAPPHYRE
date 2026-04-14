@@ -55,78 +55,164 @@ _BLOSUM62 = {
 }
 
 
-def _build_column_pssm(ref_aas: List[str]) -> Tuple[Dict[str, float], float]:
-    """Build a BLOSUM62-weighted PSSM score vector for one alignment column.
-
-    For each candidate residue, the score is the sum of BLOSUM62(candidate, ref_i)
-    weighted by the frequency of ref_i at this column.  This is equivalent to
-    the log-odds PSSM that build_blosum_pssm constructed in the old Rust DP.
-
-    Returns (score_dict, max_score) where score_dict maps AA -> score and
-    max_score is the best achievable score at this column.
-    """
-    if not ref_aas:
-        return {}, 0.0
-
-    # Count ref residue frequencies
-    counts: Dict[str, int] = {}
-    for r in ref_aas:
-        ru = r.upper()
-        if ru in _BLOSUM62:
-            counts[ru] = counts.get(ru, 0) + 1
-    total = sum(counts.values())
-    if total == 0:
-        return {}, 0.0
-
-    # For each possible query AA, compute weighted BLOSUM score
-    scores: Dict[str, float] = {}
-    for query_aa in _BLOSUM62:
-        row = _BLOSUM62[query_aa]
-        s = 0.0
-        for ref_aa, cnt in counts.items():
-            s += row.get(ref_aa, -4.0) * cnt
-        scores[query_aa] = s / total
-
-    max_score = max(scores.values()) if scores else 0.0
-    return scores, max_score
-
-
-def _score_candidates_pssm(
-    seq: str,
+def _precompute_pssm(
     ref_seqs: List[str],
     data_cols: set,
-) -> Tuple[float, float, int]:
-    """Score a candidate sequence against refs using per-column PSSM.
+) -> Dict[int, Tuple[Dict[str, float], float]]:
+    """Precompute BLOSUM62 PSSM for each ref-data column.
 
-    For each ref-data column where the candidate has a residue, build
-    a BLOSUM-weighted PSSM from the refs and score the candidate.
-    Sum candidate scores and max possible scores across all columns.
+    Returns {col: (score_dict, max_score)} where score_dict maps AA -> score.
+    Built once from refs, then reused to score every candidate in the window.
+    """
+    pssm = {}
+    for col in data_cols:
+        ref_aas = [s[col] for s in ref_seqs if col < len(s) and s[col] not in "-."]
+        if not ref_aas:
+            continue
+        counts: Dict[str, int] = {}
+        for r in ref_aas:
+            ru = r.upper()
+            if ru in _BLOSUM62:
+                counts[ru] = counts.get(ru, 0) + 1
+        total = sum(counts.values())
+        if total == 0:
+            continue
+        scores: Dict[str, float] = {}
+        for query_aa in _BLOSUM62:
+            row = _BLOSUM62[query_aa]
+            s = sum(row.get(ref_aa, -4.0) * cnt for ref_aa, cnt in counts.items())
+            scores[query_aa] = s / total
+        col_max = max(scores.values()) if scores else 0.0
+        if col_max > 0:
+            pssm[col] = (scores, col_max)
+    return pssm
+
+
+def _score_candidate(
+    seq: str,
+    pssm: Dict[int, Tuple[Dict[str, float], float]],
+) -> Tuple[float, float, int]:
+    """Score a candidate against a precomputed PSSM.
 
     Returns (cand_total, max_total, scored_cols).
     """
     cand_total = 0.0
     max_total = 0.0
     scored_cols = 0
-
-    for col in data_cols:
+    for col, (scores, col_max) in pssm.items():
         if col >= len(seq) or seq[col] in "-.":
             continue
-        ref_aas = [
-            s[col] for s in ref_seqs
-            if col < len(s) and s[col] not in "-."
-        ]
-        if not ref_aas:
-            continue
-        pssm, col_max = _build_column_pssm(ref_aas)
-        if not pssm or col_max <= 0:
-            continue
-        q = seq[col].upper()
-        cand_score = pssm.get(q, -4.0)
-        cand_total += cand_score
+        cand_total += scores.get(seq[col].upper(), -4.0)
         max_total += col_max
         scored_cols += 1
-
     return cand_total, max_total, scored_cols
+
+
+# ---------------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------------
+
+def _find_node_seq(name: str, node_map: Dict[str, str]) -> Optional[str]:
+    """Find a node's aligned sequence by exact or base-ID match."""
+    s = node_map.get(name)
+    if s is not None:
+        return s
+    base = name.split("_")[0].split("&&")[0]
+    for nf, ns in node_map.items():
+        nf_base = nf.split("_")[0].split("&&")[0]
+        parts = {part.split("_")[0] for part in nf.split("&&")}
+        if base == nf_base or base in parts:
+            return ns
+    return None
+
+
+def _seq_residue_bounds(seq: str) -> Tuple[int, int]:
+    """Return (first_residue_col, last_residue_col) or (-1, -1) if all gaps."""
+    first = last = -1
+    for col in range(len(seq)):
+        if seq[col] not in "-.":
+            if first == -1:
+                first = col
+            last = col
+    return first, last
+
+
+def _compute_ref_data_cols(
+    ref_seqs: List[str], n_refs: int, win_start: int, win_end: int,
+) -> Set[int]:
+    """Find columns in [win_start, win_end) where >=30% of refs have a residue."""
+    if n_refs == 0:
+        return set()
+    cols = set()
+    for col in range(win_start, win_end):
+        data_count = sum(1 for s in ref_seqs if col < len(s) and s[col] not in "-.")
+        if data_count / n_refs >= 0.3:
+            cols.add(col)
+    return cols
+
+
+def _apply_cull_drops(
+    seq: str, full_tuple: tuple, nt_cull_map: dict, header: str,
+) -> Tuple[str, str, int, int]:
+    """Apply column_cull drops to produce culled AA, NT, and genomic coords.
+
+    Returns (culled_aa, culled_nt, culled_start, culled_end).
+    """
+    culled_aa = seq.replace("-", "").replace(".", "")
+    cand = full_tuple[7]
+    orig_nt = cand["nt_seq"]
+    drops = nt_cull_map.get(header, set())
+    if drops:
+        codons = [orig_nt[i:i + 3] for i in range(0, len(orig_nt), 3)]
+        for idx in sorted(drops, reverse=True):
+            if 0 <= idx < len(codons):
+                codons.pop(idx)
+        culled_nt = "".join(codons)
+    else:
+        culled_nt = orig_nt
+
+    orig_aa_len = len(cand["aa_seq"])
+    kept_indices = sorted(set(range(orig_aa_len)) - drops)
+    if kept_indices:
+        left_trim = kept_indices[0]
+        right_trim = orig_aa_len - 1 - kept_indices[-1]
+    else:
+        left_trim = right_trim = 0
+
+    strand = cand["strand"]
+    orig_start = cand["hit_start"]
+    orig_end = cand["hit_end"]
+    if strand == "-":
+        culled_start = orig_start + right_trim * 3
+        culled_end = orig_end - left_trim * 3
+    else:
+        culled_start = orig_start + left_trim * 3
+        culled_end = orig_end - right_trim * 3
+    if culled_start > culled_end:
+        culled_start, culled_end = orig_start, orig_end
+
+    return culled_aa, culled_nt, culled_start, culled_end
+
+
+def _build_survivor_tuple(
+    header: str, seq: str, full_tuple: tuple,
+    nt_cull_map: dict, blosum_pct: float, gap_residues: int,
+) -> tuple:
+    """Build an updated survivor tuple with culled coords and scores."""
+    culled_aa, culled_nt, culled_start, culled_end = _apply_cull_drops(
+        seq, full_tuple, nt_cull_map, header,
+    )
+    cand = full_tuple[7]
+    updated_cand = dict(cand)
+    updated_cand["hit_start"] = culled_start
+    updated_cand["hit_end"] = culled_end
+    updated_cand["blosum_score"] = blosum_pct
+    updated_cand["gap_residues"] = gap_residues
+    return (
+        full_tuple[0], culled_aa, culled_nt,
+        full_tuple[3], full_tuple[4], full_tuple[5],
+        full_tuple[6], updated_cand,
+    )
 
 
 class GeneJob(NamedTuple):
@@ -184,7 +270,7 @@ def parse_fasta_str(filepath):
 def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], List[Tuple], List[str]]:
     """Process a single gene: hmm_align, column_cull, codon_map_nt.
 
-    Returns (kicked_headers, kicked_nodes, surviving_flank_hits, surviving_gap_hits, rejection_log).
+    Returns (kicked_headers, kicked_nodes, surviving_flank_hits, surviving_gap_hits, rejection_log, timings).
     """
     gff_nodes = pool_gff_nodes
     tmpdir = pool_tmpdir
@@ -201,7 +287,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         copy(src_aa, dst_aa)
         if path.exists(src_nt):
             copy(src_nt, dst_nt)
-        return set(), set(), [], [], []
+        return set(), set(), [], [], [], (0.0, 0.0, 0.0)
 
     recovered = job.recovered or []
     flank_hits = job.flank_hits or []
@@ -212,7 +298,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         existing = list(parse_fasta_str(src_aa))
     except (ValueError, OSError):
         print(f"[exonfinder] Failed to parse fasta '{src_aa}': {traceback.format_exc()}")
-        return set(), set(), []
+        return set(), set(), [], [], [], (0.0, 0.0, 0.0)
 
     refs_aa = []
     cands_aa = []
@@ -248,7 +334,9 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             gap_seen_headers.add(gap_header)
         gap_gap_map[gap_header].append((gap_start, gap_end, gt))
 
+    t_hmm = time()
     aligned = list(hmm_align.align(cands_aa, refs_aa, tmpdir))
+    t_hmm = time() - t_hmm
 
     cull_nt_seqs = {}
     if path.exists(src_nt):
@@ -267,6 +355,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
     for gt in gap_hits:
         cull_nt_seqs[gt[0]] = gt[2]
 
+    t_cull = time()
     culled_records, nt_cull_map, _gff_cull_map, _gff_intron_map, _exon_split_map = (
         column_cull.cull_columns(
             aligned,
@@ -275,6 +364,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             log_dir=job.log_dir,
         )
     )
+    t_cull = time() - t_cull
 
     # Filter FLANK_ candidates: use the adjacent node's post-hmmalign
     # position to define the gap window, then check which columns in that
@@ -307,94 +397,45 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             is_leading_cand = full_tuple[5]
             adj_node_name = full_tuple[6]
 
-            # Find the adjacent node's aligned sequence.
-            # The adj_node_name might not match exactly (compound nodes,
-            # suffixes). Match by base ID and pick the one at the correct
-            # edge: for leading flanks, the node with the earliest first
-            # residue; for trailing, the one with the latest last residue.
+            # Find adjacent node's sequence (try exact, then base-ID match)
             adj_seq = node_to_seq.get(adj_node_name)
             if adj_seq is None:
                 base_id = adj_node_name.split("_")[0]
-                best_seq = None
-                best_col = None
+                best_seq = best_col = None
                 for nf, ns in node_to_seq.items():
                     nf_base = nf.split("_")[0].split("&&")[0]
-                    # Also check if base_id appears in a compound node
-                    nf_parts = set()
-                    for part in nf.split("&&"):
-                        nf_parts.add(part.split("_")[0])
+                    nf_parts = {part.split("_")[0] for part in nf.split("&&")}
                     if base_id != nf_base and base_id not in nf_parts:
                         continue
-                    # Find first/last residue col
-                    first_col = -1
-                    last_col = -1
-                    for col in range(len(ns)):
-                        if ns[col] not in "-.":
-                            if first_col == -1:
-                                first_col = col
-                            last_col = col
+                    first_col, last_col = _seq_residue_bounds(ns)
                     if first_col == -1:
                         continue
-                    if is_leading_cand:
-                        # Want the node with the earliest start
-                        if best_col is None or first_col < best_col:
-                            best_col = first_col
-                            best_seq = ns
-                    else:
-                        # Want the node with the latest end
-                        if best_col is None or last_col > best_col:
-                            best_col = last_col
-                            best_seq = ns
+                    pick = first_col if is_leading_cand else last_col
+                    if best_col is None or (is_leading_cand and pick < best_col) or (not is_leading_cand and pick > best_col):
+                        best_col = pick
+                        best_seq = ns
                 adj_seq = best_seq
             if adj_seq is None:
                 continue
 
-            # Find the adj node's first and last residue columns
-            adj_first = -1
-            adj_last = -1
-            for col in range(len(adj_seq)):
-                if adj_seq[col] not in "-.":
-                    if adj_first == -1:
-                        adj_first = col
-                    adj_last = col
+            adj_first, adj_last = _seq_residue_bounds(adj_seq)
             if adj_first == -1:
                 continue
 
-            # Define the gap window from the adj node's edge
             if is_leading_cand:
-                win_start = 0
-                win_end = adj_first
+                win_start, win_end = 0, adj_first
             else:
-                win_start = adj_last + 1
-                win_end = aln_len
-
+                win_start, win_end = adj_last + 1, aln_len
             if win_end <= win_start:
                 continue
 
-            # Find ref-data columns within the window (where >=30% of refs
-            # have a residue = expected data)
-            ref_data_cols = set()
-            if n_refs > 0:
-                for col in range(win_start, win_end):
-                    data_count = sum(
-                        1 for s in ref_seqs_culled
-                        if col < len(s) and s[col] not in "-."
-                    )
-                    if data_count / n_refs >= 0.3:
-                        ref_data_cols.add(col)
-
-            # Count candidate residues at ref-data columns
-            gap_residues = sum(
-                1 for col in ref_data_cols
-                if col < len(seq) and seq[col] not in "-."
-            )
+            ref_data_cols = _compute_ref_data_cols(ref_seqs_culled, n_refs, win_start, win_end)
+            gap_residues = sum(1 for col in ref_data_cols if col < len(seq) and seq[col] not in "-.")
             if gap_residues < 10:
                 continue
 
-            # Score using BLOSUM-weighted PSSM
-            cand_total, max_total, scored_cols = _score_candidates_pssm(
-                seq, ref_seqs_culled, ref_data_cols
-            )
+            pssm = _precompute_pssm(ref_seqs_culled, ref_data_cols)
+            cand_total, max_total, scored_cols = _score_candidate(seq, pssm)
             blosum_pct = (cand_total / max_total * 100.0) if max_total > 0 else 0.0
 
             if blosum_pct < 20.0:
@@ -410,60 +451,9 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 continue
 
             filtered_culled.append((header, seq))
-
-            # Culled AA: the aligned sequence with gaps stripped
-            culled_aa = seq.replace("-", "").replace(".", "")
-
-            # Culled NT: apply codon drops from nt_cull_map
-            cand = full_tuple[7]
-            orig_nt = cand["nt_seq"]
-            drops = nt_cull_map.get(header, set())
-            if drops:
-                codons = [orig_nt[i:i + 3] for i in range(0, len(orig_nt), 3)]
-                for idx in sorted(drops, reverse=True):
-                    if 0 <= idx < len(codons):
-                        codons.pop(idx)
-                culled_nt = "".join(codons)
-            else:
-                culled_nt = orig_nt
-
-            # Compute culled genomic coordinates.
-            orig_aa_len = len(cand["aa_seq"])
-            kept_indices = sorted(set(range(orig_aa_len)) - drops)
-
-            if kept_indices:
-                left_trim_codons = kept_indices[0]
-                right_trim_codons = orig_aa_len - 1 - kept_indices[-1]
-            else:
-                left_trim_codons = 0
-                right_trim_codons = 0
-
-            strand = cand["strand"]
-            orig_start = cand["hit_start"]
-            orig_end = cand["hit_end"]
-
-            if strand == "-":
-                culled_start = orig_start + right_trim_codons * 3
-                culled_end = orig_end - left_trim_codons * 3
-            else:
-                culled_start = orig_start + left_trim_codons * 3
-                culled_end = orig_end - right_trim_codons * 3
-
-            if culled_start > culled_end:
-                culled_start, culled_end = orig_start, orig_end
-
-            # Build an updated tuple with culled coords and sequences
-            updated_cand = dict(cand)
-            updated_cand["hit_start"] = culled_start
-            updated_cand["hit_end"] = culled_end
-            updated_cand["blosum_score"] = blosum_pct
-            updated_cand["gap_residues"] = gap_residues
-            updated_tuple = (
-                full_tuple[0], culled_aa, culled_nt,
-                full_tuple[3], full_tuple[4], full_tuple[5],
-                full_tuple[6], updated_cand,
+            surviving_flanks.append(
+                _build_survivor_tuple(header, seq, full_tuple, nt_cull_map, blosum_pct, gap_residues)
             )
-            surviving_flanks.append(updated_tuple)
         culled_records = filtered_culled
 
     # Filter GAP candidates: find the gap window from the adjacent nodes'
@@ -482,22 +472,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 continue
             fields = h.split("|")
             if len(fields) > 3:
-                nf = fields[3].replace("NODE_", "")
-                gap_node_to_seq[nf] = s
-
-        def _find_node_seq(name, node_map):
-            s = node_map.get(name)
-            if s is not None:
-                return s
-            base = name.split("_")[0].split("&&")[0]
-            for nf, ns in node_map.items():
-                nf_base = nf.split("_")[0].split("&&")[0]
-                parts = set()
-                for part in nf.split("&&"):
-                    parts.add(part.split("_")[0])
-                if base == nf_base or base in parts:
-                    return ns
-            return None
+                gap_node_to_seq[fields[3].replace("NODE_", "")] = s
 
         # Phase 1: score all gap candidates, collect passing ones per cluster.
         # The same ORF can be a candidate for multiple gaps (different clusters
@@ -525,15 +500,8 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                     win_start = gap_start
                     win_end = min(gap_end, aln_len)
                 else:
-                    a_last = -1
-                    for col in range(len(seq_a)):
-                        if seq_a[col] not in "-.":
-                            a_last = col
-                    b_first = -1
-                    for col in range(len(seq_b)):
-                        if seq_b[col] not in "-.":
-                            b_first = col
-                            break
+                    a_last = _seq_residue_bounds(seq_a)[1]
+                    b_first = _seq_residue_bounds(seq_b)[0]
                     if a_last == -1 or b_first == -1 or b_first <= a_last:
                         win_start = gap_start
                         win_end = min(gap_end, aln_len)
@@ -553,20 +521,8 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                     )
                     continue
 
-                ref_data_cols = set()
-                if n_refs > 0:
-                    for col in range(win_start, win_end):
-                        data_count = sum(
-                            1 for s in ref_seqs_culled
-                            if col < len(s) and s[col] not in "-."
-                        )
-                        if data_count / n_refs >= 0.3:
-                            ref_data_cols.add(col)
-
-                gap_residues = sum(
-                    1 for col in ref_data_cols
-                    if col < len(seq) and seq[col] not in "-."
-                )
+                ref_data_cols = _compute_ref_data_cols(ref_seqs_culled, n_refs, win_start, win_end)
+                gap_residues = sum(1 for col in ref_data_cols if col < len(seq) and seq[col] not in "-.")
                 if gap_residues < 10:
                     all_rejected_reasons.append(
                         f"REJECTED {tag}: gap_residues={gap_residues} < 10 "
@@ -575,9 +531,8 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                     )
                     continue
 
-                cand_total, max_total, scored_cols = _score_candidates_pssm(
-                    seq, ref_seqs_culled, ref_data_cols
-                )
+                pssm = _precompute_pssm(ref_seqs_culled, ref_data_cols)
+                cand_total, max_total, scored_cols = _score_candidate(seq, pssm)
                 blosum_pct = (cand_total / max_total * 100.0) if max_total > 0 else 0.0
 
                 if blosum_pct < 20.0:
@@ -637,52 +592,9 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         # Phase 3: build culled outputs and surviving_gaps from accepted candidates.
         for header, seq, full_tuple, blosum_pct, gap_residues in accepted_candidates:
             filtered_culled.append((header, seq))
-
-            culled_aa = seq.replace("-", "").replace(".", "")
-            cand = full_tuple[7]
-            orig_nt = cand["nt_seq"]
-            drops = nt_cull_map.get(header, set())
-            if drops:
-                codons = [orig_nt[i:i + 3] for i in range(0, len(orig_nt), 3)]
-                for idx in sorted(drops, reverse=True):
-                    if 0 <= idx < len(codons):
-                        codons.pop(idx)
-                culled_nt = "".join(codons)
-            else:
-                culled_nt = orig_nt
-
-            orig_aa_len = len(cand["aa_seq"])
-            kept_indices = sorted(set(range(orig_aa_len)) - drops)
-            if kept_indices:
-                left_trim_codons = kept_indices[0]
-                right_trim_codons = orig_aa_len - 1 - kept_indices[-1]
-            else:
-                left_trim_codons = 0
-                right_trim_codons = 0
-
-            strand = cand["strand"]
-            orig_start = cand["hit_start"]
-            orig_end = cand["hit_end"]
-            if strand == "-":
-                culled_start = orig_start + right_trim_codons * 3
-                culled_end = orig_end - left_trim_codons * 3
-            else:
-                culled_start = orig_start + left_trim_codons * 3
-                culled_end = orig_end - right_trim_codons * 3
-            if culled_start > culled_end:
-                culled_start, culled_end = orig_start, orig_end
-
-            updated_cand = dict(cand)
-            updated_cand["hit_start"] = culled_start
-            updated_cand["hit_end"] = culled_end
-            updated_cand["blosum_score"] = blosum_pct
-            updated_cand["gap_residues"] = gap_residues
-            updated_tuple = (
-                full_tuple[0], culled_aa, culled_nt,
-                full_tuple[3], full_tuple[4], full_tuple[5],
-                full_tuple[6], updated_cand,
+            surviving_gaps.append(
+                _build_survivor_tuple(header, seq, full_tuple, nt_cull_map, blosum_pct, gap_residues)
             )
-            surviving_gaps.append(updated_tuple)
         culled_records = filtered_culled
 
     kicked_headers: Set[str] = set()
@@ -708,6 +620,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
     write_fasta(dst_aa, culled_records, job.compress)
 
+    t_nt = time()
     if cull_nt_seqs:
         nt_input = []
         for header, _ in culled_records:
@@ -729,8 +642,9 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             codon_map_nt.align_nt(
                 dst_aa, tmp_nt, dst_nt, job.table, job.verbose, job.compress,
             )
+    t_nt = time() - t_nt
 
-    return kicked_headers, kicked_nodes, surviving_flanks, surviving_gaps, rejection_log
+    return kicked_headers, kicked_nodes, surviving_flanks, surviving_gaps, rejection_log, (t_hmm, t_cull, t_nt)
 
 
 def do_folder(folder: str, args, sub_dir: str) -> bool:
@@ -790,6 +704,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     all_gff_lines: List[str] = []
     all_recovered: List[Tuple] = []
     gene_to_recovered: Dict[str, List[Tuple]] = defaultdict(list)
+    gene_to_gap: Dict[str, List[Tuple]] = defaultdict(list)
+    gap_insertions: Dict[str, List[Tuple[str, str, str]]] = defaultdict(list)
+    gap_total_hits = 0
     total_gaps = 0
     total_hits = 0
 
@@ -802,14 +719,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         total_gaps += gaps
         total_hits += hits
 
-    # Process gap candidate results (internal exons): pass ALL candidates
-    # through to post_process_gene via the same hmm_align + column_cull pipeline.
-    gene_to_gap: Dict[str, List[Tuple]] = defaultdict(list)
-    gap_insertions: Dict[str, List[Tuple[str, str, str]]] = defaultdict(list)
-    gap_total_hits = 0
-
-    for gi, result in enumerate(rust_output["results"]):
-        gene_name = genes[gi] if gi < len(genes) else "?"
+        # Process gap candidates from this gene's result
         gap_cands = result.get("gap_candidates", [])
         if not gap_cands:
             continue
@@ -1023,7 +933,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         ) as pool:
             results = pool.map(post_process_gene, jobs, chunksize=chunksize)
     t_post_end = time()
-    print(f"  Post-processing (hmm_align + column_cull + codon_map): {t_post_end - t_post_start:.2f}s ({len(jobs)} genes)")
+    total_hmm = total_cull = total_nt = 0.0
 
     t_kick_start = time()
     flank_survived = 0
@@ -1036,10 +946,13 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     all_renames: Dict[str, Dict[str, str]] = defaultdict(dict)  # gene -> {old_tag: new_tag}
     all_rejections: List[str] = []
 
-    for gene_kicked, gene_nodes, surviving_flanks, surviving_gaps, gene_rejections in results:
+    for gene_kicked, gene_nodes, surviving_flanks, surviving_gaps, gene_rejections, gene_timings in results:
         kicked_headers.update(gene_kicked)
         all_kicked_nodes.update(gene_nodes)
         all_rejections.extend(gene_rejections)
+        total_hmm += gene_timings[0]
+        total_cull += gene_timings[1]
+        total_nt += gene_timings[2]
 
         # Register GFF nodes and lines only for FLANK candidates that survived
         for ft in surviving_flanks:
@@ -1228,39 +1141,35 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         all_gff_lines = filtered_gff
 
     t_kick_end = time()
+    print(f"  Post-processing: {t_post_end - t_post_start:.2f}s ({len(jobs)} genes)")
+    print(f"    hmm_align:    {total_hmm:.2f}s")
+    print(f"    column_cull:  {total_cull:.2f}s")
+    print(f"    codon_map_nt: {total_nt:.2f}s")
     print(f"  Kick filtering: {t_kick_end - t_kick_start:.2f}s ({len(kicked_headers)} kicked headers, {len(all_kicked_nodes)} kicked nodes)")
 
     # Write logs
+    log_dir = path.join(folder, "logs")
+    makedirs(log_dir, exist_ok=True)
+
     if _debug_level:
-        exon_log_dir = path.join(folder, "logs")
-        makedirs(exon_log_dir, exist_ok=True)
-        with open(path.join(exon_log_dir, "internal_search.log"), "w") as f:
+        with open(path.join(log_dir, "internal_search.log"), "w") as f:
             f.write("\n".join(all_log))
         if flank_log:
-            with open(path.join(exon_log_dir, "flanking_search.log"), "w") as f:
+            with open(path.join(log_dir, "flanking_search.log"), "w") as f:
                 f.write("\n".join(flank_log))
 
-    # Always write flank recovered log
     if flank_recovered_log:
-        log_dir = path.join(folder, "logs")
-        makedirs(log_dir, exist_ok=True)
         with open(path.join(log_dir, "flanking_recovered.log"), "w") as f:
             f.write(f"# Flanking recovery: {flank_survived}/{flank_total_hits} candidates survived\n\n")
             f.write("\n\n".join(flank_recovered_log))
             f.write("\n")
 
-    # Always write gap recovered log
     if gap_recovered_log:
-        log_dir = path.join(folder, "logs")
-        makedirs(log_dir, exist_ok=True)
         with open(path.join(log_dir, "internal_recovered.log"), "w") as f:
             f.write(f"# Internal recovery: {gap_survived}/{gap_total_hits} candidates survived\n\n")
             f.write("\n\n".join(gap_recovered_log))
             f.write("\n")
 
-    # Combined summary log (always written)
-    log_dir = path.join(folder, "logs")
-    makedirs(log_dir, exist_ok=True)
     with open(path.join(log_dir, "exonfinder_recovered.log"), "w") as f:
         f.write(f"# ExonFinder recovery summary\n")
         f.write(f"# Internal exons: {gap_survived}/{gap_total_hits} candidates survived\n")
@@ -1274,10 +1183,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             f.write("\n\n".join(flank_recovered_log))
             f.write("\n")
 
-    # Always write rejection log
     if all_rejections:
-        log_dir = path.join(folder, "logs")
-        makedirs(log_dir, exist_ok=True)
         with open(path.join(log_dir, "exonfinder_rejections.log"), "w") as f:
             f.write(f"# ExonFinder rejections: {len(all_rejections)} candidates rejected\n\n")
             f.write("\n".join(all_rejections))
