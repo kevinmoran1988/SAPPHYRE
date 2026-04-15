@@ -121,7 +121,7 @@ def get_header_parts(nodes):
 
 def get_node_gff_info(node, node_to_gff_data):
     """Return (parent, start, end, strand) for a node, with fallbacks."""
-    normalized = node.replace("NODE_", "").strip()
+    normalized = node.strip()
     lookup_keys = [normalized]
     if "&&" in normalized:
         lookup_keys.extend(part.strip() for part in normalized.split("&&") if part.strip())
@@ -380,7 +380,7 @@ class ConsensusMerge:
                 if coverage < self.req_seq_coverage:
                     continue
 
-                cluster_nodes = {f"NODE_{n}" for n in node_set}
+                cluster_nodes = {f"{n}" for n in node_set}
                 if cluster_nodes:
                     final_clusters.append((cluster_nodes, cluster_index))
 
@@ -494,7 +494,7 @@ class ConsensusMerge:
 
                 aa_out.append((new_header, cand_seq))
                 for n in group:
-                    merged_aa_nodes.add(n.node.replace("NODE_", "").strip())
+                    merged_aa_nodes.add(n.node.strip())
                 if self.debug > 1:
                     for node in group:
                         aa_out.append((node.node, node.sequence))
@@ -767,7 +767,7 @@ def do_folder(input_folder, args):
                     if cov < args.cluster_min_coverage:
                         continue
 
-                nodes = [n.replace("NODE_", "").strip() for n in as_fields[6].split("; ") if n.strip()]
+                nodes = [n.strip() for n in as_fields[6].split("; ") if n.strip()]
                 gene = as_fields[0].split(".")[0]
                 cluster_index = as_fields[1]
                 cluster_name = f"{gene}_clus_{cluster_index}"

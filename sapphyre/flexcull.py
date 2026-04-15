@@ -58,8 +58,7 @@ def _blosum_mode_threshold(strictness):
 
 def _extract_node_id(header):
     """Extract the numeric node identifier from a FASTA header."""
-    return header.split("|")[3].replace("NODE_", "")
-
+    return header.split("|")[3]
 
 def align_col_removal(raw_fed_sequences, positions_to_keep):
     """Remove columns from NT sequences based on AA positions to keep."""

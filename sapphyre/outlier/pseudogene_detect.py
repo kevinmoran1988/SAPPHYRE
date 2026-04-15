@@ -212,7 +212,7 @@ def parse_msa_nodes(fasta_path: str) -> Tuple[Dict[str, Tuple[str, frozenset, st
         else:
             parts = header.split("|")
             if len(parts) >= 4:
-                node_name = parts[3].strip().replace("NODE_", "")
+                node_name = parts[3].strip()
                 covered = frozenset(i for i, c in enumerate(seq) if c != "-")
                 node_seqs[node_name] = (header, covered, seq.replace("-", ""))
 

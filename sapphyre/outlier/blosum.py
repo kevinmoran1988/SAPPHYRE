@@ -517,8 +517,7 @@ class Blosum:
         # Filter cluster CSV to only include surviving nodes
         if self.is_genome and cluster_csv_data:
             surviving_nodes = {
-                c.id.split("|")[3].removeprefix("NODE_")
-                for c in passing
+                c.id.split("|")[3]                for c in passing
                 if not c.id.endswith(".")
             }
             filtered_csv = []
@@ -730,7 +729,7 @@ def do_folder(folder, args, is_genome, gene_source):
                     try:
                         for header, _ in parse_fasta(str(gene_file)):
                             if not header.endswith("."):
-                                surviving_nodes.add(header.split("|")[3].replace("NODE_", ""))
+                                surviving_nodes.add(header.split("|")[3])
                     except (ValueError, OSError):
                         print(f"[blosum] Failed to parse fasta '{gene_file}': {traceback.format_exc()}")
         _write_filtered_gff(source_gff, output_path, surviving_nodes)

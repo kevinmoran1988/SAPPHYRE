@@ -405,7 +405,7 @@ def process_batch(
 
             start, end = find_index_pair(sequence, "-")
             try:
-                base = header.split("|")[3].replace("NODE_", "")
+                base = header.split("|")[3]
             except IndexError:
                 print(f"[hmmfilter] Could not parse header '{header}' in gene '{input_gene}': {traceback.format_exc()}")
                 continue

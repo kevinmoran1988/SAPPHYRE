@@ -79,8 +79,9 @@ def _median_col(coords):
 
 
 def _format_csv_row(gene, index, count, cov, nodes, tag="", label=""):
-    """Format a single CSV row."""
-    node_str = "; ".join(sorted(n.removeprefix("NODE_") for n in nodes))
+    """
+    Format a single CSV row."""
+    node_str = "; ".join(sorted(n for n in nodes))
     return f"{gene},{index},{count},{cov},0,0.0,{node_str},{tag},{label}"
 
 
@@ -288,7 +289,7 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             if violating / len(s.seq_data_coords) >= 0.50:
                 _dbg("    donor[%d] SKIP scaffold %s failed progression "
                      "(%.1f%% violating)",
-                     di, s.node.removeprefix("NODE_"),
+                     di, s.node,
                      100 * violating / len(s.seq_data_coords))
                 progr_failed = True
                 break
@@ -332,7 +333,7 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
 
         _dbg("    donor[%d] ACCEPT dist=%d cov=%.3f scaffolds=%s",
              di, dist, combined_cov,
-             "; ".join(s.node.removeprefix("NODE_") for s in scaff_mems))
+             "; ".join(s.node for s in scaff_mems))
 
         if dist < best_dist:
             best_dist = dist
@@ -450,10 +451,10 @@ def _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
                     _dbg_ci("  VIRTUAL_MODULE %d members (%s), "
                             "union=%d cols, largest=%s (%d cols)",
                             len(vm_members),
-                            "; ".join(m.node.removeprefix("NODE_")
+                            "; ".join(m.node
                                       for m in vm_members),
                             len(vm_coords),
-                            largest.node.removeprefix("NODE_"),
+                            largest.node,
                             len(largest.seq_data_coords))
 
         scaffolds = []
@@ -483,9 +484,9 @@ def _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
 
         ci_idx = len(info)
         member_names = "; ".join(
-            sorted(m.node.removeprefix("NODE_") for m in members))
+            sorted(m.node for m in members))
         scaff_names = "; ".join(
-            sorted(s.node.removeprefix("NODE_") for s in scaffolds))
+            sorted(s.node for s in scaffolds))
         _dbg_ci("cluster[%d] members=%d (%s) is_module=%s "
                 "scaffolds=%d (%s) vm=%s",
                 ci_idx, len(members), member_names, is_module,
@@ -541,14 +542,14 @@ def _build_candidates(p1_clusters, info, p1_kicks,
                 _dbg("  CANDIDATE cluster[%d] virtual_module (%s) "
                      "synth=%d cols, cov=%.3f",
                      ci, "; ".join(
-                         m.node.removeprefix("NODE_") for m in c.members),
+                         m.node for m in c.members),
                      len(synth.seq_data_coords), p1_clusters[ci][2])
             else:
                 candidates.append(_build_candidate(
                     "cluster", ci, c.largest,
                     set(c.largest.ids), p1_clusters[ci][2], parents, ci))
                 _dbg("  CANDIDATE cluster[%d] module %s (%d cols) cov=%.3f",
-                     ci, c.largest.node.removeprefix("NODE_"),
+                     ci, c.largest.node,
                      len(c.largest.seq_data_coords), p1_clusters[ci][2])
 
         elif not c.is_module and len(c.members) > 1 \
@@ -563,7 +564,7 @@ def _build_candidates(p1_clusters, info, p1_kicks,
             _dbg("  CANDIDATE cluster[%d] tiling (%s) "
                  "synth=%d cols, cov=%.3f",
                  ci, "; ".join(
-                     m.node.removeprefix("NODE_") for m in c.members),
+                     m.node for m in c.members),
                  len(synth.seq_data_coords), p1_clusters[ci][2])
 
         else:
@@ -572,7 +573,7 @@ def _build_candidates(p1_clusters, info, p1_kicks,
                      ci)
             elif not c.is_module and len(c.members) == 1:
                 _dbg("  SKIP cluster[%d] singleton sub-module (%s, %d cols)",
-                     ci, c.largest.node.removeprefix("NODE_"),
+                     ci, c.largest.node,
                      len(c.largest.seq_data_coords))
             elif not c.is_module and len(c.coords) < large_thresh:
                 _dbg("  SKIP cluster[%d] tiling too small "
@@ -588,7 +589,7 @@ def _build_candidates(p1_clusters, info, p1_kicks,
         candidates.append(_build_candidate(
             "kicked", None, rec, set(rec.ids), cov, {rec.parent}, None))
         _dbg("  CANDIDATE kicked %s (%d cols) cov=%.3f",
-             kicked_node.removeprefix("NODE_"),
+             kicked_node,
              len(rec.seq_data_coords), cov)
 
     _dbg("  total candidates: %d", len(candidates))
@@ -650,10 +651,10 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
 
     for cand in candidates:
         rec = cand["rec"]
-        cand_label = rec.node.removeprefix("NODE_")
+        cand_label = rec.node
         if "original_nodes" in cand:
             cand_label = "+".join(sorted(
-                n.removeprefix("NODE_") for n in cand["original_nodes"]))
+                n for n in cand["original_nodes"]))
         _dbg("  EVAL %s (source=%s, cluster=%s, strand=%s, "
              "cols=%d, cov=%.3f, gpos=%s)",
              cand_label, cand["source"], cand.get("cluster_idx"),
@@ -747,7 +748,7 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
 
         if "original_nodes" in cand:
             label = "+".join(sorted(
-                n.removeprefix("NODE_") for n in cand["original_nodes"]))
+                n for n in cand["original_nodes"]))
         else:
             label = rec.node
             if cand["source"] == "kicked":
@@ -772,7 +773,7 @@ def _pass2(p1_clusters, p1_csv, p1_kicks, node_to_rec, ref_coords,
                     fixed_csv.append(line)
                     continue
 
-                row_nodes = {f"NODE_{n.strip()}"
+                row_nodes = {n.strip()
                              for n in fields[6].split(";")}
                 all_nodes = row_nodes | new_scaff
                 all_coords = set().union(*(

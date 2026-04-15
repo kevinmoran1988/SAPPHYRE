@@ -1572,7 +1572,7 @@ class Reporter:
         for hit in this_hits:
             hit.seq = hit.seq.upper()
 
-        header_template = "{}|{}|{}|NODE_{}|{}|{}"
+        header_template = "{}|{}|{}|{}|{}|{}"
 
         table = self.table
 
@@ -1825,7 +1825,7 @@ def main(args: Namespace):
     for gene in sorted(gene_to_hits.keys()):
         all_hits.extend(gene_to_hits[gene])
 
-    header_template = "{}|{}|{}|NODE_{}|{}|{}"
+    header_template = "{}|{}|{}|{}|{}|{}"
     if not args.skip_recluster:
         # Recluster and merge to resolve overlapping/duplicate hits.
         if args.debug:
@@ -2172,7 +2172,7 @@ def main(args: Namespace):
 
                 parts = header.split("|")
                 hit_gene = parts[0]
-                node = parts[3].removeprefix("NODE_")
+                node = parts[3]
                 frame = parts[4]
 
                 if (hit_gene, node, frame) in removed_gff_tuples:
@@ -2195,7 +2195,7 @@ def main(args: Namespace):
             for header, seq in nt_output[gene]:
                 parts = header.split("|")
                 hit_gene = parts[0]
-                node = parts[3].removeprefix("NODE_")
+                node = parts[3]
                 frame = parts[4]
 
                 if (hit_gene, node, frame) in removed_gff_tuples:

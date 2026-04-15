@@ -496,7 +496,7 @@ class Aligner:
                     orig_header = header
 
                 gene_name = parts[0]
-                node_name = orig_node_field.replace("NODE_", "")
+                node_name = orig_node_field
                 frame = parts[4]
                 if not frame.lstrip("-").isdigit():
                     continue
@@ -515,7 +515,7 @@ class Aligner:
                     continue
                 node_field = parts[3]
                 gene_name = parts[0]
-                node_name = node_field.replace("NODE_", "")
+                node_name = node_field
                 frame = parts[4]
                 if not frame.lstrip("-").isdigit():
                     continue
@@ -791,7 +791,7 @@ def main(args, is_genome, is_second_run):
 
             if contained_kicked:
                 kicked_node_fields = {
-                    f"NODE_{n}" for n in contained_kicked
+                    f"{n}" for n in contained_kicked
                 }
                 for gene in ran_genes:
                     for fasta_path in (

@@ -225,8 +225,7 @@ def iterate(folder, args):
                     sorted(
                         clean(node)
                         for node in this_header.split("|")[3]
-                        .replace("NODE_", "")
-                        .split("&&")
+                                                .split("&&")
                     )
                 )
 

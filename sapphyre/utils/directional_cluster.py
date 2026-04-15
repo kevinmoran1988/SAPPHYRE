@@ -107,13 +107,14 @@ def quick_rec(header, frame, seq, start, end, genomic_start=None, parent=None):
 
 
 def node_to_components(node):
-    """Split a NODE token into its component ID strings."""
-    node = node.removeprefix("NODE_")
+    """
+    Split a node token into its component ID strings."""
     return node.split("&&")
 
 
 def node_to_ids(node):
-    """Extract integer node IDs from a NODE token."""
+    """
+    Extract integer node IDs from a node token."""
     return [int(x.split("_")[0]) for x in node_to_components(node)]
 
 
@@ -142,7 +143,7 @@ def _is_cassette_of_any(rec, cluster_members, median_ref_length=None):
     genomic position on the same parent contig, separated by at least
     one intron length. Both must be sub-gene sized (< 40% of reference).
     """
-    node_name = rec.header.split("|")[3].removeprefix("NODE_")
+    node_name = rec.header.split("|")[3]
     if rec.genomic_start is None:
         _dbg("  _is_cassette_of_any(%s): no genomic_start -> False", node_name)
         return False
@@ -185,7 +186,7 @@ def _is_cassette_of_any(rec, cluster_members, median_ref_length=None):
                     for m in cluster_members
                 )
                 if has_upstream:
-                    m_name = member.header.split("|")[3].removeprefix("NODE_")
+                    m_name = member.header.split("|")[3]
                     _dbg("  _is_cassette_of_any(%s): CONTAINMENT match with "
                          "%s (ov/cand=%.3f, size_ratio=%.3f) -> True",
                          node_name, m_name, ov / len_r,
@@ -199,7 +200,7 @@ def _is_cassette_of_any(rec, cluster_members, median_ref_length=None):
         ov = len(rec.seq_data_coords & member.seq_data_coords)
         smaller = min(len_r, len_m)
         if (ov / smaller) >= _MIN_CASSETTE_OVERLAP:
-            m_name = member.header.split("|")[3].removeprefix("NODE_")
+            m_name = member.header.split("|")[3]
             _dbg("  _is_cassette_of_any(%s): MATCH with %s (ov/smaller=%.3f) -> True",
                  node_name, m_name, ov / smaller)
             return True
@@ -467,7 +468,7 @@ def finalize_cluster(
 ):
     """Finalize current cluster, computing coverage and pseudogene status."""
     all_node_names = sorted(
-        {r.header.split("|")[3].removeprefix("NODE_") for r in current_cluster}
+        {r.header.split("|")[3] for r in current_cluster}
     )
     _dbg("finalize_cluster(index=%d, members=%d): %s",
          cluster_index, len(current_cluster), "; ".join(all_node_names))
@@ -482,7 +483,7 @@ def finalize_cluster(
         if pre_cassette_groups:
             _dbg("  pre-eviction cassette groups: %d", len(pre_cassette_groups))
             for gi, grp in enumerate(pre_cassette_groups):
-                grp_names = [r.header.split("|")[3].removeprefix("NODE_") for r in grp]
+                grp_names = [r.header.split("|")[3] for r in grp]
                 _dbg("    group %d: %s", gi, "; ".join(sorted(grp_names)))
         # Record cassette groups for downstream consumers (genome_resolve).
         # Each entry maps the post-eviction cluster node-set to its
@@ -553,8 +554,8 @@ def finalize_cluster(
                     for grp_nodes in cassette_protected
                 )
                 if in_same_cassette:
-                    a_name = node_a.removeprefix("NODE_")
-                    b_name = node_b.removeprefix("NODE_")
+                    a_name = node_a
+                    b_name = node_b
                     _dbg("  SKIP eviction of %s vs %s -- same cassette group",
                          a_name, b_name)
                     continue
@@ -562,8 +563,8 @@ def finalize_cluster(
                 shared = len(rec_a.seq_data_coords & rec_b.seq_data_coords)
                 if shared / len_a >= sub_threshold:
                     evict.add(i)
-                    a_name = rec_a.header.split("|")[3].removeprefix("NODE_")
-                    b_name = rec_b.header.split("|")[3].removeprefix("NODE_")
+                    a_name = rec_a.header.split("|")[3]
+                    b_name = rec_b.header.split("|")[3]
                     _dbg("  EVICT subset fragment %s (%d cols, gstart=%s)"
                          " -- %.0f%% contained in %s (%d cols, gstart=%s)",
                          a_name, len_a, rec_a.genomic_start,
@@ -580,7 +581,7 @@ def finalize_cluster(
                 for r in current_cluster:
                     cluster_coords.update(r.seq_data_coords)
             all_node_names = sorted(
-                {r.header.split("|")[3].removeprefix("NODE_") for r in current_cluster}
+                {r.header.split("|")[3] for r in current_cluster}
             )
             _dbg("  after eviction: %d members remain: %s",
                  len(current_cluster), "; ".join(all_node_names))
@@ -677,7 +678,7 @@ def finalize_cluster(
             cassette_group_data.append((cluster_node_set, _pending_cassette_entry))
 
         nodes = sorted(
-            {rec.header.split("|")[3].removeprefix("NODE_") for rec in current_cluster}
+            {rec.header.split("|")[3] for rec in current_cluster}
         )
         pseudo_tag = "Pseudogenic" if is_pseudogenic else ""
         if csv_list is not None:
@@ -689,8 +690,8 @@ def finalize_cluster(
 
             _dbg("  cassette_groups found: %d", len(cassette_groups))
             for gi, grp in enumerate(cassette_groups):
-                grp_node_names = [r.header.split("|")[3].removeprefix("NODE_") for r in grp]
-                _dbg("    group %d (%d members): %s", gi, len(grp),
+                grp_node_names = [r.header.split("|")[3] for r in grp]
+                _dbg("group %d (%d members): %s", gi, len(grp),
                      "; ".join(sorted(grp_node_names)))
 
             if not cassette_groups:
@@ -705,8 +706,7 @@ def finalize_cluster(
                 for grp in cassette_groups:
                     for rec in grp:
                         all_cassette_names.add(
-                            rec.header.split("|")[3].removeprefix("NODE_")
-                        )
+                            rec.header.split("|")[3]                        )
 
                 shared_names = [n for n in nodes if n not in all_cassette_names]
                 _dbg("  shared (non-cassette) nodes (%d): %s",
@@ -715,7 +715,7 @@ def finalize_cluster(
                 # Identify which recs are shared (constitutive).
                 shared_recs = [
                     r for r in current_cluster
-                    if r.header.split("|")[3].removeprefix("NODE_")
+                    if r.header.split("|")[3]
                     not in all_cassette_names
                 ]
 
@@ -734,7 +734,7 @@ def finalize_cluster(
                 for grp, label in terminal_groups:
                     if label == "N-terminal":
                         for rec in grp:
-                            n = rec.header.split("|")[3].removeprefix("NODE_")
+                            n = rec.header.split("|")[3]
                             if n not in shared_names:
                                 shared_names.append(n)
                             _dbg("  N-terminal member %s folded into shared set", n)
@@ -756,7 +756,7 @@ def finalize_cluster(
                         reverse=is_minus,
                     )
                     names = [
-                        r.header.split("|")[3].removeprefix("NODE_")
+                        r.header.split("|")[3]
                         for r in sorted_grp
                     ]
                     all_expand_groups.append((names, label))
@@ -773,7 +773,7 @@ def finalize_cluster(
                         reverse=is_minus,
                     )
                     names = [
-                        r.header.split("|")[3].removeprefix("NODE_")
+                        r.header.split("|")[3]
                         for r in sorted_grp
                     ]
                     all_expand_groups.append((names, "MXE"))
@@ -841,7 +841,7 @@ def finalize_cluster(
 
     # len == 1
     only_rec = current_cluster[0]
-    only_name = only_rec.header.split("|")[3].removeprefix("NODE_")
+    only_name = only_rec.header.split("|")[3]
     cluster_coverage = (
         len(only_rec.seq_data_coords.intersection(ref_coords)) / median_ref_length
     )
@@ -857,7 +857,7 @@ def finalize_cluster(
         )
 
         nodes = sorted(
-            {rec.header.split("|")[3].removeprefix("NODE_") for rec in current_cluster}
+            {rec.header.split("|")[3] for rec in current_cluster}
         )
         if csv_list is not None:
             csv_list.append(
@@ -962,7 +962,7 @@ def cluster_ids(
         speedbump_stash = []   # nodes skipped by speedbump, may join next cluster
 
         for rec in strand_ids:
-            rec_name = rec.header.split("|")[3].removeprefix("NODE_")
+            rec_name = rec.header.split("|")[3]
             if current_cluster is None:
                 _dbg("[%s] START cluster with %s (MSA %d-%d, %d cols, gstart=%s)",
                      gene, rec_name, rec.start, rec.end,
@@ -976,8 +976,7 @@ def cluster_ids(
             passed = False
             passed_direction = None
             current_rec = current_cluster[-1]
-            curr_name = current_rec.header.split("|")[3].removeprefix("NODE_")
-
+            curr_name = current_rec.header.split("|")[3]
             _dbg("[%s] candidate %s (MSA %d-%d, %d cols, gstart=%s) vs cluster(%d members, %d coords, last=%s)",
                  gene, rec_name, rec.start, rec.end, len(rec.seq_data_coords),
                  rec.genomic_start, len(current_cluster), len(cluster_coords), curr_name)
@@ -1114,7 +1113,7 @@ def cluster_ids(
                             # real module, not a paralog signal. Skip.
                             if ov_vs_rec < 0.20:
                                 continue
-                            m_name = member.header.split("|")[3].removeprefix("NODE_")
+                            m_name = member.header.split("|")[3]
                             _dbg("  pairwise %s vs %s: ov=%d, ov_vs_rec=%.3f, "
                                  "ov_vs_member=%.3f, max=%.3f (threshold=%.3f), "
                                  "rec_cols=%d, member_cols=%d",
@@ -1266,7 +1265,7 @@ def cluster_ids(
                 if speedbump_stash:
                     recovered = []
                     for stashed in speedbump_stash:
-                        st_name = stashed.header.split("|")[3].removeprefix("NODE_")
+                        st_name = stashed.header.split("|")[3]
                         ov = len(stashed.seq_data_coords & cluster_coords)
                         ov_vs_stashed = ov / max(1, len(stashed.seq_data_coords))
                         ov_vs_cluster = ov / max(1, len(cluster_coords))
@@ -1320,7 +1319,7 @@ def compute_wall_positions(cluster_recs, node_to_gff_data):
     """
     joining_nodes_by_strand = {"+": set(), "-": set()}
     for rec in cluster_recs:
-        bare = rec.node.replace("NODE_", "")
+        bare = rec.node
         if rec.strand in ("+", "-"):
             joining_nodes_by_strand[rec.strand].add(bare)
 
@@ -1353,7 +1352,7 @@ def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
         candidates: Iterable of (header, frame, sequence) tuples. Headers
             should NOT have a leading '>'.  ``frame`` is an int whose sign
             determines strand (negative = '-', else '+').
-        node_to_gff_data: Dict mapping node name (without NODE_ prefix)
+        node_to_gff_data: Dict mapping node name
             to (parent_contig, genomic_start).
         ref_coords: Set of MSA column indices where any reference has data.
         median_ref_len: Median reference non-gap length.
@@ -1368,7 +1367,7 @@ def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
 
     ids = []
     for header, frame, seq in candidates:
-        node_name = header.split("|")[3].replace("NODE_", "")
+        node_name = header.split("|")[3]
         start, end = find_index_pair(seq, "-")
         parent, genomic_start, _gff_strand = node_to_gff_data[node_name]
         ids.append(quick_rec(header, frame, seq, start, end,

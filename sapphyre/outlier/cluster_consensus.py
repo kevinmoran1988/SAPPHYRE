@@ -144,9 +144,7 @@ def do_gene(
                     ref_consensus[i].add(let)
         else:
             node_name = header.split("|")[3]
-            # Map both with and without NODE_ prefix
-            bare = node_name.replace("NODE_", "")
-            sequences[bare] = (header, seq, start, end)
+            sequences[node_name] = (header, seq, start, end)
 
     if not gene_clusters:
         # No clusters for this gene, pass everything through
@@ -421,7 +419,7 @@ def do_folder(args, folder, from_folder):
             if ".fa" in gene_file:
                 for header, _ in parse_fasta(path.join(aa_gene_output_path, gene_file)):
                     if not header.endswith("."):
-                        surviving_nodes.add(header.split("|")[3].replace("NODE_", ""))
+                        surviving_nodes.add(header.split("|")[3])
         _write_filtered_gff(source_gff, gene_output_path, surviving_nodes)
 
     return True

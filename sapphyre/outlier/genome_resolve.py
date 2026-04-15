@@ -197,9 +197,8 @@ def _is_cassette_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
     legitimate isoform -- it will have been skipped as a speedbump during
     clustering.
     """
-    name_a = node_a.header.split("|")[3].replace("NODE_", "")
-    name_b = node_b.header.split("|")[3].replace("NODE_", "")
-
+    name_a = node_a.header.split("|")[3]
+    name_b = node_b.header.split("|")[3]
     gff_a = node_to_gff_data.get(name_a)
     gff_b = node_to_gff_data.get(name_b)
     if gff_a is None or gff_b is None:
@@ -326,14 +325,14 @@ def log_resolved_consensus(
     _dbg("[%s] cluster_gene took %.4fs (%d candidates -> %d clusters)",
          gene, _dt_cluster_gene, len(candidates), len(cluster_sets))
     for ci, cs in enumerate(cluster_sets):
-        node_names = sorted(n.removeprefix("NODE_") for n in cs)
+        node_names = sorted(n for n in cs)
         _dbg("  cluster %d: %d nodes: %s", ci, len(cs), "; ".join(node_names))
 
     for node in aa_nodes:
         node.start, node.end = find_index_pair(node.sequence, "-")
 
     # Pre-build lookup: cluster node name -> node object.
-    # cluster_set keys are header.split("|")[3] (e.g. "NODE_12345").
+    # cluster_set keys are header.split("|")[3] (e.g. "12345").
     _node_by_cluster_name = {}
     for node in aa_nodes:
         _node_by_cluster_name[node.header.split("|")[3]] = node
@@ -346,7 +345,7 @@ def log_resolved_consensus(
     # all N cassette variants end up in aa_subset and the shared exon
     # gets resolved against each one individually, stripping columns
     # until the cassette members are destroyed.
-    _cassette_non_reps = set()  # NODE_xxx names to exclude
+    _cassette_non_reps = set()  # node names to exclude
     if cassette_group_data:
         for _cluster_ns, groups in cassette_group_data:
             for group_node_names in groups:
@@ -421,9 +420,8 @@ def log_resolved_consensus(
             if not overlapping_coords:
                 continue
 
-            prev_name = prev_node.header.split("|")[3].removeprefix("NODE_")
-            node_name = node.header.split("|")[3].removeprefix("NODE_")
-
+            prev_name = prev_node.header.split("|")[3]
+            node_name = node.header.split("|")[3]
             kmer = node.sequence[overlapping_coords[0]:overlapping_coords[1]]
             prev_kmer = prev_node.sequence[overlapping_coords[0]:overlapping_coords[1]]
 
@@ -489,7 +487,7 @@ def log_resolved_consensus(
             node.sequence = del_cols(node.sequence, node_positions)
 
             for n, positions in [(prev_node, prev_positions), (node, node_positions)]:
-                n_name = n.header.split("|")[3].removeprefix("NODE_")
+                n_name = n.header.split("|")[3]
                 remaining = len(n.sequence) - n.sequence.count("-")
                 if remaining < 10:
                     _dbg("  KICKED %s: only %d AA remaining after resolve", n_name, remaining)
@@ -526,7 +524,7 @@ def log_resolved_consensus(
     # Evicted cassette members pass through untrimmed. Propagate the
     # representative's trim window to all cassette group members.
     if cassette_group_data:
-        # Build a lookup from node name (NODE_xxx) to aa_node object.
+        # Build a lookup from node name to aa_node object.
         node_lookup = {
             node.header.split("|")[3]: node
             for node in aa_nodes
@@ -557,7 +555,7 @@ def log_resolved_consensus(
                 rep_start = rep_node.start
                 rep_end = rep_node.end
                 _dbg("[%s] cassette_trim: rep=%s window=%d-%d, propagating to %d members",
-                     gene, rep_node.header.split("|")[3].removeprefix("NODE_"),
+                     gene, rep_node.header.split("|")[3],
                      rep_start, rep_end, len(other_nodes))
 
                 for other_name in other_nodes:
@@ -575,7 +573,7 @@ def log_resolved_consensus(
                     if not trim_positions:
                         continue
 
-                    o_name = other_name.removeprefix("NODE_")
+                    o_name = other_name
                     _dbg("  cassette_trim %s: trimming %d cols outside [%d,%d)",
                          o_name, len(trim_positions), rep_start, rep_end)
 
@@ -593,7 +591,7 @@ def log_resolved_consensus(
     # Remove kicked nodes from cluster CSV data
     if kicked_headers:
         kicked_node_names = sorted(
-            h.split("|")[3].removeprefix("NODE_") for h in kicked_headers
+            h.split("|")[3] for h in kicked_headers
         )
         _dbg("[%s] total kicked headers: %d: %s", gene, len(kicked_headers),
              "; ".join(kicked_node_names))
@@ -602,7 +600,7 @@ def log_resolved_consensus(
 
     if cluster_csv_data and kicked_headers:
         kicked_nodes = {
-            h.split("|")[3].removeprefix("NODE_") for h in kicked_headers
+            h.split("|")[3] for h in kicked_headers
         }
         filtered_csv_data = []
         for csv_line in cluster_csv_data:
@@ -658,11 +656,9 @@ def log_resolved_consensus(
             trims = count_trimmed_codons(raw_seq, final_seq)
             if trims is None:
                 continue
-            node_name = header.split("|")[3].replace("NODE_", "")
+            node_name = header.split("|")[3]
             trim_info[node_name] = trims
-            trim_info[f"NODE_{node_name}"] = trims
             kept_nodes.add(node_name)
-            kept_nodes.add(f"NODE_{node_name}")
 
         return (
             log_output, had_region, False, False, gene,

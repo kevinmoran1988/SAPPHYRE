@@ -328,7 +328,7 @@ def genomic_sort_key(record, gff_nodes):
     header = record[0]
     fields = header.split("|")
     node_field = fields[3] if len(fields) > 3 else ""
-    node_name = node_field.replace("NODE_", "")
+    node_name = node_field
     gff_entry = gff_nodes.get(node_name)
     if gff_entry:
         parent, start, end, _ = gff_entry
@@ -470,7 +470,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 continue
             fields = h.split("|")
             if len(fields) > 3:
-                nf = fields[3].replace("NODE_", "")
+                nf = fields[3]
                 node_to_seq[nf] = s
 
         filtered_culled = []
@@ -526,7 +526,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             blosum_pct = (cand_total / full_max * 100.0) if full_max > 0 else 0.0
             covered_pct = (cand_total / max_total * 100.0) if max_total > 0 else 0.0
 
-            tag = header.split("|")[3].replace("NODE_", "") if len(header.split("|")) > 3 else header
+            tag = header.split("|")[3] if len(header.split("|")) > 3 else header
             cand_info = full_tuple[7]
             region = f"{cand_info['scaffold']}:{cand_info['hit_start']}-{cand_info['hit_end']}({cand_info['strand']})"
             direction = "leading" if is_leading_cand else "trailing"
@@ -572,7 +572,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             group_cands.sort(key=lambda c: -c[0])  # descending full_blosum
             flank_accepted_meta = []  # (data_cols, gap_residues, cand_info_dict)
             for blosum_pct, header, seq, data_cols, full_tuple, gap_residues, win_start, win_end, covered_pct, is_leading_cand, adj_node_name in group_cands:
-                tag = header.split("|")[3].replace("NODE_", "") if len(header.split("|")) > 3 else header
+                tag = header.split("|")[3] if len(header.split("|")) > 3 else header
                 cand_info = full_tuple[7]
                 region = f"{cand_info['scaffold']}:{cand_info['hit_start']}-{cand_info['hit_end']}({cand_info['strand']})"
                 direction = "leading" if is_leading_cand else "trailing"
@@ -676,7 +676,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 continue
             fields = h.split("|")
             if len(fields) > 3:
-                gap_node_to_seq[fields[3].replace("NODE_", "")] = s
+                gap_node_to_seq[fields[3]] = s
 
         # Phase 1: score all gap candidates, collect passing ones per cluster.
         # The same ORF can be a candidate for multiple gaps (different clusters
@@ -700,7 +700,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 seq_a = _find_node_seq(node_a_name, gap_node_to_seq)
                 seq_b = _find_node_seq(node_b_name, gap_node_to_seq)
 
-                tag = header.split("|")[3].replace("NODE_", "") if len(header.split("|")) > 3 else header
+                tag = header.split("|")[3] if len(header.split("|")) > 3 else header
                 cand_info = full_tuple[7]
                 region = f"{cand_info['scaffold']}:{cand_info['hit_start']}-{cand_info['hit_end']}({cand_info['strand']})"
                 cluster = cand_info.get("cluster_key", "?")
@@ -795,7 +795,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             accepted_meta = []
             for blosum_pct, header, seq, data_cols, full_tuple, gap_residues, win_start, win_end, covered_pct in cands:
                 overlap = len(data_cols & claimed_cols)
-                tag = header.split("|")[3].replace("NODE_", "") if len(header.split("|")) > 3 else header
+                tag = header.split("|")[3] if len(header.split("|")) > 3 else header
                 cand_info = full_tuple[7]
                 region = f"{cand_info['scaffold']}:{cand_info['hit_start']}-{cand_info['hit_end']}({cand_info['strand']})"
 
@@ -887,7 +887,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         if not header.endswith(".") and header not in culled_header_set:
             fields = header.split("|")
             node_field = fields[3] if len(fields) > 3 else ""
-            node_name = node_field.replace("NODE_", "")
+            node_name = node_field
             if node_name:
                 kicked_nodes.add(node_name)
 
@@ -1034,7 +1034,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
             header_fields = template_header.split("|")
             if len(header_fields) > 5:
-                header_fields[3] = f"NODE_{gap_tag}"
+                header_fields[3] = gap_tag
                 header_fields[4] = str(cand["frame"])
                 header_fields[5] = "1"
             gap_header = "|".join(header_fields)
@@ -1123,7 +1123,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             # Build header from template
             header_fields = template_header.split("|")
             if len(header_fields) > 5:
-                header_fields[3] = f"NODE_{flank_tag}"
+                header_fields[3] = flank_tag
                 header_fields[4] = str(cand["frame"])
                 header_fields[5] = "1"
             flank_header = "|".join(header_fields)
@@ -1150,7 +1150,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     # Register recovered DP nodes in gff_nodes for genomic sort
     for _gene, exon_header, _aa, _nt, region_str, _score, _ckey, _na, _nb in all_recovered:
-        dp_name = exon_header.split("|")[3].replace("NODE_", "")
+        dp_name = exon_header.split("|")[3]
         try:
             colon = region_str.index(":")
             paren = region_str.index("(")
@@ -1250,7 +1250,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             gene_key = cand.get("_gene_key", "")
             direction = "leading" if is_leading else "trailing"
 
-            tmp_tag = flank_header.split("|")[3].replace("NODE_", "") if len(flank_header.split("|")) > 3 else ""
+            tmp_tag = flank_header.split("|")[3] if len(flank_header.split("|")) > 3 else ""
             parts = tmp_tag.split("_")
             gene_base = parts[2] if len(parts) > 2 else ""
 
@@ -1262,7 +1262,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
             header_fields = flank_header.split("|")
             if len(header_fields) > 3:
-                header_fields[3] = f"NODE_{final_tag}"
+                header_fields[3] = final_tag
             final_header = "|".join(header_fields)
 
             gff_nodes[final_tag] = (
@@ -1323,7 +1323,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
             gene_key = cand.get("_gene_key", "")
 
-            tmp_tag = gap_header.split("|")[3].replace("NODE_", "") if len(gap_header.split("|")) > 3 else ""
+            tmp_tag = gap_header.split("|")[3] if len(gap_header.split("|")) > 3 else ""
             parts = tmp_tag.split("_")
             gene_base = parts[2] if len(parts) > 2 else ""
 
@@ -1421,7 +1421,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         for header in kicked_headers:
             fields = header.split("|")
             node_field = fields[3] if len(fields) > 3 else ""
-            node_name = node_field.replace("NODE_", "")
+            node_name = node_field
             if node_name:
                 kicked_gff_nodes.add(node_name)
 
@@ -1433,7 +1433,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 for attr in parts[8].split(";"):
                     attr = attr.strip()
                     if attr.startswith("Name="):
-                        node_name = attr[5:].replace("NODE_", "")
+                        node_name = attr[5:]
                         if node_name in kicked_gff_nodes:
                             skip = True
                             break
@@ -1734,7 +1734,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     for attr in attrs.split(";"):
                         attr = attr.strip()
                         if attr.startswith("Name="):
-                            node_name = attr[5:].replace("NODE_", "")
+                            node_name = attr[5:]
                             if node_name in all_kicked_nodes:
                                 skip = True
                                 break

@@ -96,7 +96,7 @@ def tag(
     """
     output = []
     for header, sequence in sequences:
-        this_node = header.split("|")[3].replace("NODE_", "")
+        this_node = header.split("|")[3]
         nodes = list(map(lambda x: int(x.split("_")[0]), this_node.split("&&")))
         dupes = (
             1
@@ -307,7 +307,7 @@ class Reporter:
         )
 
         this_aa_path = path.join(self.aa_out_path, gene + ".aa.fa")
-        header_template = "{}|{}|{}|NODE_{}|{}"
+        header_template = "{}|{}|{}|{}|{}"
 
         table = self.table
 
