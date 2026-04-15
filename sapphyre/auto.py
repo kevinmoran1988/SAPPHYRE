@@ -209,7 +209,7 @@ def main(args):
                 ("purge", "purge", True),
                 ("required_coverage_percent", "required_coverage_percent", None),
                 ("merge_log", "cluster_log_output", None),
-                ("aligner_threads", "aligner_threads", None),
+                ("famsa_threads", "famsa_threads", None),
                 ("disable_column_cull", "disable_column_cull", True),
                 ("blacklist", "blacklist", None),
                 ("whitelist", "whitelist", None),

@@ -1131,65 +1131,29 @@ def subcmd_align(subparsers):
     par.set_defaults(func=align, formathelp=par.format_help)
 
 
-def align_args(par, second_run_default=False, align_method_default="hmmalign"):
+def align_args(par, realign_default=False):
     """Register CLI arguments for align.
 
     Args:
     ----
         par (Any): Argument parser instance to configure.
-        second_run_default (Any): Value for second run default.
-        align_method_default (Any): Value for align method default.
+        realign_default (bool): Default value for --realign flag.
     Returns:
     -------
         None: None.
     """
     par.add_argument(
-        "-sr",
-        "--second_run",
-        action="store_true" if second_run_default == False else "store_false",
-        default=second_run_default,
-        help="Enable second run logic",
+        "--realign",
+        action="store_true",
+        default=realign_default,
+        help="Force realignment of references with FAMSA.",
     )
     par.add_argument(
-        "-refalm",
-        "--ref_align_method",
-        choices=["base", "mafft", "clustalo", "existing"],
-        default="existing",
-        help="Alignment method to use. {DEFAULT: existing}",
-    )
-    par.add_argument(
-        "-alm",
-        "--candidate_align_method",
-        choices=["frags", "profile", "hmmalign", "famsa"],
-        default=align_method_default,
-        help=f"Alignment method to use. {{DEFAULT: {align_method_default}}}",
-    )
-    par.add_argument(
-        "-at",
-        "--aligner_threads",
+        "--famsa-threads",
+        dest="famsa_threads",
         type=int,
         default=1,
-        help="Number of threads to use for alignment. {DEFAULT: 1}",
-    )
-    par.add_argument(
-        "-mcf",
-        "--map_coverage",
-        type=float,
-        default=0.8,
-        help="Minimum coverage required for a sequence in map mode. {DEFAULT: 0.8}",
-    )
-    par.add_argument(
-        "-rcp",
-        "--required_coverage_percent",
-        type=float,
-        default=0.5,
-        help="Minimum coverage required to pass sequences in coverage output. {DEFAULT: 0.5}",
-    )
-    par.add_argument(
-        "-purge",
-        "--purge",
-        action="store_true",
-        help="Purge chromosomes from coverage files.",
+        help="Number of threads for FAMSA reference alignment. {DEFAULT: 1}",
     )
     par.add_argument(
         "-ovw",
@@ -1824,7 +1788,7 @@ def subcmd_wrap_final(sp):
     )
     par.add_argument("INPUT", help="Paths of directories.", action="extend", nargs="+")
     combine_args(par)
-    align_args(par, True, "hmmalign")
+    align_args(par, realign_default=True)
     merge_args(par, True, True, True)
     par.set_defaults(func=wrap_final, formathelp=par.format_help)
 
@@ -1992,11 +1956,11 @@ def subcmd_auto(subparsers):
         help="Minimum coverage required to pass sequences in coverage output. {DEFAULT: 0.5}",
     )
     par.add_argument(
-        "-at",
-        "--aligner_threads",
+        "--famsa-threads",
+        dest="famsa_threads",
         type=int,
         default=1,
-        help="Number of threads to use for alignment. {DEFAULT: 1}",
+        help="Number of threads for FAMSA reference alignment. {DEFAULT: 1}",
     )
     par.add_argument(
         "-ml",

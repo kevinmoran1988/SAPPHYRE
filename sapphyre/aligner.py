@@ -1,52 +1,100 @@
 import traceback
-from collections import defaultdict, deque
-from multiprocessing import Pool, Process, Queue, connection as mp_connection
+from collections import defaultdict
+from multiprocessing import Pool
 from os import listdir, makedirs, path, unlink
 import glob
 import re
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 
-from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.common import delete_empty_columns, get_orthoset, has_non_refrence_entry
+from pyfamsa import Aligner as FamsaEngine, Sequence as FamsaSequence
+
+from .utils.timekeeper import KeeperMode, TimeKeeper
+from .utils.common import delete_empty_columns, get_orthoset, has_non_refrence_entry
 from xxhash import xxh3_64
-from ..utils.core import get_temp_dir, printv
-from ..utils.parsers import parse_fasta, write_fasta
-from ..utils import column_cull
-from ..utils.low_complexity import is_low_complexity_nt
-from . import (
-    addfrags,
-    clustalo,
-    cluster_profile_align,
-    codon_map_nt,
-    famsa,
-    mafft,
-    hmm_align,
-)
-from sapphyre_tools import find_index_pair
+from .utils.core import get_temp_dir, printv
+from .utils.parsers import parse_fasta, write_fasta
+from .utils.low_complexity import is_low_complexity_nt
+from .utils.codon_map_nt import align_nt as codon_map_align_nt
+from sapphyre_tools import find_index_pair, hmm_align, cull_columns, apply_gff_culls
+
+
+# ---------------------------------------------------------------------------
+# Low-level alignment helpers
+# ---------------------------------------------------------------------------
+
+def _references_are_aligned(references):
+    """Return True when all reference sequences share the same length."""
+    if len(references) < 2:
+        return True
+    lengths = {len(seq) for _, seq in references}
+    return len(lengths) == 1
+
+
+def _famsa_align(sequences, threads=1):
+    """Align sequences using FAMSA. Strips gaps before aligning."""
+    raw_seqs = [(header, seq.replace("-", "")) for header, seq in sequences]
+    if len(raw_seqs) < 2:
+        return raw_seqs
+    famsa_sequences = [
+        FamsaSequence(header.encode(), seq.encode()) for header, seq in raw_seqs
+    ]
+    engine = FamsaEngine(threads=threads)
+    msa = engine.align(famsa_sequences)
+    return [(seq.id.decode(), seq.sequence.decode()) for seq in msa]
+
+
+# ---------------------------------------------------------------------------
+# Public entry point
+# ---------------------------------------------------------------------------
+
+def align(path_to_candidates, path_to_references, realign=False, famsa_threads=1):
+    """Align candidate sequences against references using hmmalign.
+
+    If references are not already aligned (different lengths) or *realign* is
+    True, they are first aligned with FAMSA.
+
+    Args:
+        path_to_candidates: Path to candidate sequences FASTA file.
+        path_to_references: Path to reference sequences FASTA file.
+        realign: Force realignment of references even if already aligned.
+        famsa_threads: Number of threads for FAMSA reference alignment.
+
+    Returns:
+        List of (header, sequence) tuples for all aligned sequences.
+    """
+    candidates = list(parse_fasta(path_to_candidates))
+    references = list(parse_fasta(path_to_references, True))
+
+    if realign or not _references_are_aligned(references):
+        references = _famsa_align(references, famsa_threads)
+
+    references = delete_empty_columns(references)
+
+    aligned = hmm_align(candidates, references)
+
+    return aligned
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers used by the Aligner class / main
+# ---------------------------------------------------------------------------
 
 _pool_aligner = None
 
 
 def _is_coord_span(token: str) -> bool:
-    """Return True when token matches genomic span format `start-end`."""
+    """Return True when token matches genomic span format ``start-end``."""
     left, sep, right = token.partition("-")
     return bool(sep) and left.isdigit() and right.isdigit()
 
 
 def _make_exon_header(header: str, exon_index: int) -> str:
-    """Build a split-exon header by inserting ``_E{n}`` into the NODE field.
-
-    Given ``gene|clan|genome|NODE_xxx|frame|count`` (with optional trailing
-    coord/strand fields) returns ``gene|clan|genome|NODE_xxx_E{n}|frame|count``
-    so that downstream ``header.split("|")[4]`` still yields the frame as an
-    integer and the NODE name is unique per exon.
-    """
+    """Build a split-exon header by inserting ``_E{n}`` into the NODE field."""
     fields = header.split("|")
     if len(fields) >= 4:
         fields[3] = f"{fields[3]}_E{exon_index}"
     else:
-        # Fallback: append to whole header.
         return f"{header}_E{exon_index}"
     return "|".join(fields)
 
@@ -74,12 +122,7 @@ def _parse_frame(hdr_fields: list[str]) -> int:
 
 
 def _exon_residue_mapping(exons, drops):
-    """Build the kept-residue list and orig-index→exon-index map for one record.
-
-    ``exons`` is a sequence of ``(start, count)`` tuples spanning original
-    residue indices; ``drops`` is the set of dropped residue indices.
-    Returns ``(kept_orig_indices, orig_to_exon)``.
-    """
+    """Build the kept-residue list and orig-index-to-exon-index map for one record."""
     all_res = {r for s, c in exons for r in range(s, s + c)}
     kept = sorted(all_res - drops)
     o2e = {}
@@ -104,43 +147,27 @@ def _sort_records_by_input_order(
 
 
 def _init_pool_worker(aligner_instance):
-    """Initialize a pool worker with a shared aligner instance.
-
-    Args:
-    ----
-        aligner_instance (Any): Value for aligner instance.
-    Returns:
-    -------
-        None: None.
-    """
     global _pool_aligner
     _pool_aligner = aligner_instance
 
 
 def _pool_align_gene(gene):
-    """Align one gene using the shared pool aligner.
-
-    Args:
-    ----
-        gene (Any): Gene identifier.
-    Returns:
-    -------
-        Any: Computed result for  pool align gene.
-    """
     try:
-        return _pool_aligner.align(gene, assigned_threads=1)
+        return _pool_aligner.align(gene)
     except Exception as e:
         print(f"Error aligning {gene}: {e}\n{traceback.format_exc()}")
         return False
 
+
+# ---------------------------------------------------------------------------
+# Aligner class — orchestrates per-gene alignment
+# ---------------------------------------------------------------------------
 
 class Aligner:
     def __init__(
         self,
         is_genome,
         gene_finding_mode,
-        reference_align_method,
-        candidate_align_method,
         aa_path,
         nt_path,
         aa_result_path,
@@ -154,47 +181,17 @@ class Aligner:
         table,
         disable_column_cull,
         log_dir,
+        realign=False,
+        famsa_threads=1,
     ):
-        """Initialize a Aligner instance.
-
-        Args:
-        ----
-            is_genome (Any): Boolean flag controlling whether to genome.
-            reference_align_method (Any): Value for reference align method.
-            candidate_align_method (Any): Value for candidate align method.
-            aa_path (Any): Path to amino-acid FASTA data.
-            nt_path (Any): Path to nucleotide FASTA data.
-            aa_result_path (Any): Path to aa result.
-            nt_result_path (Any): Path to nt result.
-            reference_input (Any): Value for reference input.
-            available_processes (Any): Value for available processes.
-            tmpdir (Any): Temporary directory used to create intermediate files.
-            compress (Any): Whether to gzip-compress output files.
-            verbose (Any): Verbosity level.
-            debug (Any): Debug level.
-            table (Any): Value for table.
-            disable_column_cull (Any): Boolean flag controlling whether to column cull.
-            log_dir (Any): Directory containing log.
-        Returns:
-        -------
-            None: None.
-        """
         self.aa_path = aa_path
         self.nt_path = nt_path
-
         self.aa_result_path = aa_result_path
         self.nt_result_path = nt_result_path
-
         self.gene_finding_mode = gene_finding_mode
-        self.reference_align_method = reference_align_method
-        self.candidate_align_method = candidate_align_method
-
-        self.aligner = None
         self.available_processes = available_processes
-
         self.reference_input = reference_input
         self.is_genome = is_genome
-
         self.compress = compress
         self.tmpdir = tmpdir
         self.verbose = verbose
@@ -202,36 +199,11 @@ class Aligner:
         self.table = table
         self.disable_column_cull = disable_column_cull
         self.log_dir = log_dir
-
-    def calculate_threads(self, gene):
-        """Determines the optimal thread count for a specific gene based on file size.
-
-        Args:
-        ----
-            gene (Any): Gene identifier.
-        Returns:
-        -------
-            Any: Computed result for calculate threads.
-        """
-        file_path = _resolve_gz(self.aa_path.format(gene))
-
-        try:
-            size = path.getsize(file_path)
-        except OSError:
-            return 1
-
-        if size < 1024 * 10:
-            return 1
-        elif size < 1024 * 50:
-            return max(1, min(self.available_processes, 2))
-        elif size < 1024 * 100:
-            return max(1, min(self.available_processes, 3))
-        else:
-            return max(1, min(self.available_processes, 4))
+        self.realign = realign
+        self.famsa_threads = famsa_threads
 
     def output_sequences(
         self,
-        align_method_used,
         aa_output_path,
         nt_source_path,
         nt_output_path,
@@ -242,23 +214,6 @@ class Aligner:
         targets,
         candidate_input_order,
     ):
-        """Build and write final AA/NT outputs for one gene.
-
-        Args:
-        ----
-            align_method_used (Any): Value for align method used.
-            aa_output_path (Any): Destination path template for amino-acid outputs.
-            nt_source_path (Any): Path to nt source.
-            nt_output_path (Any): Destination path template for nucleotide outputs.
-            aligned_sequences (Any): Value for aligned sequences.
-            reinsertions (Any): Value for reinsertions.
-            gene (Any): Gene identifier.
-            original_headers (Any): Value for original headers.
-            targets (Any): Value for targets.
-        Returns:
-        -------
-            Any: Tuple containing computed output values.
-        """
         output = []
         references = []
         for header, seq in aligned_sequences:
@@ -270,7 +225,7 @@ class Aligner:
                 header = targets[header]
                 references.append((header, seq))
                 continue
-            
+
             if header in original_headers:
                 header = original_headers[header]
             else:
@@ -289,15 +244,10 @@ class Aligner:
         result_path = aa_output_path.format(gene)
         nt_cull_map = {}
         gff_cull_map = {}
-        column_cull_ran = (
-            align_method_used in ("hmmalign", "frags") and not self.disable_column_cull
-        )
+        column_cull_ran = not self.disable_column_cull
         if column_cull_ran:
             pre_cull_candidates = {header for header, _ in output}
 
-            # Load candidate nucleotide sequences so that
-            # _mask_retained_introns can check for splice-site
-            # boundaries in addition to stop codons.
             cull_nt_seqs = None
             if self.is_genome:
                 nt_cull_src = _resolve_gz(nt_source_path.format(gene))
@@ -307,7 +257,7 @@ class Aligner:
                         if h in pre_cull_candidates
                     }
 
-            final_records, nt_cull_map, gff_cull_map, gff_intron_split_map, exon_split_map = column_cull.cull_columns(
+            final_records, nt_cull_map, gff_cull_map, gff_intron_split_map, exon_split_map = cull_columns(
                 references + output,
                 nt_seqs=cull_nt_seqs,
                 debug=self.debug,
@@ -321,12 +271,7 @@ class Aligner:
             exon_split_map = {}
             kicked_headers = set()
 
-        # -- Low-complexity nucleotide scan --
-        # Read the NT source for candidates that survived column cull and
-        # flag any whose underlying nucleotide sequence is low-complexity
-        # (microsatellites, homopolymers, short-period tandem repeats).
-        # Flagged sequences are removed from final_records and added to
-        # kicked_headers so they are excluded from AA, NT, and GFF output.
+        # Low-complexity nucleotide scan
         if self.is_genome:
             nt_check_path = _resolve_gz(self.nt_path.format(gene))
             candidate_headers = {
@@ -378,8 +323,6 @@ class Aligner:
                     adjusted_nt.append((header, seq))
 
                 # Split AA and NT entries for sequences with internal introns.
-                # Each exon becomes a separate FASTA entry so that genomic
-                # coordinates stay correct downstream.
                 if exon_split_map:
                     min_exon_res = 10
                     split_final = []
@@ -390,17 +333,12 @@ class Aligner:
                         exons = exon_split_map[header]
                         drops = nt_cull_map.get(header, set())
 
-                        # Map each kept original residue to its exon index, and
-                        # walk the aligned AA assigning each non-gap char to an
-                        # exon. The kept residues in the aligned AA appear in
-                        # order of their original residue index (minus drops).
                         kept_orig_indices, orig_to_exon = _exon_residue_mapping(
                             exons, drops
                         )
 
-                        # Walk the aligned AA and assign each non-gap char to an exon.
                         n_exons = len(exons)
-                        exon_aa_chars = [[] for _ in range(n_exons)]  # list of (col_idx, char)
+                        exon_aa_chars = [[] for _ in range(n_exons)]
                         kept_idx = 0
                         for col, ch in enumerate(aa_seq):
                             if ch != "-":
@@ -410,33 +348,19 @@ class Aligner:
                                     exon_aa_chars[ei].append((col, ch))
                                 kept_idx += 1
 
-                        # Build per-exon aligned AA sequences.  Each exon keeps
-                        # its columns and gaps everything else.  The full
-                        # alignment width is preserved so that all records
-                        # remain compatible with the shared reference alignment.
                         frame_val = _parse_frame(header.split("|"))
                         emit_order = list(range(n_exons))
                         if frame_val < 0:
                             emit_order = emit_order[::-1]
 
-                        # Exon segments smaller than min_exon_res are
-                        # too short to stand alone.  Treat them as empty
-                        # so the sequence stays unsplit rather than
-                        # producing a tiny orphan FASTA entry whose GFF
-                        # segment may collapse after edge trims.
                         for ei in range(n_exons):
                             if len(exon_aa_chars[ei]) < min_exon_res:
                                 exon_aa_chars[ei] = []
 
-                        # If only one exon survived the drops, don't split;
-                        # use the original header to stay consistent with the
-                        # unsplit GFF entry.
                         non_empty_count = sum(1 for ei in range(n_exons) if exon_aa_chars[ei])
                         use_split_headers = non_empty_count > 1
 
                         if not use_split_headers:
-                            # AA collapsed to one entry -- prevent GFF
-                            # from splitting into multiple exon rows.
                             gff_intron_split_map.pop(header, None)
 
                         label = 0
@@ -457,24 +381,20 @@ class Aligner:
 
                     final_records = split_final
 
-                    # Now split the adjusted NT the same way.
+                    # Split adjusted NT the same way.
                     split_nt = []
                     for header, nt_seq in adjusted_nt:
-                        orig_header = header  # adjusted_nt uses original headers
+                        orig_header = header
                         if orig_header not in exon_split_map:
                             split_nt.append((header, nt_seq))
                             continue
                         exons = exon_split_map[orig_header]
                         drops = nt_cull_map.get(orig_header, set())
 
-                        # The adjusted NT has already had dropped codons removed.
-                        # The remaining codons correspond to kept original residue
-                        # indices, in order.
                         kept_orig_indices, orig_to_exon = _exon_residue_mapping(
                             exons, drops
                         )
 
-                        # Split NT codons by exon.
                         codons = [nt_seq[i:i + 3] for i in range(0, len(nt_seq), 3)]
                         n_exons = len(exons)
                         exon_codons = [[] for _ in range(n_exons)]
@@ -510,8 +430,7 @@ class Aligner:
                 with NamedTemporaryFile(dir=self.tmpdir, delete=False) as temp_nt:
                     nt_path_for_codon = temp_nt.name
 
-                # Rewrite the AA output if splits were applied so that
-                # codon_map_nt sees the split headers.
+                # Rewrite the AA output if splits were applied.
                 if exon_split_map:
                     write_fasta(aa_output_path.format(gene), final_records, self.compress)
                     result_path = aa_output_path.format(gene)
@@ -546,7 +465,7 @@ class Aligner:
             ]
             write_fasta(nt_path_for_codon, adjusted_nt, False)
 
-            codon_map_nt.align_nt(
+            codon_map_align_nt(
                 result_path,
                 nt_path_for_codon,
                 nt_out,
@@ -566,8 +485,6 @@ class Aligner:
                 if len(parts) < 5:
                     continue
                 node_field = parts[3]
-                # For split-exon records, recover the original header to
-                # look up cull/intron data.  Only process once per original.
                 orig_node_field = re.sub(r"_E\d+$", "", node_field)
                 is_split = orig_node_field != node_field
                 if is_split:
@@ -592,9 +509,6 @@ class Aligner:
                 if intron_splits:
                     gff_intron_culls[(gene_name, node_name, frame)] = intron_splits
 
-            # Sequences removed entirely by column cull (e.g. kicked for
-            # length) still have features in the GFF that must be deleted.
-            # Mark them with None so apply_gff_culls drops the feature.
             for header in kicked_headers:
                 parts = _candidate_header_fields(header)
                 if len(parts) < 5:
@@ -615,21 +529,7 @@ class Aligner:
 
         return True, gff_culls, gff_intron_culls
 
-    def align(self, gene, assigned_threads=None):
-        # Default to max if not specified, though the scheduler should always specify
-        """Align sequences.
-
-        Args:
-        ----
-            gene (Any): Gene identifier.
-            assigned_threads (Any): Value for assigned threads.
-        Returns:
-        -------
-            Any: Computed result for align.
-        """
-        if assigned_threads is None:
-            assigned_threads = self.available_processes
-
+    def align(self, gene):
         candidates = []
         this_aa_path = _resolve_gz(self.aa_path.format(gene))
 
@@ -663,15 +563,10 @@ class Aligner:
         reference_gene_path = _resolve_gz(self.reference_input.format(gene))
 
         ref_paths = []
-        # `self.reference_input` is a template like ".../<dir>/{}.aln.fa", so its
-        # dirname matches `path.dirname(reference_gene_path)` regardless of the
-        # `.gz` suffix that `_resolve_gz` may have appended.
         ref_dir = path.dirname(self.reference_input)
-        suffix = path.basename(self.reference_input).replace("{}", "")  # e.g. ".aln.fa"
+        suffix = path.basename(self.reference_input).replace("{}", "")
         if path.exists(reference_gene_path):
             ref_paths = [reference_gene_path]
-            # Check for iteration subgroup files alongside the base file.
-            # Subgroups use an underscore separator (e.g. gene_group1.aln.fa).
             base_variants = {reference_gene_path, reference_gene_path + ".gz",
                              reference_gene_path.removesuffix(".gz")}
             for pattern in [f"*{gene}_*{suffix}", f"*{gene}_*{suffix}.gz"]:
@@ -679,7 +574,6 @@ class Aligner:
                     if p not in base_variants:
                         ref_paths.append(p)
         else:
-            # Fallback: no base file at all — search broadly
             for pattern in [f"*{gene}*{suffix}", f"*{gene}*{suffix}.gz"]:
                 ref_paths.extend(sorted(glob.glob(path.join(ref_dir, pattern))))
             if not ref_paths:
@@ -689,13 +583,8 @@ class Aligner:
                     0,
                 )
         subgroups_merged = len(ref_paths) > 1
+        force_realign = self.realign or subgroups_merged
 
-        # When subgroup files are merged, all refs must be degapped
-        # regardless of reference_align_method since MSA lengths differ.
-        force_degap = subgroups_merged
-
-        # Single-file genes are intentionally uncapped — only the merged-subgroup
-        # case has both a global cap and a per-file slice of that cap.
         MAX_MERGED_REFS_TOTAL = 300
         num_files = len(ref_paths) or 1
         merged_per_file_cap = (
@@ -707,26 +596,20 @@ class Aligner:
             file_count = 0
             for header, seq in parse_fasta(ref_path, True):
                 header = header.split(" ", 1)[0]
-                # Deduplicate refs across base + subgroup files
                 if header in seen_headers:
                     continue
                 seen_headers.add(header)
 
-                if (
-                    force_degap
-                    or self.reference_align_method not in {"base", "existing"}
-                    or self.candidate_align_method == "famsa"
-                ):
+                if force_realign:
                     seq = seq.replace("-", "")
 
-                if self.reference_align_method == "existing" and not subgroups_merged:
+                if not force_realign:
                     references.append((header, seq))
                     file_count += 1
                     continue
 
                 if header not in target_dict:
                     if self.gene_finding_mode != "multi":
-                        # For non-multi GFM, only retain references already present in input.
                         continue
                     base_name = header.replace(gene + "_", "")
                     new_header = f"{gene}|{base_name}|{header}|."
@@ -740,94 +623,19 @@ class Aligner:
             if subgroups_merged and len(references) >= MAX_MERGED_REFS_TOTAL:
                 break
 
-        if self.candidate_align_method == "famsa":
-            sequences = candidates + references
-            # Famsa instantiated here with assigned threads (currently forced to 1)
-            famsa_runner = famsa.FamsaAligner(1)
-            aligned_sequences = famsa_runner.align(sequences)
-            return self.output_sequences(
-                self.candidate_align_method,
-                self.aa_result_path,
-                self.nt_path,
-                self.nt_result_path,
-                aligned_sequences,
-                reinsertions,
-                gene,
-                original_headers,
-                target_dict,
-                candidate_input_order,
-            )
-
-        # Determine effective reference alignment method for this gene.
-        # When subgroup files were merged, refs are degapped and must be
-        # realigned even if the configured method is "existing" or "base".
-        effective_ref_method = self.reference_align_method
-        if subgroups_merged and effective_ref_method in {"base", "existing"}:
-            effective_ref_method = "famsa"
-
-        if effective_ref_method == "base":
-            reference_alignment = delete_empty_columns(references)
-
-        elif effective_ref_method == "existing":
-            reference_alignment = references
-
-        elif effective_ref_method == "clustalo":
-            # IMPORTANT: clustalo reference alignment should always be 1 thread
-            reference_alignment = clustalo.align(
-                references,
-                1,
-                self.tmpdir,
-            )
-
-        elif effective_ref_method == "mafft":
-            # MAFFT benefits from threads
-            reference_alignment = mafft.align(
-                references,
-                assigned_threads,
-                self.tmpdir,
-            )
-
-        elif effective_ref_method == "famsa":
-            famsa_runner = famsa.FamsaAligner(1)
-            reference_alignment = famsa_runner.align(references)
-
+        # Align references with FAMSA if they aren't already aligned.
+        if force_realign or not _references_are_aligned(references):
+            references = _famsa_align(references, self.famsa_threads)
         else:
-            raise ValueError(
-                f"Unknown reference_align_method: {effective_ref_method!r}"
-            )
+            references = delete_empty_columns(references)
 
-        if self.candidate_align_method == "frags":
-            # MAFFT addfrags benefits from threads
-            aligned_sequences = addfrags.align(
-                reference_alignment,
-                candidates,
-                assigned_threads,
-                self.tmpdir,
-            )
-
-        elif self.candidate_align_method == "profile":
-            # IMPORTANT: do not thread clustalo for profile workflow
-            aligned_sequences = cluster_profile_align.align(
-                candidates,
-                reference_alignment,
-                1,
-                self.tmpdir,
-                target_dict,
-            )
-        elif self.candidate_align_method == "hmmalign":
-            aligned_sequences = hmm_align.align(
-                candidates,
-                reference_alignment,
-                self.tmpdir,
-            )
-
-        else:
-            raise ValueError(
-                f"Unknown candidate_align_method: {self.candidate_align_method!r}"
-            )
+        # Always use hmmalign for candidates.
+        aligned_sequences = hmm_align(
+            candidates,
+            references,
+        )
 
         return self.output_sequences(
-            self.candidate_align_method,
             self.aa_result_path,
             self.nt_path,
             self.nt_result_path,
@@ -840,46 +648,13 @@ class Aligner:
         )
 
 
-def run_alignment_wrapper(aligner_instance, gene, threads, queue):
-    """Wrapper function to run align in a separate process and put result in queue.
-
-    Args:
-    ----
-        aligner_instance (Any): Value for aligner instance.
-        gene (Any): Gene identifier.
-        threads (Any): Number of worker threads/processes to use.
-        queue (Any): Multiprocessing queue used to send results.
-    Returns:
-    -------
-        None: None.
-    """
-    try:
-        result = aligner_instance.align(gene, assigned_threads=threads)
-        queue.put(result)
-    except Exception as e:
-        print(f"Error aligning {gene}: {e}\n{traceback.format_exc()}")
-        queue.put(False)
-
+# ---------------------------------------------------------------------------
+# CLI main
+# ---------------------------------------------------------------------------
 
 def main(args, is_genome, is_second_run):
-    """Run the   init   entry point.
-
-    Args:
-    ----
-        args (Any): Parsed command-line arguments.
-        is_genome (Any): Boolean flag controlling whether to genome.
-        is_second_run (Any): Boolean flag controlling whether to second run.
-    Returns:
-    -------
-        Any: Status/result produced by the main workflow.
-    """
     tk = TimeKeeper(KeeperMode.DIRECT)
     input_folder = args.INPUT
-    reference_align_method = args.ref_align_method
-    candidate_align_method = args.candidate_align_method
-
-    if is_second_run:
-        reference_align_method = "mafft"
 
     orthoset_input = args.orthoset_input
     chosen_orthoset = args.orthoset
@@ -925,14 +700,12 @@ def main(args, is_genome, is_second_run):
     makedirs(path.join(input_folder, "align", "nt"), exist_ok=True)
 
     available_processes = args.processes
+    realign = is_second_run or getattr(args, "realign", False)
+    famsa_threads = getattr(args, "famsa_threads", 1)
 
-    # We no longer strictly divide processes by threads.
-    # We allow the scheduler to fit blocks of threads into the available_processes space.
     aligner = Aligner(
         is_genome=is_genome,
         gene_finding_mode=args.gene_finding_mode,
-        reference_align_method=reference_align_method,
-        candidate_align_method=candidate_align_method,
         aa_path=aa_path,
         nt_path=nt_path,
         aa_result_path=aa_result_path,
@@ -946,6 +719,8 @@ def main(args, is_genome, is_second_run):
         table=args.table,
         disable_column_cull=args.disable_column_cull,
         log_dir=input_folder,
+        realign=realign,
+        famsa_threads=famsa_threads,
     )
 
     genes = [
@@ -961,109 +736,27 @@ def main(args, is_genome, is_second_run):
             or path.exists(aa_result_path.format(g) + ".gz")
         )
 
-    if args.processes > 1:
+    if available_processes > 1:
         printv(
-            f"Aligning using dynamic threads on {available_processes} total cores.",
+            f"Aligning on {available_processes} cores.",
             args.verbose,
             2,
         )
         jobs_to_run = [gene for gene in genes if not _skip_existing(gene)]
         ran_genes = list(jobs_to_run)
 
-        mafft_involved = (reference_align_method == "mafft") or (
-            candidate_align_method == "frags"
+        chunk = max(
+            1, min(100, len(jobs_to_run) // max(1, available_processes * 4))
         )
-
-        prioritized_jobs = [
-            (gene, aligner.calculate_threads(gene) if mafft_involved else 1)
-            for gene in jobs_to_run
-        ]
-
-        prioritized_jobs.sort(key=lambda x: x[1], reverse=True)
-        prioritized_jobs = deque(prioritized_jobs)
-
-        if not mafft_involved:
-            # Fast path: many small genes, fixed 1-thread cost.
-            chunk = max(
-                1, min(100, len(jobs_to_run) // max(1, available_processes * 4))
+        with Pool(
+            processes=available_processes,
+            initializer=_init_pool_worker,
+            initargs=(aligner,),
+        ) as pool:
+            cluster_logs = list(
+                pool.imap_unordered(_pool_align_gene, jobs_to_run, chunksize=chunk)
             )
-            with Pool(
-                processes=available_processes,
-                initializer=_init_pool_worker,
-                initargs=(aligner,),
-            ) as pool:
-                cluster_logs = list(
-                    pool.imap_unordered(_pool_align_gene, jobs_to_run, chunksize=chunk)
-                )
-        else:
-            active_processes = []
-            current_core_usage = 0
-            cluster_logs = []
-            results_queue = Queue()
-
-            while prioritized_jobs or active_processes:
-
-                for p, p_threads in active_processes[:]:
-                    if not p.is_alive():
-                        p.join()
-                        active_processes.remove((p, p_threads))
-                        current_core_usage -= p_threads
-                        # The wrapper always enqueues a result on normal exit,
-                        # but a worker killed externally (OOM, SIGKILL) may not.
-                        # Use a timeout so the scheduler can't hang indefinitely.
-                        try:
-                            cluster_logs.append(results_queue.get(timeout=5.0))
-                        except Exception:
-                            printv(
-                                f"Warning: worker for a gene exited without a result (exitcode={p.exitcode}); marking as failed.",
-                                args.verbose,
-                                1,
-                            )
-                            cluster_logs.append(False)
-
-                if prioritized_jobs:
-                    next_gene, next_req_threads = prioritized_jobs[0]
-
-                    can_run = (
-                        current_core_usage == 0
-                        or (current_core_usage + next_req_threads) <= available_processes
-                    )
-
-                    if can_run:
-                        prioritized_jobs.popleft()  # Remove from queue
-                        printv(
-                            f"Adding {next_gene} with {next_req_threads} threads to queue.",
-                            args.verbose,
-                            2,
-                        )
-                        # Launch Process
-                        p = Process(
-                            target=run_alignment_wrapper,
-                            args=(aligner, next_gene, next_req_threads, results_queue),
-                        )
-                        p.start()
-
-                        active_processes.append((p, next_req_threads))
-                        current_core_usage += next_req_threads
-                        continue
-
-                if active_processes:
-                    # Avoid indefinite hang if a worker wedges.
-                    mp_connection.wait(
-                        [p.sentinel for p, _ in active_processes], timeout=1.0
-                    )
-            expected_results = len(ran_genes)
-            if len(cluster_logs) < expected_results:
-                missing = expected_results - len(cluster_logs)
-                printv(
-                    f"Warning: {missing} alignments missing results; marking as failed.",
-                    args.verbose,
-                    1,
-                )
-                cluster_logs.extend([False] * missing)
     else:
-        if candidate_align_method == "famsa":
-            aligner.aligner = famsa.FamsaAligner(1)
         cluster_logs = []
         for gene in genes:
             if _skip_existing(gene):
@@ -1092,13 +785,10 @@ def main(args, is_genome, is_second_run):
             input_folder, "coords", f"{args.orthoset}_column_cull_coords.gff"
         )
         if path.exists(source_gff):
-            _, contained_kicked = column_cull.apply_gff_culls(
+            _, contained_kicked = apply_gff_culls(
                 source_gff, output_gff, gff_culls, gff_intron_culls
             )
 
-            # Mirror containment kicks to AA and NT FASTA files.
-            # The killed names are GFF Name values (e.g. "686393&&686393_1_E1").
-            # In the FASTA header the node field is "NODE_" + name.
             if contained_kicked:
                 kicked_node_fields = {
                     f"NODE_{n}" for n in contained_kicked

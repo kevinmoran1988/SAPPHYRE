@@ -1,8 +1,8 @@
 import traceback
 from os import path
 
-from ..utils.core import printv
-from ..utils.parsers import parse_fasta, write_fasta
+from .core import printv
+from .parsers import parse_fasta, write_fasta
 from sapphyre_tools import find_index_pair
 
 from pr2codon import pn2codon

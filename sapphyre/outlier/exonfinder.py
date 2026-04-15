@@ -18,10 +18,9 @@ from pathlib import Path
 from shutil import copy, rmtree
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
-from sapphyre_tools import exon_dp
+from sapphyre_tools import exon_dp, hmm_align, cull_columns, apply_gff_culls
 
-from ..aligner import codon_map_nt, hmm_align
-from ..utils import column_cull
+from ..utils.codon_map_nt import align_nt as codon_map_align_nt
 from ..utils.common import is_genome_by_flag
 from ..utils.core import get_temp_dir, printv
 from ..utils.parsers import parse_fasta, write_fasta
@@ -416,7 +415,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         gap_gap_map[gap_header].append((gap_start, gap_end, gt))
 
     t_hmm = time()
-    aligned = list(hmm_align.align(cands_aa, refs_aa, tmpdir))
+    aligned = list(hmm_align(cands_aa, refs_aa))
     t_hmm = time() - t_hmm
 
     cull_nt_seqs = {}
@@ -438,7 +437,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
     t_cull = time()
     culled_records, nt_cull_map, _gff_cull_map, _gff_intron_map, _exon_split_map = (
-        column_cull.cull_columns(
+        cull_columns(
             aligned,
             nt_seqs=cull_nt_seqs,
             debug=job.debug_level,
@@ -918,7 +917,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             safe_name = aa_file.replace("/", "_").replace("\\", "_")
             tmp_nt = path.join(tmpdir, f"exonfinder_nt_{safe_name}")
             write_fasta(tmp_nt, nt_input, False)
-            codon_map_nt.align_nt(
+            codon_map_align_nt(
                 dst_aa, tmp_nt, dst_nt, job.table, job.verbose, job.compress,
             )
     t_nt = time() - t_nt
