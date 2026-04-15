@@ -531,34 +531,32 @@ def iterate(folder, args):
 
         prefix = base_gene if write_mode == "a" else f"iteration{this_index}_{group}"
 
-        for ref_id, ref_seq in group_top_refs:
-            organism_name = f"{ref_id}_seed"
-            if organism_name in current_headers or organism_name in existing_organism_names:
-                continue
+        if write_mode != "a":
+            for ref_id, ref_seq in group_top_refs:
+                organism_name = f"{ref_id}_seed"
+                if organism_name in current_headers:
+                    continue
 
-            data = {
-                "organism_name": organism_name,
-                "exclusive": False,
-                "pub_og_id": pub_og_id_value,
-                "is_top_ref_seed": True,
-            }
-            new_header = f"{prefix}_{organism_name} " + json.dumps(data)
+                data = {
+                    "organism_name": organism_name,
+                    "exclusive": False,
+                    "pub_og_id": pub_og_id_value,
+                    "is_top_ref_seed": True,
+                }
+                new_header = f"{prefix}_{organism_name} " + json.dumps(data)
 
-            current_headers.add(organism_name)
-            if write_mode == "a":
-                existing_organism_names.add(organism_name)
-            new_sequences.append((new_header, ref_seq))
+                current_headers.add(organism_name)
+                new_sequences.append((new_header, ref_seq))
 
         this_id = 1
         for header, seq, rank in sequences:
             fields = header.split("|")
-            taxa = fields[
-                2
-            ]  # matches existing code path :contentReference[oaicite:1]{index=1}
+            taxa = fields[2]
+            cluster_id = fields[6]
             exclusive = rank == "silver"
 
             if write_mode == "a":
-                organism_name = taxa
+                organism_name = f"{taxa}_{cluster_id}"
                 if organism_name in existing_organism_names:
                     continue
             else:
@@ -574,7 +572,6 @@ def iterate(folder, args):
             }
             data_str = json.dumps(data)
 
-            # keep header style consistent with existing writer :contentReference[oaicite:2]{index=2}
             new_header = f"{prefix}_{organism_name} " + data_str
 
             current_headers.add(organism_name)
@@ -594,7 +591,7 @@ def iterate(folder, args):
                 for h, s in new_sequences:
                     if s == "":
                         continue
-                    fp.write(f">{h}\n{s.replace('X', 'N')}\n")
+                    fp.write(f">{h}\n{s}\n")
 
     printv(f"Moving current run to iteration{this_index}", args.verbose, 1)
 
