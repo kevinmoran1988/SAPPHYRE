@@ -118,7 +118,7 @@ def parse_gff_nodes(gff_path: str) -> Dict[str, Tuple[str, int, int, str, str]]:
             parts = line.split("\t")
             if len(parts) < 9:
                 continue
-            if parts[1] not in ("Sapphyre", "ExonDP") or parts[2] != "exon":
+            if parts[1] not in ("Sapphyre", "ExonFinder", "FlankScan") or parts[2] != "exon":
                 continue
 
             scaffold = parts[0].replace("%20", " ")
