@@ -20,7 +20,7 @@ from sapphyre_tools import (
 from ..utils.directional_cluster import (
     cluster_gene,
     enable_cluster_debug,
-    disable_cluster_debug,
+    take_cluster_debug_log,
     _MIN_CASSETTE_OVERLAP,
     _MIN_INTRON_BP,
 )
@@ -251,6 +251,13 @@ def log_resolved_consensus(
     elif not debug:
         _log_file = None
 
+    # Enable in-memory cluster debug buffering in this worker so that
+    # concurrent workers don't interleave writes to cluster_debug.log.
+    # The buffered lines are drained at the end of this function and
+    # returned to the parent for grouped output.
+    if debug:
+        enable_cluster_debug()
+
     log_output = []
     trim_info = {}
     kept_nodes = set()
@@ -267,7 +274,7 @@ def log_resolved_consensus(
         raw_aa = list(parse_fasta(str(aa_in)))
     except (ValueError, OSError):
         print(f"[genome_resolve] Failed to parse AA fasta for gene '{gene}': {traceback.format_exc()}")
-        return ([], False, gene, False, None, 0, [], {}, set())
+        return ([], False, gene, False, None, 0, [], {}, set(), take_cluster_debug_log())
 
     ref_lens = []
     aa_nodes = []
@@ -303,7 +310,7 @@ def log_resolved_consensus(
         }
     except (ValueError, OSError):
         print(f"[genome_resolve] Failed to parse NT fasta for gene '{gene}': {traceback.format_exc()}")
-        return ([], False, gene, False, None, 0, [], {}, set())
+        return ([], False, gene, False, None, 0, [], {}, set(), take_cluster_debug_log())
     for node in aa_nodes:
         node.nt_sequence = raw_sequences[node.header]
 
@@ -638,7 +645,7 @@ def log_resolved_consensus(
             return (
                 log_output, False, False, gene, False,
                 len(aa_nodes), cluster_csv_data,
-                trim_info, kept_nodes,
+                trim_info, kept_nodes, take_cluster_debug_log(),
             )
 
         write_fasta(aa_out, aa_output, compress)
@@ -663,13 +670,13 @@ def log_resolved_consensus(
         return (
             log_output, had_region, False, False, gene,
             len(kicked_headers), cluster_csv_data,
-            trim_info, kept_nodes,
+            trim_info, kept_nodes, take_cluster_debug_log(),
         )
 
     return (
         log_output, had_region, gene, False, None,
         len(kicked_headers), cluster_csv_data,
-        trim_info, kept_nodes,
+        trim_info, kept_nodes, take_cluster_debug_log(),
     )
 
 
@@ -732,7 +739,8 @@ def main(args, sub_dir):
         # Truncate the log files at start of run
         with open(path.join(log_dir, "resolve_debug.log"), "w"):
             pass
-        enable_cluster_debug(path.join(log_dir, "cluster_debug.log"))
+        with open(path.join(log_dir, "cluster_debug.log"), "w"):
+            pass
         try:
             from ..utils.alt_splice_cluster import enable_alt_splice_debug
             enable_alt_splice_debug(log_dir)
@@ -765,12 +773,19 @@ def main(args, sub_dir):
     csv_log = []
     trim_info = {}
     kept_nodes = set()
+    # Per-gene cluster_debug buffers, collected in the order genes were
+    # submitted so the final log is deterministic regardless of worker
+    # scheduling.
+    cluster_debug_by_gene = []
 
-    for (
-        gene_log, gene_has_ambig, gene_has_no_resolution,
-        gene_coverage_kick, gene_has_resolution, gene_kicked_seq,
-        gene_csv_data, gene_trim_info, gene_kept_nodes,
-    ) in results:
+    for gene_arg, result in zip(arguments, results):
+        gene_name = gene_arg[0]
+        (
+            gene_log, gene_has_ambig, gene_has_no_resolution,
+            gene_coverage_kick, gene_has_resolution, gene_kicked_seq,
+            gene_csv_data, gene_trim_info, gene_kept_nodes,
+            gene_cluster_debug,
+        ) = result
         log_output.extend(gene_log)
         if gene_trim_info:
             trim_info.update(gene_trim_info)
@@ -787,6 +802,8 @@ def main(args, sub_dir):
             (has_resolution if gene_has_ambig else no_ambig).append(gene_has_resolution)
         if gene_csv_data:
             csv_log.extend(gene_csv_data)
+        if gene_cluster_debug:
+            cluster_debug_by_gene.append((gene_name, gene_cluster_debug))
 
     if csv_log:
         with output_folder.joinpath("resolve_clusters.csv").open("w") as csv_fp:
@@ -840,8 +857,15 @@ def main(args, sub_dir):
             with resolve_gff_path.open("w") as fp:
                 fp.write("\n".join(gff_lines))
 
-    if _debug:
-        disable_cluster_debug()
+    if _debug and cluster_debug_by_gene:
+        # Workers buffered their cluster_debug output in memory so parallel
+        # runs don't produce interleaved log lines.  Flush all of them
+        # now, grouped by gene, in the same order genes were submitted.
+        with open(path.join(log_dir, "cluster_debug.log"), "w") as fp:
+            for gene_name, lines in cluster_debug_by_gene:
+                fp.write(f"===== {gene_name} =====\n")
+                fp.write("\n".join(lines))
+                fp.write("\n\n")
 
     printv(
         f"{input_folder}: {loci_containing_bad_regions} ambiguous loci found. "

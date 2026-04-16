@@ -7,33 +7,44 @@ from sapphyre_tools import get_overlap
 
 
 # ---- Debug logging for MXE clustering ----
-_log_file = None
+# Messages are buffered in memory per-process so that concurrent workers
+# don't interleave their output in a shared log file.  Callers drain the
+# buffer with ``take_cluster_debug_log`` at a natural boundary (e.g. after
+# a per-gene ``cluster_gene`` call) and emit the grouped lines in one go.
+_log_buffer = []
+_log_enabled = False
 
 
 def _dbg(msg, *args):
-    if _log_file is not None:
+    if _log_enabled:
         if args:
             msg = msg % args
-        _log_file.write(msg + "\n")
-        _log_file.flush()
+        _log_buffer.append(msg)
 
 
 def enable_cluster_debug(log_path=None):
-    """Open cluster debug log for writing. Called when args.debug is set."""
-    global _log_file
-    if _log_file is None:
-        if log_path is None:
-            log_path = os.path.join(os.getcwd(), "cluster_debug.log")
-        _log_file = open(log_path, "w")
+    """Enable in-memory cluster debug logging for this process.
+
+    The ``log_path`` argument is accepted for backwards compatibility but
+    is unused: messages are now buffered in memory and written out by the
+    caller once concurrent work has joined.
+    """
+    global _log_enabled
+    _log_enabled = True
 
 
 def disable_cluster_debug():
-    """Flush and close the cluster debug log."""
-    global _log_file
-    if _log_file is not None:
-        _log_file.flush()
-        _log_file.close()
-        _log_file = None
+    """Disable cluster debug logging and drop any buffered messages."""
+    global _log_enabled
+    _log_enabled = False
+    _log_buffer.clear()
+
+
+def take_cluster_debug_log():
+    """Return the buffered cluster debug lines and clear the buffer."""
+    lines = list(_log_buffer)
+    _log_buffer.clear()
+    return lines
 
 
 class ClusterRec:
