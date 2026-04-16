@@ -1147,6 +1147,35 @@ def cluster_ids(
                                          rec_name, m_name, ov_vs_rec,
                                          ov_vs_member, len_m / max(1, len_r))
                                     continue
+                                # Reverse-subsumption bypass: the candidate
+                                # is fully contained in a longer member's
+                                # column span. Mirror of the subsumption
+                                # case -- a short cassette isoform nested
+                                # inside a longer reference exon rather
+                                # than a long candidate swallowing a
+                                # fragment. The cassette arm above would
+                                # have handled this, but its length-parity
+                                # floor (0.55) cliffs on borderline ratios
+                                # where the containing member is slightly
+                                # longer than its cassette-group peers.
+                                # Requires full containment plus sub-gene
+                                # size and distinct locus on both sides.
+                                if (ov_vs_rec >= max_candidate_overlap
+                                        and ov_vs_member < max_candidate_overlap
+                                        and len_r < len_m
+                                        and rec.genomic_start is not None
+                                        and member.genomic_start is not None
+                                        and rec.parent == member.parent
+                                        and rec.strand == member.strand
+                                        and abs(rec.genomic_start - member.genomic_start) >= _MIN_INTRON_BP
+                                        and len_r < median_ref_length * 0.40
+                                        and len_m < median_ref_length * 0.40):
+                                    _dbg("  -> pairwise reverse-subsumption bypass for %s vs %s "
+                                         "(ov_vs_rec=%.3f, ov_vs_member=%.3f, "
+                                         "len_r/len_m=%.3f)",
+                                         rec_name, m_name, ov_vs_rec,
+                                         ov_vs_member, len_r / max(1, len_m))
+                                    continue
                                 _dbg("  -> FAIL pairwise overlap gate (%s vs %s)", rec_name, m_name)
                                 fail_coverage = True
                                 break
