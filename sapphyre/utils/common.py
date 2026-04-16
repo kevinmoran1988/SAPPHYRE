@@ -119,34 +119,6 @@ def is_genome_by_flag(path):
     return False
 
 
-def delete_empty_columns(records):
-    """Delete empty columns from an alignment.
-
-    Args:
-    ----
-        records (list[tuple[str, str]]): A list of headers and sequences.
-    Returns:
-    -------
-        list[tuple[str, str]]: A list of headers and sequences with empty columns removed.
-    """
-    # Get the length of the first sequence
-    length = len(records[0][1])
-
-    # Create a set of indices to keep
-    keep_indices = set()
-
-    # Iterate over the columns
-    for i in range(length):
-        # If any sequence has a letter in the column, add it to the set
-        if any(seq[i] != "-" for _, seq in records):
-            keep_indices.add(i)
-
-    # Create a list of the filtered sequences
-    return [
-        (header, "".join([seq[i] for i in keep_indices])) for header, seq in records
-    ]
-
-
 def get_orthoset(orthoset_input, orthoset, input_dir=None):
     """Return orthoset.
 

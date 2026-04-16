@@ -10,13 +10,19 @@ from tempfile import NamedTemporaryFile
 from pyfamsa import Aligner as FamsaEngine, Sequence as FamsaSequence
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils.common import delete_empty_columns, get_orthoset, has_non_refrence_entry
+from .utils.common import get_orthoset, has_non_refrence_entry
 from xxhash import xxh3_64
 from .utils.core import get_temp_dir, printv
 from .utils.parsers import parse_fasta, write_fasta
-from .utils.low_complexity import is_low_complexity_nt
 from .utils.codon_map_nt import align_nt as codon_map_align_nt
-from sapphyre_tools import find_index_pair, hmm_align, cull_columns, apply_gff_culls
+from sapphyre_tools import (
+    find_index_pair,
+    hmm_align,
+    cull_columns,
+    apply_gff_culls,
+    delete_empty_columns_pairs as delete_empty_columns,
+    is_low_complexity_nt,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +77,7 @@ def align(path_to_candidates, path_to_references, realign=False, famsa_threads=1
 
     references = delete_empty_columns(references)
 
-    aligned = hmm_align(candidates, references)
+    aligned = hmm_align(candidates, references, get_temp_dir())
 
     return aligned
 
@@ -245,17 +251,23 @@ class Aligner:
         nt_cull_map = {}
         gff_cull_map = {}
         column_cull_ran = not self.disable_column_cull
+
+        # The NT FASTA is read up to three times (cull, low-complexity, codon
+        # rewrite) and they all point at the same file - parse it once.
+        nt_records_cache = None
+        if self.is_genome:
+            nt_src = _resolve_gz(nt_source_path.format(gene))
+            if path.exists(nt_src):
+                nt_records_cache = list(parse_fasta(nt_src))
+
         if column_cull_ran:
             pre_cull_candidates = {header for header, _ in output}
 
             cull_nt_seqs = None
-            if self.is_genome:
-                nt_cull_src = _resolve_gz(nt_source_path.format(gene))
-                if path.exists(nt_cull_src):
-                    cull_nt_seqs = {
-                        h: s for h, s in parse_fasta(nt_cull_src)
-                        if h in pre_cull_candidates
-                    }
+            if nt_records_cache is not None:
+                cull_nt_seqs = {
+                    h: s for h, s in nt_records_cache if h in pre_cull_candidates
+                }
 
             final_records, nt_cull_map, gff_cull_map, gff_intron_split_map, exon_split_map = cull_columns(
                 references + output,
@@ -272,14 +284,13 @@ class Aligner:
             kicked_headers = set()
 
         # Low-complexity nucleotide scan
-        if self.is_genome:
-            nt_check_path = _resolve_gz(self.nt_path.format(gene))
+        if self.is_genome and nt_records_cache is not None:
             candidate_headers = {
                 header for header, _ in final_records if not header.endswith(".")
             }
-            if candidate_headers and path.exists(nt_check_path):
+            if candidate_headers:
                 lc_kicked = set()
-                for header, seq in parse_fasta(nt_check_path):
+                for header, seq in nt_records_cache:
                     if header not in candidate_headers:
                         continue
                     if is_low_complexity_nt(seq):
@@ -309,17 +320,29 @@ class Aligner:
             }
             adjusted_nt = None
             if column_cull_ran:
+                # Source the NT records from the cache when we have it; fall
+                # back to a fresh parse otherwise (non-genome paths skip the
+                # cache entirely).
+                nt_iter = (
+                    iter(nt_records_cache)
+                    if nt_records_cache is not None
+                    else parse_fasta(nt_path)
+                )
                 adjusted_nt = []
-                for header, seq in parse_fasta(nt_path):
+                for header, seq in nt_iter:
                     if header not in kept_headers:
                         continue
                     drops = nt_cull_map.get(header)
                     if drops:
-                        codons = [seq[i : i + 3] for i in range(0, len(seq), 3)]
-                        for idx in sorted(set(drops), reverse=True):
-                            if 0 <= idx < len(codons):
-                                codons.pop(idx)
-                        seq = "".join(codons)
+                        # One-pass codon trim: build a kept-codon list directly
+                        # instead of allocating then popping by descending index.
+                        drop_set = set(drops)
+                        n_codons = (len(seq) + 2) // 3
+                        seq = "".join(
+                            seq[i * 3 : i * 3 + 3]
+                            for i in range(n_codons)
+                            if i not in drop_set
+                        )
                     adjusted_nt.append((header, seq))
 
                 # Split AA and NT entries for sequences with internal introns.
@@ -629,10 +652,13 @@ class Aligner:
         else:
             references = delete_empty_columns(references)
 
-        # Always use hmmalign for candidates.
+        # Always use hmmalign for candidates. Pass the Rust function the same
+        # tmpfs path the old Python version used, so its scratch files don't
+        # land on a slow disk.
         aligned_sequences = hmm_align(
             candidates,
             references,
+            self.tmpdir,
         )
 
         return self.output_sequences(

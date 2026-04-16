@@ -415,7 +415,10 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         gap_gap_map[gap_header].append((gap_start, gap_end, gt))
 
     t_hmm = time()
-    aligned = list(hmm_align(cands_aa, refs_aa))
+    # Pass the pool's tmpdir so the four scratch files (aln, hmm, cand, result)
+    # land on tmpfs (e.g. /dev/shm) instead of disk.  Coerce empty/None to
+    # None so hmm_align falls back to the system default cleanly.
+    aligned = list(hmm_align(cands_aa, refs_aa, tmpdir or None))
     t_hmm = time() - t_hmm
 
     cull_nt_seqs = {}
