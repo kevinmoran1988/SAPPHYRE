@@ -24,6 +24,7 @@ from ..utils.codon_map_nt import align_nt as codon_map_align_nt
 from ..utils.common import is_genome_by_flag
 from ..utils.core import get_temp_dir, printv
 from ..utils.parsers import parse_fasta, write_fasta
+from ..utils.split_resolve import calculate_split
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from . import pseudogene_detect
 
@@ -297,6 +298,151 @@ def _build_survivor_tuple(
     )
 
 
+def _apply_split_trim(
+    culled_records: List[Tuple[str, str]],
+    cull_nt_seqs: Dict[str, str],
+    nt_cull_map: dict,
+    gff_nodes: Dict[str, Tuple[str, int, int, str]],
+    cassette_pair_tags: Set[frozenset],
+    header_cluster: Dict[str, str],
+) -> List[Tuple[str, str]]:
+    """Resolve MSA-column overlaps among non-ref records via split point.
+
+    For every pair of non-reference records that share a ``cluster_key``
+    and whose aligned residues share one or more MSA columns, pick the
+    BLOSUM-maximising split and mask the losing residues on each side
+    (earlier record keeps the left half, later keeps the right).
+    Records with no known cluster (and cassette sibling pairs) are left
+    alone so legitimate isoform variants and paralogous exons on the
+    same scaffold survive.
+
+    Mutates ``nt_cull_map`` in place, adding the original residue index
+    of each newly-masked aligned column so downstream NT culling and
+    ``_build_survivor_tuple`` pick up the trim.  Returns a new
+    ``culled_records`` list with non-ref rows that lost every residue
+    removed (so they get kicked from the gene's output).
+    """
+    if not culled_records:
+        return culled_records
+
+    ref_consensus: Dict[int, List[str]] = defaultdict(list)
+    for h, s in culled_records:
+        if h.endswith("."):
+            for i, ch in enumerate(s):
+                ref_consensus[i].append(ch)
+
+    record_info: Dict[str, Dict] = {}
+    for h, s in culled_records:
+        if h.endswith("."):
+            continue
+        fields = h.split("|")
+        tag = fields[3] if len(fields) > 3 else h
+        entry = gff_nodes.get(tag)
+        if entry is None:
+            continue
+        scaffold, _g_start, _g_end, strand = entry
+        cluster = header_cluster.get(h)
+        if cluster is None:
+            # Unknown cluster membership — can't safely split this record
+            # against any other, so skip it entirely.
+            continue
+        nt_seq = cull_nt_seqs.get(h, "")
+        orig_aa_len = len(nt_seq) // 3
+        if orig_aa_len == 0:
+            continue
+        current_drops = set(nt_cull_map.get(h, set()))
+        non_culled_sorted = sorted(set(range(orig_aa_len)) - current_drops)
+        col_to_orig: Dict[int, int] = {}
+        rank = 0
+        for c, ch in enumerate(s):
+            if ch in "-.":
+                continue
+            if rank < len(non_culled_sorted):
+                col_to_orig[c] = non_culled_sorted[rank]
+                rank += 1
+        record_info[h] = {
+            "seq": list(s),
+            "tag": tag,
+            "scaffold": scaffold,
+            "strand": strand,
+            "cluster": cluster,
+            "col_to_orig": col_to_orig,
+            "extra_drops": set(),
+        }
+
+    def _msa_first(seq_chars: List[str]) -> int:
+        for i, ch in enumerate(seq_chars):
+            if ch not in "-.":
+                return i
+        return len(seq_chars)
+
+    ordered_headers = sorted(
+        record_info.keys(),
+        key=lambda h: _msa_first(record_info[h]["seq"]),
+    )
+
+    for i, h_a in enumerate(ordered_headers):
+        info_a = record_info[h_a]
+        seq_a = info_a["seq"]
+        for h_b in ordered_headers[i + 1:]:
+            info_b = record_info[h_b]
+            if info_a["cluster"] != info_b["cluster"]:
+                continue
+            if frozenset({info_a["tag"], info_b["tag"]}) in cassette_pair_tags:
+                continue
+            seq_b = info_b["seq"]
+            a_cols = {c for c, ch in enumerate(seq_a) if ch not in "-."}
+            b_cols = {c for c, ch in enumerate(seq_b) if ch not in "-."}
+            common = a_cols & b_cols
+            if not common:
+                continue
+            overlap_start = min(common)
+            overlap_end = max(common) + 1
+            split_at = calculate_split(
+                "".join(seq_a), "".join(seq_b),
+                overlap_start, overlap_end, ref_consensus,
+            )
+            # A (earlier) keeps [:split_at); trim residues at [split_at, overlap_end)
+            for c in range(split_at, overlap_end):
+                if c < len(seq_a) and seq_a[c] not in "-.":
+                    seq_a[c] = "-"
+                    orig_idx = info_a["col_to_orig"].get(c)
+                    if orig_idx is not None:
+                        info_a["extra_drops"].add(orig_idx)
+            # B (later) keeps [split_at:); trim residues at [overlap_start, split_at)
+            for c in range(overlap_start, split_at):
+                if c < len(seq_b) and seq_b[c] not in "-.":
+                    seq_b[c] = "-"
+                    orig_idx = info_b["col_to_orig"].get(c)
+                    if orig_idx is not None:
+                        info_b["extra_drops"].add(orig_idx)
+
+    new_culled: List[Tuple[str, str]] = []
+    for h, s in culled_records:
+        info = record_info.get(h)
+        if info is None:
+            new_culled.append((h, s))
+            continue
+        new_seq = "".join(info["seq"])
+        if info["extra_drops"]:
+            current = nt_cull_map.get(h)
+            if current is None:
+                nt_cull_map[h] = set(info["extra_drops"])
+            else:
+                current_set = current if isinstance(current, set) else set(current)
+                current_set.update(info["extra_drops"])
+                nt_cull_map[h] = current_set
+        remaining = sum(1 for ch in new_seq if ch not in "-.")
+        if remaining < 10:
+            # Matches genome_resolve's post-split kick threshold: records
+            # with too few residues left are dropped so the gene's kick
+            # logic removes them from downstream outputs.
+            continue
+        new_culled.append((h, new_seq))
+
+    return new_culled
+
+
 class GeneJob(NamedTuple):
     aa_file: str
     input_aa_path: str
@@ -311,6 +457,7 @@ class GeneJob(NamedTuple):
     verbose: int
     debug_level: int
     log_dir: Optional[str]
+    node_cluster: Dict[str, str]
 
 
 # Module-level globals set by init_pool_worker for multiprocessing Pool
@@ -454,11 +601,17 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
     _MIN_CASSETTE_COL_OVERLAP = 0.80
     _MIN_INTRON_BP = 30
 
+    # Deferred tuple builds: populated inside the per-candidate-type
+    # dedup blocks below and consumed after the split pass so the
+    # survivor tuples reflect any post-acceptance trim.
+    flank_deferred: List[tuple] = []
+    gap_deferred: List[tuple] = []
+
     # Filter FLANK_ candidates: use the adjacent node's post-hmmalign
     # position to define the gap window, then check which columns in that
     # window have expected ref data (>=30% of refs have a residue).
     # The candidate must place residues at those ref-data columns.
-    surviving_flanks = []
+    surviving_flanks: List[tuple] = []
     if flank_gap_map:
         aln_len = len(culled_records[0][1]) if culled_records else 0
 
@@ -565,7 +718,6 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         # adj nodes) must not compete.
         _FLANK_DEDUP_MAX_OVERLAP = 8
         flank_groups: Dict[Tuple, List] = defaultdict(list)
-        flank_deferred = []  # deferred _build_survivor_tuple args
         for entry in pending_flanks:
             adj_node_name = entry[10]
             is_leading_cand = entry[9]
@@ -658,15 +810,14 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                     (header, seq, full_tuple, nt_cull_map, blosum_pct, gap_residues, win_start, win_end, covered_pct)
                 )
 
-        # Build survivor tuples after all cassette tagging is complete.
-        for args_tuple in flank_deferred:
-            surviving_flanks.append(_build_survivor_tuple(*args_tuple))
+        # Survivor tuples are built after the split pass runs on the
+        # final culled_records; see _apply_split_trim below.
         culled_records = filtered_culled
 
     # Filter GAP candidates: find the gap window from the adjacent nodes'
     # positions in the culled alignment, then score candidates by coverage
     # of ref-data columns in that window.
-    surviving_gaps = []
+    surviving_gaps: List[tuple] = []
     if gap_gap_map:
         aln_len = len(culled_records[0][1]) if culled_records else 0
         ref_seqs_culled = [s for h, s in culled_records if h.endswith(".")]
@@ -790,7 +941,6 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         # reciprocal column overlap, different genomic positions on the
         # same scaffold/strand).  If so, both survive.
         _GAP_DEDUP_MAX_OVERLAP = 8
-        accepted_candidates = []
         for cluster_key, cands in pending_by_cluster.items():
             cands.sort(key=lambda c: -c[0])  # descending full_blosum
             claimed_cols = set()
@@ -866,17 +1016,94 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 cand_info_copy["_orig_cand_info"] = cand_info  # reference to original for cassette tagging
                 claimed_cols.update(data_cols)
                 accepted_meta.append((data_cols, gap_residues, cand_info_copy))
-                accepted_candidates.append(
+                gap_deferred.append(
                     (header, seq, full_tuple, blosum_pct, gap_residues, win_start, win_end, covered_pct)
                 )
 
-        # Phase 3: build culled outputs and surviving_gaps from accepted candidates.
-        for header, seq, full_tuple, blosum_pct, gap_residues, win_start, win_end, covered_pct in accepted_candidates:
+        # Phase 3: put accepted gap candidates back into culled_records so
+        # the split pass below can trim them alongside the other records.
+        # Survivor tuples themselves are built after the split pass.
+        for header, seq, *_ in gap_deferred:
             filtered_culled.append((header, seq))
-            surviving_gaps.append(
-                _build_survivor_tuple(header, seq, full_tuple, nt_cull_map, blosum_pct, gap_residues, win_start, win_end, covered_pct)
-            )
         culled_records = filtered_culled
+
+    # === Split pass ===
+    # After flank/gap dedup has picked surviving candidates, any two
+    # non-reference records IN THE SAME CLUSTER that still share MSA
+    # columns get resolved by the BLOSUM split (same algorithm as
+    # genome_resolve).  This stops recovered exons (GAP_/FLANK_/DP_) from
+    # overlapping an adjacent cluster node while leaving paralogous
+    # exons in different clusters (even on the same scaffold) untouched.
+    cassette_pair_tags: Set[frozenset] = set()
+    header_cluster: Dict[str, str] = {}
+
+    # Originals: look up cluster by node name from the resolve CSV.
+    for h, _s in culled_records:
+        if h.endswith("."):
+            continue
+        fields = h.split("|")
+        if len(fields) <= 3:
+            continue
+        tag = fields[3]
+        ck = job.node_cluster.get(tag)
+        if ck is not None:
+            header_cluster[h] = ck
+
+    # New FLANK candidates: cluster comes from cand dict.
+    for args_tuple in flank_deferred:
+        header = args_tuple[0]
+        cand = args_tuple[2][7]
+        ck = cand.get("cluster_key")
+        if ck is not None:
+            header_cluster[header] = str(ck)
+        me_tag = cand.get("_dedup_tag")
+        sib_tag = cand.get("_cassette_sibling_tmp")
+        if me_tag and sib_tag:
+            cassette_pair_tags.add(frozenset({me_tag, sib_tag}))
+
+    # New GAP candidates: same source.
+    for cand_tuple in gap_deferred:
+        header = cand_tuple[0]
+        cand = cand_tuple[2][7]
+        ck = cand.get("cluster_key")
+        if ck is not None:
+            header_cluster[header] = str(ck)
+        me_tag = cand.get("_dedup_tag")
+        sib_tag = cand.get("_cassette_sibling_tmp")
+        if me_tag and sib_tag:
+            cassette_pair_tags.add(frozenset({me_tag, sib_tag}))
+
+    # DP recoveries: cluster is stashed at index 6 (_ckey) of the tuple.
+    for rec in recovered:
+        if len(rec) > 6:
+            ck = rec[6]
+            if ck is not None:
+                header_cluster[rec[1]] = str(ck)
+
+    if flank_deferred or gap_deferred:
+        culled_records = _apply_split_trim(
+            culled_records, cull_nt_seqs, nt_cull_map,
+            gff_nodes, cassette_pair_tags, header_cluster,
+        )
+
+    # Build survivor tuples now that culled_records and nt_cull_map
+    # reflect any post-acceptance split trim.
+    seq_by_header = {h: s for h, s in culled_records}
+    for args_tuple in flank_deferred:
+        header = args_tuple[0]
+        new_seq = seq_by_header.get(header)
+        if new_seq is None:
+            continue
+        updated_args = (header, new_seq, *args_tuple[2:])
+        surviving_flanks.append(_build_survivor_tuple(*updated_args))
+    for header, seq, full_tuple, blosum_pct, gap_residues, win_start, win_end, covered_pct in gap_deferred:
+        new_seq = seq_by_header.get(header)
+        if new_seq is None:
+            continue
+        surviving_gaps.append(_build_survivor_tuple(
+            header, new_seq, full_tuple, nt_cull_map,
+            blosum_pct, gap_residues, win_start, win_end, covered_pct,
+        ))
 
     kicked_headers: Set[str] = set()
     kicked_nodes: Set[str] = set()
@@ -966,6 +1193,29 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     # Cluster CSV path (needed for post-processing CSV update)
     cluster_csv_path = str(input_folder / "resolve_clusters.csv")
+
+    # Parse resolve_clusters.csv up front so the split pass in
+    # post_process_gene can tell which existing nodes share a cluster
+    # (legit same-cluster overlap) versus different clusters on the same
+    # scaffold (paralogs — must be left alone).
+    node_cluster_map: Dict[str, Dict[str, str]] = defaultdict(dict)
+    if path.exists(cluster_csv_path):
+        with open(cluster_csv_path) as fp:
+            for li, raw in enumerate(fp):
+                if li == 0:
+                    continue
+                stripped = raw.rstrip("\n")
+                if not stripped:
+                    continue
+                fields = stripped.split(",")
+                if len(fields) < 7:
+                    continue
+                gene_file = fields[0].removesuffix(".gz")
+                cluster_key = fields[1]
+                for tok in fields[6].split("; "):
+                    tok = tok.strip()
+                    if tok:
+                        node_cluster_map[gene_file][tok] = cluster_key
 
     # Call Rust via pyo3 — reads RocksDB, GFF, clusters, FASTAs directly
     printv("Running exon_dp...", args.verbose)
@@ -1199,6 +1449,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             verbose=args.verbose,
             debug_level=_debug_level,
             log_dir=_log_dir,
+            node_cluster=node_cluster_map.get(gene_key, {}),
         ))
 
     t_post_start = time()
