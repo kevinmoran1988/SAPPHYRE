@@ -345,8 +345,10 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap=1) -> tuple[list[Hit], list[s
                     b_align_seq += "-" * (alignment_length - len(b_align_seq))
 
                     merged_seq = "".join(
-                        a if a != "-" else b
-                        for a, b in zip(a_align_seq, b_align_seq)
+                        [
+                            a_align_seq[i] if a_align_seq[i] != "-" else b_align_seq[i]
+                            for i in range(len(a_align_seq))
+                        ]
                     )
 
                     # Keep the better (lower non-zero) evalue and its query.
@@ -372,9 +374,6 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap=1) -> tuple[list[Hit], list[s
                     hits[j] = None
                     merge_occured = True
                     indices.remove(j)
-                    # Break out of combinations after a merge — hit_a has mutated
-                    # and j was removed. Outer while loop will retry with fresh state.
-                    break
                 groups_sorted[parent][strand] = indices
 
     hits = [i for i in hits if i is not None]
