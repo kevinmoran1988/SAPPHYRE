@@ -18,7 +18,7 @@ from pathlib import Path
 from shutil import copy, rmtree
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
-from sapphyre_tools import exon_dp, hmm_align, cull_columns, apply_gff_culls
+from sapphyre_tools import exon_dp, hmm_align, cull_columns, apply_gff_culls, is_low_complexity_nt
 
 from ..utils.codon_map_nt import align_nt as codon_map_align_nt
 from ..utils.common import is_genome_by_flag
@@ -584,6 +584,21 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
     for gt in gap_hits:
         cull_nt_seqs[gt[0]] = gt[2]
+
+    # Low-complexity nucleotide scan (mirrors aligner post-hmmalign filter)
+    candidate_headers = {h for h, _ in aligned if not h.endswith(".")}
+    if candidate_headers and cull_nt_seqs:
+        lc_kicked = set()
+        for header in candidate_headers:
+            nt_seq = cull_nt_seqs.get(header)
+            if nt_seq and is_low_complexity_nt(nt_seq):
+                lc_kicked.add(header)
+        if lc_kicked:
+            for h in lc_kicked:
+                rejection_log.append(f"REJECTED {h}: low-complexity nucleotide sequence")
+            aligned = [(h, s) for h, s in aligned if h not in lc_kicked]
+            for h in lc_kicked:
+                cull_nt_seqs.pop(h, None)
 
     t_cull = time()
     culled_records, nt_cull_map, _gff_cull_map, _gff_intron_map, _exon_split_map = (
