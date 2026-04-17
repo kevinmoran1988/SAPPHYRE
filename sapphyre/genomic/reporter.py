@@ -879,17 +879,10 @@ def cluster_correct_hits(
 
     hits_by_node = defaultdict(list)
     raw_node_to_hits = defaultdict(list)
-    wall_positions = defaultdict(lambda: {"+": [], "-": []})
     for hit in hits:
         hits_by_node[get_primary_node_int(hit)].append(hit)
         for node in get_raw_nodes(hit):
             raw_node_to_hits[node].append(hit)
-        if hit.chomp_start is not None:
-            wall_positions[hit.parent][hit.strand].append(hit.chomp_start)
-
-    for parent in wall_positions:
-        for strand in wall_positions[parent]:
-            wall_positions[parent][strand].sort()
 
     # Collapse to per-node best hits before clustering.
     target_clusters = []
@@ -925,17 +918,6 @@ def cluster_correct_hits(
     current_direction = None
     current_parent = None
     current_strand = None
-
-    def _has_wall_between(walls, left, right) -> bool:
-        """Return True if any wall position falls strictly between left and right."""
-        if not walls:
-            return False
-        if left is None or right is None:
-            return False
-        if left >= right:
-            left, right = right, left
-        i = bisect.bisect_right(walls, left)
-        return i < len(walls) and walls[i] < right
 
     gap_limit = cluster_max_distance
     if cluster_gap_bp is not None:
@@ -1002,17 +984,6 @@ def cluster_correct_hits(
 
         # Break cluster on parent/strand change.
         if hit.parent != current_parent or hit.strand != current_strand:
-            clusters.append(current_cluster)
-            (current_cluster, last_cluster_from, last_cluster_to,
-             current_direction, current_parent, current_strand,
-             cluster_nodes, cluster_hmm_max_by_model, cluster_hmm_max_global,
-             cluster_genomic_min, cluster_genomic_max) = _start_new_cluster(
-                hit, sign, hit_hmm_start, hit_model_key)
-            continue
-
-        walls = wall_positions.get(current_parent, {}).get(current_strand, [])
-        # Avoid crossing intervening same-strand walls.
-        if _has_wall_between(walls, last_cluster_from, hit.chomp_start):
             clusters.append(current_cluster)
             (current_cluster, last_cluster_from, last_cluster_to,
              current_direction, current_parent, current_strand,
