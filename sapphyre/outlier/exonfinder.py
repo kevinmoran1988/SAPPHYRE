@@ -192,7 +192,10 @@ def _check_cassette(
     accepted_meta: list, max_overlap: int,
     min_size_ratio: float, min_col_overlap: float, min_intron_bp: int,
     cand_covered_blosum: float = 0.0,
-    min_cassette_ratio: float = 0.70,
+    min_cassette_ratio: float = 0.85,
+    min_col_overlap_larger: float = 0.75,
+    cand_tag: str = "?",
+    trace_sink: Optional[List[str]] = None,
 ) -> Optional[Tuple[str, str]]:
     """Check if candidate is a cassette exon of any accepted sibling.
 
@@ -203,34 +206,82 @@ def _check_cassette(
     *min_cassette_ratio* of the accepted sibling's covered_blosum.
     This prevents low-quality ORFs from riding into cassette groups
     on geometry alone.
+
+    If trace_sink is provided, one line per compared sibling is
+    appended showing every gate's outcome (pass, fail at which gate,
+    or accept).  Used to diagnose why marginal pairs passed or failed.
     """
     for acc_data_cols, acc_gap_res, acc_cand in accepted_meta:
+        acc_tag = acc_cand.get("_dedup_tag", "?")
         acc_overlap = len(data_cols & acc_data_cols)
-        if acc_overlap <= max_overlap:
-            continue
         smaller = min(gap_residues, acc_gap_res)
         larger = max(gap_residues, acc_gap_res)
-        if larger == 0:
-            continue
-        if smaller / larger < min_size_ratio:
-            continue
-        if smaller > 0 and (acc_overlap / smaller) < min_col_overlap:
-            continue
-        if cand_info.get("scaffold") != acc_cand.get("scaffold"):
-            continue
-        if cand_info.get("strand") != acc_cand.get("strand"):
-            continue
+        size_ratio = (smaller / larger) if larger > 0 else 0.0
+        col_overlap_ratio = (acc_overlap / smaller) if smaller > 0 else 0.0
+        col_overlap_ratio_larger = (acc_overlap / larger) if larger > 0 else 0.0
+        cand_scaf = cand_info.get("scaffold")
+        acc_scaf = acc_cand.get("scaffold")
+        cand_strand = cand_info.get("strand")
+        acc_strand = acc_cand.get("strand")
+        same_scaf = cand_scaf == acc_scaf
+        same_strand = cand_strand == acc_strand
         genomic_dist = abs(
             cand_info.get("hit_start", 0) - acc_cand.get("hit_start", 0)
         )
-        if genomic_dist < min_intron_bp:
-            continue
-        # Relative score gate: candidate must score within ratio of sibling
         acc_covered = acc_cand.get("_covered_blosum", 0.0)
-        if acc_covered > 0 and cand_covered_blosum < acc_covered * min_cassette_ratio:
-            continue
-        acc_tag = acc_cand.get("_dedup_tag", "?")
-        return acc_tag, str(genomic_dist)
+        score_ratio = (
+            (cand_covered_blosum / acc_covered) if acc_covered > 0 else float("inf")
+        )
+
+        # Evaluate gates in order.  The first failing gate sets outcome;
+        # all gate values are recorded regardless so the trace captures
+        # the full picture per sibling.
+        if acc_overlap <= max_overlap:
+            outcome = f"FAIL_max_overlap(acc_overlap={acc_overlap}<={max_overlap})"
+        elif larger == 0:
+            outcome = "FAIL_zero_size"
+        elif size_ratio < min_size_ratio:
+            outcome = f"FAIL_size_ratio({size_ratio:.3f}<{min_size_ratio})"
+        elif smaller > 0 and col_overlap_ratio < min_col_overlap:
+            outcome = f"FAIL_col_overlap({col_overlap_ratio:.3f}<{min_col_overlap})"
+        elif larger > 0 and col_overlap_ratio_larger < min_col_overlap_larger:
+            outcome = (
+                f"FAIL_col_overlap_larger("
+                f"{col_overlap_ratio_larger:.3f}<{min_col_overlap_larger})"
+            )
+        elif not same_scaf:
+            outcome = f"FAIL_scaffold(cand={cand_scaf!r}!=acc={acc_scaf!r})"
+        elif not same_strand:
+            outcome = f"FAIL_strand(cand={cand_strand!r}!=acc={acc_strand!r})"
+        elif genomic_dist < min_intron_bp:
+            outcome = f"FAIL_min_intron(dist={genomic_dist}<{min_intron_bp})"
+        elif acc_covered > 0 and cand_covered_blosum < acc_covered * min_cassette_ratio:
+            outcome = (
+                f"FAIL_score_ratio(cand_cov={cand_covered_blosum:.1f}% "
+                f"< acc_cov={acc_covered:.1f}% * {min_cassette_ratio}"
+                f"={acc_covered * min_cassette_ratio:.1f}%, ratio={score_ratio:.3f})"
+            )
+        else:
+            outcome = f"ACCEPT(dist={genomic_dist})"
+
+        if trace_sink is not None:
+            trace_sink.append(
+                f"CASSETTE_GATE cand={cand_tag} acc={acc_tag} -> {outcome} | "
+                f"acc_overlap={acc_overlap} max_overlap={max_overlap} | "
+                f"gap_residues={gap_residues} acc_gap_res={acc_gap_res} "
+                f"size_ratio={size_ratio:.3f} (min={min_size_ratio}) | "
+                f"col_overlap_ratio={col_overlap_ratio:.3f} (min={min_col_overlap}) | "
+                f"col_overlap_ratio_larger={col_overlap_ratio_larger:.3f} "
+                f"(min={min_col_overlap_larger}) | "
+                f"scaf=({cand_scaf},{acc_scaf}) strand=({cand_strand},{acc_strand}) | "
+                f"genomic_dist={genomic_dist} (min={min_intron_bp}) | "
+                f"cand_covered={cand_covered_blosum:.1f}% "
+                f"acc_covered={acc_covered:.1f}% score_ratio={score_ratio:.3f} "
+                f"(min={min_cassette_ratio})"
+            )
+
+        if outcome.startswith("ACCEPT"):
+            return acc_tag, str(genomic_dist)
     return None
 
 
@@ -375,7 +426,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         copy(src_aa, dst_aa)
         if path.exists(src_nt):
             copy(src_nt, dst_nt)
-        return set(), set(), [], [], [], (0.0, 0.0, 0.0)
+        return set(), set(), [], [], [], (0.0, 0.0, 0.0), {}
 
     recovered = job.recovered or []
     flank_hits = job.flank_hits or []
@@ -386,7 +437,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         existing = list(parse_fasta_str(src_aa))
     except (ValueError, OSError):
         print(f"[exonfinder] Failed to parse fasta '{src_aa}': {traceback.format_exc()}")
-        return set(), set(), [], [], [], (0.0, 0.0, 0.0)
+        return set(), set(), [], [], [], (0.0, 0.0, 0.0), {}
 
     refs_aa = []
     cands_aa = []
@@ -473,6 +524,14 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
     # Shared constants for flank and gap dedup
     _MIN_CASSETTE_SIZE_RATIO = 0.75
     _MIN_CASSETTE_COL_OVERLAP = 0.80
+    # Symmetric overlap floor: acc_overlap / larger.  Catches the case
+    # where a short fragment is nested inside a longer sibling.  The
+    # asymmetric _MIN_CASSETTE_COL_OVERLAP gate (acc_overlap / smaller)
+    # passes containment because the denominator is the nested one; this
+    # gate rejects it by requiring the longer sibling's columns to also
+    # be mostly shared.  Real duplicated-module cassette partners occupy
+    # the same reference slot and pass both gates.
+    _MIN_CASSETTE_COL_OVERLAP_LARGER = 0.75
     _MIN_INTRON_BP = 30
 
     # Filter FLANK_ candidates: use the adjacent node's post-hmmalign
@@ -541,7 +600,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
             ref_data_cols = _compute_ref_data_cols(ref_seqs_culled, n_refs, win_start, win_end)
             gap_residues = sum(1 for col in ref_data_cols if col < len(seq) and seq[col] not in "-.")
-            if gap_residues < 15:
+            if gap_residues < 10:
                 continue
 
             pssm = _precompute_pssm(ref_seqs_culled, ref_data_cols)
@@ -595,6 +654,13 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         for group_key, group_cands in flank_groups.items():
             group_cands.sort(key=lambda c: -c[0])  # descending full_blosum
             flank_accepted_meta = []  # (data_cols, gap_residues, cand_info_dict)
+            # Per-group counters for post-group summary.
+            _grp_adj_node, _grp_is_leading = group_key
+            _grp_in = len(group_cands)
+            _grp_accepted = 0
+            _grp_cassette = 0
+            _grp_monotonic_rej = 0
+            _grp_overlap_rej = 0
             for blosum_pct, header, seq, data_cols, full_tuple, gap_residues, win_start, win_end, covered_pct, is_leading_cand, adj_node_name in group_cands:
                 tag = header.split("|")[3] if len(header.split("|")) > 3 else header
                 cand_info = full_tuple[7]
@@ -617,6 +683,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                         f"(data_cols={len(data_cols)}, aa_len={sum(1 for ch in seq if ch not in '-.')}, "
                         f"{direction}, region={region})"
                     )
+                    _grp_monotonic_rej += 1
                     continue
 
                 # Overlap dedup with cassette escape
@@ -638,18 +705,28 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
                 if overlap > overlap_thr:
                     cassette_type = "N-terminal" if is_leading_cand else "C-terminal"
+                    cassette_trace: List[str] = []
                     result = _check_cassette(
                         data_cols, gap_residues, cand_info, flank_accepted_meta,
                         _FLANK_DEDUP_MAX_OVERLAP, _MIN_CASSETTE_SIZE_RATIO,
                         _MIN_CASSETTE_COL_OVERLAP, _MIN_INTRON_BP,
                         cand_covered_blosum=covered_pct,
+                        min_col_overlap_larger=_MIN_CASSETTE_COL_OVERLAP_LARGER,
+                        cand_tag=tag,
+                        trace_sink=cassette_trace,
                     )
+                    if job.debug_level and cassette_trace:
+                        rejection_log.extend(cassette_trace)
                     if result:
                         acc_tag, gdist = result
                         rejection_log.append(
                             f"CASSETTE_DETECTED {tag}: flank cassette_pair with {acc_tag} "
-                            f"(type={cassette_type}, genomic_dist={gdist}bp) -> accepted"
+                            f"(type={cassette_type}, genomic_dist={gdist}bp, "
+                            f"direction={direction}, adj_node={adj_node_name}, "
+                            f"cand_region={region}, "
+                            f"cand_covered_blosum={covered_pct:.1f}%) -> accepted"
                         )
+                        _grp_cassette += 1
                         cand_info["_cassette_sibling_tmp"] = acc_tag
                         cand_info["_cassette_type"] = cassette_type
                         acc_orig = [a[2]["_orig_cand_info"] for a in flank_accepted_meta
@@ -657,6 +734,15 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                         if acc_orig:
                             acc_orig[0]["_cassette_sibling_tmp"] = tag
                             acc_orig[0]["_cassette_type"] = cassette_type
+                        else:
+                            # acc_tag was returned by _check_cassette which
+                            # pulls it from _dedup_tag of a meta entry, so
+                            # missing _orig_cand_info is a structural bug.
+                            raise RuntimeError(
+                                f"cassette partner {acc_tag} returned by _check_cassette "
+                                f"for cand {tag} has no _orig_cand_info in "
+                                f"flank_accepted_meta; metadata propagation broken"
+                            )
                     else:
                         rejection_log.append(
                             f"REJECTED {tag}: flank dedup_overlap ({overlap} cols) "
@@ -664,6 +750,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                             f"full_blosum={blosum_pct:.1f}%, covered_blosum={covered_pct:.1f}%, "
                             f"gap_residues={gap_residues}, {direction}, region={region})"
                         )
+                        _grp_overlap_rej += 1
                         continue
 
                 # Accepted - defer survivor tuple building until after dedup
@@ -674,9 +761,23 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 cand_info_copy["_orig_cand_info"] = cand_info
                 flank_accepted_meta.append((data_cols, gap_residues, cand_info_copy))
                 filtered_culled.append((header, seq))
+                _grp_accepted += 1
                 # Store args for deferred _build_survivor_tuple call
                 flank_deferred.append(
                     (header, seq, full_tuple, nt_cull_map, blosum_pct, gap_residues, win_start, win_end, covered_pct)
+                )
+
+            # Per-group summary: emit always so group-level patterns are
+            # visible without --debug-level.  Clean groups (1 in, 1
+            # accepted, no rejections) are noisy -- suppress those.
+            if _grp_in > 1 or _grp_cassette > 0 or _grp_monotonic_rej > 0 or _grp_overlap_rej > 0:
+                rejection_log.append(
+                    f"FLANK_GROUP_SUMMARY adj_node={_grp_adj_node} "
+                    f"direction={'leading' if _grp_is_leading else 'trailing'} "
+                    f"in={_grp_in} accepted={_grp_accepted} "
+                    f"cassette={_grp_cassette} "
+                    f"rej_monotonic={_grp_monotonic_rej} "
+                    f"rej_overlap={_grp_overlap_rej}"
                 )
 
         # Build survivor tuples after all cassette tagging is complete.
@@ -753,7 +854,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
                 ref_data_cols = _compute_ref_data_cols(ref_seqs_culled, n_refs, win_start, win_end)
                 gap_residues = sum(1 for col in ref_data_cols if col < len(seq) and seq[col] not in "-.")
-                if gap_residues < 15:
+                if gap_residues < 10:
                     continue
 
                 pssm = _precompute_pssm(ref_seqs_culled, ref_data_cols)
@@ -817,6 +918,12 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             claimed_cols = set()
             # Track accepted entries per-cluster for cassette comparison.
             accepted_meta = []
+            # Per-cluster counters for post-cluster summary.
+            _grp_in = len(cands)
+            _grp_accepted = 0
+            _grp_cassette = 0
+            _grp_monotonic_rej = 0
+            _grp_overlap_rej = 0
             for blosum_pct, header, seq, data_cols, full_tuple, gap_residues, win_start, win_end, covered_pct in cands:
                 overlap = len(data_cols & claimed_cols)
                 tag = header.split("|")[3] if len(header.split("|")) > 3 else header
@@ -849,22 +956,32 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                         f"(data_cols={len(data_cols)}, aa_len={sum(1 for ch in seq if ch not in '-.')}, "
                         f"cluster={cluster_key}, region={region})"
                     )
+                    _grp_monotonic_rej += 1
                     continue
 
                 overlap_thr = min(_GAP_DEDUP_MAX_OVERLAP, len(data_cols) * 0.5)
                 if overlap > overlap_thr:
+                    cassette_trace: List[str] = []
                     result = _check_cassette(
                         data_cols, gap_residues, cand_info, accepted_meta,
                         _GAP_DEDUP_MAX_OVERLAP, _MIN_CASSETTE_SIZE_RATIO,
                         _MIN_CASSETTE_COL_OVERLAP, _MIN_INTRON_BP,
                         cand_covered_blosum=covered_pct,
+                        min_col_overlap_larger=_MIN_CASSETTE_COL_OVERLAP_LARGER,
+                        cand_tag=tag,
+                        trace_sink=cassette_trace,
                     )
+                    if job.debug_level and cassette_trace:
+                        rejection_log.extend(cassette_trace)
                     if result:
                         acc_tag, gdist = result
                         rejection_log.append(
                             f"CASSETTE_DETECTED {tag}: cassette_pair with {acc_tag} "
-                            f"(cluster={cluster_key}, genomic_dist={gdist}bp) -> accepted"
+                            f"(cluster={cluster_key}, genomic_dist={gdist}bp, "
+                            f"cand_region={region}, "
+                            f"cand_covered_blosum={covered_pct:.1f}%) -> accepted"
                         )
+                        _grp_cassette += 1
                         cand_info["_cassette_sibling_tmp"] = acc_tag
                         cand_info["_cassette_type"] = "MXE"
                         acc_orig = [a[2]["_orig_cand_info"] for a in accepted_meta
@@ -872,6 +989,12 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                         if acc_orig:
                             acc_orig[0]["_cassette_sibling_tmp"] = tag
                             acc_orig[0]["_cassette_type"] = "MXE"
+                        else:
+                            raise RuntimeError(
+                                f"cassette partner {acc_tag} returned by _check_cassette "
+                                f"for cand {tag} has no _orig_cand_info in "
+                                f"accepted_meta; metadata propagation broken"
+                            )
                     else:
                         rejection_log.append(
                             f"REJECTED {tag}: dedup_overlap ({overlap} cols) "
@@ -879,6 +1002,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                             f"full_blosum={blosum_pct:.1f}%, covered_blosum={covered_pct:.1f}%, "
                             f"gap_residues={gap_residues}, cluster={cluster_key}, region={region})"
                         )
+                        _grp_overlap_rej += 1
                         continue
 
                 cand_info_copy = dict(cand_info)
@@ -886,10 +1010,32 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 cand_info_copy["_covered_blosum"] = covered_pct
                 cand_info_copy["_orig_cand_info"] = cand_info  # reference to original for cassette tagging
                 cand_info_copy["_data_cols"] = frozenset(data_cols)
+                # Also stamp _data_cols onto the original cand_info dict.
+                # _build_survivor_tuple() reads full_tuple[7] (this same
+                # dict) and does `dict(cand)`, so annotations we want to
+                # propagate to the survivor tuple must live here, not on
+                # cand_info_copy.  Without this, the per-isoform GAP
+                # propagation gate (_gap_applies_to_isoform) sees an
+                # empty _data_cols and short-circuits every GAP through
+                # the `accepted(no_data_cols)` branch, bypassing the
+                # _GAP_ISOFORM_UNFILLED_THRESHOLD check entirely.
+                cand_info["_data_cols"] = frozenset(data_cols)
                 claimed_cols.update(data_cols)
                 accepted_meta.append((data_cols, gap_residues, cand_info_copy))
+                _grp_accepted += 1
                 accepted_candidates.append(
                     (header, seq, full_tuple, blosum_pct, gap_residues, win_start, win_end, covered_pct)
+                )
+
+            # Per-cluster summary: suppress trivial single-candidate
+            # clusters with no rejections.
+            if _grp_in > 1 or _grp_cassette > 0 or _grp_monotonic_rej > 0 or _grp_overlap_rej > 0:
+                rejection_log.append(
+                    f"GAP_GROUP_SUMMARY cluster={cluster_key} "
+                    f"in={_grp_in} accepted={_grp_accepted} "
+                    f"cassette={_grp_cassette} "
+                    f"rej_monotonic={_grp_monotonic_rej} "
+                    f"rej_overlap={_grp_overlap_rej}"
                 )
 
         # Phase 3: build culled outputs and surviving_gaps from accepted candidates.
@@ -1269,6 +1415,17 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     # Each group contains all cassette siblings that should become separate isoform rows.
     cassette_groups: Dict[Tuple, List[Tuple[str, str]]] = defaultdict(list)
 
+    # Cassette survival tracking: for every surviving candidate that was
+    # flagged as a cassette member during dedup, record its final tag and
+    # the partner's tmp tag.  After all survivors are registered, we can
+    # cross-check whether each claimed pair actually has both members
+    # present in the final output (single-survivor "cassettes" indicate
+    # the cassette decision was wrong).
+    # Structure: list of (gene_key, final_tag, kind, cassette_type,
+    #                     partner_tmp_tag, cluster, scaffold, strand,
+    #                     hit_start, hit_end, covered_blosum)
+    cassette_pairs_audit: List[Tuple] = []
+
     for gene_kicked, gene_nodes, surviving_flanks, surviving_gaps, gene_rejections, gene_timings, gene_node_occupancy in results:
         kicked_headers.update(gene_kicked)
         all_kicked_nodes.update(gene_nodes)
@@ -1282,8 +1439,23 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             if gap_gene_key:
                 node_occupancy_by_gene[gap_gene_key] = gene_node_occupancy
 
-        # Register GFF nodes and lines only for FLANK candidates that survived
-        for ft in surviving_flanks:
+        # Register GFF nodes and lines only for FLANK candidates that survived.
+        # Sort by stable genomic coordinates before naming so FLANK_*_idx is
+        # deterministic across runs regardless of upstream processing order
+        # (set/dict iteration, Pool worker scheduling, etc).  The final_tag
+        # index is just an enumeration counter; without a stable sort the
+        # same locus can receive a different FLANK_*_N label on each run.
+        surviving_flanks_sorted = sorted(
+            surviving_flanks,
+            key=lambda ft: (
+                ft[7].get("scaffold", ""),
+                ft[7].get("strand", ""),
+                ft[7].get("hit_start", 0),
+                ft[7].get("hit_end", 0),
+                ft[7].get("frame", 0),
+            ),
+        )
+        for ft in surviving_flanks_sorted:
             flank_survived += 1
             flank_header = ft[0]
             flank_aa = ft[1]
@@ -1337,6 +1509,17 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 cassette_groups[(gene_key, cluster)].append(
                     (final_tag, cassette_type, node_name, None)
                 )
+                # Audit entry so we can later verify the claimed partner
+                # also survived to this point.
+                cassette_pairs_audit.append((
+                    gene_key, final_tag, "FLANK", cassette_type,
+                    cand.get("_cassette_sibling_tmp", ""),
+                    cluster, cand["scaffold"], cand["strand"],
+                    cand["hit_start"], cand["hit_end"],
+                    cand.get("gap_residues", 0),
+                    cand.get("blosum_score", 0.0),
+                    cand.get("covered_blosum", 0.0),
+                ))
             else:
                 flank_insertions[gene_key].append((final_tag, node_name, is_leading))
 
@@ -1356,8 +1539,20 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 f"  nt={flank_nt}"
             )
 
-        # Register GAP candidates that survived
-        for gt in surviving_gaps:
+        # Register GAP candidates that survived.  Same deterministic-naming
+        # rationale as the FLANK block above: sort by genomic coordinates
+        # so GAP_*_idx is stable across runs.
+        surviving_gaps_sorted = sorted(
+            surviving_gaps,
+            key=lambda gt: (
+                gt[7].get("scaffold", ""),
+                gt[7].get("strand", ""),
+                gt[7].get("hit_start", 0),
+                gt[7].get("hit_end", 0),
+                gt[7].get("frame", 0),
+            ),
+        )
+        for gt in surviving_gaps_sorted:
             gap_survived += 1
             gap_header = gt[0]
             gap_aa = gt[1]
@@ -1407,6 +1602,15 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 cassette_groups[(gene_key, cluster)].append(
                     (final_tag, cassette_type, node_a_name, node_b_name)
                 )
+                cassette_pairs_audit.append((
+                    gene_key, final_tag, "GAP", cassette_type,
+                    cand.get("_cassette_sibling_tmp", ""),
+                    cluster, cand["scaffold"], cand["strand"],
+                    cand["hit_start"], cand["hit_end"],
+                    cand.get("gap_residues", 0),
+                    cand.get("blosum_score", 0.0),
+                    cand.get("covered_blosum", 0.0),
+                ))
             else:
                 gap_data_cols = cand.get("_data_cols", frozenset())
                 gap_insertions[gene_key].append(
@@ -1503,6 +1707,112 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     log_dir = path.join(folder, "logs")
     makedirs(log_dir, exist_ok=True)
 
+    # === Cassette survival audit ===
+    # For each surviving candidate that was flagged as a cassette member
+    # during dedup, verify its claimed partner also survived (i.e. the
+    # partner's tmp tag ended up in all_renames).  A claimed cassette
+    # pair where only one member survives is a signal the cassette
+    # branding is spurious -- it was really a dedup conflict dressed up
+    # as biology.  The final tag stays the same (we don't change
+    # behavior here), but the audit log makes the problem visible.
+    if cassette_pairs_audit and _debug_level >= 2:
+        # Flip all_renames so we can look up final tag by tmp tag.
+        tmp_to_final: Dict[str, Dict[str, str]] = {
+            gk: {tmp: final for tmp, final in rmap.items()}
+            for gk, rmap in all_renames.items()
+        }
+        # Index audit entries by (gene_key, final_tag) so that a PAIRED
+        # entry can cite the partner's own length/scores rather than
+        # forcing the reader to find the partner's separate audit line.
+        audit_by_final: Dict[Tuple[str, str], Tuple] = {
+            (e[0], e[1]): e for e in cassette_pairs_audit
+        }
+        audit_lines: List[str] = []
+        orphan_count = 0
+        paired_count = 0
+        for entry in cassette_pairs_audit:
+            (gene_key, final_tag, kind, cassette_type, partner_tmp,
+             cluster, scaffold, strand, hit_start, hit_end,
+             gap_residues, full_blosum, covered_blosum) = entry
+            if not partner_tmp:
+                audit_lines.append(
+                    f"CASSETTE_AUDIT_ORPHAN {final_tag} ({kind}, type={cassette_type}): "
+                    f"no partner tmp tag recorded; dedup metadata missing. "
+                    f"gene={gene_key} cluster={cluster} "
+                    f"region={scaffold}:{hit_start}-{hit_end}({strand}) "
+                    f"len={gap_residues} full_blosum={full_blosum:.1f}% "
+                    f"covered_blosum={covered_blosum:.1f}%"
+                )
+                orphan_count += 1
+                continue
+            partner_final = tmp_to_final.get(gene_key, {}).get(partner_tmp)
+            if partner_final is None:
+                audit_lines.append(
+                    f"CASSETTE_AUDIT_ORPHAN {final_tag} ({kind}, type={cassette_type}): "
+                    f"partner tmp={partner_tmp} did NOT survive to final output; "
+                    f"cassette branding likely spurious (failed dedup re-branded as cassette). "
+                    f"gene={gene_key} cluster={cluster} "
+                    f"region={scaffold}:{hit_start}-{hit_end}({strand}) "
+                    f"len={gap_residues} full_blosum={full_blosum:.1f}% "
+                    f"covered_blosum={covered_blosum:.1f}%"
+                )
+                orphan_count += 1
+            else:
+                # Pull the partner's audit entry so we can report both
+                # sides' metrics on the PAIRED line.  The partner is
+                # guaranteed present in audit_by_final because it
+                # survived (final tag exists) AND was cassette-flagged
+                # (else it wouldn't have been appended to
+                # cassette_pairs_audit either).
+                partner_entry = audit_by_final.get((gene_key, partner_final))
+                if partner_entry is None:
+                    # Partner has a final tag but was never cassette-
+                    # flagged on its own iteration, meaning the
+                    # bidirectional propagation in the _check_cassette
+                    # caller didn't fire.  That's a real bug.
+                    raise RuntimeError(
+                        f"cassette partner {partner_final} of {final_tag} "
+                        f"survived but has no audit entry; bidirectional "
+                        f"cassette metadata propagation broken"
+                    )
+                (_, _, _, _, _, _, p_scaf, p_strand, p_hit_start,
+                 p_hit_end, p_len, p_full, p_covered) = partner_entry
+                audit_lines.append(
+                    f"CASSETTE_AUDIT_PAIRED {final_tag} <-> {partner_final} "
+                    f"({kind}, type={cassette_type}, cluster={cluster}): both survived. "
+                    f"{final_tag}: region={scaffold}:{hit_start}-{hit_end}({strand}) "
+                    f"len={gap_residues} full_blosum={full_blosum:.1f}% "
+                    f"covered_blosum={covered_blosum:.1f}% | "
+                    f"{partner_final}: region={p_scaf}:{p_hit_start}-{p_hit_end}({p_strand}) "
+                    f"len={p_len} full_blosum={p_full:.1f}% "
+                    f"covered_blosum={p_covered:.1f}%"
+                )
+                paired_count += 1
+
+        with open(path.join(log_dir, "exonfinder_cassette_audit.log"), "w") as f:
+            f.write("# Cassette survival audit\n")
+            f.write(
+                f"# {paired_count} cassette-flagged members had a surviving partner "
+                f"(genuine pairs)\n"
+            )
+            f.write(
+                f"# {orphan_count} cassette-flagged members had NO surviving partner "
+                f"(spurious cassette branding)\n"
+            )
+            f.write(
+                "# An ORPHAN entry means _check_cassette accepted the pair but "
+                "the partner\n"
+                "# was dropped by a later filter, so the cassette decision was "
+                "effectively\n"
+                "# a dedup rejection that got re-labeled.  These entries\n"
+                "# indicate the cassette gates (size ratio, col overlap, "
+                "genomic distance)\n"
+                "# are too permissive for the real geometry of the siblings "
+                "being compared.\n\n"
+            )
+            f.write("\n".join(audit_lines))
+            f.write("\n")
+
     if _debug_level:
         with open(path.join(log_dir, "internal_search.log"), "w") as f:
             f.write("\n".join(all_log))
@@ -1535,9 +1845,56 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             f.write("\n\n".join(flank_recovered_log))
             f.write("\n")
 
-    # Separate cassette entries from rejections
-    cassette_entries = [r for r in all_rejections if r.startswith("CASSETTE_DETECTED")]
-    actual_rejections = [r for r in all_rejections if not r.startswith("CASSETTE_DETECTED") and not r.startswith("DEBUG")]
+    # Rewrite log entries to annotate tmp tags with their final tags.
+    # Log lines inside post_process_gene were emitted before the final
+    # FLANK_<gene>_<idx> / GAP_<gene>_<idx> names existed, so they
+    # reference candidates only by _TMPFLANK_<coords> / _TMPGAP_<coords>.
+    # Without rewriting, a user who sees FLANK_clan2_31 in the cassette
+    # audit cannot grep the debug log for it -- the debug log uses only
+    # the tmp tag.  Annotate rather than replace so both names remain
+    # grep-visible in either direction.
+    if all_renames and all_rejections:
+        flat_rename: Dict[str, str] = {}
+        for rmap in all_renames.values():
+            flat_rename.update(rmap)
+        if flat_rename:
+            # Longest-first so "_TMPFLANK_clan2_1_123_456_-_-2" is
+            # matched before any prefix substring of another tmp tag.
+            ordered_tmps = sorted(flat_rename, key=len, reverse=True)
+            annotated: List[str] = []
+            for line in all_rejections:
+                for tmp_tag in ordered_tmps:
+                    if tmp_tag in line:
+                        final = flat_rename[tmp_tag]
+                        line = line.replace(tmp_tag, f"{final} (tmp={tmp_tag})")
+                annotated.append(line)
+            all_rejections = annotated
+
+    # Separate cassette entries from rejections.  New diagnostic line
+    # types (FLANK_GROUP_SUMMARY, GAP_GROUP_SUMMARY, CASSETTE_GATE) are
+    # aggregated alongside cassette entries since they're diagnostic, not
+    # candidate rejections.  CASSETTE_GATE lines are debug-level only;
+    # they already require --debug-level to emit.
+    cassette_entries = [
+        r for r in all_rejections
+        if r.startswith("CASSETTE_DETECTED")
+    ]
+    group_summary_entries = [
+        r for r in all_rejections
+        if r.startswith(("FLANK_GROUP_SUMMARY", "GAP_GROUP_SUMMARY"))
+    ]
+    cassette_gate_entries = [
+        r for r in all_rejections
+        if r.startswith("CASSETTE_GATE")
+    ]
+    actual_rejections = [
+        r for r in all_rejections
+        if not r.startswith((
+            "CASSETTE_DETECTED", "CASSETTE_GATE",
+            "FLANK_GROUP_SUMMARY", "GAP_GROUP_SUMMARY",
+            "DEBUG",
+        ))
+    ]
 
     if actual_rejections:
         with open(path.join(log_dir, "exonfinder_rejections.log"), "w") as f:
@@ -1553,12 +1910,23 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 f.write("\n")
 
     # Cassette detection log
-    if cassette_groups or cassette_entries:
+    if _debug_level >= 3 and (cassette_groups or cassette_entries or group_summary_entries or cassette_gate_entries):
         with open(path.join(log_dir, "exonfinder_cassettes.log"), "w") as f:
             f.write("# ExonFinder cassette/MXE detections\n\n")
+            if group_summary_entries:
+                f.write("=== GROUP SUMMARIES ===\n\n")
+                f.write("\n".join(group_summary_entries))
+                f.write("\n\n")
             if cassette_entries:
                 f.write("=== CASSETTE DETECTIONS ===\n\n")
                 f.write("\n".join(cassette_entries))
+                f.write("\n\n")
+            if cassette_gate_entries:
+                # Debug-level gate-by-gate trace.  Only emitted under
+                # --debug-level; high-volume but necessary when diagnosing
+                # borderline cassette acceptances.
+                f.write("=== CASSETTE GATE TRACE (debug) ===\n\n")
+                f.write("\n".join(cassette_gate_entries))
                 f.write("\n\n")
             if cassette_groups:
                 f.write("=== CASSETTE GROUPS ===\n\n")
