@@ -187,6 +187,38 @@ def _check_monotonicity(
     return None
 
 
+def _check_genomic_overlap(
+    cand_start: int, cand_end: int,
+    cand_strand: str, cand_scaffold: str,
+    accepted_meta: list,
+) -> Optional[str]:
+    """Check whether cand's genomic interval overlaps any accepted sibling.
+
+    Two distinct exons of the same gene on the same strand cannot occupy
+    overlapping genomic coordinates.  A candidate that overlaps an
+    already-accepted sibling on the genome is almost always a
+    frame-shifted or boundary-shifted re-recovery of the same locus,
+    not a biologically distinct exon.  MSA-column dedup misses this
+    when the two recoveries happen to land in different columns of the
+    reference alignment (e.g. because one is extended or in a different
+    reading frame).
+
+    Returns the tag of the first overlapping accepted sibling, or None.
+    """
+    for _acc_data_cols, _acc_gap_res, acc_cand in accepted_meta:
+        if acc_cand.get("scaffold") != cand_scaffold:
+            continue
+        if acc_cand.get("strand") != cand_strand:
+            continue
+        acc_start = acc_cand.get("hit_start", 0)
+        acc_end = acc_cand.get("hit_end", 0)
+        # Inclusive-coord overlap: intervals [cand_start,cand_end] and
+        # [acc_start,acc_end] overlap iff start_max <= end_min.
+        if max(cand_start, acc_start) <= min(cand_end, acc_end):
+            return acc_cand.get("_dedup_tag", "?")
+    return None
+
+
 def _check_cassette(
     data_cols: set, gap_residues: int, cand_info: dict,
     accepted_meta: list, max_overlap: int,
@@ -225,9 +257,23 @@ def _check_cassette(
         acc_strand = acc_cand.get("strand")
         same_scaf = cand_scaf == acc_scaf
         same_strand = cand_strand == acc_strand
-        genomic_dist = abs(
-            cand_info.get("hit_start", 0) - acc_cand.get("hit_start", 0)
-        )
+        # genomic_dist (start-to-start) is retained for back-compat in
+        # the trace and the returned value, but the gate itself uses
+        # intron_bp: the true gap between the two genomic intervals.
+        # intron_bp is negative when intervals overlap on the genome,
+        # which is a hard disqualifier for MXE cassette pairs (they
+        # must be spliced from distinct loci).  Using start-to-start
+        # distance incorrectly passes overlapping pairs when both
+        # exons are longer than min_intron_bp.
+        cand_start = cand_info.get("hit_start", 0)
+        cand_end = cand_info.get("hit_end", 0)
+        acc_start = acc_cand.get("hit_start", 0)
+        acc_end = acc_cand.get("hit_end", 0)
+        genomic_dist = abs(cand_start - acc_start)
+        intron_bp = max(cand_start, acc_start) - min(cand_end, acc_end)
+        cand_frame = cand_info.get("frame")
+        acc_frame = acc_cand.get("frame")
+        same_frame = cand_frame == acc_frame
         acc_covered = acc_cand.get("_covered_blosum", 0.0)
         score_ratio = (
             (cand_covered_blosum / acc_covered) if acc_covered > 0 else float("inf")
@@ -671,6 +717,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 cand_strand = cand_info.get("strand", "+")
                 cand_scaffold = cand_info.get("scaffold", "")
                 cand_genomic_start = cand_info.get("hit_start", 0)
+                cand_genomic_end = cand_info.get("hit_end", 0)
                 cand_msa_min = min(data_cols) if data_cols else 0
                 cand_msa_max = max(data_cols) if data_cols else 0
                 violator = _check_monotonicity(
@@ -681,6 +728,21 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                     rejection_log.append(
                         f"REJECTED {tag}: monotonic_violation with {violator} "
                         f"(data_cols={len(data_cols)}, aa_len={sum(1 for ch in seq if ch not in '-.')}, "
+                        f"{direction}, region={region})"
+                    )
+                    _grp_monotonic_rej += 1
+                    continue
+
+                # Genomic-overlap check (see gap path for rationale).
+                genomic_violator = _check_genomic_overlap(
+                    cand_genomic_start, cand_genomic_end,
+                    cand_strand, cand_scaffold, flank_accepted_meta,
+                )
+                if genomic_violator:
+                    rejection_log.append(
+                        f"REJECTED {tag}: genomic_overlap with {genomic_violator} "
+                        f"(data_cols={len(data_cols)}, aa_len={sum(1 for ch in seq if ch not in '-.')}, "
+                        f"frame={cand_info.get('frame', '?')}, "
                         f"{direction}, region={region})"
                     )
                     _grp_monotonic_rej += 1
@@ -944,6 +1006,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 cand_strand = cand_info.get("strand", "+")
                 cand_scaffold = cand_info.get("scaffold", "")
                 cand_genomic_start = cand_info.get("hit_start", 0)
+                cand_genomic_end = cand_info.get("hit_end", 0)
                 cand_msa_min = min(data_cols) if data_cols else 0
                 cand_msa_max = max(data_cols) if data_cols else 0
                 violator = _check_monotonicity(
@@ -954,6 +1017,24 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                     rejection_log.append(
                         f"REJECTED {tag}: monotonic_violation with {violator} "
                         f"(data_cols={len(data_cols)}, aa_len={sum(1 for ch in seq if ch not in '-.')}, "
+                        f"cluster={cluster_key}, region={region})"
+                    )
+                    _grp_monotonic_rej += 1
+                    continue
+
+                # Genomic-overlap check against accepted siblings.  Catches
+                # frame-shifted / boundary-shifted re-recoveries of the same
+                # locus that the MSA-column dedup misses when the two
+                # recoveries land in different reference columns.
+                genomic_violator = _check_genomic_overlap(
+                    cand_genomic_start, cand_genomic_end,
+                    cand_strand, cand_scaffold, accepted_meta,
+                )
+                if genomic_violator:
+                    rejection_log.append(
+                        f"REJECTED {tag}: genomic_overlap with {genomic_violator} "
+                        f"(data_cols={len(data_cols)}, aa_len={sum(1 for ch in seq if ch not in '-.')}, "
+                        f"frame={cand_info.get('frame', '?')}, "
                         f"cluster={cluster_key}, region={region})"
                     )
                     _grp_monotonic_rej += 1
