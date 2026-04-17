@@ -55,6 +55,12 @@ _BLOSUM62 = {
 }
 
 
+# Fraction of a GAP's aligned columns that must be UNFILLED in an isoform
+# row's current node set for the GAP to propagate to that isoform. Paired
+# with the shared-flank topology gate.
+_GAP_ISOFORM_UNFILLED_THRESHOLD = 0.75
+
+
 def _precompute_pssm(
     ref_seqs: List[str],
     data_cols: set,
@@ -525,10 +531,10 @@ def parse_fasta_str(filepath):
         yield (str(header) if isinstance(header, int) else header), seq
 
 
-def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], List[Tuple], List[str]]:
+def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], List[Tuple], List[str], Tuple[float, float, float], Dict[str, Set[int]]]:
     """Process a single gene: hmm_align, column_cull, codon_map_nt.
 
-    Returns (kicked_headers, kicked_nodes, surviving_flank_hits, surviving_gap_hits, rejection_log, timings).
+    Returns (kicked_headers, kicked_nodes, surviving_flank_hits, surviving_gap_hits, rejection_log, timings, node_occupancy).
     """
     gff_nodes = pool_gff_nodes
     tmpdir = pool_tmpdir
@@ -1058,6 +1064,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 cand_info_copy["_dedup_tag"] = tag
                 cand_info_copy["_covered_blosum"] = covered_pct
                 cand_info_copy["_orig_cand_info"] = cand_info  # reference to original for cassette tagging
+                cand_info_copy["_data_cols"] = frozenset(data_cols)
                 claimed_cols.update(data_cols)
                 accepted_meta.append((data_cols, gap_residues, cand_info_copy))
                 gap_deferred.append(
@@ -1198,7 +1205,22 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             )
     t_nt = time() - t_nt
 
-    return kicked_headers, kicked_nodes, surviving_flanks, surviving_gaps, rejection_log, (t_hmm, t_cull, t_nt)
+    # Build node_name -> occupied_cols from final culled alignment; only
+    # when there are surviving GAPs (caller needs it for iso propagation).
+    node_occupancy: Dict[str, Set[int]] = {}
+    if surviving_gaps:
+        for h, s in culled_records:
+            if h.endswith("."):
+                continue
+            hf = h.split("|")
+            if len(hf) <= 3:
+                continue
+            node_occupancy[hf[3]] = {i for i, ch in enumerate(s) if ch not in "-."}
+
+    return (
+        kicked_headers, kicked_nodes, surviving_flanks, surviving_gaps,
+        rejection_log, (t_hmm, t_cull, t_nt), node_occupancy,
+    )
 
 
 def do_folder(folder: str, args, sub_dir: str) -> bool:
@@ -1282,7 +1304,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     all_recovered: List[Tuple] = []
     gene_to_recovered: Dict[str, List[Tuple]] = defaultdict(list)
     gene_to_gap: Dict[str, List[Tuple]] = defaultdict(list)
-    gap_insertions: Dict[str, List[Tuple[str, str, str]]] = defaultdict(list)
+    # (final_tag, node_a, node_b, cluster_key, gap_data_cols)
+    gap_insertions: Dict[str, List[Tuple[str, str, str, str, frozenset]]] = defaultdict(list)
+    node_occupancy_by_gene: Dict[str, Dict[str, Set[int]]] = {}
     gap_total_hits = 0
     total_gaps = 0
     total_hits = 0
@@ -1527,13 +1551,18 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     # Each group contains all cassette siblings that should become separate isoform rows.
     cassette_groups: Dict[Tuple, List[Tuple[str, str]]] = defaultdict(list)
 
-    for gene_kicked, gene_nodes, surviving_flanks, surviving_gaps, gene_rejections, gene_timings in results:
+    for gene_kicked, gene_nodes, surviving_flanks, surviving_gaps, gene_rejections, gene_timings, gene_node_occupancy in results:
         kicked_headers.update(gene_kicked)
         all_kicked_nodes.update(gene_nodes)
         all_rejections.extend(gene_rejections)
         total_hmm += gene_timings[0]
         total_cull += gene_timings[1]
         total_nt += gene_timings[2]
+
+        if gene_node_occupancy and surviving_gaps:
+            gap_gene_key = surviving_gaps[0][7].get("_gene_key", "")
+            if gap_gene_key:
+                node_occupancy_by_gene[gap_gene_key] = gene_node_occupancy
 
         # Register GFF nodes and lines only for FLANK candidates that survived
         for ft in surviving_flanks:
@@ -1661,7 +1690,10 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     (final_tag, cassette_type, node_a_name, node_b_name)
                 )
             else:
-                gap_insertions[gene_key].append((final_tag, node_a_name, node_b_name, cluster))
+                gap_data_cols = cand.get("_data_cols", frozenset())
+                gap_insertions[gene_key].append(
+                    (final_tag, node_a_name, node_b_name, cluster, gap_data_cols)
+                )
 
             region = f"{cand['scaffold']}:{cand['hit_start']}-{cand['hit_end']}({cand['strand']})"
             bscore = cand.get("blosum_score", 0.0)
@@ -1838,7 +1870,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     # Gap insertions keyed by (gene, cluster_key)
     for gene_key, gap_ins_list in gap_insertions.items():
         gene_stripped = gene_key.removesuffix(".gz")
-        for final_tag, node_a, node_b, ck in gap_ins_list:
+        for final_tag, node_a, node_b, ck, _data_cols in gap_ins_list:
             cluster_insertions[(gene_stripped, ck)].append((final_tag, node_a, node_b))
 
     def _node_matches(token, target):
@@ -1885,6 +1917,131 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 continue
         return node_tokens
 
+    def _gap_applies_to_isoform(
+        gap_data_cols: frozenset,
+        base_flanks: Tuple[str, str],
+        iso_tokens: List[str],
+        node_occupancy: Dict[str, Set[int]],
+    ) -> Tuple[bool, Optional[str], str]:
+        """Per-isoform GAP propagation decision. Returns (accepted, iso_after_node, reason).
+
+        Gates: shared-flank topology + column-coverage content.
+        """
+        node_a, node_b = base_flanks
+
+        share_a = node_a and any(_node_matches(t, node_a) for t in iso_tokens)
+        share_b = node_b and any(_node_matches(t, node_b) for t in iso_tokens)
+        if not (share_a or share_b):
+            return False, None, "no_shared_flank"
+
+        if not gap_data_cols:
+            return True, None, "accepted(no_data_cols)"
+
+        iso_filled: Set[int] = set()
+        for tok in iso_tokens:
+            if _is_recovered_node(tok):
+                continue
+            cols = node_occupancy.get(tok)
+            if cols:
+                iso_filled |= cols
+
+        unfilled = gap_data_cols - iso_filled
+        unfilled_frac = len(unfilled) / len(gap_data_cols)
+        if unfilled_frac < _GAP_ISOFORM_UNFILLED_THRESHOLD:
+            return False, None, (
+                f"iso_already_fills_cols"
+                f"(unfilled={unfilled_frac:.2f}<{_GAP_ISOFORM_UNFILLED_THRESHOLD})"
+            )
+
+        gap_first = min(gap_data_cols)
+        best_tok: Optional[str] = None
+        best_last = -1
+        for tok in iso_tokens:
+            if _is_recovered_node(tok):
+                continue
+            cols = node_occupancy.get(tok)
+            if not cols:
+                continue
+            last = max(cols)
+            if last < gap_first and last > best_last:
+                best_last = last
+                best_tok = tok
+        return True, best_tok, (
+            f"accepted(unfilled={unfilled_frac:.2f}"
+            f",shared_a={bool(share_a)},shared_b={bool(share_b)})"
+        )
+
+    # Isoform GAP propagation pre-pass: decide per isoform row which
+    # base-cluster GAPs apply. Default _apply_insertions would silently
+    # drop GAPs whose after_node isn't in the isoform's node list.
+    iso_gap_insertions: Dict[Tuple[str, str], List[Tuple[str, str, Optional[str]]]] = defaultdict(list)
+    iso_gap_log: List[str] = []
+
+    gaps_by_gene_basekey: Dict[str, Dict[str, List[Tuple[str, str, str, frozenset]]]] = (
+        defaultdict(lambda: defaultdict(list))
+    )
+    gene_key_unstripped: Dict[str, str] = {}
+    for gene_key, gap_ins_list in gap_insertions.items():
+        gene_stripped = gene_key.removesuffix(".gz")
+        gene_key_unstripped[gene_stripped] = gene_key
+        for final_tag, node_a, node_b, ck, data_cols in gap_ins_list:
+            gaps_by_gene_basekey[gene_stripped][ck].append(
+                (final_tag, node_a, node_b, data_cols)
+            )
+
+    if gaps_by_gene_basekey and path.exists(cluster_csv_path):
+        with open(cluster_csv_path) as _fp:
+            for _li, raw in enumerate(_fp):
+                if _li == 0:
+                    continue
+                stripped_line = raw.rstrip("\n")
+                if not stripped_line:
+                    continue
+                fields = stripped_line.split(",")
+                if len(fields) < 7:
+                    continue
+                gene_file_csv = fields[0].removesuffix(".gz")
+                c_key_csv = fields[1]
+                if "_" not in c_key_csv:
+                    continue
+                base_key_csv = c_key_csv.rsplit("_", 1)[0]
+                base_gaps = gaps_by_gene_basekey.get(gene_file_csv, {}).get(base_key_csv)
+                if not base_gaps:
+                    continue
+
+                iso_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+                if not iso_tokens:
+                    continue
+
+                occ_key = gene_key_unstripped.get(gene_file_csv, gene_file_csv)
+                node_occupancy = node_occupancy_by_gene.get(occ_key, {})
+
+                for gap_tag, node_a, node_b, gap_data_cols in base_gaps:
+                    accepted, iso_after, reason = _gap_applies_to_isoform(
+                        gap_data_cols, (node_a, node_b), iso_tokens, node_occupancy,
+                    )
+                    iso_gap_log.append(
+                        f"gene={gene_file_csv} iso={c_key_csv} gap={gap_tag} "
+                        f"base_flanks=({node_a},{node_b}) -> "
+                        f"{'ACCEPT' if accepted else 'REJECT'} {reason}"
+                        + (f" iso_after={iso_after}" if iso_after else "")
+                    )
+                    if accepted:
+                        # Anchor to iso's own upstream exon if found, else
+                        # fall back to base's after_node. before_node=None
+                        # so _apply_insertions doesn't require it present.
+                        anchor = iso_after if iso_after else node_a
+                        iso_gap_insertions[(gene_file_csv, c_key_csv)].append(
+                            (gap_tag, anchor, None)
+                        )
+
+    if iso_gap_log:
+        with open(path.join(log_dir, "exonfinder_iso_gap_propagation.log"), "w") as f:
+            f.write("# Per-isoform GAP propagation decisions\n")
+            f.write(f"# Threshold: GAP columns must be >={_GAP_ISOFORM_UNFILLED_THRESHOLD:.0%} unfilled in isoform\n\n")
+            f.write("\n".join(iso_gap_log))
+            f.write("\n")
+
     csv_out = path.join(output_folder, "exonfinder_clusters.csv")
     if path.exists(cluster_csv_path):
         with open(cluster_csv_path) as fp:
@@ -1907,10 +2064,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 c_key = fields[1]
 
                 if "_" in c_key:
-                    base_key = c_key.rsplit("_", 1)[0]
-                    base_ins = cluster_insertions.get((gene_file, base_key), [])
-                    iso_ins = cluster_insertions.get((gene_file, c_key), [])
-                    combined = base_ins + iso_ins
+                    # Use pre-pass's per-isoform GAP acceptance instead of
+                    # blindly inheriting all base-cluster insertions.
+                    iso_specific_ins = cluster_insertions.get((gene_file, c_key), [])
+                    iso_propagated_ins = iso_gap_insertions.get((gene_file, c_key), [])
+                    combined = iso_propagated_ins + iso_specific_ins
                     insertions = combined if combined else None
                 else:
                     insertions = cluster_insertions.get((gene_file, c_key))
