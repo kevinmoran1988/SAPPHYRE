@@ -311,8 +311,6 @@ def _apply_split_trim(
     gff_nodes: Dict[str, Tuple[str, int, int, str]],
     cassette_pair_tags: Set[frozenset],
     header_cluster: Dict[str, str],
-    debug_level: int = 0,
-    rejection_log: Optional[List[str]] = None,
 ) -> List[Tuple[str, str]]:
     """Resolve MSA-column overlaps among non-ref records via split point.
 
@@ -411,41 +409,19 @@ def _apply_split_trim(
                 overlap_start, overlap_end, ref_consensus,
             )
             # A (earlier) keeps [:split_at); trim residues at [split_at, overlap_end)
-            a_trimmed = 0
             for c in range(split_at, overlap_end):
                 if c < len(seq_a) and seq_a[c] not in "-.":
                     seq_a[c] = "-"
-                    a_trimmed += 1
                     orig_idx = info_a["col_to_orig"].get(c)
                     if orig_idx is not None:
                         info_a["extra_drops"].add(orig_idx)
             # B (later) keeps [split_at:); trim residues at [overlap_start, split_at)
-            b_trimmed = 0
             for c in range(overlap_start, split_at):
                 if c < len(seq_b) and seq_b[c] not in "-.":
                     seq_b[c] = "-"
-                    b_trimmed += 1
                     orig_idx = info_b["col_to_orig"].get(c)
                     if orig_idx is not None:
                         info_b["extra_drops"].add(orig_idx)
-
-            if rejection_log is not None and (a_trimmed or b_trimmed):
-                tag_a = info_a["tag"]
-                tag_b = info_b["tag"]
-                a_remaining = sum(1 for ch in seq_a if ch not in "-.")
-                b_remaining = sum(1 for ch in seq_b if ch not in "-.")
-                entry_a = gff_nodes.get(tag_a)
-                entry_b = gff_nodes.get(tag_b)
-                region_a = f"{entry_a[0]}:{entry_a[1]}-{entry_a[2]}({entry_a[3]})" if entry_a else "?"
-                region_b = f"{entry_b[0]}:{entry_b[1]}-{entry_b[2]}({entry_b[3]})" if entry_b else "?"
-                rejection_log.append(
-                    f"SPLIT {tag_a} vs {tag_b}: cluster={info_a['cluster']} "
-                    f"overlap_cols={len(common)} overlap={overlap_start}-{overlap_end} "
-                    f"split_at={split_at} "
-                    f"trimmed_a={a_trimmed} trimmed_b={b_trimmed} "
-                    f"remaining_a={a_remaining} remaining_b={b_remaining} "
-                    f"region_a={region_a} region_b={region_b}"
-                )
 
     new_culled: List[Tuple[str, str]] = []
     for h, s in culled_records:
@@ -464,14 +440,9 @@ def _apply_split_trim(
                 nt_cull_map[h] = current_set
         remaining = sum(1 for ch in new_seq if ch not in "-.")
         if remaining < 10:
-            tag = info["tag"]
-            if rejection_log is not None:
-                entry = gff_nodes.get(tag)
-                region = f"{entry[0]}:{entry[1]}-{entry[2]}({entry[3]})" if entry else "?"
-                rejection_log.append(
-                    f"SPLIT_KICKED {tag}: {remaining} AA remaining < 10 "
-                    f"(cluster={info['cluster']}, region={region})"
-                )
+            # Matches genome_resolve's post-split kick threshold: records
+            # with too few residues left are dropped so the gene's kick
+            # logic removes them from downstream outputs.
             continue
         new_culled.append((h, new_seq))
 
@@ -1135,8 +1106,6 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         culled_records = _apply_split_trim(
             culled_records, cull_nt_seqs, nt_cull_map,
             gff_nodes, cassette_pair_tags, header_cluster,
-            debug_level=job.debug_level,
-            rejection_log=rejection_log,
         )
 
     # Build survivor tuples now that culled_records and nt_cull_map
@@ -1817,13 +1786,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             f.write("\n\n".join(flank_recovered_log))
             f.write("\n")
 
-    # Separate cassette / split / debug entries from rejections
+    # Separate cassette entries from rejections
     cassette_entries = [r for r in all_rejections if r.startswith("CASSETTE_DETECTED")]
-    split_entries = [r for r in all_rejections if r.startswith("SPLIT") or r.startswith("SPLIT_KICKED")]
-    actual_rejections = [r for r in all_rejections
-                         if not r.startswith("CASSETTE_DETECTED")
-                         and not r.startswith("DEBUG")
-                         and not r.startswith("SPLIT")]
+    actual_rejections = [r for r in all_rejections if not r.startswith("CASSETTE_DETECTED") and not r.startswith("DEBUG")]
 
     if actual_rejections:
         with open(path.join(log_dir, "exonfinder_rejections.log"), "w") as f:
@@ -1837,15 +1802,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             with open(path.join(log_dir, "exonfinder_debug.log"), "w") as f:
                 f.write("\n".join(debug_entries))
                 f.write("\n")
-
-    # Split point resolution log
-    if split_entries:
-        with open(path.join(log_dir, "exonfinder_splits.log"), "w") as f:
-            kicked = [r for r in split_entries if r.startswith("SPLIT_KICKED")]
-            trimmed = [r for r in split_entries if r.startswith("SPLIT ")]
-            f.write(f"# ExonFinder split resolutions: {len(trimmed)} pairs trimmed, {len(kicked)} kicked\n\n")
-            f.write("\n".join(split_entries))
-            f.write("\n")
 
     # Cassette detection log
     if cassette_groups or cassette_entries:
