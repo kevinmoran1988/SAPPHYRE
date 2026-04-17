@@ -29,7 +29,6 @@ from ..utils.common import to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
-from ..utils.split_resolve import calculate_split
 
 # ---- Debug logging for genome_resolve ----
 _log_file = None
@@ -138,6 +137,52 @@ def count_trimmed_codons(raw_seq, final_seq):
         if raw_codons[i] != "---"
     )
     return left_trim, right_trim
+
+
+def calculate_split(node_a, node_b, overlapping_coords, ref_consensus):
+    """Find the optimal split point between two overlapping nodes using prefix sums."""
+    overlap_start, overlap_end = overlapping_coords
+    L = overlap_end - overlap_start
+
+    if L <= 0:
+        return overlap_start
+
+    def _score(letter, ref_col):
+        score = ref_col.count(letter) if letter in ref_col else -1
+        if letter == "-":
+            score -= 1
+        return score
+
+    seq_a = node_a.sequence
+    seq_b = node_b.sequence
+
+    contrib_a = [0] * L
+    contrib_b = [0] * L
+    for j, x in enumerate(range(overlap_start, overlap_end)):
+        ra = ref_consensus[x]
+        contrib_a[j] = _score(seq_a[x], ra)
+        contrib_b[j] = _score(seq_b[x], ra)
+
+    # Prefix sums
+    pref_a = [0] * (L + 1)
+    pref_b = [0] * (L + 1)
+    for i in range(L):
+        pref_a[i + 1] = pref_a[i] + contrib_a[i]
+        pref_b[i + 1] = pref_b[i] + contrib_b[i]
+
+    total_b = pref_b[L]
+
+    # Scan for best split: tie-breaking picks later position (>=)
+    highest_score = -1
+    highest_scoring_pos = overlap_start
+    for i in range(overlap_start, overlap_end + 1):
+        j = i - overlap_start
+        score = pref_a[j] + (total_b - pref_b[j])
+        if score >= highest_score:
+            highest_score = score
+            highest_scoring_pos = i
+
+    return highest_scoring_pos
 
 
 def _is_cassette_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
@@ -427,9 +472,7 @@ def log_resolved_consensus(
                          sr, ov_ratio)
 
             resolve_index = calculate_split(
-                prev_node.sequence, node.sequence,
-                overlapping_coords[0], overlapping_coords[1],
-                ref_consensus,
+                prev_node, node, overlapping_coords, ref_consensus
             )
             prev_positions = set()
             node_positions = set()
