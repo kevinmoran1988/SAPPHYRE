@@ -646,7 +646,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
             ref_data_cols = _compute_ref_data_cols(ref_seqs_culled, n_refs, win_start, win_end)
             gap_residues = sum(1 for col in ref_data_cols if col < len(seq) and seq[col] not in "-.")
-            if gap_residues < 10:
+            if gap_residues < 15:
                 continue
 
             pssm = _precompute_pssm(ref_seqs_culled, ref_data_cols)
@@ -916,7 +916,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
                 ref_data_cols = _compute_ref_data_cols(ref_seqs_culled, n_refs, win_start, win_end)
                 gap_residues = sum(1 for col in ref_data_cols if col < len(seq) and seq[col] not in "-.")
-                if gap_residues < 10:
+                if gap_residues < 15:
                     continue
 
                 pssm = _precompute_pssm(ref_seqs_culled, ref_data_cols)
