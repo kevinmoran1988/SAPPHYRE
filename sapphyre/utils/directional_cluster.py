@@ -289,7 +289,10 @@ def _find_cassette_groups(cluster_members, median_ref_length=None):
     node_to_rec = {r.node: r for r in recs_with_gpos}
     visited = set()
     groups = []
-    for seed in partners:
+    # Sort seeds and neighbors for deterministic component ordering:
+    # partners values are sets (hash-randomized iteration), which would
+    # otherwise make component member order vary across runs.
+    for seed in sorted(partners):
         if seed in visited:
             continue
         queue = [seed]
@@ -298,7 +301,7 @@ def _find_cassette_groups(cluster_members, median_ref_length=None):
         while queue:
             cur = queue.pop()
             component.append(node_to_rec[cur])
-            for nb in partners[cur]:
+            for nb in sorted(partners[cur]):
                 if nb not in visited:
                     visited.add(nb)
                     queue.append(nb)

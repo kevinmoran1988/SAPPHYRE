@@ -581,7 +581,11 @@ def _build_candidates(p1_clusters, info, p1_kicks,
                      ci, len(c.coords), large_thresh)
 
     # Kicked singletons that are module-sized.
-    for kicked_node in p1_kicks:
+    # Sort for deterministic candidate order: p1_kicks is a set coming
+    # from directional_cluster, and set iteration is hash-randomized
+    # per Python process.  Order here drives donor_iso_count suffix
+    # assignment downstream.
+    for kicked_node in sorted(p1_kicks):
         rec = node_to_rec.get(kicked_node)
         if rec is None or len(rec.seq_data_coords) < large_thresh:
             continue

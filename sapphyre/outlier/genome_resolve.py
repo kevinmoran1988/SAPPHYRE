@@ -373,9 +373,15 @@ def log_resolved_consensus(
     for cluster_i, cluster_set in enumerate(cluster_sets):
         # Exclude non-representative cassette members; only the
         # rep participates in resolve pairwise comparisons.
+        # Sort cluster_set before iteration: it's a Python set, whose
+        # iteration order is hash-randomized per process.  The resulting
+        # sequence order is fed into dumb_consensus, which is
+        # order-sensitive at ambiguous positions -- so unsorted
+        # iteration produces run-to-run heisenbug changes in consensus
+        # and therefore in kicked_headers / cluster membership / FLANKs.
         aa_subset = [
             _node_by_cluster_name[name]
-            for name in cluster_set
+            for name in sorted(cluster_set)
             if name in _node_by_cluster_name
             and _node_by_cluster_name[name].header not in kicked_headers
             and name not in _cassette_non_reps
