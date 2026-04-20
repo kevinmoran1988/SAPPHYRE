@@ -2094,7 +2094,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     ) -> Tuple[bool, Optional[str], str]:
         """Per-isoform GAP propagation decision. Returns (accepted, iso_after_node, reason).
 
-        Gates: shared-flank topology + column-coverage content.
+        Gates: shared-flank topology + column-coverage content + alt-path block.
         """
         node_a, node_b = base_flanks
 
@@ -2106,12 +2106,34 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         if not gap_data_cols:
             return True, None, "accepted(no_data_cols)"
 
+        # Determine the GAP's structural slot in MSA column space.
+        # The slot is the interval between the base flanks' occupied
+        # columns. Iso nodes whose columns fall entirely outside this
+        # slot are not filling the GAP's position and must not count
+        # toward iso_filled, otherwise alt-path sibling nodes that sit
+        # elsewhere in the alignment cause spurious rejections, and
+        # boundary column spill at exon edges can push a legitimate
+        # propagation below the unfilled threshold.
+        flank_a_cols = node_occupancy.get(node_a) if node_a else None
+        flank_b_cols = node_occupancy.get(node_b) if node_b else None
+        slot_lo = (max(flank_a_cols) + 1) if flank_a_cols else None
+        slot_hi = (min(flank_b_cols) - 1) if flank_b_cols else None
+
+        def _in_slot(cols: Set[int]) -> bool:
+            if not cols:
+                return False
+            if slot_lo is not None and max(cols) < slot_lo:
+                return False
+            if slot_hi is not None and min(cols) > slot_hi:
+                return False
+            return True
+
         iso_filled: Set[int] = set()
         for tok in iso_tokens:
             if _is_recovered_node(tok):
                 continue
             cols = node_occupancy.get(tok)
-            if cols:
+            if cols and _in_slot(cols):
                 iso_filled |= cols
 
         unfilled = gap_data_cols - iso_filled
@@ -2121,6 +2143,71 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 f"iso_already_fills_cols"
                 f"(unfilled={unfilled_frac:.2f}<{_GAP_ISOFORM_UNFILLED_THRESHOLD})"
             )
+
+        # Alt-path block: walk iso_tokens in iso-order and find the
+        # non-recovered neighbor of the shared flank that sits on the
+        # GAP's side. If that neighbor is not the other base flank
+        # (meaning the iso fills the slot with its own alternative
+        # path node), and its columns are disjoint from the GAP's
+        # columns, the GAP is from a sibling's alternative path and
+        # must not propagate. Tandem-cassette sibling variants occupy
+        # overlapping columns and pass this check; alt-path sibling
+        # nodes (e.g. P450 clan2 clus86 vs clus86_1) occupy disjoint
+        # columns and get blocked.
+        def _next_non_recovered_neighbor(
+            tokens: List[str], flank: str, forward: bool,
+        ) -> Optional[str]:
+            """Return the first non-recovered token after (forward=True) or
+            before (forward=False) the given flank in tokens order.
+            Returns None if no such token exists.
+            """
+            idxs = [i for i, t in enumerate(tokens) if t == flank]
+            if not idxs:
+                return None
+            idx = idxs[0]
+            step = 1 if forward else -1
+            j = idx + step
+            while 0 <= j < len(tokens):
+                if not _is_recovered_node(tokens[j]):
+                    return tokens[j]
+                j += step
+            return None
+
+        gap_first = min(gap_data_cols)
+        gap_last = max(gap_data_cols)
+        neighbor_tok: Optional[str] = None
+        if share_a:
+            neighbor_tok = _next_non_recovered_neighbor(iso_tokens, node_a, forward=True)
+            # If the neighbor is the other base flank itself, the iso
+            # goes directly from node_a to node_b with no alt-path
+            # filling -- GAP is legit for this iso.
+            if neighbor_tok and node_b and _node_matches(neighbor_tok, node_b):
+                neighbor_tok = None
+        if neighbor_tok is None and share_b:
+            neighbor_tok = _next_non_recovered_neighbor(iso_tokens, node_b, forward=False)
+            if neighbor_tok and node_a and _node_matches(neighbor_tok, node_a):
+                neighbor_tok = None
+
+        if neighbor_tok is not None:
+            neighbor_cols = node_occupancy.get(neighbor_tok)
+            if neighbor_cols:
+                overlap = len(gap_data_cols & neighbor_cols)
+                # Treat as alt-path if the neighbor covers little of the
+                # GAP's columns. A 1-2 column overlap at the exon boundary
+                # is an alignment artifact, not evidence that the neighbor
+                # fills the GAP's structural position. Real same-slot
+                # tandem-cassette siblings overlap substantially (usually
+                # the full GAP span) and are caught by the unfilled gate
+                # below, not here.
+                overlap_frac = overlap / len(gap_data_cols)
+                if overlap_frac < 0.25:
+                    n_lo, n_hi = min(neighbor_cols), max(neighbor_cols)
+                    return False, None, (
+                        f"alt_path_sibling_filling(tok={neighbor_tok},"
+                        f"tok_cols={n_lo}-{n_hi},"
+                        f"gap_cols={gap_first}-{gap_last},"
+                        f"overlap={overlap}/{len(gap_data_cols)})"
+                    )
 
         gap_first = min(gap_data_cols)
         best_tok: Optional[str] = None
