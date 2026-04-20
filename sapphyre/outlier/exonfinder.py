@@ -257,23 +257,9 @@ def _check_cassette(
         acc_strand = acc_cand.get("strand")
         same_scaf = cand_scaf == acc_scaf
         same_strand = cand_strand == acc_strand
-        # genomic_dist (start-to-start) is retained for back-compat in
-        # the trace and the returned value, but the gate itself uses
-        # intron_bp: the true gap between the two genomic intervals.
-        # intron_bp is negative when intervals overlap on the genome,
-        # which is a hard disqualifier for MXE cassette pairs (they
-        # must be spliced from distinct loci).  Using start-to-start
-        # distance incorrectly passes overlapping pairs when both
-        # exons are longer than min_intron_bp.
         cand_start = cand_info.get("hit_start", 0)
-        cand_end = cand_info.get("hit_end", 0)
         acc_start = acc_cand.get("hit_start", 0)
-        acc_end = acc_cand.get("hit_end", 0)
         genomic_dist = abs(cand_start - acc_start)
-        intron_bp = max(cand_start, acc_start) - min(cand_end, acc_end)
-        cand_frame = cand_info.get("frame")
-        acc_frame = acc_cand.get("frame")
-        same_frame = cand_frame == acc_frame
         acc_covered = acc_cand.get("_covered_blosum", 0.0)
         score_ratio = (
             (cand_covered_blosum / acc_covered) if acc_covered > 0 else float("inf")
@@ -467,12 +453,16 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
     src_nt = path.join(job.input_nt_path, nt_file)
     dst_nt = path.join(job.out_nt_path, nt_file)
 
+    def _empty():
+        # Fresh mutable containers each call; caller may mutate.
+        return set(), set(), [], [], [], (0.0, 0.0, 0.0), {}
+
     # No recovered exons, flank hits, or gap hits -- just copy
     if job.recovered is None and job.flank_hits is None and job.gap_hits is None:
         copy(src_aa, dst_aa)
         if path.exists(src_nt):
             copy(src_nt, dst_nt)
-        return set(), set(), [], [], [], (0.0, 0.0, 0.0), {}
+        return _empty()
 
     recovered = job.recovered or []
     flank_hits = job.flank_hits or []
@@ -483,7 +473,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         existing = list(parse_fasta_str(src_aa))
     except (ValueError, OSError):
         print(f"[exonfinder] Failed to parse fasta '{src_aa}': {traceback.format_exc()}")
-        return set(), set(), [], [], [], (0.0, 0.0, 0.0), {}
+        return _empty()
 
     refs_aa = []
     cands_aa = []
@@ -1314,12 +1304,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             cand["_gene_key"] = gene_aa_file.removesuffix(".gz")
             cand["_is_gap"] = True
 
-            gff_nodes[gap_tag] = (
-                cand["scaffold"],
-                cand["hit_start"],
-                cand["hit_end"],
-                cand["strand"],
-            )
+            gff_nodes[gap_tag] = (cand["scaffold"], cand["hit_start"], cand["hit_end"], cand["strand"])
 
             # Tuple: (header, aa, nt, gap_start, gap_end, node_a_name, node_b_name, cand_dict)
             # Key by the actual filename (same as gene_to_flank uses gene from Rust)
@@ -1405,12 +1390,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
             # Pre-register in gff_nodes so genomic_sort_key works in post_process_gene.
             # GFF lines and CSV insertions are only created for survivors later.
-            gff_nodes[flank_tag] = (
-                cand["scaffold"],
-                cand["hit_start"],
-                cand["hit_end"],
-                cand["strand"],
-            )
+            gff_nodes[flank_tag] = (cand["scaffold"], cand["hit_start"], cand["hit_end"], cand["strand"])
 
             # Tuple: (header, aa, nt, gap_start, gap_end, is_leading, node_name, cand_dict)
             gene_to_flank[gene_aa_file].append((
@@ -1568,12 +1548,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 header_fields[3] = final_tag
             final_header = "|".join(header_fields)
 
-            gff_nodes[final_tag] = (
-                cand["scaffold"],
-                cand["hit_start"],
-                cand["hit_end"],
-                cand["strand"],
-            )
+            gff_nodes[final_tag] = (cand["scaffold"], cand["hit_start"], cand["hit_end"], cand["strand"])
 
             culled_aa_len = (cand["hit_end"] - cand["hit_start"]) // 3
             attrs = (
@@ -1659,12 +1634,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
             all_renames[gene_key][tmp_tag] = final_tag
 
-            gff_nodes[final_tag] = (
-                cand["scaffold"],
-                cand["hit_start"],
-                cand["hit_end"],
-                cand["strand"],
-            )
+            gff_nodes[final_tag] = (cand["scaffold"], cand["hit_start"], cand["hit_end"], cand["strand"])
 
             culled_aa_len = (cand["hit_end"] - cand["hit_start"]) // 3
             cluster = cand.get("cluster_key", "?")
