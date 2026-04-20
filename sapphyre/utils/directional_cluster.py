@@ -258,7 +258,12 @@ def _find_cassette_groups(cluster_members, median_ref_length=None):
                 # Containment fallback: a truncated cassette exon's
                 # columns are a near-complete subset of its sibling.
                 # Gate on upstream cluster content to block N-terminal
-                # first exons.
+                # first exons.  A floor of 0.50 prevents pseudogenic
+                # fragments from riding into cassette groups on
+                # containment geometry alone; real truncated cassettes
+                # are closer to their sibling's size.
+                if size_ratio < 0.50:
+                    continue
                 ov = len(r_i.seq_data_coords & r_j.seq_data_coords)
                 smaller_rec = r_i if len_i <= len_j else r_j
                 len_smaller = min(len_i, len_j)
@@ -530,7 +535,7 @@ def finalize_cluster(
                 cassette_protected.add(grp_nodes)
 
         evict = set()
-        sub_threshold = 0.90  # fraction of columns that must overlap
+        sub_threshold = 0.80  # fraction of columns that must overlap
         for i, rec_a in enumerate(current_cluster):
             len_a = len(rec_a.seq_data_coords)
             if len_a == 0:
