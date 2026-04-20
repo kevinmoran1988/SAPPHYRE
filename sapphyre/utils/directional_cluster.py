@@ -48,18 +48,8 @@ def take_cluster_debug_log():
 
 
 class ClusterRec:
-    def __init__(
-        self,
-        header,
-        node,
-        seq,
-        start,
-        end,
-        genomic_start,
-        parent,
-        seq_data_coords,
-        strand,
-    ) -> None:
+    def __init__(self, header, node, seq, start, end,
+                 genomic_start, parent, seq_data_coords, strand) -> None:
         self.header = header
         self.node = node
         self.seq = seq
@@ -485,9 +475,7 @@ def finalize_cluster(
     cassette_group_data=None,
 ):
     """Finalize current cluster, computing coverage and pseudogene status."""
-    all_node_names = sorted(
-        {r.header.split("|")[3].removeprefix("NODE_") for r in current_cluster}
-    )
+    all_node_names = sorted({r.header.split("|")[3].removeprefix("NODE_") for r in current_cluster})
     _dbg("finalize_cluster(index=%d, members=%d): %s",
          cluster_index, len(current_cluster), "; ".join(all_node_names))
     if len(current_cluster) >= 2:
@@ -507,13 +495,10 @@ def finalize_cluster(
         # Each entry maps the post-eviction cluster node-set to its
         # pre-eviction cassette groups (lists of node names).
         if cassette_group_data is not None and pre_cassette_groups:
-            cg_entry = []
-            for grp in pre_cassette_groups:
-                cg_entry.append([
-                    r.header.split("|")[3] for r in grp
-                ])
             # Deferred: cluster node-set appended after eviction (see below).
-            _pending_cassette_entry = cg_entry
+            _pending_cassette_entry = [
+                [r.header.split("|")[3] for r in grp] for grp in pre_cassette_groups
+            ]
         else:
             _pending_cassette_entry = None
         # ---- end pre-eviction cassette detection ----
@@ -532,10 +517,7 @@ def finalize_cluster(
         cassette_protected = set()  # frozenset pairs of node names
         if pre_cassette_groups:
             for grp in pre_cassette_groups:
-                grp_nodes = frozenset(
-                    r.header.split("|")[3] for r in grp
-                )
-                cassette_protected.add(grp_nodes)
+                cassette_protected.add(frozenset(r.header.split("|")[3] for r in grp))
 
         evict = set()
         sub_threshold = 0.80  # fraction of columns that must overlap
@@ -598,9 +580,7 @@ def finalize_cluster(
                 cluster_coords = set()
                 for r in current_cluster:
                     cluster_coords.update(r.seq_data_coords)
-            all_node_names = sorted(
-                {r.header.split("|")[3].removeprefix("NODE_") for r in current_cluster}
-            )
+            all_node_names = sorted({r.header.split("|")[3].removeprefix("NODE_") for r in current_cluster})
             _dbg("  after eviction: %d members remain: %s",
                  len(current_cluster), "; ".join(all_node_names))
 
@@ -652,21 +632,17 @@ def finalize_cluster(
             len(cluster_data_cols.intersection(ref_coords)) / median_ref_length
         )
         cluster_node_set = {i.node for i in current_cluster}
-        clusters.append(
-            (
-                cluster_node_set,
-                (min(current_indices), max(current_indices)),
-                cluster_coverage,
-            )
-        )
+        clusters.append((
+            cluster_node_set,
+            (min(current_indices), max(current_indices)),
+            cluster_coverage,
+        ))
 
         # Emit deferred cassette group entry now that eviction is done.
         if _pending_cassette_entry is not None and cassette_group_data is not None:
             cassette_group_data.append((cluster_node_set, _pending_cassette_entry))
 
-        nodes = sorted(
-            {rec.header.split("|")[3].removeprefix("NODE_") for rec in current_cluster}
-        )
+        nodes = sorted({rec.header.split("|")[3].removeprefix("NODE_") for rec in current_cluster})
         pseudo_tag = ""
         if csv_list is not None:
             # Use the cassette groups detected BEFORE eviction.
@@ -689,12 +665,10 @@ def finalize_cluster(
                 )
             else:
                 # Build set of all cassette node names.
-                all_cassette_names = set()
-                for grp in cassette_groups:
-                    for rec in grp:
-                        all_cassette_names.add(
-                            rec.header.split("|")[3].removeprefix("NODE_")
-                        )
+                all_cassette_names = {
+                    rec.header.split("|")[3].removeprefix("NODE_")
+                    for grp in cassette_groups for rec in grp
+                }
 
                 shared_names = [n for n in nodes if n not in all_cassette_names]
                 _dbg("  shared (non-cassette) nodes (%d): %s",
@@ -703,8 +677,7 @@ def finalize_cluster(
                 # Identify which recs are shared (constitutive).
                 shared_recs = [
                     r for r in current_cluster
-                    if r.header.split("|")[3].removeprefix("NODE_")
-                    not in all_cassette_names
+                    if r.header.split("|")[3].removeprefix("NODE_") not in all_cassette_names
                 ]
 
                 # Classify each cassette group as terminal or internal.
@@ -727,44 +700,25 @@ def finalize_cluster(
                                 shared_names.append(n)
                             _dbg("  N-terminal member %s folded into shared set", n)
 
+                def _sorted_grp_names(grp):
+                    is_minus = any(r.strand == "-" for r in grp)
+                    sorted_grp = sorted(
+                        grp,
+                        key=lambda r: r.genomic_start if r.genomic_start is not None else 0,
+                        reverse=is_minus,
+                    )
+                    return [r.header.split("|")[3].removeprefix("NODE_") for r in sorted_grp]
+
                 all_expand_groups = []  # list of (names_list, label)
                 for grp, label in terminal_groups:
                     if label == "N-terminal":
                         continue
                     # Sort by genomic position in reading order:
                     # ascending for plus strand, descending for minus.
-                    is_minus = any(r.strand == "-" for r in grp)
-                    sorted_grp = sorted(
-                        grp,
-                        key=lambda r: (
-                            r.genomic_start
-                            if r.genomic_start is not None
-                            else 0
-                        ),
-                        reverse=is_minus,
-                    )
-                    names = [
-                        r.header.split("|")[3].removeprefix("NODE_")
-                        for r in sorted_grp
-                    ]
-                    all_expand_groups.append((names, label))
+                    all_expand_groups.append((_sorted_grp_names(grp), label))
 
                 for grp in internal_groups:
-                    is_minus = any(r.strand == "-" for r in grp)
-                    sorted_grp = sorted(
-                        grp,
-                        key=lambda r: (
-                            r.genomic_start
-                            if r.genomic_start is not None
-                            else 0
-                        ),
-                        reverse=is_minus,
-                    )
-                    names = [
-                        r.header.split("|")[3].removeprefix("NODE_")
-                        for r in sorted_grp
-                    ]
-                    all_expand_groups.append((names, "MXE"))
+                    all_expand_groups.append((_sorted_grp_names(grp), "MXE"))
 
                 if not all_expand_groups:
                     # No groups to expand (shouldn't happen but safe).
@@ -779,9 +733,7 @@ def finalize_cluster(
                     grp_labels = [g[1] for g in all_expand_groups]
                     grp_reps = [n[0] for n in grp_names]
 
-                    for gi, (names, rep) in enumerate(
-                        zip(grp_names, grp_reps)
-                    ):
+                    for gi, (names, rep) in enumerate(zip(grp_names, grp_reps)):
                         _dbg("  expand group %d (%s): %d variants, rep=%s",
                              gi, grp_labels[gi], len(names), rep)
 
@@ -791,19 +743,10 @@ def finalize_cluster(
                     # node-sets to avoid duplicate rows.
                     iso_counter = 0
                     emitted = set()
-                    for gi, (names, label) in enumerate(
-                        zip(grp_names, grp_labels)
-                    ):
-                        other_reps = [
-                            grp_reps[j]
-                            for j in range(len(grp_names))
-                            if j != gi
-                        ]
+                    for gi, (names, label) in enumerate(zip(grp_names, grp_labels)):
+                        other_reps = [grp_reps[j] for j in range(len(grp_names)) if j != gi]
                         for variant_name in names:
-                            iso_nodes = sorted(
-                                shared_names + other_reps
-                                + [variant_name]
-                            )
+                            iso_nodes = sorted(shared_names + other_reps + [variant_name])
                             row_key = tuple(iso_nodes)
                             if row_key in emitted:
                                 continue
@@ -836,17 +779,13 @@ def finalize_cluster(
     if cluster_coverage > req_seq_coverage:
         _dbg("  singleton %s: coverage=%.4f > %.2f -> KEEP",
              only_name, cluster_coverage, req_seq_coverage)
-        clusters.append(
-            (
-                {only_rec.node},
-                (min(current_indices), max(current_indices)),
-                cluster_coverage,
-            )
-        )
+        clusters.append((
+            {only_rec.node},
+            (min(current_indices), max(current_indices)),
+            cluster_coverage,
+        ))
 
-        nodes = sorted(
-            {rec.header.split("|")[3].removeprefix("NODE_") for rec in current_cluster}
-        )
+        nodes = sorted({rec.header.split("|")[3].removeprefix("NODE_") for rec in current_cluster})
         if csv_list is not None:
             csv_list.append(
                 f"{gene},{cluster_index},1,{cluster_coverage},0,0.0,{'; '.join(nodes)},"
@@ -903,28 +842,12 @@ def cluster_ids(
        aggregate overlap.
 
     Args:
-    ----
-        gene (Any): Gene identifier.
-        ids (Any): Value for ids.
-        max_id_distance (Any): Value for max id distance.
-        max_gap (Any): Value for max gap.
-        ref_coords (Any): Value for ref coords.
-        median_ref_length (Any): Value for median ref length.
-        output_csv (Any): Value for output csv.
-        req_seq_coverage (Any): Fraction/ratio used for req seq coverage.
-        forced_pairs (Any): Value for forced pairs.
-        max_candidate_overlap (Any): Maximum allowed overlap fraction (measured
-            as the greater of overlap/candidate_size and overlap/cluster_size).
-            Default 0.50.
-        min_new_fraction (Any): Minimum fraction of candidate columns that must
-            be new to the cluster. Default 0.20.
-        min_new_coverage (Any): Minimum fraction of reference model that must be
-            newly covered by the candidate. Default 0.03.
-        fragment_ratio (Any): Fraction/ratio used for fragment ratio.
-        wall_positions (Any): Value for wall positions.
-    Returns:
-    -------
-        Any: Tuple containing computed output values.
+        max_candidate_overlap: Maximum allowed overlap fraction (measured as
+            the greater of overlap/candidate_size and overlap/cluster_size).
+        min_new_fraction: Minimum fraction of candidate columns that must be
+            new to the cluster.
+        min_new_coverage: Minimum fraction of reference model that must be
+            newly covered by the candidate.
     """
     forced_pairs = forced_pairs or {}
 
