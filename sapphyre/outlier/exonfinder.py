@@ -1252,6 +1252,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     gene_to_gap: Dict[str, List[Tuple]] = defaultdict(list)
     # (final_tag, node_a, node_b, cluster_key, gap_data_cols)
     gap_insertions: Dict[str, List[Tuple[str, str, str, str, frozenset]]] = defaultdict(list)
+    # MXE scan replacements: {gene_key: [(final_tag, slot_node, cluster_key)]}
+    # Each entry means "create isoform rows where slot_node is replaced by final_tag"
+    mxe_replacements: Dict[str, List[Tuple[str, str, str]]] = defaultdict(list)
     node_occupancy_by_gene: Dict[str, Dict[str, Set[int]]] = {}
     gap_total_hits = 0
     total_gaps = 0
@@ -1678,8 +1681,15 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             # CSV insertion: gap exons go between node_a and node_b.
             # Cassette-tagged candidates go into cassette_groups for
             # separate isoform row handling instead of regular insertion.
+            # MXE scan candidates go into mxe_replacements: they replace
+            # the slot_node in existing isoform rows.
+            mxe_slot = cand.get("mxe_slot_node", "")
             cassette_type = cand.get("_cassette_type")
-            if cassette_type:
+            if mxe_slot:
+                mxe_replacements[gene_key].append(
+                    (final_tag, mxe_slot, cluster)
+                )
+            elif cassette_type:
                 cassette_groups[(gene_key, cluster)].append(
                     (final_tag, cassette_type, node_a_name, node_b_name)
                 )
@@ -2201,6 +2211,27 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         with open(cluster_csv_path) as fp:
             csv_lines = fp.readlines()
 
+        # Pre-scan: find the highest isoform suffix per (gene, base_key)
+        # so MXE replacement rows get unique keys.
+        mxe_iso_counters: Dict[Tuple[str, str], int] = {}
+        for line in csv_lines[1:]:
+            stripped = line.rstrip("\n")
+            if not stripped:
+                continue
+            f = stripped.split(",")
+            if len(f) < 2:
+                continue
+            gf = f[0].removesuffix(".gz")
+            ck = f[1]
+            bk = ck.rsplit("_", 1)[0] if "_" in ck else ck
+            try:
+                suffix = int(ck.rsplit("_", 1)[1]) + 1 if "_" in ck else 1
+            except ValueError:
+                suffix = 1
+            key = (gf, bk)
+            if key not in mxe_iso_counters or suffix > mxe_iso_counters[key]:
+                mxe_iso_counters[key] = suffix
+
         with open(csv_out, "w") as fp:
             if csv_lines:
                 fp.write(csv_lines[0])
@@ -2323,6 +2354,32 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     fields[6] = "; ".join(node_tokens)
                     fields[2] = str(len(node_tokens))
                     fp.write(",".join(fields) + "\n")
+
+                # MXE scan replacement rows: each GAP gets exactly one
+                # isoform row where it replaces the base cluster's
+                # slot_node.  Only process from the base row (no "_"
+                # in c_key) to avoid duplicating across isoform rows.
+                if "_" not in c_key:
+                    gene_mxe = mxe_replacements.get(gene_stripped + ".aa.fa", [])
+                    if not gene_mxe:
+                        gene_mxe = mxe_replacements.get(gene_stripped, [])
+                    if gene_mxe:
+                        counter_key = (gene_file, base_c_key)
+                        for repl_tag, slot_node, _repl_cluster in gene_mxe:
+                            if slot_node not in node_tokens:
+                                continue
+                            repl_tokens = [repl_tag if t == slot_node else t
+                                           for t in node_tokens]
+                            idx = mxe_iso_counters.get(counter_key, 1)
+                            mxe_iso_counters[counter_key] = idx + 1
+                            out_fields = list(fields)
+                            out_fields[1] = f"{base_c_key}_{idx}"
+                            out_fields[6] = "; ".join(repl_tokens)
+                            out_fields[2] = str(len(repl_tokens))
+                            while len(out_fields) < 9:
+                                out_fields.append("")
+                            out_fields[8] = "MXE"
+                            fp.write(",".join(out_fields) + "\n")
 
     t_csv_end = time()
     print(f"  CSV update: {t_csv_end - t_csv_start:.2f}s")
