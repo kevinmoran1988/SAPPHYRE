@@ -2006,6 +2006,12 @@ def subcmd_auto(subparsers):
         default=None,
         help="Config file to use. If not specified, will use default configuration.",
     )
+    par.add_argument(
+        "-fb",
+        "--force-blosum",
+        action="store_true",
+        help="Force blosum outlier removal to run regardless of gene finding mode.",
+    )
     par.set_defaults(func=auto, formathelp=par.format_help)
 
 

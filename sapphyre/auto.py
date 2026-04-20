@@ -214,6 +214,7 @@ def main(args):
                 ("blacklist", "blacklist", None),
                 ("whitelist", "whitelist", None),
                 ("input_type", "input_type", None),
+                ("force_blosum", "force_blosum", True),
             ]
             _args_dict = vars(args)
             for _arg_attr, _target_key, _literal in _arg_overrides:
