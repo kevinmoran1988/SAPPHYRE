@@ -947,27 +947,42 @@ def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_pr
         return (base_name, float("inf"), subclusters if subclusters else (-1,), column_name)
 
     genes_present = sorted(counter_dict.keys(), key=custom_sort_key)
+    # Genes with no `_N` / `.N` suffix are base (non-isoform) clusters.
+    # Gene count excludes isoforms; Isoform count is additive (base + isoforms).
+    is_isoform = {g: bool(split_gene_subclusters(g)[1]) for g in genes_present}
     this_stats = [
-        ["Taxa Id", "Organism name"] + list(genes_present) + ["Total", "Stops", "Kicks"]
+        ["Taxa Id", "Organism name"]
+        + list(genes_present)
+        + ["Gene Count", "Isoform Count", "Stops", "Kicks"]
     ]
-    taxon_totals = Counter()
+    taxon_gene_totals = Counter()
+    taxon_iso_totals = Counter()
     gene_totals = Counter()
 
     for taxon in taxons_present:
         this_line = [taxon_to_taxa.get(taxon, ""), taxon]
         for gene in genes_present:
-            this_line.append(str(counter_dict.get(gene, {}).get(taxon, 0)))
-            taxon_totals[taxon] += counter_dict.get(gene, {}).get(taxon, 0)
-            gene_totals[gene] += counter_dict.get(gene, {}).get(taxon, 0)
+            val = counter_dict.get(gene, {}).get(taxon, 0)
+            this_line.append(str(val))
+            taxon_iso_totals[taxon] += val
+            if not is_isoform[gene]:
+                taxon_gene_totals[taxon] += val
+            gene_totals[gene] += val
         this_stats.append(
             this_line
-            + [str(taxon_totals[taxon]), str(codon_dict[taxon]), str(kick_dict[taxon])]
+            + [
+                str(taxon_gene_totals[taxon]),
+                str(taxon_iso_totals[taxon]),
+                str(codon_dict[taxon]),
+                str(kick_dict[taxon]),
+            ]
         )
 
     this_stats.append(
         ["", "Total"]
         + [str(gene_totals[gene]) for gene in genes_present]
         + [
+            str(sum(v for g, v in gene_totals.items() if not is_isoform[g])),
             str(sum(gene_totals.values())),
             str(sum(codon_dict.values())),
             str(sum(kick_dict.values())),
