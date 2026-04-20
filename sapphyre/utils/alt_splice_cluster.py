@@ -434,8 +434,14 @@ def _build_cluster_info(p1_clusters, node_to_rec, large_thresh,
                     a_lo, a_hi = sorted([ma.genomic_start, a_end])
                     b_lo, b_hi = sorted([mb.genomic_start, b_end])
                     if a_lo < b_hi and b_lo < a_hi:
-                        module_parts.add(id(ma))
-                        module_parts.add(id(mb))
+                        # Only group sub-module-sized fragments.  A
+                        # member that already exceeds large_thresh is
+                        # a module or scaffold in its own right, not
+                        # a fragment needing virtual-module rescue.
+                        if (len(ma.seq_data_coords) < large_thresh
+                                and len(mb.seq_data_coords) < large_thresh):
+                            module_parts.add(id(ma))
+                            module_parts.add(id(mb))
 
             if module_parts:
                 vm_members = [m for m in members if id(m) in module_parts]
