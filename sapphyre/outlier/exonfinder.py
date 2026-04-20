@@ -320,9 +320,15 @@ def _check_cassette(
 def _apply_cull_drops(
     seq: str, full_tuple: tuple, nt_cull_map: dict, header: str,
 ) -> Tuple[str, str, int, int]:
-    """Apply column_cull drops to produce culled AA, NT, and genomic coords.
+    """Apply column_cull drops to produce culled AA and NT.
 
     Returns (culled_aa, culled_nt, culled_start, culled_end).
+
+    Genomic coords (hit_start/hit_end on cand) are already refined upstream
+    immediately after cull_columns() returns, so this function reads them
+    back unchanged.  Only AA and NT need per-call derivation here because
+    those are passed in (aligned seq, nt_cull_map) rather than stored on
+    cand.
     """
     culled_aa = seq.replace("-", "").replace(".", "")
     cand = full_tuple[7]
@@ -337,27 +343,7 @@ def _apply_cull_drops(
     else:
         culled_nt = orig_nt
 
-    orig_aa_len = len(cand["aa_seq"])
-    kept_indices = sorted(set(range(orig_aa_len)) - drops)
-    if kept_indices:
-        left_trim = kept_indices[0]
-        right_trim = orig_aa_len - 1 - kept_indices[-1]
-    else:
-        left_trim = right_trim = 0
-
-    strand = cand["strand"]
-    orig_start = cand["hit_start"]
-    orig_end = cand["hit_end"]
-    if strand == "-":
-        culled_start = orig_start + right_trim * 3
-        culled_end = orig_end - left_trim * 3
-    else:
-        culled_start = orig_start + left_trim * 3
-        culled_end = orig_end - right_trim * 3
-    if culled_start > culled_end:
-        culled_start, culled_end = orig_start, orig_end
-
-    return culled_aa, culled_nt, culled_start, culled_end
+    return culled_aa, culled_nt, cand["hit_start"], cand["hit_end"]
 
 
 def _build_survivor_tuple(
@@ -556,6 +542,55 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         )
     )
     t_cull = time() - t_cull
+
+    # Project column_cull drops onto each candidate's hit_start/hit_end so
+    # every downstream dedup check (monotonicity, genomic-overlap, cassette)
+    # reads refined genomic coords, not raw ORF extraction spans.  Without
+    # this, a frame-shifted re-extraction's raw span can overlap an accepted
+    # sibling's raw span even when the refined spans don't touch, producing
+    # false genomic_overlap rejections.  cand_info is shared by reference
+    # across the pending pool and accepted_meta, so a single mutation per
+    # unique full_tuple propagates everywhere.
+    _updated_cand_ids = set()
+    for header, seq in culled_records:
+        if header.endswith("."):
+            continue
+        full_tuple = None
+        if header in flank_gap_map:
+            full_tuple = flank_gap_map[header][2]
+        elif header in gap_gap_map:
+            # All entries for one header share the same full_tuple / cand_info.
+            full_tuple = gap_gap_map[header][0][2]
+        if full_tuple is None:
+            continue
+        cand = full_tuple[7]
+        cand_id = id(cand)
+        if cand_id in _updated_cand_ids:
+            continue
+        _updated_cand_ids.add(cand_id)
+
+        drops = nt_cull_map.get(header, set())
+        orig_aa_len = len(cand["aa_seq"])
+        kept_indices = sorted(set(range(orig_aa_len)) - drops)
+        if not kept_indices:
+            continue
+        left_trim = kept_indices[0]
+        right_trim = orig_aa_len - 1 - kept_indices[-1]
+        if left_trim == 0 and right_trim == 0:
+            continue
+        strand = cand["strand"]
+        orig_start = cand["hit_start"]
+        orig_end = cand["hit_end"]
+        if strand == "-":
+            culled_start = orig_start + right_trim * 3
+            culled_end = orig_end - left_trim * 3
+        else:
+            culled_start = orig_start + left_trim * 3
+            culled_end = orig_end - right_trim * 3
+        if culled_start > culled_end:
+            continue
+        cand["hit_start"] = culled_start
+        cand["hit_end"] = culled_end
 
     # Shared constants for flank and gap dedup
     _MIN_CASSETTE_SIZE_RATIO = 0.75
