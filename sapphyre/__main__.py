@@ -901,15 +901,6 @@ def outlier_args(par):
         help="Max ratio of distance/length for nt candidate and consensus. {DEFAULT: 0.075}",
     )
 
-    # ExonFinder-specific arguments
-    exonfinder_args = par.add_argument_group("ExonFinder-specific arguments - Genome only!")
-    exonfinder_args.add_argument(
-        "-sxs",
-        "--skip-exon-split",
-        action="store_true",
-        help="Skip the final per-cluster split-calc pass in exonfinder.",
-    )
-
 
 def outlier(argsobj):
     """Run outlier processing and show format help on failure.
