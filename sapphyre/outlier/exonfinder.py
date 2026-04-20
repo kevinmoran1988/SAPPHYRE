@@ -118,17 +118,8 @@ def _score_candidate(
 # ---------------------------------------------------------------------------
 
 def _find_node_seq(name: str, node_map: Dict[str, str]) -> Optional[str]:
-    """Find a node's aligned sequence by exact or base-ID match."""
-    s = node_map.get(name)
-    if s is not None:
-        return s
-    base = name.split("_")[0].split("&&")[0]
-    for nf, ns in node_map.items():
-        nf_base = nf.split("_")[0].split("&&")[0]
-        parts = {part.split("_")[0] for part in nf.split("&&")}
-        if base == nf_base or base in parts:
-            return ns
-    return None
+    """Find a node's aligned sequence by exact name match."""
+    return node_map.get(name)
 
 
 def _seq_residue_bounds(seq: str) -> Tuple[int, int]:
@@ -637,24 +628,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             is_leading_cand = full_tuple[5]
             adj_node_name = full_tuple[6]
 
-            # Find adjacent node's sequence (try exact, then base-ID match)
             adj_seq = node_to_seq.get(adj_node_name)
-            if adj_seq is None:
-                base_id = adj_node_name.split("_")[0]
-                best_seq = best_col = None
-                for nf, ns in node_to_seq.items():
-                    nf_base = nf.split("_")[0].split("&&")[0]
-                    nf_parts = {part.split("_")[0] for part in nf.split("&&")}
-                    if base_id != nf_base and base_id not in nf_parts:
-                        continue
-                    first_col, last_col = _seq_residue_bounds(ns)
-                    if first_col == -1:
-                        continue
-                    pick = first_col if is_leading_cand else last_col
-                    if best_col is None or (is_leading_cand and pick < best_col) or (not is_leading_cand and pick > best_col):
-                        best_col = pick
-                        best_seq = ns
-                adj_seq = best_seq
             if adj_seq is None:
                 continue
 
@@ -2045,18 +2019,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     def _node_matches(token, target):
         """Check if a CSV node token matches a target node name.
 
-        Matches exactly, or by base ID (split on first '_'), but only
-        when neither side is a compound (&&) node mismatching the
-        other.  E.g. '116872_1' matches '116872', but '116872_1&&116873'
-        does NOT match '116872', and '116869' does NOT match
-        '116869_1&&116869'.
         """
-        if token == target:
-            return True
-        # Compound vs non-compound: never match by base alone.
-        if ("&&" in token) != ("&&" in target):
-            return False
-        return token.split("_")[0] == target.split("_")[0]
+        return token == target
 
     def _is_recovered_node(token):
         """Check if a token is a recovered node (not an original cluster node)."""
