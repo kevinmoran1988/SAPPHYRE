@@ -38,6 +38,24 @@ def delete_all_files(path: str) -> None:
             traceback.print_exc()
 
 
+def _rewrite_candidate_header(header):
+    """Collapse a genome-mode header down to a unique cluster-id identifier.
+
+    Consensus-merge emits candidates as
+    ``gene|ref|taxa|node|coords|strand|clus_N[_M]``.  Across reconcile the
+    per-node id, coords, and strand are redundant: ``gene|ref|taxa|clus_N``
+    already uniquely identifies the sequence, and putting the cluster id
+    in the node slot lets rename/stats distinguish isoforms from copies
+    without relying on the trailing suffix field.
+
+    Non-genome headers (no ``clus_`` field) are returned unchanged.
+    """
+    fields = header.split("|")
+    if len(fields) >= 7 and fields[6].startswith("clus_"):
+        return "|".join([fields[0], fields[1], fields[2], fields[6]])
+    return header
+
+
 def parse_gene(path):
     """Parse gene.
 
@@ -65,7 +83,7 @@ def parse_gene(path):
                 already_grabbed_references.add(fields[2])
                 this_refs[fields[2]] = header, sequence.replace("-", "")
         else:
-            this_out.append((header, sequence.replace("-", "")))
+            this_out.append((_rewrite_candidate_header(header), sequence.replace("-", "")))
     if malformed_count >= 5:
         raise ValueError(
             f"{malformed_count} malformed reference headers in {path}; "

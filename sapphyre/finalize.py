@@ -910,22 +910,30 @@ def scrape_taxa(taxas):
     return json.dumps(result)
 
 
-def _header_is_isoform(header):
-    """Return True if the header's `|clus_N_M` suffix marks it an isoform.
+def _parse_clus_node(node):
+    """Parse a combine-rewritten cluster-id node into (base, isoform_id or None).
 
-    Consensus-merge emits `|clus_N` for a base cluster and `|clus_N_M`
-    for alt-splice isoforms (cluster N, variant M).  Reconcile preserves
-    this field, so finalize can distinguish isoforms from plain copies
-    here -- otherwise they collide with the rename-time `_K` copy
-    suffix and can't be told apart.
+    Reconcile's combine step rewrites genome-mode headers so the node
+    field is ``clus_N`` (base cluster) or ``clus_N_M`` (isoform M of
+    cluster N).  Returns ``(None, None)`` for non-clus nodes so
+    non-genome / legacy data passes through cleanly.
     """
+    if not node.startswith("clus_"):
+        return None, None
+    body = node[5:]
+    if "_" in body:
+        base, iso = body.split("_", 1)
+        return base, iso
+    return body, None
+
+
+def _header_is_isoform(header):
+    """Return True if the header's node field marks it an isoform."""
     parts = header.split("|")
-    if len(parts) <= 6:
+    if len(parts) <= 3:
         return False
-    suffix = parts[6]
-    if not suffix.startswith("clus_"):
-        return False
-    return "_" in suffix[5:]
+    _, iso = _parse_clus_node(parts[3])
+    return iso is not None
 
 
 def generate_stats(taxon_to_taxa, counter_dict, base_counter_dict, codon_dict, kick_dict, taxons_present):
@@ -1117,27 +1125,19 @@ def process_folder(args, input_path):
     if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
         id_generation = defaultdict(dict)
         id_counter = defaultdict(int)
-        # (taxa_id, cluster_base) -> copy number, so isoforms of the same
-        # base cluster share a copy id instead of each claiming a new one.
+        # (taxa_id, gene, cluster_base) -> copy number, so isoforms of the
+        # same base cluster share a copy id instead of each claiming a new one.
         _copy_for_cluster: dict = {}
         for aa_file in aa_folder.glob("*.fa*"):
             gene = gene_name_from_fasta_filename(aa_file.name)
             for header, _ in parse_fasta(str(aa_file)):
                 _parts = header.split("|")
                 id = _parts[2]
-
-                # Cluster suffix at parts[6]: "clus_N" for a base, "clus_N_M"
-                # for alt-splice isoforms.  Consensus-merge emits it for
-                # genome/multi mode and reconcile preserves it.
-                cluster_suffix = _parts[6] if len(_parts) > 6 else ""
-                cluster_base = ""
-                isoform_id = None
-                if cluster_suffix.startswith("clus_"):
-                    body = cluster_suffix[5:]
-                    if "_" in body:
-                        cluster_base, isoform_id = body.split("_", 1)
-                    else:
-                        cluster_base = body
+                # combine.py rewrites the node field to carry the cluster id
+                # for genome mode (`clus_N` base / `clus_N_M` isoform).
+                cluster_base, isoform_id = _parse_clus_node(_parts[3])
+                if cluster_base is None:
+                    cluster_base = _parts[3]
 
                 copy_key = (id, gene, cluster_base)
                 if copy_key not in _copy_for_cluster:
