@@ -2720,7 +2720,19 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
                 m_ins = flank_insertions.get(gene_file, [])
 
-                if not insertions and not m_ins:
+                # A cluster whose only recoveries are cassette members (e.g.
+                # all-MXE clusters with no regular gap or flank insertions)
+                # has empty insertions/m_ins here, but still needs the
+                # cassette-emission block below to run. Gate the early-skip
+                # on cassette presence so those rows aren't dropped.
+                gene_stripped_probe = gene_file.removesuffix(".gz")
+                base_c_key_probe = c_key.rsplit("_", 1)[0] if "_" in c_key else c_key
+                has_cassette = (
+                    (gene_stripped_probe + ".aa.fa", base_c_key_probe) in cassette_groups
+                    or (gene_stripped_probe, base_c_key_probe) in cassette_groups
+                )
+
+                if not insertions and not m_ins and not has_cassette:
                     # Still need to filter culled nodes for realigned genes
                     gene_file_gz = gene_file + ".gz"
                     has_work = (
