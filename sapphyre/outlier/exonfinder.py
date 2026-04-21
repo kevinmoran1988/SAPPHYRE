@@ -363,6 +363,70 @@ def _build_survivor_tuple(
     )
 
 
+# Minimum AA residues remaining after the final split pass. Anything
+# below this gets kicked. Mirrors the 15-residue floor already used by
+# the gap/flank scorer and the _MIN_INTRON_BP intuitive scale.
+_MIN_AA_AFTER_SPLIT = 15
+
+
+def _calculate_split_point(
+    seq_a: str,
+    seq_b: str,
+    overlap_start: int,
+    overlap_end: int,
+    ref_seqs: List[str],
+) -> int:
+    """Find the optimal MSA split column in [overlap_start, overlap_end].
+
+    Mirrors genome_resolve.calculate_split: for every split point k we
+    score the contents of seq_a over columns [overlap_start, k) plus
+    seq_b over columns [k, overlap_end) against the reference consensus
+    at each column (match count wins, gap and mismatch both penalised).
+    For a five-column overlap this evaluates BBBBB, ABBBB, AABBB,
+    AAABB, AAAAB, AAAAA. Ties resolve to the later split so A keeps as
+    much as it legitimately scores for.
+
+    Returns the MSA column k where A yields to B: columns
+    [overlap_start, k) stay with A, columns [k, overlap_end) go to B.
+    """
+    L = overlap_end - overlap_start
+    if L <= 0:
+        return overlap_start
+
+    contrib_a = [0] * L
+    contrib_b = [0] * L
+    for j, col in enumerate(range(overlap_start, overlap_end)):
+        ref_chars = [s[col] for s in ref_seqs if col < len(s) and s[col] not in "-."]
+        ca = seq_a[col] if col < len(seq_a) else "-"
+        cb = seq_b[col] if col < len(seq_b) else "-"
+        if ca in "-.":
+            contrib_a[j] = -2
+        else:
+            cnt = ref_chars.count(ca.upper())
+            contrib_a[j] = cnt if cnt > 0 else -1
+        if cb in "-.":
+            contrib_b[j] = -2
+        else:
+            cnt = ref_chars.count(cb.upper())
+            contrib_b[j] = cnt if cnt > 0 else -1
+
+    pref_a = [0] * (L + 1)
+    pref_b = [0] * (L + 1)
+    for i in range(L):
+        pref_a[i + 1] = pref_a[i] + contrib_a[i]
+        pref_b[i + 1] = pref_b[i] + contrib_b[i]
+    total_b = pref_b[L]
+
+    best_score = pref_a[0] + total_b
+    best_k = 0
+    for k in range(L + 1):
+        score = pref_a[k] + (total_b - pref_b[k])
+        if score >= best_score:
+            best_score = score
+            best_k = k
+    return overlap_start + best_k
+
+
 class GeneJob(NamedTuple):
     aa_file: str
     input_aa_path: str
@@ -377,6 +441,7 @@ class GeneJob(NamedTuple):
     verbose: int
     debug_level: int
     log_dir: Optional[str]
+    skip_exon_split: bool = False
 
 
 # Module-level globals set by init_pool_worker for multiprocessing Pool
@@ -415,10 +480,15 @@ def parse_fasta_str(filepath):
         yield (str(header) if isinstance(header, int) else header), seq
 
 
-def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], List[Tuple], List[str], Tuple[float, float, float], Dict[str, Set[int]]]:
+def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], List[Tuple], List[str], Tuple[float, float, float], Dict[str, Set[int]], List[str], Dict[str, Tuple[int, int]]]:
     """Process a single gene: hmm_align, column_cull, codon_map_nt.
 
-    Returns (kicked_headers, kicked_nodes, surviving_flank_hits, surviving_gap_hits, rejection_log, timings, node_occupancy).
+    Returns (kicked_headers, kicked_nodes, surviving_flank_hits, surviving_gap_hits,
+    rejection_log, timings, node_occupancy, split_calc_log, split_trim).
+
+    split_trim maps node name (header fields[3]) -> (left_trim_aa, right_trim_aa)
+    accumulated across pairwise splits in the final per-cluster split-calc pass.
+    Used by do_folder to rewrite DP GFF coords emitted by Rust.
     """
     gff_nodes = pool_gff_nodes
     tmpdir = pool_tmpdir
@@ -432,7 +502,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
     def _empty():
         # Fresh mutable containers each call; caller may mutate.
-        return set(), set(), [], [], [], (0.0, 0.0, 0.0), {}
+        return set(), set(), [], [], [], (0.0, 0.0, 0.0), {}, [], {}
 
     # No recovered exons, flank hits, or gap hits -- just copy
     if job.recovered is None and job.flank_hits is None and job.gap_hits is None:
@@ -1126,8 +1196,268 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             )
         culled_records = filtered_culled
 
+    # ------------------------------------------------------------------
+    # Final per-cluster split-calc pass. Mirrors resolve's split logic
+    # but runs on newly-recovered exons only (DP / FLANK / GAP), grouped
+    # by cluster_key. For each pair that still shares residue columns,
+    # we pick the optimal split via _calculate_split_point (rolling
+    # window rescore against the ref consensus) and trim both sides.
+    # Any survivor that drops below _MIN_AA_AFTER_SPLIT is kicked.
+    # ------------------------------------------------------------------
+    split_kicked_headers: Set[str] = set()
+    split_calc_log: List[str] = []
+    # Per-node (header fields[3]) trim accumulator for post-hoc DP GFF
+    # rewrite in do_folder. FLANK/GAP GFF is built afterward from the
+    # cand dict we mutate via _shift_cand_coords and picks up trim
+    # automatically; DP lines are emitted by Rust before this pass and
+    # need do_folder to patch start/end.
+    split_trim: Dict[str, List[int]] = defaultdict(lambda: [0, 0])  # name -> [left, right]
+    _skip_split = bool(getattr(job, "skip_exon_split", False))
+    cluster_by_header: Dict[str, str] = {}
+    cand_by_header: Dict[str, dict] = {}
+    orig_aa_len_by_header: Dict[str, int] = {}
+    _rec_no_ckey = 0
+    _flank_no_ckey = 0
+    _gap_no_ckey = 0
+    for _gn, exon_hdr, rec_aa, _rec_nt, _region, _score, _ckey, _na, _nb in recovered:
+        if _ckey:
+            cluster_by_header[exon_hdr] = _ckey
+            orig_aa_len_by_header[exon_hdr] = len(rec_aa)
+        else:
+            _rec_no_ckey += 1
+    for ft in surviving_flanks:
+        ck = ft[7].get("cluster_key", "")
+        if ck:
+            cluster_by_header[ft[0]] = ck
+            cand_by_header[ft[0]] = ft[7]
+            orig_aa_len_by_header[ft[0]] = len(ft[7].get("aa_seq", ""))
+        else:
+            _flank_no_ckey += 1
+    for gt in surviving_gaps:
+        ck = gt[7].get("cluster_key", "")
+        if ck:
+            cluster_by_header[gt[0]] = ck
+            cand_by_header[gt[0]] = gt[7]
+            orig_aa_len_by_header[gt[0]] = len(gt[7].get("aa_seq", ""))
+        else:
+            _gap_no_ckey += 1
+
+    _gene_tag = job.aa_file.removesuffix(".gz")
+    split_calc_log.append(
+        f"# gene={_gene_tag} "
+        f"recovered={len(recovered)} (no_ckey={_rec_no_ckey}) "
+        f"flanks={len(surviving_flanks)} (no_ckey={_flank_no_ckey}) "
+        f"gaps={len(surviving_gaps)} (no_ckey={_gap_no_ckey}) "
+        f"candidates_with_cluster={len(cluster_by_header)}"
+        + (" split_calc=skipped (--skip-exon-split)" if _skip_split else "")
+    )
+
+    if not _skip_split and cluster_by_header and culled_records:
+        records_map: Dict[str, str] = {h: s for h, s in culled_records}
+        ref_seqs_split = [s for h, s in culled_records if h.endswith(".")]
+        cluster_members: Dict[str, List[str]] = defaultdict(list)
+        for hdr, ck in cluster_by_header.items():
+            if hdr in records_map:
+                cluster_members[ck].append(hdr)
+
+        def _first_res_col(seq: str) -> int:
+            for idx, ch in enumerate(seq):
+                if ch not in "-.":
+                    return idx
+            return len(seq)
+
+        def _last_res_col(seq: str) -> int:
+            for idx in range(len(seq) - 1, -1, -1):
+                if seq[idx] not in "-.":
+                    return idx
+            return -1
+
+        def _apply_drop(hdr: str, drop_cols: Set[int]) -> int:
+            if not drop_cols:
+                return 0
+            seq = records_map[hdr]
+            residue_cols = [c for c in drop_cols if 0 <= c < len(seq) and seq[c] not in "-."]
+            chars = list(seq)
+            for c in drop_cols:
+                if 0 <= c < len(chars):
+                    chars[c] = "-"
+            records_map[hdr] = "".join(chars)
+            if not residue_cols:
+                return 0
+            orig_len = orig_aa_len_by_header.get(hdr, 0)
+            if orig_len > 0:
+                existing = nt_cull_map.get(hdr, set())
+                kept_sorted = sorted(set(range(orig_len)) - existing)
+                residue_col_set = set(residue_cols)
+                aligned_idx = 0
+                new_drops: List[int] = []
+                for col, ch in enumerate(seq):
+                    if ch in "-.":
+                        continue
+                    if col in residue_col_set and aligned_idx < len(kept_sorted):
+                        new_drops.append(kept_sorted[aligned_idx])
+                    aligned_idx += 1
+                if new_drops:
+                    nt_cull_map.setdefault(hdr, set()).update(new_drops)
+            return len(residue_cols)
+
+        def _shift_cand_coords(hdr: str, dropped_right: int, dropped_left: int) -> None:
+            cand = cand_by_header.get(hdr)
+            if cand is None:
+                return
+            strand = cand.get("strand", "+")
+            if strand == "-":
+                cand["hit_start"] = cand.get("hit_start", 0) + dropped_right * 3
+                cand["hit_end"] = cand.get("hit_end", 0) - dropped_left * 3
+            else:
+                cand["hit_start"] = cand.get("hit_start", 0) + dropped_left * 3
+                cand["hit_end"] = cand.get("hit_end", 0) - dropped_right * 3
+
+        def _tag(hdr: str) -> str:
+            parts = hdr.split("|")
+            return parts[3] if len(parts) > 3 else hdr
+
+        def _ref_consensus(start: int, end: int) -> str:
+            out = []
+            for c in range(start, end):
+                col_chars = [s[c] for s in ref_seqs_split if c < len(s) and s[c] not in "-."]
+                if not col_chars:
+                    out.append("-")
+                    continue
+                best_ch = col_chars[0]
+                best_cnt = -1
+                counts: Dict[str, int] = {}
+                for ch in col_chars:
+                    cu = ch.upper()
+                    counts[cu] = counts.get(cu, 0) + 1
+                    if counts[cu] > best_cnt:
+                        best_cnt = counts[cu]
+                        best_ch = cu
+                out.append(best_ch)
+            return "".join(out)
+
+        gene_cluster_sections: List[str] = []
+        for ck in sorted(cluster_members.keys()):
+            members = cluster_members[ck]
+            if len(members) < 2:
+                continue
+
+            members.sort(key=lambda h: (_first_res_col(records_map[h]), h))
+            cluster_block: List[str] = []
+            for i in range(len(members)):
+                a_hdr = members[i]
+                if a_hdr in split_kicked_headers:
+                    continue
+                for j in range(i + 1, len(members)):
+                    b_hdr = members[j]
+                    if b_hdr in split_kicked_headers:
+                        continue
+                    seq_a = records_map[a_hdr]
+                    seq_b = records_map[b_hdr]
+                    data_cols_a = {c for c, ch in enumerate(seq_a) if ch not in "-."}
+                    data_cols_b = {c for c, ch in enumerate(seq_b) if ch not in "-."}
+                    shared = data_cols_a & data_cols_b
+                    if not shared:
+                        continue
+                    a_first = _first_res_col(seq_a)
+                    a_last = _last_res_col(seq_a)
+                    b_first = _first_res_col(seq_b)
+                    b_last = _last_res_col(seq_b)
+                    overlap_start = max(a_first, b_first)
+                    overlap_end = min(a_last, b_last) + 1
+                    if overlap_end <= overlap_start:
+                        continue
+                    split_k = _calculate_split_point(
+                        seq_a, seq_b, overlap_start, overlap_end, ref_seqs_split,
+                    )
+                    before_a = seq_a
+                    before_b = seq_b
+                    a_drop_cols = set(range(split_k, a_last + 1))
+                    b_drop_cols = set(range(b_first, split_k))
+                    a_dropped = _apply_drop(a_hdr, a_drop_cols)
+                    b_dropped = _apply_drop(b_hdr, b_drop_cols)
+                    _shift_cand_coords(a_hdr, dropped_right=a_dropped, dropped_left=0)
+                    _shift_cand_coords(b_hdr, dropped_right=0, dropped_left=b_dropped)
+                    if a_dropped:
+                        split_trim[_tag(a_hdr)][1] += a_dropped
+                    if b_dropped:
+                        split_trim[_tag(b_hdr)][0] += b_dropped
+
+                    a_after = records_map[a_hdr]
+                    b_after = records_map[b_hdr]
+                    a_remaining = sum(1 for ch in a_after if ch not in "-.")
+                    b_remaining = sum(1 for ch in b_after if ch not in "-.")
+
+                    cluster_block.append(f">{a_hdr} vs {b_hdr}")
+                    cluster_block.append(f">{a_hdr} (before)")
+                    cluster_block.append(before_a)
+                    cluster_block.append(f">{b_hdr} (before)")
+                    cluster_block.append(before_b)
+                    cluster_block.append(f"Split at {split_k}")
+                    cluster_block.append(
+                        f"Trimmed {_tag(a_hdr)} by {a_dropped} AA, "
+                        f"{_tag(b_hdr)} by {b_dropped} AA"
+                    )
+                    cluster_block.append(f">{a_hdr} (after)")
+                    cluster_block.append(a_after)
+                    cluster_block.append(f">{b_hdr} (after)")
+                    cluster_block.append(b_after)
+
+                    if a_remaining < _MIN_AA_AFTER_SPLIT:
+                        split_kicked_headers.add(a_hdr)
+                        cluster_block.append(
+                            f"Kicking {a_hdr} due to < {_MIN_AA_AFTER_SPLIT} AA after split"
+                        )
+                        cluster_block.append("")
+                        break
+                    if b_remaining < _MIN_AA_AFTER_SPLIT:
+                        split_kicked_headers.add(b_hdr)
+                        cluster_block.append(
+                            f"Kicking {b_hdr} due to < {_MIN_AA_AFTER_SPLIT} AA after split"
+                        )
+                        cluster_block.append("")
+                        continue
+                    cluster_block.append("")
+
+            if cluster_block:
+                cluster_data_cols: Set[int] = set()
+                for hdr in members:
+                    s = records_map[hdr]
+                    for c, ch in enumerate(s):
+                        if ch not in "-.":
+                            cluster_data_cols.add(c)
+                if cluster_data_cols:
+                    c_start = min(cluster_data_cols)
+                    c_end = max(cluster_data_cols) + 1
+                else:
+                    c_start, c_end = 0, 0
+                gene_cluster_sections.append(
+                    f">{_gene_tag}_cluster_{ck}_{c_start}:{c_end} "
+                    f"members={len(members)}"
+                )
+                gene_cluster_sections.extend(cluster_block)
+
+        if gene_cluster_sections:
+            aln_len = max((len(s) for s in ref_seqs_split), default=0)
+            if aln_len > 0:
+                split_calc_log.append(f">{_gene_tag}_consensus")
+                split_calc_log.append(_ref_consensus(0, aln_len))
+                split_calc_log.append("")
+            split_calc_log.extend(gene_cluster_sections)
+
+        new_culled: List[Tuple[str, str]] = []
+        for h, s in culled_records:
+            if h in split_kicked_headers:
+                continue
+            new_culled.append((h, records_map.get(h, s)))
+        culled_records = new_culled
+        if split_kicked_headers:
+            surviving_flanks = [ft for ft in surviving_flanks if ft[0] not in split_kicked_headers]
+            surviving_gaps = [gt for gt in surviving_gaps if gt[0] not in split_kicked_headers]
+
     kicked_headers: Set[str] = set()
     kicked_nodes: Set[str] = set()
+    kicked_headers.update(split_kicked_headers)
 
     culled_header_set = {h for h, _ in culled_records}
     for rec in recovered:
@@ -1187,7 +1517,8 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
     return (
         kicked_headers, kicked_nodes, surviving_flanks, surviving_gaps,
-        rejection_log, (t_hmm, t_cull, t_nt), node_occupancy,
+        rejection_log, (t_hmm, t_cull, t_nt), node_occupancy, split_calc_log,
+        {k: (v[0], v[1]) for k, v in split_trim.items() if v[0] or v[1]},
     )
 
 
@@ -1457,6 +1788,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             verbose=args.verbose,
             debug_level=_debug_level,
             log_dir=_log_dir,
+            skip_exon_split=getattr(args, "skip_exon_split", False),
         ))
 
     t_post_start = time()
@@ -1484,6 +1816,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     gap_name_counters: Dict[str, int] = defaultdict(int)
     all_renames: Dict[str, Dict[str, str]] = defaultdict(dict)  # gene -> {old_tag: new_tag}
     all_rejections: List[str] = []
+    all_split_calc_log: List[str] = []
+    all_split_trim: Dict[str, Tuple[int, int]] = {}
     # Cassette groups: {(gene_key, cluster_key): [(final_tag, cassette_type)]}
     # Each group contains all cassette siblings that should become separate isoform rows.
     cassette_groups: Dict[Tuple, List[Tuple[str, str]]] = defaultdict(list)
@@ -1499,10 +1833,16 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     #                     hit_start, hit_end, covered_blosum)
     cassette_pairs_audit: List[Tuple] = []
 
-    for gene_kicked, gene_nodes, surviving_flanks, surviving_gaps, gene_rejections, gene_timings, gene_node_occupancy in results:
+    for gene_kicked, gene_nodes, surviving_flanks, surviving_gaps, gene_rejections, gene_timings, gene_node_occupancy, gene_split_calc_log, gene_split_trim in results:
         kicked_headers.update(gene_kicked)
         all_kicked_nodes.update(gene_nodes)
         all_rejections.extend(gene_rejections)
+        if gene_split_calc_log:
+            all_split_calc_log.extend(gene_split_calc_log)
+            all_split_calc_log.append("")
+        for node_name, (l, r) in gene_split_trim.items():
+            prev_l, prev_r = all_split_trim.get(node_name, (0, 0))
+            all_split_trim[node_name] = (prev_l + l, prev_r + r)
         total_hmm += gene_timings[0]
         total_cull += gene_timings[1]
         total_nt += gene_timings[2]
@@ -1766,6 +2106,65 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             filtered_gff.append(line)
         all_gff_lines = filtered_gff
 
+    # Rewrite DP GFF lines whose aligned residues got trimmed by the
+    # per-cluster split pass. FLANK/GAP GFF is built later in do_folder
+    # from the mutated cand dict and already reflects the trim;
+    # DP lines come from Rust and need a post-hoc start/end shift.
+    if all_split_trim:
+        rewritten: List[str] = []
+        for line in all_gff_lines:
+            if not line or line.startswith("#"):
+                rewritten.append(line)
+                continue
+            parts = line.split("\t")
+            if len(parts) < 9:
+                rewritten.append(line)
+                continue
+            name = None
+            for attr in parts[8].split(";"):
+                a = attr.strip()
+                if a.startswith("Name="):
+                    name = a[5:]
+                    break
+            if not name or not name.startswith("DP_") or name not in all_split_trim:
+                rewritten.append(line)
+                continue
+            left_aa, right_aa = all_split_trim[name]
+            try:
+                s = int(parts[3])
+                e = int(parts[4])
+            except ValueError:
+                rewritten.append(line)
+                continue
+            strand = parts[6]
+            if strand == "-":
+                s += right_aa * 3
+                e -= left_aa * 3
+            else:
+                s += left_aa * 3
+                e -= right_aa * 3
+            if s >= e:
+                rewritten.append(line)
+                continue
+            parts[3] = str(s)
+            parts[4] = str(e)
+            # Refresh aa_len= note if present so downstream validation
+            # doesn't trip on the stale codon count.
+            attrs = parts[8].split(";")
+            new_aa_len = (e - s) // 3
+            for idx, a in enumerate(attrs):
+                a_stripped = a.strip()
+                if "aa_len=" in a_stripped:
+                    prefix, _, rest = a_stripped.partition("aa_len=")
+                    tail_split = rest.split(",", 1)
+                    replacement = f"{prefix}aa_len={new_aa_len}"
+                    if len(tail_split) > 1:
+                        replacement += "," + tail_split[1]
+                    attrs[idx] = replacement
+            parts[8] = ";".join(attrs)
+            rewritten.append("\t".join(parts))
+        all_gff_lines = rewritten
+
     t_kick_end = time()
     print(f"  Post-processing: {t_post_end - t_post_start:.2f}s ({len(jobs)} genes)")
     print(f"    hmm_align:    {total_hmm:.2f}s")
@@ -1970,6 +2369,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         with open(path.join(log_dir, "exonfinder_rejections.log"), "w") as f:
             f.write(f"# ExonFinder rejections: {len(actual_rejections)} candidates rejected\n\n")
             f.write("\n".join(actual_rejections))
+            f.write("\n")
+
+    if all_split_calc_log:
+        with open(path.join(log_dir, "exon_split_calc.log"), "w") as f:
+            f.write("\n".join(all_split_calc_log))
             f.write("\n")
 
     if _debug_level:
