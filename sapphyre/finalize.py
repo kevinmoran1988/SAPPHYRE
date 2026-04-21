@@ -910,7 +910,25 @@ def scrape_taxa(taxas):
     return json.dumps(result)
 
 
-def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_present):
+def _header_is_isoform(header):
+    """Return True if the header's `|clus_N_M` suffix marks it an isoform.
+
+    Consensus-merge emits `|clus_N` for a base cluster and `|clus_N_M`
+    for alt-splice isoforms (cluster N, variant M).  Reconcile preserves
+    this field, so finalize can distinguish isoforms from plain copies
+    here -- otherwise they collide with the rename-time `_K` copy
+    suffix and can't be told apart.
+    """
+    parts = header.split("|")
+    if len(parts) <= 6:
+        return False
+    suffix = parts[6]
+    if not suffix.startswith("clus_"):
+        return False
+    return "_" in suffix[5:]
+
+
+def generate_stats(taxon_to_taxa, counter_dict, base_counter_dict, codon_dict, kick_dict, taxons_present):
     """Generate stats.
 
     Args:
@@ -947,26 +965,23 @@ def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_pr
         return (base_name, float("inf"), subclusters if subclusters else (-1,), column_name)
 
     genes_present = sorted(counter_dict.keys(), key=custom_sort_key)
-    # Genes with no `_N` / `.N` suffix are base (non-isoform) clusters.
-    # Gene count excludes isoforms; Isoform count is additive (base + isoforms).
-    is_isoform = {g: bool(split_gene_subclusters(g)[1]) for g in genes_present}
     this_stats = [
         ["Taxa Id", "Organism name"]
         + list(genes_present)
         + ["Gene Count", "Isoform Count", "Stops", "Kicks"]
     ]
-    taxon_gene_totals = Counter()
     taxon_iso_totals = Counter()
+    taxon_gene_totals = Counter()
     gene_totals = Counter()
 
     for taxon in taxons_present:
         this_line = [taxon_to_taxa.get(taxon, ""), taxon]
         for gene in genes_present:
             val = counter_dict.get(gene, {}).get(taxon, 0)
+            base_val = base_counter_dict.get(gene, {}).get(taxon, 0)
             this_line.append(str(val))
             taxon_iso_totals[taxon] += val
-            if not is_isoform[gene]:
-                taxon_gene_totals[taxon] += val
+            taxon_gene_totals[taxon] += base_val
             gene_totals[gene] += val
         this_stats.append(
             this_line
@@ -982,8 +997,8 @@ def generate_stats(taxon_to_taxa, counter_dict, codon_dict, kick_dict, taxons_pr
         ["", "Total"]
         + [str(gene_totals[gene]) for gene in genes_present]
         + [
-            str(sum(v for g, v in gene_totals.items() if not is_isoform[g])),
-            str(sum(gene_totals.values())),
+            str(sum(taxon_gene_totals.values())),
+            str(sum(taxon_iso_totals.values())),
             str(sum(codon_dict.values())),
             str(sum(kick_dict.values())),
         ]
@@ -1102,19 +1117,33 @@ def process_folder(args, input_path):
     if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
         id_generation = defaultdict(dict)
         id_counter = defaultdict(int)
+        # (taxa_id, cluster_base) -> copy number, so isoforms of the same
+        # base cluster share a copy id instead of each claiming a new one.
+        _copy_for_cluster: dict = {}
         for aa_file in aa_folder.glob("*.fa*"):
             gene = gene_name_from_fasta_filename(aa_file.name)
             for header, _ in parse_fasta(str(aa_file)):
                 _parts = header.split("|")
                 id = _parts[2]
-                node = _parts[3]
 
-                has_isoform = "_Isoform" in node
-                isoform_id = node.split("_Isoform")[1] if has_isoform else None
+                # Cluster suffix at parts[6]: "clus_N" for a base, "clus_N_M"
+                # for alt-splice isoforms.  Consensus-merge emits it for
+                # genome/multi mode and reconcile preserves it.
+                cluster_suffix = _parts[6] if len(_parts) > 6 else ""
+                cluster_base = ""
+                isoform_id = None
+                if cluster_suffix.startswith("clus_"):
+                    body = cluster_suffix[5:]
+                    if "_" in body:
+                        cluster_base, isoform_id = body.split("_", 1)
+                    else:
+                        cluster_base = body
 
-                if not has_isoform or "_Isoform1" in node:
+                copy_key = (id, gene, cluster_base)
+                if copy_key not in _copy_for_cluster:
                     id_counter[id] += 1
-                id_generation[gene][header] = id_counter[id], isoform_id
+                    _copy_for_cluster[copy_key] = id_counter[id]
+                id_generation[gene][header] = _copy_for_cluster[copy_key], isoform_id
 
     arguments = []
     for aa_file in aa_folder.glob("*.fa*"):
@@ -1234,6 +1263,7 @@ def process_folder(args, input_path):
 
     taxaculls = Counter()
     gene_recovered = defaultdict(dict)
+    gene_recovered_base = defaultdict(dict)  # non-isoform counts only
     gene_cluster_with_codons = Counter()
     taxons_present = set()
 
@@ -1290,10 +1320,11 @@ def process_folder(args, input_path):
             taxon = renamed_to_original.get(taxon, taxon)
             taxons_present.add(taxon)
 
-            if taxon not in gene_recovered[gene]:
-                gene_recovered[gene][taxon] = 0
-
-            gene_recovered[gene][taxon] += 1
+            gene_recovered[gene][taxon] = gene_recovered[gene].get(taxon, 0) + 1
+            if not _header_is_isoform(header):
+                gene_recovered_base[gene][taxon] = (
+                    gene_recovered_base[gene].get(taxon, 0) + 1
+                )
             if "*" in seq:
                 gene_cluster_with_codons[taxon] += 1
 
@@ -1466,6 +1497,7 @@ def process_folder(args, input_path):
         ors_stats = generate_stats(
             names_taxon_to_taxa,
             gene_recovered,
+            gene_recovered_base,
             gene_cluster_with_codons,
             taxaculls,
             taxons_present,
