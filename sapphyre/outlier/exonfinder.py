@@ -252,11 +252,14 @@ def _check_monotonicity(
     cand_genomic_start: int, cand_msa_min: int, cand_msa_max: int,
     cand_strand: str, cand_scaffold: str,
     accepted_meta: list,
+    cassette_overlap_frac: float = 0.5,
 ) -> Optional[str]:
-    """Check monotonicity of candidate against accepted siblings.
+    """MSA-start order must agree with genomic reading order.
 
-    Returns the tag of the violating accepted candidate, or None if OK.
+    Pairs with MSA overlap >= cassette_overlap_frac of the shorter
+    range are tolerated (cassette check handles them).
     """
+    cand_span = max(1, cand_msa_max - cand_msa_min + 1)
     for acc_data_cols, _acc_gap_res, acc_cand in accepted_meta:
         if acc_cand.get("scaffold") != cand_scaffold:
             continue
@@ -265,16 +268,24 @@ def _check_monotonicity(
         acc_genomic_start = acc_cand.get("hit_start", 0)
         acc_msa_min = min(acc_data_cols) if acc_data_cols else 0
         acc_msa_max = max(acc_data_cols) if acc_data_cols else 0
+        acc_span = max(1, acc_msa_max - acc_msa_min + 1)
+
+        overlap_min = max(cand_msa_min, acc_msa_min)
+        overlap_max = min(cand_msa_max, acc_msa_max)
+        overlap_len = max(0, overlap_max - overlap_min + 1) if overlap_max >= overlap_min else 0
+        shorter_span = min(cand_span, acc_span)
+        if shorter_span > 0 and overlap_len / shorter_span >= cassette_overlap_frac:
+            continue
 
         if cand_strand == "+":
-            if cand_genomic_start > acc_genomic_start and cand_msa_max < acc_msa_min:
+            if cand_genomic_start > acc_genomic_start and cand_msa_min < acc_msa_min:
                 return acc_cand.get("_dedup_tag", "?")
-            if cand_genomic_start < acc_genomic_start and cand_msa_min > acc_msa_max:
+            if cand_genomic_start < acc_genomic_start and cand_msa_min > acc_msa_min:
                 return acc_cand.get("_dedup_tag", "?")
         else:
-            if cand_genomic_start > acc_genomic_start and cand_msa_min > acc_msa_max:
+            if cand_genomic_start > acc_genomic_start and cand_msa_min > acc_msa_min:
                 return acc_cand.get("_dedup_tag", "?")
-            if cand_genomic_start < acc_genomic_start and cand_msa_max < acc_msa_min:
+            if cand_genomic_start < acc_genomic_start and cand_msa_min < acc_msa_min:
                 return acc_cand.get("_dedup_tag", "?")
     return None
 
@@ -1247,14 +1258,16 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                         f"gap_residues={gap_residues} region={region}"
                     )
 
-                # Monotonicity check against accepted siblings
+                # MXE-scan candidates are exempt: already validated by
+                # length/similarity gates above.
                 cand_strand = cand_info.get("strand", "+")
                 cand_scaffold = cand_info.get("scaffold", "")
                 cand_genomic_start = cand_info.get("hit_start", 0)
                 cand_genomic_end = cand_info.get("hit_end", 0)
                 cand_msa_min = min(data_cols) if data_cols else 0
                 cand_msa_max = max(data_cols) if data_cols else 0
-                violator = _check_monotonicity(
+                is_mxe_scan_cand = bool(cand_info.get("mxe_slot_node", ""))
+                violator = None if is_mxe_scan_cand else _check_monotonicity(
                     cand_genomic_start, cand_msa_min, cand_msa_max,
                     cand_strand, cand_scaffold, accepted_meta,
                 )
@@ -2088,13 +2101,13 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 f"\t.\t{cand['strand']}\t.\t{attrs}"
             )
 
-            # Cassette-tagged flanks go into cassette_groups for separate
-            # isoform row handling.
+            # Cassette-tagged flanks go into cassette_groups.
             cassette_type = cand.get("_cassette_type")
             if cassette_type:
                 cluster = cand.get("cluster_key", "?")
                 cassette_groups[(gene_key, cluster)].append(
-                    (final_tag, cassette_type, node_name, None)
+                    (final_tag, cassette_type, node_name, None,
+                     cand["strand"], cand["hit_start"], is_leading, None)
                 )
                 # Audit entry so we can later verify the claimed partner
                 # also survived to this point.
@@ -2188,8 +2201,10 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     (final_tag, mxe_slot, cluster)
                 )
             elif cassette_type:
+                gap_data_cols = cand.get("_data_cols", frozenset())
                 cassette_groups[(gene_key, cluster)].append(
-                    (final_tag, cassette_type, node_a_name, node_b_name)
+                    (final_tag, cassette_type, node_a_name, node_b_name,
+                     cand["strand"], cand["hit_start"], None, gap_data_cols)
                 )
                 cassette_pairs_audit.append((
                     gene_key, final_tag, "GAP", cassette_type,
@@ -2585,9 +2600,52 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 f.write("=== CASSETTE GROUPS ===\n\n")
                 for (gene_key, cluster_key), members in sorted(cassette_groups.items()):
                     f.write(f"gene={gene_key} cluster={cluster_key}\n")
-                    for final_tag, ctype, after_node, before_node in members:
-                        f.write(f"  {final_tag} type={ctype} after={after_node} before={before_node}\n")
+                    for entry in members:
+                        final_tag, ctype, after_node, before_node = entry[:4]
+                        strand = entry[4] if len(entry) > 4 else "?"
+                        hit_start = entry[5] if len(entry) > 5 else "?"
+                        f.write(
+                            f"  {final_tag} type={ctype} "
+                            f"after={after_node} before={before_node} "
+                            f"strand={strand} hit_start={hit_start}\n"
+                        )
                     f.write("\n")
+
+    # Partition each cassette group: promote the genomic-first member
+    # into flank_insertions/gap_insertions; keep the rest as alternatives.
+    cassette_rep_tags: Dict[Tuple[str, str], str] = {}
+    for group_key, members in list(cassette_groups.items()):
+        if len(members) < 2:
+            continue
+        is_minus = any(
+            (entry[4] if len(entry) > 4 else "+") == "-"
+            for entry in members
+        )
+        sorted_members = sorted(
+            members,
+            key=lambda e: e[5] if len(e) > 5 and e[5] is not None else 0,
+            reverse=is_minus,
+        )
+        rep = sorted_members[0]
+        rep_final_tag = rep[0]
+        rep_after = rep[2]
+        rep_before = rep[3]
+        rep_is_leading = rep[6] if len(rep) > 6 else None
+        rep_data_cols = rep[7] if len(rep) > 7 else None
+
+        gene_key, cluster_key = group_key
+        if rep_is_leading is not None:
+            flank_insertions[gene_key].append(
+                (rep_final_tag, rep_after, rep_is_leading)
+            )
+        else:
+            gap_insertions[gene_key].append(
+                (rep_final_tag, rep_after, rep_before, cluster_key,
+                 rep_data_cols if rep_data_cols is not None else frozenset())
+            )
+
+        cassette_rep_tags[group_key] = rep_final_tag
+        cassette_groups[group_key] = sorted_members[1:]
 
     # Rebuild cluster CSV
     t_csv_start = time()
@@ -2951,60 +3009,40 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 if not node_tokens:
                     continue
 
-                # Check if this cluster has cassette groups from exonfinder.
-                # If so, emit separate isoform rows for each cassette variant.
+                # Resolve row (rep is already in node_tokens via m_ins).
+                fields[6] = "; ".join(node_tokens)
+                fields[2] = str(len(node_tokens))
+                fp.write(",".join(fields) + "\n")
+
+                # One new isoform row per cassette alternative, base-only.
                 gene_stripped = gene_file.removesuffix(".gz")
                 base_c_key = c_key.rsplit("_", 1)[0] if "_" in c_key else c_key
-                cg = cassette_groups.get((gene_stripped + ".aa.fa", base_c_key))
-                if not cg:
-                    cg = cassette_groups.get((gene_stripped, base_c_key))
+                if "_" not in c_key:
+                    group_key = (gene_stripped + ".aa.fa", base_c_key)
+                    cg = cassette_groups.get(group_key)
+                    rep_tag = cassette_rep_tags.get(group_key)
+                    if not cg:
+                        group_key = (gene_stripped, base_c_key)
+                        cg = cassette_groups.get(group_key)
+                        rep_tag = cassette_rep_tags.get(group_key)
 
-                if cg and len(cg) >= 2:
-                    # Build base node list without cassette members
-                    cassette_tags = {entry[0] for entry in cg}
-                    base_tokens = [t for t in node_tokens if t not in cassette_tags]
-
-                    # Determine the highest existing isoform suffix for this cluster
-                    iso_counter = 0
-                    if "_" in c_key:
-                        try:
-                            iso_counter = int(c_key.rsplit("_", 1)[1]) + 1
-                        except ValueError:
-                            iso_counter = 1
-
-                    cassette_type = cg[0][1]  # all members share the same type
-                    for ci, (ctag, ctype, after_node, before_node) in enumerate(cg):
-                        iso_tokens = list(base_tokens)
-                        # Insert this cassette variant at the right position
-                        inserted = False
-                        if after_node:
-                            for ni, token in enumerate(iso_tokens):
-                                if _node_matches(token, after_node):
-                                    iso_tokens.insert(ni + 1, ctag)
-                                    inserted = True
-                                    break
-                        if not inserted:
-                            iso_tokens.append(ctag)
-
-                        if iso_counter == 0 and ci == 0:
-                            iso_key = base_c_key
-                        else:
-                            iso_key = f"{base_c_key}_{iso_counter}"
-                        iso_counter += 1
-
-                        out_fields = list(fields)
-                        out_fields[1] = iso_key
-                        out_fields[6] = "; ".join(iso_tokens)
-                        out_fields[2] = str(len(iso_tokens))
-                        # Ensure isoform_type column exists
-                        while len(out_fields) < 9:
-                            out_fields.append("")
-                        out_fields[8] = cassette_type
-                        fp.write(",".join(out_fields) + "\n")
-                else:
-                    fields[6] = "; ".join(node_tokens)
-                    fields[2] = str(len(node_tokens))
-                    fp.write(",".join(fields) + "\n")
+                    if cg and rep_tag is not None and rep_tag in node_tokens:
+                        counter_key = (gene_file, base_c_key)
+                        cassette_type = cg[0][1]
+                        for entry in cg:
+                            alt_tag = entry[0]
+                            alt_tokens = [alt_tag if t == rep_tag else t
+                                          for t in node_tokens]
+                            idx = mxe_iso_counters.get(counter_key, 1)
+                            mxe_iso_counters[counter_key] = idx + 1
+                            out_fields = list(fields)
+                            out_fields[1] = f"{base_c_key}_{idx}"
+                            out_fields[6] = "; ".join(alt_tokens)
+                            out_fields[2] = str(len(alt_tokens))
+                            while len(out_fields) < 9:
+                                out_fields.append("")
+                            out_fields[8] = cassette_type
+                            fp.write(",".join(out_fields) + "\n")
 
                 # MXE scan replacement rows: each GAP gets exactly one
                 # isoform row where it replaces the base cluster's
