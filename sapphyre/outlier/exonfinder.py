@@ -147,6 +147,107 @@ def _compute_ref_data_cols(
     return cols
 
 
+def _parse_resolve_clusters(path_str: str) -> Dict[str, Dict[str, List[str]]]:
+    """Parse resolve_clusters.csv -> {gene: {cluster_key: [node_tokens]}}.
+
+    Node tokens preserve their exact form from the CSV (e.g. "16860&&16861",
+    "16861_1"). Missing or unreadable files yield an empty dict.
+    """
+    result: Dict[str, Dict[str, List[str]]] = {}
+    try:
+        with open(path_str, "r") as f:
+            header = f.readline()
+            if not header:
+                return result
+            for line in f:
+                line = line.rstrip("\n")
+                if not line:
+                    continue
+                # CSV with commas; nodes_in_cluster is a single field with
+                # "; " as the internal separator.
+                parts = line.split(",")
+                if len(parts) < 7:
+                    continue
+                gene = parts[0]
+                cluster_key = parts[1]
+                nodes_field = parts[6]
+                tokens = [t.strip() for t in nodes_field.split(";") if t.strip()]
+                result.setdefault(gene, {})[cluster_key] = tokens
+    except (OSError, ValueError):
+        pass
+    return result
+
+
+def _collect_mxe_slot_siblings(
+    gene: str,
+    candidate_cluster_key: str,
+    left_flank: str,
+    right_flank: str,
+    mxe_slot_node: str,
+    clusters: Dict[str, Dict[str, List[str]]],
+) -> Set[str]:
+    """Return the set of sibling tokens occupying this MXE slot.
+
+    A slot is defined by its two constitutive flanks. For each cluster
+    belonging to the same MXE family (same base_key), we grab whatever
+    tokens sit between `left_flank` and `right_flank` in that cluster's
+    token list. The candidate's own `mxe_slot_node` is excluded so only
+    genuine comparators remain.
+    """
+    gene_clusters = clusters.get(gene, {})
+    if not gene_clusters:
+        return set()
+
+    base_key = candidate_cluster_key.rsplit("_", 1)[0]
+
+    siblings: Set[str] = set()
+    for ck, tokens in gene_clusters.items():
+        other_base = ck.rsplit("_", 1)[0]
+        if other_base != base_key:
+            continue
+        try:
+            lp = tokens.index(left_flank)
+            rp = tokens.index(right_flank)
+        except ValueError:
+            continue
+        lo, hi = (lp, rp) if lp < rp else (rp, lp)
+        for t in tokens[lo + 1:hi]:
+            if t != mxe_slot_node:
+                siblings.add(t)
+    return siblings
+
+
+def _blosum_identity(seq_a: str, seq_b: str) -> float:
+    """BLOSUM62-weighted percent similarity between two AA strings.
+
+    Positions where either string has a gap or non-standard residue are
+    skipped. Numerator counts columns where BLOSUM62(a, b) > 0, denominator
+    counts scored columns. Returns 0.0 if nothing is scorable.
+    """
+    if not seq_a or not seq_b:
+        return 0.0
+    n = min(len(seq_a), len(seq_b))
+    scored = 0
+    matched = 0
+    for i in range(n):
+        a = seq_a[i]
+        b = seq_b[i]
+        if a in "-." or b in "-.":
+            continue
+        row = _BLOSUM62.get(a)
+        if row is None:
+            continue
+        score = row.get(b)
+        if score is None:
+            continue
+        scored += 1
+        if score > 0:
+            matched += 1
+    if scored == 0:
+        return 0.0
+    return matched / scored
+
+
 def _check_monotonicity(
     cand_genomic_start: int, cand_msa_min: int, cand_msa_max: int,
     cand_strand: str, cand_scaffold: str,
@@ -447,12 +548,14 @@ class GeneJob(NamedTuple):
 # Module-level globals set by init_pool_worker for multiprocessing Pool
 pool_gff_nodes: Dict[str, Tuple[str, int, int, str]] = {}
 pool_tmpdir: str = ""
+pool_clusters: Dict[str, Dict[str, List[str]]] = {}
 
 
-def init_pool_worker(gff_nodes, tmpdir):
-    global pool_gff_nodes, pool_tmpdir
+def init_pool_worker(gff_nodes, tmpdir, clusters=None):
+    global pool_gff_nodes, pool_tmpdir, pool_clusters
     pool_gff_nodes = gff_nodes
     pool_tmpdir = tmpdir
+    pool_clusters = clusters if clusters is not None else {}
 
 
 def genomic_sort_key(record, gff_nodes):
@@ -492,6 +595,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
     """
     gff_nodes = pool_gff_nodes
     tmpdir = pool_tmpdir
+    clusters_by_gene = pool_clusters
 
     aa_file = job.aa_file
     nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
@@ -1016,6 +1120,78 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                         f"cluster={cluster}, region={region})"
                     )
                     continue
+
+                # MXE tandem-scan validation: a candidate emitted from the
+                # MXE tandem scan claims to be a new member of an existing
+                # cassette family. Validate that claim against the siblings
+                # already in that slot. A real tandem variant matches its
+                # siblings in length (cassettes of the same MXE family are
+                # near-identical length) and similarity (they descend from
+                # the same ancestral duplication).
+                mxe_slot = cand_info.get("mxe_slot_node", "")
+                if mxe_slot:
+                    cand_cluster_key = cand_info.get("cluster_key", "?")
+                    sibling_tokens = _collect_mxe_slot_siblings(
+                        gene=aa_file.removesuffix(".gz"),
+                        candidate_cluster_key=cand_cluster_key,
+                        left_flank=cand_info.get("node_a_name", ""),
+                        right_flank=cand_info.get("node_b_name", ""),
+                        mxe_slot_node=mxe_slot,
+                        clusters=clusters_by_gene,
+                    )
+                    # Pull each sibling's MSA row and slice to the slot window.
+                    sibling_slices: List[Tuple[str, str]] = []
+                    for sib in sibling_tokens:
+                        sib_row = gap_node_to_seq.get(sib)
+                        if sib_row is None:
+                            continue
+                        sib_slice = sib_row[win_start:win_end]
+                        if any(c not in "-." for c in sib_slice):
+                            sibling_slices.append((sib, sib_slice))
+
+                    if sibling_slices:
+                        cand_slice = seq[win_start:win_end]
+                        cand_len = sum(1 for c in cand_slice if c not in "-.")
+                        sib_lens = [
+                            sum(1 for c in s if c not in "-.")
+                            for _, s in sibling_slices
+                        ]
+                        min_len = min(sib_lens)
+                        max_len = max(sib_lens)
+                        # Length gate: within +/- 20% of the sibling range.
+                        if cand_len < min_len * 0.8 or cand_len > max_len * 1.2:
+                            all_rejected_reasons.append(
+                                f"REJECTED {tag}: mxe_slot={mxe_slot} "
+                                f"length_fail cand_len={cand_len} "
+                                f"sibling_range=[{min_len},{max_len}] "
+                                f"siblings={sorted(s for s, _ in sibling_slices)} "
+                                f"cluster={cluster}, region={region}"
+                            )
+                            continue
+                        # Similarity gate: BLOSUM62 identity against best sibling.
+                        sim_scores = [
+                            (sib, _blosum_identity(cand_slice, sib_slice))
+                            for sib, sib_slice in sibling_slices
+                        ]
+                        best_sib, best_sim = max(sim_scores, key=lambda x: x[1])
+                        if best_sim < 0.25:
+                            sim_report = ", ".join(
+                                f"{s}={v:.1%}" for s, v in sim_scores
+                            )
+                            all_rejected_reasons.append(
+                                f"REJECTED {tag}: mxe_slot={mxe_slot} "
+                                f"similarity_fail best_sim={best_sim:.1%} < 25% "
+                                f"against={best_sib} all_sims=[{sim_report}] "
+                                f"cluster={cluster}, region={region}"
+                            )
+                            continue
+                        if job.debug_level:
+                            rejection_log.append(
+                                f"DEBUG_MXE_SIB {tag}: slot={mxe_slot} "
+                                f"cand_len={cand_len} "
+                                f"sibling_range=[{min_len},{max_len}] "
+                                f"best_sim={best_sim:.1%} against={best_sib}"
+                            )
 
                 # This gap entry passed.  Keep the best-scoring one by full_blosum
                 # (used for dedup ranking where overlapping candidates compete).
@@ -1792,15 +1968,18 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         ))
 
     t_post_start = time()
+    # Parse resolve_clusters.csv once so workers can validate MXE tandem-scan
+    # candidates against their slot's sibling cassettes.
+    clusters_by_gene = _parse_resolve_clusters(cluster_csv_path)
     if args.processes <= 1:
-        init_pool_worker(gff_nodes, tmpdir)
+        init_pool_worker(gff_nodes, tmpdir, clusters_by_gene)
         results = [post_process_gene(job) for job in jobs]
     else:
         chunksize = max(1, len(jobs) // (args.processes * 4))
         with Pool(
             args.processes,
             initializer=init_pool_worker,
-            initargs=(gff_nodes, tmpdir),
+            initargs=(gff_nodes, tmpdir, clusters_by_gene),
         ) as pool:
             results = pool.map(post_process_gene, jobs, chunksize=chunksize)
     t_post_end = time()
