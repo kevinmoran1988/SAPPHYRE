@@ -29,7 +29,7 @@ from ..utils.common import to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
-from ..utils.split_calc import build_ref_columns, calculate_split
+from ..utils.split_calc import build_ref_columns, calculate_split, is_cassette_pair
 
 # ---- Debug logging for genome_resolve ----
 _log_file = None
@@ -141,52 +141,20 @@ def count_trimmed_codons(raw_seq, final_seq):
 
 
 def _is_cassette_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
-    """Return True if two nodes are cassette exons (alt-splice variants).
-
-    Cassette exons occupy the same MSA footprint (high reciprocal overlap
-    in aligned data columns) but sit at distinct genomic positions on the
-    same parent contig, separated by at least one intron length.
-
-    Both nodes must have comparable data content (within min_size_ratio of
-    each other). A tiny fragment overlapping a much larger node is not a
-    legitimate isoform -- it will have been skipped as a speedbump during
-    clustering.
-    """
+    """Thin wrapper around the shared ``is_cassette_pair`` util."""
     name_a = node_a.header.split("|")[3]
     name_b = node_b.header.split("|")[3]
     gff_a = node_to_gff_data.get(name_a)
     gff_b = node_to_gff_data.get(name_b)
     if gff_a is None or gff_b is None:
         return False
-
     parent_a, gpos_a, _strand_a = gff_a
     parent_b, gpos_b, _strand_b = gff_b
-
-    if parent_a != parent_b:
-        return False
-    if abs(gpos_a - gpos_b) < _MIN_INTRON_BP:
-        return False
-
-    coords_a = {
-        i for i, c in enumerate(node_a.sequence[node_a.start:node_a.end], node_a.start)
-        if c != "-"
-    }
-    coords_b = {
-        i for i, c in enumerate(node_b.sequence[node_b.start:node_b.end], node_b.start)
-        if c != "-"
-    }
-
-    if not coords_a or not coords_b:
-        return False
-
-    # Nodes must be comparable in size to be real cassette exons
-    smaller = min(len(coords_a), len(coords_b))
-    larger = max(len(coords_a), len(coords_b))
-    if smaller / larger < min_size_ratio:
-        return False
-
-    overlap = len(coords_a & coords_b)
-    return (overlap / smaller) >= _MIN_CASSETTE_OVERLAP
+    return is_cassette_pair(
+        node_a.sequence, node_b.sequence,
+        parent_a, gpos_a, parent_b, gpos_b,
+        min_size_ratio=min_size_ratio,
+    )
 
 
 def log_resolved_consensus(

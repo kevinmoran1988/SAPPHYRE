@@ -24,7 +24,12 @@ from ..utils.codon_map_nt import align_nt as codon_map_align_nt
 from ..utils.common import is_genome_by_flag
 from ..utils.core import get_temp_dir, printv
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.split_calc import build_ref_columns, calculate_split
+from ..utils.split_calc import (
+    build_ref_columns,
+    calculate_split,
+    detect_cassette_groups,
+    is_cassette_pair,
+)
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from . import pseudogene_detect
 
@@ -591,7 +596,7 @@ def run_final_split(
     cluster_by_header: Dict[str, str],
     orig_aa_len_by_header: Dict[str, int],
     nt_cull_map: Dict[str, Set[int]],
-    cassette_groups_for_gene: Dict[str, List[Tuple]],
+    gff_nodes: Dict[str, Tuple[str, int, int, str]],
     skip_exon_split: bool,
 ) -> Tuple[
     List[Tuple[str, str]],
@@ -599,11 +604,14 @@ def run_final_split(
     Dict[str, Tuple[int, int]],
     List[str],
 ]:
-    """Final per-cluster split pass, mirroring genome_resolve:
-    resolve-style pairwise splits against the ref consensus, plus
-    cassette-group handling (rep splits normally against non-sibling
-    neighbours, then the rep's post-split window is propagated to all
-    non-rep siblings).
+    """Final per-cluster split pass, mirroring genome_resolve.
+
+    Cassette detection is geometric (same gates as genome_resolve's
+    _is_cassette_pair, via the shared split_calc.detect_cassette_groups):
+    pairwise test of same-parent-scaffold, >= one intron apart, size
+    ratio, reciprocal data-column overlap.  Sibling groups are built
+    via union-find; the genomic-first member is the rep.  Non-reps sit
+    out the pairwise split and get rep-window propagation after it.
 
     Inputs are keyed by final (post-rename) headers.
 
@@ -632,50 +640,34 @@ def run_final_split(
         if hdr in records_map:
             cluster_members[ck].append(hdr)
 
-    # Build {cluster_key: [[rep_hdr, sib_hdr, ...], ...]} by resolving
-    # each cassette group's final tags back to headers.  Rep is the
-    # genomic-first member (reverse on minus strand), same rule as the
-    # do_folder cassette-rep selection.
-    tag_to_header: Dict[str, str] = {}
-    for hdr in records_map:
-        if hdr.endswith("."):
-            continue
-        tag_to_header[_tag_from_header(hdr)] = hdr
+    # Header -> (parent_scaffold, genomic_start, strand).  gff_nodes
+    # stores (scaffold, start, end, strand); strand and start are the
+    # fields needed by the cassette-pair gates (same semantics as
+    # resolve's node_to_gff_data).
+    def _header_to_gff(hdr: str) -> Optional[Tuple[str, int, str]]:
+        tag = _tag_from_header(hdr)
+        entry = gff_nodes.get(tag)
+        if entry is None:
+            return None
+        scaffold, start, _end, strand = entry
+        return scaffold, start, strand
 
-    groups_by_cluster: Dict[str, List[List[str]]] = defaultdict(list)
-    for ck, entries in cassette_groups_for_gene.items():
-        if len(entries) < 2:
-            continue
-        is_minus = any(
-            (e[4] if len(e) > 4 else "+") == "-"
-            for e in entries
-        )
-        sorted_entries = sorted(
-            entries,
-            key=lambda e: e[5] if len(e) > 5 and e[5] is not None else 0,
-            reverse=is_minus,
-        )
-        group_hdrs: List[str] = []
-        for e in sorted_entries:
-            hdr = tag_to_header.get(e[0])
-            if hdr is not None:
-                group_hdrs.append(hdr)
-        if len(group_hdrs) >= 2:
-            groups_by_cluster[ck].append(group_hdrs)
+    gene_cluster_sections: List[str] = []
+    for ck in sorted(cluster_members.keys()):
+        cluster_all = cluster_members[ck]
 
-    # All non-rep cassette siblings are excluded from the pairwise
-    # split loop; they are handled afterwards via rep-window
-    # propagation.  Mirrors genome_resolve._cassette_non_reps.
-    cassette_non_reps: Set[str] = set()
-    for groups in groups_by_cluster.values():
+        # Geometric cassette detection: same gates as resolve's
+        # _is_cassette_pair (now in shared util), union-find grouped.
+        groups = detect_cassette_groups(
+            cluster_all, records_map, _header_to_gff,
+        )
+        cassette_non_reps: Set[str] = set()
         for group in groups:
             for sib in group[1:]:
                 cassette_non_reps.add(sib)
 
-    gene_cluster_sections: List[str] = []
-    for ck in sorted(cluster_members.keys()):
-        members = [m for m in cluster_members[ck] if m not in cassette_non_reps]
-        if len(members) < 2 and ck not in groups_by_cluster:
+        members = [m for m in cluster_all if m not in cassette_non_reps]
+        if len(members) < 2 and not groups:
             continue
 
         members.sort(key=lambda h: (_first_res_col(records_map[h]), h))
@@ -703,6 +695,25 @@ def run_final_split(
                 overlap_end = min(a_last, b_last) + 1
                 if overlap_end <= overlap_start:
                     continue
+
+                # Belt-and-suspenders: runtime cassette-pair skip, same
+                # as resolve's split loop.  A pair can pass the gates
+                # here even if it wasn't union-grouped (e.g. because
+                # the rep got trimmed by an earlier pair, shifting its
+                # data cols below the overlap floor).
+                gff_a = _header_to_gff(a_hdr)
+                gff_b = _header_to_gff(b_hdr)
+                if gff_a is not None and gff_b is not None:
+                    if is_cassette_pair(
+                        seq_a, seq_b,
+                        gff_a[0], gff_a[1],
+                        gff_b[0], gff_b[1],
+                    ):
+                        cluster_block.append(
+                            f"# cassette_pair SKIP: {_tag_from_header(a_hdr)} "
+                            f"vs {_tag_from_header(b_hdr)}"
+                        )
+                        continue
 
                 kmer_a = seq_a[overlap_start:overlap_end]
                 kmer_b = seq_b[overlap_start:overlap_end]
@@ -767,7 +778,7 @@ def run_final_split(
         # to its non-rep siblings.  Mirrors genome_resolve cassette
         # trim propagation -- rep getting kicked means siblings get
         # trimmed against an empty window and also get kicked.
-        for group in groups_by_cluster.get(ck, []):
+        for group in groups:
             rep_hdr = group[0]
             siblings = group[1:]
             if rep_hdr not in records_map:
@@ -845,7 +856,7 @@ def run_final_split(
 
         if cluster_block:
             cluster_data_cols: Set[int] = set()
-            for hdr in cluster_members[ck]:
+            for hdr in cluster_all:
                 s = records_map[hdr]
                 for c, ch in enumerate(s):
                     if ch not in "-.":
@@ -857,7 +868,7 @@ def run_final_split(
                 c_start, c_end = 0, 0
             gene_cluster_sections.append(
                 f">{gene_tag}_cluster_{ck}_{c_start}:{c_end} "
-                f"members={len(cluster_members[ck])}"
+                f"members={len(cluster_all)}"
             )
             gene_cluster_sections.extend(cluster_block)
 
@@ -2333,14 +2344,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             _rename_header(h): v for h, v in payload.cull_nt_seqs.items()
         }
 
-        # Assemble {cluster_key: [cassette_entry, ...]} for this gene
-        # from the global cassette_groups dict.
-        cassette_for_gene: Dict[str, List[Tuple]] = defaultdict(list)
-        for (g_key, cluster_key), entries in cassette_groups.items():
-            if g_key != gene_key:
-                continue
-            cassette_for_gene[cluster_key].extend(entries)
-
         (
             post_split_records,
             split_kicked_headers,
@@ -2352,7 +2355,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             cluster_by_header=renamed_cluster_by_header,
             orig_aa_len_by_header=renamed_orig_aa_len,
             nt_cull_map=renamed_nt_cull_map,
-            cassette_groups_for_gene=cassette_for_gene,
+            gff_nodes=gff_nodes,
             skip_exon_split=payload.skip_exon_split,
         )
 
