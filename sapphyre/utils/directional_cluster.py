@@ -191,7 +191,9 @@ def _is_cassette_of_any(rec, cluster_members, median_ref_length=None,
             # content below cand_min.
             ov = len(rec.seq_data_coords & member.seq_data_coords)
             ov_over_cand = (ov / len_r) if len_r > 0 else 0.0
-            if len_r > 0 and ov_over_cand >= _MIN_CASSETTE_OVERLAP:
+            ov_over_member = (ov / len_m) if len_m > 0 else 0.0
+            if len_r > 0 and (ov_over_cand >= _MIN_CASSETTE_OVERLAP
+                              or ov_over_member >= _MIN_CASSETTE_OVERLAP):
                 # Partner must also be sub-gene sized.
                 if median_ref_length is not None and len_m >= median_ref_length * 0.40:
                     _dbg("    _ioca(%s) vs %s: containment, but member "
@@ -211,22 +213,23 @@ def _is_cassette_of_any(rec, cluster_members, median_ref_length=None,
                         "cluster" if has_upstream_in_cluster else "ref"
                     )
                     _dbg("  _is_cassette_of_any(%s): CONTAINMENT match with "
-                         "%s (ov/cand=%.3f, size_ratio=%.3f, upstream=%s) "
-                         "-> True",
-                         node_name, m_name, ov_over_cand, size_ratio,
-                         upstream_src)
+                         "%s (ov/cand=%.3f, ov/member=%.3f, "
+                         "size_ratio=%.3f, upstream=%s) -> True",
+                         node_name, m_name, ov_over_cand,
+                         ov_over_member, size_ratio, upstream_src)
                     return True
                 else:
                     _dbg("    _ioca(%s) vs %s: containment upstream gate "
-                         "fail (ov/cand=%.3f, size_ratio=%.3f, cand_min=%d) "
-                         "-> skip",
-                         node_name, m_name, ov_over_cand, size_ratio,
-                         cand_min)
+                         "fail (ov/cand=%.3f, ov/member=%.3f, "
+                         "size_ratio=%.3f, cand_min=%d) -> skip",
+                         node_name, m_name, ov_over_cand,
+                         ov_over_member, size_ratio, cand_min)
             else:
                 _dbg("    _ioca(%s) vs %s: containment ov below threshold "
-                     "(size_ratio=%.3f, ov/cand=%.3f < %.3f) -> skip",
+                     "(size_ratio=%.3f, ov/cand=%.3f, ov/member=%.3f "
+                     "< %.3f) -> skip",
                      node_name, m_name, size_ratio, ov_over_cand,
-                     _MIN_CASSETTE_OVERLAP)
+                     ov_over_member, _MIN_CASSETTE_OVERLAP)
             continue
         # The partner must also be sub-gene sized.
         if median_ref_length is not None and len_m >= median_ref_length * 0.40:
