@@ -18,12 +18,13 @@ from pathlib import Path
 from shutil import copy, rmtree
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
-from sapphyre_tools import exon_dp, hmm_align, cull_columns, apply_gff_culls, is_low_complexity_nt
+from sapphyre_tools import exon_dp, hmm_align, cull_columns, apply_gff_culls, is_low_complexity_nt, is_same_kmer
 
 from ..utils.codon_map_nt import align_nt as codon_map_align_nt
 from ..utils.common import is_genome_by_flag
 from ..utils.core import get_temp_dir, printv
 from ..utils.parsers import parse_fasta, write_fasta
+from ..utils.split_calc import build_ref_columns, calculate_split
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from . import pseudogene_detect
 
@@ -481,62 +482,25 @@ def _build_survivor_tuple(
 _MIN_AA_AFTER_SPLIT = 15
 
 
-def _calculate_split_point(
-    seq_a: str,
-    seq_b: str,
-    overlap_start: int,
-    overlap_end: int,
-    ref_seqs: List[str],
-) -> int:
-    """Find the optimal MSA split column in [overlap_start, overlap_end].
-
-    Mirrors genome_resolve.calculate_split: for every split point k we
-    score the contents of seq_a over columns [overlap_start, k) plus
-    seq_b over columns [k, overlap_end) against the reference consensus
-    at each column (match count wins, gap and mismatch both penalised).
-    For a five-column overlap this evaluates BBBBB, ABBBB, AABBB,
-    AAABB, AAAAB, AAAAA. Ties resolve to the later split so A keeps as
-    much as it legitimately scores for.
-
-    Returns the MSA column k where A yields to B: columns
-    [overlap_start, k) stay with A, columns [k, overlap_end) go to B.
+class SplitPayload(NamedTuple):
+    """Per-gene state threaded from process_gene to do_folder's final
+    split pass.  All string keys are the pre-rename (tmp-tag) headers;
+    do_folder applies the tmp->final substitution before run_final_split.
     """
-    L = overlap_end - overlap_start
-    if L <= 0:
-        return overlap_start
-
-    contrib_a = [0] * L
-    contrib_b = [0] * L
-    for j, col in enumerate(range(overlap_start, overlap_end)):
-        ref_chars = [s[col] for s in ref_seqs if col < len(s) and s[col] not in "-."]
-        ca = seq_a[col] if col < len(seq_a) else "-"
-        cb = seq_b[col] if col < len(seq_b) else "-"
-        if ca in "-.":
-            contrib_a[j] = -2
-        else:
-            cnt = ref_chars.count(ca.upper())
-            contrib_a[j] = cnt if cnt > 0 else -1
-        if cb in "-.":
-            contrib_b[j] = -2
-        else:
-            cnt = ref_chars.count(cb.upper())
-            contrib_b[j] = cnt if cnt > 0 else -1
-
-    pref_a = [0] * (L + 1)
-    pref_b = [0] * (L + 1)
-    for i in range(L):
-        pref_a[i + 1] = pref_a[i] + contrib_a[i]
-        pref_b[i + 1] = pref_b[i] + contrib_b[i]
-    total_b = pref_b[L]
-
-    best_score = pref_a[0] + total_b
-    best_k = 0
-    for k in range(L + 1):
-        score = pref_a[k] + (total_b - pref_b[k])
-        if score >= best_score:
-            best_score = score
-            best_k = k
-    return overlap_start + best_k
+    aa_records: List[Tuple[str, str]]
+    cull_nt_seqs: Dict[str, str]
+    nt_cull_map: Dict[str, Set[int]]
+    cluster_by_header: Dict[str, str]
+    orig_aa_len_by_header: Dict[str, int]
+    dst_aa: str
+    dst_nt: str
+    tmpdir: str
+    aa_file: str
+    table: int
+    verbose: int
+    compress: str
+    skip_exon_split: bool
+    gene_tag: str
 
 
 class GeneJob(NamedTuple):
@@ -560,6 +524,358 @@ class GeneJob(NamedTuple):
 pool_gff_nodes: Dict[str, Tuple[str, int, int, str]] = {}
 pool_tmpdir: str = ""
 pool_clusters: Dict[str, Dict[str, List[str]]] = {}
+
+
+def _first_res_col(seq: str) -> int:
+    for idx, ch in enumerate(seq):
+        if ch not in "-.":
+            return idx
+    return len(seq)
+
+
+def _last_res_col(seq: str) -> int:
+    for idx in range(len(seq) - 1, -1, -1):
+        if seq[idx] not in "-.":
+            return idx
+    return -1
+
+
+def _tag_from_header(hdr: str) -> str:
+    parts = hdr.split("|")
+    return parts[3] if len(parts) > 3 else hdr
+
+
+def _apply_drop(
+    hdr: str,
+    drop_cols: Set[int],
+    records_map: Dict[str, str],
+    nt_cull_map: Dict[str, Set[int]],
+    orig_aa_len_by_header: Dict[str, int],
+) -> int:
+    """Gap out ``drop_cols`` in records_map[hdr] and project those
+    residue columns onto nt_cull_map.  Returns the number of residue
+    columns actually dropped (not counting cols that were already gaps).
+    """
+    if not drop_cols:
+        return 0
+    seq = records_map[hdr]
+    residue_cols = [c for c in drop_cols if 0 <= c < len(seq) and seq[c] not in "-."]
+    chars = list(seq)
+    for c in drop_cols:
+        if 0 <= c < len(chars):
+            chars[c] = "-"
+    records_map[hdr] = "".join(chars)
+    if not residue_cols:
+        return 0
+    orig_len = orig_aa_len_by_header.get(hdr, 0)
+    if orig_len > 0:
+        existing = nt_cull_map.get(hdr, set())
+        kept_sorted = sorted(set(range(orig_len)) - existing)
+        residue_col_set = set(residue_cols)
+        aligned_idx = 0
+        new_drops: List[int] = []
+        for col, ch in enumerate(seq):
+            if ch in "-.":
+                continue
+            if col in residue_col_set and aligned_idx < len(kept_sorted):
+                new_drops.append(kept_sorted[aligned_idx])
+            aligned_idx += 1
+        if new_drops:
+            nt_cull_map.setdefault(hdr, set()).update(new_drops)
+    return len(residue_cols)
+
+
+def run_final_split(
+    gene_tag: str,
+    records: List[Tuple[str, str]],
+    cluster_by_header: Dict[str, str],
+    orig_aa_len_by_header: Dict[str, int],
+    nt_cull_map: Dict[str, Set[int]],
+    cassette_groups_for_gene: Dict[str, List[Tuple]],
+    skip_exon_split: bool,
+) -> Tuple[
+    List[Tuple[str, str]],
+    Set[str],
+    Dict[str, Tuple[int, int]],
+    List[str],
+]:
+    """Final per-cluster split pass, mirroring genome_resolve:
+    resolve-style pairwise splits against the ref consensus, plus
+    cassette-group handling (rep splits normally against non-sibling
+    neighbours, then the rep's post-split window is propagated to all
+    non-rep siblings).
+
+    Inputs are keyed by final (post-rename) headers.
+
+    Returns (new_records, kicked_headers, split_trim_by_node_name,
+    split_calc_log).
+    """
+    split_kicked: Set[str] = set()
+    split_calc_log: List[str] = []
+    split_trim: Dict[str, List[int]] = defaultdict(lambda: [0, 0])  # node -> [left, right]
+
+    split_calc_log.append(
+        f"# gene={gene_tag} candidates_with_cluster={len(cluster_by_header)}"
+        + (" split_calc=skipped (--skip-exon-split)" if skip_exon_split else "")
+    )
+
+    if skip_exon_split or not cluster_by_header or not records:
+        return records, split_kicked, {}, split_calc_log
+
+    records_map: Dict[str, str] = {h: s for h, s in records}
+    ref_only_seqs = [s for h, s in records if h.endswith(".")]
+    ref_columns = build_ref_columns(ref_only_seqs)
+
+    # Build per-cluster membership from the final-tag header map.
+    cluster_members: Dict[str, List[str]] = defaultdict(list)
+    for hdr, ck in cluster_by_header.items():
+        if hdr in records_map:
+            cluster_members[ck].append(hdr)
+
+    # Build {cluster_key: [[rep_hdr, sib_hdr, ...], ...]} by resolving
+    # each cassette group's final tags back to headers.  Rep is the
+    # genomic-first member (reverse on minus strand), same rule as the
+    # do_folder cassette-rep selection.
+    tag_to_header: Dict[str, str] = {}
+    for hdr in records_map:
+        if hdr.endswith("."):
+            continue
+        tag_to_header[_tag_from_header(hdr)] = hdr
+
+    groups_by_cluster: Dict[str, List[List[str]]] = defaultdict(list)
+    for ck, entries in cassette_groups_for_gene.items():
+        if len(entries) < 2:
+            continue
+        is_minus = any(
+            (e[4] if len(e) > 4 else "+") == "-"
+            for e in entries
+        )
+        sorted_entries = sorted(
+            entries,
+            key=lambda e: e[5] if len(e) > 5 and e[5] is not None else 0,
+            reverse=is_minus,
+        )
+        group_hdrs: List[str] = []
+        for e in sorted_entries:
+            hdr = tag_to_header.get(e[0])
+            if hdr is not None:
+                group_hdrs.append(hdr)
+        if len(group_hdrs) >= 2:
+            groups_by_cluster[ck].append(group_hdrs)
+
+    # All non-rep cassette siblings are excluded from the pairwise
+    # split loop; they are handled afterwards via rep-window
+    # propagation.  Mirrors genome_resolve._cassette_non_reps.
+    cassette_non_reps: Set[str] = set()
+    for groups in groups_by_cluster.values():
+        for group in groups:
+            for sib in group[1:]:
+                cassette_non_reps.add(sib)
+
+    gene_cluster_sections: List[str] = []
+    for ck in sorted(cluster_members.keys()):
+        members = [m for m in cluster_members[ck] if m not in cassette_non_reps]
+        if len(members) < 2 and ck not in groups_by_cluster:
+            continue
+
+        members.sort(key=lambda h: (_first_res_col(records_map[h]), h))
+        cluster_block: List[str] = []
+
+        for i in range(len(members)):
+            a_hdr = members[i]
+            if a_hdr in split_kicked:
+                continue
+            for j in range(i + 1, len(members)):
+                b_hdr = members[j]
+                if b_hdr in split_kicked:
+                    continue
+                seq_a = records_map[a_hdr]
+                seq_b = records_map[b_hdr]
+                data_cols_a = {c for c, ch in enumerate(seq_a) if ch not in "-."}
+                data_cols_b = {c for c, ch in enumerate(seq_b) if ch not in "-."}
+                if not (data_cols_a & data_cols_b):
+                    continue
+                a_first = _first_res_col(seq_a)
+                a_last = _last_res_col(seq_a)
+                b_first = _first_res_col(seq_b)
+                b_last = _last_res_col(seq_b)
+                overlap_start = max(a_first, b_first)
+                overlap_end = min(a_last, b_last) + 1
+                if overlap_end <= overlap_start:
+                    continue
+
+                kmer_a = seq_a[overlap_start:overlap_end]
+                kmer_b = seq_b[overlap_start:overlap_end]
+                if is_same_kmer(kmer_a, kmer_b):
+                    continue
+
+                split_k = calculate_split(
+                    seq_a, seq_b, overlap_start, overlap_end, ref_columns,
+                )
+                before_a = seq_a
+                before_b = seq_b
+                a_drop_cols = set(range(split_k, a_last + 1))
+                b_drop_cols = set(range(b_first, split_k))
+                a_dropped = _apply_drop(
+                    a_hdr, a_drop_cols, records_map, nt_cull_map, orig_aa_len_by_header,
+                )
+                b_dropped = _apply_drop(
+                    b_hdr, b_drop_cols, records_map, nt_cull_map, orig_aa_len_by_header,
+                )
+                if a_dropped:
+                    split_trim[_tag_from_header(a_hdr)][1] += a_dropped
+                if b_dropped:
+                    split_trim[_tag_from_header(b_hdr)][0] += b_dropped
+
+                a_after = records_map[a_hdr]
+                b_after = records_map[b_hdr]
+                a_remaining = sum(1 for ch in a_after if ch not in "-.")
+                b_remaining = sum(1 for ch in b_after if ch not in "-.")
+
+                cluster_block.append(f">{a_hdr} vs {b_hdr}")
+                cluster_block.append(f">{a_hdr} (before)")
+                cluster_block.append(before_a)
+                cluster_block.append(f">{b_hdr} (before)")
+                cluster_block.append(before_b)
+                cluster_block.append(f"Split at {split_k}")
+                cluster_block.append(
+                    f"Trimmed {_tag_from_header(a_hdr)} by {a_dropped} AA, "
+                    f"{_tag_from_header(b_hdr)} by {b_dropped} AA"
+                )
+                cluster_block.append(f">{a_hdr} (after)")
+                cluster_block.append(a_after)
+                cluster_block.append(f">{b_hdr} (after)")
+                cluster_block.append(b_after)
+
+                if a_remaining < _MIN_AA_AFTER_SPLIT:
+                    split_kicked.add(a_hdr)
+                    cluster_block.append(
+                        f"Kicking {a_hdr} due to < {_MIN_AA_AFTER_SPLIT} AA after split"
+                    )
+                    cluster_block.append("")
+                    break
+                if b_remaining < _MIN_AA_AFTER_SPLIT:
+                    split_kicked.add(b_hdr)
+                    cluster_block.append(
+                        f"Kicking {b_hdr} due to < {_MIN_AA_AFTER_SPLIT} AA after split"
+                    )
+                    cluster_block.append("")
+                    continue
+                cluster_block.append("")
+
+        # Cassette propagation: propagate each rep's post-split window
+        # to its non-rep siblings.  Mirrors genome_resolve cassette
+        # trim propagation -- rep getting kicked means siblings get
+        # trimmed against an empty window and also get kicked.
+        for group in groups_by_cluster.get(ck, []):
+            rep_hdr = group[0]
+            siblings = group[1:]
+            if rep_hdr not in records_map:
+                continue
+            rep_seq = records_map[rep_hdr]
+            rep_start = _first_res_col(rep_seq)
+            rep_last = _last_res_col(rep_seq)
+            rep_end = rep_last + 1 if rep_last >= 0 else rep_start
+
+            cluster_block.append(
+                f"# cassette_trim rep={_tag_from_header(rep_hdr)} "
+                f"window=[{rep_start},{rep_end}) siblings={len(siblings)}"
+            )
+            if rep_hdr in split_kicked:
+                cluster_block.append(
+                    f"# cassette rep {_tag_from_header(rep_hdr)} is kicked; "
+                    f"siblings will be trimmed against empty window"
+                )
+
+            for sib_hdr in siblings:
+                if sib_hdr in split_kicked or sib_hdr not in records_map:
+                    continue
+                sib_seq = records_map[sib_hdr]
+                sib_first = _first_res_col(sib_seq)
+                sib_last = _last_res_col(sib_seq)
+                sib_end = sib_last + 1 if sib_last >= 0 else sib_first
+
+                trim_cols: Set[int] = set()
+                for c in range(sib_first, min(sib_end, rep_start)):
+                    trim_cols.add(c)
+                for c in range(max(sib_first, rep_end), sib_end):
+                    trim_cols.add(c)
+
+                if not trim_cols:
+                    continue
+
+                before_sib = sib_seq
+                dropped = _apply_drop(
+                    sib_hdr, trim_cols, records_map, nt_cull_map, orig_aa_len_by_header,
+                )
+                sib_after = records_map[sib_hdr]
+                remaining = sum(1 for ch in sib_after if ch not in "-.")
+
+                # Cassette trim is window-bounded, so we allocate to
+                # the side that was trimmed: left-of-rep_start -> left,
+                # right-of-rep_end -> right.  split_trim uses AA coords
+                # per side so the GFF patch can convert back to bp.
+                left_trim = sum(
+                    1 for c in trim_cols
+                    if c < rep_start and 0 <= c < len(before_sib) and before_sib[c] not in "-."
+                )
+                right_trim = dropped - left_trim
+                tag = _tag_from_header(sib_hdr)
+                if left_trim:
+                    split_trim[tag][0] += left_trim
+                if right_trim:
+                    split_trim[tag][1] += right_trim
+
+                cluster_block.append(
+                    f"cassette_trim {tag} dropped {dropped} AA outside "
+                    f"rep window [{rep_start},{rep_end})"
+                )
+                cluster_block.append(f">{sib_hdr} (before)")
+                cluster_block.append(before_sib)
+                cluster_block.append(f">{sib_hdr} (after)")
+                cluster_block.append(sib_after)
+
+                if remaining < _MIN_AA_AFTER_SPLIT:
+                    split_kicked.add(sib_hdr)
+                    cluster_block.append(
+                        f"Kicking {sib_hdr} due to < {_MIN_AA_AFTER_SPLIT} "
+                        f"AA after cassette trim"
+                    )
+                cluster_block.append("")
+
+        if cluster_block:
+            cluster_data_cols: Set[int] = set()
+            for hdr in cluster_members[ck]:
+                s = records_map[hdr]
+                for c, ch in enumerate(s):
+                    if ch not in "-.":
+                        cluster_data_cols.add(c)
+            if cluster_data_cols:
+                c_start = min(cluster_data_cols)
+                c_end = max(cluster_data_cols) + 1
+            else:
+                c_start, c_end = 0, 0
+            gene_cluster_sections.append(
+                f">{gene_tag}_cluster_{ck}_{c_start}:{c_end} "
+                f"members={len(cluster_members[ck])}"
+            )
+            gene_cluster_sections.extend(cluster_block)
+
+    if gene_cluster_sections:
+        split_calc_log.extend(gene_cluster_sections)
+
+    new_records: List[Tuple[str, str]] = []
+    for h, s in records:
+        if h in split_kicked:
+            continue
+        new_records.append((h, records_map.get(h, s)))
+
+    return (
+        new_records,
+        split_kicked,
+        {k: (v[0], v[1]) for k, v in split_trim.items() if v[0] or v[1]},
+        split_calc_log,
+    )
 
 
 def init_pool_worker(gff_nodes, tmpdir, clusters=None):
@@ -594,15 +910,17 @@ def parse_fasta_str(filepath):
         yield (str(header) if isinstance(header, int) else header), seq
 
 
-def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], List[Tuple], List[str], Tuple[float, float, float], Dict[str, Set[int]], List[str], Dict[str, Tuple[int, int]]]:
+def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], List[Tuple], List[str], Tuple[float, float, float], Optional[SplitPayload]]:
     """Process a single gene: hmm_align, column_cull, codon_map_nt.
 
     Returns (kicked_headers, kicked_nodes, surviving_flank_hits, surviving_gap_hits,
-    rejection_log, timings, node_occupancy, split_calc_log, split_trim).
+    rejection_log, timings, split_payload).
 
-    split_trim maps node name (header fields[3]) -> (left_trim_aa, right_trim_aa)
-    accumulated across pairwise splits in the final per-cluster split-calc pass.
-    Used by do_folder to rewrite DP GFF coords emitted by Rust.
+    split_payload is None for genes that short-circuit via file copy
+    (no recovered/flank/gap hits); otherwise it carries the records and
+    keymaps that do_folder's final split pass needs.  The FASTA write
+    and codon-map NT alignment are deferred to do_folder so the files
+    on disk reflect the post-split alignment.
     """
     gff_nodes = pool_gff_nodes
     tmpdir = pool_tmpdir
@@ -617,7 +935,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
     def _empty():
         # Fresh mutable containers each call; caller may mutate.
-        return set(), set(), [], [], [], (0.0, 0.0, 0.0), {}, [], {}
+        return set(), set(), [], [], [], (0.0, 0.0, 0.0), None
 
     # No recovered exons, flank hits, or gap hits -- just copy
     if job.recovered is None and job.flank_hits is None and job.gap_hits is None:
@@ -1385,268 +1703,28 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             )
         culled_records = filtered_culled
 
-    # ------------------------------------------------------------------
-    # Final per-cluster split-calc pass. Mirrors resolve's split logic
-    # but runs on newly-recovered exons only (DP / FLANK / GAP), grouped
-    # by cluster_key. For each pair that still shares residue columns,
-    # we pick the optimal split via _calculate_split_point (rolling
-    # window rescore against the ref consensus) and trim both sides.
-    # Any survivor that drops below _MIN_AA_AFTER_SPLIT is kicked.
-    # ------------------------------------------------------------------
-    split_kicked_headers: Set[str] = set()
-    split_calc_log: List[str] = []
-    # Per-node (header fields[3]) trim accumulator for post-hoc DP GFF
-    # rewrite in do_folder. FLANK/GAP GFF is built afterward from the
-    # cand dict we mutate via _shift_cand_coords and picks up trim
-    # automatically; DP lines are emitted by Rust before this pass and
-    # need do_folder to patch start/end.
-    split_trim: Dict[str, List[int]] = defaultdict(lambda: [0, 0])  # name -> [left, right]
-    _skip_split = bool(getattr(job, "skip_exon_split", False))
+    # The final per-cluster split pass has been moved to do_folder so
+    # it runs after tmp->final rename and cassette_groups assembly.
+    # Here we just collect the per-header metadata it needs.
     cluster_by_header: Dict[str, str] = {}
-    cand_by_header: Dict[str, dict] = {}
     orig_aa_len_by_header: Dict[str, int] = {}
-    _rec_no_ckey = 0
-    _flank_no_ckey = 0
-    _gap_no_ckey = 0
     for _gn, exon_hdr, rec_aa, _rec_nt, _region, _score, _ckey, _na, _nb in recovered:
         if _ckey:
             cluster_by_header[exon_hdr] = _ckey
             orig_aa_len_by_header[exon_hdr] = len(rec_aa)
-        else:
-            _rec_no_ckey += 1
     for ft in surviving_flanks:
         ck = ft[7].get("cluster_key", "")
         if ck:
             cluster_by_header[ft[0]] = ck
-            cand_by_header[ft[0]] = ft[7]
             orig_aa_len_by_header[ft[0]] = len(ft[7].get("aa_seq", ""))
-        else:
-            _flank_no_ckey += 1
     for gt in surviving_gaps:
         ck = gt[7].get("cluster_key", "")
         if ck:
             cluster_by_header[gt[0]] = ck
-            cand_by_header[gt[0]] = gt[7]
             orig_aa_len_by_header[gt[0]] = len(gt[7].get("aa_seq", ""))
-        else:
-            _gap_no_ckey += 1
-
-    _gene_tag = job.aa_file.removesuffix(".gz")
-    split_calc_log.append(
-        f"# gene={_gene_tag} "
-        f"recovered={len(recovered)} (no_ckey={_rec_no_ckey}) "
-        f"flanks={len(surviving_flanks)} (no_ckey={_flank_no_ckey}) "
-        f"gaps={len(surviving_gaps)} (no_ckey={_gap_no_ckey}) "
-        f"candidates_with_cluster={len(cluster_by_header)}"
-        + (" split_calc=skipped (--skip-exon-split)" if _skip_split else "")
-    )
-
-    if not _skip_split and cluster_by_header and culled_records:
-        records_map: Dict[str, str] = {h: s for h, s in culled_records}
-        ref_seqs_split = [s for h, s in culled_records if h.endswith(".")]
-        cluster_members: Dict[str, List[str]] = defaultdict(list)
-        for hdr, ck in cluster_by_header.items():
-            if hdr in records_map:
-                cluster_members[ck].append(hdr)
-
-        def _first_res_col(seq: str) -> int:
-            for idx, ch in enumerate(seq):
-                if ch not in "-.":
-                    return idx
-            return len(seq)
-
-        def _last_res_col(seq: str) -> int:
-            for idx in range(len(seq) - 1, -1, -1):
-                if seq[idx] not in "-.":
-                    return idx
-            return -1
-
-        def _apply_drop(hdr: str, drop_cols: Set[int]) -> int:
-            if not drop_cols:
-                return 0
-            seq = records_map[hdr]
-            residue_cols = [c for c in drop_cols if 0 <= c < len(seq) and seq[c] not in "-."]
-            chars = list(seq)
-            for c in drop_cols:
-                if 0 <= c < len(chars):
-                    chars[c] = "-"
-            records_map[hdr] = "".join(chars)
-            if not residue_cols:
-                return 0
-            orig_len = orig_aa_len_by_header.get(hdr, 0)
-            if orig_len > 0:
-                existing = nt_cull_map.get(hdr, set())
-                kept_sorted = sorted(set(range(orig_len)) - existing)
-                residue_col_set = set(residue_cols)
-                aligned_idx = 0
-                new_drops: List[int] = []
-                for col, ch in enumerate(seq):
-                    if ch in "-.":
-                        continue
-                    if col in residue_col_set and aligned_idx < len(kept_sorted):
-                        new_drops.append(kept_sorted[aligned_idx])
-                    aligned_idx += 1
-                if new_drops:
-                    nt_cull_map.setdefault(hdr, set()).update(new_drops)
-            return len(residue_cols)
-
-        def _shift_cand_coords(hdr: str, dropped_right: int, dropped_left: int) -> None:
-            cand = cand_by_header.get(hdr)
-            if cand is None:
-                return
-            strand = cand.get("strand", "+")
-            if strand == "-":
-                cand["hit_start"] = cand.get("hit_start", 0) + dropped_right * 3
-                cand["hit_end"] = cand.get("hit_end", 0) - dropped_left * 3
-            else:
-                cand["hit_start"] = cand.get("hit_start", 0) + dropped_left * 3
-                cand["hit_end"] = cand.get("hit_end", 0) - dropped_right * 3
-
-        def _tag(hdr: str) -> str:
-            parts = hdr.split("|")
-            return parts[3] if len(parts) > 3 else hdr
-
-        def _ref_consensus(start: int, end: int) -> str:
-            out = []
-            for c in range(start, end):
-                col_chars = [s[c] for s in ref_seqs_split if c < len(s) and s[c] not in "-."]
-                if not col_chars:
-                    out.append("-")
-                    continue
-                best_ch = col_chars[0]
-                best_cnt = -1
-                counts: Dict[str, int] = {}
-                for ch in col_chars:
-                    cu = ch.upper()
-                    counts[cu] = counts.get(cu, 0) + 1
-                    if counts[cu] > best_cnt:
-                        best_cnt = counts[cu]
-                        best_ch = cu
-                out.append(best_ch)
-            return "".join(out)
-
-        gene_cluster_sections: List[str] = []
-        for ck in sorted(cluster_members.keys()):
-            members = cluster_members[ck]
-            if len(members) < 2:
-                continue
-
-            members.sort(key=lambda h: (_first_res_col(records_map[h]), h))
-            cluster_block: List[str] = []
-            for i in range(len(members)):
-                a_hdr = members[i]
-                if a_hdr in split_kicked_headers:
-                    continue
-                for j in range(i + 1, len(members)):
-                    b_hdr = members[j]
-                    if b_hdr in split_kicked_headers:
-                        continue
-                    seq_a = records_map[a_hdr]
-                    seq_b = records_map[b_hdr]
-                    data_cols_a = {c for c, ch in enumerate(seq_a) if ch not in "-."}
-                    data_cols_b = {c for c, ch in enumerate(seq_b) if ch not in "-."}
-                    shared = data_cols_a & data_cols_b
-                    if not shared:
-                        continue
-                    a_first = _first_res_col(seq_a)
-                    a_last = _last_res_col(seq_a)
-                    b_first = _first_res_col(seq_b)
-                    b_last = _last_res_col(seq_b)
-                    overlap_start = max(a_first, b_first)
-                    overlap_end = min(a_last, b_last) + 1
-                    if overlap_end <= overlap_start:
-                        continue
-                    split_k = _calculate_split_point(
-                        seq_a, seq_b, overlap_start, overlap_end, ref_seqs_split,
-                    )
-                    before_a = seq_a
-                    before_b = seq_b
-                    a_drop_cols = set(range(split_k, a_last + 1))
-                    b_drop_cols = set(range(b_first, split_k))
-                    a_dropped = _apply_drop(a_hdr, a_drop_cols)
-                    b_dropped = _apply_drop(b_hdr, b_drop_cols)
-                    _shift_cand_coords(a_hdr, dropped_right=a_dropped, dropped_left=0)
-                    _shift_cand_coords(b_hdr, dropped_right=0, dropped_left=b_dropped)
-                    if a_dropped:
-                        split_trim[_tag(a_hdr)][1] += a_dropped
-                    if b_dropped:
-                        split_trim[_tag(b_hdr)][0] += b_dropped
-
-                    a_after = records_map[a_hdr]
-                    b_after = records_map[b_hdr]
-                    a_remaining = sum(1 for ch in a_after if ch not in "-.")
-                    b_remaining = sum(1 for ch in b_after if ch not in "-.")
-
-                    cluster_block.append(f">{a_hdr} vs {b_hdr}")
-                    cluster_block.append(f">{a_hdr} (before)")
-                    cluster_block.append(before_a)
-                    cluster_block.append(f">{b_hdr} (before)")
-                    cluster_block.append(before_b)
-                    cluster_block.append(f"Split at {split_k}")
-                    cluster_block.append(
-                        f"Trimmed {_tag(a_hdr)} by {a_dropped} AA, "
-                        f"{_tag(b_hdr)} by {b_dropped} AA"
-                    )
-                    cluster_block.append(f">{a_hdr} (after)")
-                    cluster_block.append(a_after)
-                    cluster_block.append(f">{b_hdr} (after)")
-                    cluster_block.append(b_after)
-
-                    if a_remaining < _MIN_AA_AFTER_SPLIT:
-                        split_kicked_headers.add(a_hdr)
-                        cluster_block.append(
-                            f"Kicking {a_hdr} due to < {_MIN_AA_AFTER_SPLIT} AA after split"
-                        )
-                        cluster_block.append("")
-                        break
-                    if b_remaining < _MIN_AA_AFTER_SPLIT:
-                        split_kicked_headers.add(b_hdr)
-                        cluster_block.append(
-                            f"Kicking {b_hdr} due to < {_MIN_AA_AFTER_SPLIT} AA after split"
-                        )
-                        cluster_block.append("")
-                        continue
-                    cluster_block.append("")
-
-            if cluster_block:
-                cluster_data_cols: Set[int] = set()
-                for hdr in members:
-                    s = records_map[hdr]
-                    for c, ch in enumerate(s):
-                        if ch not in "-.":
-                            cluster_data_cols.add(c)
-                if cluster_data_cols:
-                    c_start = min(cluster_data_cols)
-                    c_end = max(cluster_data_cols) + 1
-                else:
-                    c_start, c_end = 0, 0
-                gene_cluster_sections.append(
-                    f">{_gene_tag}_cluster_{ck}_{c_start}:{c_end} "
-                    f"members={len(members)}"
-                )
-                gene_cluster_sections.extend(cluster_block)
-
-        if gene_cluster_sections:
-            aln_len = max((len(s) for s in ref_seqs_split), default=0)
-            if aln_len > 0:
-                split_calc_log.append(f">{_gene_tag}_consensus")
-                split_calc_log.append(_ref_consensus(0, aln_len))
-                split_calc_log.append("")
-            split_calc_log.extend(gene_cluster_sections)
-
-        new_culled: List[Tuple[str, str]] = []
-        for h, s in culled_records:
-            if h in split_kicked_headers:
-                continue
-            new_culled.append((h, records_map.get(h, s)))
-        culled_records = new_culled
-        if split_kicked_headers:
-            surviving_flanks = [ft for ft in surviving_flanks if ft[0] not in split_kicked_headers]
-            surviving_gaps = [gt for gt in surviving_gaps if gt[0] not in split_kicked_headers]
 
     kicked_headers: Set[str] = set()
     kicked_nodes: Set[str] = set()
-    kicked_headers.update(split_kicked_headers)
 
     culled_header_set = {h for h, _ in culled_records}
     for rec in recovered:
@@ -1666,48 +1744,29 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
     cands_out.sort(key=lambda r: genomic_sort_key(r, gff_nodes))
     culled_records = refs_out + cands_out
 
-    write_fasta(dst_aa, culled_records, job.compress)
-
-    t_nt = time()
-    if cull_nt_seqs:
-        nt_input = []
-        for header, _ in culled_records:
-            if header.endswith(".") or header not in cull_nt_seqs:
-                continue
-            nt_seq = cull_nt_seqs[header]
-            drops = nt_cull_map.get(header)
-            if drops:
-                codons = [nt_seq[i:i + 3] for i in range(0, len(nt_seq), 3)]
-                for idx in sorted(set(drops), reverse=True):
-                    if 0 <= idx < len(codons):
-                        codons.pop(idx)
-                nt_seq = "".join(codons)
-            nt_input.append((header, nt_seq.upper()))
-        if nt_input:
-            safe_name = aa_file.replace("/", "_").replace("\\", "_")
-            tmp_nt = path.join(tmpdir, f"exonfinder_nt_{safe_name}")
-            write_fasta(tmp_nt, nt_input, False)
-            codon_map_align_nt(
-                dst_aa, tmp_nt, dst_nt, job.table, job.verbose, job.compress,
-            )
-    t_nt = time() - t_nt
-
-    # Build node_name -> occupied_cols from final culled alignment; only
-    # when there are surviving GAPs (caller needs it for iso propagation).
-    node_occupancy: Dict[str, Set[int]] = {}
-    if surviving_gaps:
-        for h, s in culled_records:
-            if h.endswith("."):
-                continue
-            hf = h.split("|")
-            if len(hf) <= 3:
-                continue
-            node_occupancy[hf[3]] = {i for i, ch in enumerate(s) if ch not in "-."}
+    # Final split pass + FASTA/NT write are deferred to do_folder so
+    # they run on the renamed, cassette-aware alignment.  Bundle every
+    # per-gene input that do_folder's run_final_split needs.
+    split_payload = SplitPayload(
+        aa_records=culled_records,
+        cull_nt_seqs=cull_nt_seqs,
+        nt_cull_map=nt_cull_map,
+        cluster_by_header=cluster_by_header,
+        orig_aa_len_by_header=orig_aa_len_by_header,
+        dst_aa=dst_aa,
+        dst_nt=dst_nt,
+        tmpdir=tmpdir,
+        aa_file=aa_file,
+        table=job.table,
+        verbose=job.verbose,
+        compress=job.compress,
+        skip_exon_split=bool(getattr(job, "skip_exon_split", False)),
+        gene_tag=job.aa_file.removesuffix(".gz"),
+    )
 
     return (
         kicked_headers, kicked_nodes, surviving_flanks, surviving_gaps,
-        rejection_log, (t_hmm, t_cull, t_nt), node_occupancy, split_calc_log,
-        {k: (v[0], v[1]) for k, v in split_trim.items() if v[0] or v[1]},
+        rejection_log, (t_hmm, t_cull, 0.0), split_payload,
     )
 
 
@@ -2025,24 +2084,24 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     #                     hit_start, hit_end, covered_blosum)
     cassette_pairs_audit: List[Tuple] = []
 
-    for gene_kicked, gene_nodes, surviving_flanks, surviving_gaps, gene_rejections, gene_timings, gene_node_occupancy, gene_split_calc_log, gene_split_trim in results:
+    # Payload threading: process_gene defers the split pass + FASTA/NT
+    # write to us.  Collect payloads keyed by gene so run_final_split
+    # can be invoked per gene after the rename + cassette_groups are
+    # assembled.
+    payloads_by_gene: Dict[str, SplitPayload] = {}
+
+    for gene_kicked, gene_nodes, surviving_flanks, surviving_gaps, gene_rejections, gene_timings, gene_split_payload in results:
         kicked_headers.update(gene_kicked)
         all_kicked_nodes.update(gene_nodes)
         all_rejections.extend(gene_rejections)
-        if gene_split_calc_log:
-            all_split_calc_log.extend(gene_split_calc_log)
-            all_split_calc_log.append("")
-        for node_name, (l, r) in gene_split_trim.items():
-            prev_l, prev_r = all_split_trim.get(node_name, (0, 0))
-            all_split_trim[node_name] = (prev_l + l, prev_r + r)
         total_hmm += gene_timings[0]
         total_cull += gene_timings[1]
         total_nt += gene_timings[2]
 
-        if gene_node_occupancy and surviving_gaps:
-            gap_gene_key = surviving_gaps[0][7].get("_gene_key", "")
-            if gap_gene_key:
-                node_occupancy_by_gene[gap_gene_key] = gene_node_occupancy
+        if gene_split_payload is not None:
+            # Keyed by gene_tag (aa_file without .gz) to match _gene_key
+            # so all_renames / cassette_groups lookups line up.
+            payloads_by_gene[gene_split_payload.gene_tag] = gene_split_payload
 
         # Register GFF nodes and lines only for FLANK candidates that survived.
         # Sort by stable genomic coordinates before naming so FLANK_*_idx is
@@ -2236,39 +2295,151 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 f"  nt={gap_nt}"
             )
 
-    # Rename temp headers to final names in output FASTA files.
-    if all_renames:
-        for gene_key, rename_map in all_renames.items():
+    # Apply tmp->final rename in memory and run the final split pass
+    # per gene.  Split runs now that cassette_groups is fully populated,
+    # so it can exclude non-rep cassette members from pairwise compares
+    # and propagate each rep's post-split window to its siblings.  FASTA
+    # writes are deferred to here so the files on disk reflect the
+    # post-split alignment.
+    split_kicked_final_tags: Set[str] = set()
+    t_nt_total = 0.0
+    for gene_key, payload in payloads_by_gene.items():
+        rename_map = all_renames.get(gene_key, {})
+
+        def _rename_header(hdr: str) -> str:
             if not rename_map:
+                return hdr
+            for old_tag, new_tag in rename_map.items():
+                if old_tag in hdr:
+                    return hdr.replace(old_tag, new_tag)
+            return hdr
+
+        # Remap records + aux dicts from tmp-tag headers to final-tag
+        # headers.  Only candidate headers carry tmp tags; ref headers
+        # (ending in '.') pass through unchanged.
+        renamed_records: List[Tuple[str, str]] = [
+            (_rename_header(h), s) for h, s in payload.aa_records
+        ]
+        renamed_cluster_by_header: Dict[str, str] = {
+            _rename_header(h): ck for h, ck in payload.cluster_by_header.items()
+        }
+        renamed_orig_aa_len: Dict[str, int] = {
+            _rename_header(h): n for h, n in payload.orig_aa_len_by_header.items()
+        }
+        renamed_nt_cull_map: Dict[str, Set[int]] = {
+            _rename_header(h): v for h, v in payload.nt_cull_map.items()
+        }
+        renamed_cull_nt_seqs: Dict[str, str] = {
+            _rename_header(h): v for h, v in payload.cull_nt_seqs.items()
+        }
+
+        # Assemble {cluster_key: [cassette_entry, ...]} for this gene
+        # from the global cassette_groups dict.
+        cassette_for_gene: Dict[str, List[Tuple]] = defaultdict(list)
+        for (g_key, cluster_key), entries in cassette_groups.items():
+            if g_key != gene_key:
                 continue
-            for suffix in ["aa", "nt"]:
-                fasta_dir = out_aa_path if suffix == "aa" else out_nt_path
-                fname = gene_key.replace(".aa.", f".{suffix}.")
-                fpath = path.join(fasta_dir, fname)
-                if not path.exists(fpath):
-                    # Try .gz
-                    fpath_gz = fpath + ".gz"
-                    if path.exists(fpath_gz):
-                        fpath = fpath_gz
-                    else:
-                        continue
-                try:
-                    records = list(parse_fasta(fpath))
-                except (ValueError, OSError):
+            cassette_for_gene[cluster_key].extend(entries)
+
+        (
+            post_split_records,
+            split_kicked_headers,
+            gene_split_trim,
+            gene_split_calc_log,
+        ) = run_final_split(
+            gene_tag=payload.gene_tag,
+            records=renamed_records,
+            cluster_by_header=renamed_cluster_by_header,
+            orig_aa_len_by_header=renamed_orig_aa_len,
+            nt_cull_map=renamed_nt_cull_map,
+            cassette_groups_for_gene=cassette_for_gene,
+            skip_exon_split=payload.skip_exon_split,
+        )
+
+        if gene_split_calc_log:
+            all_split_calc_log.extend(gene_split_calc_log)
+            all_split_calc_log.append("")
+        for node_name, (l, r) in gene_split_trim.items():
+            prev_l, prev_r = all_split_trim.get(node_name, (0, 0))
+            all_split_trim[node_name] = (prev_l + l, prev_r + r)
+
+        # Kicked header -> final tag for downstream filter steps.
+        for hdr in split_kicked_headers:
+            tag = _tag_from_header(hdr)
+            if tag:
+                split_kicked_final_tags.add(tag)
+        kicked_headers.update(split_kicked_headers)
+
+        # Write final AA + NT fastas for this gene.
+        refs_out = [(h, s.upper()) for h, s in post_split_records if h.endswith(".")]
+        cands_out = [(h, s.upper()) for h, s in post_split_records if not h.endswith(".")]
+        cands_out.sort(key=lambda r: genomic_sort_key(r, gff_nodes))
+        final_records = refs_out + cands_out
+        write_fasta(payload.dst_aa, final_records, payload.compress)
+
+        t_nt = time()
+        if renamed_cull_nt_seqs:
+            nt_input = []
+            for header, _ in final_records:
+                if header.endswith(".") or header not in renamed_cull_nt_seqs:
                     continue
-                changed = False
-                new_records = []
-                for header, seq in records:
-                    new_header = header
-                    for old_tag, new_tag in rename_map.items():
-                        if old_tag in header:
-                            new_header = header.replace(old_tag, new_tag)
-                            changed = True
-                            break
-                    new_records.append((new_header, seq))
-                if changed:
-                    compress = "gz" if fpath.endswith(".gz") else ""
-                    write_fasta(fpath, new_records, compress)
+                nt_seq = renamed_cull_nt_seqs[header]
+                drops = renamed_nt_cull_map.get(header)
+                if drops:
+                    codons = [nt_seq[i:i + 3] for i in range(0, len(nt_seq), 3)]
+                    for idx in sorted(set(drops), reverse=True):
+                        if 0 <= idx < len(codons):
+                            codons.pop(idx)
+                    nt_seq = "".join(codons)
+                nt_input.append((header, nt_seq.upper()))
+            if nt_input:
+                safe_name = payload.aa_file.replace("/", "_").replace("\\", "_")
+                tmp_nt = path.join(payload.tmpdir, f"exonfinder_nt_{safe_name}")
+                write_fasta(tmp_nt, nt_input, False)
+                codon_map_align_nt(
+                    payload.dst_aa, tmp_nt, payload.dst_nt,
+                    payload.table, payload.verbose, payload.compress,
+                )
+        t_nt_total += time() - t_nt
+
+        # Post-split node_occupancy for iso propagation (only when this
+        # gene had surviving GAPs -- matches the old gate).
+        gene_has_gaps = any(
+            not h.endswith(".") and _tag_from_header(h).startswith("GAP_")
+            for h, _ in final_records
+        )
+        if gene_has_gaps:
+            node_occ: Dict[str, Set[int]] = {}
+            for h, s in final_records:
+                if h.endswith("."):
+                    continue
+                hf = h.split("|")
+                if len(hf) <= 3:
+                    continue
+                node_occ[hf[3]] = {i for i, ch in enumerate(s) if ch not in "-."}
+            node_occupancy_by_gene[gene_key] = node_occ
+
+    total_nt += t_nt_total
+
+    # Filter kicked tags out of downstream insertion containers so they
+    # don't try to reference nodes that no longer exist in the FASTA.
+    if split_kicked_final_tags:
+        for gk, items in list(flank_insertions.items()):
+            flank_insertions[gk] = [
+                it for it in items if it[0] not in split_kicked_final_tags
+            ]
+        for gk, items in list(gap_insertions.items()):
+            gap_insertions[gk] = [
+                it for it in items if it[0] not in split_kicked_final_tags
+            ]
+        for gk, items in list(mxe_replacements.items()):
+            mxe_replacements[gk] = [
+                it for it in items if it[0] not in split_kicked_final_tags
+            ]
+        for group_key, entries in list(cassette_groups.items()):
+            cassette_groups[group_key] = [
+                e for e in entries if e[0] not in split_kicked_final_tags
+            ]
 
     # Filter kicked headers from GFF and recovered
     if kicked_headers:
@@ -2300,10 +2471,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             filtered_gff.append(line)
         all_gff_lines = filtered_gff
 
-    # Rewrite DP GFF lines whose aligned residues got trimmed by the
-    # per-cluster split pass. FLANK/GAP GFF is built later in do_folder
-    # from the mutated cand dict and already reflects the trim;
-    # DP lines come from Rust and need a post-hoc start/end shift.
+    # Rewrite GFF lines for DP_*/FLANK_*/GAP_* nodes whose aligned
+    # residues got trimmed by the final split pass.  The split pass
+    # runs after FLANK/GAP GFF lines are built (from the original
+    # cand["hit_start"]/["hit_end"]), so all three prefixes need the
+    # same post-hoc start/end shift here.
     if all_split_trim:
         rewritten: List[str] = []
         for line in all_gff_lines:
@@ -2320,7 +2492,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 if a.startswith("Name="):
                     name = a[5:]
                     break
-            if not name or not name.startswith("DP_") or name not in all_split_trim:
+            if (
+                not name
+                or not name.startswith(("DP_", "FLANK_", "GAP_"))
+                or name not in all_split_trim
+            ):
                 rewritten.append(line)
                 continue
             left_aa, right_aa = all_split_trim[name]
