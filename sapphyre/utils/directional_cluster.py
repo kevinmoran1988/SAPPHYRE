@@ -1390,75 +1390,11 @@ def cluster_ids(
                 current_direction = "reverse" if rec.strand == "-" else "forward"
                 cluster_coords = set(rec.seq_data_coords)
                 last_rec = rec
+                speedbump_stash.clear()
                 _dbg("  START new cluster with seed %s (MSA %d-%d, "
                      "gstart=%s, direction=%s)",
                      rec_name, rec.start, rec.end, rec.genomic_start,
                      current_direction)
-
-                # ---- Speedbump recovery ----
-                # Recover stashed nodes that belong with the new seed.
-                # Does not update last_rec (these were iterated earlier).
-                if speedbump_stash:
-                    recovered = []
-                    for stashed in speedbump_stash:
-                        st_name = stashed.header.split("|")[3].removeprefix("NODE_")
-                        ov = len(stashed.seq_data_coords & cluster_coords)
-                        ov_vs_stashed = ov / max(1, len(stashed.seq_data_coords))
-                        ov_vs_cluster = ov / max(1, len(cluster_coords))
-                        passes_overlap_gate = (
-                            max(ov_vs_stashed, ov_vs_cluster)
-                            < max_candidate_overlap
-                        )
-                        # Cassette bypass: high MSA overlap at distinct
-                        # gpos is the cassette signature, not a duplicate.
-                        is_cassette = False
-                        if not passes_overlap_gate:
-                            is_cassette = _is_cassette_of_any(
-                                stashed, current_cluster,
-                                median_ref_length, ref_coords,
-                            )
-                        if passes_overlap_gate or is_cassette:
-                            reason = (
-                                "cassette of existing member"
-                                if is_cassette and not passes_overlap_gate
-                                else "overlap gate"
-                            )
-                            _dbg("  => RECOVERED speedbump %s into new cluster "
-                                 "(ov_vs_stashed=%.3f, ov_vs_cluster=%.3f, "
-                                 "via=%s)",
-                                 st_name, ov_vs_stashed, ov_vs_cluster,
-                                 reason)
-                            current_cluster.append(stashed)
-                            current_indices.update(stashed.ids)
-                            cluster_coords.update(stashed.seq_data_coords)
-                            recovered.append(stashed)
-                        else:
-                            _dbg("  => stashed %s does not fit new cluster "
-                                 "(ov_vs_stashed=%.3f, ov_vs_cluster=%.3f, "
-                                 "not a cassette)",
-                                 st_name, ov_vs_stashed, ov_vs_cluster)
-                    speedbump_stash.clear()
-
-                    _dbg("  after speedbump recovery: cluster has %d members "
-                         "in append order: %s",
-                         len(current_cluster),
-                         "; ".join(
-                             "%s[MSA %d-%d, gstart=%s]" % (
-                                 m.header.split("|")[3].removeprefix("NODE_"),
-                                 m.start, m.end, m.genomic_start,
-                             )
-                             for m in current_cluster
-                         ))
-                    _dbg("  after speedbump recovery: current_cluster[-1] = %s "
-                         "(MSA %d-%d, gstart=%s)",
-                         current_cluster[-1].header.split("|")[3].removeprefix("NODE_"),
-                         current_cluster[-1].start,
-                         current_cluster[-1].end,
-                         current_cluster[-1].genomic_start)
-                    _dbg("  after speedbump recovery: last_rec (iteration "
-                         "bookmark) = %s (MSA %d-%d, gstart=%s)",
-                         last_rec.header.split("|")[3].removeprefix("NODE_"),
-                         last_rec.start, last_rec.end, last_rec.genomic_start)
 
         if current_cluster:
             cluster_index = finalize_cluster(
@@ -1475,6 +1411,7 @@ def cluster_ids(
                 cluster_coords=cluster_coords,
                 cassette_group_data=cassette_group_data,
             )
+        speedbump_stash.clear()
 
     if output_csv:
         return clusters, kicks, csv_data, cassette_group_data
