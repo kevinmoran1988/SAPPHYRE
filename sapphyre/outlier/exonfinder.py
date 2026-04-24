@@ -1001,8 +1001,10 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
     t_hmm = time()
     # Pass the pool's tmpdir so the four scratch files (aln, hmm, cand, result)
     # land on tmpfs (e.g. /dev/shm) instead of disk.  Coerce empty/None to
-    # None so hmm_align falls back to the system default cleanly.
-    aligned = list(hmm_align(cands_aa, refs_aa, tmpdir or None))
+    # None so hmm_align falls back to the system default cleanly.  gene_name
+    # is threaded through so concurrent workers don't clash on HMMER scratch.
+    gene_name = aa_file.split(".", 1)[0]
+    aligned = list(hmm_align(cands_aa, refs_aa, tmpdir or None, gene_name))
     t_hmm = time() - t_hmm
 
     cull_nt_seqs = {}

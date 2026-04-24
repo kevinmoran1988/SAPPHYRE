@@ -54,7 +54,7 @@ def _famsa_align(sequences, threads=1):
 # Public entry point
 # ---------------------------------------------------------------------------
 
-def align(path_to_candidates, path_to_references, realign=False, famsa_threads=1):
+def align(path_to_candidates, path_to_references, realign=False, famsa_threads=1, gene_name=None):
     """Align candidate sequences against references using hmmalign.
 
     If references are not already aligned (different lengths) or *realign* is
@@ -65,6 +65,8 @@ def align(path_to_candidates, path_to_references, realign=False, famsa_threads=1
         path_to_references: Path to reference sequences FASTA file.
         realign: Force realignment of references even if already aligned.
         famsa_threads: Number of threads for FAMSA reference alignment.
+        gene_name: Optional gene identifier; forwarded to hmm_align so its
+            scratch files don't collide across concurrent workers.
 
     Returns:
         List of (header, sequence) tuples for all aligned sequences.
@@ -77,7 +79,7 @@ def align(path_to_candidates, path_to_references, realign=False, famsa_threads=1
 
     references = delete_empty_columns(references)
 
-    aligned = hmm_align(candidates, references, get_temp_dir())
+    aligned = hmm_align(candidates, references, get_temp_dir(), gene_name)
 
     return aligned
 
@@ -654,11 +656,13 @@ class Aligner:
 
         # Always use hmmalign for candidates. Pass the Rust function the same
         # tmpfs path the old Python version used, so its scratch files don't
-        # land on a slow disk.
+        # land on a slow disk.  gene_name prevents HMMER scratch collisions
+        # when many workers share this tmpdir.
         aligned_sequences = hmm_align(
             candidates,
             references,
             self.tmpdir,
+            gene,
         )
 
         return self.output_sequences(
