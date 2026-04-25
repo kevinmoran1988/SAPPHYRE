@@ -291,7 +291,6 @@ class Hmmsearch:
         debug,
         verbose,
         evalue_threshold,
-        edge_margin,
         force,
         table,
     ):
@@ -306,7 +305,6 @@ class Hmmsearch:
             debug (Any): Debug level.
             verbose (Any): Verbosity level.
             evalue_threshold (Any): Threshold used for evalue threshold.
-            edge_margin (Any): Value for edge margin.
             force (Any): Whether to force rerun even when cached output exists.
         Returns:
         -------
@@ -319,7 +317,6 @@ class Hmmsearch:
         self.debug = debug
         self.verbose = verbose
         self.evalue_threshold = evalue_threshold
-        self.edge_margin = edge_margin
         self.force = force
         self.table = table
         self.job_queue = None
@@ -658,7 +655,6 @@ def main(args):
         args.debug,
         args.verbose,
         args.evalue_threshold,
-        args.edge_margin,
         args.force_rescue,
         args.table,
     )
