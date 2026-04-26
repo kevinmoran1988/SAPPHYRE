@@ -2975,7 +2975,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             if neighbor_tok and node_a and _node_matches(neighbor_tok, node_a):
                 neighbor_tok = None
 
-        if neighbor_tok is not None:
+        if neighbor_tok is not None and share_a and share_b:
             neighbor_cols = node_occupancy.get(neighbor_tok)
             if neighbor_cols:
                 overlap = len(gap_data_cols & neighbor_cols)
