@@ -18,7 +18,13 @@ from pandas import DataFrame
 from sapphyre_tools import bio_revcomp
 from wrap_rocks import RocksDB
 
-from ..utils.common import get_orthoset
+from ..utils.common import (
+    get_orthoset,
+    hits_db_path,
+    orthoset_dir,
+    sequences_db_path,
+    top_dir,
+)
 from ..utils.core import get_temp_dir, printv
 from ..utils.diamond_utils import (
     Hit,
@@ -322,23 +328,23 @@ def _extract_hit_sequence(
 # ---------------------------------------------------------------------------
 
 
-def _write_head_to_seq(nt_db: RocksDB, head_to_seq: dict, encoder):
-    """Write head_to_seq to nt_db, batching if over BATCH_SIZE entries."""
+def _write_head_to_seq(hits_db: RocksDB, head_to_seq: dict, encoder):
+    """Write head_to_seq to the per-orthoset hits DB, batching if over BATCH_SIZE entries."""
     if len(head_to_seq) > BATCH_SIZE:
         items = list(head_to_seq.items())
         batches: list[str] = []
         for batch_start in range(0, len(items), BATCH_SIZE):
             chunk = dict(items[batch_start: batch_start + BATCH_SIZE])
             batch_id = str(len(batches))
-            nt_db.put_bytes(
+            hits_db.put_bytes(
                 f"getall:nodetoseq:{batch_id}",
                 encoder.encode(chunk),
             )
             batches.append(batch_id)
-        nt_db.put("getall:filtered_batches", ",".join(batches))
+        hits_db.put("getall:filtered_batches", ",".join(batches))
     else:
-        nt_db.put("getall:filtered_batches", "0")
-        nt_db.put_bytes("getall:nodetoseq:0", encoder.encode(head_to_seq))
+        hits_db.put("getall:filtered_batches", "0")
+        hits_db.put_bytes("getall:nodetoseq:0", encoder.encode(head_to_seq))
 
 
 # ---------------------------------------------------------------------------
@@ -411,7 +417,7 @@ def main(args: Namespace) -> bool:
             orthoset, orthoset_db_path, diamond_db_path, num_threads
         )
 
-    nt_db_path = path.join(input_path, "rocksdb", "sequences", "nt")
+    nt_db_path = sequences_db_path(input_path)
     if not path.exists(nt_db_path):
         printv(
             "Could not find NT database. Either your dataset is corrupt "
@@ -420,8 +426,10 @@ def main(args: Namespace) -> bool:
         )
         raise FileNotFoundError(nt_db_path)
 
-    # Prepare output directory
-    diamond_path = path.join(input_path, "diamond")
+    # Per-orthoset output root and directories
+    orthoset_root = orthoset_dir(input_path, orthoset)
+    makedirs(orthoset_root, exist_ok=True)
+    diamond_path = path.join(orthoset_root, "diamond")
     if args.overwrite and path.exists(diamond_path):
         rmtree(diamond_path)
     makedirs(diamond_path, exist_ok=True)
@@ -508,7 +516,7 @@ def main(args: Namespace) -> bool:
         )
 
     # ---- Taxon counting and variant filtering ----
-    db = RocksDB(path.join(input_path, "rocksdb", "hits"))
+    db = RocksDB(hits_db_path(input_path, orthoset))
     output: dict[str, list[Hit]] = defaultdict(list)
     multi_kicks = 0
     global_log: list[str] = []
@@ -525,7 +533,7 @@ def main(args: Namespace) -> bool:
     printv(f"Total hits: {len(df)}", args.verbose)
     most_common = count_taxa(df)
 
-    with open(path.join(input_path, "diamond_top_ref.csv"), "w") as fp:
+    with open(path.join(orthoset_root, "diamond_top_ref.csv"), "w") as fp:
         fp.write("Global count\n")
         for k, v in most_common:
             fp.write(f"{k},{v}\n")
@@ -544,7 +552,7 @@ def main(args: Namespace) -> bool:
         args, orthoset_path, input_path, present_genes,
         target_to_taxon, most_common, valid_variants, pool, post_threads,
     )
-    nt_db.put_bytes("getall:valid_refs", json.encode(top_ref_picked))
+    db.put_bytes("getall:valid_refs", json.encode(top_ref_picked))
 
     printv(
         f"Wrote top refs. Took: {time_keeper.lap():.2f}s. "
@@ -596,7 +604,7 @@ def main(args: Namespace) -> bool:
                 output_items, precise_hit_threshold, args.cluster_max_distance,
             )
             cluster_out.sort(key=lambda x: x[0])
-            with open(path.join(input_path, "diamond_clusters.csv"), "w") as fp:
+            with open(path.join(orthoset_root, "diamond_clusters.csv"), "w") as fp:
                 fp.write("Gene,Seq count,Cluster count,Cluster ranges\n")
                 for _, line in cluster_out:
                     fp.write(line + "\n")
@@ -612,7 +620,7 @@ def main(args: Namespace) -> bool:
             pool.terminate()
 
         if global_log:
-            with open(path.join(input_path, "multi.log"), "w") as fp:
+            with open(path.join(orthoset_root, "multi.log"), "w") as fp:
                 fp.write("\n".join(global_log))
 
         printv(f"{multi_kicks} multi kicks", args.verbose)
@@ -633,10 +641,10 @@ def main(args: Namespace) -> bool:
         db.put("getall:presentgenes", ",".join(present_genes_sorted))
         db.put_bytes("getall:gene_counts", json_encoder.encode(gene_to_hit_count))
 
-        _write_head_to_seq(nt_db, head_to_seq, json_encoder)
+        _write_head_to_seq(db, head_to_seq, json_encoder)
         del head_to_seq
 
-        nt_db.put_bytes(
+        db.put_bytes(
             "getall:gene_dupes",
             json_encoder.encode(gene_dupe_count),
         )
@@ -759,7 +767,7 @@ def _do_top_reference(
 ) -> tuple[dict, set]:
     """Build top-reference alignments and return (top_ref_picked, quick_top_ref)."""
     orthoset_raw_path = path.join(orthoset_path, "raw")
-    top_path = path.join(input_path, "top")
+    top_path = top_dir(input_path, args.orthoset)
 
     if args.regen_top and path.exists(top_path):
         rmtree(top_path)

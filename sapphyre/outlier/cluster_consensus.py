@@ -14,6 +14,7 @@ from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.cluster_consensus_report import render_cluster_analysis_report
 from ..utils.core import printv
+from ..utils.common import orthoset_dir
 
 
 class ClusterObj(Struct):
@@ -364,15 +365,16 @@ def _write_filtered_gff(source_gff, output_dir, surviving_nodes):
 
 def do_folder(args, folder, from_folder):
     """Run cluster consensus filtering for all genes in a taxa folder."""
+    orthoset_root = orthoset_dir(folder, args.orthoset)
     if from_folder in ("align", "trimmed"):
-        aa_gene_input_path = path.join(folder, from_folder, "aa")
-        nt_gene_input_path = path.join(folder, from_folder, "nt")
+        aa_gene_input_path = path.join(orthoset_root, from_folder, "aa")
+        nt_gene_input_path = path.join(orthoset_root, from_folder, "nt")
     else:
-        gene_input_path = path.join(folder, "outlier", from_folder)
+        gene_input_path = path.join(orthoset_root, "outlier", from_folder)
         aa_gene_input_path = path.join(gene_input_path, "aa")
         nt_gene_input_path = path.join(gene_input_path, "nt")
 
-    gene_output_path = path.join(folder, "outlier", "clusters")
+    gene_output_path = path.join(orthoset_root, "outlier", "clusters")
     aa_gene_output_path = path.join(gene_output_path, "aa")
     nt_gene_output_path = path.join(gene_output_path, "nt")
 
@@ -380,7 +382,7 @@ def do_folder(args, folder, from_folder):
     makedirs(nt_gene_output_path, exist_ok=True)
 
     # Load cluster assignments from genome_resolve's CSV
-    resolve_csv_path = path.join(folder, "outlier", "resolve", "resolve_clusters.csv")
+    resolve_csv_path = path.join(orthoset_root, "outlier", "resolve", "resolve_clusters.csv")
     all_clusters = _load_resolve_clusters(resolve_csv_path)
 
     genes = listdir(aa_gene_input_path)
@@ -412,7 +414,7 @@ def do_folder(args, folder, from_folder):
         f.write(report_text + "\n")
 
     # Write a filtered GFF containing only nodes that survived clustering.
-    source_gff = _find_source_gff(folder)
+    source_gff = _find_source_gff(orthoset_root)
     if source_gff is not None:
         surviving_nodes = set()
         for gene_file in listdir(aa_gene_output_path):

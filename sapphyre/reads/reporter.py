@@ -14,6 +14,7 @@ from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import iter_queue, printv
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
+from ..utils.common import hits_db_path, orthoset_dir, sequences_db_path
 
 # Extend hit with new functions
 class Hit(HmmHit):  # , frozen=True):
@@ -370,18 +371,18 @@ class Reporter:
         )
 
 
-def get_prepare_dupes(rocks_nt_db: RocksDB) -> dict[str, dict[str, int]]:
-    """Return prepare dupes.
+def get_prepare_dupes(rocks_hits_db: RocksDB) -> dict[str, dict[str, int]]:
+    """Return per-gene prepare dupe counts from the per-orthoset hits DB.
 
     Args:
     ----
-        rocks_nt_db (RocksDB): RocksDB value for rocks nt db.
+        rocks_hits_db (RocksDB): per-orthoset hits database.
     Returns:
     -------
         dict[str, dict[str, int]]: Computed result for get prepare dupes.
     """
     prepare_dupe_counts = json.decode(
-        rocks_nt_db.get("getall:gene_dupes"), type=dict[str, dict[int, int]]
+        rocks_hits_db.get("getall:gene_dupes"), type=dict[str, dict[int, int]]
     )
     return prepare_dupe_counts
 
@@ -399,14 +400,15 @@ def main(args: Namespace):
     """
     taxa_path = args.INPUT
     taxa_id = clean_taxa(path.basename(taxa_path))
-    rocks_db_path = path.join(taxa_path, "rocksdb")
+    orthoset_root = orthoset_dir(taxa_path, args.orthoset)
     rocky.create_pointer(
         "rocks_nt_db",
-        path.join(rocks_db_path, "sequences", "nt"),
+        sequences_db_path(taxa_path),
     )
 
     rocky.create_pointer(
-        "rocks_hits_db", path.join(rocks_db_path, "hits"), read_only=True
+        "rocks_hits_db",
+        hits_db_path(taxa_path, args.orthoset),
     )
 
     printv(f"Processing: {taxa_id}", args.verbose, 0)
@@ -432,8 +434,8 @@ def main(args: Namespace):
     aa_out = "aa"
     nt_out = "nt"
 
-    aa_out_path = path.join(taxa_path, aa_out)
-    nt_out_path = path.join(taxa_path, nt_out)
+    aa_out_path = path.join(orthoset_root, aa_out)
+    nt_out_path = path.join(orthoset_root, nt_out)
 
     if not args.keep_output:
         if path.exists(aa_out_path):
@@ -449,7 +451,7 @@ def main(args: Namespace):
         args.verbose,
     )
 
-    top_refs = get_toprefs(rocky.get_rock("rocks_nt_db"), args.verbose)
+    top_refs = get_toprefs(rocky.get_rock("rocks_hits_db"), args.verbose)
 
     transcripts_mapped_to = get_hmmresults(
         rocky.get_rock("rocks_hits_db"),
@@ -465,9 +467,9 @@ def main(args: Namespace):
     )
 
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
-    gene_dupes = get_prepare_dupes(rocky.get_rock("rocks_nt_db"))
+    gene_dupes = get_prepare_dupes(rocky.get_rock("rocks_hits_db"))
 
-    debug_path = path.join(taxa_path, "pairwise_debug")
+    debug_path = path.join(orthoset_root, "pairwise_debug")
     if path.exists(debug_path):
         rmtree(debug_path)
     if args.debug:
@@ -582,17 +584,17 @@ def main(args: Namespace):
         this_gene_based_scores[gene] = scores
 
     if args.debug and global_out:
-        with open(path.join(taxa_path, "coords.txt"), "w") as fp:
+        with open(path.join(orthoset_root, "coords.txt"), "w") as fp:
             fp.write("\n".join(global_out))
     if args.gene_finding_mode in map_modes:
-        with open(path.join(taxa_path, "original_parents.txt"), "w") as fp:
+        with open(path.join(orthoset_root, "original_parents.txt"), "w") as fp:
             fp.write("\n".join(original_parents))
 
     key = "getall:hmm_gene_scores"
     data = json.encode(this_gene_based_scores)
-    rocky.get_rock("rocks_nt_db").put_bytes(key, data)
+    rocky.get_rock("rocks_hits_db").put_bytes(key, data)
 
-    rocky.get_rock("rocks_nt_db").flush()
+    rocky.get_rock("rocks_hits_db").flush()
     printv(
         f"Done! Took {time_keeper.differential():.2f}s overall. Found {final_count} sequences.",
         args.verbose,

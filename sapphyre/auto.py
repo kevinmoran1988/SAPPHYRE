@@ -4,7 +4,7 @@ import os
 from glob import glob
 import gc
 
-from .utils.common import get_orthoset
+from .utils.common import get_orthoset, hits_db_path
 
 from . import rocky
 from .__main__ import (
@@ -43,32 +43,34 @@ def get_args(arg_function):
     return variables
 
 
-def _scan_iteration_root(root_path, orthoset):
-    """Scan iteration root.
+def _scan_iteration_root(orthoset_root, orthoset):
+    """Scan iteration archives inside a per-orthoset folder.
+
+    Iterations now live at <taxa>/<orthoset>/iteration<N>/iterate/<orthoset>.
 
     Args:
     ----
-        root_path (Any): Path to root.
+        orthoset_root (Any): Path to <taxa>/<orthoset>.
         orthoset (Any): Value for orthoset.
     Returns:
     -------
-        Any: Computed result for  scan iteration root.
+        Any: Computed result for scan iteration root.
     """
-    if not os.path.isdir(root_path):
+    if not os.path.isdir(orthoset_root):
         return 0
     current = 0
-    for folder in os.listdir(root_path):
+    for folder in os.listdir(orthoset_root):
         if folder.startswith("iteration"):
-            suffix = folder[len("iteration") :]
+            suffix = folder[len("iteration"):]
             if suffix.isdigit() and os.path.exists(
-                os.path.join(root_path, folder, "iterate", orthoset)
+                os.path.join(orthoset_root, folder, "iterate", orthoset)
             ):
                 current = max(current, int(suffix))
     return current
 
 
 def get_current_iteration(input_path, orthoset, in_folder=None):
-    """Return current iteration.
+    """Return current iteration index for a taxa under the active orthoset.
 
     Args:
     ----
@@ -80,22 +82,24 @@ def get_current_iteration(input_path, orthoset, in_folder=None):
         Any: Computed result for get current iteration.
     """
     base_name = os.path.basename(input_path)
-    candidates = [
+    taxa_candidates = [
         os.path.join(in_folder, base_name) if in_folder else None,
         input_path,
     ]
 
     current = 0
-    for candidate in candidates:
+    for candidate in taxa_candidates:
         if not candidate or not os.path.isdir(candidate):
             continue
 
-        # Iterations may live directly under the candidate
-        current = max(current, _scan_iteration_root(candidate, orthoset))
+        # Iterations now live at <candidate>/<orthoset>/iteration<N>/...
+        current = max(
+            current, _scan_iteration_root(os.path.join(candidate, orthoset), orthoset)
+        )
 
-        # Or under per-taxon subfolders (e.g., datasets/<input>/<taxon>/iterationN)
+        # Or under per-taxon subfolders (e.g., datasets/<input>/<taxon>/<orthoset>/iterationN)
         for item in os.listdir(candidate):
-            subdir = os.path.join(candidate, item)
+            subdir = os.path.join(candidate, item, orthoset)
             if os.path.isdir(subdir):
                 current = max(current, _scan_iteration_root(subdir, orthoset))
 

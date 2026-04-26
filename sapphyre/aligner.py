@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 from pyfamsa import Aligner as FamsaEngine, Sequence as FamsaSequence
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils.common import get_orthoset, has_non_refrence_entry
+from .utils.common import get_orthoset, has_non_refrence_entry, orthoset_dir
 from xxhash import xxh3_64
 from .utils.core import get_temp_dir, printv
 from .utils.parsers import parse_fasta, write_fasta
@@ -689,6 +689,7 @@ def main(args, is_genome, is_second_run):
     orthoset_input = args.orthoset_input
     chosen_orthoset = args.orthoset
     orthoset_path = get_orthoset(orthoset_input, chosen_orthoset, input_folder)
+    orthoset_root = orthoset_dir(input_folder, chosen_orthoset)
     base = path.basename(input_folder)
 
     printv(f"Processing: {base}", args.verbose, 0)
@@ -702,7 +703,7 @@ def main(args, is_genome, is_second_run):
     ]
 
     reference_input = None
-    top_path = path.join(input_folder, "top")
+    top_path = path.join(orthoset_root, "top")
     if path.exists(top_path):
         reference_input = path.join(top_path, "{}.aln.fa")
     else:
@@ -716,18 +717,18 @@ def main(args, is_genome, is_second_run):
         msg = "No reference alignment source found."
         raise FileNotFoundError(msg)
 
-    aa_path = path.join(input_folder, "aa", "{}.aa.fa")
-    nt_path = path.join(input_folder, "nt", "{}.nt.fa")
+    aa_path = path.join(orthoset_root, "aa", "{}.aa.fa")
+    nt_path = path.join(orthoset_root, "nt", "{}.nt.fa")
 
-    align_path = path.join(input_folder, "align")
+    align_path = path.join(orthoset_root, "align")
     if args.overwrite:
         rmtree(align_path, ignore_errors=True)
 
-    aa_result_path = path.join(input_folder, "align", "aa", "{}.aa.fa")
-    nt_result_path = path.join(input_folder, "align", "nt", "{}.nt.fa")
+    aa_result_path = path.join(orthoset_root, "align", "aa", "{}.aa.fa")
+    nt_result_path = path.join(orthoset_root, "align", "nt", "{}.nt.fa")
 
-    makedirs(path.join(input_folder, "align", "aa"), exist_ok=True)
-    makedirs(path.join(input_folder, "align", "nt"), exist_ok=True)
+    makedirs(path.join(orthoset_root, "align", "aa"), exist_ok=True)
+    makedirs(path.join(orthoset_root, "align", "nt"), exist_ok=True)
 
     available_processes = args.processes
     realign = is_second_run or getattr(args, "realign", False)
@@ -748,14 +749,14 @@ def main(args, is_genome, is_second_run):
         debug=args.debug,
         table=args.table,
         disable_column_cull=args.disable_column_cull,
-        log_dir=input_folder,
+        log_dir=orthoset_root,
         realign=realign,
         famsa_threads=famsa_threads,
     )
 
     genes = [
         gene.split(".")[0]
-        for gene in listdir(path.join(input_folder, "aa"))
+        for gene in listdir(path.join(orthoset_root, "aa"))
         if gene.rsplit(".", 1)[-1] in {"fa", "gz", "fq", "fastq", "fasta"}
     ]
     ran_genes = []
@@ -810,9 +811,9 @@ def main(args, is_genome, is_second_run):
 
     can_write_gff = args.overwrite or len(ran_genes) == len(genes)
     if (gff_culls or gff_intron_culls) and can_write_gff:
-        source_gff = path.join(input_folder, "coords", f"{args.orthoset}_coords.gff")
+        source_gff = path.join(orthoset_root, "coords", f"{args.orthoset}_coords.gff")
         output_gff = path.join(
-            input_folder, "coords", f"{args.orthoset}_column_cull_coords.gff"
+            orthoset_root, "coords", f"{args.orthoset}_column_cull_coords.gff"
         )
         if path.exists(source_gff):
             _, contained_kicked = apply_gff_culls(

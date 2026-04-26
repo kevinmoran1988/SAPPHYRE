@@ -3,6 +3,41 @@ from msgspec import json
 import sapphyre_tools
 
 
+SEQUENCES_FOLDER_NAME = "sequences"
+SEQUENCES_DB_SUBPATH = os.path.join(SEQUENCES_FOLDER_NAME, "nt")
+GENOMIC_FLAG_SUBPATH = os.path.join(SEQUENCES_FOLDER_NAME, "genomic.json")
+HITS_DB_SUBPATH = os.path.join("rocksdb", "hits")
+
+
+def sequences_db_path(taxa_dir):
+    """Return the absolute path to the per-taxa sequences RocksDB.
+
+    Sequences DB is taxa-scoped and shared across orthosets.
+    """
+    return os.path.join(taxa_dir, SEQUENCES_DB_SUBPATH)
+
+
+def orthoset_dir(taxa_dir, orthoset):
+    """Return the per-orthoset subdirectory under a taxa folder.
+
+    All orthoset-derived output (hits DB, top, align, outlier, merge, etc.)
+    lives under this folder.
+    """
+    if not orthoset:
+        raise ValueError("orthoset is required")
+    return os.path.join(taxa_dir, orthoset)
+
+
+def hits_db_path(taxa_dir, orthoset):
+    """Return the absolute path to the per-orthoset hits RocksDB."""
+    return os.path.join(orthoset_dir(taxa_dir, orthoset), HITS_DB_SUBPATH)
+
+
+def top_dir(taxa_dir, orthoset):
+    """Return the per-orthoset top references folder."""
+    return os.path.join(orthoset_dir(taxa_dir, orthoset), "top")
+
+
 def to_percent(value, name="value"):
     """Convert a value to a decimal fraction.
 
@@ -67,33 +102,37 @@ def has_non_refrence_entry(
     return False
 
 
-def get_node_to_seq(nt_db):
-    """Get a dictionary of headers to sequences.
+def get_node_to_seq(hits_db):
+    """Get a dictionary of headers to sequences from the hits DB.
+
+    The filtered node-to-seq map is orthoset-specific (Diamond writes only the
+    headers that hit references for the active orthoset), so it lives in the
+    per-orthoset hits DB.
 
     Args:
     ----
-        nt_db (RocksDB): The NT rocksdb database.
+        hits_db (RocksDB): The per-orthoset hits rocksdb database.
     Returns:
     -------
         dict[int, bytes]: A dictionary of headers to sequences.
     """
 
-    batches = nt_db.get("getall:filtered_batches")
+    batches = hits_db.get("getall:filtered_batches")
     if batches is None:
         head_to_seq = json.decode(
-            nt_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes]
+            hits_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes]
         )
     else:
         if batches == "1":
             head_to_seq = json.decode(
-                nt_db.get_bytes("getall:nodetoseq:1"), type=dict[int, bytes]
+                hits_db.get_bytes("getall:nodetoseq:1"), type=dict[int, bytes]
             )
         else:
             head_to_seq = {}
             for batch in batches.split(","):
                 head_to_seq.update(
                     json.decode(
-                        nt_db.get_bytes(f"getall:nodetoseq:{batch}"),
+                        hits_db.get_bytes(f"getall:nodetoseq:{batch}"),
                         type=dict[int, bytes],
                     )
                 )
@@ -111,7 +150,7 @@ def is_genome_by_flag(path):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    flag_path = os.path.join(path, "rocksdb", "genomic.json")
+    flag_path = os.path.join(path, GENOMIC_FLAG_SUBPATH)
     if os.path.exists(flag_path):
         with open(flag_path, "r") as f:
             genomic = json.decode(f.read(), type=dict[str, bool])
@@ -132,16 +171,20 @@ def get_orthoset(orthoset_input, orthoset, input_dir=None):
         Any: Computed result for get orthoset.
     """
     if orthoset_input == "iterate" and input_dir:
+        # Iteration archives live under the per-orthoset folder:
+        #   <input_dir>/<orthoset>/iteration<N>/iterate/<orthoset>
+        per_orthoset_root = os.path.join(input_dir, orthoset)
         this_index = 1
-        for folder in os.listdir(input_dir):
-            if folder.startswith("iteration") and os.path.exists(
-                os.path.join(input_dir, folder, "iterate", orthoset)
-            ):
-                this_index = max(int(folder.lstrip("iteration")) + 1, this_index)
+        if os.path.isdir(per_orthoset_root):
+            for folder in os.listdir(per_orthoset_root):
+                if folder.startswith("iteration") and os.path.exists(
+                    os.path.join(per_orthoset_root, folder, "iterate", orthoset)
+                ):
+                    this_index = max(int(folder.lstrip("iteration")) + 1, this_index)
 
-        if orthoset_input == "iterate" and this_index > 1:
+        if this_index > 1:
             orthoset_input = os.path.join(
-                input_dir, f"iteration{this_index - 1}", "iterate"
+                per_orthoset_root, f"iteration{this_index - 1}", "iterate"
             )
         else:
             orthoset_input = "orthosets"

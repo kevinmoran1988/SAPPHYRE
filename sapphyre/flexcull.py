@@ -20,7 +20,7 @@ from sapphyre_tools import (
     join_with_exclusions,
     blosum62_distance,
 )
-from .utils.common import get_orthoset
+from .utils.common import get_orthoset, orthoset_dir
 from wrap_rocks import RocksDB
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
@@ -913,18 +913,19 @@ def main(args, is_genome):
     printv(f"Processing: {folder}", args.verbose, 0)
 
     orthoset_path = get_orthoset(args.orthoset_input, args.orthoset, folder)
+    orthoset_root = orthoset_dir(folder, args.orthoset)
     orthoset_db = RocksDB(path.join(orthoset_path, "rocksdb"), read_only=True)
     orthoset_non_coding_genes = orthoset_db.get("get:nc_genes")
     non_coding_gene = set(orthoset_non_coding_genes.split(",")) if orthoset_non_coding_genes else set()
 
     if args.gene_finding_mode in {"map", "mapmulti"}:
-        aa_path = path.join(folder, "coverage", "pass", "aa")
-        nt_path = path.join(folder, "coverage", "pass", "nt")
+        aa_path = path.join(orthoset_root, "coverage", "pass", "aa")
+        nt_path = path.join(orthoset_root, "coverage", "pass", "nt")
     else:
-        aa_path = path.join(folder, "align", "aa")
-        nt_path = path.join(folder, "align", "nt")
+        aa_path = path.join(orthoset_root, "align", "aa")
+        nt_path = path.join(orthoset_root, "align", "nt")
 
-    output_path = path.join(folder, args.output)
+    output_path = path.join(orthoset_root, args.output)
     if not path.exists(aa_path) or not path.exists(nt_path):
         printv(f"WARNING: Can't find aa ({aa_path}) and nt ({nt_path}) folders. Abort", args.verbose)
         return

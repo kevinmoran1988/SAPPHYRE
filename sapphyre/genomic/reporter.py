@@ -13,7 +13,12 @@ from shutil import rmtree
 import csv
 
 from msgspec import field, json
-from ..utils.common import has_non_refrence_entry
+from ..utils.common import (
+    has_non_refrence_entry,
+    hits_db_path,
+    orthoset_dir,
+    sequences_db_path,
+)
 from wrap_rocks import RocksDB
 from sapphyre_tools import get_overlap
 from ..utils.directional_cluster import determine_direction, node_to_ids
@@ -1637,15 +1642,17 @@ def main(args: Namespace):
     taxa_path = args.INPUT
     taxa_id = clean_taxa(path.basename(taxa_path))
 
-    rocks_db_path = path.join(taxa_path, "rocksdb")
+    orthoset_root = orthoset_dir(taxa_path, args.orthoset)
     rocky.create_pointer(
         "rocks_nt_db",
-        path.join(rocks_db_path, "sequences", "nt"),
+        sequences_db_path(taxa_path),
         read_only=True,
     )
 
     rocky.create_pointer(
-        "rocks_hits_db", path.join(rocks_db_path, "hits"), read_only=True
+        "rocks_hits_db",
+        hits_db_path(taxa_path, args.orthoset),
+        read_only=True,
     )
 
     printv(f"Processing: {taxa_id}", args.verbose, 0)
@@ -1662,8 +1669,8 @@ def main(args: Namespace):
     aa_out = "aa"
     nt_out = "nt"
 
-    aa_out_path = path.join(taxa_path, aa_out)
-    nt_out_path = path.join(taxa_path, nt_out)
+    aa_out_path = path.join(orthoset_root, aa_out)
+    nt_out_path = path.join(orthoset_root, nt_out)
 
     if not args.keep_output:
         if path.exists(aa_out_path):
@@ -1679,7 +1686,7 @@ def main(args: Namespace):
         args.verbose,
     )
 
-    top_refs = get_toprefs(rocky.get_rock("rocks_nt_db"), args.verbose)
+    top_refs = get_toprefs(rocky.get_rock("rocks_hits_db"), args.verbose)
 
     transcripts_mapped_to = get_hmmresults(
         rocky.get_rock("rocks_hits_db"),
@@ -1698,13 +1705,13 @@ def main(args: Namespace):
 
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
 
-    coords_path = path.join(taxa_path, "coords")
+    coords_path = path.join(orthoset_root, "coords")
     if path.exists(coords_path):
         rmtree(coords_path)
 
     makedirs(coords_path, exist_ok=True)
 
-    log_dir = path.join(taxa_path, "logs")
+    log_dir = path.join(orthoset_root, "logs")
     makedirs(log_dir, exist_ok=True)
 
     printv(
@@ -2202,7 +2209,7 @@ def main(args: Namespace):
             fp.write("\n".join(gff_output))
 
     if args.gene_finding_mode in map_modes:
-        with open(path.join(taxa_path, "original_parents.txt"), "w") as fp:
+        with open(path.join(orthoset_root, "original_parents.txt"), "w") as fp:
             fp.write("\n".join(original_parents))
 
     printv(

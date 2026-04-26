@@ -17,7 +17,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from ..utils.common import to_percent
+from ..utils.common import hits_db_path, orthoset_dir, to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
@@ -545,7 +545,8 @@ def do_folder(args: HmmfilterArgs, input_path: str):
     """
     time_keeper = TimeKeeper(KeeperMode.DIRECT)
 
-    hmmfilter_path = path.join(input_path, "outlier", "hmmfilter")
+    orthoset_root = orthoset_dir(input_path, args.orthoset)
+    hmmfilter_path = path.join(orthoset_root, "outlier", "hmmfilter")
     nt_out_path = path.join(hmmfilter_path, "nt")
     aa_out_path = path.join(hmmfilter_path, "aa")
 
@@ -553,24 +554,24 @@ def do_folder(args: HmmfilterArgs, input_path: str):
     mkdir(nt_out_path)
     mkdir(aa_out_path)
 
-    nt_db_path = path.join(input_path, "rocksdb", "sequences", "nt")
+    hits_path = hits_db_path(input_path, args.orthoset)
     gene_scores = {}
     has_dupes = not args.no_dupes
-    if path.exists(nt_db_path):
-        nt_db = RocksDB(nt_db_path, read_only=True)
+    if path.exists(hits_path):
+        hits_db = RocksDB(hits_path, read_only=True)
         gene_scores = json.decode(
-            nt_db.get("getall:hmm_gene_scores"), type=dict[str, dict[str, float]]
+            hits_db.get("getall:hmm_gene_scores"), type=dict[str, dict[str, float]]
         )
-        del nt_db
+        del hits_db
 
     if args.from_folder == "align":
-        aa_input_path = path.join(input_path, "align")
-        nt_input_path = path.join(input_path, "nt_aligned")
+        aa_input_path = path.join(orthoset_root, "align")
+        nt_input_path = path.join(orthoset_root, "nt_aligned")
     else:
         if args.from_folder == "trimmed":
-            input_folder = path.join(input_path, args.from_folder)
+            input_folder = path.join(orthoset_root, args.from_folder)
         else:
-            input_folder = path.join(input_path, "outlier", args.from_folder)
+            input_folder = path.join(orthoset_root, "outlier", args.from_folder)
         nt_input_path = path.join(input_folder, "nt")
         aa_input_path = path.join(input_folder, "aa")
 
@@ -626,7 +627,7 @@ def do_folder(args: HmmfilterArgs, input_path: str):
 
     if args.debug:
         print(f"Internal Kicks: {len(internal_log)}")
-        hmm_log_dir = path.join(input_path, "logs")
+        hmm_log_dir = path.join(orthoset_root, "logs")
         makedirs(hmm_log_dir, exist_ok=True)
 
         with open(path.join(hmm_log_dir, "hmmfilter_kicked_consensus.txt"), "w") as fp:

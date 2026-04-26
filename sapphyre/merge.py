@@ -22,6 +22,7 @@ from wrap_rocks import RocksDB
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import printv
+from .utils.common import hits_db_path, orthoset_dir
 
 DNA_CODONS = {
     "GCT": "A",
@@ -845,9 +846,10 @@ def do_folder(folder: Path, args):
 
     printv(f"Processing: {path.basename(folder)}", args.verbose, 0)
 
-    tmp_dir = directory_check(folder)
+    orthoset_root = Path(orthoset_dir(str(folder), args.orthoset))
+    tmp_dir = directory_check(str(orthoset_root))
     dupe_tmp_file = Path(tmp_dir, "DupeSeqs.tmp")
-    rocks_db_path = Path(folder, "rocksdb", "sequences", "nt")
+    rocks_db_path = Path(hits_db_path(str(folder), args.orthoset))
     if rocks_db_path.exists():
         rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
         ref_stats = rocksdb_db.get("getall:valid_refs").split(",")
@@ -855,11 +857,11 @@ def do_folder(folder: Path, args):
         ref_stats = []
 
     if args.second_run:
-        aa_input = Path(str(folder), "aa_blasted")
-        nt_input = Path(str(folder), "nt_blasted")
+        aa_input = Path(orthoset_root, "aa_blasted")
+        nt_input = Path(orthoset_root, "nt_blasted")
         if not aa_input.exists() or not nt_input.exists():
-            aa_input = Path(str(folder), "align", "aa")
-            nt_input = Path(str(folder), "align", "nt")
+            aa_input = Path(orthoset_root, "align", "aa")
+            nt_input = Path(orthoset_root, "align", "nt")
     else:
         input_path = None
         for subfolder in [
@@ -870,8 +872,8 @@ def do_folder(folder: Path, args):
             "hmmfilter",
             "blosum",
         ]:
-            if Path(folder, "outlier", subfolder).exists():
-                input_path = Path(str(folder), "outlier", subfolder)
+            if Path(orthoset_root, "outlier", subfolder).exists():
+                input_path = Path(orthoset_root, "outlier", subfolder)
                 break
 
         if not input_path or not path.exists(input_path):
@@ -897,7 +899,7 @@ def do_folder(folder: Path, args):
             arguments.append(
                 (
                     target_gene,
-                    folder,
+                    orthoset_root,
                     target_aa_path,
                     target_nt_path,
                     ref_stats,
@@ -920,7 +922,7 @@ def do_folder(folder: Path, args):
             target_nt_path = path.join(nt_input, make_nt_name(target_gene))
             do_gene(
                 target_gene,
-                folder,
+                orthoset_root,
                 target_aa_path,
                 target_nt_path,
                 ref_stats,

@@ -365,7 +365,6 @@ class PrepareTaxaJob:
 
 def map_taxa_runs(job: PrepareTaxaJob) -> None:
     """Removes duplicate sequences, renames them and inserts them into the taxa database."""
-    ROCKSDB_FOLDER_NAME = "rocksdb"
     SEQUENCES_FOLDER_NAME = "sequences"
     NT_DB_NAME = "nt"
 
@@ -374,12 +373,11 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     printv(f"Preparing: {job.formatted_taxa_out}", job.verbose)
 
     taxa_destination_directory = job.secondary_directory / job.formatted_taxa_out
-    rocksdb_path = taxa_destination_directory / ROCKSDB_FOLDER_NAME
-    genomic_flag = rocksdb_path / "genomic.json"
-    sequences_folder = rocksdb_path / SEQUENCES_FOLDER_NAME
+    sequences_folder = taxa_destination_directory / SEQUENCES_FOLDER_NAME
+    genomic_flag = sequences_folder / "genomic.json"
     nt_db_path = sequences_folder / NT_DB_NAME
 
-    if rocksdb_path.exists():
+    if sequences_folder.exists():
         if job.is_iterate and not job.force_overwrite:
             printv(
                 "Prepared DB already exists from previous iterate run. "
@@ -388,10 +386,10 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             )
             return
         printv("Clearing old database", job.verbose)
-        rmtree(rocksdb_path)
+        rmtree(sequences_folder)
 
-    printv("Creating rocksdb database", job.verbose)
-    rocksdb_path.mkdir(parents=True, exist_ok=True)
+    printv("Creating sequences database", job.verbose)
+    sequences_folder.mkdir(parents=True, exist_ok=True)
     taxa_destination_directory.mkdir(parents=True, exist_ok=True)
 
     nt_db = wrap_rocks.RocksDB(str(nt_db_path))

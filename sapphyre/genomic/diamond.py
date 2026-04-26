@@ -13,7 +13,13 @@ from msgspec import Struct, json
 from pandas import DataFrame
 from sapphyre_tools import bio_revcomp
 
-from ..utils.common import get_orthoset
+from ..utils.common import (
+    get_orthoset,
+    hits_db_path,
+    orthoset_dir,
+    sequences_db_path,
+    top_dir,
+)
 from wrap_rocks import RocksDB
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import printv, get_temp_dir
@@ -380,7 +386,7 @@ def main(args: Namespace) -> bool:
             print("Aborting")
             return False
 
-    nt_db_path = path.join(input_path, "rocksdb", "sequences", "nt")
+    nt_db_path = sequences_db_path(input_path)
 
     if not path.exists(nt_db_path):
         printv(
@@ -390,8 +396,10 @@ def main(args: Namespace) -> bool:
         )
         raise FileNotFoundError(nt_db_path)
 
-    # make dirs
-    diamond_path = path.join(input_path, "diamond")
+    # Per-orthoset output root and directories
+    orthoset_root = orthoset_dir(input_path, args.orthoset)
+    makedirs(orthoset_root, exist_ok=True)
+    diamond_path = path.join(orthoset_root, "diamond")
     if args.overwrite and path.exists(diamond_path):
         rmtree(diamond_path)
     makedirs(diamond_path, exist_ok=True)
@@ -556,7 +564,7 @@ def main(args: Namespace) -> bool:
             args.verbose,
         )
 
-    db = RocksDB(path.join(input_path, "rocksdb", "hits"))
+    db = RocksDB(hits_db_path(input_path, args.orthoset))
     output = defaultdict(list)
     multi_kicks = 0
 
@@ -584,7 +592,7 @@ def main(args: Namespace) -> bool:
         df, gfm, genome_score_filter, precise_hit_threshold, args.verbose
     )
 
-    with open(path.join(input_path, "diamond_top_ref.csv"), "w") as fp:
+    with open(path.join(orthoset_root, "diamond_top_ref.csv"), "w") as fp:
         fp.write("Global count\n")
         for k, v in most_common:
             fp.write(f"{k},{v}\n")
@@ -603,7 +611,7 @@ def main(args: Namespace) -> bool:
     orthoset_trimmed_path = path.join(orthoset_path, "trimmed")
     orthoset_clean_path = path.join(orthoset_path, "cleaned")
     orthoset_final_path = path.join(orthoset_path, "final")
-    top_path = path.join(input_path, "top")
+    top_path = top_dir(input_path, args.orthoset)
 
     if args.regen_top and path.exists(top_path):
         rmtree(top_path)
@@ -664,7 +672,7 @@ def main(args: Namespace) -> bool:
     quick_top_ref = set()
     for gene in present_genes:
         quick_top_ref.update(top_ref_picked[gene])
-    nt_db.put_bytes("getall:valid_refs", json.encode(top_ref_picked))
+    db.put_bytes("getall:valid_refs", json.encode(top_ref_picked))
 
     printv(
         f"Wrote top refs. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Processing data.",
@@ -916,7 +924,7 @@ def main(args: Namespace) -> bool:
             pool.join()
 
         if args.debug and global_log:
-            log_dir = path.join(input_path, "logs")
+            log_dir = path.join(orthoset_root, "logs")
             makedirs(log_dir, exist_ok=True)
             with open(path.join(log_dir, "diamond.log"), "w") as fp:
                 fp.write("\n".join(global_log))
@@ -948,7 +956,7 @@ def main(args: Namespace) -> bool:
                 current_count += 1
                 current_head[head] = seq
                 if current_count >= 500000:
-                    nt_db.put_bytes(
+                    db.put_bytes(
                         f"getall:nodetoseq:{len(batches)}",
                         json_encoder.encode(current_head),
                     )
@@ -956,16 +964,16 @@ def main(args: Namespace) -> bool:
                     current_count = 0
                     current_head = {}
             if current_head:
-                nt_db.put_bytes(
+                db.put_bytes(
                     f"getall:nodetoseq:{len(batches)}",
                     json_encoder.encode(current_head),
                 )
                 batches.append(str(len(batches)))
 
-            nt_db.put("getall:filtered_batches", ",".join(batches))
+            db.put("getall:filtered_batches", ",".join(batches))
         else:
-            nt_db.put("getall:filtered_batches", "0")
-            nt_db.put_bytes("getall:nodetoseq:0", json_encoder.encode(head_to_seq))
+            db.put("getall:filtered_batches", "0")
+            db.put_bytes("getall:nodetoseq:0", json_encoder.encode(head_to_seq))
 
         del head_to_seq
 

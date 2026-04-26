@@ -17,7 +17,7 @@ from openpyxl.styles import PatternFill
 import requests
 from bs4 import BeautifulSoup
 
-from .utils.common import to_percent
+from .utils.common import orthoset_dir, to_percent
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import printv
@@ -1036,6 +1036,7 @@ def process_folder(args, input_path):
     """
     tk = TimeKeeper(KeeperMode.DIRECT)
     taxa_folder = Path(input_path)
+    orthoset_root = Path(orthoset_dir(input_path, args.orthoset))
     basename = os.path.basename(taxa_folder)
     no_suffix = basename.split(".")[0]
     print(f"Processing: {basename}")
@@ -1047,18 +1048,18 @@ def process_folder(args, input_path):
         ("align", "nt_aligned"),
     ]:
         if (
-            taxa_folder.joinpath(pos_aa).exists()
-            and taxa_folder.joinpath(pos_nt).exists()
+            orthoset_root.joinpath(pos_aa).exists()
+            and orthoset_root.joinpath(pos_nt).exists()
         ):
-            aa_folder = taxa_folder.joinpath(pos_aa)
-            nt_folder = taxa_folder.joinpath(pos_nt)
+            aa_folder = orthoset_root.joinpath(pos_aa)
+            nt_folder = orthoset_root.joinpath(pos_nt)
             break
     else:
         print(f"WARNING: No aa/nt folder pair found for {basename}")
         return
 
     printv("Grabbing necessary files and directories", args.verbose)
-    processed_folder = taxa_folder.joinpath("Processed")
+    processed_folder = orthoset_root.joinpath("Processed")
     rmtree(processed_folder, ignore_errors=True)
     processed_folder.mkdir(exist_ok=True)
 
@@ -1160,7 +1161,7 @@ def process_folder(args, input_path):
             minimum_bp=args.minimum_bp,
             stopcodon=args.stopcodon,
             rename=args.rename,
-            taxa_folder=taxa_folder,
+            taxa_folder=orthoset_root,
             aa_file=aa_file,
             nt_file=nt_file,
             to_kick=to_kick,

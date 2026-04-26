@@ -15,7 +15,14 @@ from msgspec import Struct, json
 from sapphyre_tools import bio_revcomp
 from ..utils.parsers import parse_fasta
 from ..utils.core import printv, get_temp_dir
-from ..utils.common import get_node_to_seq, get_orthoset
+from ..utils.common import (
+    get_node_to_seq,
+    get_orthoset,
+    hits_db_path,
+    orthoset_dir,
+    sequences_db_path,
+    top_dir,
+)
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
@@ -461,17 +468,18 @@ def main(args):
     input_folder = args.INPUT
 
     printv(f"Processing {input_folder}", args.verbose, 1)
-    hits_db_path = path.join(input_folder, "rocksdb", "hits")
+    orthoset_root = orthoset_dir(input_folder, args.orthoset)
+    hits_db_loc = hits_db_path(input_folder, args.orthoset)
 
-    if not path.exists(hits_db_path):
+    if not path.exists(hits_db_loc):
         printv(
             "Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.",
             args.verbose,
             0,
         )
-        raise FileNotFoundError(hits_db_path)
+        raise FileNotFoundError(hits_db_loc)
 
-    hits_db = RocksDB(hits_db_path)
+    hits_db = RocksDB(hits_db_loc)
 
     tk = TimeKeeper(KeeperMode.DIRECT)
     diamond_genes, transcripts_mapped_to = get_diamondhits(hits_db)
@@ -482,12 +490,12 @@ def main(args):
     transcripts_mapped_to.reverse()
 
     seq_db = RocksDB(
-        path.join(input_folder, "rocksdb", "sequences", "nt"), read_only=True
+        sequences_db_path(input_folder), read_only=True
     )
     map_full_sequence = args.map_full_sequence
-    seq_source = get_node_to_seq(seq_db)
+    seq_source = get_node_to_seq(hits_db)
 
-    hmm_output_folder = path.join(input_folder, "hmmsearch")
+    hmm_output_folder = path.join(orthoset_root, "hmmsearch")
 
     # Reset HMM outputs when forcing overwrite or deep debug output.
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):
@@ -495,7 +503,7 @@ def main(args):
     if not path.exists(hmm_output_folder):
         system(f"mkdir {hmm_output_folder}")
 
-    aln_ref_location = path.join(input_folder, "top")
+    aln_ref_location = top_dir(input_folder, args.orthoset)
     if not path.exists(aln_ref_location):
         orthoset_path = get_orthoset(args.orthoset_input, args.orthoset, input_folder)
         aln_ref_location = None
@@ -580,9 +588,6 @@ def main(args):
         klog.extend(klogs)
         kick_log.extend(dkicks)
 
-    seq_db.flush()
-    del seq_db
-
     printv("Writing results to db", args.verbose, 1)
     encoder = json.Encoder()
     for gene, hits in gene_based_results.items():
@@ -591,7 +596,7 @@ def main(args):
     hits_db.flush()
     del hits_db
     if args.debug:
-        log_dir = path.join(input_folder, "logs")
+        log_dir = path.join(orthoset_root, "logs")
         makedirs(log_dir, exist_ok=True)
         if len(klog) > 1:
             with open(path.join(log_dir, "hmmsearch.log"), "w") as f:

@@ -10,7 +10,7 @@ from sapphyre_tools import (
     consensus_distance,
     find_index_pair,
 )
-from ..utils.common import to_percent
+from ..utils.common import orthoset_dir, to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
@@ -328,9 +328,10 @@ def main(args, from_folder):
     distance_threshold_nt = to_percent(args.internal_distance_threshold_nt, "internal_distance_threshold_nt")
 
     folder = args.INPUT
+    orthoset_root = Path(orthoset_dir(folder, args.orthoset))
 
-    aa_input = Path(folder, "outlier", from_folder, "aa")
-    nt_input = Path(folder, "outlier", from_folder, "nt")
+    aa_input = Path(orthoset_root, "outlier", from_folder, "aa")
+    nt_input = Path(orthoset_root, "outlier", from_folder, "nt")
 
     file_inputs = [
         gene
@@ -338,7 +339,7 @@ def main(args, from_folder):
         if ".aa" in gene.suffixes and gene.suffix in ALLOWED_EXTENSIONS
     ]
 
-    output_path = Path(folder, "outlier", "internal")
+    output_path = Path(orthoset_root, "outlier", "internal")
     nt_output_path = path.join(output_path, "nt")
     aa_log_path, nt_log_path = folder_check(output_path)
     file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)

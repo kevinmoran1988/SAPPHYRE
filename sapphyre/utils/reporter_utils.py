@@ -76,21 +76,21 @@ def get_gene_variants(rocks_hits_db: RocksDB, verbose) -> dict[str, list[str]]:
     return json.decode(variants_data, type=dict[str, list[str]])
 
 
-def get_toprefs(rocks_nt_db: RocksDB, verbose) -> dict[str, list]:
-    """Fetches valid reference taxa from the nucleotide database.
+def get_toprefs(rocks_hits_db: RocksDB, verbose) -> dict[str, list]:
+    """Fetches valid reference taxa from the per-orthoset hits database.
 
     Args:
     ----
-        rocks_nt_db (RocksDB): RocksDB value for rocks nt db.
+        rocks_hits_db (RocksDB): per-orthoset hits rocksdb.
         verbose (Any): Verbosity level.
     Returns:
     -------
         list[str]: Computed result for get toprefs.
     """
-    ref_data = rocks_nt_db.get("getall:valid_refs")
+    ref_data = rocks_hits_db.get("getall:valid_refs")
     if ref_data is None:
         raise ValueError(
-            "No valid references found in nt database. "
+            "No valid references found in hits database. "
             "Please make sure diamond completed successfully."
         )
     return json.decode(ref_data, type=dict[str, list])

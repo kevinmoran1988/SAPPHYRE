@@ -13,7 +13,7 @@ from shutil import rmtree
 
 from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
-from .utils.common import is_genome_by_flag
+from .utils.common import is_genome_by_flag, orthoset_dir
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.core import iter_queue, printv
@@ -575,19 +575,21 @@ def do_folder(input_folder, args):
     alternative_gene_finding_mode = args.gene_finding_mode not in {"normal", "map", "mapreads"}
     print("Processing:", input_folder)
 
+    orthoset_root = orthoset_dir(input_folder, args.orthoset)
+
     if args.gene_finding_mode == "prokka":
-        aa_gene_input = path.join(input_folder, "coverage", "pass", "aa")
-        nt_gene_input = path.join(input_folder, "coverage", "pass", "nt")
+        aa_gene_input = path.join(orthoset_root, "coverage", "pass", "aa")
+        nt_gene_input = path.join(orthoset_root, "coverage", "pass", "nt")
         if not path.exists(aa_gene_input):
-            aa_gene_input = path.join(input_folder, "align")
-            nt_gene_input = path.join(input_folder, "nt_aligned")
+            aa_gene_input = path.join(orthoset_root, "align")
+            nt_gene_input = path.join(orthoset_root, "nt_aligned")
     else:
         p_path = None
         for p_folder in [
             "recovered", "internal", "clusters", "exonfinder", "excise",
             "resolve", "hmmfilter", "blosum",
         ]:
-            candidate = path.join(input_folder, "outlier", p_folder)
+            candidate = path.join(orthoset_root, "outlier", p_folder)
             if path.exists(candidate):
                 p_path = candidate
                 break
@@ -601,20 +603,20 @@ def do_folder(input_folder, args):
 
     is_genome = is_genome_by_flag(input_folder)
 
-    aa_gene_output = path.join(input_folder, "merge", "aa")
-    nt_gene_output = path.join(input_folder, "merge", "nt")
+    aa_gene_output = path.join(orthoset_root, "merge", "aa")
+    nt_gene_output = path.join(orthoset_root, "merge", "nt")
     for d in (aa_gene_output, nt_gene_output):
         if path.exists(d):
             rmtree(d)
         makedirs(d)
 
     gff_consecutive_genes = defaultdict(dict)
-    expected_gff_path = path.join(input_folder, "coords", args.orthoset + "_coords.gff")
+    expected_gff_path = path.join(orthoset_root, "coords", args.orthoset + "_coords.gff")
     if alternative_gene_finding_mode:
         for gff_candidate in [
-            path.join(input_folder, "outlier", "exonfinder", f"{args.orthoset}_exonfinder_coords.gff"),
-            path.join(input_folder, "outlier", "resolve", f"{args.orthoset}_resolve_coords.gff"),
-            path.join(input_folder, "outlier", "excise", f"{args.orthoset}_splice_coords.gff"),
+            path.join(orthoset_root, "outlier", "exonfinder", f"{args.orthoset}_exonfinder_coords.gff"),
+            path.join(orthoset_root, "outlier", "resolve", f"{args.orthoset}_resolve_coords.gff"),
+            path.join(orthoset_root, "outlier", "excise", f"{args.orthoset}_splice_coords.gff"),
         ]:
             if path.exists(gff_candidate):
                 expected_gff_path = gff_candidate
@@ -662,11 +664,11 @@ def do_folder(input_folder, args):
     # Load resolve cluster assignments
     resolve_clusters = defaultdict(list)
     if alternative_gene_finding_mode:
-        resolve_csv_path = path.join(input_folder, "outlier", "exonfinder", "exonfinder_clusters.csv")
+        resolve_csv_path = path.join(orthoset_root, "outlier", "exonfinder", "exonfinder_clusters.csv")
         if not path.exists(resolve_csv_path):
-            resolve_csv_path = path.join(input_folder, "outlier", "resolve", "resolve_clusters.csv")
+            resolve_csv_path = path.join(orthoset_root, "outlier", "resolve", "resolve_clusters.csv")
         if not path.exists(resolve_csv_path):
-            resolve_csv_path = path.join(input_folder, "outlier", "excise", "resolve_clusters.csv")
+            resolve_csv_path = path.join(orthoset_root, "outlier", "excise", "resolve_clusters.csv")
         if path.exists(resolve_csv_path):
             with open(resolve_csv_path) as csv_fp:
                 reader = csv_reader(csv_fp)
@@ -683,9 +685,9 @@ def do_folder(input_folder, args):
     cluster_disablement_flags = {}
     if alternative_gene_finding_mode:
         pseudogene_csv_candidates = [
-            path.join(input_folder, "outlier", "exonfinder", "pseudogene_results.csv"),
-            path.join(input_folder, "outlier", "resolve", "pseudogene_results.csv"),
-            path.join(input_folder, "outlier", "excise", "pseudogene_results.csv"),
+            path.join(orthoset_root, "outlier", "exonfinder", "pseudogene_results.csv"),
+            path.join(orthoset_root, "outlier", "resolve", "pseudogene_results.csv"),
+            path.join(orthoset_root, "outlier", "excise", "pseudogene_results.csv"),
         ]
         for pseudo_csv_path in pseudogene_csv_candidates:
             if path.exists(pseudo_csv_path):
@@ -749,7 +751,7 @@ def do_folder(input_folder, args):
         if args.debug and log:
             log_output.extend(log)
 
-    csv_log_output = path.join(input_folder, "merge", "merge_cluster.csv")
+    csv_log_output = path.join(orthoset_root, "merge", "merge_cluster.csv")
     all_clustered_nodes = set()
     if this_cluster_csv:
         with open(csv_log_output, "w") as csv_fp:
@@ -819,7 +821,7 @@ def do_folder(input_folder, args):
                 f"{gff_parent}\tSapphyre\tpseudogenic_exon\t{gff_start}\t{gff_end}\t.\t{gff_frame}\t.\tID={fragment_id};Name={fragment_id};Note=unclustered_gene_fragment;",
             ))
 
-    new_gff_output = path.join(input_folder, "merge", "merge_coords.gff")
+    new_gff_output = path.join(orthoset_root, "merge", "merge_coords.gff")
     with open(new_gff_output, "w") as gff_fp:
         gff_fp.write("##gff-version\t3\n")
         for parent, lines in gff_result.items():

@@ -25,7 +25,7 @@ from ..utils.directional_cluster import (
     _MIN_INTRON_BP,
 )
 
-from ..utils.common import to_percent
+from ..utils.common import orthoset_dir, to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
@@ -620,11 +620,12 @@ def main(args, sub_dir):
     resolve_region_overlap = to_percent(args.resolve_region_overlap, "resolve_region_overlap")
 
     folder = args.INPUT
-    input_folder = Path(folder, "outlier", sub_dir)
+    orthoset_root = Path(orthoset_dir(folder, args.orthoset))
+    input_folder = Path(orthoset_root, "outlier", sub_dir)
     if not input_folder.exists():
-        input_folder = Path(folder, sub_dir)
+        input_folder = Path(orthoset_root, sub_dir)
 
-    output_folder = Path(folder, "outlier", "resolve")
+    output_folder = Path(orthoset_root, "outlier", "resolve")
     output_aa_folder = output_folder / "aa"
     output_nt_folder = output_folder / "nt"
 
@@ -636,11 +637,11 @@ def main(args, sub_dir):
 
     # Find the best upstream GFF: input folder > blosum > column_cull > base coords
     node_to_gff_data = {}
-    coords_dir = Path(folder, "coords")
+    coords_dir = Path(orthoset_root, "coords")
     expected_gff_path = None
     for search_dir, pattern in [
         (input_folder, "*_coords.gff"),
-        (Path(folder, "outlier", "blosum"), "*_coords.gff"),
+        (Path(orthoset_root, "outlier", "blosum"), "*_coords.gff"),
         (coords_dir, f"{args.orthoset}_column_cull_coords.gff"),
         (coords_dir, f"{args.orthoset}_coords.gff"),
     ]:
@@ -665,7 +666,7 @@ def main(args, sub_dir):
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 
     _debug = getattr(args, "debug", False)
-    log_dir = path.join(folder, "logs")
+    log_dir = path.join(str(orthoset_root), "logs")
     if _debug:
         makedirs(log_dir, exist_ok=True)
         # Truncate the log files at start of run

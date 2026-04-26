@@ -11,7 +11,12 @@ from wrap_rocks import RocksDB
 from msgspec import json
 from sapphyre_tools import get_overlap, translate
 from ..utils.parsers import write_fasta
-from ..utils.common import trim_to_codon
+from ..utils.common import (
+    hits_db_path,
+    orthoset_dir,
+    top_dir,
+    trim_to_codon,
+)
 from ..utils.core import printv, get_temp_dir, iter_queue
 from ..utils.hmmsearch_utils import *
 from ..reads.diamond import ReporterHit as Hit
@@ -609,17 +614,18 @@ def main(args):
     input_folder = args.INPUT
     printv(f"Processing {input_folder}", args.verbose, 1)
 
-    hits_db_path = path.join(input_folder, "rocksdb", "hits")
+    orthoset_root = orthoset_dir(input_folder, args.orthoset)
+    hits_db_loc = hits_db_path(input_folder, args.orthoset)
 
-    if not path.exists(hits_db_path):
+    if not path.exists(hits_db_loc):
         printv(
             "Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.",
             args.verbose,
             0,
         )
-        raise FileNotFoundError(hits_db_path)
+        raise FileNotFoundError(hits_db_loc)
 
-    hits_db = RocksDB(hits_db_path)
+    hits_db = RocksDB(hits_db_loc)
 
     tk = TimeKeeper(KeeperMode.DIRECT)
     diamond_genes, transcripts_mapped_to = get_diamondhits(hits_db)
@@ -629,14 +635,14 @@ def main(args):
 
     transcripts_mapped_to.reverse()
     map_full_sequence = args.map_full_sequence
-    hmm_output_folder = path.join(input_folder, "hmmsearch")
+    hmm_output_folder = path.join(orthoset_root, "hmmsearch")
 
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):
         rmtree(hmm_output_folder, ignore_errors=True)
     if not path.exists(hmm_output_folder):
         system(f"mkdir {hmm_output_folder}")
 
-    aln_ref_location = path.join(input_folder, "top")
+    aln_ref_location = top_dir(input_folder, args.orthoset)
     if not path.exists(aln_ref_location):
         orthoset_path = path.join(args.orthoset_input, args.orthoset)
         aln_ref_location = None
@@ -749,7 +755,7 @@ def main(args):
     hits_db.flush()
     del hits_db
     if args.debug:
-        hmm_log_dir = path.join(input_folder, "logs")
+        hmm_log_dir = path.join(orthoset_root, "logs")
         makedirs(hmm_log_dir, exist_ok=True)
         if klog:
             with open(path.join(hmm_log_dir, "hmmsearch_log.log"), "w") as f:

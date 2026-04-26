@@ -19,7 +19,12 @@ from wrap_rocks import RocksDB
 
 from . import rocky
 from .utils.core import printv
-from .utils.common import get_orthoset, is_genome_by_flag
+from .utils.common import (
+    get_orthoset,
+    hits_db_path,
+    is_genome_by_flag,
+    sequences_db_path,
+)
 
 _ITERATE_ARG_EXCLUDE = {"func", "formathelp", "INPUT", "is_genome"}
 
@@ -50,7 +55,7 @@ def _is_genome_in_nt_db(path):
     -------
         Any: Computed result for  is genome in nt db.
     """
-    nt_db_path = os.path.join(path, "rocksdb", "sequences", "nt")
+    nt_db_path = sequences_db_path(path)
     if not os.path.exists(nt_db_path):
         return False
 
@@ -70,7 +75,7 @@ def _write_genome_flag(path):
     -------
         None: None.
     """
-    flag_path = os.path.join(path, "rocksdb", "genomic.json")
+    flag_path = os.path.join(path, "sequences", "genomic.json")
     with open(flag_path, "w") as handle:
         handle.write('{"is_genome": true}')
 
@@ -2357,8 +2362,8 @@ def main():
         "-os",
         "--orthoset",
         type=str,
-        default="Ortholog_set_Mecopterida_v4",
-        help="Current Orthoset to be used.",
+        required=True,
+        help="Current Orthoset to be used. (Required.)",
     )
     parser.add_argument(
         "-mfs",

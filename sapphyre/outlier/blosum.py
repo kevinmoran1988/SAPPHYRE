@@ -20,7 +20,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from ..utils.common import to_percent
+from ..utils.common import hits_db_path, orthoset_dir, to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import iter_queue, printv
@@ -607,7 +607,8 @@ def _write_filtered_gff(source_gff, output_path, surviving_nodes):
 def do_folder(folder, args, is_genome, gene_source):
     """Run BLOSUM outlier filtering for all genes in a taxa folder."""
     ALLOWED_EXTENSIONS = {".fa", ".fas", ".fasta", ".gz", ".fq", ".fastq"}
-    reference_kick_path = Path(folder, "reference_kicks.log")
+    orthoset_root = Path(orthoset_dir(str(folder), args.orthoset))
+    reference_kick_path = Path(orthoset_root, "reference_kicks.log")
     if path.exists(reference_kick_path):
         remove(reference_kick_path)
 
@@ -615,11 +616,11 @@ def do_folder(folder, args, is_genome, gene_source):
 
     # Build a priority list of (aa, nt) folder pairs to try.
     search_paths = [
-        (Path(folder, "outlier", gene_source, "aa"), Path(folder, "outlier", gene_source, "nt")),
+        (Path(orthoset_root, "outlier", gene_source, "aa"), Path(orthoset_root, "outlier", gene_source, "nt")),
     ]
     if gene_source == "trimmed":
-        search_paths.append((Path(folder, "trimmed", "aa"), Path(folder, "trimmed", "nt")))
-    search_paths.append((Path(folder, "align", "aa"), Path(folder, "align", "nt")))
+        search_paths.append((Path(orthoset_root, "trimmed", "aa"), Path(orthoset_root, "trimmed", "nt")))
+    search_paths.append((Path(orthoset_root, "align", "aa"), Path(orthoset_root, "align", "nt")))
 
     aa_input = None
     nt_input = None
@@ -629,9 +630,9 @@ def do_folder(folder, args, is_genome, gene_source):
             nt_input = nt_candidate
             break
 
-    rocks_db_path = Path(folder, "rocksdb", "sequences", "nt")
+    rocks_db_path = Path(hits_db_path(str(folder), args.orthoset))
     if not rocks_db_path.exists():
-        raise FileNotFoundError(f"cannot find dupe databases for {folder}")
+        raise FileNotFoundError(f"cannot find hits database for {folder}/{args.orthoset}")
     rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
     top_refs = set(rocksdb_db.get("getall:valid_refs").split(",")[:1])
     del rocksdb_db
@@ -644,7 +645,7 @@ def do_folder(folder, args, is_genome, gene_source):
         gene for gene in aa_input.iterdir()
         if ".aa" in gene.suffixes and gene.suffix in ALLOWED_EXTENSIONS
     ]
-    output_path = Path(folder, "outlier", "blosum")
+    output_path = Path(orthoset_root, "outlier", "blosum")
     nt_output_path = path.join(output_path, "nt")
     folder_check(output_path, args.debug)
 
@@ -656,7 +657,7 @@ def do_folder(folder, args, is_genome, gene_source):
     # Parse GFF for directional clustering (genome mode only)
     node_to_gff_data = {}
     if is_genome:
-        source_gff = _find_source_gff(Path(folder, "coords"))
+        source_gff = _find_source_gff(Path(orthoset_root, "coords"))
         if source_gff is not None:
             node_to_gff_data = _parse_gff(str(source_gff))
 
@@ -709,7 +710,7 @@ def do_folder(folder, args, is_genome, gene_source):
         for gene_csv_lines in cluster_data:
             csv_lines.extend(gene_csv_lines)
         if csv_lines:
-            with open(path.join(folder, "blosum_clusters.csv"), "w") as f:
+            with open(path.join(orthoset_root, "blosum_clusters.csv"), "w") as f:
                 f.write(
                     "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
                     "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic\n"
@@ -719,7 +720,7 @@ def do_folder(folder, args, is_genome, gene_source):
     # Write a filtered GFF containing only nodes that survived blosum.
     # Downstream steps (genome_resolve) use the GFF for wall computation,
     # so kicked sequences must be removed to avoid phantom walls.
-    source_gff = _find_source_gff(Path(folder, "coords"))
+    source_gff = _find_source_gff(Path(orthoset_root, "coords"))
     if source_gff is not None:
         aa_output_dir = Path(output_path, "aa")
         surviving_nodes = set()

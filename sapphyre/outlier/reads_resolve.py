@@ -21,6 +21,7 @@ from collections import defaultdict
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
+from ..utils.common import orthoset_dir
 
 
 class NODE(Struct):
@@ -1055,21 +1056,22 @@ def main(args, sub_dir):
     timer = TimeKeeper(KeeperMode.DIRECT)
 
     folder = args.INPUT
+    orthoset_root = Path(orthoset_dir(folder, args.orthoset))
 
     if sub_dir == "align":
-        aa_input = Path(folder, "align")
-        nt_input = Path(folder, "nt_aligned")
+        aa_input = Path(orthoset_root, "align")
+        nt_input = Path(orthoset_root, "nt_aligned")
     else:
         if sub_dir == "trimmed":
-            input_folder = Path(folder, sub_dir)
+            input_folder = Path(orthoset_root, sub_dir)
         else:
-            input_folder = Path(folder, "outlier", sub_dir)
+            input_folder = Path(orthoset_root, "outlier", sub_dir)
         aa_input = input_folder.joinpath("aa")
         nt_input = input_folder.joinpath("nt")
 
     printv(f"Processing: {folder}", args.verbose)
 
-    output_folder = Path(folder, "outlier", "resolve")
+    output_folder = Path(orthoset_root, "outlier", "resolve")
 
     aa_output = output_folder.joinpath("aa")
     nt_output = output_folder.joinpath("nt")
@@ -1120,7 +1122,7 @@ def main(args, sub_dir):
     )
 
     if args.debug:
-        resolve_log_dir = Path(folder, "logs")
+        resolve_log_dir = Path(orthoset_root, "logs")
         resolve_log_dir.mkdir(parents=True, exist_ok=True)
         with open(resolve_log_dir / "resolve.log", "w") as log_file:
             for line in log_final:

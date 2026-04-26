@@ -11,6 +11,7 @@ from sapphyre_tools import (
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import printv
 from ..utils.parsers import parse_fasta, write_fasta
+from ..utils.common import orthoset_dir
 
 
 def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
@@ -233,9 +234,10 @@ def main(args, sub_dir):
     timer = TimeKeeper(KeeperMode.DIRECT)
 
     folder = args.INPUT
-    outlier_folder = Path(folder, "outlier")
+    orthoset_root = Path(orthoset_dir(folder, args.orthoset))
+    outlier_folder = Path(orthoset_root, "outlier")
     blosum_nt_folder = Path(outlier_folder, "blosum", "nt")
-    trimmed_folder = Path(folder, "trimmed")
+    trimmed_folder = Path(orthoset_root, "trimmed")
     if not trimmed_folder.exists():
         printv(
             f"ERROR: trimmed folder not found at {trimmed_folder} — "
@@ -246,11 +248,11 @@ def main(args, sub_dir):
         return False
     input_folder = Path(outlier_folder, sub_dir)
     if not input_folder.exists():
-        input_folder = Path(folder, sub_dir)
+        input_folder = Path(orthoset_root, sub_dir)
 
     printv(f"Processing: {folder}", args.verbose)
 
-    output_folder = Path(folder, "outlier", "recovered")
+    output_folder = Path(orthoset_root, "outlier", "recovered")
 
     aa_output = output_folder.joinpath("aa")
     nt_output = output_folder.joinpath("nt")
@@ -289,7 +291,7 @@ def main(args, sub_dir):
     printv(f"Recovered {sum(len(i) for i in results)} sequences.", args.verbose)
 
     if args.debug:
-        recover_log_dir = Path(folder, "logs")
+        recover_log_dir = Path(orthoset_root, "logs")
         recover_log_dir.mkdir(parents=True, exist_ok=True)
         with open(recover_log_dir / "recovered_sequences.txt", "w") as f:
             for gene_result in results:

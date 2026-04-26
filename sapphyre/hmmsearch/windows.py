@@ -16,7 +16,14 @@ from sapphyre_tools import bio_revcomp
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv, get_temp_dir
 import wrap_rocks
-from ..utils.common import get_node_to_seq, get_orthoset
+from ..utils.common import (
+    get_node_to_seq,
+    get_orthoset,
+    hits_db_path,
+    orthoset_dir,
+    sequences_db_path,
+    top_dir,
+)
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
@@ -720,18 +727,19 @@ def main(args):
     input_folder = args.INPUT
 
     printv(f"Processing {input_folder}", args.verbose, 1)
-    hits_db_path = path.join(input_folder, "rocksdb", "hits")
+    orthoset_root = orthoset_dir(input_folder, args.orthoset)
+    hits_db_loc = hits_db_path(input_folder, args.orthoset)
 
-    if not path.exists(hits_db_path):
+    if not path.exists(hits_db_loc):
         printv(
             "Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.",
             args.verbose,
             0,
         )
-        raise FileNotFoundError(hits_db_path)
+        raise FileNotFoundError(hits_db_loc)
 
-    hits_db = wrap_rocks.RocksDB(hits_db_path)
-    nt_db_path = path.join(input_folder, "rocksdb", "sequences", "nt")
+    hits_db = wrap_rocks.RocksDB(hits_db_loc)
+    nt_db_path = sequences_db_path(input_folder)
     nt_db = wrap_rocks.RocksDB(nt_db_path, read_only=True)
 
     tk = TimeKeeper(KeeperMode.DIRECT)
@@ -746,8 +754,8 @@ def main(args):
 
     map_full_sequence = args.map_full_sequence
 
-    # Preload entire sequence database into memory for speed
-    seq_source = get_node_to_seq(nt_db)
+    # Preload entire filtered sequence map (lives in hits DB) for speed
+    seq_source = get_node_to_seq(hits_db)
 
     # Load original_coords first — needed for scaffold index and coordinate assignment
     original_coords = {}
@@ -768,7 +776,7 @@ def main(args):
         scaffold_index[scaffold_id].sort()
     scaffold_index = dict(scaffold_index)
 
-    hmm_output_folder = path.join(input_folder, "hmmsearch")
+    hmm_output_folder = path.join(orthoset_root, "hmmsearch")
 
     # Reset HMM outputs when forcing overwrite or deep debug output.
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):
@@ -776,7 +784,7 @@ def main(args):
     if not path.exists(hmm_output_folder):
         makedirs(hmm_output_folder, exist_ok=True)
 
-    aln_ref_location = path.join(input_folder, "top")
+    aln_ref_location = top_dir(input_folder, args.orthoset)
     if not path.exists(aln_ref_location):
         orthoset_path = get_orthoset(args.orthoset_input, args.orthoset, input_folder)
         aln_ref_location = None
@@ -861,7 +869,7 @@ def main(args):
     hits_db.flush()
 
     if args.debug:
-        log_dir = path.join(input_folder, "logs")
+        log_dir = path.join(orthoset_root, "logs")
         makedirs(log_dir, exist_ok=True)
         if len(klog) > 1:
             with open(path.join(log_dir, "hmmsearch.log"), "w") as f:

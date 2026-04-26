@@ -13,6 +13,7 @@ from tempfile import NamedTemporaryFile
 from isal import igzip
 
 from .utils.core import printv
+from .utils.common import orthoset_dir
 from .utils.parsers import parse_fasta
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from . import makeref
@@ -32,23 +33,24 @@ def clean(string):
 
 
 
-def resolve_top_path(folder, gene_filename):
+def resolve_top_path(folder, gene_filename, orthoset):
     """Return the path to the top alignment file for a gene, or None if not found.
 
     Args:
     ----
         folder (str): The run folder.
         gene_filename (str): Gene filename from merge cluster CSV (e.g. 'HEX.aa' or 'HEX.aa.gz').
+        orthoset (str): Active orthoset name.
     Returns:
     -------
         str | None: Path to the .aln file if it exists, else None.
     """
     base = gene_filename.split(".")[0] + ".aln.fa"
-    
+
     if not os.path.exists(base):
         base += ".gz"
 
-    candidate = os.path.join(folder, "top", base)
+    candidate = os.path.join(orthoset_dir(folder, orthoset), "top", base)
     if os.path.exists(candidate):
         return candidate
 
@@ -135,7 +137,8 @@ def iterate(folder, args):
     """
     printv(f"Processing: {folder}", args.verbose, 0)
     # Extract and score existing
-    output_folder = os.path.join(folder, "iterate")
+    orthoset_root = orthoset_dir(folder, args.orthoset)
+    output_folder = os.path.join(orthoset_root, "iterate")
     os.makedirs(output_folder, exist_ok=True)
 
     aa_out = os.path.join(output_folder, "aa")
@@ -151,7 +154,7 @@ def iterate(folder, args):
     os.makedirs(aa_out, exist_ok=True)
     os.makedirs(hmm_out, exist_ok=True)
 
-    merge_cluster_expected = os.path.join(folder, "merge", "merge_cluster.csv")
+    merge_cluster_expected = os.path.join(orthoset_root, "merge", "merge_cluster.csv")
 
     diamond_cluster_path = os.path.join(output_folder, "diamond_cluster.csv")
 
@@ -191,7 +194,7 @@ def iterate(folder, args):
     top_ref_groups = defaultdict(list)
     
     merge_gene_paths = {}
-    merge_path = os.path.join(folder, "merge", "aa")
+    merge_path = os.path.join(orthoset_root, "merge", "aa")
     for file in os.listdir(merge_path):
         if ".fa" in file:
             merge_gene_paths[file.split(".")[0]] = os.path.join(merge_path, file)
@@ -249,7 +252,7 @@ def iterate(folder, args):
             genes_processed += 1
             printv(f"DEBUG: {gene} has {len(this_seqs)} candidate sequences.", args.verbose, 2)
 
-            top_path = os.path.join(folder, "top", gene.replace(".aa", ".aln"))
+            top_path = os.path.join(orthoset_root, "top", gene.replace(".aa", ".aln"))
             if not os.path.exists(top_path):
                 if top_path.endswith(".gz"):
                     top_path = top_path.removesuffix(".gz")
@@ -411,7 +414,7 @@ def iterate(folder, args):
             top_refs_per_group = [[] for _ in range(n_groups)]
             gene_filename = gene_name_to_filename.get(base_gene)
             if gene_filename:
-                top_path = resolve_top_path(folder, gene_filename)
+                top_path = resolve_top_path(folder, gene_filename, args.orthoset)
                 top_refs = [
                     (h, s) for h, s in read_top_refs(top_path)
                     if not h.split()[0].endswith("_seed")
@@ -433,11 +436,11 @@ def iterate(folder, args):
 
     printv("Grabbing existing orthoset", args.verbose, 1)
     # Rename and temp ref
-    # # Copy folder to iteration 1
+    # # Copy folder to iteration 1 (per-orthoset)
     this_index = 1
-    for item in os.listdir(folder):
+    for item in os.listdir(orthoset_root):
         if item.startswith("iteration") and os.path.exists(
-            os.path.join(folder, item, "iterate", args.orthoset)
+            os.path.join(orthoset_root, item, "iterate", args.orthoset)
         ):
             this_index = max(int(item.lstrip("iteration")) + 1, this_index)
 
@@ -636,51 +639,32 @@ def iterate(folder, args):
 
     makeref.main(argparse.Namespace(**makeref_args))
 
-    new_folder = os.path.join(folder, f"iteration{this_index}")
+    new_folder = os.path.join(orthoset_root, f"iteration{this_index}")
     os.makedirs(new_folder, exist_ok=True)
 
-    for item in os.listdir(folder):
-        item_path = os.path.join(folder, item)
-        new_path = os.path.join(new_folder, item)
-        if not item.startswith("iteration"):
-            if item == "rocksdb":
-                hits_folder = os.path.join(item_path, "hits")
-                try:
-                    shutil.copytree(
-                        hits_folder, os.path.join(new_folder, "rocksdb", "hits")
-                    )
-                except OSError as e:
-                    print(f"Warning: Failed to copytree {hits_folder}: {e}")
-                    traceback.print_exc()
-                try:
-                    rmtree(hits_folder)
-                except OSError as e:
-                    print(f"Warning: Failed to rmtree {hits_folder}: {e}")
-                    traceback.print_exc()
-                # Only copy hits
-                continue
-            if os.path.isfile(item_path):
-                try:
-                    shutil.copy(item_path, new_path)
-                except OSError as e:
-                    print(f"Warning: Failed to copy {item_path}: {e}")
-                    traceback.print_exc()
-                try:
-                    os.remove(item_path)
-                except OSError as e:
-                    print(f"Warning: Failed to remove {item_path}: {e}")
-                    traceback.print_exc()
-            else:
-                try:
-                    shutil.copytree(item_path, new_path)
-                except OSError as e:
-                    print(f"Warning: Failed to copytree {item_path}: {e}")
-                    traceback.print_exc()
-                try:
-                    rmtree(item_path)
-                except OSError as e:
-                    print(f"Warning: Failed to rmtree {item_path}: {e}")
-                    traceback.print_exc()
+    # Option B archival, per-orthoset:
+    #   <orthoset>/iterate/      -> <orthoset>/iteration<N>/iterate/  (unwrap)
+    #   <orthoset>/<everything else, except iteration*> -> <orthoset>/iteration<N>/...
+    #   <taxa>/sequences/         stays in place (taxa-shared, outside orthoset)
+    iterate_src = os.path.join(orthoset_root, "iterate")
+    iterate_dst = os.path.join(new_folder, "iterate")
+    if os.path.exists(iterate_src):
+        try:
+            shutil.move(iterate_src, iterate_dst)
+        except OSError as e:
+            print(f"Warning: Failed to move {iterate_src} -> {iterate_dst}: {e}")
+            traceback.print_exc()
+
+    for item in os.listdir(orthoset_root):
+        if item.startswith("iteration"):
+            continue  # leave existing archives in place
+        src = os.path.join(orthoset_root, item)
+        dst = os.path.join(new_folder, item)
+        try:
+            shutil.move(src, dst)
+        except OSError as e:
+            print(f"Warning: Failed to move {src} -> {dst}: {e}")
+            traceback.print_exc()
 
     return True
 
