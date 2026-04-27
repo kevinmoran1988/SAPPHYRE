@@ -233,6 +233,8 @@ class Aligner:
                 header = targets[header]
                 references.append((header, seq))
                 continue
+            
+            
 
             if header in original_headers:
                 header = original_headers[header]
@@ -242,6 +244,9 @@ class Aligner:
             if header in reinsertions:
                 for insertion_header in reinsertions[header]:
                     output.append((insertion_header, seq))
+                    
+                    
+                    
             output.append((header, seq))
 
         if self.is_genome:
@@ -284,7 +289,7 @@ class Aligner:
             gff_intron_split_map = {}
             exon_split_map = {}
             kicked_headers = set()
-
+            
         # Low-complexity nucleotide scan
         if self.is_genome and nt_records_cache is not None:
             candidate_headers = {
@@ -307,6 +312,20 @@ class Aligner:
                         (h, s) for h, s in final_records if h not in lc_kicked
                     ]
                     kicked_headers |= lc_kicked
+                    if self.debug and self.log_dir:
+                        log_path = path.join(
+                            str(self.log_dir), "aligner_low_complexity.log"
+                        )
+                        try:
+                            makedirs(str(self.log_dir), exist_ok=True)
+                            with open(log_path, "a") as fp:
+                                for header in sorted(lc_kicked):
+                                    fp.write(f"{gene},{header}\n")
+                        except OSError as e:
+                            print(
+                                f"Warning: failed to append low-complexity log "
+                                f"for {gene}: {e}"
+                            )
 
         gff_culls = {}
         gff_intron_culls = {}
@@ -688,7 +707,7 @@ def main(args, is_genome, is_second_run):
 
     orthoset_input = args.orthoset_input
     chosen_orthoset = args.orthoset
-    orthoset_path = get_orthoset(orthoset_input, chosen_orthoset, input_folder)
+    orthoset_path = "blah"#get_orthoset(orthoset_input, chosen_orthoset, input_folder)
     orthoset_root = run_root(input_folder, chosen_orthoset)
     base = path.basename(input_folder)
 
