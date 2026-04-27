@@ -246,12 +246,12 @@ def log_resolved_consensus(
 
     alignment_len = len(aa_nodes[0].sequence) if aa_nodes else 0
     _t_cluster_gene = time.perf_counter()
-    clusters, _, cluster_csv_data, cassette_group_data = cluster_gene(
+    cluster_results, _, cluster_csv_data = cluster_gene(
         gene.removesuffix(".gz"), candidates, node_to_gff_data, reference_cluster_data,
         median(ref_lens), alignment_len, output_csv=True,
     )
     _dt_cluster_gene = time.perf_counter() - _t_cluster_gene
-    cluster_sets = [i[0] for i in clusters] if clusters else []
+    cluster_sets = [cr.node_set for cr in cluster_results]
 
     _dbg("[%s] cluster_gene took %.4fs (%d candidates -> %d clusters)",
          gene, _dt_cluster_gene, len(candidates), len(cluster_sets))
@@ -276,16 +276,14 @@ def log_resolved_consensus(
     # all N cassette variants end up in aa_subset and the shared exon
     # gets resolved against each one individually, stripping columns
     # until the cassette members are destroyed.
-    _cassette_non_reps = set()  # node names to exclude
-    if cassette_group_data:
-        for _cluster_ns, groups in cassette_group_data:
-            for group_node_names in groups:
-                # First member in each group (by insertion order from
-                # directional_cluster, which sorts by genomic position)
-                # is the representative.  All others are excluded from
-                # resolve pairwise comparisons.
-                for nn in group_node_names[1:]:
-                    _cassette_non_reps.add(nn)
+    #
+    # Group ordering is gpos-driven (see _build_cassette_groups in
+    # directional_cluster), so element [0] is the representative.
+    _cassette_non_reps = set()  # full NODE_... names to exclude
+    for cr in cluster_results:
+        for group_node_names in cr.cassette_groups:
+            for nn in group_node_names[1:]:
+                _cassette_non_reps.add(nn)
 
     # Single pass over all clusters.  Genome mode does not need
     # iterative resolution: each pairwise overlap has a deterministic
@@ -462,26 +460,16 @@ def log_resolved_consensus(
     # The resolve loop only processes nodes in cluster_sets (post-eviction).
     # Evicted cassette members pass through untrimmed. Propagate the
     # representative's trim window to all cassette group members.
-    if cassette_group_data:
-        # Build a lookup from node name to aa_node object.
+    has_cassettes = any(cr.cassette_groups for cr in cluster_results)
+    if has_cassettes:
         node_lookup = {
             node.header.split("|")[3]: node
             for node in aa_nodes
             if node.header not in kicked_headers
         }
 
-        # Build set of all nodes in any cluster_set for quick membership check.
-        all_clustered_nodes = set()
-        for cs in cluster_sets:
-            all_clustered_nodes.update(cs)
-
-        for cluster_node_set, groups in cassette_group_data:
-            for group_node_names in groups:
-                # The representative is the first member of each group
-                # (sorted by genomic position in directional_cluster).
-                # With cassette eviction protection, all members survive
-                # into the cluster, so we cannot use cluster_node_set
-                # membership to distinguish rep from non-rep.
+        for cr in cluster_results:
+            for group_node_names in cr.cassette_groups:
                 if not group_node_names:
                     continue
                 rep_name = group_node_names[0]
@@ -502,7 +490,7 @@ def log_resolved_consensus(
                     if other_node is None or other_node.header in kicked_headers:
                         continue
 
-                    # Compute columns to trim: anything outside the rep's window.
+                    # Trim columns outside the rep's window.
                     trim_positions = set()
                     for col in range(other_node.start, min(other_node.end, rep_start)):
                         trim_positions.add(col)
@@ -512,9 +500,8 @@ def log_resolved_consensus(
                     if not trim_positions:
                         continue
 
-                    o_name = other_name
                     _dbg("  cassette_trim %s: trimming %d cols outside [%d,%d)",
-                         o_name, len(trim_positions), rep_start, rep_end)
+                         other_name, len(trim_positions), rep_start, rep_end)
 
                     other_node.sequence = del_cols(other_node.sequence, trim_positions)
                     other_node.nt_sequence = del_cols(other_node.nt_sequence, trim_positions, True)
@@ -523,7 +510,8 @@ def log_resolved_consensus(
 
                     remaining = len(other_node.sequence) - other_node.sequence.count("-")
                     if remaining < 10:
-                        _dbg("  KICKED %s: only %d AA remaining after cassette trim", o_name, remaining)
+                        _dbg("  KICKED %s: only %d AA remaining after cassette trim",
+                             other_name, remaining)
                         kicked_headers.add(other_node.header)
     # ---- end cassette trim propagation ----
 

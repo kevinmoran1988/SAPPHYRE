@@ -21,7 +21,7 @@ from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 from sapphyre_tools import exon_dp, hmm_align, cull_columns, apply_gff_culls, is_low_complexity_nt, is_same_kmer
 
 from ..utils.codon_map_nt import align_nt as codon_map_align_nt
-from ..utils.common import is_genome_by_flag, orthoset_dir
+from ..utils.common import is_genome_by_flag
 from ..utils.core import get_temp_dir, printv
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.split_calc import (
@@ -1794,15 +1794,14 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     printv(f"ExonFinder processing: {folder}", args.verbose)
 
     # Resolve input paths
-    orthoset_root = Path(orthoset_dir(folder, args.orthoset))
-    input_folder = Path(orthoset_root, "outlier", sub_dir)
+    input_folder = Path(folder, "outlier", sub_dir)
     if not input_folder.exists():
-        input_folder = Path(orthoset_root, sub_dir)
+        input_folder = Path(folder, sub_dir)
 
     input_aa_path = str(input_folder / "aa")
 
     # Output directory
-    output_folder = path.join(str(orthoset_root), "outlier", "exonfinder")
+    output_folder = path.join(folder, "outlier", "exonfinder")
     out_aa_path = path.join(output_folder, "aa")
     out_nt_path = path.join(output_folder, "nt")
 
@@ -1813,7 +1812,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     # Find GFF path (needed for post-processing GFF merge)
     resolve_gff_path = None
-    for search_dir in [input_folder, Path(orthoset_root, "outlier", "resolve")]:
+    for search_dir in [input_folder, Path(folder, "outlier", "resolve")]:
         if search_dir.exists():
             matches = sorted(search_dir.glob("*_coords.gff"))
             if matches:
@@ -1826,7 +1825,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     # Call Rust via pyo3 — reads RocksDB, GFF, clusters, FASTAs directly
     printv("Running exon_dp...", args.verbose)
     start = time()
-    rust_output = exon_dp(str(orthoset_root), sub_dir, str(folder))
+    rust_output = exon_dp(folder, sub_dir)
     print(f"Rust took {time()-start:.2f}s")
 
     gff_nodes: Dict[str, Tuple[str, int, int, str]] = {
@@ -2028,7 +2027,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     table = args.table
 
     _debug_level = args.debug
-    _log_dir = path.join(str(orthoset_root), "logs") if _debug_level else None
+    _log_dir = path.join(folder, "logs") if _debug_level else None
 
     jobs = []
     for aa_file in all_genes:
@@ -2549,7 +2548,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     print(f"  Kick filtering: {t_kick_end - t_kick_start:.2f}s ({len(kicked_headers)} kicked headers, {len(all_kicked_nodes)} kicked nodes)")
 
     # Write logs
-    log_dir = path.join(str(orthoset_root), "logs")
+    log_dir = path.join(folder, "logs")
     makedirs(log_dir, exist_ok=True)
 
     # === Cassette survival audit ===
@@ -2925,7 +2924,13 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
         unfilled = gap_data_cols - iso_filled
         unfilled_frac = len(unfilled) / len(gap_data_cols)
-        if unfilled_frac < _GAP_ISOFORM_UNFILLED_THRESHOLD:
+        # Only meaningful when the iso shares both flanks. With one
+        # shared flank (AFE / alternative-terminal cases) the iso's own
+        # variant exon legitimately overlaps the GAP's columns in MSA
+        # space; that's an alignment fact, not evidence of a sibling
+        # alt-path replacing the GAP. The alt_path_sibling check below
+        # is the proper structural gate for two-flank cases.
+        if share_a and share_b and unfilled_frac < _GAP_ISOFORM_UNFILLED_THRESHOLD:
             return False, None, (
                 f"iso_already_fills_cols"
                 f"(unfilled={unfilled_frac:.2f}<{_GAP_ISOFORM_UNFILLED_THRESHOLD})"
@@ -2975,6 +2980,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             if neighbor_tok and node_a and _node_matches(neighbor_tok, node_a):
                 neighbor_tok = None
 
+        # Only meaningful when the iso shares both flanks. With one
+        # shared flank, the non-flank neighbor on the missing-flank side
+        # is the iso's own alternative terminal exon (AFE / alt-last),
+        # not a sibling node replacing the GAP slot. Its column overlap
+        # with the GAP is meaningless in that topology.
         if neighbor_tok is not None and share_a and share_b:
             neighbor_cols = node_occupancy.get(neighbor_tok)
             if neighbor_cols:
@@ -2985,7 +2995,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 # fills the GAP's structural position. Real same-slot
                 # tandem-cassette siblings overlap substantially (usually
                 # the full GAP span) and are caught by the unfilled gate
-                # below, not here.
+                # above, not here.
                 overlap_frac = overlap / len(gap_data_cols)
                 if overlap_frac < 0.25:
                     n_lo, n_hi = min(neighbor_cols), max(neighbor_cols)
@@ -3009,6 +3019,17 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             if last < gap_first and last > best_last:
                 best_last = last
                 best_tok = tok
+        # Fallback: no iso token sits strictly upstream of the GAP in
+        # column space (the iso's own variant exon overlaps the GAP
+        # slot, AFE case). Anchor to the iso's token immediately
+        # before node_b in iso order so _apply_insertions has a
+        # present-in-iso anchor. Without this, anchor falls back to
+        # base node_a, which the iso doesn't carry, and the insertion
+        # silently no-ops.
+        if best_tok is None and share_b and node_b:
+            best_tok = _next_non_recovered_neighbor(
+                iso_tokens, node_b, forward=False,
+            )
         return True, best_tok, (
             f"accepted(unfilled={unfilled_frac:.2f}"
             f",shared_a={bool(share_a)},shared_b={bool(share_b)})"

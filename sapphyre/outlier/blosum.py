@@ -437,16 +437,20 @@ class Blosum:
             ]
             alignment_len = len(candidate_records[0].raw) if candidate_records else 0
             gene_name = filename.split(".")[0]
-            clusters, kicks, cluster_csv_data, _ = cluster_gene(
+            cluster_results, kicks, cluster_csv_data = cluster_gene(
                 gene_name, candidates, self.node_to_gff_data,
                 ref_coords, median_ref_len, alignment_len,
                 output_csv=True,
-            ) if candidates else ([], set(), [], [])
+            ) if candidates else ([], set(), [])
 
             # Rescue: compute coverage from the union of PASSED members'
             # data columns. If that coverage alone exceeds the threshold,
             # the cluster is trustworthy and we rescue all kicked members.
-            passing_nodes = {
+            #
+            # candidate_records carry full ``NODE_...`` ids in field [3],
+            # which is the same form ClusterResult.node_set uses, so
+            # equality lookups are direct.
+            passing_node_ids = {
                 parts[3]
                 for c, parts in zip(candidate_records, cand_id_parts)
                 if c.id in passed
@@ -463,8 +467,9 @@ class Blosum:
                 cand_data_cols[node] = cols
 
             rescue_clusters = []
-            for node_set, id_range, coverage in clusters:
-                passed_in_cluster = node_set & passing_nodes
+            for cr in cluster_results:
+                node_set = cr.node_set
+                passed_in_cluster = node_set & passing_node_ids
                 if not passed_in_cluster:
                     continue
                 passed_cols = set()
@@ -489,8 +494,8 @@ class Blosum:
             # they originally passed BLOSUM -- if the cluster doesn't meet
             # the rescue coverage threshold, its members aren't trustworthy.
             all_cluster_nodes = set()
-            for node_set, _, _ in clusters:
-                all_cluster_nodes.update(node_set)
+            for cr in cluster_results:
+                all_cluster_nodes.update(cr.node_set)
 
             if rescue_clusters:
                 valid_nodes = (set.union(*rescue_clusters) - kicks)
