@@ -21,7 +21,7 @@ from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 from sapphyre_tools import exon_dp, hmm_align, cull_columns, apply_gff_culls, is_low_complexity_nt, is_same_kmer
 
 from ..utils.codon_map_nt import align_nt as codon_map_align_nt
-from ..utils.common import is_genome_by_flag
+from ..utils.common import is_genome_by_flag, orthoset_dir
 from ..utils.core import get_temp_dir, printv
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.split_calc import (
@@ -1794,14 +1794,15 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     printv(f"ExonFinder processing: {folder}", args.verbose)
 
     # Resolve input paths
-    input_folder = Path(folder, "outlier", sub_dir)
+    orthoset_root = Path(orthoset_dir(folder, args.orthoset))
+    input_folder = Path(orthoset_root, "outlier", sub_dir)
     if not input_folder.exists():
-        input_folder = Path(folder, sub_dir)
+        input_folder = Path(orthoset_root, sub_dir)
 
     input_aa_path = str(input_folder / "aa")
 
     # Output directory
-    output_folder = path.join(folder, "outlier", "exonfinder")
+    output_folder = path.join(str(orthoset_root), "outlier", "exonfinder")
     out_aa_path = path.join(output_folder, "aa")
     out_nt_path = path.join(output_folder, "nt")
 
@@ -1812,7 +1813,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     # Find GFF path (needed for post-processing GFF merge)
     resolve_gff_path = None
-    for search_dir in [input_folder, Path(folder, "outlier", "resolve")]:
+    for search_dir in [input_folder, Path(orthoset_root, "outlier", "resolve")]:
         if search_dir.exists():
             matches = sorted(search_dir.glob("*_coords.gff"))
             if matches:
@@ -1825,7 +1826,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     # Call Rust via pyo3 — reads RocksDB, GFF, clusters, FASTAs directly
     printv("Running exon_dp...", args.verbose)
     start = time()
-    rust_output = exon_dp(folder, sub_dir)
+    rust_output = exon_dp(str(orthoset_root), sub_dir, str(folder))
     print(f"Rust took {time()-start:.2f}s")
 
     gff_nodes: Dict[str, Tuple[str, int, int, str]] = {
@@ -2027,7 +2028,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     table = args.table
 
     _debug_level = args.debug
-    _log_dir = path.join(folder, "logs") if _debug_level else None
+    _log_dir = path.join(str(orthoset_root), "logs") if _debug_level else None
 
     jobs = []
     for aa_file in all_genes:
@@ -2548,7 +2549,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     print(f"  Kick filtering: {t_kick_end - t_kick_start:.2f}s ({len(kicked_headers)} kicked headers, {len(all_kicked_nodes)} kicked nodes)")
 
     # Write logs
-    log_dir = path.join(folder, "logs")
+    log_dir = path.join(str(orthoset_root), "logs")
     makedirs(log_dir, exist_ok=True)
 
     # === Cassette survival audit ===
