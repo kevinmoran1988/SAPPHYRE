@@ -751,7 +751,7 @@ def do_folder(input_folder, args):
         if args.debug and log:
             log_output.extend(log)
 
-    csv_log_output = path.join(orthoset_root, "merge", "merge_cluster.csv")
+    csv_log_output = path.join(orthoset_root, "merge", f"{args.orthoset}_cluster.csv")
     all_clustered_nodes = set()
     if this_cluster_csv:
         with open(csv_log_output, "w") as csv_fp:
@@ -821,7 +821,7 @@ def do_folder(input_folder, args):
                 f"{gff_parent}\tSapphyre\tpseudogenic_exon\t{gff_start}\t{gff_end}\t.\t{gff_frame}\t.\tID={fragment_id};Name={fragment_id};Note=unclustered_gene_fragment;",
             ))
 
-    new_gff_output = path.join(orthoset_root, "merge", "merge_coords.gff")
+    new_gff_output = path.join(orthoset_root, "merge", f"{args.orthoset}_coords.gff")
     with open(new_gff_output, "w") as gff_fp:
         gff_fp.write("##gff-version\t3\n")
         for parent, lines in gff_result.items():
