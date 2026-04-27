@@ -346,6 +346,34 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
 # Pass 2 - cluster info & candidate construction (role-filter only)
 # ---------------------------------------------------------------------------
 
+# Minimum MSA-col gap between a "scaffold" and the body for the scaffold
+# to count as a real constitutive (N-/C-term) exon rather than a body-
+# fragment that's just a split-alignment continuation of the body.  Below
+# this threshold the scaffold's MSA range is effectively continuous with
+# the body's range -- the cluster is structurally one block alignment
+# split into multiple records, not body + distinct constitutive exons.
+_MIN_SCAFFOLD_MSA_GAP = 15
+
+
+def _msa_range_gap(rec_a, rec_b):
+    """Return the MSA-col gap between two records' span ranges.
+
+    Returns the integer gap (0 if abutting) when the spans are
+    disjoint.  Returns None when the spans overlap -- the records
+    aren't a clean adjacent split, they share MSA territory.
+
+    Body-fragment detection only fires for span-disjoint pairs with
+    a small gap; span-overlapping members are real scaffolds (their
+    alignments cover overlapping MSA, even if data_cols are mostly
+    distinct).
+    """
+    if rec_a.end <= rec_b.start:
+        return rec_b.start - rec_a.end
+    if rec_b.end <= rec_a.start:
+        return rec_a.start - rec_b.end
+    return None
+
+
 def _build_cluster_info(cluster_results, large_thresh):
     """Project each ``ClusterResult`` onto a ``ClusterInfo`` using roles.
 
@@ -354,6 +382,14 @@ def _build_cluster_info(cluster_results, large_thresh):
     module is the largest ``role=='extending'`` member when its column
     count reaches ``large_thresh``; scaffolds are the remaining
     extending members whose overlap with the largest is below 0.70.
+
+    Body-fragment scaffolds are filtered out.  A "scaffold" candidate
+    whose MSA range is essentially continuous with the body's range
+    (gap < ``_MIN_SCAFFOLD_MSA_GAP``) is a split-alignment continuation
+    of the same protein region, not a distinct constitutive exon.  Such
+    members stay in ``ci.members`` but are excluded from ``ci.scaffolds``
+    so the cluster routes as a module-only candidate (synthesizing all
+    members) rather than as a "complete gene + scaffolds" donor.
     """
     info = []
     for cr in cluster_results:
@@ -373,6 +409,7 @@ def _build_cluster_info(cluster_results, large_thresh):
         is_module = len(largest.seq_data_coords) >= large_thresh
 
         scaffolds = []
+        body_fragments = []
         if len(recs) > 1:
             for r in recs:
                 if r is largest and is_module:
@@ -381,8 +418,22 @@ def _build_cluster_info(cluster_results, large_thresh):
                     scaffolds.append(r)
                     continue
                 ov = len(r.seq_data_coords & largest.seq_data_coords)
-                if ov / max(1, len(r.seq_data_coords)) < 0.70:
-                    scaffolds.append(r)
+                if ov / max(1, len(r.seq_data_coords)) >= 0.70:
+                    continue
+                # Distinct-from-body MSA range: real constitutive scaffold.
+                # Body-fragment detection: scaffold's span is disjoint
+                # from the body's span (no MSA overlap) and the gap
+                # between them is small -- a clean split-alignment
+                # continuation of the body in MSA, not a distinct
+                # constitutive exon.  Span-overlapping members are kept
+                # as real scaffolds even if their data_cols overlap is
+                # below 70%.
+                if is_module:
+                    gap = _msa_range_gap(r, largest)
+                    if gap is not None and gap < _MIN_SCAFFOLD_MSA_GAP:
+                        body_fragments.append(r)
+                        continue
+                scaffolds.append(r)
 
             if not is_module and not scaffolds:
                 scaffolds = list(recs)
@@ -390,10 +441,12 @@ def _build_cluster_info(cluster_results, large_thresh):
         ci_idx = len(info)
         member_names = "; ".join(sorted(r.node for r in recs))
         scaff_names = "; ".join(sorted(s.node for s in scaffolds))
+        frag_names = "; ".join(sorted(f.node for f in body_fragments))
         _dbg_ci("cluster[%d] members=%d (%s) is_module=%s "
-                "scaffolds=%d (%s)",
+                "scaffolds=%d (%s) body_fragments=%d (%s)",
                 ci_idx, len(recs), member_names, is_module,
-                len(scaffolds), scaff_names or "none")
+                len(scaffolds), scaff_names or "none",
+                len(body_fragments), frag_names or "none")
 
         info.append(ClusterInfo(recs, all_ids, all_coords,
                                 largest, scaffolds, is_module))
@@ -454,14 +507,23 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
 
         if c.is_module and not c.scaffolds:
             if len(c.members) > 1:
-                # Multiple extending members but no scaffolds: tiling
-                # pieces sharing the same module region.  Synthesize
-                # them so all columns are used in donor matching.
+                # Multi-member with a real module piece + body-fragment
+                # continuations (split-alignment pieces of the same
+                # protein region).  Synthesize so all columns are used
+                # in donor matching.  Marked as a "tiled module" so the
+                # tiling restriction (which constrains true small-piece
+                # tiling from skipping over intervening clusters) does
+                # not apply -- the synth contains a real module piece,
+                # so reaching across cluster gaps for a donor is not
+                # the same risk shape as multi/Novel-style sub-module
+                # tiling.
                 synth = _make_synthetic_rec(c.members, c.largest)
-                candidates.append(_build_candidate(
+                cand = _build_candidate(
                     "cluster", ci, synth, c.ids, cr.coverage,
                     parents, ci,
-                    original_nodes={m.node for m in c.members}))
+                    original_nodes={m.node for m in c.members})
+                cand["is_tiled_module"] = True
+                candidates.append(cand)
                 _dbg("  CANDIDATE cluster[%d] tiled module (%s) "
                      "synth=%d cols, cov=%.3f",
                      ci, "; ".join(m.node for m in c.members),
@@ -609,13 +671,17 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
 
         # Tiling-exon candidates must pair with their nearest same-strand
         # neighbor cluster.  They cannot skip over intervening clusters.
-        # Body-array candidates are exempt: their "tiling" is body-class
-        # alt-isoform exons, not the small-fragment tiling that the
-        # restriction is meant to constrain.  They need to find the
-        # nearest DONOR with the missing scaffolds, which may not be
-        # the literal nearest cluster.
+        # The restriction targets "true tiling" -- multiple sub-module
+        # pieces forming a body-equivalent (multi/Novel cluster 1 case).
+        # Body-array and tiled-module candidates are exempt: their
+        # synth contains a real module piece (or full body coverage),
+        # so reaching across intervening clusters to find a donor is
+        # not the same risk shape as small-piece tiling.  Both need
+        # the nearest DONOR with the missing scaffolds, which may not
+        # be the literal nearest cluster.
         if ("original_nodes" in cand and cand["source"] == "cluster"
-                and not cand.get("is_body_array")):
+                and not cand.get("is_body_array")
+                and not cand.get("is_tiled_module")):
             cand_ids_set = cand["ids"]
             cand_strand = rec.strand
             cand_parents = cand["parents"]
