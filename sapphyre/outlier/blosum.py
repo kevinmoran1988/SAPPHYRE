@@ -20,7 +20,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from ..utils.common import hits_db_path, orthoset_dir, to_percent
+from ..utils.common import hits_db_path, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import iter_queue, printv
@@ -612,7 +612,7 @@ def _write_filtered_gff(source_gff, output_path, surviving_nodes):
 def do_folder(folder, args, is_genome, gene_source):
     """Run BLOSUM outlier filtering for all genes in a taxa folder."""
     ALLOWED_EXTENSIONS = {".fa", ".fas", ".fasta", ".gz", ".fq", ".fastq"}
-    orthoset_root = Path(orthoset_dir(str(folder), args.orthoset))
+    orthoset_root = Path(run_root(str(folder), args.orthoset))
     reference_kick_path = Path(orthoset_root, "reference_kicks.log")
     if path.exists(reference_kick_path):
         remove(reference_kick_path)

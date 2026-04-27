@@ -204,8 +204,9 @@ def main(args):
             this_args.update(sargs)
             this_args["INPUT"] = list(active_inputs)
 
-            if args.iterate > 0:
-                this_args["orthoset_input"] = "iterate"  # Dynamic
+            # Genome iteration source is auto-detected from the on-disk
+            # iteration<N> structure now; orthoset_input stays as the
+            # original orthoset library path.
 
             # (arg_attr, target_key, value_is_true_literal)
             _arg_overrides = [

@@ -21,21 +21,79 @@ def orthoset_dir(taxa_dir, orthoset):
     """Return the per-orthoset subdirectory under a taxa folder.
 
     All orthoset-derived output (hits DB, top, align, outlier, merge, etc.)
-    lives under this folder.
+    lives under this folder. For genome inputs the actual run output
+    nests one level deeper inside an iteration<N>/ folder; use run_root
+    for that.
     """
     if not orthoset:
         raise ValueError("orthoset is required")
     return os.path.join(taxa_dir, orthoset)
 
 
+def iteration_dir(taxa_dir, orthoset, n):
+    """Return <taxa>/<orthoset>/iteration<n>/."""
+    return os.path.join(orthoset_dir(taxa_dir, orthoset), f"iteration{n}")
+
+
+def latest_iteration(taxa_dir, orthoset):
+    """Highest existing iteration<N> under <taxa>/<orthoset>/, or 0 if none."""
+    root = orthoset_dir(taxa_dir, orthoset)
+    if not os.path.isdir(root):
+        return 0
+    max_n = 0
+    for item in os.listdir(root):
+        if item.startswith("iteration"):
+            suffix = item[len("iteration"):]
+            if suffix.isdigit():
+                max_n = max(max_n, int(suffix))
+    return max_n
+
+
+def iterate_built_orthoset(taxa_dir, orthoset, n):
+    """True if iteration<n>/iterate/<orthoset> exists (i.e., iterate completed)."""
+    return os.path.isdir(
+        os.path.join(iteration_dir(taxa_dir, orthoset, n), "iterate", orthoset)
+    )
+
+
+def current_iteration_index(taxa_dir, orthoset):
+    """Iteration index this run writes into, for genome inputs.
+
+    Rules:
+      - 1 if no iterations exist yet
+      - latest+1 if the latest iteration has iterate output (iterate
+        already ran, so a new run advances)
+      - latest otherwise (re-running stages within the current iteration)
+    """
+    n = latest_iteration(taxa_dir, orthoset)
+    if n == 0:
+        return 1
+    if iterate_built_orthoset(taxa_dir, orthoset, n):
+        return n + 1
+    return n
+
+
+def run_root(taxa_dir, orthoset):
+    """Per-run output root.
+
+    Genome inputs nest each run inside <taxa>/<orthoset>/iteration<N>/.
+    Reads keep the flat <taxa>/<orthoset>/ root.
+    """
+    if not is_genome_by_flag(taxa_dir):
+        return orthoset_dir(taxa_dir, orthoset)
+    return iteration_dir(
+        taxa_dir, orthoset, current_iteration_index(taxa_dir, orthoset)
+    )
+
+
 def hits_db_path(taxa_dir, orthoset):
-    """Return the absolute path to the per-orthoset hits RocksDB."""
-    return os.path.join(orthoset_dir(taxa_dir, orthoset), HITS_DB_SUBPATH)
+    """Return the absolute path to the per-run hits RocksDB."""
+    return os.path.join(run_root(taxa_dir, orthoset), HITS_DB_SUBPATH)
 
 
 def top_dir(taxa_dir, orthoset):
-    """Return the per-orthoset top references folder."""
-    return os.path.join(orthoset_dir(taxa_dir, orthoset), "top")
+    """Return the per-run top references folder."""
+    return os.path.join(run_root(taxa_dir, orthoset), "top")
 
 
 def to_percent(value, name="value"):
@@ -159,35 +217,48 @@ def is_genome_by_flag(path):
 
 
 def get_orthoset(orthoset_input, orthoset, input_dir=None):
-    """Return orthoset.
+    """Resolve the orthoset directory.
+
+    Auto-detects iterate-built orthosets when applicable:
+      - Genome inputs in iteration<N> with N>1: source from
+        iteration<N-1>/iterate/<orthoset> (the spec the previous
+        iterate built).
+      - Reads inputs with at least one archived iteration: source
+        from the latest iteration<N>/iterate/<orthoset>.
+    Falls back to <orthoset_input>/<orthoset> when no iterate-built
+    spec is available.
 
     Args:
     ----
-        orthoset_input (Any): Value for orthoset input.
-        orthoset (Any): Value for orthoset.
-        input_dir (Any): Directory containing input.
+        orthoset_input (Any): Path to the orthoset library (e.g. "orthosets").
+        orthoset (Any): Orthoset name.
+        input_dir (Any): Per-taxa directory; required to detect genome
+            mode and locate prior iterations.
     Returns:
     -------
-        Any: Computed result for get orthoset.
+        str: Absolute path to the resolved orthoset directory.
     """
-    if orthoset_input == "iterate" and input_dir:
-        # Iteration archives live under the per-orthoset folder:
-        #   <input_dir>/<orthoset>/iteration<N>/iterate/<orthoset>
-        per_orthoset_root = os.path.join(input_dir, orthoset)
-        this_index = 1
-        if os.path.isdir(per_orthoset_root):
-            for folder in os.listdir(per_orthoset_root):
-                if folder.startswith("iteration") and os.path.exists(
-                    os.path.join(per_orthoset_root, folder, "iterate", orthoset)
-                ):
-                    this_index = max(int(folder.lstrip("iteration")) + 1, this_index)
-
-        if this_index > 1:
-            orthoset_input = os.path.join(
-                per_orthoset_root, f"iteration{this_index - 1}", "iterate"
-            )
+    if input_dir:
+        if is_genome_by_flag(input_dir):
+            current = current_iteration_index(input_dir, orthoset)
+            if current > 1:
+                previous = os.path.join(
+                    iteration_dir(input_dir, orthoset, current - 1),
+                    "iterate",
+                    orthoset,
+                )
+                if os.path.isdir(previous):
+                    return previous
         else:
-            orthoset_input = "orthosets"
+            n = latest_iteration(input_dir, orthoset)
+            if n > 0:
+                latest_built = os.path.join(
+                    iteration_dir(input_dir, orthoset, n),
+                    "iterate",
+                    orthoset,
+                )
+                if os.path.isdir(latest_built):
+                    return latest_built
 
     resolved = os.path.join(orthoset_input, orthoset)
     if not os.path.exists(resolved):

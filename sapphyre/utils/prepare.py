@@ -359,7 +359,6 @@ class PrepareTaxaJob:
     gene_finding_mode: str
     processes: int
     input_type: str
-    is_iterate: bool
     force_overwrite: bool
 
 
@@ -378,11 +377,12 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     nt_db_path = sequences_folder / NT_DB_NAME
 
     if sequences_folder.exists():
-        if job.is_iterate and not job.force_overwrite:
+        if not job.force_overwrite:
             printv(
-                "Prepared DB already exists from previous iterate run. "
-                "Continuing without reprocessing. Use -f to force a new db",
+                f"Sequences DB already exists at {sequences_folder}. "
+                "Skipping prepare. Use -ovw to force a rebuild.",
                 job.verbose,
+                0,
             )
             return
         printv("Clearing old database", job.verbose)
@@ -616,8 +616,7 @@ def main(args):
                 gene_finding_mode=args.gene_finding_mode,
                 processes=args.processes,
                 input_type=args.input_type,
-                is_iterate=args.orthoset_input == "iterate",
-                force_overwrite=args.force,
+                force_overwrite=args.overwrite,
             )
         )
 

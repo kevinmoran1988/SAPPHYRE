@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 from pyfamsa import Aligner as FamsaEngine, Sequence as FamsaSequence
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils.common import get_orthoset, has_non_refrence_entry, orthoset_dir
+from .utils.common import get_orthoset, has_non_refrence_entry, run_root
 from xxhash import xxh3_64
 from .utils.core import get_temp_dir, printv
 from .utils.parsers import parse_fasta, write_fasta
@@ -689,7 +689,7 @@ def main(args, is_genome, is_second_run):
     orthoset_input = args.orthoset_input
     chosen_orthoset = args.orthoset
     orthoset_path = get_orthoset(orthoset_input, chosen_orthoset, input_folder)
-    orthoset_root = orthoset_dir(input_folder, chosen_orthoset)
+    orthoset_root = run_root(input_folder, chosen_orthoset)
     base = path.basename(input_folder)
 
     printv(f"Processing: {base}", args.verbose, 0)

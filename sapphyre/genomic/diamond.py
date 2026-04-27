@@ -16,7 +16,7 @@ from sapphyre_tools import bio_revcomp
 from ..utils.common import (
     get_orthoset,
     hits_db_path,
-    orthoset_dir,
+    run_root,
     sequences_db_path,
     top_dir,
 )
@@ -397,7 +397,7 @@ def main(args: Namespace) -> bool:
         raise FileNotFoundError(nt_db_path)
 
     # Per-orthoset output root and directories
-    orthoset_root = orthoset_dir(input_path, args.orthoset)
+    orthoset_root = run_root(input_path, args.orthoset)
     makedirs(orthoset_root, exist_ok=True)
     diamond_path = path.join(orthoset_root, "diamond")
     if args.overwrite and path.exists(diamond_path):

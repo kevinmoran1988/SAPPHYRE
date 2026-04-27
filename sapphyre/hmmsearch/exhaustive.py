@@ -19,7 +19,7 @@ from ..utils.common import (
     get_node_to_seq,
     get_orthoset,
     hits_db_path,
-    orthoset_dir,
+    run_root,
     sequences_db_path,
     top_dir,
 )
@@ -468,7 +468,7 @@ def main(args):
     input_folder = args.INPUT
 
     printv(f"Processing {input_folder}", args.verbose, 1)
-    orthoset_root = orthoset_dir(input_folder, args.orthoset)
+    orthoset_root = run_root(input_folder, args.orthoset)
     hits_db_loc = hits_db_path(input_folder, args.orthoset)
 
     if not path.exists(hits_db_loc):

@@ -17,7 +17,7 @@ from openpyxl.styles import PatternFill
 import requests
 from bs4 import BeautifulSoup
 
-from .utils.common import orthoset_dir, to_percent
+from .utils.common import run_root, to_percent
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import printv
@@ -1036,7 +1036,7 @@ def process_folder(args, input_path):
     """
     tk = TimeKeeper(KeeperMode.DIRECT)
     taxa_folder = Path(input_path)
-    orthoset_root = Path(orthoset_dir(input_path, args.orthoset))
+    orthoset_root = Path(run_root(input_path, args.orthoset))
     basename = os.path.basename(taxa_folder)
     no_suffix = basename.split(".")[0]
     print(f"Processing: {basename}")

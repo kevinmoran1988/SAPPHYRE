@@ -21,7 +21,7 @@ from collections import defaultdict
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
-from ..utils.common import orthoset_dir
+from ..utils.common import run_root
 
 
 class NODE(Struct):
@@ -1056,7 +1056,7 @@ def main(args, sub_dir):
     timer = TimeKeeper(KeeperMode.DIRECT)
 
     folder = args.INPUT
-    orthoset_root = Path(orthoset_dir(folder, args.orthoset))
+    orthoset_root = Path(run_root(folder, args.orthoset))
 
     if sub_dir == "align":
         aa_input = Path(orthoset_root, "align")

@@ -17,7 +17,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from ..utils.common import hits_db_path, orthoset_dir, to_percent
+from ..utils.common import hits_db_path, run_root, to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
@@ -545,7 +545,7 @@ def do_folder(args: HmmfilterArgs, input_path: str):
     """
     time_keeper = TimeKeeper(KeeperMode.DIRECT)
 
-    orthoset_root = orthoset_dir(input_path, args.orthoset)
+    orthoset_root = run_root(input_path, args.orthoset)
     hmmfilter_path = path.join(orthoset_root, "outlier", "hmmfilter")
     nt_out_path = path.join(hmmfilter_path, "nt")
     aa_out_path = path.join(hmmfilter_path, "aa")

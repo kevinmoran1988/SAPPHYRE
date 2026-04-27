@@ -233,10 +233,10 @@ def prepare_args(par):
         help="Output directory for processed inputs.",
     )
     par.add_argument(
-        "-f",
-        "--force",
+        "-ovw",
+        "--overwrite",
         action="store_true",
-        help="Force prepare generation in iterate mode.",
+        help="Force re-build of existing sequences DB.",
     )
 
 

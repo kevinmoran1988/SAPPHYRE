@@ -22,7 +22,7 @@ from wrap_rocks import RocksDB
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import printv
-from .utils.common import hits_db_path, orthoset_dir
+from .utils.common import hits_db_path, run_root
 
 DNA_CODONS = {
     "GCT": "A",
@@ -846,7 +846,7 @@ def do_folder(folder: Path, args):
 
     printv(f"Processing: {path.basename(folder)}", args.verbose, 0)
 
-    orthoset_root = Path(orthoset_dir(str(folder), args.orthoset))
+    orthoset_root = Path(run_root(str(folder), args.orthoset))
     tmp_dir = directory_check(str(orthoset_root))
     dupe_tmp_file = Path(tmp_dir, "DupeSeqs.tmp")
     rocks_db_path = Path(hits_db_path(str(folder), args.orthoset))

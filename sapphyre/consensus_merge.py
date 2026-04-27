@@ -13,7 +13,7 @@ from shutil import rmtree
 
 from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
-from .utils.common import is_genome_by_flag, orthoset_dir
+from .utils.common import is_genome_by_flag, run_root
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.core import iter_queue, printv
@@ -575,7 +575,7 @@ def do_folder(input_folder, args):
     alternative_gene_finding_mode = args.gene_finding_mode not in {"normal", "map", "mapreads"}
     print("Processing:", input_folder)
 
-    orthoset_root = orthoset_dir(input_folder, args.orthoset)
+    orthoset_root = run_root(input_folder, args.orthoset)
 
     if args.gene_finding_mode == "prokka":
         aa_gene_input = path.join(orthoset_root, "coverage", "pass", "aa")

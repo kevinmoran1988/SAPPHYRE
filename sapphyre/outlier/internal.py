@@ -10,7 +10,7 @@ from sapphyre_tools import (
     consensus_distance,
     find_index_pair,
 )
-from ..utils.common import orthoset_dir, to_percent
+from ..utils.common import run_root, to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
@@ -328,7 +328,7 @@ def main(args, from_folder):
     distance_threshold_nt = to_percent(args.internal_distance_threshold_nt, "internal_distance_threshold_nt")
 
     folder = args.INPUT
-    orthoset_root = Path(orthoset_dir(folder, args.orthoset))
+    orthoset_root = Path(run_root(folder, args.orthoset))
 
     aa_input = Path(orthoset_root, "outlier", from_folder, "aa")
     nt_input = Path(orthoset_root, "outlier", from_folder, "nt")

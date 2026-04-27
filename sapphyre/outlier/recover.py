@@ -11,7 +11,7 @@ from sapphyre_tools import (
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import printv
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.common import orthoset_dir
+from ..utils.common import run_root
 
 
 def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
@@ -234,7 +234,7 @@ def main(args, sub_dir):
     timer = TimeKeeper(KeeperMode.DIRECT)
 
     folder = args.INPUT
-    orthoset_root = Path(orthoset_dir(folder, args.orthoset))
+    orthoset_root = Path(run_root(folder, args.orthoset))
     outlier_folder = Path(orthoset_root, "outlier")
     blosum_nt_folder = Path(outlier_folder, "blosum", "nt")
     trimmed_folder = Path(orthoset_root, "trimmed")

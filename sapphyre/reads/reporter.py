@@ -14,7 +14,7 @@ from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import iter_queue, printv
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
-from ..utils.common import hits_db_path, orthoset_dir, sequences_db_path
+from ..utils.common import hits_db_path, run_root, sequences_db_path
 
 # Extend hit with new functions
 class Hit(HmmHit):  # , frozen=True):
@@ -400,7 +400,7 @@ def main(args: Namespace):
     """
     taxa_path = args.INPUT
     taxa_id = clean_taxa(path.basename(taxa_path))
-    orthoset_root = orthoset_dir(taxa_path, args.orthoset)
+    orthoset_root = run_root(taxa_path, args.orthoset)
     rocky.create_pointer(
         "rocks_nt_db",
         sequences_db_path(taxa_path),

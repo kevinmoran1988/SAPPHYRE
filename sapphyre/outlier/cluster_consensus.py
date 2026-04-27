@@ -14,7 +14,7 @@ from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.cluster_consensus_report import render_cluster_analysis_report
 from ..utils.core import printv
-from ..utils.common import orthoset_dir
+from ..utils.common import run_root
 
 
 class ClusterObj(Struct):
@@ -365,7 +365,7 @@ def _write_filtered_gff(source_gff, output_dir, surviving_nodes):
 
 def do_folder(args, folder, from_folder):
     """Run cluster consensus filtering for all genes in a taxa folder."""
-    orthoset_root = orthoset_dir(folder, args.orthoset)
+    orthoset_root = run_root(folder, args.orthoset)
     if from_folder in ("align", "trimmed"):
         aa_gene_input_path = path.join(orthoset_root, from_folder, "aa")
         nt_gene_input_path = path.join(orthoset_root, from_folder, "nt")

@@ -25,7 +25,7 @@ from ..utils.directional_cluster import (
     _MIN_INTRON_BP,
 )
 
-from ..utils.common import orthoset_dir, to_percent
+from ..utils.common import run_root, to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
@@ -608,7 +608,7 @@ def main(args, sub_dir):
     resolve_region_overlap = to_percent(args.resolve_region_overlap, "resolve_region_overlap")
 
     folder = args.INPUT
-    orthoset_root = Path(orthoset_dir(folder, args.orthoset))
+    orthoset_root = Path(run_root(folder, args.orthoset))
     input_folder = Path(orthoset_root, "outlier", sub_dir)
     if not input_folder.exists():
         input_folder = Path(orthoset_root, sub_dir)

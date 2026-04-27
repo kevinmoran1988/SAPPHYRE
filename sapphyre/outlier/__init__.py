@@ -12,7 +12,7 @@ from . import (
     reads_resolve,
     recover,
 )
-from ..utils.common import is_genome_by_flag, orthoset_dir
+from ..utils.common import is_genome_by_flag, run_root
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import printv
 
@@ -82,7 +82,7 @@ def main(argsobj):
 
         else:
             printv(f"Processing: {folder}", argsobj.verbose)
-            orthoset_root = orthoset_dir(folder, argsobj.orthoset)
+            orthoset_root = run_root(folder, argsobj.orthoset)
             rmtree(os.path.join(orthoset_root, "outlier"), ignore_errors=True)
             if argsobj.gene_finding_mode in {"exonfinder", "map"}:
                 from_folder = "coverage/pass"

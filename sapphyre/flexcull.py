@@ -20,7 +20,7 @@ from sapphyre_tools import (
     join_with_exclusions,
     blosum62_distance,
 )
-from .utils.common import get_orthoset, orthoset_dir
+from .utils.common import get_orthoset, run_root
 from wrap_rocks import RocksDB
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
@@ -913,7 +913,7 @@ def main(args, is_genome):
     printv(f"Processing: {folder}", args.verbose, 0)
 
     orthoset_path = get_orthoset(args.orthoset_input, args.orthoset, folder)
-    orthoset_root = orthoset_dir(folder, args.orthoset)
+    orthoset_root = run_root(folder, args.orthoset)
     orthoset_db = RocksDB(path.join(orthoset_path, "rocksdb"), read_only=True)
     orthoset_non_coding_genes = orthoset_db.get("get:nc_genes")
     non_coding_gene = set(orthoset_non_coding_genes.split(",")) if orthoset_non_coding_genes else set()

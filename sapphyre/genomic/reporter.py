@@ -16,7 +16,7 @@ from msgspec import field, json
 from ..utils.common import (
     has_non_refrence_entry,
     hits_db_path,
-    orthoset_dir,
+    run_root,
     sequences_db_path,
 )
 from wrap_rocks import RocksDB
@@ -1642,7 +1642,7 @@ def main(args: Namespace):
     taxa_path = args.INPUT
     taxa_id = clean_taxa(path.basename(taxa_path))
 
-    orthoset_root = orthoset_dir(taxa_path, args.orthoset)
+    orthoset_root = run_root(taxa_path, args.orthoset)
     rocky.create_pointer(
         "rocks_nt_db",
         sequences_db_path(taxa_path),

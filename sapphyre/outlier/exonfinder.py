@@ -21,7 +21,7 @@ from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 from sapphyre_tools import exon_dp, hmm_align, cull_columns, apply_gff_culls, is_low_complexity_nt, is_same_kmer
 
 from ..utils.codon_map_nt import align_nt as codon_map_align_nt
-from ..utils.common import is_genome_by_flag, orthoset_dir
+from ..utils.common import is_genome_by_flag, run_root
 from ..utils.core import get_temp_dir, printv
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.split_calc import (
@@ -1794,7 +1794,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     printv(f"ExonFinder processing: {folder}", args.verbose)
 
     # Resolve input paths
-    orthoset_root = Path(orthoset_dir(folder, args.orthoset))
+    orthoset_root = Path(run_root(folder, args.orthoset))
     input_folder = Path(orthoset_root, "outlier", sub_dir)
     if not input_folder.exists():
         input_folder = Path(orthoset_root, sub_dir)

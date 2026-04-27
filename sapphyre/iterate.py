@@ -13,7 +13,11 @@ from tempfile import NamedTemporaryFile
 from isal import igzip
 
 from .utils.core import printv
-from .utils.common import orthoset_dir
+from .utils.common import (
+    current_iteration_index,
+    is_genome_by_flag,
+    run_root,
+)
 from .utils.parsers import parse_fasta
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from . import makeref
@@ -50,7 +54,7 @@ def resolve_top_path(folder, gene_filename, orthoset):
     if not os.path.exists(base):
         base += ".gz"
 
-    candidate = os.path.join(orthoset_dir(folder, orthoset), "top", base)
+    candidate = os.path.join(run_root(folder, orthoset), "top", base)
     if os.path.exists(candidate):
         return candidate
 
@@ -136,8 +140,9 @@ def iterate(folder, args):
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
     printv(f"Processing: {folder}", args.verbose, 0)
+    is_genome = is_genome_by_flag(folder)
     # Extract and score existing
-    orthoset_root = orthoset_dir(folder, args.orthoset)
+    orthoset_root = run_root(folder, args.orthoset)
     output_folder = os.path.join(orthoset_root, "iterate")
     os.makedirs(output_folder, exist_ok=True)
 
@@ -435,14 +440,20 @@ def iterate(folder, args):
                         seq_groups[group_name].append((header, seq, rank))
 
     printv("Grabbing existing orthoset", args.verbose, 1)
-    # Rename and temp ref
-    # # Copy folder to iteration 1 (per-orthoset)
-    this_index = 1
-    for item in os.listdir(orthoset_root):
-        if item.startswith("iteration") and os.path.exists(
-            os.path.join(orthoset_root, item, "iterate", args.orthoset)
-        ):
-            this_index = max(int(item.lstrip("iteration")) + 1, this_index)
+
+    if is_genome:
+        # Genomes: the run already lives in iteration<N>/; just label
+        # the new orthoset spec with the same N.
+        this_index = current_iteration_index(folder, args.orthoset)
+    else:
+        # Reads: archival flow - find the next iteration<M>/ slot under
+        # the flat orthoset root and label with that.
+        this_index = 1
+        for item in os.listdir(orthoset_root):
+            if item.startswith("iteration") and os.path.exists(
+                os.path.join(orthoset_root, item, "iterate", args.orthoset)
+            ):
+                this_index = max(int(item.lstrip("iteration")) + 1, this_index)
 
     printv(f"Creating iteration {this_index}", args.verbose, 1)
     orthoset_raw_path = os.path.join("orthosets", args.orthoset, "raw")
@@ -639,13 +650,20 @@ def iterate(folder, args):
 
     makeref.main(argparse.Namespace(**makeref_args))
 
-    new_folder = os.path.join(orthoset_root, f"iteration{this_index}")
-    os.makedirs(new_folder, exist_ok=True)
+    if is_genome:
+        # Genomes: each run lives in its own iteration<N>/ folder, so
+        # there is nothing to archive.  The next pipeline invocation
+        # detects the new iterate/<orthoset> spec and starts in
+        # iteration<N+1>/ automatically.
+        return True
 
-    # Option B archival, per-orthoset:
+    # Reads (Option B archival, per-orthoset):
     #   <orthoset>/iterate/      -> <orthoset>/iteration<N>/iterate/  (unwrap)
     #   <orthoset>/<everything else, except iteration*> -> <orthoset>/iteration<N>/...
     #   <taxa>/sequences/         stays in place (taxa-shared, outside orthoset)
+    new_folder = os.path.join(orthoset_root, f"iteration{this_index}")
+    os.makedirs(new_folder, exist_ok=True)
+
     iterate_src = os.path.join(orthoset_root, "iterate")
     iterate_dst = os.path.join(new_folder, "iterate")
     if os.path.exists(iterate_src):
