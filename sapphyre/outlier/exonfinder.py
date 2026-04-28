@@ -1141,6 +1141,11 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
         filtered_culled = []
         pending_flanks = []  # (blosum_pct, header, seq, data_cols, full_tuple, gap_residues, win_start, win_end, covered_pct, is_leading_cand, adj_node_name)
+        # Cache ref_data_cols and (pssm, full_max) by (win_start, win_end).
+        # Both depend only on the window and ref_seqs_culled (stable across
+        # this loop), so identical windows produce identical results.  Avoids
+        # rebuilding the PSSM per candidate.
+        _window_cache: Dict[Tuple[int, int], Tuple[Set[int], Dict[int, Tuple[Dict[str, float], float]], float]] = {}
         for header, seq in culled_records:
             if header not in flank_gap_map:
                 filtered_culled.append((header, seq))
@@ -1164,14 +1169,21 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             if win_end <= win_start:
                 continue
 
-            ref_data_cols = _compute_ref_data_cols(ref_seqs_culled, n_refs, win_start, win_end)
+            _wkey = (win_start, win_end)
+            cached = _window_cache.get(_wkey)
+            if cached is None:
+                ref_data_cols = _compute_ref_data_cols(ref_seqs_culled, n_refs, win_start, win_end)
+                pssm = _precompute_pssm(ref_seqs_culled, ref_data_cols)
+                full_max = sum(cm for _, cm in pssm.values())
+                _window_cache[_wkey] = (ref_data_cols, pssm, full_max)
+            else:
+                ref_data_cols, pssm, full_max = cached
+
             gap_residues = sum(1 for col in ref_data_cols if col < len(seq) and seq[col] not in "-.")
             if gap_residues < 15:
                 continue
 
-            pssm = _precompute_pssm(ref_seqs_culled, ref_data_cols)
             cand_total, max_total, scored_cols = _score_candidate(seq, pssm)
-            full_max = sum(cm for _, cm in pssm.values())
             blosum_pct = (cand_total / full_max * 100.0) if full_max > 0 else 0.0
             covered_pct = (cand_total / max_total * 100.0) if max_total > 0 else 0.0
 
@@ -1392,6 +1404,11 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         filtered_culled = []
         # pending_by_cluster: {cluster_key: [(blosum_pct, header, seq, data_cols, full_tuple, gap_residues)]}
         pending_by_cluster = defaultdict(list)
+        # Cache ref_data_cols and (pssm, full_max) by (win_start, win_end).
+        # Both depend only on the window and ref_seqs_culled (stable across
+        # this loop), so identical windows produce identical results.  Avoids
+        # rebuilding the PSSM per (candidate, gap_entry) pair.
+        _window_cache: Dict[Tuple[int, int], Tuple[Set[int], Dict[int, Tuple[Dict[str, float], float]], float]] = {}
         for header, seq in culled_records:
             if header not in gap_gap_map:
                 filtered_culled.append((header, seq))
@@ -1434,18 +1451,25 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 if win_end <= win_start:
                     continue
 
-                ref_data_cols = _compute_ref_data_cols(ref_seqs_culled, n_refs, win_start, win_end)
+                _wkey = (win_start, win_end)
+                cached = _window_cache.get(_wkey)
+                if cached is None:
+                    ref_data_cols = _compute_ref_data_cols(ref_seqs_culled, n_refs, win_start, win_end)
+                    pssm = _precompute_pssm(ref_seqs_culled, ref_data_cols)
+                    full_max = sum(cm for _, cm in pssm.values())
+                    _window_cache[_wkey] = (ref_data_cols, pssm, full_max)
+                else:
+                    ref_data_cols, pssm, full_max = cached
+
                 gap_residues = sum(1 for col in ref_data_cols if col < len(seq) and seq[col] not in "-.")
                 if gap_residues < 15:
                     continue
 
-                pssm = _precompute_pssm(ref_seqs_culled, ref_data_cols)
                 cand_total, max_total, scored_cols = _score_candidate(seq, pssm)
 
                 # Full-window BLOSUM: score against ALL pssm columns in the
                 # window, not just those the candidate covers.  This penalizes
                 # short fragments that only hit a few columns.
-                full_max = sum(cm for _, cm in pssm.values())
                 blosum_pct = (cand_total / full_max * 100.0) if full_max > 0 else 0.0
                 covered_pct = (cand_total / max_total * 100.0) if max_total > 0 else 0.0
 
