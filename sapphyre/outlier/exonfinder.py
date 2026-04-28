@@ -2353,10 +2353,14 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         def _rename_header(hdr: str) -> str:
             if not rename_map:
                 return hdr
-            for old_tag, new_tag in rename_map.items():
-                if old_tag in hdr:
-                    return hdr.replace(old_tag, new_tag)
-            return hdr
+            parts = hdr.split("|")
+            if len(parts) <= 3:
+                return hdr
+            new_tag = rename_map.get(parts[3])
+            if new_tag is None:
+                return hdr
+            parts[3] = new_tag
+            return "|".join(parts)
 
         # Remap records + aux dicts from tmp-tag headers to final-tag
         # headers.  Only candidate headers carry tmp tags; ref headers
