@@ -818,10 +818,19 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
     """Build the IsoformRow list for one cluster.
 
     If there are no cassette groups, emits a single base row containing
-    every member.  Otherwise N-terminal cassette members fold into the
-    constitutive set (Pass 2 handles their proper placement); C-terminal
-    and internal groups expand one row per variant, with all other
-    groups contributing their representative.
+    every member.  Otherwise every cassette group expands one row per
+    variant, with the other groups contributing their representative
+    and the cluster's constitutive (non-cassette) members included as
+    shared.
+
+    Both N-terminal and C-terminal groups expand the same way -- the
+    classification ("N-terminal" / "C-terminal" / "MXE") only sets the
+    label on the emitted rows.  An earlier design folded N-terminal
+    members into the shared set on the assumption that Pass 2's
+    alt-splice merge would expand them with proper donor context, but
+    Pass 2 doesn't expand cluster-internal cassettes, so that produced
+    a single row containing all cassette variants instead of one row
+    per variant.
     """
     all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
     pseudo_tag = ""
@@ -854,17 +863,8 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         cassette_groups, shared_recs,
     )
 
-    for grp, label in terminal_groups:
-        if label == "N-terminal":
-            for rec in grp:
-                n = _bare(rec.node)
-                if n not in shared_names:
-                    shared_names.append(n)
-
     expand_groups = []  # list of (names_list_in_reading_order, label)
     for grp, label in terminal_groups:
-        if label == "N-terminal":
-            continue
         expand_groups.append(([_bare(r.node) for r in grp], label))
     for grp in internal_groups:
         expand_groups.append(([_bare(r.node) for r in grp], "MXE"))
