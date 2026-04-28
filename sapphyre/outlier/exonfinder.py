@@ -1025,21 +1025,6 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
     for gt in gap_hits:
         cull_nt_seqs[gt[0]] = gt[2]
 
-    # Low-complexity nucleotide scan (mirrors aligner post-hmmalign filter)
-    candidate_headers = {h for h, _ in aligned if not h.endswith(".")}
-    if candidate_headers and cull_nt_seqs:
-        lc_kicked = set()
-        for header in candidate_headers:
-            nt_seq = cull_nt_seqs.get(header)
-            if nt_seq and is_low_complexity_nt(nt_seq):
-                lc_kicked.add(header)
-        if lc_kicked:
-            for h in lc_kicked:
-                rejection_log.append(f"REJECTED {h}: low-complexity nucleotide sequence")
-            aligned = [(h, s) for h, s in aligned if h not in lc_kicked]
-            for h in lc_kicked:
-                cull_nt_seqs.pop(h, None)
-
     t_cull = time()
     if job.disable_column_cull:
         culled_records = list(aligned)
@@ -1055,14 +1040,26 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         )
     t_cull = time() - t_cull
 
-    # Project column_cull drops onto each candidate's hit_start/hit_end so
     # every downstream dedup check (monotonicity, genomic-overlap, cassette)
     # reads refined genomic coords, not raw ORF extraction spans.  Without
     # this, a frame-shifted re-extraction's raw span can overlap an accepted
     # sibling's raw span even when the refined spans don't touch, producing
-    # false genomic_overlap rejections.  cand_info is shared by reference
-    # across the pending pool and accepted_meta, so a single mutation per
-    # unique full_tuple propagates everywhere.
+    # Low-complexity nucleotide scan.
+    culled_headers = {h for h, _ in culled_records if not h.endswith(".")}
+    if culled_headers and cull_nt_seqs:
+        lc_kicked = set()
+        for header in culled_headers:
+            nt_seq = cull_nt_seqs.get(header)
+            if nt_seq and is_low_complexity_nt(nt_seq):
+                lc_kicked.add(header)
+        if lc_kicked:
+            for h in lc_kicked:
+                rejection_log.append(f"REJECTED {h}: low-complexity nucleotide sequence")
+            culled_records = [(h, s) for h, s in culled_records if h not in lc_kicked]
+            for h in lc_kicked:
+                cull_nt_seqs.pop(h, None)
+
+    # Project column_cull drops onto each candidate's hit_start/hit_end
     _updated_cand_ids = set()
     for header, seq in culled_records:
         if header.endswith("."):
