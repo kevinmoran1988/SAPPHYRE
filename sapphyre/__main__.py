@@ -915,6 +915,12 @@ def outlier_args(par):
         action="store_true",
         help="Skip the final per-cluster split-calc pass in exonfinder.",
     )
+    exonfinder_args.add_argument(
+        "-dcc",
+        "--disable-column-cull",
+        action="store_true",
+        help="Disable cull_columns in exonfinder; keep the raw hmm_align output.",
+    )
 
 
 def outlier(argsobj):

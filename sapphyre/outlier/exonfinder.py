@@ -523,6 +523,7 @@ class GeneJob(NamedTuple):
     debug_level: int
     log_dir: Optional[str]
     skip_exon_split: bool = False
+    disable_column_cull: bool = False
 
 
 # Module-level globals set by init_pool_worker for multiprocessing Pool
@@ -1040,14 +1041,18 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 cull_nt_seqs.pop(h, None)
 
     t_cull = time()
-    culled_records, nt_cull_map, _gff_cull_map, _gff_intron_map, _exon_split_map = (
-        cull_columns(
-            aligned,
-            nt_seqs=cull_nt_seqs,
-            debug=job.debug_level,
-            log_dir=job.log_dir,
+    if job.disable_column_cull:
+        culled_records = list(aligned)
+        nt_cull_map = {}
+    else:
+        culled_records, nt_cull_map, _gff_cull_map, _gff_intron_map, _exon_split_map = (
+            cull_columns(
+                aligned,
+                nt_seqs=cull_nt_seqs,
+                debug=job.debug_level,
+                log_dir=job.log_dir,
+            )
         )
-    )
     t_cull = time() - t_cull
 
     # Project column_cull drops onto each candidate's hit_start/hit_end so
@@ -2051,6 +2056,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             debug_level=_debug_level,
             log_dir=_log_dir,
             skip_exon_split=getattr(args, "skip_exon_split", False),
+            disable_column_cull=args.disable_column_cull,
         ))
 
     t_post_start = time()
