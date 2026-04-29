@@ -1,12 +1,7 @@
 """Exon recovery via PSSM-to-genome DP alignment.
-
-Thin Python wrapper around the Rust exon_dp binary. All heavy lifting
-(RocksDB genome loading, GFF/cluster parsing, FASTA reading, PSSM-DP
-alignment) happens in Rust. Python handles only:
-  - Calling the Rust binary via subprocess
-  - Post-processing with hmm_align / column_cull / codon_map_nt
-  - Writing output files (FASTA, GFF, CSV, logs)
-"""
+Thin Python wrapper around the Rust exon_dp binary. Python handles
+subprocess calls, post-processing (hmm_align, column_cull, codon_map_nt),
+and writing output files (FASTA, GFF, CSV, logs)."""
 from __future__ import annotations
 
 import re
@@ -73,8 +68,7 @@ def _precompute_pssm(
 ) -> Dict[int, Tuple[Dict[str, float], float]]:
     """Precompute BLOSUM62 PSSM for each ref-data column.
 
-    Returns {col: (score_dict, max_score)} where score_dict maps AA -> score.
-    Built once from refs, then reused to score every candidate in the window.
+    Returns {col: (score_dict, max_score)}, score_dict maps AA -> score.
     """
     pssm = {}
     for col in data_cols:
@@ -157,8 +151,7 @@ def _compute_ref_data_cols(
 def _parse_resolve_clusters(path_str: str) -> Dict[str, Dict[str, List[str]]]:
     """Parse resolve_clusters.csv -> {gene: {cluster_key: [node_tokens]}}.
 
-    Node tokens preserve their exact form from the CSV (e.g. "16860&&16861",
-    "16861_1"). Missing or unreadable files yield an empty dict.
+    Tokens preserve CSV form (e.g. "16860&&16861", "16861_1").
     """
     result: Dict[str, Dict[str, List[str]]] = {}
     try:
@@ -193,13 +186,9 @@ def _collect_mxe_slot_siblings(
     mxe_slot_node: str,
     clusters: Dict[str, Dict[str, List[str]]],
 ) -> Set[str]:
-    """Return the set of sibling tokens occupying this MXE slot.
-
-    A slot is defined by its two constitutive flanks. For each cluster
-    belonging to the same MXE family (same base_key), we grab whatever
-    tokens sit between `left_flank` and `right_flank` in that cluster's
-    token list. The candidate's own `mxe_slot_node` is excluded so only
-    genuine comparators remain.
+    """Return sibling tokens occupying the MXE slot defined by left_flank
+    and right_flank, across same-base_key clusters. Excludes the
+    candidate's own mxe_slot_node.
     """
     gene_clusters = clusters.get(gene, {})
     if not gene_clusters:
@@ -227,10 +216,8 @@ def _collect_mxe_slot_siblings(
 def _blosum_identity(seq_a: str, seq_b: str) -> float:
     """BLOSUM62-weighted percent similarity between two AA strings.
 
-    Positions where either string has a gap or non-standard residue are
-    skipped. Numerator counts columns where BLOSUM62(a, b) > 0, denominator
-    counts scored columns. Returns 0.0 if nothing is scorable.
-    """
+    Skips gap/non-standard positions. Numerator: cols where BLOSUM62>0;
+    denominator: scored cols. Returns 0.0 if nothing scorable."""
     if not seq_a or not seq_b:
         return 0.0
     n = min(len(seq_a), len(seq_b))
@@ -261,10 +248,9 @@ def _check_monotonicity(
     accepted_meta: list,
     cassette_overlap_frac: float = 0.5,
 ) -> Optional[str]:
-    """MSA-start order must agree with genomic reading order.
-
-    Pairs with MSA overlap >= cassette_overlap_frac of the shorter
-    range are tolerated (cassette check handles them).
+    """MSA-start order must agree with genomic reading order. Pairs
+    with MSA overlap >= cassette_overlap_frac of the shorter range are
+    tolerated (cassette check handles them).
     """
     cand_span = max(1, cand_msa_max - cand_msa_min + 1)
     for acc_data_cols, _acc_gap_res, acc_cand in accepted_meta:
@@ -303,18 +289,13 @@ def _check_genomic_overlap(
     accepted_meta: list,
 ) -> Optional[str]:
     """Check whether cand's genomic interval overlaps any accepted sibling.
-
-    Two distinct exons of the same gene on the same strand cannot occupy
-    overlapping genomic coordinates.  A candidate that overlaps an
-    already-accepted sibling on the genome is almost always a
-    frame-shifted or boundary-shifted re-recovery of the same locus,
-    not a biologically distinct exon.  MSA-column dedup misses this
-    when the two recoveries happen to land in different columns of the
-    reference alignment (e.g. because one is extended or in a different
-    reading frame).
-
-    Returns the tag of the first overlapping accepted sibling, or None.
+    Returns the tag of the first overlapping sibling, or None.
     """
+    # Two distinct exons of the same gene on the same strand can't
+    # occupy overlapping genomic coords. Overlapping recoveries are
+    # almost always frame- or boundary-shifted re-recoveries of the
+    # same locus, which MSA-column dedup misses when the two land in
+    # different reference columns.
     for _acc_data_cols, _acc_gap_res, acc_cand in accepted_meta:
         if acc_cand.get("scaffold") != cand_scaffold:
             continue
@@ -340,19 +321,13 @@ def _check_cassette(
     trace_sink: Optional[List[str]] = None,
 ) -> Optional[Tuple[str, str]]:
     """Check if candidate is a cassette exon of any accepted sibling.
-
     Returns (acc_tag, cassette_type_suggestion) if cassette, else None.
-    The caller determines the actual cassette_type label.
-
-    Score gate: the candidate's covered_blosum must be at least
-    *min_cassette_ratio* of the accepted sibling's covered_blosum.
-    This prevents low-quality ORFs from riding into cassette groups
-    on geometry alone.
-
-    If trace_sink is provided, one line per compared sibling is
-    appended showing every gate's outcome (pass, fail at which gate,
-    or accept).  Used to diagnose why marginal pairs passed or failed.
+    Caller assigns the cassette_type label.
     """
+    # Score gate: cand's covered_blosum must be >= min_cassette_ratio
+    # of the sibling's, to keep low-quality ORFs out of cassette groups
+    # on geometry alone. If trace_sink is provided, one line per
+    # compared sibling is appended showing each gate's outcome.
     for acc_data_cols, acc_gap_res, acc_cand in accepted_meta:
         acc_tag = acc_cand.get("_dedup_tag", "?")
         acc_overlap = len(data_cols & acc_data_cols)
@@ -431,15 +406,9 @@ def _apply_cull_drops(
     seq: str, full_tuple: tuple, nt_cull_map: dict, header: str,
 ) -> Tuple[str, str, int, int]:
     """Apply column_cull drops to produce culled AA and NT.
-
-    Returns (culled_aa, culled_nt, culled_start, culled_end).
-
-    Genomic coords (hit_start/hit_end on cand) are already refined upstream
-    immediately after cull_columns() returns, so this function reads them
-    back unchanged.  Only AA and NT need per-call derivation here because
-    those are passed in (aligned seq, nt_cull_map) rather than stored on
-    cand.
-    """
+    Returns (culled_aa, culled_nt, culled_start, culled_end). Genomic
+    coords are already refined upstream after cull_columns(); only AA
+    and NT need per-call derivation here."""
     culled_aa = seq.replace("-", "").replace(".", "")
     cand = full_tuple[7]
     orig_nt = cand["nt_seq"]
@@ -606,20 +575,14 @@ def run_final_split(
     Dict[str, Tuple[int, int]],
     List[str],
 ]:
-    """Final per-cluster split pass, mirroring genome_resolve.
-
-    Cassette detection is geometric (same gates as genome_resolve's
-    _is_cassette_pair, via the shared split_calc.detect_cassette_groups):
-    pairwise test of same-parent-scaffold, >= one intron apart, size
-    ratio, reciprocal data-column overlap.  Sibling groups are built
-    via union-find; the genomic-first member is the rep.  Non-reps sit
-    out the pairwise split and get rep-window propagation after it.
-
-    Inputs are keyed by final (post-rename) headers.
-
-    Returns (new_records, kicked_headers, split_trim_by_node_name,
-    split_calc_log).
+    """Final per-cluster split pass, mirroring genome_resolve. Inputs
+    keyed by final (post-rename) headers. Returns (new_records,
+    kicked_headers, split_trim_by_node_name, split_calc_log).
     """
+    # Cassette detection: same geometric gates as genome_resolve's
+    # _is_cassette_pair (via split_calc.detect_cassette_groups). Sibling
+    # groups built by union-find; genomic-first member is the rep.
+    # Non-reps sit out the pairwise split and get rep-window propagation.
     split_kicked: Set[str] = set()
     split_calc_log: List[str] = []
     split_trim: Dict[str, List[int]] = defaultdict(lambda: [0, 0])  # node -> [left, right]
@@ -925,16 +888,14 @@ def parse_fasta_str(filepath):
 
 def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], List[Tuple], List[str], Tuple[float, float, float], Optional[SplitPayload]]:
     """Process a single gene: hmm_align, column_cull, codon_map_nt.
-
-    Returns (kicked_headers, kicked_nodes, surviving_flank_hits, surviving_gap_hits,
-    rejection_log, timings, split_payload).
-
-    split_payload is None for genes that short-circuit via file copy
-    (no recovered/flank/gap hits); otherwise it carries the records and
-    keymaps that do_folder's final split pass needs.  The FASTA write
-    and codon-map NT alignment are deferred to do_folder so the files
-    on disk reflect the post-split alignment.
+    Returns (kicked_headers, kicked_nodes, surviving_flank_hits,
+    surviving_gap_hits, rejection_log, timings, split_payload).
     """
+    # split_payload is None for genes that short-circuit via file copy
+    # (no recovered/flank/gap hits); otherwise carries records and
+    # keymaps for do_folder's final split pass. FASTA write and
+    # codon-map NT alignment deferred to do_folder so files on disk
+    # reflect the post-split alignment.
     gff_nodes = pool_gff_nodes
     tmpdir = pool_tmpdir
     clusters_by_gene = pool_clusters
@@ -2874,9 +2835,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             cluster_insertions[(gene_stripped, ck)].append((final_tag, node_a, node_b))
 
     def _node_matches(token, target):
-        """Check if a CSV node token matches a target node name.
-
-        """
+        """Check if a CSV node token matches a target node name."""
         return token == target
 
     def _is_recovered_node(token):
@@ -3015,22 +2974,21 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             if neighbor_tok and node_a and _node_matches(neighbor_tok, node_a):
                 neighbor_tok = None
 
-        # Only meaningful when the iso shares both flanks. With one
-        # shared flank, the non-flank neighbor on the missing-flank side
-        # is the iso's own alternative terminal exon (AFE / alt-last),
-        # not a sibling node replacing the GAP slot. Its column overlap
-        # with the GAP is meaningless in that topology.
-        if neighbor_tok is not None and share_a and share_b:
+        # The 0.25 threshold discriminates the two one-flank-shared
+        # topologies on its own: AFE / alt-terminal isos overlap the
+        # GAP cols (high overlap, accept); internal-cassette siblings
+        # sit in disjoint column blocks (~0 overlap, reject). The
+        # unfilled gate can't catch the sibling case because the iso's
+        # own alt-path GAP occupies the slot and recovered nodes are
+        # excluded from iso_filled.
+        if neighbor_tok is not None:
             neighbor_cols = node_occupancy.get(neighbor_tok)
             if neighbor_cols:
                 overlap = len(gap_data_cols & neighbor_cols)
-                # Treat as alt-path if the neighbor covers little of the
-                # GAP's columns. A 1-2 column overlap at the exon boundary
-                # is an alignment artifact, not evidence that the neighbor
-                # fills the GAP's structural position. Real same-slot
-                # tandem-cassette siblings overlap substantially (usually
-                # the full GAP span) and are caught by the unfilled gate
-                # above, not here.
+                # Boundary-column spill (1-2 cols) is an alignment
+                # artifact, not slot-filling. Same-slot tandem-cassette
+                # siblings overlap substantially and are caught by the
+                # unfilled gate above.
                 overlap_frac = overlap / len(gap_data_cols)
                 if overlap_frac < 0.25:
                     n_lo, n_hi = min(neighbor_cols), max(neighbor_cols)
