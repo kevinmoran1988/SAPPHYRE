@@ -9,6 +9,7 @@ alignment) happens in Rust. Python handles only:
 """
 from __future__ import annotations
 
+import re
 from multiprocessing import Pool
 from time import time
 import traceback
@@ -1229,6 +1230,9 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
         for group_key, group_cands in flank_groups.items():
             group_cands.sort(key=lambda c: -c[0])  # descending full_blosum
             flank_accepted_meta = []  # (data_cols, gap_residues, cand_info_dict)
+            # Maintained incrementally on each acceptance below; mirrors the
+            # gap-dedup pattern at line 1719 to avoid an O(K^2 * M) rebuild.
+            flank_claimed_cols: Set[int] = set()
             # Per-group counters for post-group summary.
             _grp_adj_node, _grp_is_leading = group_key
             _grp_in = len(group_cands)
@@ -1278,10 +1282,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                     continue
 
                 # Overlap dedup with cassette escape
-                claimed_cols = set()
-                for acc_dc, _, _ in flank_accepted_meta:
-                    claimed_cols.update(acc_dc)
-                overlap = len(data_cols & claimed_cols)
+                overlap = len(data_cols & flank_claimed_cols)
                 overlap_thr = min(_FLANK_DEDUP_MAX_OVERLAP, len(data_cols) * 0.5)
 
                 if job.debug_level:
@@ -1289,7 +1290,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                         f"DEBUG_DEDUP {tag}: flank "
                         f"data_cols={len(data_cols)} overlap={overlap} "
                         f"overlap_thr={overlap_thr:.0f} "
-                        f"claimed={len(claimed_cols)} "
+                        f"claimed={len(flank_claimed_cols)} "
                         f"full_blosum={blosum_pct:.1f}% covered_blosum={covered_pct:.1f}% "
                         f"gap_residues={gap_residues} {direction} region={region}"
                     )
@@ -1351,6 +1352,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 cand_info_copy["_covered_blosum"] = covered_pct
                 cand_info_copy["_orig_cand_info"] = cand_info
                 flank_accepted_meta.append((data_cols, gap_residues, cand_info_copy))
+                flank_claimed_cols.update(data_cols)
                 filtered_culled.append((header, seq))
                 _grp_accepted += 1
                 # Store args for deferred _build_survivor_tuple call
@@ -2734,17 +2736,18 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         for rmap in all_renames.values():
             flat_rename.update(rmap)
         if flat_rename:
-            # Longest-first so "_TMPFLANK_clan2_1_123_456_-_-2" is
-            # matched before any prefix substring of another tmp tag.
+            # Longest-first alternation so "_TMPFLANK_clan2_1_123_456_-_-2" is
+            # matched before any prefix substring of another tmp tag.  Single
+            # regex pass per line replaces a per-line scan over every key.
             ordered_tmps = sorted(flat_rename, key=len, reverse=True)
-            annotated: List[str] = []
-            for line in all_rejections:
-                for tmp_tag in ordered_tmps:
-                    if tmp_tag in line:
-                        final = flat_rename[tmp_tag]
-                        line = line.replace(tmp_tag, f"{final} (tmp={tmp_tag})")
-                annotated.append(line)
-            all_rejections = annotated
+            tmp_pattern = re.compile("|".join(re.escape(k) for k in ordered_tmps))
+            all_rejections = [
+                tmp_pattern.sub(
+                    lambda m: f"{flat_rename[m.group(0)]} (tmp={m.group(0)})",
+                    line,
+                )
+                for line in all_rejections
+            ]
 
     # Separate cassette entries from rejections.  New diagnostic line
     # types (FLANK_GROUP_SUMMARY, GAP_GROUP_SUMMARY, CASSETTE_GATE) are
