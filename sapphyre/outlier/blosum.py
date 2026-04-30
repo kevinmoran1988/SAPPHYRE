@@ -204,10 +204,26 @@ def compare_means(
         if found < refs_needed:
             has_ref_distances = False
         else:
-            ref_distances = [0] * len(ref_alignments)
+            # Pairwise distance matrix.  blosum62_distance is symmetric,
+            # so the previous code computed each pair twice -- once as
+            # (i, j) and again as (j, i).  Build the matrix once for j > i
+            # and read both directions from it.
+            n_refs_local = len(ref_alignments)
+            dist_matrix = [[None] * n_refs_local for _ in range(n_refs_local)]
+            for i in range(n_refs_local):
+                ref1 = ref_alignments[i]
+                for j in range(i + 1, n_refs_local):
+                    ref2 = ref_alignments[j]
+                    if is_same_variant(ref1.id, ref2.id):
+                        continue
+                    d = calc_ref_distance(ref1, ref2, index_pair[0], index_pair[1])
+                    dist_matrix[i][j] = d
+                    dist_matrix[j][i] = d
+
+            ref_distances = [0] * n_refs_local
             for i, ref1 in enumerate(ref_alignments):
                 rd = [
-                    calc_ref_distance(ref1, ref2, index_pair[0], index_pair[1])
+                    dist_matrix[i][j]
                     for j, ref2 in enumerate(ref_alignments)
                     if j != i and not is_same_variant(ref1.id, ref2.id)
                 ]
