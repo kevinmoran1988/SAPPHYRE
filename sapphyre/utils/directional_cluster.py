@@ -1,14 +1,24 @@
-"""Pass 1 directional clustering for split-alignment hits.
+"""Directional clustering for split-alignment hits.
 
-Each candidate is classified on two axes against the current cluster:
-``extends`` (directional adjacency to the frontier with new MSA content)
-and ``overlaps`` (aggregate overlap with cluster content >= threshold).
-Routing:
+Pass 1 of the alt-splice pipeline. Each candidate is classified along
+two axes against the cluster being built:
 
-    A: extends, not overlaps  -> clean extension
-    B: overlaps, not extends  -> cassette / paralog / speedbump
-    C: extends and overlaps   -> seam extension; fragment + paralog gates
-    D: neither                -> virtual-module partner / speedbump / break
+  - extends: directional adjacency to the frontier with meaningful new
+    MSA content
+  - overlaps: aggregate overlap with cluster content >= threshold
+
+The four (extends, overlaps) combinations route to:
+
+  Path A (extends, low overlap)   - clean extension; accept
+  Path B (overlaps, no extension) - cassette / paralog / speedbump
+  Path C (extends, overlaps)      - extension with seam; fragment-guard
+                                    + pairwise paralog check
+  Path D (neither)                - virtual-module partner / speedbump
+                                    / break
+
+Output: ``ClusterResult`` objects whose ``ClusterMember`` entries carry
+the role they entered with ("extending" / "cassette") and a
+``cassette_group`` ID populated during the main loop.
 """
 
 import os
@@ -21,10 +31,11 @@ from typing import Optional
 from sapphyre_tools import get_overlap
 
 
-# ---- Debug logging -------------------------------------------------------
-# Buffered per-process; callers drain via ``take_cluster_debug_log`` after
-# concurrent work has joined to avoid interleaved writes.
-
+# ---- Debug logging for clustering -----------------------------------------
+# Messages are buffered in memory per-process so concurrent workers don't
+# interleave their output in a shared file.  Callers drain the buffer with
+# ``take_cluster_debug_log`` at a natural boundary and emit the lines
+# grouped per gene.
 _log_buffer = []
 _log_enabled = False
 
@@ -37,20 +48,25 @@ def _dbg(msg, *args):
 
 
 def enable_cluster_debug(log_path=None):
-    """Enable in-memory cluster debug logging. ``log_path`` is unused."""
+    """Enable in-memory cluster debug logging for this process.
+
+    The ``log_path`` argument is accepted for backwards compatibility but
+    is unused: messages are buffered in memory and written out by the
+    caller once concurrent work has joined.
+    """
     global _log_enabled
     _log_enabled = True
 
 
 def disable_cluster_debug():
-    """Disable logging and drop buffered messages."""
+    """Disable cluster debug logging and drop any buffered messages."""
     global _log_enabled
     _log_enabled = False
     _log_buffer.clear()
 
 
 def take_cluster_debug_log():
-    """Return buffered debug lines and clear the buffer."""
+    """Return the buffered cluster debug lines and clear the buffer."""
     lines = list(_log_buffer)
     _log_buffer.clear()
     return lines
@@ -61,10 +77,11 @@ _MIN_CASSETTE_OVERLAP = 0.80
 _MIN_INTRON_BP = 15
 _SUB_GENE_FRACTION = 0.40
 _FRAGMENT_SUBSET_THRESHOLD = 0.80
-_PAIRWISE_FRAGMENT_GUARD = 0.20
-# Cols past frontier required to count as a real walk extension; filters
-# alignment-edge slop where another gene's last exon clips frontier.end.
-_MIN_LOOKAHEAD_EXTENSION = 10
+_PAIRWISE_FRAGMENT_GUARD = 0.20  # member-overlap floor for paralog check
+_MIN_LOOKAHEAD_EXTENSION = 10   # MSA cols past frontier required to count as
+                                # a real column-walk extension (filters out
+                                # alignment-edge slop where another gene's
+                                # last exon crosses frontier.end by 1-2 cols)
 
 
 # ---- Core data types -----------------------------------------------------
@@ -84,15 +101,21 @@ class ClusterRec:
 
     @cached_property
     def ids(self):
+        """Return parsed integer node IDs for this record."""
         return node_to_ids(self.node)
 
     def get_first_id(self):
+        """Return the smallest integer node ID."""
         return min(self.ids)
 
 
 @dataclass
 class ClusterMember:
-    """Cluster entry tagged with role ("extending" | "cassette") and group."""
+    """A record accepted into a cluster, tagged by role and cassette group.
+
+    role: "extending" (Path A or C) or "cassette" (Path B).
+    cassette_group: int ID shared with cassette partners, or None.
+    """
     rec: ClusterRec
     role: str
     cassette_group: Optional[int] = None
@@ -100,11 +123,11 @@ class ClusterMember:
 
 @dataclass
 class IsoformRow:
-    """One CSV row for a cluster or one of its isoform variants.
+    """One CSV row describing a cluster (or one of its isoform variants).
 
-    ``isoform_suffix=None`` is the base row; expanded variants use
-    sequential ints. ``label`` is "" / "MXE" / "N-terminal" / "C-terminal".
-    ``nodes`` are bare names (no ``NODE_`` prefix).
+    Base row uses ``isoform_suffix=None``; expanded MXE / N-/C-terminal
+    isoforms use sequential integer suffixes. ``label`` carries the
+    isoform type ("" / "MXE" / "N-terminal" / "C-terminal").
     """
     gene: str
     cluster_index: int
@@ -113,7 +136,7 @@ class IsoformRow:
     coverage: float
     ambiguous_positions: int
     ambiguous_fraction: float
-    nodes: list
+    nodes: list  # sorted bare node names ("12345" without "NODE_" prefix)
     pseudo_tag: str = ""
     label: str = ""
 
@@ -132,8 +155,12 @@ class IsoformRow:
 
 @dataclass
 class ClusterResult:
-    """Finalized cluster: members (post-eviction), id range, coverage,
-    cassette groups (full ``NODE_...`` names, reading order), CSV rows."""
+    """A finalized cluster.
+
+    ``members`` are the ClusterMember objects (after subset-fragment
+    eviction). ``cassette_groups`` lists each group as bare node names
+    in reading order. ``isoform_rows`` are the emitted CSV rows.
+    """
     members: list
     id_range: tuple
     coverage: float
@@ -142,14 +169,16 @@ class ClusterResult:
 
     @property
     def node_set(self) -> set:
+        """Set of full ``NODE_...`` names for accepted members."""
         return {m.rec.node for m in self.members}
 
     @property
     def bare_node_set(self) -> set:
+        """Set of bare node names (NODE_ prefix stripped)."""
         return {m.rec.node.removeprefix("NODE_") for m in self.members}
 
     def as_tuple(self):
-        """Legacy ``(node_set, id_range, coverage)`` shape."""
+        """Legacy ``(node_set, id_range, coverage)`` tuple shape."""
         return (self.node_set, self.id_range, self.coverage)
 
 
@@ -173,7 +202,6 @@ def determine_direction(
         return current_direction
 
     this_direction = "forward" if start >= current_start else "reverse"
-
     if (
         current_direction == "bi"
         or this_direction == "bi"
@@ -205,7 +233,7 @@ def node_to_ids(node):
 
 
 def get_min_distance(a, b) -> int:
-    """Min absolute distance between any element of a and any of b."""
+    """Return the minimum absolute distance between any element of a and any element of b."""
     min_distance = float("inf")
     for a_obj in a:
         for b_obj in b:
@@ -218,7 +246,7 @@ def get_min_distance(a, b) -> int:
 
 
 def _bare(node_or_header) -> str:
-    """Return bare node name (no ``NODE_`` prefix)."""
+    """Return bare node name (no ``NODE_`` prefix) from a node id or header."""
     if "|" in node_or_header:
         node_or_header = node_or_header.split("|")[3]
     return node_or_header.removeprefix("NODE_")
@@ -228,12 +256,12 @@ def _bare(node_or_header) -> str:
 
 def _is_cassette_pair(rec_a, rec_b, median_ref_length=None, ref_coords=None,
                       cluster_members=None):
-    """True if rec_a and rec_b form a cassette pair.
+    """Return True if ``rec_a`` and ``rec_b`` form a cassette pair.
 
-    Requires: same parent/strand, gpos distance >= intron length, both
-    sub-gene sized (< 40% median ref), MSA overlap >= 80% over the
-    smaller. Borderline size ratios (0.50-0.75) additionally require
-    upstream evidence in cluster or ref.
+    Pair shares >= 80% of MSA columns (against the smaller), sits at
+    distinct gpos (>= intron length apart) on same parent/strand, and
+    both members are sub-gene sized (< 40% median ref length). Borderline
+    size ratios (0.50-0.75) require upstream evidence in cluster or ref.
     """
     if rec_a.genomic_start is None or rec_b.genomic_start is None:
         return False
@@ -268,7 +296,7 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None, ref_coords=None,
     if ov_over_smaller < _MIN_CASSETTE_OVERLAP:
         return False
 
-    # Borderline ratio: require upstream evidence.
+    # Containment fallback: require upstream evidence (cluster or ref).
     smaller_rec = rec_a if len_a <= len_b else rec_b
     cand_min = min(smaller_rec.seq_data_coords)
     has_upstream_in_cluster = bool(cluster_members) and any(
@@ -281,7 +309,7 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None, ref_coords=None,
 
 def _is_cassette_of_any(rec, cluster_members, median_ref_length=None,
                          ref_coords=None):
-    """True if rec is a cassette of any cluster member."""
+    """Return True if rec is a cassette of any member in cluster_members."""
     return any(
         _is_cassette_pair(rec, m, median_ref_length, ref_coords, cluster_members)
         for m in cluster_members
@@ -290,7 +318,7 @@ def _is_cassette_of_any(rec, cluster_members, median_ref_length=None,
 
 def _cassette_partners(rec, cluster_members, median_ref_length=None,
                         ref_coords=None):
-    """Return cluster members that cassette-pair with rec."""
+    """Return the subset of cluster_members that cassette-pair with rec."""
     return [
         m for m in cluster_members
         if _is_cassette_pair(rec, m, median_ref_length, ref_coords, cluster_members)
@@ -298,11 +326,12 @@ def _cassette_partners(rec, cluster_members, median_ref_length=None,
 
 
 def _classify_cassette_groups(cassette_groups, shared_recs):
-    """Split groups into terminal (N-/C-) and internal.
+    """Classify cassette groups as terminal (N/C) or internal.
 
-    Terminal if no shared exon has data columns beyond the group's MSA
-    range on the relevant side. Returns
-    ``(terminal [(group, label)], internal [groups])``.
+    Terminal if no constitutive (shared) exon has data columns beyond
+    the group's MSA range (N-terminal: nothing before group's earliest
+    col; C-terminal: nothing after its latest). Returns
+    ``(terminal_groups [(group, label)], internal_groups [groups])``.
     """
     if not shared_recs:
         return [], list(cassette_groups)
@@ -356,11 +385,12 @@ def _classify_cassette_groups(cassette_groups, shared_recs):
 
 def _is_mxe_speedbump(rec, current_cluster, cluster_coords, median_ref_length,
                       current_direction):
-    """True if rec is a small pseudogenic MXE remnant to step over.
+    """Return True if rec is a small pseudogenic MXE remnant to step over.
 
-    Requires: sub-gene size, ~no new MSA cols, fails direction vs every
-    member, distinct gpos on same contig/strand as a member, and smaller
-    than the median size of MSA-overlapping members.
+    Sub-gene sized, contributes (almost) no new MSA columns, fails
+    direction check vs every member, sits at distinct gpos on same
+    contig/strand as a member, and is smaller than the median size of
+    cluster members it overlaps in MSA space.
     """
     if rec.genomic_start is None:
         return False
@@ -412,7 +442,7 @@ def _is_mxe_speedbump(rec, current_cluster, cluster_coords, median_ref_length,
 # ---- Wall enforcement ----------------------------------------------------
 
 def _has_wall_between(wall_positions, left, right) -> bool:
-    """True if any wall position lies strictly between left and right."""
+    """Return True if any wall position exists strictly between left and right."""
     if not wall_positions:
         return False
     if left >= right:
@@ -424,12 +454,12 @@ def _has_wall_between(wall_positions, left, right) -> bool:
 # ---- Virtual-module detection (Path A promotion) ------------------------
 
 def _is_virtual_module_partner(rec, cluster_members):
-    """True if rec genomically overlaps any member at same parent/strand.
+    """Return True if rec genomically overlaps any member at same parent/strand.
 
     Promotes split-alignment hits with complementary protein-model
-    coords into Path A when MSA distance is too large for the standard
-    direction check. One coding region split across two alignments is
-    one cluster.
+    coordinates into Path A even when they're too far apart in MSA
+    space for the standard direction check. One coding region split
+    across two alignments is one cluster, not two.
     """
     if rec.genomic_start is None:
         return False
@@ -456,42 +486,132 @@ def _is_virtual_module_partner(rec, cluster_members):
     return False
 
 
-# ---- Frontier monotonicity (cassette short-circuit guard) ---------------
+# ---- Frontier monotonicity (cassette short-circuit guard) --------------
 
 def _at_frontier_position(rec, frontier_rec):
-    """True if rec's MSA range is contained within the frontier's range.
+    """Return True if rec sits at the cluster's frontier MSA position.
 
-    Encodes the gpos -> MSA monotonicity rule: a candidate extending past
-    the frontier on the trailing-edge side regresses against transcript
-    direction (the violation we reject), while leading-edge extension is
-    a legitimate Path A and routes elsewhere. Containment captures both
-    strands without branching.
+    Used by the cassette short-circuit when ``determine_direction``
+    returns None (the candidate's overlap with the frontier doesn't
+    clear the force_overlap threshold and its inferred direction
+    conflicts with the cluster's).  The cassette pair check alone is
+    insufficient in that case: a true cassette must also sit at the
+    cluster's *current* frontier position, not in territory the cluster
+    has already traversed past.
+
+    The geometric test ``rec.start >= frontier.start AND rec.end
+    <= frontier.end`` (i.e. rec's MSA range fits inside the frontier's
+    range) directly expresses the gpos -> MSA monotonicity rule that
+    governs cluster progression -- and does so symmetrically across
+    strands:
+
+      * Reverse direction (minus strand: gpos increases ->
+        MSA cols decrease).  Leading edge of the cluster sits at low
+        cols, trailing edge at high cols.  A higher-gpos candidate
+        extending past frontier on the high-col side regresses C-ward
+        in MSA while moving N-ward genomically -- the monotonicity
+        violation.
+
+      * Forward direction (plus strand: gpos increases ->
+        MSA cols increase).  Leading edge sits at high cols, trailing
+        edge at low cols.  A higher-gpos candidate extending past
+        frontier on the low-col side regresses N-ward in MSA while
+        moving C-ward genomically -- the same violation, mirrored.
+
+    A candidate extending past the frontier on the *leading-edge*
+    side is a legitimate Path A extension, not a cassette; rejecting
+    it here lets the normal route handle it.
+
+    Containment captures both shapes uniformly without branching on
+    strand.
     """
     return rec.start >= frontier_rec.start and rec.end <= frontier_rec.end
 
 
+def _chain_step_ok(peek, prev):
+    """Return True if peek can follow prev in a same-gene forward walk.
+
+    A valid step is either:
+
+      * Strict MSA-forward extension (``peek.end > prev.end``) -- the
+        normal exon-after-exon advance through the protein.
+      * Cassette-like overlap (peek's MSA range overlaps prev's by
+        >= 50% of the smaller range, with peek.end <= prev.end) --
+        an alt-exon at the same protein position.
+
+    A step that fits neither shape signals a gene boundary in the
+    iteration: the next gene's first exon resets to low MSA cols
+    (tens to hundreds of columns before prev's end), with little to
+    no overlap with prev.  That's the structural signature the
+    chain walk needs to detect to stop following gene-boundary
+    crossings.
+    """
+    if peek.end > prev.end:
+        return True
+    overlap_start = max(peek.start, prev.start)
+    overlap_end = min(peek.end, prev.end)
+    if overlap_end <= overlap_start:
+        return False
+    overlap = overlap_end - overlap_start
+    smaller = min(peek.end - peek.start, prev.end - prev.start)
+    if smaller <= 0:
+        return False
+    return overlap / smaller >= 0.50
+
+
 def _lookahead_extends_walk(rec, idx, strand_ids, frontier_rec,
                              max_id_distance):
-    """True if some upcoming record extends past the frontier's leading edge.
+    """Return True if a forward same-gene walk from rec extends the
+    cluster's column walk past the frontier by a meaningful margin.
 
-    Discriminates two geometrically identical shapes when monotonicity
-    fails: an alt-splice walk continuing past the frontier (accept as
-    cassette) vs. a paralog start whose post-candidate walk stays within
-    cluster columns (reject). Bounded by parent/strand change and
-    ``max_id_distance``. ``_MIN_LOOKAHEAD_EXTENSION`` filters
-    alignment-edge slop.
+    Used by the cassette short-circuit when the frontier-monotonicity
+    gate fails -- the candidate's column position is past-the-walk,
+    but we want to distinguish two shapes that are otherwise
+    geometrically identical:
+
+      * Alt-splice walk of the same gene (test8 C2 shape): a cassette
+        of an earlier cluster member whose post-candidate sequence
+        eventually extends the column walk past the cluster's current
+        frontier.  The gene's walk continues forward in column space
+        through this candidate.
+
+      * Paralog start (test9 116867 / 124647 / test10 1469839 shape):
+        cassette geometry against an earlier cluster member, but the
+        post-candidate sequence either covers only column positions
+        the cluster already has (test9) or no plausible same-gene
+        downstream record exists for the candidate's own walk
+        (test10) -- the lookahead window's "extension" is reached
+        only by walking across a gene boundary into another gene's
+        column range.
+
+    The walk is built one record at a time via ``_chain_step_ok``,
+    which breaks at the first step that's neither MSA-forward nor
+    cassette-overlap.  A gene boundary always shows up as the next
+    gene's N-terminal exon at low MSA cols, well below prev's range
+    -- that breaks the chain immediately.
+
+    Bounded additionally by parent/strand change and by
+    ``max_id_distance`` (the same heuristic the main loop uses to
+    detect gene-locus boundaries).  The ``_MIN_LOOKAHEAD_EXTENSION``
+    margin filters alignment-edge slop where another gene's last
+    exon trivially crosses frontier.end by 1-2 cols at the alignment
+    right edge.
     """
     rec_id = rec.get_first_id()
     frontier_end = frontier_rec.end
     rec_id_set = {rec_id}
+    prev = rec
     for j in range(idx + 1, len(strand_ids)):
         peek = strand_ids[j]
         if peek.parent != rec.parent or peek.strand != rec.strand:
             break
         if get_min_distance(rec_id_set, peek.ids) > max_id_distance:
             break
+        if not _chain_step_ok(peek, prev):
+            break
         if peek.end - frontier_end >= _MIN_LOOKAHEAD_EXTENSION:
             return True
+        prev = peek
     return False
 
 
@@ -504,8 +624,11 @@ def classify_candidate(
 ):
     """Compute (extends, overlaps, direction, metrics) for a candidate.
 
-    Cassettes report ``extends=False`` (no new content). Genomic overlap
-    with a member promotes ``not extends and not overlaps`` to Path A.
+    extends: directional adjacency to ``frontier_rec`` AND meaningful
+      new MSA content (cassettes report False here).
+    overlaps: max(cand-side, cluster-side) ratio >= ``max_candidate_overlap``.
+    direction: inferred against frontier (None if no adjacency).
+    Virtual-module promotion: genomic overlap with a member promotes to Path A.
     """
     overlap_cols = rec.seq_data_coords & cluster_coords
     overlap_vs_cand = len(overlap_cols) / max(1, len(rec.seq_data_coords))
@@ -560,7 +683,12 @@ def classify_candidate(
 # ---- Path C gates --------------------------------------------------------
 
 def _is_contained_fragment(rec, frontier_rec, fragment_ratio):
-    """True if rec is a small column-subset of the frontier with no new cols."""
+    """True if rec is a small column-subset of the frontier with no new cols.
+
+    First gate inside Path C: a candidate that passes the direction
+    check via high MSA overlap but contributes no new columns and is
+    significantly smaller than the frontier is a fragment, not an extension.
+    """
     if not (rec.start >= frontier_rec.start and rec.end <= frontier_rec.end):
         return False
     cand_len = len(rec.seq_data_coords)
@@ -574,11 +702,13 @@ def _is_contained_fragment(rec, frontier_rec, fragment_ratio):
 
 def _has_paralog_overlap(rec, cluster_members, max_candidate_overlap,
                           median_ref_length=None):
-    """True if rec heavily overlaps any single member as a paralog.
+    """Return True if rec heavily overlaps any single member as a paralog.
 
-    Mutual-coverage check (both sides >= threshold) lets asymmetric
-    shapes (pseudogenic echoes, fragment subsumption, borderline
-    cassettes) escape. Per-member fragment guard skips tiny fragments.
+    Real paralogs cover similar MSA columns at similar size: mutual
+    coverage on BOTH sides. Requiring ``min(ov_vs_rec, ov_vs_member) >=
+    threshold`` lets asymmetric shapes (pseudogenic echoes, fragment
+    subsumption, borderline cassettes) escape uniformly. The per-member
+    fragment guard (``ov_vs_rec < 0.20``) skips tiny cluster fragments.
     """
     len_r = len(rec.seq_data_coords)
     for member in cluster_members:
@@ -600,8 +730,9 @@ def _has_paralog_overlap(rec, cluster_members, max_candidate_overlap,
 def _assign_cassette_group(new_member, partner_members, members_meta):
     """Assign or merge a cassette group ID for new_member and its partners.
 
-    Partners are looked up by identity of their underlying ``rec``.
-    Returns the assigned group ID.
+    ``members_meta`` is the list of ClusterMember objects parallel to
+    the cluster's accepted records; partners are looked up by identity
+    of their underlying ``rec``. Returns the assigned group ID.
     """
     partner_ids = {id(m.rec): m for m in members_meta}
     partner_metas = [partner_ids[id(p)] for p in partner_members
@@ -633,10 +764,11 @@ def _assign_cassette_group(new_member, partner_members, members_meta):
 
 
 def _build_cassette_groups(members_meta):
-    """Group members by ``cassette_group`` ID.
+    """Group members_meta entries by ``cassette_group`` ID.
 
-    Returns a list of lists of ClusterRec, each sorted by genomic_start
-    in reading order. Singleton groups are dropped.
+    Returns a list of lists of ClusterRec objects, each sorted by
+    genomic_start in reading order (ascending plus, descending minus).
+    Singleton groups (no surviving partner) are dropped.
     """
     by_group = defaultdict(list)
     for m in members_meta:
@@ -664,9 +796,10 @@ def _build_cassette_groups(members_meta):
 def _evict_subset_fragments(members_meta, median_ref_length):
     """Drop members whose columns are subsets of larger members at distinct loci.
 
-    Catches pseudogenic echoes that entered as the seed before a larger
-    module arrived (the pairwise paralog gate's fragment guard protects
-    them from rejection). Same-cassette-group members are protected.
+    Pseudogenic echoes (e.g., from local duplications) can enter as the
+    seed before a larger module arrives; the pairwise gate's fragment
+    guard protects them from rejection, so they need post-hoc removal.
+    Members in the same cassette group are protected.
     """
     evict = set()
     for i, mem_a in enumerate(members_meta):
@@ -718,17 +851,24 @@ def _evict_subset_fragments(members_meta, median_ref_length):
 # ---- CSV emission --------------------------------------------------------
 
 def _group_msa_min(grp_recs):
-    """Smallest MSA col across the group's recs (N-most edge)."""
+    """Smallest MSA column with data across the group's recs.
+
+    MSA columns are intrinsically in protein N->C order regardless of
+    strand, so the minimum data column locates the group's N-most edge.
+    Returns 0 for groups with no data columns (harmless: no variants).
+    """
     cols = [min(r.seq_data_coords) for r in grp_recs if r.seq_data_coords]
     return min(cols) if cols else 0
 
 
 def _pick_alt_neighbor(focal_rec, focal_msa_min, other_recs, other_msa_min,
                         is_minus):
-    """Strand-aware nearest-gpos neighbor preserving transcript monotonicity.
+    """Pick the monotonically-compatible nearest-gpos neighbor.
 
-    Upstream-in-protein -> lower gpos on plus, higher on minus. Returns
-    None if no monotonically-compatible neighbor exists.
+    A valid placeholder lies on the side of the focal in gpos that
+    preserves strand-aware transcript monotonicity (upstream-in-protein
+    -> lower gpos on plus strand, higher on minus). Among valid
+    candidates, returns the one nearest in gpos. Returns None if none.
     """
     if focal_rec.genomic_start is None:
         return None
@@ -749,12 +889,13 @@ def _pick_alt_neighbor(focal_rec, focal_msa_min, other_recs, other_msa_min,
 def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                          cluster_coverage, ambiguous_positions,
                          ambiguous_fraction):
-    """Build IsoformRow list for one cluster.
+    """Build the IsoformRow list for one cluster.
 
-    No groups: one base row with every member. Otherwise: one row per
-    cassette variant (focal), with shared members plus a strand-aware
-    nearest-gpos placeholder from each other group. Identical iso_nodes
-    sets dedupe via ``emitted``.
+    No cassette groups: emit one base row with every member. Otherwise
+    emit one row per cassette variant (the focal), with shared members
+    plus a strand-aware nearest-gpos placeholder from each other group
+    (see ``_pick_alt_neighbor``); groups with no monotonically-compatible
+    neighbour are omitted. Identical iso_nodes sets dedupe via ``emitted``.
     """
     all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
     pseudo_tag = ""
@@ -787,8 +928,9 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         cassette_groups, shared_recs,
     )
 
-    # (recs_in_reading_order, label, msa_min). Recs kept (not bare names)
-    # so per-focal placeholder selection can read genomic_start.
+    # Each entry: (recs_in_reading_order, label, msa_min).  Recs are
+    # preserved (not reduced to bare names) so per-focal placeholder
+    # selection can read genomic_start directly.
     expand_groups = []
     for grp, label in terminal_groups:
         expand_groups.append((grp, label, _group_msa_min(grp)))
@@ -876,7 +1018,11 @@ def finalize_cluster(
     cluster_results, kicks, req_seq_coverage, median_ref_length, gene,
     cluster_coords=None,
 ):
-    """Evict fragments, score, emit rows. Returns next cluster_index."""
+    """Finalize the current cluster: evict fragments, score, emit rows.
+
+    ``members_meta`` is the ClusterMember list accumulated by the main
+    loop, with cassette annotations populated. Returns next cluster_index.
+    """
     all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
     _dbg("finalize_cluster(index=%d, members=%d): %s",
          cluster_index, len(members_meta), "; ".join(all_node_names))
@@ -906,8 +1052,9 @@ def finalize_cluster(
                 cluster_coords=None,
             )
 
-        # Re-derive coords; loop's incremental ``cluster_coords`` may
-        # include columns from evicted records.
+        # Re-derive coords from the surviving members; the loop's
+        # incremental ``cluster_coords`` may include columns from
+        # evicted records.
         cluster_data_cols = set()
         for m in members_meta:
             cluster_data_cols.update(m.rec.seq_data_coords)
@@ -929,8 +1076,9 @@ def finalize_cluster(
                 _dbg("    group %d: %s", gi,
                      "; ".join(_bare(r.node) for r in grp))
 
-        # Full ``NODE_...`` names so consumers match against
-        # ClusterResult.node_set; bare names are CSV-only.
+        # Cassette groups carry full ``NODE_...`` names so consumers can
+        # match against ``ClusterResult.node_set`` directly.  Bare names
+        # are used only in IsoformRow CSV serialization.
         cassette_group_names = [
             [r.node for r in grp] for grp in cassette_groups
         ]
@@ -1014,9 +1162,10 @@ def cluster_ids(
     kicks = set()
     cluster_index = 0
 
-    # Sort each strand in protein-reading order (N->C); both passes use
-    # current_direction == "forward". Plus = ascending gpos, minus =
-    # descending gpos.
+    # Sort each strand for protein-reading order (N->C), with
+    # current_direction == "forward" in both cases. Plus = ascending
+    # gpos; minus = descending gpos (gpos vs protein direction
+    # inverted). Cluster builds N->C in MSA cols on both strands.
     positive_ids = sorted(
         [x for x in ids if x.strand == "+"],
         key=lambda x: (x.parent or "",
@@ -1029,11 +1178,11 @@ def cluster_ids(
     )
 
     for strand_ids in (negative_ids, positive_ids):
-        members_meta = None
-        current_indices = None
+        members_meta = None       # list[ClusterMember] or None
+        current_indices = None    # set[int]
         current_direction = None
-        cluster_coords = None
-        last_rec = None
+        cluster_coords = None     # set[int]
+        last_rec = None           # the iteration frontier
         speedbump_stash = []
 
         def start(rec):
@@ -1041,6 +1190,9 @@ def cluster_ids(
             nonlocal cluster_coords, last_rec
             members_meta = [ClusterMember(rec, "extending")]
             current_indices = set(rec.ids)
+            # Both strands iterate in protein-reading order (see sort
+            # comment above), so the cluster builds in MSA-cols-ascending
+            # direction regardless of strand.
             current_direction = "forward"
             cluster_coords = set(rec.seq_data_coords)
             last_rec = rec
@@ -1063,6 +1215,8 @@ def cluster_ids(
                      new_member.cassette_group)
             if direction is not None and direction != "bi":
                 current_direction = direction
+            # Path A/C members are "extending"; only Path B sets role="cassette".
+            # Either way, the iteration frontier moves forward.
             last_rec = rec
 
         def break_and_seed(rec):
@@ -1127,10 +1281,11 @@ def cluster_ids(
                 accept(rec, role="extending", direction=current_direction)
                 continue
 
-            # ---- Strand and ID-distance gates ----
+            # ---- Strand and ID-distance gates (heuristic prerequisites) ----
             if rec.strand != current_rec.strand:
                 _dbg("  -> SKIP heuristic: strand mismatch (cand=%s vs last=%s)",
                      rec.strand, current_rec.strand)
+                # Treat as a break (no compatible direction).
                 break_and_seed(rec)
                 continue
 
@@ -1159,14 +1314,34 @@ def cluster_ids(
                  metrics["has_new_content"], metrics["virtual_module"])
 
             # ---- Cassette short-circuit ----
-            # Runs before path dispatch so MSA boundary slop doesn't
-            # push real cassettes into Path C (paralog gate rejects).
-            # Acceptance requires frontier-monotonicity: either
-            # ``determine_direction`` succeeded, or the candidate's MSA
-            # range is contained in the frontier's. When neither holds,
-            # ``_lookahead_extends_walk`` discriminates an alt-splice
-            # walk from a paralog start by peeking upcoming records on
-            # the same parent/strand within ``max_id_distance``.
+            # Run before path dispatch so boundary slop in MSA cols
+            # doesn't push a real cassette through has_new_content into
+            # Path C (where the paralog gate rejects it).
+            #
+            # Acceptance also requires the gpos -> MSA monotonicity rule
+            # against the frontier: the candidate must sit at the
+            # cluster's current frontier position, not in territory the
+            # cluster has already traversed past.  Two ways to qualify
+            # via frontier geometry alone:
+            #
+            #   * direction is not None -- ``determine_direction``
+            #     succeeded (force_overlap fired or inferred direction
+            #     matches the cluster's).
+            #   * ``_at_frontier_position`` -- candidate's MSA range
+            #     fits inside the frontier's range (containment).
+            #
+            # When neither holds, two geometrically-identical shapes
+            # collide: a true alt-splice cassette of an *earlier*
+            # cluster member whose post-candidate sequence will extend
+            # the column walk past the current frontier (test8 C2
+            # shape), and a paralog start whose post-candidate
+            # sequence builds a parallel walk at column positions the
+            # cluster already covers (test9 116867 mega-cluster
+            # shape).  ``_lookahead_extends_walk`` discriminates by
+            # peeking the bounded set of upcoming records on the same
+            # parent/strand within ``max_id_distance``: if any of them
+            # extends past the frontier's leading column edge, the
+            # candidate is part of the same gene's continued walk.
             at_frontier = _at_frontier_position(rec, current_rec)
             gate_passed = direction is not None or at_frontier
             cassette_geom = (
@@ -1189,13 +1364,13 @@ def cluster_ids(
 
             # ---- Route ----
             if extends and not overlaps:
-                # Path A.
+                # Path A: clean extension.
                 _dbg("  => PATH A accept %s", rec_name)
                 accept(rec, role="extending", direction=direction)
                 continue
 
             if extends and overlaps:
-                # Path C.
+                # Path C: extending with seam overlap.
                 if _is_contained_fragment(rec, current_rec, fragment_ratio):
                     _dbg("  -> PATH C drop: fragment containment "
                          "(ratio=%.3f < %.3f)",
@@ -1218,9 +1393,12 @@ def cluster_ids(
                 continue
 
             if not extends and overlaps:
-                # Path B. Cassettes already accepted above; remaining
-                # records are direction-incompatible or non-cassette
-                # paralogs/fragments. BREAK (stash clears on break).
+                # Path B: cassettes already accepted above. Remaining
+                # records are direction-incompatible (monotonicity) or
+                # paralogs/fragments that don't qualify as cassettes.
+                # Both BREAK -- stashing loses them when the cluster
+                # later breaks (stash clears on break). Path D still
+                # uses speedbump for small remnants with no overlap.
                 if direction is None:
                     _dbg("  => PATH B reject %s -- direction-incompatible "
                          "with frontier (monotonicity)", rec_name)
@@ -1237,10 +1415,13 @@ def cluster_ids(
                 speedbump_stash.append(rec)
                 continue
 
-            # Lookahead-1 stray-fragment check: if next same-parent
-            # same-strand record would Path-A/C extend the cluster but
-            # NOT extend rec-as-singleton, rec is a stray between the
-            # cluster and its continuation -- speedbump it.
+            # Lookahead-1 stray-fragment detection. Before Path D
+            # breaks, peek at the next same-strand same-parent record.
+            # If next would Path-A/C extend the *current cluster* but
+            # NOT extend rec (treated as singleton), rec is a stray
+            # between the cluster and its continuation -- speedbump it.
+            # Same-parent gating is required because classify_candidate
+            # is purely MSA-based.
             next_rec = (
                 strand_ids[idx + 1]
                 if idx + 1 < len(strand_ids) else None
@@ -1288,11 +1469,11 @@ def cluster_ids(
 # ---- Wall-position helpers ----------------------------------------------
 
 def compute_wall_positions(cluster_recs, node_to_gff_data):
-    """Wall positions from GFF data, excluding nodes in cluster_recs.
+    """Compute wall positions from GFF data, excluding nodes in cluster_recs.
 
-    Walls are gpos of nodes from other genes on the same contig/strand;
+    Walls are gpos of nodes from *other* genes on the same contig/strand;
     they act as hard breaks in ``cluster_ids``. Returns
-    ``defaultdict({parent: {strand: sorted_list}})``.
+    ``defaultdict({parent: {strand: sorted_list_of_positions}})``.
     """
     joining_nodes_by_strand = {"+": set(), "-": set()}
     for rec in cluster_recs:
@@ -1319,10 +1500,11 @@ def compute_wall_positions(cluster_recs, node_to_gff_data):
 def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
                  median_ref_len, alignment_len, max_id_distance=200,
                  output_csv=False):
-    """Build ClusterRecs, compute walls, run cluster_ids for one gene.
+    """Build ClusterRecs, compute walls, and run cluster_ids for one gene.
 
     Returns the same ``(cluster_results, kicks, csv_data)`` tuple as
-    ``cluster_ids``.
+    ``cluster_ids``.  ``cluster_results`` is a list of ``ClusterResult``
+    objects.
     """
     from sapphyre_tools import find_index_pair
 
@@ -1348,9 +1530,9 @@ def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
 
 
 # ---- Optional Pass 2 swap -----------------------------------------------
-# Public ``cluster_ids`` defaults to Pass 1. With SAPPHYRE_ALT_SPLICE_CLUSTER=1
-# it rebinds to alt_splice_cluster.cluster_ids. Pass 1 stays accessible as
-# ``_cluster_ids_pass1``.
+# Public ``cluster_ids`` defaults to Pass 1. When SAPPHYRE_ALT_SPLICE_CLUSTER=1,
+# it rebinds to alt_splice_cluster.cluster_ids (two-pass entry point).
+# Pass 1 stays accessible as ``_cluster_ids_pass1`` for direct callers.
 
 _cluster_ids_pass1 = cluster_ids
 
