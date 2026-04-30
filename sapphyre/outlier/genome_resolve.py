@@ -368,36 +368,38 @@ def log_resolved_consensus(
                 _dbg("[%s] cassette_pair SKIP: %s vs %s", gene, prev_name, node_name)
                 continue
 
-            prev_data = len([c for c in prev_node.sequence if c != "-"])
-            node_data = len([c for c in node.sequence if c != "-"])
-            _dbg("[%s] RESOLVE: %s (%d cols, MSA %d-%d) vs %s (%d cols, MSA %d-%d) "
-                 "overlap=(%d-%d)",
-                 gene, prev_name, prev_data, prev_node.start, prev_node.end,
-                 node_name, node_data, node.start, node.end,
-                 overlapping_coords[0], overlapping_coords[1])
+            # Diagnostic data feeds _dbg only; skip the O(L) builds when
+            # the log is disabled.
+            if _log_file is not None:
+                prev_data = len([c for c in prev_node.sequence if c != "-"])
+                node_data = len([c for c in node.sequence if c != "-"])
+                _dbg("[%s] RESOLVE: %s (%d cols, MSA %d-%d) vs %s (%d cols, MSA %d-%d) "
+                     "overlap=(%d-%d)",
+                     gene, prev_name, prev_data, prev_node.start, prev_node.end,
+                     node_name, node_data, node.start, node.end,
+                     overlapping_coords[0], overlapping_coords[1])
 
-            # Log why _is_cassette_pair failed
-            gff_prev = node_to_gff_data.get(prev_name)
-            gff_node = node_to_gff_data.get(node_name)
-            if gff_prev and gff_node:
-                coords_a = {
-                    ix for ix, c in enumerate(prev_node.sequence[prev_node.start:prev_node.end], prev_node.start)
-                    if c != "-"
-                }
-                coords_b = {
-                    ix for ix, c in enumerate(node.sequence[node.start:node.end], node.start)
-                    if c != "-"
-                }
-                if coords_a and coords_b:
-                    sr = min(len(coords_a), len(coords_b)) / max(len(coords_a), len(coords_b))
-                    ov = len(coords_a & coords_b)
-                    smaller = min(len(coords_a), len(coords_b))
-                    ov_ratio = ov / smaller if smaller > 0 else 0
-                    _dbg("  cassette_pair FAILED: parent=%s/%s gdist=%d size_ratio=%.3f "
-                         "ov/smaller=%.3f (need size>=0.8 and ov>=0.8)",
-                         gff_prev[0], gff_node[0],
-                         abs(gff_prev[1] - gff_node[1]),
-                         sr, ov_ratio)
+                gff_prev = node_to_gff_data.get(prev_name)
+                gff_node = node_to_gff_data.get(node_name)
+                if gff_prev and gff_node:
+                    coords_a = {
+                        ix for ix, c in enumerate(prev_node.sequence[prev_node.start:prev_node.end], prev_node.start)
+                        if c != "-"
+                    }
+                    coords_b = {
+                        ix for ix, c in enumerate(node.sequence[node.start:node.end], node.start)
+                        if c != "-"
+                    }
+                    if coords_a and coords_b:
+                        sr = min(len(coords_a), len(coords_b)) / max(len(coords_a), len(coords_b))
+                        ov = len(coords_a & coords_b)
+                        smaller = min(len(coords_a), len(coords_b))
+                        ov_ratio = ov / smaller if smaller > 0 else 0
+                        _dbg("  cassette_pair FAILED: parent=%s/%s gdist=%d size_ratio=%.3f "
+                             "ov/smaller=%.3f (need size>=0.8 and ov>=0.8)",
+                             gff_prev[0], gff_node[0],
+                             abs(gff_prev[1] - gff_node[1]),
+                             sr, ov_ratio)
 
             resolve_index = calculate_split(
                 prev_node.sequence, node.sequence,
