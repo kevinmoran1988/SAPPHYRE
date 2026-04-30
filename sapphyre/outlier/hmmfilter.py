@@ -289,11 +289,21 @@ def kick_read_consensus(
         str: The consensus sequence formed from the reference sequences
     """
 
-    # Kick reads with a score below the threshold
+    # Per-column gap-high flag and char set; precomputed once so the
+    # per-read scoring loop is O(1) per position instead of two O(R)
+    # list scans (`count("-")` and `in`).
+    gap_high = {}
+    consensus_set = {}
+    for col, chars in ref_consensus.items():
+        if chars:
+            gap_high[col] = chars.count("-") / len(chars) > 0.5
+            consensus_set[col] = set(chars)
+
     for i, read in enumerate(nodes):
         average_matching_cols = average_match(
             read.sequence,
-            ref_consensus,
+            gap_high,
+            consensus_set,
             read.start,
             read.end,
         )
@@ -309,26 +319,16 @@ def kick_read_consensus(
     return [i for i in nodes if i is not None]
 
 
-def average_match(seq_a, consensus, start, end):
-    """
-    Returns a score based on the matching percent of characters in the given sequence and the consensus.
-    The score is calculated by taking the total matching characters where the sequence does not contain a gap
-    and less than 50% of references contain a gap, and dividing it by the total number of characters in the sequence.
+def average_match(seq_a, gap_high, consensus_set, start, end):
+    """Return seq_a's matching ratio against per-column ref char sets.
 
-    Args:
-    ----
-        seq_a (str): The sequence to be checked
-        consensus (dict): The consensus formed by all the candidates
-        start (int): The start index of the sequence
-        end (int): The end index of the sequence
-    Returns:
-    -------
-        float: The matching score
+    Cols where >50% of refs are gapped (``gap_high[i]``) are skipped;
+    missing cols default to skipped via ``.get(i, True)``.
     """
     match = 0
     total = 0
     for i in range(start, end):
-        if consensus[i].count("-") / len(consensus[i]) > 0.5:
+        if gap_high.get(i, True):
             continue
 
         total += 1
@@ -337,7 +337,7 @@ def average_match(seq_a, consensus, start, end):
             match -= 1
             continue
 
-        if seq_a[i] in consensus[i]:
+        if seq_a[i] in consensus_set[i]:
             match += 1
 
     if total == 0:
