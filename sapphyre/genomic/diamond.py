@@ -31,6 +31,7 @@ from ..utils.diamond_utils import (
     MultiArgs,
     ReporterHit,
     empty_file,
+    NodeWindow,
     get_head_to_seq,
     get_valid_variants,
     internal_filter,
@@ -797,16 +798,13 @@ def main(args: Namespace) -> bool:
 
         requires_internal = defaultdict(dict)
         internal_order = []
-        nodes_present = set()
+        # Collect raw hit node ids; the +/-cluster_max_distance window is
+        # applied lazily via NodeWindow.__contains__ in get_head_to_seq
+        # instead of materialising every integer in the window per hit.
+        hit_nodes: list[int] = []
         for gene, hits in output.items():
             this_counter = Counter([i.node for i in hits]).most_common()
-            for hit in hits:
-                nodes_present.update(
-                    range(
-                        hit.node - args.cluster_max_distance,
-                        hit.node + args.cluster_max_distance + 1,
-                    )
-                )
+            hit_nodes.extend(h.node for h in hits)
 
             if this_counter[0][1] > 1:
                 this_hits = sum(i[1] for i in this_counter if i[1] > 1)
@@ -862,7 +860,9 @@ def main(args: Namespace) -> bool:
         )
         del valid_variants
 
-        head_to_seq = get_head_to_seq(nt_db, recipe, nodes_present)
+        head_to_seq = get_head_to_seq(
+            nt_db, recipe, NodeWindow(hit_nodes, args.cluster_max_distance)
+        )
 
         arguments = []
         # Convert the Decimal threshold to float once here so convert_and_cull's
