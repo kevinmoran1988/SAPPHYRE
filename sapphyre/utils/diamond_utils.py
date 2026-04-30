@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import combinations
 from os import path, remove, sep, system
 import shutil
@@ -117,29 +117,21 @@ def get_valid_variants(df, gfm, target_to_taxon, present_genes):
             # If the gene does not need variant checking, all its targets are valid
             valid_variants[gene] = [target for _, target in gene_targets[gene]]
 
-    # Re-enable variant processing for genes that need variant checking
+    # Re-enable variant processing for genes that need variant checking.
+    # Cumulative effect of the original per-taxon rebuild: an entry
+    # (t, tgt) is dropped iff t is a multi-target taxon and tgt is not
+    # in target_has_hit.  Express that directly as one filter pass.
     for gene in genes_to_check_variants:
-        taxon_to_targets = defaultdict(list)
+        targets_for_gene = gene_targets[gene]
+        taxon_counts = Counter(t for t, _ in targets_for_gene)
+        multi_taxons = {t for t, c in taxon_counts.items() if c > 1}
 
-        # Group targets by taxon
-        for taxon, target in gene_targets[gene]:
-            taxon_to_targets[taxon].append(target)
+        gene_targets[gene] = [
+            (t, tgt)
+            for (t, tgt) in targets_for_gene
+            if t not in multi_taxons or tgt in target_has_hit
+        ]
 
-        # Process each taxon
-        for taxon, targets in taxon_to_targets.items():
-            # If only one target, skip further processing
-            if len(targets) == 1:
-                continue
-
-            # Remove targets not found in target_has_hit. Build a fresh list
-            # rather than mutating gene_targets[gene] while computing membership.
-            gene_targets[gene] = [
-                (t, tgt)
-                for (t, tgt) in gene_targets[gene]
-                if t != taxon or tgt in target_has_hit
-            ]
-
-        # Store the valid variants for this gene
         valid_variants[gene] = [target for _, target in gene_targets[gene]]
 
     # Return the valid variants and present genes
