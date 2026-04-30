@@ -289,15 +289,14 @@ def kick_read_consensus(
         str: The consensus sequence formed from the reference sequences
     """
 
-    # Per-column gap-high flag and char set; precomputed once so the
+    # Per-column gap-high flag and char set; precompute once so the
     # per-read scoring loop is O(1) per position instead of two O(R)
     # list scans (`count("-")` and `in`).
-    gap_high = {}
-    consensus_set = {}
-    for col, chars in ref_consensus.items():
-        if chars:
-            gap_high[col] = chars.count("-") / len(chars) > 0.5
-            consensus_set[col] = set(chars)
+    gap_high = {
+        col: chars.count("-") / len(chars) > 0.5
+        for col, chars in ref_consensus.items()
+    }
+    consensus_set = {col: set(chars) for col, chars in ref_consensus.items()}
 
     for i, read in enumerate(nodes):
         average_matching_cols = average_match(
@@ -320,15 +319,11 @@ def kick_read_consensus(
 
 
 def average_match(seq_a, gap_high, consensus_set, start, end):
-    """Return seq_a's matching ratio against per-column ref char sets.
-
-    Cols where >50% of refs are gapped (``gap_high[i]``) are skipped;
-    missing cols default to skipped via ``.get(i, True)``.
-    """
+    """Return seq_a's matching ratio against per-column ref char sets."""
     match = 0
     total = 0
     for i in range(start, end):
-        if gap_high.get(i, True):
+        if gap_high[i]:
             continue
 
         total += 1
