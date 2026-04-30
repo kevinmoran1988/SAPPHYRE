@@ -178,6 +178,88 @@ def _parse_resolve_clusters(path_str: str) -> Dict[str, Dict[str, List[str]]]:
     return result
 
 
+def _build_gene_metrics_ctx(
+    aa_path: str,
+) -> Tuple[Dict[str, Tuple[set, str]], set, float]:
+    """Build per-node MSA data and reference geometry from an AA MSA.
+
+    Mirrors `directional_cluster.cluster_gene` formulas:
+        cluster_coverage = |union(member_data_cols) & ref_coords| / median_ref_len
+        ambiguous_positions = |{col in union(member_data_cols) :
+                               support(col) >= 2 and residues(col) disagree}|
+        ambiguous_fraction = ambiguous_positions / |union(member_data_cols)|
+
+    ``ref_coords`` is the union of MSA columns occupied by any reference
+    row (header endswith "."), ``median_ref_len`` is the median ungapped
+    residue count across reference rows, and per-token entries hold both
+    the column-occupancy set and the raw aligned sequence (for residue
+    lookup during ambiguity scoring).
+
+    Returns ``({node_token: (data_cols, seq)}, ref_coords, median_ref_len)``.
+    """
+    node_data: Dict[str, Tuple[set, str]] = {}
+    ref_coords: set = set()
+    ref_lens: List[int] = []
+
+    for header, seq in parse_fasta(aa_path):
+        if header.endswith("."):
+            ref_lens.append(sum(1 for c in seq if c != "-"))
+            for i, c in enumerate(seq):
+                if c != "-":
+                    ref_coords.add(i)
+            continue
+
+        parts = header.split("|")
+        token = parts[3]
+        data_cols = {i for i, c in enumerate(seq) if c != "-"}
+        node_data[token] = (data_cols, seq)
+
+    ref_lens.sort()
+    n = len(ref_lens)
+    median_ref_len = (
+        ref_lens[n // 2] if n % 2 == 1
+        else (ref_lens[n // 2 - 1] + ref_lens[n // 2]) / 2
+    )
+
+    return node_data, ref_coords, float(median_ref_len)
+
+
+def _recompute_cluster_metrics(
+    tokens: List[str],
+    node_data: Dict[str, Tuple[set, str]],
+    ref_coords: set,
+    median_ref_len: float,
+) -> Tuple[float, int, float]:
+    """Recompute (coverage, ambiguous_positions, ambiguous_fraction)."""
+    member_seqs: List[str] = []
+    cluster_data_cols: set = set()
+    for tok in tokens:
+        cols, seq = node_data[tok]
+        cluster_data_cols.update(cols)
+        member_seqs.append(seq)
+
+    coverage = len(cluster_data_cols & ref_coords) / median_ref_len
+
+    total = len(cluster_data_cols)
+    if total == 0:
+        return coverage, 0, 0.0
+
+    ambig = 0
+    for col in cluster_data_cols:
+        residues = set()
+        support = 0
+        for seq in member_seqs:
+            if col < len(seq):
+                aa = seq[col]
+                if aa != "-":
+                    residues.add(aa)
+                    support += 1
+        if support >= 2 and len(residues) > 1:
+            ambig += 1
+
+    return coverage, ambig, ambig / total
+
+
 def _collect_mxe_slot_siblings(
     gene: str,
     candidate_cluster_key: str,
@@ -3104,6 +3186,51 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         with open(cluster_csv_path) as fp:
             csv_lines = fp.readlines()
 
+        # Per-gene metrics context cache, populated lazily from the
+        # post-recovery AA MSA on disk.  Each entry is
+        #   gene_file -> (node_data, ref_coords, median_ref_len)
+        # where ``node_data`` maps token to ``(data_cols, seq)``.
+        # ``gene_file`` is the CSV's ``fields[0]`` (no ``.gz`` suffix; see
+        # ``_get_metrics_ctx`` for the on-disk fallback).
+        metrics_ctx_cache: Dict[
+            str, Tuple[Dict[str, Tuple[set, str]], set, float]
+        ] = {}
+
+        def _get_metrics_ctx(
+            gene_file_token: str,
+        ) -> Tuple[Dict[str, Tuple[set, str]], set, float]:
+            if gene_file_token in metrics_ctx_cache:
+                return metrics_ctx_cache[gene_file_token]
+            # CSV ``fields[0]`` carries no ``.gz`` suffix (genome_resolve
+            # strips it before passing to cluster_gene), but the on-disk
+            # AA file keeps ``.gz`` when compress is enabled.  Try both.
+            aa_path = path.join(out_aa_path, gene_file_token)
+            if not path.exists(aa_path):
+                gz_path = aa_path + ".gz"
+                if path.exists(gz_path):
+                    aa_path = gz_path
+            ctx = _build_gene_metrics_ctx(aa_path)
+            metrics_ctx_cache[gene_file_token] = ctx
+            return ctx
+
+        def _emit_row(out_fields: List[str], fp_) -> None:
+            """Recompute coverage and ambiguity metrics, then write.
+
+            Reads the member token list from ``out_fields[6]`` (the canonical
+            "; "-joined ``nodes_in_cluster`` string) and rewrites
+            ``out_fields[3]`` (cluster_coverage), ``out_fields[4]``
+            (ambiguous_positions), and ``out_fields[5]`` (ambiguous_fraction).
+            """
+            nd, rc, mrl = _get_metrics_ctx(out_fields[0])
+            row_tokens = [t.strip() for t in out_fields[6].split("; ") if t.strip()]
+            cov, ambig, ambig_frac = _recompute_cluster_metrics(
+                row_tokens, nd, rc, mrl,
+            )
+            out_fields[3] = f"{cov}"
+            out_fields[4] = f"{ambig}"
+            out_fields[5] = f"{ambig_frac}"
+            fp_.write(",".join(out_fields) + "\n")
+
         # Pre-scan: find the highest isoform suffix per (gene, base_key)
         # so MXE replacement rows get unique keys.
         mxe_iso_counters: Dict[Tuple[str, str], int] = {}
@@ -3181,7 +3308,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                             continue
                         fields[6] = "; ".join(node_tokens)
                         fields[2] = str(len(node_tokens))
-                        fp.write(",".join(fields) + "\n")
+                        _emit_row(fields, fp)
                     else:
                         fp.write(line)
                     continue
@@ -3208,7 +3335,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 # Resolve row (rep is already in node_tokens via m_ins).
                 fields[6] = "; ".join(node_tokens)
                 fields[2] = str(len(node_tokens))
-                fp.write(",".join(fields) + "\n")
+                _emit_row(fields, fp)
 
                 # One new isoform row per cassette alternative, base-only.
                 gene_stripped = gene_file.removesuffix(".gz")
@@ -3238,7 +3365,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                             while len(out_fields) < 9:
                                 out_fields.append("")
                             out_fields[8] = cassette_type
-                            fp.write(",".join(out_fields) + "\n")
+                            _emit_row(out_fields, fp)
 
                 # MXE scan replacement rows: each GAP gets exactly one
                 # isoform row where it replaces the base cluster's
@@ -3264,7 +3391,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                             while len(out_fields) < 9:
                                 out_fields.append("")
                             out_fields[8] = "MXE"
-                            fp.write(",".join(out_fields) + "\n")
+                            _emit_row(out_fields, fp)
 
     t_csv_end = time()
     print(f"  CSV update: {t_csv_end - t_csv_start:.2f}s")
