@@ -9,8 +9,8 @@ truth.
 
 Scoring rule (mirrors ``genome_resolve._score`` verbatim):
 
-* ``ref_columns[col]`` is the raw list of reference characters at MSA
-  column ``col``, gaps included.  Build it with :func:`build_ref_columns`.
+* ``ref_columns[col]`` is the per-column ``Counter`` of reference
+  characters, gaps included.  Build it with :func:`build_ref_columns`.
 * For a candidate letter present in ``ref_columns[col]``: score is the
   count of that letter in the column.
 * For a candidate letter absent from ``ref_columns[col]``: score is
@@ -23,29 +23,31 @@ position wins (``>=`` comparison), so A keeps as much window as it
 legitimately scores for.
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Callable, Dict, List, Optional, Tuple
 
 from sapphyre_tools import find_index_pair
 
 
-def build_ref_columns(ref_seqs: List[str]) -> Dict[int, List[str]]:
-    """Return ``{msa_col: [ref_char, ...]}`` including gaps.
+_EMPTY_COUNTER: Counter = Counter()
+
+
+def build_ref_columns(ref_seqs: List[str]) -> Dict[int, Counter]:
+    """Return ``{msa_col: Counter(ref_chars)}`` including gaps.
 
     Only the residue-spanning window of each ref (between the first
-    and last non-gap position) contributes, matching the pre-existing
-    build loop in ``genome_resolve.log_resolved_consensus``.
+    and last non-gap position) contributes.
     """
-    columns: Dict[int, List[str]] = defaultdict(list)
+    columns: Dict[int, Counter] = defaultdict(Counter)
     for seq in ref_seqs:
         start, end = find_index_pair(seq, "-")
         for i, bp in enumerate(seq[start:end], start):
-            columns[i].append(bp)
+            columns[i][bp] += 1
     return columns
 
 
-def _score(letter: str, ref_col: List[str]) -> int:
-    score = ref_col.count(letter) if letter in ref_col else -1
+def _score(letter: str, ref_counts: Counter) -> int:
+    score = ref_counts[letter] if letter in ref_counts else -1
     if letter == "-":
         score -= 1
     return score
@@ -56,7 +58,7 @@ def calculate_split(
     seq_b: str,
     overlap_start: int,
     overlap_end: int,
-    ref_columns: Dict[int, List[str]],
+    ref_columns: Dict[int, Counter],
 ) -> int:
     """Pick the optimal handoff column in ``[overlap_start, overlap_end]``.
 
@@ -70,7 +72,7 @@ def calculate_split(
     contrib_a = [0] * L
     contrib_b = [0] * L
     for j, col in enumerate(range(overlap_start, overlap_end)):
-        ref_col = ref_columns[col] if col in ref_columns else []
+        ref_col = ref_columns[col] if col in ref_columns else _EMPTY_COUNTER
         ca = seq_a[col] if col < len(seq_a) else "-"
         cb = seq_b[col] if col < len(seq_b) else "-"
         contrib_a[j] = _score(ca, ref_col)
