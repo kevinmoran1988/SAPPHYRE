@@ -1124,11 +1124,16 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
 
         drops = nt_cull_map.get(header, set())
         orig_aa_len = len(cand["aa_seq"])
-        kept_indices = sorted(set(range(orig_aa_len)) - drops)
-        if not kept_indices:
+        # Two-pointer scans for the first/last kept index. Avoids the
+        # full-range set-diff + sort the previous code did per candidate.
+        left_trim = 0
+        while left_trim < orig_aa_len and left_trim in drops:
+            left_trim += 1
+        if left_trim == orig_aa_len:
             continue
-        left_trim = kept_indices[0]
-        right_trim = orig_aa_len - 1 - kept_indices[-1]
+        right_trim = 0
+        while right_trim < orig_aa_len and (orig_aa_len - 1 - right_trim) in drops:
+            right_trim += 1
         if left_trim == 0 and right_trim == 0:
             continue
         strand = cand["strand"]
@@ -1228,7 +1233,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             blosum_pct = (cand_total / full_max * 100.0) if full_max > 0 else 0.0
             covered_pct = (cand_total / max_total * 100.0) if max_total > 0 else 0.0
 
-            tag = header.split("|")[3] if len(header.split("|")) > 3 else header
+            tag = _tag_from_header(header)
             cand_info = full_tuple[7]
             region = f"{cand_info['scaffold']}:{cand_info['hit_start']}-{cand_info['hit_end']}({cand_info['strand']})"
             direction = "leading" if is_leading_cand else "trailing"
@@ -1276,6 +1281,8 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             # Maintained incrementally on each acceptance below; mirrors the
             # gap-dedup pattern at line 1719 to avoid an O(K^2 * M) rebuild.
             flank_claimed_cols: Set[int] = set()
+            # _dedup_tag -> _orig_cand_info, for O(1) cassette-partner lookup.
+            dedup_tag_to_orig: Dict[str, dict] = {}
             # Per-group counters for post-group summary.
             _grp_adj_node, _grp_is_leading = group_key
             _grp_in = len(group_cands)
@@ -1284,7 +1291,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             _grp_monotonic_rej = 0
             _grp_overlap_rej = 0
             for blosum_pct, header, seq, data_cols, full_tuple, gap_residues, win_start, win_end, covered_pct, is_leading_cand, adj_node_name in group_cands:
-                tag = header.split("|")[3] if len(header.split("|")) > 3 else header
+                tag = _tag_from_header(header)
                 cand_info = full_tuple[7]
                 region = f"{cand_info['scaffold']}:{cand_info['hit_start']}-{cand_info['hit_end']}({cand_info['strand']})"
                 direction = "leading" if is_leading_cand else "trailing"
@@ -1364,11 +1371,10 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                         _grp_cassette += 1
                         cand_info["_cassette_sibling_tmp"] = acc_tag
                         cand_info["_cassette_type"] = cassette_type
-                        acc_orig = [a[2]["_orig_cand_info"] for a in flank_accepted_meta
-                                    if a[2].get("_dedup_tag") == acc_tag]
-                        if acc_orig:
-                            acc_orig[0]["_cassette_sibling_tmp"] = tag
-                            acc_orig[0]["_cassette_type"] = cassette_type
+                        partner_orig = dedup_tag_to_orig.get(acc_tag)
+                        if partner_orig is not None:
+                            partner_orig["_cassette_sibling_tmp"] = tag
+                            partner_orig["_cassette_type"] = cassette_type
                         else:
                             # acc_tag was returned by _check_cassette which
                             # pulls it from _dedup_tag of a meta entry, so
@@ -1396,6 +1402,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 cand_info_copy["_orig_cand_info"] = cand_info
                 flank_accepted_meta.append((data_cols, gap_residues, cand_info_copy))
                 flank_claimed_cols.update(data_cols)
+                dedup_tag_to_orig[tag] = cand_info
                 filtered_culled.append((header, seq))
                 _grp_accepted += 1
                 # Store args for deferred _build_survivor_tuple call
@@ -1466,7 +1473,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 seq_a = _find_node_seq(node_a_name, gap_node_to_seq)
                 seq_b = _find_node_seq(node_b_name, gap_node_to_seq)
 
-                tag = header.split("|")[3] if len(header.split("|")) > 3 else header
+                tag = _tag_from_header(header)
                 cand_info = full_tuple[7]
                 region = f"{cand_info['scaffold']}:{cand_info['hit_start']}-{cand_info['hit_end']}({cand_info['strand']})"
                 cluster = cand_info.get("cluster_key", "?")
@@ -1638,6 +1645,8 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             claimed_cols = set()
             # Track accepted entries per-cluster for cassette comparison.
             accepted_meta = []
+            # _dedup_tag -> _orig_cand_info, for O(1) cassette-partner lookup.
+            dedup_tag_to_orig: Dict[str, dict] = {}
             # Per-cluster counters for post-cluster summary.
             _grp_in = len(cands)
             _grp_accepted = 0
@@ -1646,7 +1655,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
             _grp_overlap_rej = 0
             for blosum_pct, header, seq, data_cols, full_tuple, gap_residues, win_start, win_end, covered_pct in cands:
                 overlap = len(data_cols & claimed_cols)
-                tag = header.split("|")[3] if len(header.split("|")) > 3 else header
+                tag = _tag_from_header(header)
                 cand_info = full_tuple[7]
                 region = f"{cand_info['scaffold']}:{cand_info['hit_start']}-{cand_info['hit_end']}({cand_info['strand']})"
 
@@ -1725,11 +1734,10 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                         _grp_cassette += 1
                         cand_info["_cassette_sibling_tmp"] = acc_tag
                         cand_info["_cassette_type"] = "MXE"
-                        acc_orig = [a[2]["_orig_cand_info"] for a in accepted_meta
-                                    if a[2].get("_dedup_tag") == acc_tag]
-                        if acc_orig:
-                            acc_orig[0]["_cassette_sibling_tmp"] = tag
-                            acc_orig[0]["_cassette_type"] = "MXE"
+                        partner_orig = dedup_tag_to_orig.get(acc_tag)
+                        if partner_orig is not None:
+                            partner_orig["_cassette_sibling_tmp"] = tag
+                            partner_orig["_cassette_type"] = "MXE"
                         else:
                             raise RuntimeError(
                                 f"cassette partner {acc_tag} returned by _check_cassette "
@@ -1763,6 +1771,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List[Tuple], Li
                 cand_info["_data_cols"] = frozenset(data_cols)
                 claimed_cols.update(data_cols)
                 accepted_meta.append((data_cols, gap_residues, cand_info_copy))
+                dedup_tag_to_orig[tag] = cand_info
                 _grp_accepted += 1
                 accepted_candidates.append(
                     (header, seq, full_tuple, blosum_pct, gap_residues, win_start, win_end, covered_pct)
@@ -2219,7 +2228,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             gene_key = cand.get("_gene_key", "")
             direction = "leading" if is_leading else "trailing"
 
-            tmp_tag = flank_header.split("|")[3] if len(flank_header.split("|")) > 3 else ""
+            _flank_header_parts = flank_header.split("|")
+            tmp_tag = _flank_header_parts[3] if len(_flank_header_parts) > 3 else ""
             parts = tmp_tag.split("_")
             gene_base = parts[2] if len(parts) > 2 else ""
 
@@ -2310,7 +2320,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
             gene_key = cand.get("_gene_key", "")
 
-            tmp_tag = gap_header.split("|")[3] if len(gap_header.split("|")) > 3 else ""
+            _gap_header_parts = gap_header.split("|")
+            tmp_tag = _gap_header_parts[3] if len(_gap_header_parts) > 3 else ""
             parts = tmp_tag.split("_")
             gene_base = parts[2] if len(parts) > 2 else ""
 
@@ -2404,23 +2415,41 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             parts[3] = new_tag
             return "|".join(parts)
 
-        # Remap records + aux dicts from tmp-tag headers to final-tag
-        # headers.  Only candidate headers carry tmp tags; ref headers
-        # (ending in '.') pass through unchanged.
+        # Cache renames once across the union of headers; the previous
+        # code recomputed split+join per record per comprehension.
+        if rename_map:
+            _renamed: Dict[str, str] = {}
+            for h, _ in payload.aa_records:
+                if h not in _renamed:
+                    _renamed[h] = _rename_header(h)
+            for src in (
+                payload.cluster_by_header,
+                payload.orig_aa_len_by_header,
+                payload.nt_cull_map,
+                payload.cull_nt_seqs,
+            ):
+                for h in src:
+                    if h not in _renamed:
+                        _renamed[h] = _rename_header(h)
+            _rh = _renamed.__getitem__
+        else:
+            def _rh(h):
+                return h
+
         renamed_records: List[Tuple[str, str]] = [
-            (_rename_header(h), s) for h, s in payload.aa_records
+            (_rh(h), s) for h, s in payload.aa_records
         ]
         renamed_cluster_by_header: Dict[str, str] = {
-            _rename_header(h): ck for h, ck in payload.cluster_by_header.items()
+            _rh(h): ck for h, ck in payload.cluster_by_header.items()
         }
         renamed_orig_aa_len: Dict[str, int] = {
-            _rename_header(h): n for h, n in payload.orig_aa_len_by_header.items()
+            _rh(h): n for h, n in payload.orig_aa_len_by_header.items()
         }
         renamed_nt_cull_map: Dict[str, Set[int]] = {
-            _rename_header(h): v for h, v in payload.nt_cull_map.items()
+            _rh(h): v for h, v in payload.nt_cull_map.items()
         }
         renamed_cull_nt_seqs: Dict[str, str] = {
-            _rename_header(h): v for h, v in payload.cull_nt_seqs.items()
+            _rh(h): v for h, v in payload.cull_nt_seqs.items()
         }
 
         (
