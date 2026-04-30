@@ -2982,10 +2982,17 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         base_flanks: Tuple[str, str],
         iso_tokens: List[str],
         node_occupancy: Dict[str, Set[int]],
+        iso_native_recovered: Optional[List[str]] = None,
     ) -> Tuple[bool, Optional[str], str]:
         """Per-isoform GAP propagation decision. Returns (accepted, iso_after_node, reason).
 
-        Gates: shared-flank topology + column-coverage content + alt-path block.
+        Gates: shared-flank topology + column-coverage content + alt-path block
+        + native-recovery block. ``iso_native_recovered`` is the list of final
+        recovered tokens (GAP_*/FLANK_*/DP_*) that exonfinder has already
+        attached to this isoform via its own cluster annotation (e.g. for iso
+        86_1, the GAPs whose own ``cluster=86_1``). Recoveries are not yet in
+        ``iso_tokens`` at gate time -- ``iso_tokens`` comes from the upstream
+        resolve_clusters.csv, which contains only raw cluster nodes.
         """
         node_a, node_b = base_flanks
 
@@ -3029,28 +3036,26 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
         unfilled = gap_data_cols - iso_filled
         unfilled_frac = len(unfilled) / len(gap_data_cols)
-        # Only meaningful when the iso shares both flanks. With one
-        # shared flank (AFE / alternative-terminal cases) the iso's own
-        # variant exon legitimately overlaps the GAP's columns in MSA
-        # space; that's an alignment fact, not evidence of a sibling
-        # alt-path replacing the GAP. The alt_path_sibling check below
-        # is the proper structural gate for two-flank cases.
-        if share_a and share_b and unfilled_frac < _GAP_ISOFORM_UNFILLED_THRESHOLD:
+        # Apply when the iso shares either flank. The _in_slot filter
+        # above keeps non-recovered tokens that sit outside the GAP's
+        # base-defined column slot from polluting iso_filled, so a
+        # one-flank-shared iso (AFE / alt-terminal / alt-path middle)
+        # whose variant exon legitimately sits at the slot's column
+        # range will be detected here. Native-recovery cases (iso has
+        # its own GAP/FLANK in the slot) are handled by a separate
+        # gate below since recovered tokens are excluded from
+        # iso_filled.
+        if (share_a or share_b) and unfilled_frac < _GAP_ISOFORM_UNFILLED_THRESHOLD:
             return False, None, (
                 f"iso_already_fills_cols"
                 f"(unfilled={unfilled_frac:.2f}<{_GAP_ISOFORM_UNFILLED_THRESHOLD})"
             )
 
-        # Alt-path block: walk iso_tokens in iso-order and find the
-        # non-recovered neighbor of the shared flank that sits on the
-        # GAP's side. If that neighbor is not the other base flank
-        # (meaning the iso fills the slot with its own alternative
-        # path node), and its columns are disjoint from the GAP's
-        # columns, the GAP is from a sibling's alternative path and
-        # must not propagate. Tandem-cassette sibling variants occupy
-        # overlapping columns and pass this check; alt-path sibling
-        # nodes (e.g. P450 clan2 clus86 vs clus86_1) occupy disjoint
-        # columns and get blocked.
+        # _next_non_recovered_neighbor is retained for the anchor
+        # fallback below; it walks iso_tokens to find a present-in-iso
+        # anchor when no token sits strictly upstream of the GAP in
+        # column space (the iso's own variant exon overlaps the GAP
+        # slot, AFE / alt-terminal case).
         def _next_non_recovered_neighbor(
             tokens: List[str], flank: str, forward: bool,
         ) -> Optional[str]:
@@ -3072,45 +3077,38 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
         gap_first = min(gap_data_cols)
         gap_last = max(gap_data_cols)
-        neighbor_tok: Optional[str] = None
-        if share_a:
-            neighbor_tok = _next_non_recovered_neighbor(iso_tokens, node_a, forward=True)
-            # If the neighbor is the other base flank itself, the iso
-            # goes directly from node_a to node_b with no alt-path
-            # filling -- GAP is legit for this iso.
-            if neighbor_tok and node_b and _node_matches(neighbor_tok, node_b):
-                neighbor_tok = None
-        if neighbor_tok is None and share_b:
-            neighbor_tok = _next_non_recovered_neighbor(iso_tokens, node_b, forward=False)
-            if neighbor_tok and node_a and _node_matches(neighbor_tok, node_a):
-                neighbor_tok = None
 
-        # The 0.25 threshold discriminates the two one-flank-shared
-        # topologies on its own: AFE / alt-terminal isos overlap the
-        # GAP cols (high overlap, accept); internal-cassette siblings
-        # sit in disjoint column blocks (~0 overlap, reject). The
-        # unfilled gate can't catch the sibling case because the iso's
-        # own alt-path GAP occupies the slot and recovered nodes are
-        # excluded from iso_filled.
-        if neighbor_tok is not None:
-            neighbor_cols = node_occupancy.get(neighbor_tok)
-            if neighbor_cols:
-                overlap = len(gap_data_cols & neighbor_cols)
-                # Boundary-column spill (1-2 cols) is an alignment
-                # artifact, not slot-filling. Same-slot tandem-cassette
-                # siblings overlap substantially and are caught by the
-                # unfilled gate above.
-                overlap_frac = overlap / len(gap_data_cols)
-                if overlap_frac < 0.25:
-                    n_lo, n_hi = min(neighbor_cols), max(neighbor_cols)
+        # Native-recovery gate: if the iso already has its own recovered
+        # node (cluster-annotated to this iso, like cluster=86_1) whose
+        # columns substantially cover this base GAP's columns, the iso's
+        # own recovery already fills the slot and the base GAP must not
+        # propagate. This catches the alt-path sibling case (e.g. P450
+        # clan2 clus86_1 has its own GAP_70 covering the same column
+        # slot as base clus86's GAP_67).
+        #
+        # Note: ``iso_tokens`` here is the upstream resolve_clusters.csv
+        # row, which has no recovered tokens. The iso's recoveries live
+        # in the caller's ``gaps_by_gene_basekey[gene][iso_key]`` and
+        # are passed in as ``iso_native_recovered``.
+        #
+        # Mirrors the unfilled gate's threshold semantics: reject when
+        # the recovered node fills more than (1 - threshold) of the GAP.
+        if iso_native_recovered:
+            for tok in iso_native_recovered:
+                tok_cols = node_occupancy.get(tok)
+                if not tok_cols:
+                    continue
+                cover = len(gap_data_cols & tok_cols)
+                cover_frac = cover / len(gap_data_cols)
+                if cover_frac > (1.0 - _GAP_ISOFORM_UNFILLED_THRESHOLD):
+                    t_lo, t_hi = min(tok_cols), max(tok_cols)
                     return False, None, (
-                        f"alt_path_sibling_filling(tok={neighbor_tok},"
-                        f"tok_cols={n_lo}-{n_hi},"
+                        f"iso_native_recovery_fills(tok={tok},"
+                        f"tok_cols={t_lo}-{t_hi},"
                         f"gap_cols={gap_first}-{gap_last},"
-                        f"overlap={overlap}/{len(gap_data_cols)})"
+                        f"cover={cover}/{len(gap_data_cols)})"
                     )
 
-        gap_first = min(gap_data_cols)
         best_tok: Optional[str] = None
         best_last = -1
         for tok in iso_tokens:
@@ -3181,12 +3179,21 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 if not iso_tokens:
                     continue
 
+                # Iso's own cluster-annotated recoveries (e.g. for iso 86_1,
+                # GAPs whose ``cluster=86_1``). These aren't in iso_tokens
+                # (resolve_clusters.csv has no recovered nodes), but they're
+                # what the iso's column footprint will look like after this
+                # pass writes the final CSV.
+                iso_native_gaps = gaps_by_gene_basekey.get(gene_file_csv, {}).get(c_key_csv, [])
+                iso_native_recovered = [tag for tag, _na, _nb, _dc in iso_native_gaps]
+
                 occ_key = gene_key_unstripped.get(gene_file_csv, gene_file_csv)
                 node_occupancy = node_occupancy_by_gene.get(occ_key, {})
 
                 for gap_tag, node_a, node_b, gap_data_cols in base_gaps:
                     accepted, iso_after, reason = _gap_applies_to_isoform(
                         gap_data_cols, (node_a, node_b), iso_tokens, node_occupancy,
+                        iso_native_recovered=iso_native_recovered,
                     )
                     iso_gap_log.append(
                         f"gene={gene_file_csv} iso={c_key_csv} gap={gap_tag} "
