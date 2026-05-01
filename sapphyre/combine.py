@@ -11,6 +11,7 @@ import re
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import printv
+from .utils.common import is_genome_by_flag, latest_iteration
 
 _GENE_NAME_RE = re.compile(r"^iteration\d+_(.+?)_group\d+$")
 
@@ -54,6 +55,47 @@ def _rewrite_candidate_header(header):
     if len(fields) >= 7 and fields[6].startswith("clus_"):
         return "|".join([fields[0], fields[1], fields[2], fields[6]])
     return header
+
+
+def _resolve_taxa_root(taxa, orthoset, requested_iteration, verbose):
+    """Return the per-run output root for this taxa, or None to skip.
+
+    Reads keep the legacy flat layout (``<taxa>/...``).  Genomes nest each
+    run inside ``<taxa>/<orthoset>/iteration<N>/``; ``requested_iteration``
+    pins ``N`` for genome taxa, falling back to the highest iteration found
+    in the folder when it is ``None``.
+    """
+    if not is_genome_by_flag(str(taxa)):
+        return taxa
+    if not orthoset:
+        printv(
+            f"WARNING: {taxa.name} is flagged genome but no --orthoset was "
+            f"provided to resolve its iteration<N> path. Skipping.",
+            verbose,
+            0,
+        )
+        return None
+    iteration_n = requested_iteration
+    if iteration_n is None:
+        iteration_n = latest_iteration(str(taxa), orthoset)
+    if iteration_n <= 0:
+        printv(
+            f"WARNING: No iteration<N> folders found under "
+            f"{taxa.name}/{orthoset}/. Skipping.",
+            verbose,
+            0,
+        )
+        return None
+    iteration_root = Path(taxa, orthoset, f"iteration{iteration_n}")
+    if not iteration_root.is_dir():
+        printv(
+            f"WARNING: Requested iteration {iteration_n} not found at "
+            f"{iteration_root}. Skipping.",
+            verbose,
+            0,
+        )
+        return None
+    return iteration_root
 
 
 def parse_gene(path):
@@ -137,6 +179,11 @@ def main(args):
     all_aa_paths = []
     all_nt_paths = []
 
+    # Single iteration shared across all INPUTs.  None means "auto-pick the
+    # highest iteration found inside each genome's folder".
+    requested_iteration = getattr(args, "iteration", None)
+    orthoset = getattr(args, "orthoset", None)
+
     # Collect all paths to process
     for item in inputs:
         printv(f"Merging directory: {item}", args.verbose, 0)
@@ -158,12 +205,17 @@ def main(args):
                     continue
             if not taxa.is_dir():
                 continue
+            taxa_root = _resolve_taxa_root(
+                taxa, orthoset, requested_iteration, args.verbose
+            )
+            if taxa_root is None:
+                continue
             if args.gene_finding_mode in {"map", "mapmulti"}:
-                aa_path = Path(taxa, "outlier", "blosum", "aa")
-                nt_path = Path(taxa, "outlier", "blosum", "nt")
+                aa_path = Path(taxa_root, "outlier", "blosum", "aa")
+                nt_path = Path(taxa_root, "outlier", "blosum", "nt")
             else:
-                aa_path = Path(taxa, "merge", "aa")
-                nt_path = Path(taxa, "merge", "nt")
+                aa_path = Path(taxa_root, "merge", "aa")
+                nt_path = Path(taxa_root, "merge", "nt")
             if not aa_path.exists() or not nt_path.exists():
                 printv(
                     f"WARNING: Either {aa_path} or {nt_path} doesn't exist. Skipping.",

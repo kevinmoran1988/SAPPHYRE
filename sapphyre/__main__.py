@@ -1109,6 +1109,17 @@ def combine_args(par):
         default=None,
         help="Path to blacklist file.",
     )
+    par.add_argument(
+        "-it",
+        "--iteration",
+        type=int,
+        default=None,
+        help=(
+            "For genome inputs, which iteration<N> folder to pull from. "
+            "Applied to every INPUT. Omit to auto-pick the highest "
+            "iteration available in each genome's folder."
+        ),
+    )
 
 
 def Combine(args):
