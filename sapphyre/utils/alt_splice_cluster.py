@@ -275,17 +275,33 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                 downstream = s.genomic_start < cand_gpos
             else:
                 downstream = s.genomic_start > cand_gpos
+            # Short-circuit on cached extents: most scaffolds either fall
+            # fully inside or fully outside the candidate's column window,
+            # so a min/max compare answers without iterating.
+            s_min = s.min_data_col
+            s_max = s.max_data_col
+            s_total = len(s.seq_data_coords)
             if downstream:
-                violating = sum(1 for c in s.seq_data_coords
-                                if c <= cand_max_col)
+                if s_min > cand_max_col:
+                    violating = 0
+                elif s_max <= cand_max_col:
+                    violating = s_total
+                else:
+                    violating = sum(1 for c in s.seq_data_coords
+                                    if c <= cand_max_col)
             else:
-                violating = sum(1 for c in s.seq_data_coords
-                                if c >= cand_min_col)
-            if violating / len(s.seq_data_coords) >= 0.50:
+                if s_max < cand_min_col:
+                    violating = 0
+                elif s_min >= cand_min_col:
+                    violating = s_total
+                else:
+                    violating = sum(1 for c in s.seq_data_coords
+                                    if c >= cand_min_col)
+            if violating / s_total >= 0.50:
                 _dbg("    donor[%d] SKIP scaffold %s failed progression "
                      "(%.1f%% violating)",
                      di, s.node,
-                     100 * violating / len(s.seq_data_coords))
+                     100 * violating / s_total)
                 progr_failed = True
                 break
         if progr_failed:
