@@ -1,3 +1,4 @@
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from itertools import combinations
 from os import path, remove, sep, system
@@ -478,6 +479,47 @@ def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
                     )
 
     return InternalReturn(this_args.gene, kick_count, log, this_kicks)
+
+
+class NodeWindow:
+    """Lazy +/-window membership check over a list of integer node ids.
+
+    The pre-internal-filter loop in ``genomic/diamond.py`` previously
+    expanded each hit's node id into a ``[node - D, node + D]`` integer
+    range and dumped every value into a single set, then passed that set
+    to ``get_head_to_seq`` for header membership checks.  At ``H`` hits
+    and window ``D`` the materialised set held up to ``H * (2D + 1)``
+    ints (e.g. 100k hits * 20001 = ~2B); allocation and resizing
+    dominated post-filter time on big genome runs.
+
+    NodeWindow keeps the H raw hit node ids sorted and resolves
+    membership with ``bisect_left`` in O(log H) per query.  Memory
+    drops from O(H * D) to O(H); per-query cost stays sub-microsecond.
+    Membership semantics match the eager expansion exactly: a header
+    is "present" iff some stored node lies within ``window`` of it.
+
+    ``reads/diamond.py`` is untouched -- its ``nodes_present`` is a
+    literal ``set`` of hit nodes with no window expansion, and that
+    already serves ``get_head_to_seq`` directly via ``in``.
+    """
+
+    __slots__ = ("_nodes", "_window")
+
+    def __init__(self, nodes, window):
+        self._nodes = sorted(nodes)
+        self._window = window
+
+    def __contains__(self, header):
+        nodes = self._nodes
+        if not nodes:
+            return False
+        window = self._window
+        idx = bisect_left(nodes, header)
+        if idx < len(nodes) and nodes[idx] - header <= window:
+            return True
+        if idx > 0 and header - nodes[idx - 1] <= window:
+            return True
+        return False
 
 
 def get_head_to_seq(nt_db, recipe, nodes_present):
