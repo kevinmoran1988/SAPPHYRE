@@ -424,6 +424,10 @@ def iterate(folder, args):
                     (h, s) for h, s in read_top_refs(top_path)
                     if not h.split()[0].endswith("_seed")
                 ]
+                if args.candidates_per_seed_ref > 0:
+                    total_candidates = sum(len(c) for c in clusters[gene].values())
+                    max_seeds = total_candidates // args.candidates_per_seed_ref
+                    top_refs = top_refs[:max_seeds]
                 for ref_idx, ref in enumerate(top_refs):
                     top_refs_per_group[ref_idx % n_groups].append(ref)
 
@@ -703,6 +707,9 @@ def main(args):
         return False
     if args.max_refs_per_gene < 1:
         printv("ERROR: max_refs_per_gene must be at least 1.", args.verbose, 0)
+        return False
+    if args.candidates_per_seed_ref < 0:
+        printv("ERROR: candidates_per_seed_ref must be 0 (disabled) or a positive integer.", args.verbose, 0)
         return False
 
     results = [iterate(folder, args) for folder in args.INPUT]

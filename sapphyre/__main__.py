@@ -1872,6 +1872,13 @@ def iterate_args(parser):
         default=200,
         help="Maximum number of references to place in each generated gene file.",
     )
+    parser.add_argument(
+        "-cpsr",
+        "--candidates_per_seed_ref",
+        type=int,
+        default=2,
+        help="Required HMM-passing candidates per seeded top-reference. Top-refs are capped at floor(candidates / value) per gene; e.g. with default 2, 100 candidates seed at most 50 top-refs. Set to 0 to disable.",
+    )
 
 
 def subcmd_iterate(subparsers):
