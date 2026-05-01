@@ -26,7 +26,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import cached_property
 import bisect
-from typing import Optional
+from typing import Dict, List, Optional, Set, Tuple
 
 from sapphyre_tools import get_overlap
 
@@ -103,6 +103,16 @@ class ClusterRec:
     def ids(self):
         """Return parsed integer node IDs for this record."""
         return node_to_ids(self.node)
+
+    @cached_property
+    def min_data_col(self):
+        """Smallest data column index, or None if no data cols."""
+        return min(self.seq_data_coords) if self.seq_data_coords else None
+
+    @cached_property
+    def max_data_col(self):
+        """Largest data column index, or None if no data cols."""
+        return max(self.seq_data_coords) if self.seq_data_coords else None
 
     def get_first_id(self):
         """Return the smallest integer node ID."""
@@ -800,52 +810,67 @@ def _evict_subset_fragments(members_meta, median_ref_length):
     seed before a larger module arrives; the pairwise gate's fragment
     guard protects them from rejection, so they need post-hoc removal.
     Members in the same cassette group are protected.
-    """
-    evict = set()
-    for i, mem_a in enumerate(members_meta):
-        if i in evict:
-            continue
-        rec_a = mem_a.rec
-        len_a = len(rec_a.seq_data_coords)
-        if len_a == 0:
-            continue
-        if median_ref_length is not None and len_a >= median_ref_length * _SUB_GENE_FRACTION:
-            continue
-        if rec_a.parent is None:
-            continue
-        for j, mem_b in enumerate(members_meta):
-            if i == j or j in evict:
-                continue
-            rec_b = mem_b.rec
-            len_b = len(rec_b.seq_data_coords)
-            if len_b == 0 or len_a >= len_b:
-                continue
-            if rec_b.parent is None:
-                continue
-            if rec_a.parent != rec_b.parent or rec_a.strand != rec_b.strand:
-                continue
-            if rec_a.genomic_start is None or rec_b.genomic_start is None:
-                continue
-            if abs(rec_a.genomic_start - rec_b.genomic_start) < _MIN_INTRON_BP:
-                continue
-            if (mem_a.cassette_group is not None
-                    and mem_b.cassette_group == mem_a.cassette_group):
-                _dbg("  SKIP eviction of %s vs %s -- same cassette group",
-                     _bare(rec_a.node), _bare(rec_b.node))
-                continue
-            shared = len(rec_a.seq_data_coords & rec_b.seq_data_coords)
-            if shared / len_a >= _FRAGMENT_SUBSET_THRESHOLD:
-                evict.add(i)
-                _dbg("  EVICT subset fragment %s (%d cols, gstart=%s)"
-                     " -- %.0f%% contained in %s (%d cols, gstart=%s)",
-                     _bare(rec_a.node), len_a, rec_a.genomic_start,
-                     (shared / len_a) * 100,
-                     _bare(rec_b.node), len_b, rec_b.genomic_start)
-                break
 
-    if not evict:
+    Sorted+bucketed sweep replaces the previous K^2 over the full list:
+    eviction is one-way (smaller-than-larger), so sorting by ascending
+    column count and starting the inner loop at i+1 halves visits, and
+    pre-bucketing by (parent, strand) skips cross-bucket pairs entirely.
+    """
+    n = len(members_meta)
+    if n < 2:
         return members_meta
-    return [m for i, m in enumerate(members_meta) if i not in evict]
+
+    order = sorted(range(n), key=lambda k: len(members_meta[k].rec.seq_data_coords))
+    sorted_meta = [members_meta[k] for k in order]
+
+    buckets: Dict[Tuple, List[int]] = defaultdict(list)
+    for idx, mem in enumerate(sorted_meta):
+        rec = mem.rec
+        if rec.parent is None or rec.genomic_start is None:
+            continue
+        buckets[(rec.parent, rec.strand)].append(idx)
+
+    evict_sorted_idx: Set[int] = set()
+    for idx_list in buckets.values():
+        for pos_a, idx_a in enumerate(idx_list):
+            if idx_a in evict_sorted_idx:
+                continue
+            mem_a = sorted_meta[idx_a]
+            rec_a = mem_a.rec
+            len_a = len(rec_a.seq_data_coords)
+            if len_a == 0:
+                continue
+            if median_ref_length is not None and len_a >= median_ref_length * _SUB_GENE_FRACTION:
+                continue
+            for idx_b in idx_list[pos_a + 1:]:
+                if idx_b in evict_sorted_idx:
+                    continue
+                mem_b = sorted_meta[idx_b]
+                rec_b = mem_b.rec
+                len_b = len(rec_b.seq_data_coords)
+                if len_b <= len_a:
+                    continue
+                if abs(rec_a.genomic_start - rec_b.genomic_start) < _MIN_INTRON_BP:
+                    continue
+                if (mem_a.cassette_group is not None
+                        and mem_b.cassette_group == mem_a.cassette_group):
+                    _dbg("  SKIP eviction of %s vs %s -- same cassette group",
+                         _bare(rec_a.node), _bare(rec_b.node))
+                    continue
+                shared = len(rec_a.seq_data_coords & rec_b.seq_data_coords)
+                if shared / len_a >= _FRAGMENT_SUBSET_THRESHOLD:
+                    evict_sorted_idx.add(idx_a)
+                    _dbg("  EVICT subset fragment %s (%d cols, gstart=%s)"
+                         " -- %.0f%% contained in %s (%d cols, gstart=%s)",
+                         _bare(rec_a.node), len_a, rec_a.genomic_start,
+                         (shared / len_a) * 100,
+                         _bare(rec_b.node), len_b, rec_b.genomic_start)
+                    break
+
+    if not evict_sorted_idx:
+        return members_meta
+    evict_orig = {order[i] for i in evict_sorted_idx}
+    return [m for i, m in enumerate(members_meta) if i not in evict_orig]
 
 
 # ---- CSV emission --------------------------------------------------------
