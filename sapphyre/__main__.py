@@ -313,7 +313,7 @@ def diamond_args(par):
         "-s",
         "--sensitivity",
         choices=["fast", "sensitive", "mid", "more", "very", "ultra"],
-        default="more",
+        default="very",
         help="Diamond sensitivity. {DEFAULT: more}",
     )
     par.add_argument(
