@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import combinations
 from math import ceil, floor
 from multiprocessing import Pool
@@ -570,14 +570,15 @@ def get_score_difference(score_a: float, score_b: float) -> float:
 
 
 def get_score(
-    contigs, flex_consensus, nodes, max_score, contig_depth_reward, log_output, debug
+    contigs, flex_consensus_counts, nodes, max_score, contig_depth_reward, log_output, debug
 ):
     """Return score.
 
     Args:
     ----
         contigs (Any): Value for contigs.
-        flex_consensus (Any): Value for flex consensus.
+        flex_consensus_counts (Dict[int, Counter]): Per-column ref-char
+            counts; lookup is O(1) vs the previous list .count() per char.
         nodes (Any): Value for nodes.
         max_score (Any): Value for max score.
         contig_depth_reward (Any): Value for contig depth reward.
@@ -594,7 +595,10 @@ def get_score(
     for node in contigs:
         matches = 0
         for i in range(node.start, node.end):
-            matches += min(flex_consensus[i].count(node.sequence[i]), max_score)
+            col_counts = flex_consensus_counts.get(i)
+            if col_counts is None:
+                continue
+            matches += min(col_counts[node.sequence[i]], max_score)
 
         score = matches * (1 + (len(node.children) * contig_depth_reward))
 
@@ -699,13 +703,15 @@ def do_gene(
     }
 
     # --- Build flexible consensus from AA reads ---
-    flex_consensus = defaultdict(list)
+    # Per-column Counter map; replaces prior defaultdict(list) so get_score
+    # can do O(1) lookups instead of list.count() per character.
+    flex_consensus_counts: dict = defaultdict(Counter)
     raw_aa = list(parse_fasta(aa_gene))
     for header, sequence in raw_aa:
         if header.endswith("."):
             start, end = find_index_pair(sequence, "-")
             for i, bp in enumerate(sequence[start:end], start):
-                flex_consensus[i].append(bp)
+                flex_consensus_counts[i][bp] += 1
             continue
 
         if header in nodes:
@@ -805,7 +811,7 @@ def do_gene(
             # Score contigs (tie-aware: only apply floor if there’s a real tie)
             with_identity = get_score(
                 contigs,
-                flex_consensus,
+                flex_consensus_counts,
                 nodes,
                 max_score,
                 contig_depth_reward,
