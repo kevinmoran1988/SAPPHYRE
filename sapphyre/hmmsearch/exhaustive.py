@@ -350,7 +350,7 @@ class Hmmsearch:
                         "--domtblout",
                         this_hmm_output,
                         "--domT",
-                        "20.0",
+                        "10.0",
                         hmm_temp_file.name,
                         aligned_input_path,
                     ]
