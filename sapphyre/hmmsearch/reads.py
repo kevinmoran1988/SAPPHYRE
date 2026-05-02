@@ -1,6 +1,5 @@
 from time import time
 from isal import igzip
-import uuid
 import subprocess
 from collections import defaultdict
 from shutil import rmtree
@@ -231,7 +230,7 @@ def add_new_result(
     if query in parents or query in children:
         if query in parents:
             hit = parents[query]
-            if f"{hit.node}|{hit.frame}" in parents_done:
+            if (hit.node, hit.frame) in parents_done:
                 return
 
             frame = hit.frame
@@ -256,7 +255,7 @@ def add_new_result(
 
             new_qstart = hit.qstart + start
             passed_ids.add(hit.node)
-            parents_done.add(f"{hit.node}|{frame}")
+            parents_done.add((hit.node, frame))
             new_hit = HmmHit(
                 node=hit.node,
                 score=score,
@@ -268,7 +267,7 @@ def add_new_result(
                 hmm_end=hmm_end,
                 gene=hit.gene,
                 query=hit.query,
-                uid=uuid.uuid4().hex,
+                uid=None,
                 seq=sequence,
             )
             output.append(new_hit)
@@ -468,7 +467,7 @@ class Hmmsearch:
             )
         diamond_kicks = []
         for hit in diamond_hits:
-            if not query_template.format(hit.node, hit.frame) in parents_done:
+            if (hit.node, hit.frame) not in parents_done:
                 if self.debug:
                     diamond_kicks.append(
                         hmm_log_template.format(
@@ -478,6 +477,10 @@ class Hmmsearch:
                             f"Kicked. Evalue: {hit.evalue}",
                         )
                     )
+
+        # Bulk-assign uids once; gene-prefixed counter is unique within the run.
+        for i, h in enumerate(output):
+            h.uid = f"{gene}:{i}"
 
         return gene, output, hmm_log, diamond_kicks
 
