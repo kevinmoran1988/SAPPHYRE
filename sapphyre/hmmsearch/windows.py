@@ -4,7 +4,6 @@ from bisect import bisect_left, bisect_right
 from decimal import Decimal
 from time import time
 import math
-import uuid
 import subprocess
 from collections import Counter, defaultdict
 from shutil import rmtree
@@ -12,8 +11,8 @@ from tempfile import NamedTemporaryFile
 from os import makedirs, path, system
 from multiprocessing.pool import ThreadPool
 from msgspec import Struct, json
-from sapphyre_tools import bio_revcomp
-from ..utils.parsers import parse_fasta, write_fasta
+from sapphyre_tools import bio_revcomp, translate
+from ..utils.parsers import write_fasta
 from ..utils.core import printv, get_temp_dir
 import wrap_rocks
 from ..utils.common import (
@@ -23,6 +22,7 @@ from ..utils.common import (
     run_root,
     sequences_db_path,
     top_dir,
+    trim_to_codon,
 )
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
@@ -100,17 +100,20 @@ def add_new_result(
     -------
         None: None.
     """
-    node, frame = query.split("|")
+    node, frame_str = query.split("|")
     id = int(node)
 
     # -------------------------
     # Cluster-full handling
     # -------------------------
     if id in cluster_full:
-        if query in parents_done:
+        try:
+            frame = int(frame_str)
+        except (ValueError, TypeError):
+            return
+        if (id, frame) in parents_done:
             return
 
-        frame = int(frame)
         query_sequence = nt_sequences(query)
         if query_sequence is None:
             return
@@ -128,7 +131,7 @@ def add_new_result(
                 new_qstart += frame
 
             passed_ids.add(id)
-            parents_done.add(query)
+            parents_done.add((id, frame))
 
             cluster_range = source_clusters[id]
             where_from = "Cluster Full"
@@ -145,7 +148,7 @@ def add_new_result(
                 hmm_end=hmm_end,
                 gene=gene,
                 query=cquery,
-                uid=uuid.uuid4().hex,
+                uid=None,
                 seq=sequence,
             )
             if debug:
@@ -164,7 +167,7 @@ def add_new_result(
     if query in parents or query in children:
         if query in parents:
             hit = parents[query]
-            if f"{hit.node}|{hit.frame}" in parents_done:
+            if (hit.node, hit.frame) in parents_done:
                 return
             frame = hit.frame
         else:
@@ -195,7 +198,7 @@ def add_new_result(
                 new_qstart += frame
 
             passed_ids.add(hit.node)
-            parents_done.add(f"{hit.node}|{frame}")
+            parents_done.add((hit.node, frame))
 
             new_hit = HmmHit(
                 node=hit.node,
@@ -208,7 +211,7 @@ def add_new_result(
                 hmm_end=hmm_end,
                 gene=hit.gene,
                 query=hit.query,
-                uid=uuid.uuid4().hex,
+                uid=None,
                 seq=sequence,
             )
             output.append(new_hit)
@@ -553,22 +556,26 @@ class Hmmsearch:
             queries = get_results(this_hmm_output)
 
         if queries is None:
-            with NamedTemporaryFile(dir=self.temp_dir) as unaligned_tmp, NamedTemporaryFile(dir=self.temp_dir) as aln_tmp:
-                write_fasta(unaligned_tmp.name, unaligned_sequences)
-                ft = ["fastatranslate", unaligned_tmp.name]
-                result = subprocess.run(ft, stdout=aln_tmp)
-                if result.returncode != 0:
-                    print(f"Warning: fastatranslate failed with code {result.returncode} for {gene}")
-
-                for header, seq in parse_fasta(aln_tmp.name, True):
-                    frame = 1
-                    if "rev" in header:
-                        frame = -frame
-                    node = int(header.split(" ", 1)[0])
-                    if frame in required_frames[node]:
-                        frame = int(header[header.find("slate(") + 6]) * frame
-                        query = query_template.format(node, frame)
-                        aligned_sequences.append((query, seq))
+            # In-process 6-frame translation via sapphyre_tools.translate.
+            # Skips fastatranslate subprocess + temp file roundtrip; only
+            # translates the frames actually requested by required_frames.
+            for node, parent_seq in unaligned_sequences:
+                frames_needed = required_frames[node]
+                if not frames_needed:
+                    continue
+                rc = None
+                for frame in frames_needed:
+                    if frame > 0:
+                        trimmed = trim_to_codon(parent_seq[frame - 1:])
+                    else:
+                        if rc is None:
+                            rc = bio_revcomp(parent_seq)
+                        trimmed = trim_to_codon(rc[abs(frame) - 1:])
+                    if not trimmed:
+                        continue
+                    aligned_sequences.append(
+                        (query_template.format(node, frame), translate(trimmed, self.table))
+                    )
 
             if not aligned_sequences:
                 return gene, [], [], [], set()
@@ -635,10 +642,10 @@ class Hmmsearch:
             )
 
         diamond_kicks = []
-        rescued_uids = set()
+        rescued_indices = []
         sorted_passed_ids = sorted(passed_ids)
         for hit in diamond_hits:
-            if not query_template.format(hit.node, hit.frame) in parents_done:
+            if (hit.node, hit.frame) not in parents_done:
                 # Rescue diamond hits when nearby HMM hits suggest a valid region.
                 if self.force or (
                     hit.evalue > 0
@@ -672,7 +679,6 @@ class Hmmsearch:
                             new_start = hit.qstart
                             new_end = new_start + len(hit.seq)
 
-                        this_uid = uuid.uuid4().hex
                         new_hit = HmmHit(
                             node=hit.node,
                             score=hit.score,
@@ -684,12 +690,12 @@ class Hmmsearch:
                             hmm_end=None,
                             gene=hit.gene,
                             query=hit.query,
-                            uid=this_uid,
+                            uid=None,
                             seq=hit.seq,
                         )
                         output.append(new_hit)
-                        rescued_uids.add(this_uid)
-                        parents_done.add(query_template.format(hit.node, hit.frame))
+                        rescued_indices.append(len(output) - 1)
+                        parents_done.add((hit.node, hit.frame))
                         if self.debug:
                             hmm_log.append(
                                 hmm_log_template.format(
@@ -710,6 +716,11 @@ class Hmmsearch:
                             f"Kicked. Evalue: {hit.evalue}",
                         )
                     )
+
+        # Bulk-assign uids once; gene-prefixed counter is unique within the run.
+        for i, h in enumerate(output):
+            h.uid = f"{gene}:{i}"
+        rescued_uids = {f"{gene}:{i}" for i in rescued_indices}
 
         return gene, output, hmm_log, diamond_kicks, rescued_uids
 
