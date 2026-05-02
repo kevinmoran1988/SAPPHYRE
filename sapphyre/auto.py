@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import shutil
 from glob import glob
 import gc
 
@@ -44,15 +45,21 @@ def get_args(arg_function):
 
 
 def _scan_iteration_root(orthoset_root, orthoset):
-    """Scan iteration archives inside a per-orthoset folder.
+    """Return the next iteration index a pipeline run would write to.
 
-    Iterations live at <taxa>/<orthoset>/iteration<N>/.  The base
-    iteration<1>/ produced by the very first pipeline run does not have
-    an ``iterate/<orthoset>`` child yet, but it is still iteration 1 and
-    must count toward ``--iterate`` totals -- otherwise ``--iterate 2``
-    on a fresh-run base would do two more cycles and end at iteration 3.
-    Count any well-formed iteration<N>/ folder; downstream stages will
-    skip ones that don't have iterate output when they need it.
+    Iterations live at ``<taxa>/<orthoset>/iteration<N>/`` and are
+    "advanced" when iterate completes and writes
+    ``iteration<N>/iterate/<orthoset>``.  The next pipeline run targets:
+      - ``max_n + 1`` when the latest iteration<N>/ already has the
+        iterate marker (advance to a fresh iteration)
+      - ``max_n`` when the latest iteration<N>/ exists but has no marker
+        (refresh the in-progress iteration)
+      - ``0`` when no iteration<N>/ folders exist yet
+
+    Returning the *next target* (not the highest existing index) is the
+    semantic ``--iterate N`` actually wants to compare against:
+    ``--iterate 2`` should do nothing more once the next pipeline run
+    would already write into ``iteration2``.
 
     Args:
     ----
@@ -60,11 +67,11 @@ def _scan_iteration_root(orthoset_root, orthoset):
         orthoset (Any): Value for orthoset.
     Returns:
     -------
-        Any: Computed result for scan iteration root.
+        int: Iteration index the next pipeline run would write to.
     """
     if not os.path.isdir(orthoset_root):
         return 0
-    current = 0
+    max_n = 0
     for folder in os.listdir(orthoset_root):
         if not folder.startswith("iteration"):
             continue
@@ -73,8 +80,63 @@ def _scan_iteration_root(orthoset_root, orthoset):
             continue
         if not os.path.isdir(os.path.join(orthoset_root, folder)):
             continue
-        current = max(current, int(suffix))
-    return current
+        max_n = max(max_n, int(suffix))
+    if max_n == 0:
+        return 0
+    marker = os.path.join(orthoset_root, f"iteration{max_n}", "iterate", orthoset)
+    if os.path.isdir(marker):
+        return max_n + 1
+    return max_n
+
+
+def _clear_target_iterate_markers(input_path, orthoset, target, in_folder=None):
+    """Drop ``iteration<target>/iterate/<orthoset>`` markers for every taxa
+    found under ``input_path``.
+
+    Without this, re-invoking ``--iterate <target>`` against a tree that
+    has already iterated past ``target`` (i.e. ``iteration<target>`` carries
+    a marker) would push the pipeline into ``iteration<target+1>``, since
+    ``current_iteration_index`` advances when the latest iteration is
+    marked complete.  Stripping the marker forces the next pipeline run
+    to refresh ``iteration<target>`` instead.
+
+    Args:
+    ----
+        input_path (Any): Input dir; may be a single taxa or a parent of taxa.
+        orthoset (Any): Orthoset name.
+        target (Any): The iteration index the user requested via ``--iterate``.
+        in_folder (Any): Optional alternate root to search under (matches
+            ``get_current_iteration``'s search behaviour).
+    """
+    if not orthoset:
+        return
+    base_name = os.path.basename(input_path)
+    candidates = [
+        os.path.join(in_folder, base_name) if in_folder else None,
+        input_path,
+    ]
+    seen = set()
+    for candidate in candidates:
+        if not candidate or candidate in seen or not os.path.isdir(candidate):
+            continue
+        seen.add(candidate)
+        # Direct: <candidate>/<orthoset>/iteration<target>/iterate/<orthoset>
+        direct_marker = os.path.join(
+            candidate, orthoset, f"iteration{target}", "iterate", orthoset
+        )
+        if os.path.isdir(direct_marker):
+            shutil.rmtree(direct_marker, ignore_errors=True)
+        # Per-taxon subfolders.
+        try:
+            entries = os.listdir(candidate)
+        except OSError:
+            continue
+        for item in entries:
+            sub_marker = os.path.join(
+                candidate, item, orthoset, f"iteration{target}", "iterate", orthoset
+            )
+            if os.path.isdir(sub_marker):
+                shutil.rmtree(sub_marker, ignore_errors=True)
 
 
 def get_current_iteration(input_path, orthoset, in_folder=None):
@@ -170,11 +232,29 @@ def main(args):
     iteration_rounds = 0
     iteration_remaining = None
     if args.iterate > 0 and args.gene_finding_mode != "normal":
+        # Drop any iteration<target>/iterate/<orthoset> markers first so
+        # ``current_iteration_index`` resolves to ``args.iterate`` (refresh)
+        # rather than ``args.iterate + 1`` (advance) when the user re-runs
+        # ``--iterate N`` against an already-iterated tree.
+        for input_path in args.INPUT:
+            _clear_target_iterate_markers(
+                input_path, args.orthoset, args.iterate, args.in_folder
+            )
+
+        # ``get_current_iteration`` returns the iteration index the next
+        # pipeline run would write into (0 if nothing exists yet).  A fresh
+        # taxa still targets iteration1, so floor at 1 before subtracting
+        # to keep the cycle count from over-running by one on first runs.
         iteration_remaining = {
             input_path: max(
                 0,
                 args.iterate
-                - get_current_iteration(input_path, args.orthoset, args.in_folder),
+                - max(
+                    1,
+                    get_current_iteration(
+                        input_path, args.orthoset, args.in_folder
+                    ),
+                ),
             )
             for input_path in args.INPUT
         }
