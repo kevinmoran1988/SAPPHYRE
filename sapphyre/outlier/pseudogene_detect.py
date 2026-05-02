@@ -370,7 +370,7 @@ def _disablement_flags(r: PseudoResult) -> str:
         flags.append(f"intron_violations:{r.intron_violations}")
     if r.current_label == "Fragment":
         flags.append("fragment")
-    return ";".join(flags) if flags else "none"
+    return ";".join(flags)
 
 
 # ---------------------------------------------------------------------------
