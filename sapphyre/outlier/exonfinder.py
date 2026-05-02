@@ -2179,6 +2179,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     #                     hit_start, hit_end, covered_blosum)
     cassette_pairs_audit: List[Tuple] = []
 
+    # CSV-emission consumption set; drives emission-orphan detection.
+    cassette_emitted_keys: Set[Tuple[str, str]] = set()
+
     # Payload threading: process_gene defers the split pass + FASTA/NT
     # write to us.  Collect payloads keyed by gene so run_final_split
     # can be invoked per gene after the rename + cassette_groups are
@@ -2657,111 +2660,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     log_dir = path.join(str(orthoset_root), "logs")
     makedirs(log_dir, exist_ok=True)
 
-    # === Cassette survival audit ===
-    # For each surviving candidate that was flagged as a cassette member
-    # during dedup, verify its claimed partner also survived (i.e. the
-    # partner's tmp tag ended up in all_renames).  A claimed cassette
-    # pair where only one member survives is a signal the cassette
-    # branding is spurious -- it was really a dedup conflict dressed up
-    # as biology.  The final tag stays the same (we don't change
-    # behavior here), but the audit log makes the problem visible.
-    if cassette_pairs_audit and _debug_level >= 2:
-        # Flip all_renames so we can look up final tag by tmp tag.
-        tmp_to_final: Dict[str, Dict[str, str]] = {
-            gk: {tmp: final for tmp, final in rmap.items()}
-            for gk, rmap in all_renames.items()
-        }
-        # Index audit entries by (gene_key, final_tag) so that a PAIRED
-        # entry can cite the partner's own length/scores rather than
-        # forcing the reader to find the partner's separate audit line.
-        audit_by_final: Dict[Tuple[str, str], Tuple] = {
-            (e[0], e[1]): e for e in cassette_pairs_audit
-        }
-        audit_lines: List[str] = []
-        orphan_count = 0
-        paired_count = 0
-        for entry in cassette_pairs_audit:
-            (gene_key, final_tag, kind, cassette_type, partner_tmp,
-             cluster, scaffold, strand, hit_start, hit_end,
-             gap_residues, full_blosum, covered_blosum) = entry
-            if not partner_tmp:
-                audit_lines.append(
-                    f"CASSETTE_AUDIT_ORPHAN {final_tag} ({kind}, type={cassette_type}): "
-                    f"no partner tmp tag recorded; dedup metadata missing. "
-                    f"gene={gene_key} cluster={cluster} "
-                    f"region={scaffold}:{hit_start}-{hit_end}({strand}) "
-                    f"len={gap_residues} full_blosum={full_blosum:.1f}% "
-                    f"covered_blosum={covered_blosum:.1f}%"
-                )
-                orphan_count += 1
-                continue
-            partner_final = tmp_to_final.get(gene_key, {}).get(partner_tmp)
-            if partner_final is None:
-                audit_lines.append(
-                    f"CASSETTE_AUDIT_ORPHAN {final_tag} ({kind}, type={cassette_type}): "
-                    f"partner tmp={partner_tmp} did NOT survive to final output; "
-                    f"cassette branding likely spurious (failed dedup re-branded as cassette). "
-                    f"gene={gene_key} cluster={cluster} "
-                    f"region={scaffold}:{hit_start}-{hit_end}({strand}) "
-                    f"len={gap_residues} full_blosum={full_blosum:.1f}% "
-                    f"covered_blosum={covered_blosum:.1f}%"
-                )
-                orphan_count += 1
-            else:
-                # Pull the partner's audit entry so we can report both
-                # sides' metrics on the PAIRED line.  The partner is
-                # guaranteed present in audit_by_final because it
-                # survived (final tag exists) AND was cassette-flagged
-                # (else it wouldn't have been appended to
-                # cassette_pairs_audit either).
-                partner_entry = audit_by_final.get((gene_key, partner_final))
-                if partner_entry is None:
-                    # Partner has a final tag but was never cassette-
-                    # flagged on its own iteration, meaning the
-                    # bidirectional propagation in the _check_cassette
-                    # caller didn't fire.  That's a real bug.
-                    raise RuntimeError(
-                        f"cassette partner {partner_final} of {final_tag} "
-                        f"survived but has no audit entry; bidirectional "
-                        f"cassette metadata propagation broken"
-                    )
-                (_, _, _, _, _, _, p_scaf, p_strand, p_hit_start,
-                 p_hit_end, p_len, p_full, p_covered) = partner_entry
-                audit_lines.append(
-                    f"CASSETTE_AUDIT_PAIRED {final_tag} <-> {partner_final} "
-                    f"({kind}, type={cassette_type}, cluster={cluster}): both survived. "
-                    f"{final_tag}: region={scaffold}:{hit_start}-{hit_end}({strand}) "
-                    f"len={gap_residues} full_blosum={full_blosum:.1f}% "
-                    f"covered_blosum={covered_blosum:.1f}% | "
-                    f"{partner_final}: region={p_scaf}:{p_hit_start}-{p_hit_end}({p_strand}) "
-                    f"len={p_len} full_blosum={p_full:.1f}% "
-                    f"covered_blosum={p_covered:.1f}%"
-                )
-                paired_count += 1
-
-        with open(path.join(log_dir, "exonfinder_cassette_audit.log"), "w") as f:
-            f.write("# Cassette survival audit\n")
-            f.write(
-                f"# {paired_count} cassette-flagged members had a surviving partner "
-                f"(genuine pairs)\n"
-            )
-            f.write(
-                f"# {orphan_count} cassette-flagged members had NO surviving partner "
-                f"(spurious cassette branding)\n"
-            )
-            f.write(
-                "# An ORPHAN entry means _check_cassette accepted the pair but "
-                "the partner\n"
-                "# was dropped by a later filter, so the cassette decision was "
-                "effectively\n"
-                "# a dedup rejection that got re-labeled.  These entries\n"
-                "# indicate the cassette gates (size ratio, col overlap, "
-                "genomic distance)\n"
-                "# are too permissive for the real geometry of the siblings "
-                "being compared.\n\n"
-            )
-            f.write("\n".join(audit_lines))
-            f.write("\n")
+    # Cassette audit log is written below, after CSV emission.
 
     if _debug_level:
         with open(path.join(log_dir, "internal_search.log"), "w") as f:
@@ -3321,12 +3220,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 # has empty insertions/m_ins here, but still needs the
                 # cassette-emission block below to run. Gate the early-skip
                 # on cassette presence so those rows aren't dropped.
-                gene_stripped_probe = gene_file.removesuffix(".gz")
-                base_c_key_probe = c_key.rsplit("_", 1)[0] if "_" in c_key else c_key
-                has_cassette = (
-                    (gene_stripped_probe + ".aa.fa", base_c_key_probe) in cassette_groups
-                    or (gene_stripped_probe, base_c_key_probe) in cassette_groups
-                )
+                has_cassette = (gene_file, c_key) in cassette_groups
 
                 if not insertions and not m_ins and not has_cassette:
                     # Still need to filter culled nodes for realigned genes
@@ -3373,44 +3267,38 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 fields[2] = str(len(node_tokens))
                 _emit_row(fields, fp)
 
-                # One new isoform row per cassette alternative, base-only.
-                gene_stripped = gene_file.removesuffix(".gz")
+                # Emit one alt iso row per cassette sibling. Lookup uses
+                # full c_key; alt rows are named base_c_key + "_<idx>".
                 base_c_key = c_key.rsplit("_", 1)[0] if "_" in c_key else c_key
-                if "_" not in c_key:
-                    group_key = (gene_stripped + ".aa.fa", base_c_key)
-                    cg = cassette_groups.get(group_key)
-                    rep_tag = cassette_rep_tags.get(group_key)
-                    if not cg:
-                        group_key = (gene_stripped, base_c_key)
-                        cg = cassette_groups.get(group_key)
-                        rep_tag = cassette_rep_tags.get(group_key)
+                group_key = (gene_file, c_key)
+                cg = cassette_groups.get(group_key)
+                rep_tag = cassette_rep_tags.get(group_key)
 
-                    if cg and rep_tag is not None and rep_tag in node_tokens:
-                        counter_key = (gene_file, base_c_key)
-                        cassette_type = cg[0][1]
-                        for entry in cg:
-                            alt_tag = entry[0]
-                            alt_tokens = [alt_tag if t == rep_tag else t
-                                          for t in node_tokens]
-                            idx = mxe_iso_counters.get(counter_key, 1)
-                            mxe_iso_counters[counter_key] = idx + 1
-                            out_fields = list(fields)
-                            out_fields[1] = f"{base_c_key}_{idx}"
-                            out_fields[6] = "; ".join(alt_tokens)
-                            out_fields[2] = str(len(alt_tokens))
-                            while len(out_fields) < 9:
-                                out_fields.append("")
-                            out_fields[8] = cassette_type
-                            _emit_row(out_fields, fp)
+                if cg and rep_tag is not None and rep_tag in node_tokens:
+                    counter_key = (gene_file, base_c_key)
+                    cassette_type = cg[0][1]
+                    for entry in cg:
+                        alt_tag = entry[0]
+                        alt_tokens = [alt_tag if t == rep_tag else t
+                                      for t in node_tokens]
+                        idx = mxe_iso_counters.get(counter_key, 1)
+                        mxe_iso_counters[counter_key] = idx + 1
+                        out_fields = list(fields)
+                        out_fields[1] = f"{base_c_key}_{idx}"
+                        out_fields[6] = "; ".join(alt_tokens)
+                        out_fields[2] = str(len(alt_tokens))
+                        while len(out_fields) < 9:
+                            out_fields.append("")
+                        out_fields[8] = cassette_type
+                        _emit_row(out_fields, fp)
+                    cassette_emitted_keys.add(group_key)
 
                 # MXE scan replacement rows: each GAP gets exactly one
                 # isoform row where it replaces the base cluster's
                 # slot_node.  Only process from the base row (no "_"
                 # in c_key) to avoid duplicating across isoform rows.
                 if "_" not in c_key:
-                    gene_mxe = mxe_replacements.get(gene_stripped + ".aa.fa", [])
-                    if not gene_mxe:
-                        gene_mxe = mxe_replacements.get(gene_stripped, [])
+                    gene_mxe = mxe_replacements.get(gene_file, [])
                     if gene_mxe:
                         counter_key = (gene_file, base_c_key)
                         for repl_tag, slot_node, _repl_cluster in gene_mxe:
@@ -3431,6 +3319,139 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     t_csv_end = time()
     print(f"  CSV update: {t_csv_end - t_csv_start:.2f}s")
+
+    # Cassette groups that survived but had no CSV alts emitted.
+    emission_orphan_entries: List[Tuple[str, str, Optional[str], List[str]]] = []
+    for group_key, members in cassette_groups.items():
+        if not members:
+            continue
+        if group_key in cassette_emitted_keys:
+            continue
+        rep = cassette_rep_tags.get(group_key)
+        emission_orphan_entries.append(
+            (group_key[0], group_key[1], rep, [e[0] for e in members])
+        )
+
+    # === Cassette survival audit ===
+    # For each surviving candidate that was flagged as a cassette member
+    # during dedup, verify its claimed partner also survived (i.e. the
+    # partner's tmp tag ended up in all_renames).  A claimed cassette
+    # pair where only one member survives is a signal the cassette
+    # branding is spurious -- it was really a dedup conflict dressed up
+    # as biology.  The final tag stays the same (we don't change
+    # behavior here), but the audit log makes the problem visible.
+    # Emission orphans are appended in their own section.
+    if (cassette_pairs_audit or emission_orphan_entries) and _debug_level >= 2:
+        # Flip all_renames so we can look up final tag by tmp tag.
+        tmp_to_final: Dict[str, Dict[str, str]] = {
+            gk: {tmp: final for tmp, final in rmap.items()}
+            for gk, rmap in all_renames.items()
+        }
+        # Index audit entries by (gene_key, final_tag) so that a PAIRED
+        # entry can cite the partner's own length/scores rather than
+        # forcing the reader to find the partner's separate audit line.
+        audit_by_final: Dict[Tuple[str, str], Tuple] = {
+            (e[0], e[1]): e for e in cassette_pairs_audit
+        }
+        audit_lines: List[str] = []
+        orphan_count = 0
+        paired_count = 0
+        for entry in cassette_pairs_audit:
+            (gene_key, final_tag, kind, cassette_type, partner_tmp,
+             cluster, scaffold, strand, hit_start, hit_end,
+             gap_residues, full_blosum, covered_blosum) = entry
+            if not partner_tmp:
+                audit_lines.append(
+                    f"CASSETTE_AUDIT_ORPHAN {final_tag} ({kind}, type={cassette_type}): "
+                    f"no partner tmp tag recorded; dedup metadata missing. "
+                    f"gene={gene_key} cluster={cluster} "
+                    f"region={scaffold}:{hit_start}-{hit_end}({strand}) "
+                    f"len={gap_residues} full_blosum={full_blosum:.1f}% "
+                    f"covered_blosum={covered_blosum:.1f}%"
+                )
+                orphan_count += 1
+                continue
+            partner_final = tmp_to_final.get(gene_key, {}).get(partner_tmp)
+            if partner_final is None:
+                audit_lines.append(
+                    f"CASSETTE_AUDIT_ORPHAN {final_tag} ({kind}, type={cassette_type}): "
+                    f"partner tmp={partner_tmp} did NOT survive to final output; "
+                    f"cassette branding likely spurious (failed dedup re-branded as cassette). "
+                    f"gene={gene_key} cluster={cluster} "
+                    f"region={scaffold}:{hit_start}-{hit_end}({strand}) "
+                    f"len={gap_residues} full_blosum={full_blosum:.1f}% "
+                    f"covered_blosum={covered_blosum:.1f}%"
+                )
+                orphan_count += 1
+            else:
+                # Pull the partner's audit entry so we can report both
+                # sides' metrics on the PAIRED line.  The partner is
+                # guaranteed present in audit_by_final because it
+                # survived (final tag exists) AND was cassette-flagged
+                # (else it wouldn't have been appended to
+                # cassette_pairs_audit either).
+                partner_entry = audit_by_final.get((gene_key, partner_final))
+                if partner_entry is None:
+                    # Partner has a final tag but was never cassette-
+                    # flagged on its own iteration, meaning the
+                    # bidirectional propagation in the _check_cassette
+                    # caller didn't fire.  That's a real bug.
+                    raise RuntimeError(
+                        f"cassette partner {partner_final} of {final_tag} "
+                        f"survived but has no audit entry; bidirectional "
+                        f"cassette metadata propagation broken"
+                    )
+                (_, _, _, _, _, _, p_scaf, p_strand, p_hit_start,
+                 p_hit_end, p_len, p_full, p_covered) = partner_entry
+                audit_lines.append(
+                    f"CASSETTE_AUDIT_PAIRED {final_tag} <-> {partner_final} "
+                    f"({kind}, type={cassette_type}, cluster={cluster}): both survived. "
+                    f"{final_tag}: region={scaffold}:{hit_start}-{hit_end}({strand}) "
+                    f"len={gap_residues} full_blosum={full_blosum:.1f}% "
+                    f"covered_blosum={covered_blosum:.1f}% | "
+                    f"{partner_final}: region={p_scaf}:{p_hit_start}-{p_hit_end}({p_strand}) "
+                    f"len={p_len} full_blosum={p_full:.1f}% "
+                    f"covered_blosum={p_covered:.1f}%"
+                )
+                paired_count += 1
+
+        with open(path.join(log_dir, "exonfinder_cassette_audit.log"), "w") as f:
+            f.write("# Cassette survival audit\n")
+            f.write(
+                f"# {paired_count} cassette-flagged members had a surviving partner "
+                f"(genuine pairs)\n"
+            )
+            f.write(
+                f"# {orphan_count} cassette-flagged members had NO surviving partner "
+                f"(spurious cassette branding)\n"
+            )
+            f.write(
+                f"# {len(emission_orphan_entries)} cassette groups had no CSV "
+                f"alternatives emitted (emission orphans)\n"
+            )
+            f.write(
+                "# A CASSETTE_AUDIT_ORPHAN entry means _check_cassette accepted the pair but "
+                "the partner\n"
+                "# was dropped by a later filter, so the cassette decision was "
+                "effectively\n"
+                "# a dedup rejection that got re-labeled.  These entries\n"
+                "# indicate the cassette gates (size ratio, col overlap, "
+                "genomic distance)\n"
+                "# are too permissive for the real geometry of the siblings "
+                "being compared.\n"
+                "# CASSETTE_EMISSION_ORPHAN: cassette group survived but its "
+                "alts were never emitted to CSV.\n\n"
+            )
+            if audit_lines:
+                f.write("\n".join(audit_lines))
+                f.write("\n")
+            if emission_orphan_entries:
+                f.write("\n")
+                for gene, cluster, rep, alts in emission_orphan_entries:
+                    f.write(
+                        f"CASSETTE_EMISSION_ORPHAN gene={gene} cluster={cluster} "
+                        f"rep={rep} orphaned_alternatives=[{','.join(alts)}]\n"
+                    )
 
     # Write output GFF
     t_gff_start = time()
