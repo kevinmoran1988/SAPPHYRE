@@ -46,7 +46,13 @@ def get_args(arg_function):
 def _scan_iteration_root(orthoset_root, orthoset):
     """Scan iteration archives inside a per-orthoset folder.
 
-    Iterations now live at <taxa>/<orthoset>/iteration<N>/iterate/<orthoset>.
+    Iterations live at <taxa>/<orthoset>/iteration<N>/.  The base
+    iteration<1>/ produced by the very first pipeline run does not have
+    an ``iterate/<orthoset>`` child yet, but it is still iteration 1 and
+    must count toward ``--iterate`` totals -- otherwise ``--iterate 2``
+    on a fresh-run base would do two more cycles and end at iteration 3.
+    Count any well-formed iteration<N>/ folder; downstream stages will
+    skip ones that don't have iterate output when they need it.
 
     Args:
     ----
@@ -60,12 +66,14 @@ def _scan_iteration_root(orthoset_root, orthoset):
         return 0
     current = 0
     for folder in os.listdir(orthoset_root):
-        if folder.startswith("iteration"):
-            suffix = folder[len("iteration"):]
-            if suffix.isdigit() and os.path.exists(
-                os.path.join(orthoset_root, folder, "iterate", orthoset)
-            ):
-                current = max(current, int(suffix))
+        if not folder.startswith("iteration"):
+            continue
+        suffix = folder[len("iteration"):]
+        if not suffix.isdigit():
+            continue
+        if not os.path.isdir(os.path.join(orthoset_root, folder)):
+            continue
+        current = max(current, int(suffix))
     return current
 
 
