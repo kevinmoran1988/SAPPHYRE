@@ -986,6 +986,11 @@ def merge_args(
             default=second_run_default,
             help="Enable second run logic.",
         )
+    else:
+        # Subcommands like `reconcile` skip the CLI flag but still need
+        # `args.second_run` populated so merge.main and the Merge wrapper
+        # can branch on it without an AttributeError.
+        par.set_defaults(second_run=second_run_default)
     par.add_argument(
         "-io",
         "--ignore_overlap_chunks",
