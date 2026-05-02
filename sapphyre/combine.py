@@ -178,6 +178,7 @@ def main(args):
 
     all_aa_paths = []
     all_nt_paths = []
+    cluster_csv_entries = []  # (taxa_name, csv_path) for genome-mode taxa
 
     # Single iteration shared across all INPUTs.  None means "auto-pick the
     # highest iteration found inside each genome's folder".
@@ -216,6 +217,11 @@ def main(args):
             else:
                 aa_path = Path(taxa_root, "merge", "aa")
                 nt_path = Path(taxa_root, "merge", "nt")
+                # Genome mode: collect per-taxa cluster CSV for combined output.
+                iter_num = taxa_root.name.removeprefix("iteration")
+                csv_path = Path(taxa_root, "merge", f"{orthoset}_cluster_iter{iter_num}.csv")
+                if csv_path.exists():
+                    cluster_csv_entries.append((taxa.name, csv_path))
             if not aa_path.exists() or not nt_path.exists():
                 printv(
                     f"WARNING: Either {aa_path} or {nt_path} doesn't exist. Skipping.",
@@ -321,6 +327,28 @@ def main(args):
         else:
             with Pool(args.processes) as pool:
                 pool.starmap(write_gene, nt_arguments)
+
+    # Combined cluster CSV (genome mode only). One header at top, taxa column prepended.
+    if cluster_csv_entries:
+        combined_csv_path = Path(args.output_directory, f"{orthoset}_combined_cluster.csv")
+        header_written = False
+        with open(combined_csv_path, "w") as out_fp:
+            for taxa_name, csv_path in cluster_csv_entries:
+                with open(csv_path) as in_fp:
+                    header = in_fp.readline().rstrip("\n")
+                    if not header_written:
+                        out_fp.write(f"taxa,{header}\n")
+                        header_written = True
+                    for line in in_fp:
+                        line = line.rstrip("\n")
+                        if not line.strip():
+                            continue
+                        out_fp.write(f"{taxa_name},{line}\n")
+        printv(
+            f"Wrote combined cluster CSV: {combined_csv_path}",
+            args.verbose,
+            0,
+        )
 
     printv(
         f"Finished took {main_keeper.differential():.2f}s overall.",
