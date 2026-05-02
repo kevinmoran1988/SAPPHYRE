@@ -86,6 +86,28 @@ def get_merge_header(hit):
     return "&&".join(map(str, nodes))
 
 
+def _csv_format_field(v) -> str:
+    """Format a single CSV field, quoting only when necessary.
+
+    Matches csv.writer defaults: None becomes empty string, commas/quotes/
+    newlines trigger double-quote wrapping with internal quotes doubled.
+    Faster than csv.writer for million-row dumps because it skips the
+    dialect state machine.
+    """
+    if v is None:
+        return ""
+    s = v if isinstance(v, str) else str(v)
+    # Fast path: clean string, no escaping needed.
+    if "," not in s and '"' not in s and "\n" not in s and "\r" not in s:
+        return s
+    return '"' + s.replace('"', '""') + '"'
+
+
+def _csv_format_row(values) -> str:
+    """Build a single CSV row string (no trailing newline)."""
+    return ",".join(_csv_format_field(v) for v in values)
+
+
 def dump_hits_tsv(hits, out_fp):
     """Write a compact CSV dump of hits for debugging.
 
@@ -96,43 +118,28 @@ def dump_hits_tsv(hits, out_fp):
     Returns:
         None
     """
+    header = "node,gene,frame,score,evalue,parent,strand,chomp_start,chomp_end,qstart,qend,query"
+    rows = [header]
+    for h in hits:
+        if h is None:
+            continue
+        rows.append(_csv_format_row((
+            h.node,
+            h.gene,
+            h.frame,
+            h.score,
+            h.evalue,
+            h.parent,
+            h.strand,
+            h.chomp_start,
+            h.chomp_end,
+            getattr(h, "qstart", None),
+            getattr(h, "qend", None),
+            getattr(h, "query", None),
+        )))
     with open(out_fp, "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(
-            [
-                "node",
-                "gene",
-                "frame",
-                "score",
-                "evalue",
-                "parent",
-                "strand",
-                "chomp_start",
-                "chomp_end",
-                "qstart",
-                "qend",
-                "query",
-            ]
-        )
-        for h in hits:
-            if h is None:
-                continue
-            w.writerow(
-                [
-                    h.node,
-                    h.gene,
-                    h.frame,
-                    h.score,
-                    h.evalue,
-                    h.parent,
-                    h.strand,
-                    h.chomp_start,
-                    h.chomp_end,
-                    getattr(h, "qstart", None),
-                    getattr(h, "qend", None),
-                    getattr(h, "query", None),
-                ]
-            )
+        f.write("\r\n".join(rows))
+        f.write("\r\n")
 
 
 def dump_recluster_tsv(
@@ -151,66 +158,49 @@ def dump_recluster_tsv(
         None
     """
     cluster_meta_by_id = cluster_meta_by_id or {}
+    header = (
+        "node,raw_node,parent,strand,frame,chomp_start,chomp_end,"
+        "qstart,qend,hmm_start,hmm_end,score,evalue,query,gene,"
+        "normalized_gene,cluster_id,cluster_uid,cluster_winning_norm,"
+        "cluster_winning_gene"
+    )
+    sorted_hits = sorted(
+        (h for h in hits if h is not None),
+        key=lambda h: (
+            str(h.parent),
+            h.chomp_start if h.chomp_start is not None else float("inf"),
+            node_sort_key(h.node),
+        ),
+    )
+    rows = [header]
+    _empty_meta: dict = {}
+    for h in sorted_hits:
+        meta = cluster_meta_by_id.get(id(h), _empty_meta)
+        rows.append(_csv_format_row((
+            h.node,
+            getattr(h, "raw_node", None),
+            h.parent,
+            h.strand,
+            h.frame,
+            h.chomp_start,
+            h.chomp_end,
+            getattr(h, "qstart", None),
+            getattr(h, "qend", None),
+            getattr(h, "hmm_start", None),
+            getattr(h, "hmm_end", None),
+            h.score,
+            h.evalue,
+            getattr(h, "query", None),
+            h.gene,
+            normalize_gene_name(h.gene),
+            meta.get("cluster_id"),
+            meta.get("cluster_uid"),
+            meta.get("winning_norm"),
+            meta.get("winning_gene"),
+        )))
     with open(out_fp, "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(
-            [
-                "node",
-                "raw_node",
-                "parent",
-                "strand",
-                "frame",
-                "chomp_start",
-                "chomp_end",
-                "qstart",
-                "qend",
-                "hmm_start",
-                "hmm_end",
-                "score",
-                "evalue",
-                "query",
-                "gene",
-                "normalized_gene",
-                "cluster_id",
-                "cluster_uid",
-                "cluster_winning_norm",
-                "cluster_winning_gene",
-            ]
-        )
-        sorted_hits = sorted(
-            (h for h in hits if h is not None),
-            key=lambda h: (
-                str(h.parent),
-                h.chomp_start if h.chomp_start is not None else float("inf"),
-                node_sort_key(h.node),
-            ),
-        )
-        for h in sorted_hits:
-            meta = cluster_meta_by_id.get(id(h), {})
-            w.writerow(
-                [
-                    h.node,
-                    getattr(h, "raw_node", None),
-                    h.parent,
-                    h.strand,
-                    h.frame,
-                    h.chomp_start,
-                    h.chomp_end,
-                    getattr(h, "qstart", None),
-                    getattr(h, "qend", None),
-                    getattr(h, "hmm_start", None),
-                    getattr(h, "hmm_end", None),
-                    h.score,
-                    h.evalue,
-                    getattr(h, "query", None),
-                    h.gene,
-                    normalize_gene_name(h.gene),
-                    meta.get("cluster_id"),
-                    meta.get("cluster_uid"),
-                    meta.get("winning_norm"),
-                    meta.get("winning_gene"),
-                ]
-            )
+        f.write("\r\n".join(rows))
+        f.write("\r\n")
 
 
 def get_hmmresults(
@@ -304,82 +294,134 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap=1) -> tuple[list[Hit], list[s
             for strand in sorted(strands.keys(), key=lambda v: str(v)):
                 indices = strands[strand]
 
-                for i, j in combinations(indices, 2):
+                # Position of each index in the sorted list. Pairs are
+                # processed in (pos_i, pos_j) order with pos_i < pos_j to
+                # preserve combinations(indices, 2) ordering semantics.
+                position_of = {idx: pos for pos, idx in enumerate(indices)}
+
+                # Bucket indices by raw_node so each i only looks at
+                # candidates whose raw_node is within +/-1 of any of A's
+                # [raw_node]+raw_children (the merge gate requires this).
+                by_raw_node: dict[int, list[int]] = defaultdict(list)
+                for idx in indices:
+                    h = hits[idx]
+                    if h is None:
+                        continue
+                    by_raw_node[h.raw_node].append(idx)
+
+                for pos_i, i in enumerate(indices):
                     hit_a = hits[i]
-                    hit_b = hits[j]
-                    if hit_a is None or hit_b is None:
+                    if hit_a is None:
                         continue
 
-                    if (
-                        get_overlap(
-                            hit_a.chomp_start,
-                            hit_a.chomp_end,
-                            hit_b.chomp_start,
-                            hit_b.chomp_end,
-                            minimum_bp_overlap,
-                        )
-                        is None
-                    ):
-                        continue
+                    # Pull candidates from buckets adjacent to any of A's
+                    # raw nodes; enforce pos_j > pos_i and process in
+                    # ascending pos_j order to match combinations() output.
+                    a_raw_nodes = [hit_a.raw_node] + hit_a.raw_children
+                    cand_set: set[int] = set()
+                    for a_rn in a_raw_nodes:
+                        for delta in (-1, 0, 1):
+                            bucket = by_raw_node.get(a_rn + delta)
+                            if bucket:
+                                cand_set.update(bucket)
+                    cand_set.discard(i)
 
-                    if not any(
-                        abs(b - a) <= 1
-                        for a, b in product(
-                            [hit_a.raw_node] + hit_a.raw_children,
-                            [hit_b.raw_node] + hit_b.raw_children,
-                        )
-                    ):
-                        continue
-
-                    if abs(hit_a.chomp_start - hit_b.chomp_start) % 3 != 0:
-                        continue  # different frame same seq
-
-                    if hit_a.strand == "-":
-                        gaps_a_start = max(hit_b.chomp_end - hit_a.chomp_end, 0)
-                        gaps_b_start = max(hit_a.chomp_end - hit_b.chomp_end, 0)
-                    else:
-                        gaps_a_start = max(hit_a.chomp_start - hit_b.chomp_start, 0)
-                        gaps_b_start = max(hit_b.chomp_start - hit_a.chomp_start, 0)
-
-                    # Build a simple overlap-aware merge by padding gaps.
-                    a_align_seq = ("-" * gaps_a_start) + hit_a.seq
-                    b_align_seq = "-" * gaps_b_start + hit_b.seq
-
-                    alignment_length = max(len(b_align_seq), len(a_align_seq))
-                    a_align_seq += "-" * (alignment_length - len(a_align_seq))
-                    b_align_seq += "-" * (alignment_length - len(b_align_seq))
-
-                    merged_seq = "".join(
-                        [
-                            a_align_seq[i] if a_align_seq[i] != "-" else b_align_seq[i]
-                            for i in range(len(a_align_seq))
-                        ]
+                    candidates = sorted(
+                        (j for j in cand_set if position_of.get(j, -1) > pos_i),
+                        key=lambda j: position_of[j],
                     )
 
-                    # Keep the better (lower non-zero) evalue and its query.
-                    if hit_a.evalue == 0 or (
-                        hit_b.evalue != 0 and hit_b.evalue < hit_a.evalue
-                    ):
-                        hit_a.evalue = hit_b.evalue
-                        hit_a.query = hit_b.query
-                    hit_a.score = max(hit_a.score, hit_b.score)
+                    for j in candidates:
+                        hit_b = hits[j]
+                        if hit_b is None:
+                            continue
+                        if hit_a is None:
+                            break
 
-                    hit_a.children.append(hit_b.node)
-                    hit_a.raw_children.append(hit_b.raw_node)
+                        if (
+                            get_overlap(
+                                hit_a.chomp_start,
+                                hit_a.chomp_end,
+                                hit_b.chomp_start,
+                                hit_b.chomp_end,
+                                minimum_bp_overlap,
+                            )
+                            is None
+                        ):
+                            continue
 
-                    hit_a.children.extend(hit_b.children)
-                    hit_a.raw_children.extend(hit_b.raw_children)
+                        # Re-verify adjacency against current raw_children
+                        # (A may have grown since the bucket pre-filter).
+                        if not any(
+                            abs(b - a) <= 1
+                            for a, b in product(
+                                [hit_a.raw_node] + hit_a.raw_children,
+                                [hit_b.raw_node] + hit_b.raw_children,
+                            )
+                        ):
+                            continue
 
-                    hit_a.seq = merged_seq
+                        if abs(hit_a.chomp_start - hit_b.chomp_start) % 3 != 0:
+                            continue  # different frame same seq
 
-                    # Update coords to span the merged region.
-                    hit_a.chomp_start = min(hit_a.chomp_start, hit_b.chomp_start)
-                    hit_a.chomp_end = max(hit_a.chomp_end, hit_b.chomp_end)
+                        if hit_a.strand == "-":
+                            gaps_a_start = max(hit_b.chomp_end - hit_a.chomp_end, 0)
+                            gaps_b_start = max(hit_a.chomp_end - hit_b.chomp_end, 0)
+                        else:
+                            gaps_a_start = max(hit_a.chomp_start - hit_b.chomp_start, 0)
+                            gaps_b_start = max(hit_b.chomp_start - hit_a.chomp_start, 0)
 
-                    hits[j] = None
-                    merge_occured = True
-                    indices.remove(j)
-                groups_sorted[parent][strand] = indices
+                        # Slice-based merge equivalent to "take A unless
+                        # gap, else B" per char. Relies on hit_a.seq
+                        # containing no '-' (true for raw chomp seqs).
+                        a_len = len(hit_a.seq)
+                        b_len = len(hit_b.seq)
+                        alignment_length = max(gaps_a_start + a_len, gaps_b_start + b_len)
+                        b_align_seq = "-" * gaps_b_start + hit_b.seq
+                        if len(b_align_seq) < alignment_length:
+                            b_align_seq += "-" * (alignment_length - len(b_align_seq))
+                        a_end_in_align = gaps_a_start + a_len
+                        merged_seq = (
+                            b_align_seq[:gaps_a_start]
+                            + hit_a.seq
+                            + b_align_seq[a_end_in_align:]
+                        )
+
+                        # Keep the better (lower non-zero) evalue and its query.
+                        if hit_a.evalue == 0 or (
+                            hit_b.evalue != 0 and hit_b.evalue < hit_a.evalue
+                        ):
+                            hit_a.evalue = hit_b.evalue
+                            hit_a.query = hit_b.query
+                        hit_a.score = max(hit_a.score, hit_b.score)
+
+                        hit_a.children.append(hit_b.node)
+                        hit_a.raw_children.append(hit_b.raw_node)
+
+                        hit_a.children.extend(hit_b.children)
+                        hit_a.raw_children.extend(hit_b.raw_children)
+
+                        hit_a.seq = merged_seq
+
+                        # Update coords to span the merged region.
+                        hit_a.chomp_start = min(hit_a.chomp_start, hit_b.chomp_start)
+                        hit_a.chomp_end = max(hit_a.chomp_end, hit_b.chomp_end)
+
+                        hits[j] = None
+                        merge_occured = True
+                        # Drop j from its bucket so later i's in this pass
+                        # don't see it as a candidate.
+                        b_bucket = by_raw_node.get(hit_b.raw_node)
+                        if b_bucket is not None:
+                            try:
+                                b_bucket.remove(j)
+                            except ValueError:
+                                pass
+
+                # Drop None'd entries so the next outer pass is cheaper.
+                groups_sorted[parent][strand] = [
+                    idx for idx in indices if hits[idx] is not None
+                ]
 
     hits = [i for i in hits if i is not None]
     log = ["Merges for: " + hits[0].gene] + [
@@ -713,35 +755,23 @@ def filter_multi_overlaps(
     total score without any cross-gene genomic overlaps.  Hits belonging
     to unselected genes are dropped; all hits of selected genes are kept.
 
-    When the number of distinct genes in a group is small (<= the brute-
-    force limit, default 20), the optimal solution is found by exhaustive
-    enumeration.  For larger groups a greedy fallback is used.
+    The conflict graph is built by a sweep-line over hits sorted by
+    chomp_start (active set on a min-heap keyed on chomp_end). The graph
+    is then decomposed into connected components and MWIS is solved per
+    component (exact bitmask enumeration when small enough, greedy
+    fallback otherwise).
 
     Args:
     ----
         hits (list[Hit]): Candidate hits to filter.
         minimum_bp_overlap (int): Minimum overlap for comparison.
         debug_log (list[str] | None): Optional debug log sink.
-        _gene_brute_force_limit (int): Max genes per group for exact
+        _gene_brute_force_limit (int): Max component size for exact
             enumeration; above this threshold a greedy fallback is used.
     Returns:
         list[Hit]: Filtered hits.
     """
-
-    def _overlaps(a, b) -> bool:
-        return get_overlap(
-            a.chomp_start, a.chomp_end,
-            b.chomp_start, b.chomp_end,
-            minimum_bp_overlap,
-        ) is not None
-
-    def _genes_conflict(hits_a: list, hits_b: list) -> bool:
-        """Return True if any hit in *hits_a* overlaps any hit in *hits_b*."""
-        for ha in hits_a:
-            for hb in hits_b:
-                if _overlaps(ha, hb):
-                    return True
-        return False
+    import heapq
 
     # ---- group by parent / strand / base-node ----
     grouped = defaultdict(list)
@@ -771,13 +801,38 @@ def filter_multi_overlaps(
             continue
 
         gene_scores = {g: sum(h.score for h in by_gene[g]) for g in genes}
+        gene_to_idx = {g: i for i, g in enumerate(genes)}
 
-        # Pre-compute pairwise conflict matrix.
+        # Sweep-line conflict detection: sort hits by start, maintain a
+        # min-heap of active hits keyed on chomp_end. For each new hit,
+        # evict expired entries then test only against active hits.
+        # Replaces the O(n_genes^2) cartesian-product gene-pair scan.
+        sorted_hits = sorted(
+            group_hits,
+            key=lambda h: (h.chomp_start, h.chomp_end),
+        )
+
         conflict_pairs: set[tuple[int, int]] = set()
-        for i in range(n_genes):
-            for j in range(i + 1, n_genes):
-                if _genes_conflict(by_gene[genes[i]], by_gene[genes[j]]):
-                    conflict_pairs.add((i, j))
+        active: list[tuple[int, int, object]] = []  # (chomp_end, counter, hit)
+        _heap_counter = 0
+        for hit in sorted_hits:
+            while active and active[0][0] <= hit.chomp_start:
+                heapq.heappop(active)
+            hit_gene_idx = gene_to_idx[hit.gene]
+            for end, _ctr, other in active:
+                if other.gene == hit.gene:
+                    continue
+                if get_overlap(
+                    hit.chomp_start, hit.chomp_end,
+                    other.chomp_start, other.chomp_end,
+                    minimum_bp_overlap,
+                ) is None:
+                    continue
+                other_gene_idx = gene_to_idx[other.gene]
+                lo, hi = (hit_gene_idx, other_gene_idx) if hit_gene_idx < other_gene_idx else (other_gene_idx, hit_gene_idx)
+                conflict_pairs.add((lo, hi))
+            heapq.heappush(active, (hit.chomp_end, _heap_counter, hit))
+            _heap_counter += 1
 
         # No conflicts at all -- keep everything.
         if not conflict_pairs:
@@ -790,41 +845,83 @@ def filter_multi_overlaps(
             adj[i].add(j)
             adj[j].add(i)
 
-        selected_gene_indices: set[int]
+        # Decompose conflict graph into connected components and solve
+        # MWIS per component. Independent components compose additively;
+        # solving each is exponential only in component size.
+        unvisited = set(range(n_genes))
+        components: list[list[int]] = []
+        while unvisited:
+            seed = next(iter(unvisited))
+            unvisited.remove(seed)
+            comp = [seed]
+            stack = [seed]
+            while stack:
+                u = stack.pop()
+                for v in adj[u]:
+                    if v in unvisited:
+                        unvisited.remove(v)
+                        comp.append(v)
+                        stack.append(v)
+            components.append(comp)
 
-        if n_genes <= _gene_brute_force_limit:
-            # --- exact enumeration ---
-            best_score = -1.0
-            best_mask = 0
-            for mask in range(1, 1 << n_genes):
-                subset = [i for i in range(n_genes) if mask & (1 << i)]
-                # Quick feasibility check.
-                feasible = True
-                for idx_pos, gi in enumerate(subset):
-                    for gj in subset[idx_pos + 1 :]:
-                        if gj in adj[gi]:
+        selected_gene_indices: set[int] = set()
+        for comp in components:
+            csize = len(comp)
+            if csize == 1:
+                # No conflicts within this component, take it.
+                selected_gene_indices.add(comp[0])
+                continue
+
+            if csize <= _gene_brute_force_limit:
+                # Local index space: 0..csize-1 maps to comp[i].
+                # Build per-local-index adjacency bitmask for fast
+                # feasibility check inside the mask loop.
+                comp_idx_of = {gi: li for li, gi in enumerate(comp)}
+                comp_adj: list[int] = [0] * csize
+                for li, gi in enumerate(comp):
+                    bm = 0
+                    for nb in adj[gi]:
+                        if nb in comp_idx_of:
+                            bm |= 1 << comp_idx_of[nb]
+                    comp_adj[li] = bm
+                comp_scores = [gene_scores[genes[gi]] for gi in comp]
+
+                best_score = -1.0
+                best_mask = 0
+                for mask in range(1, 1 << csize):
+                    # Feasibility: no two selected indices are adjacent.
+                    feasible = True
+                    m = mask
+                    while m:
+                        lsb = m & -m
+                        li = lsb.bit_length() - 1
+                        if comp_adj[li] & mask:
                             feasible = False
                             break
+                        m ^= lsb
                     if not feasible:
-                        break
-                if not feasible:
-                    continue
-                total = sum(gene_scores[genes[i]] for i in subset)
-                if total > best_score:
-                    best_score = total
-                    best_mask = mask
-            selected_gene_indices = {
-                i for i in range(n_genes) if best_mask & (1 << i)
-            }
-        else:
-            # --- greedy fallback (score-descending, accept if no conflict) ---
-            order = sorted(
-                range(n_genes), key=lambda i: -gene_scores[genes[i]]
-            )
-            selected_gene_indices = set()
-            for i in order:
-                if not (adj[i] & selected_gene_indices):
-                    selected_gene_indices.add(i)
+                        continue
+                    total = 0.0
+                    m = mask
+                    while m:
+                        lsb = m & -m
+                        li = lsb.bit_length() - 1
+                        total += comp_scores[li]
+                        m ^= lsb
+                    if total > best_score:
+                        best_score = total
+                        best_mask = mask
+                for li in range(csize):
+                    if best_mask & (1 << li):
+                        selected_gene_indices.add(comp[li])
+            else:
+                # Greedy fallback within this component only.
+                comp_order = sorted(comp, key=lambda i: -gene_scores[genes[i]])
+                local_selected: set[int] = set()
+                for i in comp_order:
+                    if not (adj[i] & local_selected):
+                        local_selected.add(i)
+                selected_gene_indices.update(local_selected)
 
         selected_genes = {genes[i] for i in selected_gene_indices}
         dropped_genes = set(genes) - selected_genes
@@ -870,6 +967,21 @@ def cluster_correct_hits(
 
     hits = sorted(hits, key=hit_stable_sort_key)
 
+    # Cache primary node id once per hit to avoid repeated string parsing
+    # at multiple call sites in this function.
+    primary_node_cache: dict[int, int] = {
+        id(h): get_primary_node_int(h) for h in hits
+    }
+    _pn = lambda h: primary_node_cache[id(h)]
+
+    # Cache get_raw_nodes results per hit. With heavily-merged hits this
+    # list can be large (>1k entries) and is consulted at multiple call
+    # sites below. Use the same id(hit) keying as primary_node_cache.
+    raw_nodes_cache: dict[int, list[int]] = {
+        id(h): get_raw_nodes(h) for h in hits
+    }
+    _rn = lambda h: raw_nodes_cache[id(h)]
+
     # Map (parent, strand, normalized_gene) -> sorted list of (start, end)
     # intervals so the evalue guard can check whether the winning gene was
     # detected in the same genomic region.
@@ -885,8 +997,8 @@ def cluster_correct_hits(
     hits_by_node = defaultdict(list)
     raw_node_to_hits = defaultdict(list)
     for hit in hits:
-        hits_by_node[get_primary_node_int(hit)].append(hit)
-        for node in get_raw_nodes(hit):
+        hits_by_node[_pn(hit)].append(hit)
+        for node in _rn(hit):
             raw_node_to_hits[node].append(hit)
 
     # Collapse to per-node best hits before clustering.
@@ -910,7 +1022,7 @@ def cluster_correct_hits(
             hit.parent,
             hit.strand,
             hit.chomp_start if hit.strand == "+" else -hit.chomp_start,
-            get_primary_node_int(hit),
+            _pn(hit),
             -hit.score,
             get_hit_evalue(hit),
         )
@@ -968,7 +1080,7 @@ def cluster_correct_hits(
             "reverse" if sign == -1 else "forward",         # current_direction
             hit.parent,                                     # current_parent
             hit.strand,                                     # current_strand
-            {node_id if node_id is not None else get_primary_node_int(hit)},  # cluster_nodes
+            [node_id if node_id is not None else _pn(hit)],  # cluster_nodes (sorted list for bisect)
             *_reset_cluster_hmm(hit_hmm_start, hit_model_key),  # hmm_max_by_model, hmm_max_global
             hit.chomp_start,                                # cluster_genomic_min
             hit.chomp_end,                                  # cluster_genomic_max
@@ -1045,10 +1157,20 @@ def cluster_correct_hits(
             gap = last_cluster_from - hit.chomp_end
         else:
             gap = hit.chomp_start - last_cluster_to
-        node_id = get_primary_node_int(hit)
-        node_distance = (
-            min(abs(node_id - n) for n in cluster_nodes) if cluster_nodes else 0
-        )
+        node_id = _pn(hit)
+        # Bisect-based nearest-neighbor lookup. cluster_nodes is kept
+        # sorted so we only check the two flanking entries instead of
+        # scanning all members (was O(N^2) on long clusters).
+        if cluster_nodes:
+            pos = bisect.bisect_left(cluster_nodes, node_id)
+            cands = []
+            if pos > 0:
+                cands.append(cluster_nodes[pos - 1])
+            if pos < len(cluster_nodes):
+                cands.append(cluster_nodes[pos])
+            node_distance = min(abs(node_id - n) for n in cands)
+        else:
+            node_distance = 0
 
         if (
             overlap is not None
@@ -1059,7 +1181,7 @@ def cluster_correct_hits(
             last_cluster_from = hit.chomp_start
             last_cluster_to = hit.chomp_end
             current_direction = direction
-            cluster_nodes.add(node_id)
+            bisect.insort(cluster_nodes, node_id)
             # Update HMM coordinate bounds for the cluster
             if hit_hmm_start is not None:
                 cluster_hmm_max_by_model[hit_model_key] = max(
@@ -1095,7 +1217,7 @@ def cluster_correct_hits(
         for hit in cluster:
             norm = normalize_gene_name(hit.gene)
             score_by_gene[hit.gene] += hit.score
-            key = (norm, hit.frame, get_primary_node_int(hit))
+            key = (norm, hit.frame, _pn(hit))
             prev = best_by_norm_frame_node.get(key)
             hit_tb = hit_quality_tiebreak_key(hit)
             if prev is None or hit_tb > best_tiebreak_by_key[key]:
@@ -1131,20 +1253,19 @@ def cluster_correct_hits(
 
         if cluster_meta_by_id is not None:
             cluster_uid = f"{cluster_id}|{cluster[0].parent}|{cluster[0].strand}"
+            # Build the meta dict once and alias it across hits and raw
+            # nodes; the dict is read-only after this loop so sharing the
+            # reference is safe.
+            meta_dict = {
+                "cluster_id": cluster_id,
+                "cluster_uid": cluster_uid,
+                "winning_norm": winning_norm,
+                "winning_gene": winning_gene,
+            }
             for hit in cluster:
-                cluster_meta_by_id[id(hit)] = {
-                    "cluster_id": cluster_id,
-                    "cluster_uid": cluster_uid,
-                    "winning_norm": winning_norm,
-                    "winning_gene": winning_gene,
-                }
-                for node in get_raw_nodes(hit):
-                    raw_node_meta[(hit.parent, hit.strand, node)] = {
-                        "cluster_id": cluster_id,
-                        "cluster_uid": cluster_uid,
-                        "winning_norm": winning_norm,
-                        "winning_gene": winning_gene,
-                    }
+                cluster_meta_by_id[id(hit)] = meta_dict
+                for node in _rn(hit):
+                    raw_node_meta[(hit.parent, hit.strand, node)] = meta_dict
 
         if winning_count < 2:
             continue
@@ -1181,19 +1302,27 @@ def cluster_correct_hits(
                         f"cluster_correct_hits: {target_hit.node} {old_gene}->{winning_gene} ({old_query}->{winning_query})"
                     )
 
+        # Apply the winning gene to all hits in the cluster and to any
+        # sibling hits sharing a raw_node. Use an `applied` set so each
+        # target is only visited once per cluster (children fan-out can
+        # reach the same hit through multiple paths).
+        applied: set[int] = set()
         for hit in cluster:
-            apply_winner(hit)
-            for node in get_raw_nodes(hit):
+            if id(hit) not in applied:
+                apply_winner(hit)
+                applied.add(id(hit))
+            for node in _rn(hit):
                 for sibling in raw_node_to_hits.get(node, []):
-                    if sibling is hit:
+                    if id(sibling) in applied:
                         continue
                     apply_winner(sibling)
+                    applied.add(id(sibling))
 
     if cluster_meta_by_id is not None and raw_node_meta:
         for hit in hits:
             if id(hit) in cluster_meta_by_id:
                 continue
-            for node in get_raw_nodes(hit):
+            for node in _rn(hit):
                 meta = raw_node_meta.get((hit.parent, hit.strand, node))
                 if meta:
                     cluster_meta_by_id[id(hit)] = meta
@@ -1823,6 +1952,11 @@ def main(args: Namespace):
                 cluster_meta_by_id=cluster_meta_by_id,
             )
 
+        printv(
+            f"Recluster gene reassignment done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Per-gene merge.",
+            args.verbose,
+        )
+
         gene_to_hits = defaultdict(list)
         for hit in all_hits:
             gene_to_hits[hit.gene].append(hit)
@@ -1851,6 +1985,11 @@ def main(args: Namespace):
         all_hits = []
         for gene in sorted(gene_to_hits.keys()):
             all_hits.extend(gene_to_hits[gene])
+
+        printv(
+            f"Per-gene merge done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Filtering multi-gene overlaps.",
+            args.verbose,
+        )
     # Filter multi-gene overlaps on the same parent/strand/node.
     if args.debug:
         dump_hits_tsv(all_hits, path.join(log_dir, "hits_pre_multi_overlap.csv"))
@@ -1867,6 +2006,11 @@ def main(args: Namespace):
                 fp.write("\n".join(multi_overlap_log))
     if args.debug:
         dump_hits_tsv(all_hits, path.join(log_dir, "hits_post_multi_overlap.csv"))
+
+    printv(
+        f"Multi-gene overlap filter done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Finalizing nodes and headers.",
+        args.verbose,
+    )
 
     before_nodes = {id(hit): hit.node for hit in all_hits}
     make_nodes_globally_unique(all_hits)
