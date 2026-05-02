@@ -1,19 +1,16 @@
 """Genomic hmmsearch in exhaustive mode (full search space)."""
 
-from bisect import bisect_left, insort
+from bisect import bisect_left
 from time import time
 import math
-import uuid
 import subprocess
-from functools import lru_cache
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from os import makedirs, path, remove, system
 from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
 from msgspec import Struct, json
-from sapphyre_tools import bio_revcomp
-from ..utils.parsers import parse_fasta
+from sapphyre_tools import bio_revcomp, translate
 from ..utils.core import printv, get_temp_dir
 from ..utils.common import (
     get_node_to_seq,
@@ -22,75 +19,78 @@ from ..utils.common import (
     run_root,
     sequences_db_path,
     top_dir,
+    trim_to_codon,
 )
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
 
 
-def _write_all_nodes_fasta(out_path, seq_source):
-    """Write all nodes as nucleotide FASTA."""
-    with open(out_path, "wb") as fp:
+def _build_all_nodes_aa(out_path, seq_source, table=1):
+    """Write 6-frame translated AA FASTA for every node, in-process via sapphyre_tools.translate.
+
+    Replaces the previous fastatranslate subprocess pipeline (write nt fasta →
+    fastatranslate → re-parse → rewrite headers) with a single pass that
+    translates each frame in Rust and writes directly to the output file.
+    """
+    with open(out_path, "wb") as out_fp:
         for node, seq in seq_source.items():
             if isinstance(seq, bytes):
                 seq = seq.decode()
-            fp.write(f">{node}\n{seq}\n".encode())
+            for frame in (1, 2, 3):
+                trimmed = trim_to_codon(seq[frame - 1:])
+                if not trimmed:
+                    continue
+                out_fp.write(f">{node}|{frame}\n{translate(trimmed, table)}\n".encode())
+            rc = bio_revcomp(seq)
+            for frame in (1, 2, 3):
+                trimmed = trim_to_codon(rc[frame - 1:])
+                if not trimmed:
+                    continue
+                out_fp.write(f">{node}|-{frame}\n{translate(trimmed, table)}\n".encode())
 
 
-def _build_all_nodes_aa(out_path, seq_source):
-    """Translate all nodes via fastatranslate and write 6-frame AA FASTA."""
-    with NamedTemporaryFile(
-        dir=get_temp_dir(), prefix="hmmsearch_nodes_", suffix=".fa"
-    ) as nt_tmp:
-        _write_all_nodes_fasta(nt_tmp.name, seq_source)
-        nt_tmp.flush()
-        with NamedTemporaryFile(
-            dir=get_temp_dir(), prefix="hmmsearch_nodes_", suffix=".aa"
-        ) as aa_tmp:
-            try:
-                subprocess.run(
-                    ["fastatranslate", nt_tmp.name], stdout=aa_tmp, check=True
-                )
-            except subprocess.CalledProcessError as e:
-                raise RuntimeError(
-                    f"fastatranslate failed with code {e.returncode} for {nt_tmp.name}"
-                ) from e
-            aa_tmp.flush()
-            with open(out_path, "wb") as out_fp:
-                for header, seq in parse_fasta(aa_tmp.name, True):
-                    frame = 1
-                    if "rev" in header:
-                        frame = -frame
-                    try:
-                        node = int(header.split(" ", 1)[0])
-                        frame = int(header[header.find("slate(") + 6]) * frame
-                    except (ValueError, IndexError):
-                        print(f"Warning: Could not parse node/frame from header: {header!r}, skipping entry")
-                        continue
-                    out_fp.write(f">{node}|{frame}\n{seq}\n".encode())
+def _full_frame_seq(raw, frame):
+    """Return the full frame-shifted, codon-padded sequence as a decoded str.
 
-
-def _get_nt_sequence(source_seqs, query):
-    """Return the frame-shifted NT sequence for a query like '123|2'."""
-    node_str, frame_str = query.split("|")
-    node = int(node_str)
-    frame = int(frame_str)
-    seq = source_seqs.get(node)
-    if isinstance(seq, bytes):
-        seq = seq.decode()
-    if seq is None:
-        return None
-
+    Used only on the map_full_sequence path, where the entire query sequence is
+    emitted verbatim.
+    """
+    s = raw.decode() if isinstance(raw, bytes) else raw
     if frame < 0:
-        seq = bio_revcomp(seq)
-        shift_by = abs(frame) - 1
-    else:
-        shift_by = frame - 1
+        s = bio_revcomp(s)
+    shift = abs(frame) - 1 if frame < 0 else frame - 1
+    if shift:
+        s = s[shift:]
+    if len(s) % 3 != 0:
+        s += "N" * (3 - len(s) % 3)
+    return s
 
-    if shift_by:
-        seq = seq[shift_by:]
 
-    return seq
+def _slice_seq(raw, frame, start_nt, end_nt):
+    """Return the frame-shifted NT slice as a decoded str.
+
+    Slices the raw bytes directly so that only the slice is decoded (and only
+    the slice is reverse-complemented for negative frames). Avoids the per-query
+    cost of materialising the full contig that the previous _get_nt_sequence
+    incurred.
+    """
+    if isinstance(raw, str):
+        raw = raw.encode()
+    if frame > 0:
+        shift = frame - 1
+        return raw[shift + start_nt : shift + end_nt].decode()
+    L = len(raw)
+    shift = abs(frame) - 1
+    a = L - shift - end_nt
+    b = L - shift - start_nt
+    if a < 0:
+        a = 0
+    if b > L:
+        b = L
+    if a >= b:
+        return ""
+    return bio_revcomp(raw[a:b].decode())
 
 
 class Cluster(Struct):
@@ -106,11 +106,10 @@ def add_new_result(
     gene,
     query,
     results,
-    nt_sequences,
+    source_seqs,
     parents,
     parents_done,
     passed_ids,
-    passed_ids_sorted,
     output,
     hmm_log,
     hmm_log_template,
@@ -120,91 +119,48 @@ def add_new_result(
 
     If the query matches a known diamond parent hit, the hit's original
     gene/query attribution is preserved. Otherwise the exhaustive fallback
-    assigns the HMM gene name as the query key.
+    assigns the HMM gene name as the query key. uid is left None here and
+    assigned in bulk by the caller once all hits are collected.
     """
-    node, frame = query.split("|")
-    id = int(node)
+    node_str, frame_str = query.split("|")
+    id = int(node_str)
 
-    # -------------------------
-    # Parent hit handling
-    # -------------------------
     if query in parents:
         hit = parents[query]
-        if f"{hit.node}|{hit.frame}" in parents_done:
+        if (hit.node, hit.frame) in parents_done:
             return
         frame = hit.frame
-
-        query_sequence = nt_sequences(query)
-        if query_sequence is None:
+        target_node = hit.node
+        out_gene = hit.gene
+        out_query = hit.query
+    else:
+        # Exhaustive fallback: query not in parents, but hmmsearch returned it.
+        try:
+            frame = int(frame_str)
+        except (ValueError, TypeError):
             return
-        for result in results:
-            start, end, score, hmm_start, hmm_end, evalue = result
-            start *= 3
-            end *= 3
+        target_node = id
+        out_gene = gene
+        out_query = gene
 
-            if map_full_sequence:
-                sequence = query_sequence
-                if len(sequence) % 3 != 0:
-                    sequence += "N" * (3 - len(sequence) % 3)
-                start = 0
-            else:
-                sequence = query_sequence[start:end]
-
-            new_qstart = start
-            if frame < 0:
-                new_qstart -= 3 - abs(frame)
-            else:
-                new_qstart += frame
-
-            if hit.node not in passed_ids:
-                passed_ids.add(hit.node)
-                insort(passed_ids_sorted, hit.node)
-            parents_done.add(f"{hit.node}|{frame}")
-
-            new_hit = HmmHit(
-                node=hit.node,
-                score=score,
-                frame=frame,
-                evalue=evalue,
-                qstart=new_qstart,
-                qend=new_qstart + len(sequence),
-                hmm_start=hmm_start,
-                hmm_end=hmm_end,
-                gene=hit.gene,
-                query=hit.query,
-                uid=uuid.uuid4().hex,
-                seq=sequence,
-            )
-            output.append(new_hit)
-
+    raw = source_seqs.get(target_node)
+    if raw is None:
         return
 
-    # -------------------------
-    # Exhaustive fallback
-    # -------------------------
-    # Query not in parents, but hmmsearch returned it.
-    try:
-        node, frame = query.split("|")
-        id = int(node)
-        frame = int(frame)
-    except (ValueError, TypeError):
-        return
+    full_seq = _full_frame_seq(raw, frame) if map_full_sequence else None
 
-    query_sequence = nt_sequences(query)
-    if query_sequence is None:
-        return
     for result in results:
         start, end, score, hmm_start, hmm_end, evalue = result
         start *= 3
         end *= 3
 
         if map_full_sequence:
-            sequence = query_sequence
-            if len(sequence) % 3 != 0:
-                sequence += "N" * (3 - len(sequence) % 3)
+            sequence = full_seq
             start = 0
         else:
-            sequence = query_sequence[start:end]
+            sequence = _slice_seq(raw, frame, start, end)
+            if not sequence:
+                continue
 
         new_qstart = start
         if frame < 0:
@@ -212,13 +168,11 @@ def add_new_result(
         else:
             new_qstart += frame
 
-        if id not in passed_ids:
-            passed_ids.add(id)
-            insort(passed_ids_sorted, id)
-        parents_done.add(query)
+        passed_ids.add(target_node)
+        parents_done.add((target_node, frame))
 
         new_hit = HmmHit(
-            node=id,
+            node=target_node,
             score=score,
             frame=frame,
             evalue=evalue,
@@ -226,9 +180,9 @@ def add_new_result(
             qend=new_qstart + len(sequence),
             hmm_start=hmm_start,
             hmm_end=hmm_end,
-            gene=gene,
-            query=gene,
-            uid=uuid.uuid4().hex,
+            gene=out_gene,
+            query=out_query,
+            uid=None,
             seq=sequence,
         )
         output.append(new_hit)
@@ -286,10 +240,6 @@ class Hmmsearch:
         printv(f"Processing: {gene}", self.verbose, 2)
         this_hmm_output = path.join(self.hmm_output_folder, f"{gene}.hmmout")
 
-        @lru_cache(maxsize=16384)
-        def nt_sequences(query):
-            return _get_nt_sequence(self.source_seqs, query)
-
         # Register diamond hits as parents so their gene/query attribution
         # is preserved when hmmsearch rediscovers them.
         parents = {}
@@ -304,7 +254,6 @@ class Hmmsearch:
         output = []
         parents_done = set()
         passed_ids = set()
-        passed_ids_sorted = []
         hmm_log = []
         hmm_log_template = "{},{},{},{}"
         queries = None
@@ -367,27 +316,30 @@ class Hmmsearch:
         if queries is None:
             queries = get_results(this_hmm_output)
 
-        for query, results in queries:
+        for query, results in (queries or []):
             add_new_result(
                 self.map_full_sequence,
                 gene,
                 query,
                 results,
-                nt_sequences,
+                self.source_seqs,
                 parents,
                 parents_done,
                 passed_ids,
-                passed_ids_sorted,
                 output,
                 hmm_log,
                 hmm_log_template,
                 self.debug,
             )
 
+        # Build the sorted view once for the rescue-loop bisect, instead of
+        # paying O(N) insort per new node during process_loop.
+        passed_ids_sorted = sorted(passed_ids)
+
         diamond_kicks = []
-        rescued_uids = set()
+        rescued_indices = []
         for hit in diamond_hits:
-            if not query_template.format(hit.node, hit.frame) in parents_done:
+            if (hit.node, hit.frame) not in parents_done:
                 # Rescue diamond hits when nearby HMM hits suggest a valid region.
                 if self.force or (
                     hit.evalue > 0
@@ -421,7 +373,6 @@ class Hmmsearch:
                             new_start = hit.qstart
                             new_end = new_start + len(hit.seq)
 
-                        this_uid = uuid.uuid4().hex
                         new_hit = HmmHit(
                             node=hit.node,
                             score=hit.score,
@@ -433,12 +384,12 @@ class Hmmsearch:
                             hmm_end=None,
                             gene=hit.gene,
                             query=hit.query,
-                            uid=this_uid,
+                            uid=None,
                             seq=hit.seq,
                         )
                         output.append(new_hit)
-                        rescued_uids.add(this_uid)
-                        parents_done.add(query_template.format(hit.node, hit.frame))
+                        rescued_indices.append(len(output) - 1)
+                        parents_done.add((hit.node, hit.frame))
                         if self.debug:
                             hmm_log.append(
                                 hmm_log_template.format(
@@ -459,6 +410,12 @@ class Hmmsearch:
                             f"Kicked. Evalue: {hit.evalue}",
                         )
                     )
+
+        # Bulk-assign uids once per hit. Gene-prefixed counter is unique within
+        # a run as long as gene names are unique (which they are).
+        for i, h in enumerate(output):
+            h.uid = f"{gene}:{i}"
+        rescued_uids = {f"{gene}:{i}" for i in rescued_indices}
 
         return gene, output, hmm_log, diamond_kicks, rescued_uids
 
@@ -523,7 +480,7 @@ def main(args):
     aa_tmp_path = aa_tmp.name
     aa_tmp.close()
     try:
-        _build_all_nodes_aa(aa_tmp_path, seq_source)
+        _build_all_nodes_aa(aa_tmp_path, seq_source, args.table)
 
         hmmsearch_wrapper = Hmmsearch(
             seq_source,
