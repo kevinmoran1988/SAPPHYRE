@@ -757,7 +757,7 @@ def do_folder(input_folder, args):
         with open(csv_log_output, "w") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type,genome,cluster_gff_start,cluster_gff_end\n"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,genome,cluster_gff_start,cluster_gff_end,pseudogenic,isoform_type\n"
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
@@ -775,7 +775,8 @@ def do_folder(input_folder, args):
                 cluster_name = f"{gene}_clus_{cluster_index}"
 
                 isoform_type = as_fields[8].strip() if len(as_fields) > 8 else ""
-                base_line = ",".join(as_fields[:8])
+                pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
+                base_line = ",".join(as_fields[:7])
 
                 all_clustered_nodes.update(nodes)
 
@@ -787,12 +788,11 @@ def do_folder(input_folder, args):
                         this_parent = this_parent or gff_parent
                         lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                         highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
-                    csv_fp.write(f"{base_line},{isoform_type},{this_parent},{lowest_start},{highest_end}\n")
+                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type}\n")
                     continue
 
                 lowest_start = highest_end = None
                 this_parent = None
-                pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
                 feature_type = "pseudogene" if pseudo_tag == "Pseudogenic" else "gene"
 
                 disable_flags = cluster_disablement_flags.get(cluster_name, "")
@@ -808,7 +808,7 @@ def do_folder(input_folder, args):
                     lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                     highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
 
-                csv_fp.write(f"{base_line},{isoform_type},{this_parent},{lowest_start},{highest_end}\n")
+                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type}\n")
 
     # Emit unclustered nodes as pseudogenic_exon fragments
     if alternative_gene_finding_mode and gff_data:
