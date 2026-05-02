@@ -576,6 +576,7 @@ def do_folder(input_folder, args):
     print("Processing:", input_folder)
 
     orthoset_root = run_root(input_folder, args.orthoset)
+    iter_num = path.basename(orthoset_root).removeprefix("iteration")
 
     if args.gene_finding_mode == "prokka":
         aa_gene_input = path.join(orthoset_root, "coverage", "pass", "aa")
@@ -702,7 +703,7 @@ def do_folder(input_folder, args):
                     for pseudo_row in pseudo_reader:
                         if len(pseudo_row) > max(flags_col, id_col):
                             flags = pseudo_row[flags_col].strip()
-                            if flags:
+                            if flags and flags.lower() != "none":
                                 cluster_disablement_flags[pseudo_row[id_col].strip()] = flags
                 break
 
@@ -751,13 +752,13 @@ def do_folder(input_folder, args):
         if args.debug and log:
             log_output.extend(log)
 
-    csv_log_output = path.join(orthoset_root, "merge", f"{args.orthoset}_cluster.csv")
+    csv_log_output = path.join(orthoset_root, "merge", f"{args.orthoset}_cluster_iter{iter_num}.csv")
     all_clustered_nodes = set()
     if this_cluster_csv:
         with open(csv_log_output, "w") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,genome,cluster_gff_start,cluster_gff_end,pseudogenic,isoform_type\n"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,disablement_flags,isoform_type\n"
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
@@ -777,6 +778,7 @@ def do_folder(input_folder, args):
                 isoform_type = as_fields[8].strip() if len(as_fields) > 8 else ""
                 pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
                 base_line = ",".join(as_fields[:7])
+                disable_flags = cluster_disablement_flags.get(cluster_name, "")
 
                 all_clustered_nodes.update(nodes)
 
@@ -788,14 +790,13 @@ def do_folder(input_folder, args):
                         this_parent = this_parent or gff_parent
                         lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                         highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
-                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type}\n")
+                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type}\n")
                     continue
 
                 lowest_start = highest_end = None
                 this_parent = None
                 feature_type = "pseudogene" if pseudo_tag == "Pseudogenic" else "gene"
 
-                disable_flags = cluster_disablement_flags.get(cluster_name, "")
                 note_attr = f"Note={disable_flags};" if disable_flags else ""
 
                 for node in nodes:
@@ -808,7 +809,7 @@ def do_folder(input_folder, args):
                     lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                     highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
 
-                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type}\n")
+                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type}\n")
 
     # Emit unclustered nodes as pseudogenic_exon fragments
     if alternative_gene_finding_mode and gff_data:
@@ -821,7 +822,7 @@ def do_folder(input_folder, args):
                 f"{gff_parent}\tSapphyre\tpseudogenic_exon\t{gff_start}\t{gff_end}\t.\t{gff_frame}\t.\tID={fragment_id};Name={fragment_id};Note=unclustered_gene_fragment;",
             ))
 
-    new_gff_output = path.join(orthoset_root, "merge", f"{args.orthoset}_coords.gff")
+    new_gff_output = path.join(orthoset_root, "merge", f"{args.orthoset}_coords_iter{iter_num}.gff")
     with open(new_gff_output, "w") as gff_fp:
         gff_fp.write("##gff-version\t3\n")
         for parent, lines in gff_result.items():
