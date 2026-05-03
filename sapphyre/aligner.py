@@ -708,7 +708,15 @@ def main(args, is_genome, is_second_run):
     orthoset_input = args.orthoset_input
     chosen_orthoset = args.orthoset
     orthoset_path = get_orthoset(orthoset_input, chosen_orthoset, input_folder)
-    orthoset_root = run_root(input_folder, chosen_orthoset)
+    # Reconcile (is_second_run=True) hands us a flat combined output as
+    # input_folder -- aa/, nt/, align/ all live directly under it without
+    # the per-orthoset / iteration<N> nesting that run_root would impose.
+    # Use the input folder verbatim in that case; normal pipeline runs
+    # still resolve via run_root for the genome iteration<N>/ layout.
+    if is_second_run:
+        orthoset_root = input_folder
+    else:
+        orthoset_root = run_root(input_folder, chosen_orthoset)
     base = path.basename(input_folder)
 
     printv(f"Processing: {base}", args.verbose, 0)

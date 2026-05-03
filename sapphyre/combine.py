@@ -273,17 +273,12 @@ def main(args):
     _merge_parsed_results(aa_result, grabbed_aa_references, aa_out)
     _merge_parsed_results(nt_result, grabbed_nt_references, nt_out)
 
-    # Combine output mirrors the standard <taxa>/<orthoset>/{aa,nt} layout so
-    # the downstream align+merge stages can resolve it via the same
-    # `run_root(input_folder, orthoset)` they use everywhere else.  Reads-mode
-    # falls back to a flat <output>/{aa,nt} when no orthoset is supplied
-    # (preserves legacy non-genome reconcile behaviour).
-    if orthoset:
-        aa_out_path = Path(args.output_directory, orthoset, "aa")
-        nt_out_path = Path(args.output_directory, orthoset, "nt")
-    else:
-        aa_out_path = Path(args.output_directory, "aa")
-        nt_out_path = Path(args.output_directory, "nt")
+    # Combine output is flat: <output>/aa, <output>/nt.  The downstream
+    # align+merge in the reconcile path consume this layout directly
+    # (they bypass run_root in second_run mode); only combine's *input*
+    # discovery had to learn the new genomic iteration<N>/ layout.
+    aa_out_path = Path(args.output_directory, "aa")
+    nt_out_path = Path(args.output_directory, "nt")
     aa_out_path.mkdir(parents=True, exist_ok=True)
     nt_out_path.mkdir(parents=True, exist_ok=True)
     # Clear output directories to make reconcile safe

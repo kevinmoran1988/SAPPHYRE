@@ -846,7 +846,14 @@ def do_folder(folder: Path, args):
 
     printv(f"Processing: {path.basename(folder)}", args.verbose, 0)
 
-    orthoset_root = Path(run_root(str(folder), args.orthoset))
+    # Reconcile (args.second_run=True) feeds us a flat combined output
+    # whose aa/, nt/, align/ live directly under the input folder, with
+    # no per-orthoset / iteration<N> nesting.  Use the folder verbatim
+    # in that mode; standard pipeline runs still resolve via run_root.
+    if getattr(args, "second_run", False):
+        orthoset_root = Path(folder)
+    else:
+        orthoset_root = Path(run_root(str(folder), args.orthoset))
     tmp_dir = directory_check(str(orthoset_root))
     dupe_tmp_file = Path(tmp_dir, "DupeSeqs.tmp")
     rocks_db_path = Path(hits_db_path(str(folder), args.orthoset))
