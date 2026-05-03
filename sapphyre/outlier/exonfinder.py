@@ -12,7 +12,7 @@ from shutil import copy, rmtree
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from sapphyre_tools import exon_dp, hmm_align, cull_columns, apply_gff_culls, is_low_complexity_nt, is_same_kmer
+from sapphyre_tools import exon_dp, hmm_align, cull_columns, apply_gff_culls, is_low_complexity_nt, is_same_kmer, compute_pssm_for_window
 
 from ..utils.codon_map_nt import align_nt as codon_map_align_nt
 from ..utils.common import is_genome_by_flag, run_root
@@ -407,34 +407,6 @@ def slot_state(slot_cols: frozenset, iso: IsoState) -> SlotState:
     )
 
 
-def _precompute_pssm(
-    ref_seqs: List[str],
-    data_cols: set,
-) -> Dict[int, Tuple[Dict[str, float], float]]:
-    pssm = {}
-    for col in data_cols:
-        ref_aas = [s[col] for s in ref_seqs if col < len(s) and s[col] not in "-."]
-        if not ref_aas:
-            continue
-        counts: Dict[str, int] = {}
-        for r in ref_aas:
-            ru = r.upper()
-            if ru in _BLOSUM62:
-                counts[ru] = counts.get(ru, 0) + 1
-        total = sum(counts.values())
-        if total == 0:
-            continue
-        scores: Dict[str, float] = {}
-        for query_aa in _BLOSUM62:
-            row = _BLOSUM62[query_aa]
-            s = sum(row.get(ref_aa, -4.0) * cnt for ref_aa, cnt in counts.items())
-            scores[query_aa] = s / total
-        col_max = max(scores.values()) if scores else 0.0
-        if col_max > 0:
-            pssm[col] = (scores, col_max)
-    return pssm
-
-
 def _score_candidate(
     seq: str,
     pssm: Dict[int, Tuple[Dict[str, float], float]],
@@ -459,19 +431,6 @@ def _seq_residue_bounds(seq: str) -> Tuple[int, int]:
                 first = col
             last = col
     return first, last
-
-
-def _compute_ref_data_cols(
-    ref_seqs: List[str], n_refs: int, win_start: int, win_end: int,
-) -> Set[int]:
-    if n_refs == 0:
-        return set()
-    cols = set()
-    for col in range(win_start, win_end):
-        data_count = sum(1 for s in ref_seqs if col < len(s) and s[col] not in "-.")
-        if data_count / n_refs >= 0.3:
-            cols.add(col)
-    return cols
 
 
 def _parse_resolve_clusters(path_str: str) -> Dict[str, Dict[str, List[str]]]:
@@ -1486,7 +1445,6 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
         aln_len = len(culled_records[0][1]) if culled_records else 0
 
         ref_seqs_culled = [s for h, s in culled_records if h.endswith(".")]
-        n_refs = len(ref_seqs_culled)
 
         node_to_seq = {}
         for h, s in culled_records:
@@ -1524,9 +1482,9 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
             _wkey = (win_start, win_end)
             cached = _window_cache.get(_wkey)
             if cached is None:
-                ref_data_cols = _compute_ref_data_cols(ref_seqs_culled, n_refs, win_start, win_end)
-                pssm = _precompute_pssm(ref_seqs_culled, ref_data_cols)
-                full_max = sum(cm for _, cm in pssm.values())
+                ref_data_cols, pssm, full_max = compute_pssm_for_window(
+                    ref_seqs_culled, win_start, win_end
+                )
                 _window_cache[_wkey] = (ref_data_cols, pssm, full_max)
             else:
                 ref_data_cols, pssm, full_max = cached
@@ -1610,7 +1568,6 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
     if gap_recoveries_by_header:
         aln_len = len(culled_records[0][1]) if culled_records else 0
         ref_seqs_culled = [s for h, s in culled_records if h.endswith(".")]
-        n_refs = len(ref_seqs_culled)
 
         gap_node_to_seq = {}
         for h, s in culled_records:
@@ -1668,9 +1625,9 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
                 _wkey = (win_start, win_end)
                 cached = _window_cache.get(_wkey)
                 if cached is None:
-                    ref_data_cols = _compute_ref_data_cols(ref_seqs_culled, n_refs, win_start, win_end)
-                    pssm = _precompute_pssm(ref_seqs_culled, ref_data_cols)
-                    full_max = sum(cm for _, cm in pssm.values())
+                    ref_data_cols, pssm, full_max = compute_pssm_for_window(
+                        ref_seqs_culled, win_start, win_end
+                    )
                     _window_cache[_wkey] = (ref_data_cols, pssm, full_max)
                 else:
                     ref_data_cols, pssm, full_max = cached
@@ -2144,23 +2101,29 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     for gene_key, payload in payloads_by_gene.items():
         rename_map = all_renames.get(gene_key, {})
 
-        def _rh(hdr: str, _rm=rename_map) -> str:
-            if not _rm:
-                return hdr
-            parts = hdr.split("|")
-            if len(parts) <= 3:
-                return hdr
-            new_tag = _rm.get(parts[3])
-            if new_tag is None:
-                return hdr
-            parts[3] = new_tag
-            return "|".join(parts)
+        if rename_map:
+            def _rh(hdr: str, _rm=rename_map) -> str:
+                parts = hdr.split("|")
+                if len(parts) <= 3:
+                    return hdr
+                new_tag = _rm.get(parts[3])
+                if new_tag is None:
+                    return hdr
+                parts[3] = new_tag
+                return "|".join(parts)
 
-        renamed_records = [(_rh(h), s) for h, s in payload.aa_records]
-        renamed_cluster_by_header = {_rh(h): v for h, v in payload.cluster_by_header.items()}
-        renamed_orig_aa_len = {_rh(h): v for h, v in payload.orig_aa_len_by_header.items()}
-        renamed_nt_cull_map = {_rh(h): v for h, v in payload.nt_cull_map.items()}
-        renamed_cull_nt_seqs = {_rh(h): v for h, v in payload.cull_nt_seqs.items()}
+            renamed_records = [(_rh(h), s) for h, s in payload.aa_records]
+            renamed_cluster_by_header = {_rh(h): v for h, v in payload.cluster_by_header.items()}
+            renamed_orig_aa_len = {_rh(h): v for h, v in payload.orig_aa_len_by_header.items()}
+            renamed_nt_cull_map = {_rh(h): v for h, v in payload.nt_cull_map.items()}
+            renamed_cull_nt_seqs = {_rh(h): v for h, v in payload.cull_nt_seqs.items()}
+        else:
+            # No renames for this gene — reuse the worker's payloads as-is.
+            renamed_records = payload.aa_records
+            renamed_cluster_by_header = payload.cluster_by_header
+            renamed_orig_aa_len = payload.orig_aa_len_by_header
+            renamed_nt_cull_map = payload.nt_cull_map
+            renamed_cull_nt_seqs = payload.cull_nt_seqs
 
         (
             post_split_records,
