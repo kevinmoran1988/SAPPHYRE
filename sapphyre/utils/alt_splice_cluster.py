@@ -247,6 +247,13 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             _dbg("    donor[%d] SKIP no non-overlapping scaffolds", di)
             continue
 
+        # Paralog: most scaffolds get filtered, only a tail/head escapes.
+        if len(scaff_mems) / len(ci.scaffolds) < 0.20:
+            _dbg("    donor[%d] SKIP paralog signature "
+                 "(only %d/%d scaffolds non-overlapping)",
+                 di, len(scaff_mems), len(ci.scaffolds))
+            continue
+
         if wall_positions and cand_gpos is not None:
             strand_walls = wall_positions.get(
                 cand_rec.parent, {}).get(module_strand, [])
