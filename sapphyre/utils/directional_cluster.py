@@ -499,63 +499,12 @@ def _is_virtual_module_partner(rec, cluster_members):
 # ---- Frontier monotonicity (cassette short-circuit guard) --------------
 
 def _at_frontier_position(rec, frontier_rec):
-    """Return True if rec sits at the cluster's frontier MSA position.
-
-    Used by the cassette short-circuit when ``determine_direction``
-    returns None (the candidate's overlap with the frontier doesn't
-    clear the force_overlap threshold and its inferred direction
-    conflicts with the cluster's).  The cassette pair check alone is
-    insufficient in that case: a true cassette must also sit at the
-    cluster's *current* frontier position, not in territory the cluster
-    has already traversed past.
-
-    The geometric test ``rec.start >= frontier.start AND rec.end
-    <= frontier.end`` (i.e. rec's MSA range fits inside the frontier's
-    range) directly expresses the gpos -> MSA monotonicity rule that
-    governs cluster progression -- and does so symmetrically across
-    strands:
-
-      * Reverse direction (minus strand: gpos increases ->
-        MSA cols decrease).  Leading edge of the cluster sits at low
-        cols, trailing edge at high cols.  A higher-gpos candidate
-        extending past frontier on the high-col side regresses C-ward
-        in MSA while moving N-ward genomically -- the monotonicity
-        violation.
-
-      * Forward direction (plus strand: gpos increases ->
-        MSA cols increase).  Leading edge sits at high cols, trailing
-        edge at low cols.  A higher-gpos candidate extending past
-        frontier on the low-col side regresses N-ward in MSA while
-        moving C-ward genomically -- the same violation, mirrored.
-
-    A candidate extending past the frontier on the *leading-edge*
-    side is a legitimate Path A extension, not a cassette; rejecting
-    it here lets the normal route handle it.
-
-    Containment captures both shapes uniformly without branching on
-    strand.
-    """
+    """rec's MSA range fits inside frontier's (gpos -> MSA monotonicity)."""
     return rec.start >= frontier_rec.start and rec.end <= frontier_rec.end
 
 
 def _chain_step_ok(peek, prev):
-    """Return True if peek can follow prev in a same-gene forward walk.
-
-    A valid step is either:
-
-      * Strict MSA-forward extension (``peek.end > prev.end``) -- the
-        normal exon-after-exon advance through the protein.
-      * Cassette-like overlap (peek's MSA range overlaps prev's by
-        >= 50% of the smaller range, with peek.end <= prev.end) --
-        an alt-exon at the same protein position.
-
-    A step that fits neither shape signals a gene boundary in the
-    iteration: the next gene's first exon resets to low MSA cols
-    (tens to hundreds of columns before prev's end), with little to
-    no overlap with prev.  That's the structural signature the
-    chain walk needs to detect to stop following gene-boundary
-    crossings.
-    """
+    """Same-gene forward step: MSA-forward, or cassette-overlap >= 50%."""
     if peek.end > prev.end:
         return True
     overlap_start = max(peek.start, prev.start)
@@ -571,41 +520,10 @@ def _chain_step_ok(peek, prev):
 
 def _lookahead_extends_walk(rec, idx, strand_ids, frontier_rec,
                              max_id_distance):
-    """Return True if a forward same-gene walk from rec extends the
-    cluster's column walk past the frontier by a meaningful margin.
+    """Chain walk forward from rec; True if some peek extends past frontier.
 
-    Used by the cassette short-circuit when the frontier-monotonicity
-    gate fails -- the candidate's column position is past-the-walk,
-    but we want to distinguish two shapes that are otherwise
-    geometrically identical:
-
-      * Alt-splice walk of the same gene (test8 C2 shape): a cassette
-        of an earlier cluster member whose post-candidate sequence
-        eventually extends the column walk past the cluster's current
-        frontier.  The gene's walk continues forward in column space
-        through this candidate.
-
-      * Paralog start (test9 116867 / 124647 / test10 1469839 shape):
-        cassette geometry against an earlier cluster member, but the
-        post-candidate sequence either covers only column positions
-        the cluster already has (test9) or no plausible same-gene
-        downstream record exists for the candidate's own walk
-        (test10) -- the lookahead window's "extension" is reached
-        only by walking across a gene boundary into another gene's
-        column range.
-
-    The walk is built one record at a time via ``_chain_step_ok``,
-    which breaks at the first step that's neither MSA-forward nor
-    cassette-overlap.  A gene boundary always shows up as the next
-    gene's N-terminal exon at low MSA cols, well below prev's range
-    -- that breaks the chain immediately.
-
-    Bounded additionally by parent/strand change and by
-    ``max_id_distance`` (the same heuristic the main loop uses to
-    detect gene-locus boundaries).  The ``_MIN_LOOKAHEAD_EXTENSION``
-    margin filters alignment-edge slop where another gene's last
-    exon trivially crosses frontier.end by 1-2 cols at the alignment
-    right edge.
+    Chain breaks at gene boundaries (next gene's N-term reset). Bounded
+    by parent/strand and ``max_id_distance``. Margin filters edge slop.
     """
     rec_id = rec.get_first_id()
     frontier_end = frontier_rec.end
@@ -1339,34 +1257,9 @@ def cluster_ids(
                  metrics["has_new_content"], metrics["virtual_module"])
 
             # ---- Cassette short-circuit ----
-            # Run before path dispatch so boundary slop in MSA cols
-            # doesn't push a real cassette through has_new_content into
-            # Path C (where the paralog gate rejects it).
-            #
-            # Acceptance also requires the gpos -> MSA monotonicity rule
-            # against the frontier: the candidate must sit at the
-            # cluster's current frontier position, not in territory the
-            # cluster has already traversed past.  Two ways to qualify
-            # via frontier geometry alone:
-            #
-            #   * direction is not None -- ``determine_direction``
-            #     succeeded (force_overlap fired or inferred direction
-            #     matches the cluster's).
-            #   * ``_at_frontier_position`` -- candidate's MSA range
-            #     fits inside the frontier's range (containment).
-            #
-            # When neither holds, two geometrically-identical shapes
-            # collide: a true alt-splice cassette of an *earlier*
-            # cluster member whose post-candidate sequence will extend
-            # the column walk past the current frontier (test8 C2
-            # shape), and a paralog start whose post-candidate
-            # sequence builds a parallel walk at column positions the
-            # cluster already covers (test9 116867 mega-cluster
-            # shape).  ``_lookahead_extends_walk`` discriminates by
-            # peeking the bounded set of upcoming records on the same
-            # parent/strand within ``max_id_distance``: if any of them
-            # extends past the frontier's leading column edge, the
-            # candidate is part of the same gene's continued walk.
+            # Frontier-monotonicity gate: direction inferred OR contained
+            # in frontier. When the gate fails, lookahead distinguishes
+            # alt-splice continuation from paralog start.
             at_frontier = _at_frontier_position(rec, current_rec)
             gate_passed = direction is not None or at_frontier
             cassette_geom = (
