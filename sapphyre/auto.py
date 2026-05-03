@@ -47,19 +47,16 @@ def get_args(arg_function):
 def _scan_iteration_root(orthoset_root, orthoset):
     """Return the next iteration index a pipeline run would write to.
 
-    Iterations live at ``<taxa>/<orthoset>/iteration<N>/`` and are
-    "advanced" when iterate completes and writes
-    ``iteration<N>/iterate/<orthoset>``.  The next pipeline run targets:
-      - ``max_n + 1`` when the latest iteration<N>/ already has the
-        iterate marker (advance to a fresh iteration)
-      - ``max_n`` when the latest iteration<N>/ exists but has no marker
-        (refresh the in-progress iteration)
-      - ``0`` when no iteration<N>/ folders exist yet
-
-    Returning the *next target* (not the highest existing index) is the
-    semantic ``--iterate N`` actually wants to compare against:
-    ``--iterate 2`` should do nothing more once the next pipeline run
-    would already write into ``iteration2``.
+    iteration<N>/iterate/<orthoset> is the *spec consumed by* iteration<N>
+    (the spec lives with the iteration that uses it).  Pipeline targets:
+      - ``max_n`` when iteration<max_n>/ exists with only an iterate spec
+        (no pipeline output yet) -- the spec is waiting to be consumed.
+      - ``max_n + 1`` when iteration<max_n>/ has pipeline data AND
+        iteration<max_n + 1>/iterate/<orthoset> already exists (a new
+        spec was prepared by the previous iterate, ready to advance).
+      - ``max_n`` when iteration<max_n>/ has pipeline data and no
+        follow-on spec exists yet (refresh in place).
+      - ``0`` when no iteration<N>/ folders exist (caller treats as 1).
 
     Args:
     ----
@@ -83,22 +80,35 @@ def _scan_iteration_root(orthoset_root, orthoset):
         max_n = max(max_n, int(suffix))
     if max_n == 0:
         return 0
-    marker = os.path.join(orthoset_root, f"iteration{max_n}", "iterate", orthoset)
-    if os.path.isdir(marker):
+    iter_dir = os.path.join(orthoset_root, f"iteration{max_n}")
+    has_data = False
+    try:
+        for entry in os.listdir(iter_dir):
+            if entry != "iterate":
+                has_data = True
+                break
+    except OSError:
+        pass
+    if not has_data:
+        # Spec-only iteration -- pipeline runs into it next.
+        return max_n
+    next_spec = os.path.join(
+        orthoset_root, f"iteration{max_n + 1}", "iterate", orthoset
+    )
+    if os.path.isdir(next_spec):
         return max_n + 1
     return max_n
 
 
 def _clear_target_iterate_markers(input_path, orthoset, target, in_folder=None):
-    """Drop ``iteration<target>/iterate/<orthoset>`` markers for every taxa
-    found under ``input_path``.
+    """Drop the ``iteration<target+1>/iterate/<orthoset>`` spec for every
+    taxa under ``input_path`` so a re-invocation of ``--iterate <target>``
+    refreshes iteration<target> instead of advancing past it.
 
-    Without this, re-invoking ``--iterate <target>`` against a tree that
-    has already iterated past ``target`` (i.e. ``iteration<target>`` carries
-    a marker) would push the pipeline into ``iteration<target+1>``, since
-    ``current_iteration_index`` advances when the latest iteration is
-    marked complete.  Stripping the marker forces the next pipeline run
-    to refresh ``iteration<target>`` instead.
+    Under the new spec-lives-with-consumer layout, the marker that would
+    push the pipeline past ``target`` is the *next* iteration's spec
+    folder (``iteration<target + 1>/iterate/<orthoset>``).  Removing it
+    forces ``current_iteration_index`` back to ``target``.
 
     Args:
     ----
@@ -115,14 +125,15 @@ def _clear_target_iterate_markers(input_path, orthoset, target, in_folder=None):
         os.path.join(in_folder, base_name) if in_folder else None,
         input_path,
     ]
+    next_iter = target + 1
     seen = set()
     for candidate in candidates:
         if not candidate or candidate in seen or not os.path.isdir(candidate):
             continue
         seen.add(candidate)
-        # Direct: <candidate>/<orthoset>/iteration<target>/iterate/<orthoset>
+        # Direct: <candidate>/<orthoset>/iteration<target+1>/iterate/<orthoset>
         direct_marker = os.path.join(
-            candidate, orthoset, f"iteration{target}", "iterate", orthoset
+            candidate, orthoset, f"iteration{next_iter}", "iterate", orthoset
         )
         if os.path.isdir(direct_marker):
             shutil.rmtree(direct_marker, ignore_errors=True)
@@ -133,7 +144,8 @@ def _clear_target_iterate_markers(input_path, orthoset, target, in_folder=None):
             continue
         for item in entries:
             sub_marker = os.path.join(
-                candidate, item, orthoset, f"iteration{target}", "iterate", orthoset
+                candidate, item, orthoset,
+                f"iteration{next_iter}", "iterate", orthoset,
             )
             if os.path.isdir(sub_marker):
                 shutil.rmtree(sub_marker, ignore_errors=True)

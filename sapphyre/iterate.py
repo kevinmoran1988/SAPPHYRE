@@ -16,6 +16,8 @@ from .utils.core import printv
 from .utils.common import (
     current_iteration_index,
     is_genome_by_flag,
+    iteration_dir,
+    orthoset_dir,
     run_root,
 )
 from .utils.parsers import parse_fasta
@@ -141,9 +143,24 @@ def iterate(folder, args):
     """
     printv(f"Processing: {folder}", args.verbose, 0)
     is_genome = is_genome_by_flag(folder)
-    # Extract and score existing
+    # Extract and score existing.  Pipeline output for the just-finished
+    # cycle lives under ``orthoset_root`` (= iteration<N>/ for genomes,
+    # the flat orthoset root for reads).  Iterate produces the *next*
+    # iteration's spec, which now lands in iteration<N+1>/iterate so the
+    # iteration that consumes it owns its own spec folder.
     orthoset_root = run_root(folder, args.orthoset)
-    output_folder = os.path.join(orthoset_root, "iterate")
+    if is_genome:
+        # Genomes: write directly into iteration<N+1>/iterate so the spec
+        # is co-located with the iteration that will consume it.
+        next_iteration = current_iteration_index(folder, args.orthoset) + 1
+        output_folder = os.path.join(
+            iteration_dir(folder, args.orthoset, next_iteration), "iterate"
+        )
+    else:
+        # Reads still produce a flat ``<orthoset>/iterate`` output that the
+        # archival step at the bottom of this function relocates into
+        # iteration<this_index>/iterate (iteration that will consume it).
+        output_folder = os.path.join(orthoset_root, "iterate")
     os.makedirs(output_folder, exist_ok=True)
 
     aa_out = os.path.join(output_folder, "aa")
@@ -445,21 +462,36 @@ def iterate(folder, args):
 
     printv("Grabbing existing orthoset", args.verbose, 1)
 
+    # ``this_index`` = iteration number whose pipeline run will *consume*
+    # the spec we are about to build (one past the iteration that just
+    # finished).  This drives both the spec's filesystem location and the
+    # ``iteration<N>_<group>`` labels stamped onto generated genes.
     if is_genome:
-        # Genomes: the run already lives in iteration<N>/; just label
-        # the new orthoset spec with the same N.
-        this_index = current_iteration_index(folder, args.orthoset)
+        # The run that just finished lives at iteration<current>; the spec
+        # we are producing feeds iteration<current+1>.
+        this_index = current_iteration_index(folder, args.orthoset) + 1
     else:
-        # Reads: archival flow - find the next iteration<M>/ slot under
-        # the flat orthoset root and label with that.
-        this_index = 1
+        # Reads: the highest iteration<M>/iterate/<orthoset> on disk is the
+        # spec the just-finished pipeline run consumed (M is the iteration
+        # that just ran).  The new spec is for iteration<M+1>.  When no
+        # iteration<M>/iterate exists yet, the just-finished run was the
+        # iteration1 base (library spec); the new spec we built is for
+        # iteration2.
+        max_consumed = 0
         for item in os.listdir(orthoset_root):
-            if item.startswith("iteration") and os.path.exists(
+            if not item.startswith("iteration"):
+                continue
+            if not os.path.exists(
                 os.path.join(orthoset_root, item, "iterate", args.orthoset)
             ):
-                this_index = max(int(item.lstrip("iteration")) + 1, this_index)
+                continue
+            suffix = item[len("iteration"):]
+            if suffix.isdigit():
+                max_consumed = max(int(suffix), max_consumed)
+        just_ran = max_consumed if max_consumed > 0 else 1
+        this_index = just_ran + 1
 
-    printv(f"Creating iteration {this_index}", args.verbose, 1)
+    printv(f"Creating iteration {this_index} spec", args.verbose, 1)
     orthoset_raw_path = os.path.join("orthosets", args.orthoset, "raw")
 
     if not os.path.exists(orthoset_raw_path):
@@ -661,15 +693,22 @@ def iterate(folder, args):
         # iteration<N+1>/ automatically.
         return True
 
-    # Reads (Option B archival, per-orthoset):
-    #   <orthoset>/iterate/      -> <orthoset>/iteration<N>/iterate/  (unwrap)
-    #   <orthoset>/<everything else, except iteration*> -> <orthoset>/iteration<N>/...
+    # Reads archival (spec lives with its consumer):
+    #   <orthoset>/iterate/      -> iteration<this_index>/iterate
+    #     (the spec we just built is what iteration<this_index> will consume)
+    #   <orthoset>/<other stuff>  -> iteration<just_ran>/...
+    #     (just_ran is the iteration the pipeline just produced; iteration1
+    #     is the base run, and every later iteration<N> consumes
+    #     iteration<N>/iterate as its spec)
     #   <taxa>/sequences/         stays in place (taxa-shared, outside orthoset)
-    new_folder = os.path.join(orthoset_root, f"iteration{this_index}")
-    os.makedirs(new_folder, exist_ok=True)
+    pipeline_folder = os.path.join(orthoset_root, f"iteration{just_ran}")
+    os.makedirs(pipeline_folder, exist_ok=True)
+
+    spec_folder = os.path.join(orthoset_root, f"iteration{this_index}")
+    os.makedirs(spec_folder, exist_ok=True)
 
     iterate_src = os.path.join(orthoset_root, "iterate")
-    iterate_dst = os.path.join(new_folder, "iterate")
+    iterate_dst = os.path.join(spec_folder, "iterate")
     if os.path.exists(iterate_src):
         try:
             shutil.move(iterate_src, iterate_dst)
@@ -681,7 +720,7 @@ def iterate(folder, args):
         if item.startswith("iteration"):
             continue  # leave existing archives in place
         src = os.path.join(orthoset_root, item)
-        dst = os.path.join(new_folder, item)
+        dst = os.path.join(pipeline_folder, item)
         try:
             shutil.move(src, dst)
         except OSError as e:

@@ -11,7 +11,7 @@ import re
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import printv
-from .utils.common import is_genome_by_flag, latest_iteration
+from .utils.common import is_genome_by_flag, latest_iteration_with_data
 
 _GENE_NAME_RE = re.compile(r"^iteration\d+_(.+?)_group\d+$")
 
@@ -77,7 +77,10 @@ def _resolve_taxa_root(taxa, orthoset, requested_iteration, verbose):
         return None
     iteration_n = requested_iteration
     if iteration_n is None:
-        iteration_n = latest_iteration(str(taxa), orthoset)
+        # ``latest_iteration_with_data`` skips iteration<N>/ folders that
+        # only carry an iterate spec (no pipeline output yet), so combine
+        # never tries to merge from a still-incomplete iteration.
+        iteration_n = latest_iteration_with_data(str(taxa), orthoset)
     if iteration_n <= 0:
         printv(
             f"WARNING: No iteration<N> folders found under "

@@ -36,39 +36,102 @@ def iteration_dir(taxa_dir, orthoset, n):
 
 
 def latest_iteration(taxa_dir, orthoset):
-    """Highest existing iteration<N> under <taxa>/<orthoset>/, or 0 if none."""
+    """Highest existing iteration<N>/ folder under <taxa>/<orthoset>/, or 0.
+
+    Counts every well-formed iteration<N>/ folder regardless of whether it
+    contains pipeline data or only an iterate spec.  Use
+    ``latest_iteration_with_data`` when you need the highest iteration that
+    actually has pipeline output.
+    """
     root = orthoset_dir(taxa_dir, orthoset)
     if not os.path.isdir(root):
         return 0
     max_n = 0
     for item in os.listdir(root):
-        if item.startswith("iteration"):
-            suffix = item[len("iteration"):]
-            if suffix.isdigit():
-                max_n = max(max_n, int(suffix))
+        if not item.startswith("iteration"):
+            continue
+        suffix = item[len("iteration"):]
+        if not suffix.isdigit():
+            continue
+        if not os.path.isdir(os.path.join(root, item)):
+            continue
+        max_n = max(max_n, int(suffix))
+    return max_n
+
+
+def _iteration_has_pipeline_data(iter_dir):
+    """True if iteration<N>/ has anything beyond the iterate spec.
+
+    iteration<N>/iterate/<orthoset>/ now belongs to iteration<N>'s pipeline
+    run as its input spec; it does not by itself indicate the iteration
+    has produced pipeline output.  An iteration carries data once any
+    other entry (aa/, nt/, outlier/, merge/, ...) has been written.
+    """
+    if not os.path.isdir(iter_dir):
+        return False
+    try:
+        for entry in os.listdir(iter_dir):
+            if entry != "iterate":
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def latest_iteration_with_data(taxa_dir, orthoset):
+    """Highest iteration<N>/ that contains pipeline output, or 0 if none."""
+    root = orthoset_dir(taxa_dir, orthoset)
+    if not os.path.isdir(root):
+        return 0
+    max_n = 0
+    for item in os.listdir(root):
+        if not item.startswith("iteration"):
+            continue
+        suffix = item[len("iteration"):]
+        if not suffix.isdigit():
+            continue
+        iter_dir = os.path.join(root, item)
+        if _iteration_has_pipeline_data(iter_dir):
+            max_n = max(max_n, int(suffix))
     return max_n
 
 
 def iterate_built_orthoset(taxa_dir, orthoset, n):
-    """True if iteration<n>/iterate/<orthoset> exists (i.e., iterate completed)."""
+    """True if iteration<n>'s post-pipeline iterate run completed.
+
+    Iterate at the end of iteration<n>'s cycle now writes its produced
+    spec to ``iteration<n+1>/iterate/<orthoset>`` (the spec consumed by
+    iteration<n+1>).  Treat that file's presence as the "iteration<n>
+    is done" marker.
+    """
     return os.path.isdir(
-        os.path.join(iteration_dir(taxa_dir, orthoset, n), "iterate", orthoset)
+        os.path.join(iteration_dir(taxa_dir, orthoset, n + 1), "iterate", orthoset)
     )
 
 
 def current_iteration_index(taxa_dir, orthoset):
     """Iteration index this run writes into, for genome inputs.
 
-    Rules:
-      - 1 if no iterations exist yet
-      - latest+1 if the latest iteration has iterate output (iterate
-        already ran, so a new run advances)
-      - latest otherwise (re-running stages within the current iteration)
+    Rules under the new spec-lives-with-consumer layout:
+      - 1 if no iteration<N>/ folders exist yet (fresh start, base run).
+      - If the latest iteration<N>/ has only an iterate spec but no
+        pipeline data: return N (the spec is waiting to be consumed).
+      - If the latest iteration<N>/ has pipeline data and a follow-on
+        iteration<N+1>/iterate/<orthoset> spec exists: return N+1
+        (advance into the freshly-prepared iteration).
+      - Otherwise: return N (refresh the latest iteration in place).
     """
     n = latest_iteration(taxa_dir, orthoset)
     if n == 0:
         return 1
-    if iterate_built_orthoset(taxa_dir, orthoset, n):
+    iter_dir = iteration_dir(taxa_dir, orthoset, n)
+    if not _iteration_has_pipeline_data(iter_dir):
+        # iteration<n>/iterate exists but no pipeline output yet -- run into it.
+        return n
+    next_spec = os.path.join(
+        iteration_dir(taxa_dir, orthoset, n + 1), "iterate", orthoset
+    )
+    if os.path.isdir(next_spec):
         return n + 1
     return n
 
@@ -219,14 +282,17 @@ def is_genome_by_flag(path):
 def get_orthoset(orthoset_input, orthoset, input_dir=None):
     """Resolve the orthoset directory.
 
-    Auto-detects iterate-built orthosets when applicable:
-      - Genome inputs in iteration<N> with N>1: source from
-        iteration<N-1>/iterate/<orthoset> (the spec the previous
-        iterate built).
-      - Reads inputs with at least one archived iteration: source
-        from the latest iteration<N>/iterate/<orthoset>.
-    Falls back to <orthoset_input>/<orthoset> when no iterate-built
-    spec is available.
+    Spec is co-located with its consumer: ``iteration<N>/iterate/<orthoset>``
+    is the spec iteration<N>'s pipeline run will read from.  Auto-detects
+    that spec when applicable:
+      - Genome inputs: source from ``iteration<current>/iterate/<orthoset>``
+        when it exists (where ``current`` is the iteration the next pipeline
+        run will write to).  iteration1 is the base run and normally has no
+        spec, so this falls through to the library on first runs.
+      - Reads inputs: source from the highest ``iteration<N>/iterate/<orthoset>``
+        present (the spec waiting to be consumed by the next reads run).
+    Falls back to ``<orthoset_input>/<orthoset>`` when no iterate-built spec
+    is available.
 
     Args:
     ----
@@ -241,24 +307,33 @@ def get_orthoset(orthoset_input, orthoset, input_dir=None):
     if input_dir:
         if is_genome_by_flag(input_dir):
             current = current_iteration_index(input_dir, orthoset)
-            if current > 1:
-                previous = os.path.join(
-                    iteration_dir(input_dir, orthoset, current - 1),
+            if current >= 1:
+                spec = os.path.join(
+                    iteration_dir(input_dir, orthoset, current),
                     "iterate",
                     orthoset,
                 )
-                if os.path.isdir(previous):
-                    return previous
+                if os.path.isdir(spec):
+                    return spec
         else:
-            n = latest_iteration(input_dir, orthoset)
-            if n > 0:
-                latest_built = os.path.join(
-                    iteration_dir(input_dir, orthoset, n),
-                    "iterate",
-                    orthoset,
-                )
-                if os.path.isdir(latest_built):
-                    return latest_built
+            # Reads: walk all iteration<N>/ folders and pick the highest one
+            # that carries an iterate spec (the most recent unconsumed spec).
+            root = orthoset_dir(input_dir, orthoset)
+            if os.path.isdir(root):
+                max_spec = 0
+                for item in os.listdir(root):
+                    if not item.startswith("iteration"):
+                        continue
+                    suffix = item[len("iteration"):]
+                    if not suffix.isdigit():
+                        continue
+                    spec_path = os.path.join(root, item, "iterate", orthoset)
+                    if os.path.isdir(spec_path):
+                        max_spec = max(max_spec, int(suffix))
+                if max_spec > 0:
+                    return os.path.join(
+                        root, f"iteration{max_spec}", "iterate", orthoset
+                    )
 
     resolved = os.path.join(orthoset_input, orthoset)
     if not os.path.exists(resolved):
