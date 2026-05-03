@@ -25,7 +25,7 @@ from ..utils.split_calc import (
     is_cassette_pair,
 )
 from ..utils.timekeeper import KeeperMode, TimeKeeper
-from . import pseudogene_detect
+from . import mxm_label, pseudogene_detect
 
 _BLOSUM62 = {
     'A': {'A': 4,'R':-1,'N':-2,'D':-2,'C': 0,'Q':-1,'E':-1,'G': 0,'H':-2,'I':-1,'L':-1,'K':-1,'M':-1,'F':-2,'P':-1,'S': 1,'T': 0,'W':-3,'Y':-2,'V': 0},
@@ -2925,6 +2925,12 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             csv_path=csv_out,
             aa_dir=out_aa_path,
             output_path=path.join(output_folder, "pseudogene_results.csv"),
+            verbose=args.verbose,
+        )
+        mxm_label.run(
+            gff_path=out_gff_for_pseudo,
+            csv_path=csv_out,
+            aa_dir=out_aa_path,
             verbose=args.verbose,
         )
 
