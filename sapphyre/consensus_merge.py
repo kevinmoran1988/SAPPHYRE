@@ -606,9 +606,10 @@ def do_folder(input_folder, args):
 
     aa_gene_output = path.join(orthoset_root, "merge", "aa")
     nt_gene_output = path.join(orthoset_root, "merge", "nt")
+    merge_root = path.join(orthoset_root, "merge")
+    if path.exists(merge_root):
+        rmtree(merge_root)
     for d in (aa_gene_output, nt_gene_output):
-        if path.exists(d):
-            rmtree(d)
         makedirs(d)
 
     gff_consecutive_genes = defaultdict(dict)
