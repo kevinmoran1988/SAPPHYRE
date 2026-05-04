@@ -2617,15 +2617,19 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     and gs.cassette_rep_for(c_key) is not None
                 )
 
+                gene_kicks = gs.kicked_nodes if gs is not None else set()
+
                 if not insertions and not m_ins and not has_cassette:
-                    has_work = gs is not None and gs.has_recoveries()
-                    if all_kicked_nodes and has_work:
+                    if gene_kicks:
                         node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
-                        node_tokens = [t for t in node_tokens if t not in all_kicked_nodes]
-                        if not node_tokens:
+                        filtered = [t for t in node_tokens if t not in gene_kicks]
+                        if len(filtered) == len(node_tokens):
+                            fp.write(line)
                             continue
-                        fields[6] = "; ".join(node_tokens)
-                        fields[2] = str(len(node_tokens))
+                        if not filtered:
+                            continue
+                        fields[6] = "; ".join(filtered)
+                        fields[2] = str(len(filtered))
                         _emit_row(fields, fp)
                     else:
                         fp.write(line)
@@ -2641,8 +2645,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                             node_tokens.insert(ni if is_leading else ni + 1, flank_node)
                             break
 
-                if all_kicked_nodes:
-                    node_tokens = [t for t in node_tokens if t not in all_kicked_nodes]
+                if gene_kicks:
+                    node_tokens = [t for t in node_tokens if t not in gene_kicks]
                 if not node_tokens:
                     continue
 
