@@ -106,7 +106,6 @@ def run(
 
     try:
         gff_nodes = parse_gff_nodes(gff_path)
-        log_lines.append(f"GFF parse: {len(gff_nodes)} nodes")
     except Exception as e:
         log_lines.append(f"GFF parse FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
@@ -124,8 +123,6 @@ def run(
         printv(f"MXM label: CSV read failed ({e}); skipping.", verbose)
         return True
 
-    log_lines.append(f"CSV read: {len(all_rows)} rows")
-
     # Group rows by (gene, base cluster index).
     groups: Dict[Tuple[str, str], List[int]] = defaultdict(list)
     for i, row in enumerate(all_rows):
@@ -142,14 +139,9 @@ def run(
         ]
         constit = set.intersection(*node_sets) if node_sets else set()
         constitutive[key] = constit
-        log_lines.append(
-            f"group gene={key[0]} base={key[1]}: {len(indices)} row(s), "
-            f"constitutive={len(constit)} nodes"
-        )
 
     # Process each MXE row.
     relabeled = 0
-    skipped_unresolved = 0
     skipped_pseudogenic = 0
     mxe_seen = 0
 
@@ -182,20 +174,14 @@ def run(
             )
 
             nodes_with_gpos: List[Tuple[str, int, int, str]] = []
-            missing = []
             for name in node_names:
                 entry = gff_nodes.get(name)
                 if entry is None:
-                    missing.append(name)
                     continue
                 _scaffold, gstart, gend, strand, _fam = entry
                 nodes_with_gpos.append((name, gstart, gend, strand))
 
-            if missing or not nodes_with_gpos:
-                skipped_unresolved += 1
-                log_lines.append(
-                    f"  SKIP unresolved nodes: {'; '.join(missing) or '<empty>'}"
-                )
+            if not nodes_with_gpos:
                 continue
 
             is_minus = nodes_with_gpos[0][3] == "-"
@@ -236,8 +222,7 @@ def run(
     summary = (
         f"MXM label: {len(all_rows)} rows, {mxe_seen} MXE candidates, "
         f"{relabeled} relabeled MXE -> MXM, "
-        f"{skipped_pseudogenic} skipped (pseudogenic), "
-        f"{skipped_unresolved} skipped (unresolved nodes)."
+        f"{skipped_pseudogenic} skipped (pseudogenic)."
     )
     log_lines.append(summary)
     printv(summary, verbose)
