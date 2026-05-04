@@ -50,7 +50,6 @@ OVERSHOOT_AMOUNT = 1.5
 MINIMUM_HEADERS = 32000
 MINIMUM_CHUNKSIZE = 5000
 MAP_MODES = frozenset({"map", "mapmulti"})
-BATCH_SIZE = 500_000
 DIAMOND_EXTENSIONS = [".tsv.gz", ".tsv.tar.gz", ".tsv"]
 
 
@@ -324,30 +323,6 @@ def _extract_hit_sequence(
 
 
 # ---------------------------------------------------------------------------
-# DB write helpers
-# ---------------------------------------------------------------------------
-
-
-def _write_head_to_seq(hits_db: RocksDB, head_to_seq: dict, encoder):
-    """Write head_to_seq to the per-orthoset hits DB, batching if over BATCH_SIZE entries."""
-    if len(head_to_seq) > BATCH_SIZE:
-        items = list(head_to_seq.items())
-        batches: list[str] = []
-        for batch_start in range(0, len(items), BATCH_SIZE):
-            chunk = dict(items[batch_start: batch_start + BATCH_SIZE])
-            batch_id = str(len(batches))
-            hits_db.put_bytes(
-                f"getall:nodetoseq:{batch_id}",
-                encoder.encode(chunk),
-            )
-            batches.append(batch_id)
-        hits_db.put("getall:filtered_batches", ",".join(batches))
-    else:
-        hits_db.put("getall:filtered_batches", "0")
-        hits_db.put_bytes("getall:nodetoseq:0", encoder.encode(head_to_seq))
-
-
-# ---------------------------------------------------------------------------
 # Cluster analysis (debug)
 # ---------------------------------------------------------------------------
 
@@ -610,7 +585,7 @@ def main(args: Namespace) -> bool:
                     fp.write(line + "\n")
 
         # ---- Write hits to DB ----
-        passes, present_genes_sorted, gene_to_hit_count = _write_hits_to_db(
+        passes, present_genes_sorted = _write_hits_to_db(
             output_items, head_to_seq, dupe_divy_headers,
             args, db,
         )
@@ -639,9 +614,7 @@ def main(args: Namespace) -> bool:
                     gene_dupe_count[gene][header_int] = dupe_counts[header_int]
 
         db.put("getall:presentgenes", ",".join(present_genes_sorted))
-        db.put_bytes("getall:gene_counts", json_encoder.encode(gene_to_hit_count))
 
-        _write_head_to_seq(db, head_to_seq, json_encoder)
         del head_to_seq
 
         db.put_bytes(
@@ -935,15 +908,14 @@ def _write_hits_to_db(
     dupe_divy_headers: dict[str, set],
     args,
     db: RocksDB,
-) -> tuple[int, list[str], dict[str, int]]:
+) -> tuple[int, list[str]]:
     """Convert hits to ReporterHit, attach sequences, write to DB.
 
-    Returns (total_passes, sorted_present_genes, gene_to_hit_count).
+    Returns (total_passes, sorted_present_genes).
     """
     encoder = json.Encoder()
     passes = 0
     present_genes: list[tuple[str, int]] = []
-    gene_to_hit_count: dict[str, int] = {}
 
     for gene, hits in output_items:
         out = []
@@ -962,9 +934,8 @@ def _write_hits_to_db(
 
         present_genes.append((gene, len(out)))
         passes += len(out)
-        gene_to_hit_count[gene] = len(out)
         db.put_bytes(f"gethits:{gene}", encoder.encode(out))
 
     present_genes.sort(key=lambda x: x[1], reverse=True)
     sorted_names = [name for name, _ in present_genes]
-    return passes, sorted_names, gene_to_hit_count
+    return passes, sorted_names

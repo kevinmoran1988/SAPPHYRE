@@ -888,7 +888,6 @@ def main(args: Namespace) -> bool:
         passes = 0
         encoder = json.Encoder()
         present_genes = []
-        gene_to_hit_count = {}
         for result in output:
             hits, gene = result.hits, result.gene
 
@@ -915,10 +914,7 @@ def main(args: Namespace) -> bool:
             present_genes.append((gene, len(out)))
 
             passes += len(out)
-            gene_to_hit_count[gene] = len(out)
             db.put_bytes(f"gethits:{gene}", encoder.encode(out))
-
-        db.put_bytes("getall:gene_counts", json_encoder.encode(gene_to_hit_count))
         if post_threads > 1:
             pool.close()
             pool.join()
@@ -944,36 +940,6 @@ def main(args: Namespace) -> bool:
         present_genes.sort(key=lambda x: x[1], reverse=True)
         present_genes = [i[0] for i in present_genes]
         db.put("getall:presentgenes", ",".join(present_genes))
-
-        if len(head_to_seq) > 500000:
-            # Batch
-            # Splitting into 500000s
-            head_to_seq = list(head_to_seq.items())
-            batches = []
-            current_count = 0
-            current_head = {}
-            for head, seq in head_to_seq:
-                current_count += 1
-                current_head[head] = seq
-                if current_count >= 500000:
-                    db.put_bytes(
-                        f"getall:nodetoseq:{len(batches)}",
-                        json_encoder.encode(current_head),
-                    )
-                    batches.append(str(len(batches)))
-                    current_count = 0
-                    current_head = {}
-            if current_head:
-                db.put_bytes(
-                    f"getall:nodetoseq:{len(batches)}",
-                    json_encoder.encode(current_head),
-                )
-                batches.append(str(len(batches)))
-
-            db.put("getall:filtered_batches", ",".join(batches))
-        else:
-            db.put("getall:filtered_batches", "0")
-            db.put_bytes("getall:nodetoseq:0", json_encoder.encode(head_to_seq))
 
         del head_to_seq
 

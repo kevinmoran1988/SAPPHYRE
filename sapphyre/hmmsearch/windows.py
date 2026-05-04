@@ -16,7 +16,6 @@ from ..utils.parsers import write_fasta
 from ..utils.core import printv, get_temp_dir
 import wrap_rocks
 from ..utils.common import (
-    get_node_to_seq,
     get_orthoset,
     hits_db_path,
     run_root,
@@ -24,6 +23,7 @@ from ..utils.common import (
     top_dir,
     trim_to_codon,
 )
+from ..utils.diamond_utils import get_head_to_seq
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
@@ -765,9 +765,6 @@ def main(args):
 
     map_full_sequence = args.map_full_sequence
 
-    # Preload entire filtered sequence map (lives in hits DB) for speed
-    seq_source = get_node_to_seq(hits_db)
-
     # Load original_coords first — needed for scaffold index and coordinate assignment
     original_coords = {}
     raw_data = nt_db.get("getall:original_coords")
@@ -775,7 +772,6 @@ def main(args):
         original_coords = json.decode(
             raw_data, type=dict[str, tuple[str, int, int, int, int]]
         )
-    del nt_db
 
     # Build scaffold index: scaffold_id -> sorted list of (start_bp, node_id)
     scaffold_index = defaultdict(list)
@@ -786,6 +782,69 @@ def main(args):
     for scaffold_id in scaffold_index:
         scaffold_index[scaffold_id].sort()
     scaffold_index = dict(scaffold_index)
+
+    # Compute the union of node IDs each gene's hmmsearch will need:
+    # diamond hit nodes plus every node falling inside any qualifying
+    # locus expanded by flank_bp.  This mirrors the per-gene logic in
+    # Hmmsearch.search() and lets us pull sequences straight from the NT
+    # DB rather than relying on a pre-staged seq map in the hits DB.
+    recipe = nt_db.get("getall:batches")
+    if not recipe:
+        printv(
+            "ERROR: NT batches not found in sequences DB. Did Prepare run?",
+            args.verbose,
+            0,
+        )
+        return False
+    recipe = recipe.split(",")
+
+    needed_nodes = set()
+    for _gene, raw_hits in transcripts_mapped_to:
+        diamond_hits = json.decode(raw_hits, type=list[Hit])
+        for hit in diamond_hits:
+            needed_nodes.add(hit.node)
+
+        scaffold_hits = defaultdict(list)
+        for hit in diamond_hits:
+            meta = original_coords.get(str(hit.node))
+            if meta is None:
+                continue
+            scaffold_hits[meta[0]].append((meta[1], hit.node, hit))
+
+        loci = []
+        for scaffold_id, hits_on_scaffold in scaffold_hits.items():
+            hits_on_scaffold.sort(key=lambda x: (x[0], x[1]))
+            locus_hits = [hits_on_scaffold[0][2]]
+            locus_start = hits_on_scaffold[0][0]
+            locus_end = hits_on_scaffold[0][0]
+            for start_bp, _node_id, hit in hits_on_scaffold[1:]:
+                if start_bp - locus_end <= args.max_intron_bp:
+                    locus_end = max(locus_end, start_bp)
+                    locus_hits.append(hit)
+                else:
+                    if _locus_qualifies_for_expansion(locus_hits):
+                        loci.append((scaffold_id, locus_start, locus_end, locus_hits))
+                    locus_hits = [hit]
+                    locus_start = start_bp
+                    locus_end = start_bp
+            if _locus_qualifies_for_expansion(locus_hits):
+                loci.append((scaffold_id, locus_start, locus_end, locus_hits))
+
+        loci_scored = [(sum(h.score for h in locus[3]), locus) for locus in loci]
+        loci_scored.sort(key=lambda x: x[0], reverse=True)
+        loci = [locus for _score, locus in loci_scored[:args.max_loci_per_gene]]
+
+        for scaffold_id, locus_start, locus_end, _locus_hits in loci:
+            expanded_start = max(0, locus_start - args.flank_bp)
+            expanded_end = locus_end + args.flank_bp
+            for node_id in nodes_within_range(
+                scaffold_index, scaffold_id, expanded_start, expanded_end,
+            ):
+                needed_nodes.add(node_id)
+
+    seq_source = get_head_to_seq(nt_db, recipe, needed_nodes)
+    del nt_db
+    del needed_nodes
 
     hmm_output_folder = path.join(orthoset_root, "hmmsearch")
 

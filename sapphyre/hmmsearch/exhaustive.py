@@ -13,7 +13,6 @@ from msgspec import Struct, json
 from sapphyre_tools import bio_revcomp, translate
 from ..utils.core import printv, get_temp_dir
 from ..utils.common import (
-    get_node_to_seq,
     get_orthoset,
     hits_db_path,
     run_root,
@@ -21,6 +20,7 @@ from ..utils.common import (
     top_dir,
     trim_to_codon,
 )
+from ..utils.diamond_utils import NodeWindow, get_head_to_seq
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
@@ -450,7 +450,26 @@ def main(args):
         sequences_db_path(input_folder), read_only=True
     )
     map_full_sequence = args.map_full_sequence
-    seq_source = get_node_to_seq(hits_db)
+
+    # Load NT sequences for the diamond hit nodes plus the +/-cluster_max_distance
+    # rescue window (matches what diamond used to pre-stage to the hits DB).
+    recipe = seq_db.get("getall:batches")
+    if not recipe:
+        printv(
+            "ERROR: NT batches not found in sequences DB. Did Prepare run?",
+            args.verbose,
+            0,
+        )
+        return False
+    recipe = recipe.split(",")
+    hit_nodes = []
+    for _gene, raw_hits in transcripts_mapped_to:
+        for hit in json.decode(raw_hits, type=list[Hit]):
+            hit_nodes.append(hit.node)
+    seq_source = get_head_to_seq(
+        seq_db, recipe, NodeWindow(hit_nodes, args.cluster_max_distance)
+    )
+    del hit_nodes
 
     hmm_output_folder = path.join(orthoset_root, "hmmsearch")
 
