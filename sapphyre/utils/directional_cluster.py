@@ -613,26 +613,47 @@ def _is_contained_fragment(rec, frontier_rec, fragment_ratio):
     return (cand_len / curr_len) < fragment_ratio
 
 
-def _has_paralog_overlap(rec, cluster_members, max_candidate_overlap,
-                          median_ref_length=None):
-    """Return True if rec heavily overlaps any single member as a paralog.
+def _cassette_rep_window(member, members_meta):
+    """Rep window [start, end) for member's cassette group, else None."""
+    gid = member.cassette_group
+    if gid is None:
+        return None
+    siblings = [m.rec for m in members_meta if m.cassette_group == gid]
+    if len(siblings) < 2:
+        return None
+    is_minus = any(r.strand == "-" for r in siblings)
+    rep = sorted(
+        siblings,
+        key=lambda r: r.genomic_start if r.genomic_start is not None else 0,
+        reverse=is_minus,
+    )[0]
+    return rep.start, rep.end
 
-    Real paralogs cover similar MSA columns at similar size: mutual
-    coverage on BOTH sides. Requiring ``min(ov_vs_rec, ov_vs_member) >=
-    threshold`` lets asymmetric shapes (pseudogenic echoes, fragment
-    subsumption, borderline cassettes) escape uniformly. The per-member
-    fragment guard (``ov_vs_rec < 0.20``) skips tiny cluster fragments.
+
+def _has_paralog_overlap(rec, members_meta, max_candidate_overlap,
+                          median_ref_length=None):
+    """rec mutually overlaps any member as a paralog.
+
+    Cassette-group members compare on coords inside their rep window only,
+    so out-of-window flank cruft doesn't trigger false paralog rejection.
     """
     len_r = len(rec.seq_data_coords)
-    for member in cluster_members:
-        member_overlap = rec.seq_data_coords & member.seq_data_coords
+    for member in members_meta:
+        m_rec = member.rec
+        m_coords = m_rec.seq_data_coords
+        window = _cassette_rep_window(member, members_meta)
+        if window is not None:
+            lo, hi = window
+            m_coords = {c for c in m_coords if lo <= c < hi}
+        if not m_coords:
+            continue
+        member_overlap = rec.seq_data_coords & m_coords
         if not member_overlap:
             continue
         ov_vs_rec = len(member_overlap) / max(1, len_r)
         if ov_vs_rec < _PAIRWISE_FRAGMENT_GUARD:
             continue
-        len_m = len(member.seq_data_coords)
-        ov_vs_member = len(member_overlap) / max(1, len_m)
+        ov_vs_member = len(member_overlap) / max(1, len(m_coords))
         if min(ov_vs_rec, ov_vs_member) >= max_candidate_overlap:
             return True
     return False
@@ -1280,7 +1301,7 @@ def cluster_ids(
                          len(rec.seq_data_coords) / max(1, len(current_rec.seq_data_coords)),
                          fragment_ratio)
                     continue
-                if _has_paralog_overlap(rec, cluster_members, max_candidate_overlap, median_ref_length):
+                if _has_paralog_overlap(rec, members_meta, max_candidate_overlap, median_ref_length):
                     _dbg("  => PATH C reject %s as paralog", rec_name)
                     if _is_mxe_speedbump(
                             rec, cluster_members, cluster_coords,
