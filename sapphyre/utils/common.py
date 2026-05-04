@@ -1,5 +1,6 @@
 import os
 from msgspec import json
+import sapphyre_tools
 
 
 SEQUENCES_FOLDER_NAME = "sequences"
@@ -220,6 +221,44 @@ def has_non_refrence_entry(
             return True
 
     return False
+
+
+def get_node_to_seq(hits_db):
+    """Get a dictionary of headers to sequences from the hits DB.
+
+    The filtered node-to-seq map is orthoset-specific (Diamond writes only the
+    headers that hit references for the active orthoset), so it lives in the
+    per-orthoset hits DB.
+
+    Args:
+    ----
+        hits_db (RocksDB): The per-orthoset hits rocksdb database.
+    Returns:
+    -------
+        dict[int, bytes]: A dictionary of headers to sequences.
+    """
+
+    batches = hits_db.get("getall:filtered_batches")
+    if batches is None:
+        head_to_seq = json.decode(
+            hits_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes]
+        )
+    else:
+        if batches == "1":
+            head_to_seq = json.decode(
+                hits_db.get_bytes("getall:nodetoseq:1"), type=dict[int, bytes]
+            )
+        else:
+            head_to_seq = {}
+            for batch in batches.split(","):
+                head_to_seq.update(
+                    json.decode(
+                        hits_db.get_bytes(f"getall:nodetoseq:{batch}"),
+                        type=dict[int, bytes],
+                    )
+                )
+
+    return head_to_seq
 
 
 def is_genome_by_flag(path):
