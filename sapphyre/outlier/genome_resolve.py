@@ -728,17 +728,12 @@ def main(args, sub_dir):
         if gene_cluster_debug:
             cluster_debug_by_gene.append((gene_name, gene_cluster_debug))
 
-    if csv_log:
-        with output_folder.joinpath("resolve_clusters.csv").open("w") as csv_fp:
-            csv_fp.write(
-                "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type\n"
-            )
-            csv_fp.write("\n".join(csv_log))
-
-    if expected_gff_path and path.exists(expected_gff_path) and kept_nodes:
-        resolve_gff_path = output_folder / f"{args.orthoset}_resolve_coords.gff"
-        gff_lines = []
+    # Build GFF first so we know which nodes get dropped by trim collapse;
+    # those nodes must also be stripped from the CSV to keep them in sync.
+    gff_lines = []
+    trim_dropped = set()
+    have_gff = bool(expected_gff_path and path.exists(expected_gff_path) and kept_nodes)
+    if have_gff:
         with open(expected_gff_path) as fp:
             for line in fp:
                 if line.startswith("#"):
@@ -770,15 +765,44 @@ def main(args, sub_dir):
                         new_end = end - trim_right_bp
 
                     if new_start > new_end:
+                        trim_dropped.add(name)
                         continue
                     fields[3] = str(new_start)
                     fields[4] = str(new_end)
 
                 gff_lines.append("\t".join(fields))
 
-        if gff_lines:
-            with resolve_gff_path.open("w") as fp:
-                fp.write("\n".join(gff_lines))
+    if csv_log and trim_dropped:
+        filtered = []
+        for row in csv_log:
+            fields = row.split(",")
+            if len(fields) < 7:
+                filtered.append(row)
+                continue
+            node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+            kept_tokens = [t for t in node_tokens if t not in trim_dropped]
+            if not kept_tokens:
+                continue
+            if len(kept_tokens) != len(node_tokens):
+                fields[6] = "; ".join(kept_tokens)
+                fields[2] = str(len(kept_tokens))
+                filtered.append(",".join(fields))
+            else:
+                filtered.append(row)
+        csv_log = filtered
+
+    if csv_log:
+        with output_folder.joinpath("resolve_clusters.csv").open("w") as csv_fp:
+            csv_fp.write(
+                "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type\n"
+            )
+            csv_fp.write("\n".join(csv_log))
+
+    if have_gff and gff_lines:
+        resolve_gff_path = output_folder / f"{args.orthoset}_resolve_coords.gff"
+        with resolve_gff_path.open("w") as fp:
+            fp.write("\n".join(gff_lines))
 
     if _debug and cluster_debug_by_gene:
         # Workers buffered their cluster_debug output in memory so parallel
