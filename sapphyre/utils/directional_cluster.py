@@ -266,13 +266,9 @@ def _bare(node_or_header) -> str:
 
 def _is_cassette_pair(rec_a, rec_b, median_ref_length=None, ref_coords=None,
                       cluster_members=None):
-    """Return True if ``rec_a`` and ``rec_b`` form a cassette pair.
+    """Cassette-pair geometry plus upstream cluster member context."""
+    del ref_coords
 
-    Pair shares >= 80% of MSA columns (against the smaller), sits at
-    distinct gpos (>= intron length apart) on same parent/strand, and
-    both members are sub-gene sized (< 40% median ref length). Borderline
-    size ratios (0.50-0.75) require upstream evidence in cluster or ref.
-    """
     if rec_a.genomic_start is None or rec_b.genomic_start is None:
         return False
     if rec_a.parent != rec_b.parent or rec_a.strand != rec_b.strand:
@@ -294,27 +290,20 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None, ref_coords=None,
 
     smaller = min(len_a, len_b)
     size_ratio = smaller / max(len_a, len_b)
-    ov = len(rec_a.seq_data_coords & rec_b.seq_data_coords)
-    ov_over_smaller = ov / smaller if smaller > 0 else 0.0
-
-    if size_ratio >= 0.75:
-        return ov_over_smaller >= _MIN_CASSETTE_OVERLAP
-
     if size_ratio < 0.50:
         return False
 
-    if ov_over_smaller < _MIN_CASSETTE_OVERLAP:
+    ov = len(rec_a.seq_data_coords & rec_b.seq_data_coords)
+    if ov / smaller < _MIN_CASSETTE_OVERLAP:
         return False
 
-    # Containment fallback: require upstream evidence (cluster or ref).
+    # Upstream evidence: cluster has a member that starts before the pair.
     smaller_rec = rec_a if len_a <= len_b else rec_b
     cand_min = min(smaller_rec.seq_data_coords)
-    has_upstream_in_cluster = bool(cluster_members) and any(
-        m.seq_data_coords and max(m.seq_data_coords) < cand_min
+    return bool(cluster_members) and any(
+        m.seq_data_coords and min(m.seq_data_coords) < cand_min
         for m in cluster_members
     )
-    has_upstream_in_ref = bool(ref_coords) and any(c < cand_min for c in ref_coords)
-    return has_upstream_in_cluster or has_upstream_in_ref
 
 
 def _is_cassette_of_any(rec, cluster_members, median_ref_length=None,
@@ -520,11 +509,7 @@ def _chain_step_ok(peek, prev):
 
 def _lookahead_extends_walk(rec, idx, strand_ids, frontier_rec,
                              max_id_distance):
-    """Chain walk forward from rec; True if some peek extends past frontier.
-
-    Chain breaks at gene boundaries (next gene's N-term reset). Bounded
-    by parent/strand and ``max_id_distance``. Margin filters edge slop.
-    """
+    """Chain walk forward from rec; True if some peek extends past frontier."""
     rec_id = rec.get_first_id()
     frontier_end = frontier_rec.end
     rec_id_set = {rec_id}
