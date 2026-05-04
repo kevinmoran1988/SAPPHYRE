@@ -277,7 +277,7 @@ def subcmd_diamond(subparsers):
         nargs="+",
     )
     diamond_args(par)
-    par.set_defaults(func=diamond, formathelp=par.format_help)
+    par.set_defaults(func=diamond, formathelp=par.format_help, needs_orthoset=True)
 
 
 def diamond_args(par):
@@ -397,7 +397,7 @@ def subcmd_reporter(subparsers):
         nargs="+",
     )
     reporter_args(par)
-    par.set_defaults(func=reporter, formathelp=par.format_help)
+    par.set_defaults(func=reporter, formathelp=par.format_help, needs_orthoset=True)
 
 
 def reporter_args(par):
@@ -485,7 +485,7 @@ def subcmd_hmmsearch(subparsers):
         nargs="+",
     )
     hmmsearch_args(par)
-    par.set_defaults(func=hmmsearch, formathelp=par.format_help)
+    par.set_defaults(func=hmmsearch, formathelp=par.format_help, needs_orthoset=True)
 
 
 def hmmsearch_args(par):
@@ -640,7 +640,7 @@ def subcmd_outlier(subparsers):
     )
     par.add_argument("INPUT", help="Path to taxa", action="extend", nargs="+")
     outlier_args(par)
-    par.set_defaults(func=outlier, formathelp=par.format_help)
+    par.set_defaults(func=outlier, formathelp=par.format_help, needs_orthoset=True)
 
 
 def outlier_args(par):
@@ -960,7 +960,7 @@ def subcmd_Merge(subparsers):
         nargs="+",
     )
     merge_args(par)
-    par.set_defaults(func=Merge, formathelp=par.format_help)
+    par.set_defaults(func=Merge, formathelp=par.format_help, needs_orthoset=True)
 
 
 def merge_args(
@@ -1165,7 +1165,7 @@ def subcmd_align(subparsers):
         nargs="+",
     )
     align_args(par)
-    par.set_defaults(func=align, formathelp=par.format_help)
+    par.set_defaults(func=align, formathelp=par.format_help, needs_orthoset=True)
 
 
 def align_args(par, realign_default=False):
@@ -1245,7 +1245,7 @@ def subcmd_flexcull(subparsers):
         nargs="+",
     )
     flexcull_args(par)
-    par.set_defaults(func=flexcull, formathelp=par.format_help)
+    par.set_defaults(func=flexcull, formathelp=par.format_help, needs_orthoset=True)
 
 
 def flexcull_args(par):
@@ -1514,7 +1514,7 @@ def subcmd_finalize(subparsers):
         action="store_true",
         help="Remove alignment columns that are 100%% gaps across all sequences.",
     )
-    par.set_defaults(func=finalize, formathelp=par.format_help)
+    par.set_defaults(func=finalize, formathelp=par.format_help, needs_orthoset=True)
 
 
 def subcmd_download(sp):
@@ -1827,7 +1827,7 @@ def subcmd_wrap_final(sp):
     combine_args(par)
     align_args(par, realign_default=True)
     merge_args(par, True, True, True)
-    par.set_defaults(func=wrap_final, formathelp=par.format_help)
+    par.set_defaults(func=wrap_final, formathelp=par.format_help, needs_orthoset=True)
 
 
 def wrap_final(argsobj):
@@ -1918,7 +1918,7 @@ def subcmd_iterate(subparsers):
         nargs="+",
     )
     iterate_args(parser)
-    parser.set_defaults(func=run_iterate, formathelp=parser.format_help)
+    parser.set_defaults(func=run_iterate, formathelp=parser.format_help, needs_orthoset=True)
 
 
 def run_iterate(args):
@@ -2056,7 +2056,7 @@ def subcmd_auto(subparsers):
         action="store_true",
         help="Force blosum outlier removal to run regardless of gene finding mode.",
     )
-    par.set_defaults(func=auto, formathelp=par.format_help)
+    par.set_defaults(func=auto, formathelp=par.format_help, needs_orthoset=True)
 
 
 def auto(args):
@@ -2391,8 +2391,8 @@ def main():
         "-os",
         "--orthoset",
         type=str,
-        required=True,
-        help="Current Orthoset to be used. (Required.)",
+        default=None,
+        help="Current Orthoset to be used. Required by subcommands that operate on an orthoset.",
     )
     parser.add_argument(
         "-mfs",
@@ -2456,6 +2456,8 @@ def main():
     if not hasattr(args, "func"):
         parser.print_help()
         parser.exit()
+    if getattr(args, "needs_orthoset", False) and not args.orthoset:
+        parser.error("the following arguments are required: -os/--orthoset")
     if args.alt_splice:
         os.environ["SAPPHYRE_ALT_SPLICE_CLUSTER"] = "1"
     else:
