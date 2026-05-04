@@ -176,7 +176,8 @@ def iterate(folder, args):
     os.makedirs(aa_out, exist_ok=True)
     os.makedirs(hmm_out, exist_ok=True)
 
-    merge_cluster_expected = os.path.join(orthoset_root, "merge", f"{args.orthoset}_cluster.csv")
+    iter_num = os.path.basename(orthoset_root).removeprefix("iteration")
+    merge_cluster_expected = os.path.join(orthoset_root, "merge", f"{args.orthoset}_cluster_iter{iter_num}.csv")
 
     diamond_cluster_path = os.path.join(output_folder, "diamond_cluster.csv")
 
