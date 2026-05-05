@@ -988,6 +988,7 @@ class GeneJob(NamedTuple):
     verbose: int
     debug_level: int
     log_dir: Optional[str]
+    taxa: str = ""
     skip_exon_split: bool = False
     disable_column_cull: bool = False
 
@@ -1362,7 +1363,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
 
     t_hmm = time()
     gene_name = aa_file.split(".", 1)[0]
-    aligned = list(hmm_align(cands_aa, refs_aa, tmpdir or None, gene_name))
+    aligned = list(hmm_align(cands_aa, refs_aa, tmpdir or None, gene_name, job.taxa or None))
     t_hmm = time() - t_hmm
 
     cull_nt_seqs = {}
@@ -2010,6 +2011,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     _debug_level = args.debug
     _log_dir = path.join(str(orthoset_root), "logs") if _debug_level else None
 
+    taxa = path.basename(str(folder).rstrip("/\\"))
+
     jobs = []
     for aa_file in all_genes:
         flank = gene_to_flank.get(aa_file)
@@ -2027,6 +2030,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             verbose=args.verbose,
             debug_level=_debug_level,
             log_dir=_log_dir,
+            taxa=taxa,
             skip_exon_split=getattr(args, "skip_exon_split", False),
             disable_column_cull=args.disable_column_cull,
         ))

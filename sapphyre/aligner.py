@@ -54,7 +54,7 @@ def _famsa_align(sequences, threads=1):
 # Public entry point
 # ---------------------------------------------------------------------------
 
-def align(path_to_candidates, path_to_references, realign=False, famsa_threads=1, gene_name=None):
+def align(path_to_candidates, path_to_references, realign=False, famsa_threads=1, gene_name=None, taxa=None):
     """Align candidate sequences against references using hmmalign.
 
     If references are not already aligned (different lengths) or *realign* is
@@ -67,6 +67,9 @@ def align(path_to_candidates, path_to_references, realign=False, famsa_threads=1
         famsa_threads: Number of threads for FAMSA reference alignment.
         gene_name: Optional gene identifier; forwarded to hmm_align so its
             scratch files don't collide across concurrent workers.
+        taxa: Optional taxa identifier; combined with gene_name for the
+            scratch tag so concurrent runs of the same gene across taxa
+            don't collide.
 
     Returns:
         List of (header, sequence) tuples for all aligned sequences.
@@ -79,7 +82,7 @@ def align(path_to_candidates, path_to_references, realign=False, famsa_threads=1
 
     references = delete_empty_columns(references)
 
-    aligned = hmm_align(candidates, references, get_temp_dir(), gene_name)
+    aligned = hmm_align(candidates, references, get_temp_dir(), gene_name, taxa)
 
     return aligned
 
@@ -191,6 +194,7 @@ class Aligner:
         log_dir,
         realign=False,
         famsa_threads=1,
+        taxa="",
     ):
         self.aa_path = aa_path
         self.nt_path = nt_path
@@ -209,6 +213,7 @@ class Aligner:
         self.log_dir = log_dir
         self.realign = realign
         self.famsa_threads = famsa_threads
+        self.taxa = taxa
 
     def output_sequences(
         self,
@@ -675,13 +680,14 @@ class Aligner:
 
         # Always use hmmalign for candidates. Pass the Rust function the same
         # tmpfs path the old Python version used, so its scratch files don't
-        # land on a slow disk.  gene_name prevents HMMER scratch collisions
-        # when many workers share this tmpdir.
+        # land on a slow disk.  gene+taxa prevents HMMER scratch collisions
+        # when many workers share this tmpdir across concurrent taxa runs.
         aligned_sequences = hmm_align(
             candidates,
             references,
             self.tmpdir,
             gene,
+            self.taxa or None,
         )
 
         return self.output_sequences(
@@ -779,6 +785,7 @@ def main(args, is_genome, is_second_run):
         log_dir=orthoset_root,
         realign=realign,
         famsa_threads=famsa_threads,
+        taxa=base,
     )
 
     genes = [
