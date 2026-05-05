@@ -269,21 +269,38 @@ def log_resolved_consensus(
         _node_by_cluster_name[node.header.split("|")[3]] = node
 
 
-    # Build set of non-representative cassette members so the resolve
-    # loop only processes shared exons + one rep per cassette group.
-    # The rep's trim window is propagated to other members afterward
-    # (see cassette trim propagation below).  Without this exclusion,
-    # all N cassette variants end up in aa_subset and the shared exon
-    # gets resolved against each one individually, stripping columns
-    # until the cassette members are destroyed.
-    #
-    # Group ordering is gpos-driven (see _build_cassette_groups in
-    # directional_cluster), so element [0] is the representative.
-    _cassette_non_reps = set()  # full NODE_... names to exclude
+    # Pick rep = widest MSA span (gpos breaks ties). Widest carries
+    # most evidence; window propagates as one-way clip to siblings.
+    # Non-reps skip the resolve loop; rep's resolved window is
+    # propagated below.
+    _cassette_rep_by_group = {}  # id(group_list) -> rep name
+    _cassette_non_reps = set()
     for cr in cluster_results:
         for group_node_names in cr.cassette_groups:
-            for nn in group_node_names[1:]:
-                _cassette_non_reps.add(nn)
+            if not group_node_names:
+                continue
+            _dbg("[%s] rep_select group: %s", gene, group_node_names)
+            for _nn in group_node_names:
+                _n = _node_by_cluster_name.get(_nn)
+                if _n is None:
+                    _dbg("  rep_select %s: NODE MISSING", _nn)
+                else:
+                    _dbg("  rep_select %s: start=%d end=%d width=%d",
+                         _nn, _n.start, _n.end, _n.end - _n.start)
+            def _rep_key(name):
+                node = _node_by_cluster_name.get(name)
+                if node is None:
+                    return (0, 0)
+                width = node.end - node.start
+                gpos = node_to_gff_data.get(name, (None, 0))[1]
+                return (-width, gpos)  # widest first, leftmost breaks ties
+            ordered = sorted(group_node_names, key=_rep_key)
+            rep = ordered[0]
+            _dbg("[%s] rep_select picked: %s", gene, rep)
+            _cassette_rep_by_group[id(group_node_names)] = rep
+            for nn in group_node_names:
+                if nn != rep:
+                    _cassette_non_reps.add(nn)
 
     # Single pass over all clusters.  Genome mode does not need
     # iterative resolution: each pairwise overlap has a deterministic
@@ -401,7 +418,7 @@ def log_resolved_consensus(
                              abs(gff_prev[1] - gff_node[1]),
                              sr, ov_ratio)
 
-            resolve_index = calculate_split(
+            resolve_index, dz_start, dz_end = calculate_split(
                 prev_node.sequence, node.sequence,
                 overlapping_coords[0], overlapping_coords[1],
                 ref_consensus,
@@ -409,14 +426,18 @@ def log_resolved_consensus(
             prev_positions = set()
             node_positions = set()
 
-            for x in range(resolve_index - 1, node.start - 1, -1):
+            # Restrict trims to disagreement zone: A keeps everything
+            # outside [dz_start, dz_end), B keeps everything outside it
+            # too. Inside the zone, the seam at resolve_index splits.
+            for x in range(max(dz_start, node.start), resolve_index):
                 node_positions.add(x)
 
-            for x in range(resolve_index, prev_node.end):
+            for x in range(resolve_index, min(dz_end, prev_node.end)):
                 prev_positions.add(x)
 
-            _dbg("  split_at=%d, trimming %s by %d cols, %s by %d cols",
-                 resolve_index, prev_name, len(prev_positions),
+            _dbg("  split_at=%d (dz=[%d,%d)), trimming %s by %d cols, %s by %d cols",
+                 resolve_index, dz_start, dz_end,
+                 prev_name, len(prev_positions),
                  node_name, len(node_positions))
 
             log_output.append(f">{prev_node.header} vs {node.header}")
@@ -474,13 +495,17 @@ def log_resolved_consensus(
             for group_node_names in cr.cassette_groups:
                 if not group_node_names:
                     continue
-                rep_name = group_node_names[0]
+                rep_name = _cassette_rep_by_group.get(id(group_node_names))
+                if rep_name is None:
+                    continue
                 rep_node = node_lookup.get(rep_name)
-                other_nodes = group_node_names[1:]
+                other_nodes = [n for n in group_node_names if n != rep_name]
 
                 if rep_node is None or not other_nodes:
                     continue
 
+                # Rep window = post-resolve span (one-way clip ceiling).
+                # Members natively inside keep their span untouched.
                 rep_start = rep_node.start
                 rep_end = rep_node.end
                 _dbg("[%s] cassette_trim: rep=%s window=%d-%d, propagating to %d members",
@@ -492,7 +517,7 @@ def log_resolved_consensus(
                     if other_node is None or other_node.header in kicked_headers:
                         continue
 
-                    # Trim columns outside the rep's window.
+                    # Clip only columns outside rep window.
                     trim_positions = set()
                     for col in range(other_node.start, min(other_node.end, rep_start)):
                         trim_positions.add(col)
@@ -500,6 +525,8 @@ def log_resolved_consensus(
                         trim_positions.add(col)
 
                     if not trim_positions:
+                        _dbg("  cassette_trim %s: no trim (inside [%d,%d))",
+                             other_name, rep_start, rep_end)
                         continue
 
                     _dbg("  cassette_trim %s: trimming %d cols outside [%d,%d)",
@@ -728,12 +755,17 @@ def main(args, sub_dir):
         if gene_cluster_debug:
             cluster_debug_by_gene.append((gene_name, gene_cluster_debug))
 
-    # Build GFF first so we know which nodes get dropped by trim collapse;
-    # those nodes must also be stripped from the CSV to keep them in sync.
-    gff_lines = []
-    trim_dropped = set()
-    have_gff = bool(expected_gff_path and path.exists(expected_gff_path) and kept_nodes)
-    if have_gff:
+    if csv_log:
+        with output_folder.joinpath("resolve_clusters.csv").open("w") as csv_fp:
+            csv_fp.write(
+                "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type\n"
+            )
+            csv_fp.write("\n".join(csv_log))
+
+    if expected_gff_path and path.exists(expected_gff_path) and kept_nodes:
+        resolve_gff_path = output_folder / f"{args.orthoset}_resolve_coords.gff"
+        gff_lines = []
         with open(expected_gff_path) as fp:
             for line in fp:
                 if line.startswith("#"):
@@ -765,44 +797,15 @@ def main(args, sub_dir):
                         new_end = end - trim_right_bp
 
                     if new_start > new_end:
-                        trim_dropped.add(name)
                         continue
                     fields[3] = str(new_start)
                     fields[4] = str(new_end)
 
                 gff_lines.append("\t".join(fields))
 
-    if csv_log and trim_dropped:
-        filtered = []
-        for row in csv_log:
-            fields = row.split(",")
-            if len(fields) < 7:
-                filtered.append(row)
-                continue
-            node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
-            kept_tokens = [t for t in node_tokens if t not in trim_dropped]
-            if not kept_tokens:
-                continue
-            if len(kept_tokens) != len(node_tokens):
-                fields[6] = "; ".join(kept_tokens)
-                fields[2] = str(len(kept_tokens))
-                filtered.append(",".join(fields))
-            else:
-                filtered.append(row)
-        csv_log = filtered
-
-    if csv_log:
-        with output_folder.joinpath("resolve_clusters.csv").open("w") as csv_fp:
-            csv_fp.write(
-                "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type\n"
-            )
-            csv_fp.write("\n".join(csv_log))
-
-    if have_gff and gff_lines:
-        resolve_gff_path = output_folder / f"{args.orthoset}_resolve_coords.gff"
-        with resolve_gff_path.open("w") as fp:
-            fp.write("\n".join(gff_lines))
+        if gff_lines:
+            with resolve_gff_path.open("w") as fp:
+                fp.write("\n".join(gff_lines))
 
     if _debug and cluster_debug_by_gene:
         # Workers buffered their cluster_debug output in memory so parallel
