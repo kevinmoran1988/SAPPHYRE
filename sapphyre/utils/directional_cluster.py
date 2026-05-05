@@ -82,6 +82,9 @@ _MIN_LOOKAHEAD_EXTENSION = 10   # MSA cols past frontier required to count as
                                 # a real column-walk extension (filters out
                                 # alignment-edge slop where another gene's
                                 # last exon crosses frontier.end by 1-2 cols)
+_MIN_PAIR_SPAN_OVERLAP = 0.50   # intersection / larger_span floor for
+                                # cassette pair geometry (rejects fragment-of-larger)
+_MIN_TRIMMED_DATA_COLS = 10     # min trimmed data cols per side post-intersection
 
 
 # ---- Core data types -----------------------------------------------------
@@ -288,22 +291,40 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None, ref_coords=None,
     if sub_gene_cap is not None and (len_a >= sub_gene_cap or len_b >= sub_gene_cap):
         return False
 
-    smaller = min(len_a, len_b)
-    size_ratio = smaller / max(len_a, len_b)
-    if size_ratio < 0.50:
+    # Pair-wise MSA intersection: trim flank cruft outside the shared slot.
+    msa_lo = max(rec_a.start, rec_b.start)
+    msa_hi = min(rec_a.end, rec_b.end)
+    if msa_hi <= msa_lo:
+        return False
+    larger_span = max(rec_a.end - rec_a.start, rec_b.end - rec_b.start)
+    if larger_span > 0 and (msa_hi - msa_lo) / larger_span < _MIN_PAIR_SPAN_OVERLAP:
         return False
 
-    ov = len(rec_a.seq_data_coords & rec_b.seq_data_coords)
-    if ov / smaller < _MIN_CASSETTE_OVERLAP:
+    a_in = {c for c in rec_a.seq_data_coords if msa_lo <= c < msa_hi}
+    b_in = {c for c in rec_b.seq_data_coords if msa_lo <= c < msa_hi}
+    if len(a_in) < _MIN_TRIMMED_DATA_COLS or len(b_in) < _MIN_TRIMMED_DATA_COLS:
         return False
 
-    # Upstream evidence: cluster has a member that starts before the pair.
+    smaller_in = min(len(a_in), len(b_in))
+    if smaller_in / max(len(a_in), len(b_in)) < 0.50:
+        return False
+    if len(a_in & b_in) / smaller_in < _MIN_CASSETTE_OVERLAP:
+        return False
+
     smaller_rec = rec_a if len_a <= len_b else rec_b
     cand_min = min(smaller_rec.seq_data_coords)
-    return bool(cluster_members) and any(
-        m.seq_data_coords and min(m.seq_data_coords) < cand_min
-        for m in cluster_members
-    )
+    if not (bool(cluster_members) and any(
+            m.seq_data_coords and min(m.seq_data_coords) < cand_min
+            for m in cluster_members)):
+        return False
+
+    full_ratio = min(len_a, len_b) / max(len_a, len_b)
+    if full_ratio < 0.50:
+        _dbg("    => RESCUED cassette pair %s vs %s "
+             "(size_ratio %.2f -> %.2f)",
+             _bare(rec_a.node), _bare(rec_b.node),
+             full_ratio, smaller_in / max(len(a_in), len(b_in)))
+    return True
 
 
 def _is_cassette_of_any(rec, cluster_members, median_ref_length=None,
@@ -630,32 +651,47 @@ def _cassette_rep_window(member, members_meta):
     return rep.start, rep.end
 
 
+def _paralog_check(rec, m_rec, m_coords, len_r, max_candidate_overlap):
+    """Single paralog check vs one member's coords. True = paralog fires."""
+    overlap = rec.seq_data_coords & m_coords
+    if not overlap:
+        return False
+    ov_vs_rec = len(overlap) / max(1, len_r)
+    if ov_vs_rec < _PAIRWISE_FRAGMENT_GUARD:
+        return False
+    ov_vs_member = len(overlap) / max(1, len(m_coords))
+    return min(ov_vs_rec, ov_vs_member) >= max_candidate_overlap
+
+
 def _has_paralog_overlap(rec, members_meta, max_candidate_overlap,
                           median_ref_length=None):
-    """rec mutually overlaps any member as a paralog.
-
-    Cassette-group members compare on coords inside their rep window only,
-    so out-of-window flank cruft doesn't trigger false paralog rejection.
-    """
+    """rec mutually overlaps any member as a paralog; cassette members windowed."""
     len_r = len(rec.seq_data_coords)
+    rescued_by_window = None
     for member in members_meta:
         m_rec = member.rec
-        m_coords = m_rec.seq_data_coords
+        full_coords = m_rec.seq_data_coords
         window = _cassette_rep_window(member, members_meta)
-        if window is not None:
-            lo, hi = window
-            m_coords = {c for c in m_coords if lo <= c < hi}
-        if not m_coords:
+        if window is None:
+            if _paralog_check(rec, m_rec, full_coords, len_r, max_candidate_overlap):
+                return True
             continue
-        member_overlap = rec.seq_data_coords & m_coords
-        if not member_overlap:
+        lo, hi = window
+        windowed_coords = {c for c in full_coords if lo <= c < hi}
+        if not windowed_coords:
             continue
-        ov_vs_rec = len(member_overlap) / max(1, len_r)
-        if ov_vs_rec < _PAIRWISE_FRAGMENT_GUARD:
-            continue
-        ov_vs_member = len(member_overlap) / max(1, len(m_coords))
-        if min(ov_vs_rec, ov_vs_member) >= max_candidate_overlap:
+        windowed_fires = _paralog_check(
+            rec, m_rec, windowed_coords, len_r, max_candidate_overlap)
+        if windowed_fires:
             return True
+        if rescued_by_window is None and _paralog_check(
+                rec, m_rec, full_coords, len_r, max_candidate_overlap):
+            rescued_by_window = (m_rec, len(full_coords), len(windowed_coords),
+                                 lo, hi)
+    if rescued_by_window is not None:
+        m_rec, full_len, win_len, _lo, _hi = rescued_by_window
+        _dbg("    => RESCUED paralog vs %s (%d -> %d cols)",
+             _bare(m_rec.node), full_len, win_len)
     return False
 
 
