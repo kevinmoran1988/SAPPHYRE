@@ -313,10 +313,11 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None, ref_coords=None,
     if len(a_in & b_in) / smaller_in < _MIN_CASSETTE_OVERLAP:
         return False
 
-    smaller_rec = rec_a if len_a <= len_b else rec_b
-    cand_min = min(smaller_rec.seq_data_coords)
+    pair_min = min(min(rec_a.seq_data_coords), min(rec_b.seq_data_coords))
     if not (bool(cluster_members) and any(
-            m.seq_data_coords and min(m.seq_data_coords) < cand_min
+            m is not rec_a and m is not rec_b
+            and m.seq_data_coords
+            and min(m.seq_data_coords) < pair_min
             for m in cluster_members)):
         return False
 
@@ -1465,6 +1466,19 @@ def cluster_ids(
                 # Internal-only or low-ratio = drop; edge-touching with
                 # upstream-evidence = cassette.
                 ctn = _find_containment(rec, members_meta)
+                if ctn is not None and median_ref_length is not None:
+                    _container_rec = ctn[0]
+                    _sub_gene_cap = median_ref_length * _SUB_GENE_FRACTION
+                    if (len(rec.seq_data_coords) >= _sub_gene_cap
+                            or len(_container_rec.seq_data_coords)
+                            >= _sub_gene_cap):
+                        _dbg("  -> PATH B containment skipped: full-gene-sized "
+                             "%s vs %s (rec=%d, container=%d, cap=%d)",
+                             rec_name, _bare(_container_rec.node),
+                             len(rec.seq_data_coords),
+                             len(_container_rec.seq_data_coords),
+                             int(_sub_gene_cap))
+                        ctn = None
                 if ctn is not None:
                     container_rec, ctn_dir, ratio = ctn
                     if ctn_dir == "forward":
@@ -1484,13 +1498,12 @@ def cluster_ids(
                              "(ratio=%.3f, no edge contact)",
                              rec_name, _bare(container_rec.node), ratio)
                         continue
-                    if ctn_dir == "forward":
-                        cand_min = min(rec.seq_data_coords)
-                    else:
-                        cand_min = min(container_rec.seq_data_coords)
+                    pair_min = min(min(rec.seq_data_coords),
+                                   min(container_rec.seq_data_coords))
                     has_upstream = any(
-                        m.rec.seq_data_coords
-                        and min(m.rec.seq_data_coords) < cand_min
+                        m.rec is not container_rec
+                        and m.rec.seq_data_coords
+                        and min(m.rec.seq_data_coords) < pair_min
                         for m in members_meta
                     )
                     if has_upstream:
