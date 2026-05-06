@@ -1514,7 +1514,7 @@ def subcmd_finalize(subparsers):
         action="store_true",
         help="Remove alignment columns that are 100%% gaps across all sequences.",
     )
-    par.set_defaults(func=finalize, formathelp=par.format_help, needs_orthoset=True)
+    par.set_defaults(func=finalize, formathelp=par.format_help, needs_orthoset=False)
 
 
 def subcmd_download(sp):
