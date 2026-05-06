@@ -1168,13 +1168,11 @@ def run_final_split(
                 if is_same_kmer(kmer_a, kmer_b):
                     continue
 
-                split_k, dz_start, dz_end = calculate_split(
+                split_k = calculate_split(
                     seq_a, seq_b, overlap_start, overlap_end, ref_columns,
                 )
-                # Restrict trims to disagreement zone so neither side
-                # loses agreement columns.
-                a_drop_cols = set(range(split_k, min(dz_end, a_last + 1)))
-                b_drop_cols = set(range(max(dz_start, b_first), split_k))
+                a_drop_cols = set(range(split_k, a_last + 1))
+                b_drop_cols = set(range(b_first, split_k))
                 a_dropped = _apply_drop(
                     a_hdr, a_drop_cols, records_map, nt_cull_map, orig_aa_len_by_header,
                 )
@@ -1191,8 +1189,7 @@ def run_final_split(
 
                 cluster_block.append(
                     f"gene={gene_tag} cluster={ck} PAIR {a_tag} vs {b_tag} "
-                    f"split_at={split_k} dz=[{dz_start},{dz_end}) "
-                    f"trimmed={a_dropped}/{b_dropped} "
+                    f"split_at={split_k} trimmed={a_dropped}/{b_dropped} "
                     f"remaining={a_remaining}/{b_remaining}"
                 )
 

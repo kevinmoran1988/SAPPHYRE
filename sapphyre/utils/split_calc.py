@@ -18,12 +18,9 @@ Scoring rule (mirrors ``genome_resolve._score`` verbatim):
 * For a candidate gap ("-"): score starts from the above (count or
   -1) and then takes an additional ``-1``.
 
-Tie-break: when two split positions yield the same score, the
-EARLIER position wins (``>`` comparison). When A and B carry
-identical residues across the trailing part of an overlap, the
-score plateaus; cutting at the start of the plateau lets B keep
-the agreeing tail (which it depends on for its native span past
-the overlap) instead of donating those columns to A.
+Tie-break: when two split positions yield the same score, the later
+position wins (``>=`` comparison), so A keeps as much window as it
+legitimately scores for.
 """
 
 from collections import Counter, defaultdict
@@ -62,64 +59,43 @@ def calculate_split(
     overlap_start: int,
     overlap_end: int,
     ref_columns: Dict[int, Counter],
-) -> Tuple[int, int, int]:
+) -> int:
     """Pick the optimal handoff column in ``[overlap_start, overlap_end]``.
 
-    Returns ``(seam, dz_start, dz_end)``:
-
-    * ``seam`` is the absolute MSA column k.  Columns ``[dz_start, k)``
-      stay with seq_a; ``[k, dz_end)`` go to seq_b.
-    * ``[dz_start, dz_end)`` is the disagreement zone within the
-      overlap.  Callers must restrict their trims to this zone so
-      neither sequence loses agreement columns.
-    * For full-agreement overlaps, ``dz_start == dz_end`` and the
-      caller should trim nothing.
+    Columns ``[overlap_start, k)`` stay with seq_a; ``[k, overlap_end)``
+    go to seq_b.  Returns the absolute MSA column k.
     """
     L = overlap_end - overlap_start
     if L <= 0:
-        return overlap_start, overlap_start, overlap_start
+        return overlap_start
 
-    # Shrink to disagreement zone.
-    dz_start = overlap_start
-    while dz_start < overlap_end and seq_a[dz_start] == seq_b[dz_start]:
-        dz_start += 1
-    dz_end = overlap_end
-    while dz_end > dz_start and seq_a[dz_end - 1] == seq_b[dz_end - 1]:
-        dz_end -= 1
-
-    if dz_start >= dz_end:
-        return overlap_start, dz_start, dz_start
-
-    DL = dz_end - dz_start
-    contrib_a = [0] * DL
-    contrib_b = [0] * DL
-    for j, col in enumerate(range(dz_start, dz_end)):
+    contrib_a = [0] * L
+    contrib_b = [0] * L
+    for j, col in enumerate(range(overlap_start, overlap_end)):
         ref_col = ref_columns[col] if col in ref_columns else _EMPTY_COUNTER
         ca = seq_a[col] if col < len(seq_a) else "-"
         cb = seq_b[col] if col < len(seq_b) else "-"
         contrib_a[j] = _score(ca, ref_col)
         contrib_b[j] = _score(cb, ref_col)
 
-    pref_a = [0] * (DL + 1)
-    pref_b = [0] * (DL + 1)
-    for i in range(DL):
+    pref_a = [0] * (L + 1)
+    pref_b = [0] * (L + 1)
+    for i in range(L):
         pref_a[i + 1] = pref_a[i] + contrib_a[i]
         pref_b[i + 1] = pref_b[i] + contrib_b[i]
 
-    total_b = pref_b[DL]
+    total_b = pref_b[L]
 
-    # Earliest tied position wins (> not >=): if cumulative score
-    # plateaus inside the zone, prefer the earlier seam so B keeps more.
     highest_score = -1
-    highest_scoring_pos = dz_start
-    for i in range(dz_start, dz_end + 1):
-        j = i - dz_start
+    highest_scoring_pos = overlap_start
+    for i in range(overlap_start, overlap_end + 1):
+        j = i - overlap_start
         score = pref_a[j] + (total_b - pref_b[j])
-        if score > highest_score:
+        if score >= highest_score:
             highest_score = score
             highest_scoring_pos = i
 
-    return highest_scoring_pos, dz_start, dz_end
+    return highest_scoring_pos
 
 
 # Defaults for cassette detection, matching genome_resolve / directional_cluster
