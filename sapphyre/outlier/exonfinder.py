@@ -433,13 +433,19 @@ def _seq_residue_bounds(seq: str) -> Tuple[int, int]:
     return first, last
 
 
-def _parse_resolve_clusters(path_str: str) -> Dict[str, Dict[str, List[str]]]:
+def _parse_resolve_clusters(
+    path_str: str,
+) -> Tuple[Dict[str, Dict[str, List[str]]], Set[Tuple[str, str]]]:
+    """Parse resolve_clusters.csv. Skip Pseudogenic rows from the cluster
+    lookup and return their (gene, cluster_key) pairs so downstream can
+    drop gap candidates that target a pseudogenic cassette slot."""
     result: Dict[str, Dict[str, List[str]]] = {}
+    pseudogenic_cluster_keys: Set[Tuple[str, str]] = set()
     try:
         with open(path_str, "r") as f:
             header = f.readline()
             if not header:
-                return result
+                return result, pseudogenic_cluster_keys
             for line in f:
                 line = line.rstrip("\n")
                 if not line:
@@ -450,11 +456,15 @@ def _parse_resolve_clusters(path_str: str) -> Dict[str, Dict[str, List[str]]]:
                 gene = parts[0]
                 cluster_key = parts[1]
                 nodes_field = parts[6]
+                pseudo_flag = parts[7].strip() if len(parts) >= 8 else ""
+                if pseudo_flag == "Pseudogenic":
+                    pseudogenic_cluster_keys.add((gene, cluster_key))
+                    continue
                 tokens = [t.strip() for t in nodes_field.split(";") if t.strip()]
                 result.setdefault(gene, {})[cluster_key] = tokens
     except (OSError, ValueError):
         pass
-    return result
+    return result, pseudogenic_cluster_keys
 
 
 def _build_gene_metrics_ctx(
@@ -1856,6 +1866,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     # Cluster CSV path (needed for post-processing CSV update)
     cluster_csv_path = str(input_folder / "resolve_clusters.csv")
+    clusters_by_gene, pseudogenic_cluster_keys = _parse_resolve_clusters(cluster_csv_path)
 
     # Call Rust via pyo3 — reads RocksDB, GFF, clusters, FASTAs directly
     printv("Running exon_dp...", args.verbose)
@@ -1916,7 +1927,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
         gene_base = gene.split(".")[0]
 
+        gene_csv_key = gene_aa_file.removesuffix(".gz")
         for ci, cand in enumerate(gap_cands):
+            cand_cluster_key = cand.get("cluster_key", "")
+            if cand_cluster_key and (gene_csv_key, cand_cluster_key) in pseudogenic_cluster_keys:
+                continue
             scaf_short = cand["scaffold"].rsplit(".", 1)[-1] if "." in cand["scaffold"] else cand["scaffold"]
             gap_tag = f"_TMPGAP_{gene_base}_{scaf_short}_{cand['hit_start']}_{cand['hit_end']}_{cand['strand']}_{cand['frame']}"
 
@@ -2039,7 +2054,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         ))
 
     t_post_start = time()
-    clusters_by_gene = _parse_resolve_clusters(cluster_csv_path)
     if args.processes <= 1:
         init_pool_worker(gff_nodes, tmpdir, clusters_by_gene)
         results = [post_process_gene(job) for job in jobs]

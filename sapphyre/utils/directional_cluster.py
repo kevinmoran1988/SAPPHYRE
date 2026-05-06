@@ -82,11 +82,10 @@ _MIN_LOOKAHEAD_EXTENSION = 10   # MSA cols past frontier required to count as
                                 # a real column-walk extension (filters out
                                 # alignment-edge slop where another gene's
                                 # last exon crosses frontier.end by 1-2 cols)
-_MIN_PAIR_SPAN_OVERLAP = 0.40   # intersection / larger_span floor for
-                                # cassette pair geometry (rejects fragment-of-larger)
+_MIN_PAIR_SPAN_OVERLAP = 0.40   # overlap / larger_span floor (rejects small fragment of big record)
 _MIN_TRIMMED_DATA_COLS = 10     # min trimmed data cols per side post-intersection
-_CASSETTE_PAIR_EDGE_TOL = 10    # at least one MSA edge of pair must align within this
 _CONTAINMENT_EDGE_TOL = 5       # cols of tolerance for "touches container edge"
+_CASSETTE_PSEUDOGENE_RATIO = 0.75  # cassette member < this * group max -> flag as fragment pseudogene
 
 
 # ---- Core data types -----------------------------------------------------
@@ -181,6 +180,7 @@ class ClusterResult:
     coverage: float
     cassette_groups: list = field(default_factory=list)
     isoform_rows: list = field(default_factory=list)
+    cassette_pseudogene_nodes: set = field(default_factory=set)
 
     @property
     def node_set(self) -> set:
@@ -300,10 +300,6 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None, ref_coords=None,
         return False
     larger_span = max(rec_a.end - rec_a.start, rec_b.end - rec_b.start)
     if larger_span > 0 and (msa_hi - msa_lo) / larger_span < _MIN_PAIR_SPAN_OVERLAP:
-        return False
-
-    if min(abs(rec_a.start - rec_b.start),
-           abs(rec_a.end - rec_b.end)) > _CASSETTE_PAIR_EDGE_TOL:
         return False
 
     a_in = {c for c in rec_a.seq_data_coords if msa_lo <= c < msa_hi}
@@ -793,6 +789,23 @@ def _build_cassette_groups(members_meta):
     return groups
 
 
+def _flag_cassette_pseudogenes(cassette_groups):
+    """Bare names of cassette members < ratio * group max seq_data_coords."""
+    flagged = set()
+    for grp in cassette_groups:
+        if len(grp) < 2:
+            continue
+        sizes = [len(r.seq_data_coords) for r in grp]
+        max_size = max(sizes)
+        if max_size == 0:
+            continue
+        threshold = max_size * _CASSETTE_PSEUDOGENE_RATIO
+        for r, n in zip(grp, sizes):
+            if n < threshold:
+                flagged.add(_bare(r.node))
+    return flagged
+
+
 # ---- Subset-fragment eviction (post-loop) -------------------------------
 
 def _evict_subset_fragments(members_meta, median_ref_length):
@@ -905,7 +918,7 @@ def _pick_alt_neighbor(focal_rec, focal_msa_min, other_recs, other_msa_min,
 
 def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                          cluster_coverage, ambiguous_positions,
-                         ambiguous_fraction):
+                         ambiguous_fraction, cassette_pseudogenes=None):
     """Build the IsoformRow list for one cluster.
 
     No cassette groups: emit one base row with every member. Otherwise
@@ -915,9 +928,10 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
     neighbour are omitted. Identical iso_nodes sets dedupe via ``emitted``.
     """
     all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
-    pseudo_tag = ""
+    cassette_pseudogenes = cassette_pseudogenes or set()
 
     if not cassette_groups:
+        base_tag = "Pseudogenic" if cassette_pseudogenes & set(all_node_names) else ""
         return [IsoformRow(
             gene=gene,
             cluster_index=cluster_index,
@@ -927,22 +941,45 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             ambiguous_positions=ambiguous_positions,
             ambiguous_fraction=ambiguous_fraction,
             nodes=all_node_names,
-            pseudo_tag=pseudo_tag,
+            pseudo_tag=base_tag,
             label="",
         )]
 
-    all_cassette_names = {
-        _bare(rec.node) for grp in cassette_groups for rec in grp
-    }
+    # Single-survivor groups (< 2 non-pseudogenic members) don't expand to
+    # MXE: only one valid alternative, no real mutually-exclusive pair. The
+    # valid survivor becomes constitutive; the pseudogenic gets a tagged
+    # row of its own (label="" so isoform_type is blank, not MXE).
+    expanded_groups = []
+    dissolved_groups = []
+    for grp in cassette_groups:
+        valid_count = sum(
+            1 for r in grp if _bare(r.node) not in cassette_pseudogenes
+        )
+        if valid_count >= 2:
+            expanded_groups.append(grp)
+        else:
+            dissolved_groups.append(grp)
 
-    shared_names = [n for n in all_node_names if n not in all_cassette_names]
+    expanded_cassette_names = {
+        _bare(rec.node) for grp in expanded_groups for rec in grp
+    }
+    dissolved_pseudo_names = {
+        _bare(rec.node)
+        for grp in dissolved_groups for rec in grp
+        if _bare(rec.node) in cassette_pseudogenes
+    }
+    excluded_from_shared = expanded_cassette_names | dissolved_pseudo_names
+
+    shared_names = [
+        n for n in all_node_names if n not in excluded_from_shared
+    ]
     shared_recs = [
         m.rec for m in members_meta
-        if _bare(m.rec.node) not in all_cassette_names
+        if _bare(m.rec.node) not in excluded_from_shared
     ]
 
     terminal_groups, internal_groups = _classify_cassette_groups(
-        cassette_groups, shared_recs,
+        expanded_groups, shared_recs,
     )
 
     # Each entry: (recs_in_reading_order, label, msa_min).  Recs are
@@ -953,20 +990,6 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         expand_groups.append((grp, label, _group_msa_min(grp)))
     for grp in internal_groups:
         expand_groups.append((grp, "MXE", _group_msa_min(grp)))
-
-    if not expand_groups:
-        return [IsoformRow(
-            gene=gene,
-            cluster_index=cluster_index,
-            isoform_suffix=None,
-            count=len(all_node_names),
-            coverage=cluster_coverage,
-            ambiguous_positions=ambiguous_positions,
-            ambiguous_fraction=ambiguous_fraction,
-            nodes=all_node_names,
-            pseudo_tag=pseudo_tag,
-            label="",
-        )]
 
     is_minus = any(m.rec.strand == "-" for m in members_meta)
 
@@ -993,6 +1016,8 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             if row_key in emitted:
                 continue
             emitted.add(row_key)
+            variant_name = _bare(variant.node)
+            row_tag = "Pseudogenic" if variant_name in cassette_pseudogenes else ""
             rows.append(IsoformRow(
                 gene=gene,
                 cluster_index=cluster_index,
@@ -1002,10 +1027,49 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                 ambiguous_positions=ambiguous_positions,
                 ambiguous_fraction=ambiguous_fraction,
                 nodes=iso_nodes,
-                pseudo_tag=pseudo_tag,
+                pseudo_tag=row_tag,
                 label=label,
             ))
             iso_counter += 1
+
+    # Pseudogenic-fragment rows for dissolved groups (no MXE expansion;
+    # one row per pseudogenic node, tagged Pseudogenic, isoform_type blank).
+    for grp in dissolved_groups:
+        for rec in grp:
+            if _bare(rec.node) not in cassette_pseudogenes:
+                continue
+            iso_nodes = sorted(shared_names + [_bare(rec.node)])
+            row_key = tuple(iso_nodes)
+            if row_key in emitted:
+                continue
+            emitted.add(row_key)
+            rows.append(IsoformRow(
+                gene=gene,
+                cluster_index=cluster_index,
+                isoform_suffix=None if iso_counter == 0 else iso_counter,
+                count=len(iso_nodes),
+                coverage=cluster_coverage,
+                ambiguous_positions=ambiguous_positions,
+                ambiguous_fraction=ambiguous_fraction,
+                nodes=iso_nodes,
+                pseudo_tag="Pseudogenic",
+                label="",
+            ))
+            iso_counter += 1
+
+    if not rows:
+        return [IsoformRow(
+            gene=gene,
+            cluster_index=cluster_index,
+            isoform_suffix=None,
+            count=len(all_node_names),
+            coverage=cluster_coverage,
+            ambiguous_positions=ambiguous_positions,
+            ambiguous_fraction=ambiguous_fraction,
+            nodes=all_node_names,
+            pseudo_tag="",
+            label="",
+        )]
     return rows
 
 
@@ -1087,6 +1151,13 @@ def finalize_cluster(
         id_max = max(current_indices)
 
         cassette_groups = _build_cassette_groups(members_meta)
+
+        cassette_pseudogenes = _flag_cassette_pseudogenes(cassette_groups)
+        if cassette_pseudogenes:
+            _dbg("  cassette pseudogenes (< %.2f * group max): %s",
+                 _CASSETTE_PSEUDOGENE_RATIO,
+                 "; ".join(sorted(cassette_pseudogenes)))
+
         if cassette_groups:
             _dbg("  cassette groups: %d", len(cassette_groups))
             for gi, grp in enumerate(cassette_groups):
@@ -1102,6 +1173,7 @@ def finalize_cluster(
         isoform_rows = _build_isoform_rows(
             gene, cluster_index, members_meta, cassette_groups,
             cluster_coverage, ambiguous_positions, ambiguous_fraction,
+            cassette_pseudogenes=cassette_pseudogenes,
         )
 
         cluster_results.append(ClusterResult(
@@ -1110,6 +1182,7 @@ def finalize_cluster(
             coverage=cluster_coverage,
             cassette_groups=cassette_group_names,
             isoform_rows=isoform_rows,
+            cassette_pseudogene_nodes=cassette_pseudogenes,
         ))
         return cluster_index + 1
 
