@@ -453,7 +453,24 @@ def _build_cluster_info(cluster_results, large_thresh):
                 # below 70%.
                 if is_module:
                     gap = _msa_range_gap(r, largest)
-                    if gap is not None and gap < _MIN_SCAFFOLD_MSA_GAP:
+                    # Body-fragment if the candidate is body-class sized
+                    # (>=25% of body) AND MSA-adjacent (gap<15).  Small
+                    # flanking scaffolds with small MSA gaps are real
+                    # downstream exons; body-class pieces with small gaps
+                    # are tile-pieces of the body.
+                    is_close = gap is not None and gap < _MIN_SCAFFOLD_MSA_GAP
+                    is_body_sized = (len(r.seq_data_coords)
+                                     >= len(largest.seq_data_coords) * 0.25)
+                    if is_close and is_body_sized:
+                        body_fragments.append(r)
+                        continue
+                    # Pass 2 routes N-terminal-isoform candidates; their
+                    # scaffolds must lie positionally downstream of the
+                    # body (end past the body's end).  A candidate whose
+                    # MSA range ends at or before the body's end is a
+                    # tile-piece sitting in the body slot, not a real
+                    # downstream-flanking scaffold.
+                    if r.end <= largest.end:
                         body_fragments.append(r)
                         continue
                 scaffolds.append(r)
