@@ -126,14 +126,28 @@ def current_iteration_index(taxa_dir, orthoset):
         return 1
     iter_dir = iteration_dir(taxa_dir, orthoset, n)
     if not _iteration_has_pipeline_data(iter_dir):
-        # iteration<n>/iterate exists but no pipeline output yet -- run into it.
-        return n
-    next_spec = os.path.join(
-        iteration_dir(taxa_dir, orthoset, n + 1), "iterate", orthoset
-    )
-    if os.path.isdir(next_spec):
+        # iteration<n>/iterate exists but no pipeline output yet.
+        # Only treat iter<n> as "ready to run into" if its spec actually
+        # finished (makeref writes iter<n>/iterate/<orthoset>/ and populates
+        # it last). If the dir is missing or empty the previous iterate
+        # crashed mid-way -- fall back to the latest iteration with real
+        # data so the next iterate run can rebuild iter<n>/iterate cleanly.
+        if _spec_is_complete(iter_dir, orthoset):
+            return n
+        return max(latest_iteration_with_data(taxa_dir, orthoset), 1)
+    next_spec_dir = iteration_dir(taxa_dir, orthoset, n + 1)
+    if _spec_is_complete(next_spec_dir, orthoset):
         return n + 1
     return n
+
+
+def _spec_is_complete(iter_dir, orthoset):
+    """True if iter_dir/iterate/<orthoset>/ exists and is non-empty."""
+    spec_path = os.path.join(iter_dir, "iterate", orthoset)
+    try:
+        return any(os.scandir(spec_path))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def run_root(taxa_dir, orthoset):
