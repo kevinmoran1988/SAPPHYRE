@@ -293,6 +293,17 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None, ref_coords=None,
     if sub_gene_cap is not None and (len_a >= sub_gene_cap or len_b >= sub_gene_cap):
         return False
 
+    # Pure-containment cases (one record's data is a strict subset of the
+    # other's) aren't mutual alt-cassettes -- the contained record has no
+    # unique cols.  Defer to the Path B containment branch, which gates
+    # them on edge-touching + direction validity.  Without this, the
+    # cassette short-circuit accepts interior-containment fragments
+    # (genomically far from the partner, MSA-wise inside it) as cassettes.
+    if rec_a.seq_data_coords <= rec_b.seq_data_coords:
+        return False
+    if rec_b.seq_data_coords <= rec_a.seq_data_coords:
+        return False
+
     # Pair-wise MSA intersection: trim flank cruft outside the shared slot.
     msa_lo = max(rec_a.start, rec_b.start)
     msa_hi = min(rec_a.end, rec_b.end)
@@ -642,12 +653,17 @@ def _find_containment(rec, members_meta):
 
     direction = "forward" (rec data ⊆ member data) or "reverse" (member ⊆ rec).
     ratio = smaller_data_count / larger_data_count.
-    None if no member has a containment relationship with rec.
+    Prefers an edge-touching container if any exists (Dscam-array case
+    where multiple cassette siblings could each contain the candidate;
+    the one whose MSA edge aligns is the right partner).  Falls back to
+    the first match otherwise.  None if no member has a containment
+    relationship with rec.
     """
     rec_cols = rec.seq_data_coords
     rec_len = len(rec_cols)
     if rec_len == 0:
         return None
+    fallback = None
     for m in members_meta:
         m_rec = m.rec
         m_cols = m_rec.seq_data_coords
@@ -656,11 +672,24 @@ def _find_containment(rec, members_meta):
             continue
         if (rec.start >= m_rec.start and rec.end <= m_rec.end
                 and rec_cols.issubset(m_cols)):
-            return m_rec, "forward", rec_len / m_len
+            edge = (abs(rec.start - m_rec.start) <= _CONTAINMENT_EDGE_TOL
+                    or abs(rec.end - m_rec.end) <= _CONTAINMENT_EDGE_TOL)
+            match = (m_rec, "forward", rec_len / m_len)
+            if edge:
+                return match
+            if fallback is None:
+                fallback = match
+            continue
         if (m_rec.start >= rec.start and m_rec.end <= rec.end
                 and m_cols.issubset(rec_cols)):
-            return m_rec, "reverse", m_len / rec_len
-    return None
+            edge = (abs(m_rec.start - rec.start) <= _CONTAINMENT_EDGE_TOL
+                    or abs(m_rec.end - rec.end) <= _CONTAINMENT_EDGE_TOL)
+            match = (m_rec, "reverse", m_len / rec_len)
+            if edge:
+                return match
+            if fallback is None:
+                fallback = match
+    return fallback
 
 
 def _cassette_rep_window(member, members_meta):
@@ -1497,32 +1526,44 @@ def cluster_ids(
                         _dbg("  -> PATH B drop: internal containment %s in %s "
                              "(ratio=%.3f, no edge contact)",
                              rec_name, _bare(container_rec.node), ratio)
-                        continue
-                    pair_min = min(min(rec.seq_data_coords),
-                                   min(container_rec.seq_data_coords))
-                    has_upstream = any(
-                        m.rec is not container_rec
-                        and m.rec.seq_data_coords
-                        and min(m.rec.seq_data_coords) < pair_min
-                        for m in members_meta
-                    )
-                    if has_upstream:
-                        _dbg("  => PATH B cassette accept %s vs %s "
-                             "(%s containment, ratio=%.3f, edge-touching)",
-                             rec_name, _bare(container_rec.node),
-                             ctn_dir, ratio)
-                        accept(rec, role="cassette",
-                               direction=current_direction)
-                        new_member = members_meta[-1]
-                        if new_member.cassette_group is None:
-                            _assign_cassette_group(
-                                new_member, [container_rec], members_meta)
-                            _dbg("    cassette annotation for %s with "
-                                 "partners %s -> group %s",
-                                 _bare(rec.node),
-                                 _bare(container_rec.node),
-                                 new_member.cassette_group)
-                        continue
+                        # Fall through to break_and_seed -- the candidate
+                        # isn't a cassette of the container but may
+                        # legitimately seed its own cluster (e.g. test30
+                        # clan4 101387 seeds the 101388/101388_1/101389
+                        # cluster that forms around it).
+                    else:
+                        pair_min = min(min(rec.seq_data_coords),
+                                       min(container_rec.seq_data_coords))
+                        has_upstream = any(
+                            m.rec is not container_rec
+                            and m.rec.seq_data_coords
+                            and min(m.rec.seq_data_coords) < pair_min
+                            for m in members_meta
+                        )
+                        direction_valid = direction is not None or at_frontier
+                        if has_upstream and direction_valid:
+                            _dbg("  => PATH B cassette accept %s vs %s "
+                                 "(%s containment, ratio=%.3f, edge-touching)",
+                                 rec_name, _bare(container_rec.node),
+                                 ctn_dir, ratio)
+                            accept(rec, role="cassette",
+                                   direction=current_direction)
+                            new_member = members_meta[-1]
+                            if new_member.cassette_group is None:
+                                _assign_cassette_group(
+                                    new_member, [container_rec], members_meta)
+                                _dbg("    cassette annotation for %s with "
+                                     "partners %s -> group %s",
+                                     _bare(rec.node),
+                                     _bare(container_rec.node),
+                                     new_member.cassette_group)
+                            continue
+                        if has_upstream and not direction_valid:
+                            _dbg("  -> PATH B drop: direction-incompatible "
+                                 "containment %s in %s (ratio=%.3f, "
+                                 "transcript monotonicity violation)",
+                                 rec_name, _bare(container_rec.node), ratio)
+                            # fall through to break_and_seed below
                 if direction is None:
                     _dbg("  => PATH B reject %s -- direction-incompatible "
                          "with frontier (monotonicity)", rec_name)
