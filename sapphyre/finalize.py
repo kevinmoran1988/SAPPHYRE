@@ -1036,25 +1036,39 @@ def process_folder(args, input_path):
     """
     tk = TimeKeeper(KeeperMode.DIRECT)
     taxa_folder = Path(input_path)
-    orthoset_root = Path(run_root(input_path, args.orthoset))
     basename = os.path.basename(taxa_folder)
     no_suffix = basename.split(".")[0]
     print(f"Processing: {basename}")
-    for pos_aa, pos_nt in [
-        (os.path.join("merge", "aa"), os.path.join("merge", "nt")),
-        (os.path.join("align", "aa"), os.path.join("align", "nt")),
-        ("aa", "nt"),
-        ("aa_merged", "nt_merged"),
-        ("align", "nt_aligned"),
-    ]:
-        if (
-            orthoset_root.joinpath(pos_aa).exists()
-            and orthoset_root.joinpath(pos_nt).exists()
-        ):
-            aa_folder = orthoset_root.joinpath(pos_aa)
-            nt_folder = orthoset_root.joinpath(pos_nt)
+
+    # Search bases: orthoset-nested run_root (for pipeline outputs) first, then
+    # the input folder itself (for hand-curated final folders that don't nest
+    # under <orthoset>/).  Output goes alongside whichever base matched.
+    search_bases = []
+    if args.orthoset:
+        search_bases.append(Path(run_root(input_path, args.orthoset)))
+    if taxa_folder not in search_bases:
+        search_bases.append(taxa_folder)
+
+    aa_folder = None
+    nt_folder = None
+    orthoset_root = None
+    for base in search_bases:
+        for pos_aa, pos_nt in [
+            (os.path.join("merge", "aa"), os.path.join("merge", "nt")),
+            (os.path.join("align", "aa"), os.path.join("align", "nt")),
+            ("aa", "nt"),
+            ("aa_merged", "nt_merged"),
+            ("align", "nt_aligned"),
+        ]:
+            if base.joinpath(pos_aa).exists() and base.joinpath(pos_nt).exists():
+                aa_folder = base.joinpath(pos_aa)
+                nt_folder = base.joinpath(pos_nt)
+                orthoset_root = base
+                break
+        if aa_folder is not None:
             break
-    else:
+
+    if aa_folder is None:
         print(f"WARNING: No aa/nt folder pair found for {basename}")
         return
 
