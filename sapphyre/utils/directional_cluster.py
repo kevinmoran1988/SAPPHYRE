@@ -922,13 +922,16 @@ def _group_msa_min(grp_recs):
 
 
 def _pick_alt_neighbor(focal_rec, focal_msa_min, other_recs, other_msa_min,
-                        is_minus):
+                        is_minus, pseudogenic_names=None):
     """Pick the monotonically-compatible nearest-gpos neighbor.
 
     A valid placeholder lies on the side of the focal in gpos that
     preserves strand-aware transcript monotonicity (upstream-in-protein
     -> lower gpos on plus strand, higher on minus). Among valid
-    candidates, returns the one nearest in gpos. Returns None if none.
+    candidates, prefers a non-pseudogenic one (so MXE rows don't
+    repeatedly use a flagged-fragment as another group's placeholder
+    just because it's the closest by gpos), then returns the nearest
+    in gpos. Returns None if none.
     """
     if focal_rec.genomic_start is None:
         return None
@@ -943,6 +946,11 @@ def _pick_alt_neighbor(focal_rec, focal_msa_min, other_recs, other_msa_min,
                  if r.genomic_start is not None and r.genomic_start > fg]
     if not valid:
         return None
+    if pseudogenic_names:
+        non_pseudo = [r for r in valid
+                      if _bare(r.node) not in pseudogenic_names]
+        if non_pseudo:
+            valid = non_pseudo
     return min(valid, key=lambda r: abs(r.genomic_start - fg))
 
 
@@ -951,11 +959,17 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                          ambiguous_fraction, cassette_pseudogenes=None):
     """Build the IsoformRow list for one cluster.
 
-    No cassette groups: emit one base row with every member. Otherwise
-    emit one row per cassette variant (the focal), with shared members
-    plus a strand-aware nearest-gpos placeholder from each other group
-    (see ``_pick_alt_neighbor``); groups with no monotonically-compatible
-    neighbour are omitted. Identical iso_nodes sets dedupe via ``emitted``.
+    No cassette groups: emit one base row with every member.  Otherwise
+    pick a base representative per cassette group (earliest non-
+    pseudogenic variant in protein-direction order, with a fallback to
+    the genomically-first variant if every member is flagged), then
+    emit:
+      - one base row (suffix=None) = shared + every group's base rep,
+      - one row per non-base variant = shared + base reps of all OTHER
+        groups + that variant.
+    Each non-base row substitutes exactly ONE position relative to the
+    base; placeholders don't jitter group-by-group based on the focal's
+    gpos.  Identical iso_nodes sets dedupe via ``emitted``.
     """
     all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
     cassette_pseudogenes = cassette_pseudogenes or set()
@@ -1021,33 +1035,79 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
     for grp in internal_groups:
         expand_groups.append((grp, "MXE", _group_msa_min(grp)))
 
-    is_minus = any(m.rec.strand == "-" for m in members_meta)
+    # Base representative per group: the earliest non-pseudogenic
+    # variant (first in protein-direction order that isn't flagged).
+    # Fall back to the genomically-first variant if every member of the
+    # group is flagged pseudogenic.  These reps are used as fixed
+    # placeholders for every MXE row (so each non-base row substitutes
+    # exactly one position relative to the base; placeholders don't
+    # jitter group-by-group based on the focal's gpos), and as the
+    # fragment row's per-group representatives.
+    base_reps = []
+    for grp_recs, _label, _msa in expand_groups:
+        rep = None
+        for v in grp_recs:
+            if _bare(v.node) not in cassette_pseudogenes:
+                rep = v
+                break
+        if rep is None and grp_recs:
+            rep = grp_recs[0]
+        base_reps.append(rep)
+    base_rep_names = [_bare(r.node) for r in base_reps if r is not None]
 
     rows = []
     iso_counter = 0
     emitted = set()
+
+    # Emit base row first: focal = base_reps[0], placeholders = base_reps[1..].
+    # This guarantees suffix=None goes to the canonical "earliest
+    # non-pseudogenic of each group" combination regardless of where
+    # pseudogenic variants happen to fall in iteration order.
+    if expand_groups and base_reps and base_reps[0] is not None:
+        iso_nodes = sorted(set(shared_names) | set(base_rep_names))
+        row_key = tuple(iso_nodes)
+        emitted.add(row_key)
+        focal_name = _bare(base_reps[0].node)
+        row_tag = "Pseudogenic" if focal_name in cassette_pseudogenes else ""
+        rows.append(IsoformRow(
+            gene=gene,
+            cluster_index=cluster_index,
+            isoform_suffix=None,
+            count=len(iso_nodes),
+            coverage=cluster_coverage,
+            ambiguous_positions=ambiguous_positions,
+            ambiguous_fraction=ambiguous_fraction,
+            nodes=iso_nodes,
+            pseudo_tag=row_tag,
+            label=expand_groups[0][1],
+        ))
+        iso_counter = 1
+
+    # Non-base rows: each variant of each group, substituting that one
+    # variant for its group's base rep.  All other groups stay at their
+    # base reps.  One substitution per row.
     for gi, (grp_recs, label, grp_msa) in enumerate(expand_groups):
+        if base_reps[gi] is None:
+            continue
+        other_rep_names = [
+            _bare(base_reps[j].node)
+            for j in range(len(expand_groups))
+            if j != gi and base_reps[j] is not None
+        ]
         for variant in grp_recs:
-            placeholders = []
-            for j, (other_recs, _olabel, other_msa) in enumerate(expand_groups):
-                if j == gi:
-                    continue
-                picked = _pick_alt_neighbor(
-                    variant, grp_msa, other_recs, other_msa, is_minus,
-                )
-                if picked is not None:
-                    placeholders.append(picked)
+            if variant is base_reps[gi]:
+                continue  # already emitted as base
+            focal_name = _bare(variant.node)
             iso_nodes = sorted(
-                shared_names
-                + [_bare(p.node) for p in placeholders]
-                + [_bare(variant.node)]
+                set(shared_names)
+                | set(other_rep_names)
+                | {focal_name}
             )
             row_key = tuple(iso_nodes)
             if row_key in emitted:
                 continue
             emitted.add(row_key)
-            variant_name = _bare(variant.node)
-            row_tag = "Pseudogenic" if variant_name in cassette_pseudogenes else ""
+            row_tag = "Pseudogenic" if focal_name in cassette_pseudogenes else ""
             rows.append(IsoformRow(
                 gene=gene,
                 cluster_index=cluster_index,
@@ -1062,13 +1122,26 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             ))
             iso_counter += 1
 
-    # Pseudogenic-fragment rows for dissolved groups (no MXE expansion;
-    # one row per pseudogenic node, tagged Pseudogenic, isoform_type blank).
+    # Fragment-row default focals = base reps (defined above).
+    default_focal_names = base_rep_names
+
     for grp in dissolved_groups:
+        # Survivor names are members of this dissolved group that aren't
+        # flagged pseudogenic; the pseudogenic in this group SUBSTITUTES
+        # for the survivor in the fragment row, so we exclude the
+        # survivor (which is in shared_names by default-focal logic) from
+        # the row's nodes -- otherwise the row would have both.
+        survivor_names = {
+            _bare(r.node) for r in grp
+            if _bare(r.node) not in cassette_pseudogenes
+        }
         for rec in grp:
             if _bare(rec.node) not in cassette_pseudogenes:
                 continue
-            iso_nodes = sorted(shared_names + [_bare(rec.node)])
+            iso_node_set = set(shared_names) - survivor_names
+            iso_node_set.update(default_focal_names)
+            iso_node_set.add(_bare(rec.node))
+            iso_nodes = sorted(iso_node_set)
             row_key = tuple(iso_nodes)
             if row_key in emitted:
                 continue
