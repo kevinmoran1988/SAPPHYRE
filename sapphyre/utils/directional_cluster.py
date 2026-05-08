@@ -648,6 +648,71 @@ def _is_contained_fragment(rec, frontier_rec, fragment_ratio):
     return (cand_len / curr_len) < fragment_ratio
 
 
+def _data_block_summary(rec, mask=None):
+    """Internal-gap layout of a record's data cols.
+
+    Returns ``(count, min_col, max_col, largest_internal_gap, gap_left,
+    gap_right)``. When ``mask`` is provided (e.g. ``ref_coords``), the
+    summary describes only the data cols that fall inside the mask --
+    useful for spotting noise residues at columns where no reference has
+    data, which inflate min/max-data-col on joined ``X&&Y`` records.
+    """
+    if mask is not None:
+        cols = sorted(rec.seq_data_coords & mask)
+    else:
+        cols = sorted(rec.seq_data_coords)
+    if not cols:
+        return (0, None, None, 0, None, None)
+    if len(cols) == 1:
+        return (1, cols[0], cols[0], 0, None, None)
+    max_gap = 0
+    gap_left = None
+    gap_right = None
+    prev = cols[0]
+    for c in cols[1:]:
+        d = c - prev
+        if d > max_gap:
+            max_gap = d
+            gap_left = prev
+            gap_right = c
+        prev = c
+    return (len(cols), cols[0], cols[-1], max_gap, gap_left, gap_right)
+
+
+def _container_overhang(contained_rec, container_rec):
+    """Count container data cols outside contained's extent.
+
+    Returns ``(left, right)`` -- container data cols below
+    ``contained.min_data_col`` and above ``contained.max_data_col``. Counts
+    in data-col space (gap-stretch cols inside the container don't show up
+    because they aren't in ``seq_data_coords`` to begin with), so a joined
+    ``X&&Y`` record whose two sub-exons are separated by a long internal
+    gap reads as data-adjacent on the data side that the gap touches.
+    """
+    if not contained_rec.seq_data_coords:
+        return (0, 0)
+    cmin = contained_rec.min_data_col
+    cmax = contained_rec.max_data_col
+    left = 0
+    right = 0
+    for c in container_rec.seq_data_coords:
+        if c < cmin:
+            left += 1
+        elif c > cmax:
+            right += 1
+    return (left, right)
+
+
+def _edge_touches(contained_rec, container_rec):
+    """True if container's data overhang touches at least one edge.
+
+    Either side overhang within ``_CONTAINMENT_EDGE_TOL`` data cols counts
+    as a shared splice site.
+    """
+    left, right = _container_overhang(contained_rec, container_rec)
+    return left <= _CONTAINMENT_EDGE_TOL or right <= _CONTAINMENT_EDGE_TOL
+
+
 def _find_containment(rec, members_meta):
     """Return (member_rec, direction, ratio) for a containing/contained match.
 
@@ -672,20 +737,19 @@ def _find_containment(rec, members_meta):
             continue
         if (rec.start >= m_rec.start and rec.end <= m_rec.end
                 and rec_cols.issubset(m_cols)):
-            edge = (abs(rec.start - m_rec.start) <= _CONTAINMENT_EDGE_TOL
-                    or abs(rec.end - m_rec.end) <= _CONTAINMENT_EDGE_TOL)
+            # Edge-touching counted in data-col space so an internal-gap
+            # stretch in the container (e.g. joined `X&&Y` records) doesn't
+            # inflate the apparent edge gap.
             match = (m_rec, "forward", rec_len / m_len)
-            if edge:
+            if _edge_touches(rec, m_rec):
                 return match
             if fallback is None:
                 fallback = match
             continue
         if (m_rec.start >= rec.start and m_rec.end <= rec.end
                 and m_cols.issubset(rec_cols)):
-            edge = (abs(m_rec.start - rec.start) <= _CONTAINMENT_EDGE_TOL
-                    or abs(m_rec.end - rec.end) <= _CONTAINMENT_EDGE_TOL)
             match = (m_rec, "reverse", m_len / rec_len)
-            if edge:
+            if _edge_touches(m_rec, rec):
                 return match
             if fallback is None:
                 fallback = match
@@ -1584,21 +1648,46 @@ def cluster_ids(
                 if ctn is not None:
                     container_rec, ctn_dir, ratio = ctn
                     if ctn_dir == "forward":
-                        contained_start, contained_end = rec.start, rec.end
+                        contained_ref, container_ref = rec, container_rec
                     else:
-                        contained_start, contained_end = container_rec.start, container_rec.end
-                    container_outer_start = (
-                        container_rec.start if ctn_dir == "forward" else rec.start)
-                    container_outer_end = (
-                        container_rec.end if ctn_dir == "forward" else rec.end)
+                        contained_ref, container_ref = container_rec, rec
+                    # Edge-touching counted in data-col space: the
+                    # container's data cols outside the contained record's
+                    # extent.  Internal-gap stretches inside the container
+                    # (joined `X&&Y` records) collapse because gap cols
+                    # aren't in seq_data_coords -- so a sub-exon that ends
+                    # at the contained's edge reads as adjacent in data
+                    # space even when raw col indices differ wildly.
+                    overhang_left, overhang_right = _container_overhang(
+                        contained_ref, container_ref)
                     touches_edge = (
-                        abs(contained_start - container_outer_start) <= _CONTAINMENT_EDGE_TOL
-                        or abs(contained_end - container_outer_end) <= _CONTAINMENT_EDGE_TOL
+                        overhang_left <= _CONTAINMENT_EDGE_TOL
+                        or overhang_right <= _CONTAINMENT_EDGE_TOL
                     )
                     if not touches_edge:
                         _dbg("  -> PATH B drop: internal containment %s in %s "
                              "(ratio=%.3f, no edge contact)",
                              rec_name, _bare(container_rec.node), ratio)
+                        contained_dbg = _data_block_summary(contained_ref)
+                        container_dbg = _data_block_summary(container_ref)
+                        _dbg("    contained=%s span=%d-%d data=%d "
+                             "extent=%s-%s max_internal_gap=%d at %s-%s",
+                             _bare(contained_ref.node),
+                             contained_ref.start, contained_ref.end,
+                             contained_dbg[0], contained_dbg[1],
+                             contained_dbg[2], contained_dbg[3],
+                             contained_dbg[4], contained_dbg[5])
+                        _dbg("    container=%s span=%d-%d data=%d "
+                             "extent=%s-%s max_internal_gap=%d at %s-%s",
+                             _bare(container_ref.node),
+                             container_ref.start, container_ref.end,
+                             container_dbg[0], container_dbg[1],
+                             container_dbg[2], container_dbg[3],
+                             container_dbg[4], container_dbg[5])
+                        _dbg("    overhang (data cols): left=%d right=%d "
+                             "(tol=%d)",
+                             overhang_left, overhang_right,
+                             _CONTAINMENT_EDGE_TOL)
                         # Fall through to break_and_seed -- the candidate
                         # isn't a cassette of the container but may
                         # legitimately seed its own cluster (e.g. test30
@@ -1613,7 +1702,24 @@ def cluster_ids(
                             and min(m.rec.seq_data_coords) < pair_min
                             for m in members_meta
                         )
-                        direction_valid = direction is not None or at_frontier
+                        # MSA-range overlap with the frontier rescues
+                        # alt-cassette pairs where direction=None and
+                        # the candidate isn't strictly at_frontier (e.g.
+                        # candidate extends past the frontier on one
+                        # side -- reverse containment of the frontier),
+                        # but the two share MSA cols and an edge, which
+                        # is the same-splice-slot signature.  Disjoint-
+                        # MSA paralog cases (no overlap with frontier)
+                        # stay rejected.
+                        msa_overlaps_frontier = (
+                            rec.start < current_rec.end
+                            and rec.end > current_rec.start
+                        )
+                        direction_valid = (
+                            direction is not None
+                            or at_frontier
+                            or msa_overlaps_frontier
+                        )
                         if has_upstream and direction_valid:
                             _dbg("  => PATH B cassette accept %s vs %s "
                                  "(%s containment, ratio=%.3f, edge-touching)",
