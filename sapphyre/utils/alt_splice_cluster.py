@@ -28,16 +28,12 @@ from __future__ import annotations
 from collections import namedtuple
 from dataclasses import replace
 
-from . import directional_cluster as _dc
 from .directional_cluster import (
     ClusterRec,
     ClusterMember,
     ClusterResult,
     IsoformRow,
     determine_direction,
-    quick_rec,
-    node_to_components,
-    node_to_ids,
     get_min_distance,
     _cluster_ids_pass1,
     _has_wall_between,
@@ -114,24 +110,18 @@ def _open_log(gene):
     return None
 
 
-def _log(fh, msg):
-    if fh is not None:
-        fh.write(msg + "\n")
-
-
 _dbg_fh = None
 
 
-def _dbg_ci(fmt, *args):
-    """Cluster-info level debug. Written to the alt-splice log."""
-    if _dbg_fh is not None:
-        _dbg_fh.write((fmt % args) + "\n")
+def _log(fmt, *args):
+    """Write a debug line to the alt-splice log, if open.
 
-
-def _dbg(fmt, *args):
-    """General Pass 2 debug. Written to the alt-splice log."""
+    Format-string + args (lazy ``%`` formatting): the substitution is
+    skipped when the log isn't enabled, so callers can keep call sites
+    cheap on the off path.
+    """
     if _dbg_fh is not None:
-        _dbg_fh.write((fmt % args) + "\n")
+        _dbg_fh.write((fmt % args if args else fmt) + "\n")
 
 
 # ---------------------------------------------------------------------------
@@ -213,17 +203,17 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         ci = info[di]
 
         if not any(s.strand == module_strand for s in ci.scaffolds):
-            _dbg("    donor[%d] SKIP wrong strand", di)
+            _log("    donor[%d] SKIP wrong strand", di)
             continue
 
         dist = get_min_distance(cand_ids, ci.ids)
         if dist > max_id_distance:
-            _dbg("    donor[%d] SKIP id_dist=%d > max=%d", di, dist,
+            _log("    donor[%d] SKIP id_dist=%d > max=%d", di, dist,
                  max_id_distance)
             continue
 
         if not (cand_parents & {m.parent for m in ci.members}):
-            _dbg("    donor[%d] SKIP no shared parent", di)
+            _log("    donor[%d] SKIP no shared parent", di)
             continue
 
         if nearest_eligible_dist is not None and dist < nearest_eligible_dist:
@@ -233,7 +223,7 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             ov = len(cand_coords & ci.largest.seq_data_coords)
             denom = min(len(cand_coords), len(ci.largest.seq_data_coords))
             if ov / max(1, denom) < 0.50:
-                _dbg("    donor[%d] SKIP module_overlap=%.3f < 0.50",
+                _log("    donor[%d] SKIP module_overlap=%.3f < 0.50",
                      di, ov / max(1, denom))
                 continue
 
@@ -244,12 +234,12 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                 / max(1, len(s.seq_data_coords)) < 0.50
         ]
         if not scaff_mems:
-            _dbg("    donor[%d] SKIP no non-overlapping scaffolds", di)
+            _log("    donor[%d] SKIP no non-overlapping scaffolds", di)
             continue
 
         # Paralog: most scaffolds get filtered, only a tail/head escapes.
         if len(scaff_mems) / len(ci.scaffolds) < 0.20:
-            _dbg("    donor[%d] SKIP paralog signature "
+            _log("    donor[%d] SKIP paralog signature "
                  "(only %d/%d scaffolds non-overlapping)",
                  di, len(scaff_mems), len(ci.scaffolds))
             continue
@@ -263,13 +253,13 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                     if _no_wall(s, cand_gpos, cand_rec.parent,
                                 strand_walls)]
                 if not scaff_mems:
-                    _dbg("    donor[%d] SKIP wall enforcement", di)
+                    _log("    donor[%d] SKIP wall enforcement", di)
                     continue
 
         pre_mono = len(scaff_mems)
         scaff_mems = _check_monotonicity(cand_rec, scaff_mems, module_strand)
         if not scaff_mems:
-            _dbg("    donor[%d] SKIP monotonicity (%d -> 0)", di, pre_mono)
+            _log("    donor[%d] SKIP monotonicity (%d -> 0)", di, pre_mono)
             continue
 
         cand_min_col = min(cand_coords)
@@ -305,7 +295,7 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                     violating = sum(1 for c in s.seq_data_coords
                                     if c >= cand_min_col)
             if violating / s_total >= 0.50:
-                _dbg("    donor[%d] SKIP scaffold %s failed progression "
+                _log("    donor[%d] SKIP scaffold %s failed progression "
                      "(%.1f%% violating)",
                      di, s.node,
                      100 * violating / s_total)
@@ -322,19 +312,19 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             if scaff_gpos:
                 avg_scaff_gpos = sum(scaff_gpos) / len(scaff_gpos)
                 if module_strand == "-" and avg_scaff_gpos > cand_gpos:
-                    _dbg("    donor[%d] SKIP genomic direction "
+                    _log("    donor[%d] SKIP genomic direction "
                          "(- strand, avg_scaff=%.0f > cand=%.0f)",
                          di, avg_scaff_gpos, cand_gpos)
                     continue
                 if module_strand == "+" and avg_scaff_gpos < cand_gpos:
-                    _dbg("    donor[%d] SKIP genomic direction "
+                    _log("    donor[%d] SKIP genomic direction "
                          "(+ strand, avg_scaff=%.0f < cand=%.0f)",
                          di, avg_scaff_gpos, cand_gpos)
                     continue
 
         ms_ov = len(cand_coords & scaff_coords)
         if ms_ov / max(1, min(len(cand_coords), len(scaff_coords))) >= 0.50:
-            _dbg("    donor[%d] SKIP module/scaffold overlap=%.3f >= 0.50",
+            _log("    donor[%d] SKIP module/scaffold overlap=%.3f >= 0.50",
                  di, ms_ov / max(1, min(len(cand_coords), len(scaff_coords))))
             continue
 
@@ -342,11 +332,11 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             len((cand_coords | scaff_coords) & ref_coords)
             / median_ref_length)
         if combined_cov <= cand_cov:
-            _dbg("    donor[%d] SKIP no coverage improvement "
+            _log("    donor[%d] SKIP no coverage improvement "
                  "(combined=%.3f <= cand=%.3f)", di, combined_cov, cand_cov)
             continue
 
-        _dbg("    donor[%d] ACCEPT dist=%d cov=%.3f scaffolds=%s",
+        _log("    donor[%d] ACCEPT dist=%d cov=%.3f scaffolds=%s",
              di, dist, combined_cov,
              "; ".join(s.node for s in scaff_mems))
 
@@ -482,7 +472,7 @@ def _build_cluster_info(cluster_results, large_thresh):
         member_names = "; ".join(sorted(r.node for r in recs))
         scaff_names = "; ".join(sorted(s.node for s in scaffolds))
         frag_names = "; ".join(sorted(f.node for f in body_fragments))
-        _dbg_ci("cluster[%d] members=%d (%s) is_module=%s "
+        _log("cluster[%d] members=%d (%s) is_module=%s "
                 "scaffolds=%d (%s) body_fragments=%d (%s)",
                 ci_idx, len(recs), member_names, is_module,
                 len(scaffolds), scaff_names or "none",
@@ -564,7 +554,7 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
                     original_nodes={m.node for m in c.members})
                 cand["is_tiled_module"] = True
                 candidates.append(cand)
-                _dbg("  CANDIDATE cluster[%d] tiled module (%s) "
+                _log("  CANDIDATE cluster[%d] tiled module (%s) "
                      "synth=%d cols, cov=%.3f",
                      ci, "; ".join(m.node for m in c.members),
                      len(synth.seq_data_coords), cr.coverage)
@@ -572,7 +562,7 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
                 candidates.append(_build_candidate(
                     "cluster", ci, c.largest,
                     set(c.largest.ids), cr.coverage, parents, ci))
-                _dbg("  CANDIDATE cluster[%d] module %s (%d cols) cov=%.3f",
+                _log("  CANDIDATE cluster[%d] module %s (%d cols) cov=%.3f",
                      ci, c.largest.node,
                      len(c.largest.seq_data_coords), cr.coverage)
 
@@ -590,7 +580,7 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
                 original_nodes={m.node for m in c.members})
             cand["is_body_array"] = True
             candidates.append(cand)
-            _dbg("  CANDIDATE cluster[%d] body-array (%s) "
+            _log("  CANDIDATE cluster[%d] body-array (%s) "
                  "synth=%d cols, cov=%.3f",
                  ci, "; ".join(m.node for m in c.members),
                  len(synth.seq_data_coords), cr.coverage)
@@ -604,20 +594,20 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
                 "cluster", ci, synth, c.ids, cr.coverage,
                 parents, ci,
                 original_nodes={m.node for m in c.members}))
-            _dbg("  CANDIDATE cluster[%d] tiling (%s) "
+            _log("  CANDIDATE cluster[%d] tiling (%s) "
                  "synth=%d cols, cov=%.3f",
                  ci, "; ".join(m.node for m in c.members),
                  len(synth.seq_data_coords), cr.coverage)
 
         else:
             if c.is_module and c.scaffolds:
-                _dbg("  SKIP cluster[%d] module+scaffolds (complete gene)", ci)
+                _log("  SKIP cluster[%d] module+scaffolds (complete gene)", ci)
             elif not c.is_module and len(c.members) == 1:
-                _dbg("  SKIP cluster[%d] singleton sub-module (%s, %d cols)",
+                _log("  SKIP cluster[%d] singleton sub-module (%s, %d cols)",
                      ci, c.largest.node,
                      len(c.largest.seq_data_coords))
             elif not c.is_module and len(c.coords) < large_thresh:
-                _dbg("  SKIP cluster[%d] tiling too small "
+                _log("  SKIP cluster[%d] tiling too small "
                      "(%d union cols < %.0f thresh)",
                      ci, len(c.coords), large_thresh)
 
@@ -631,10 +621,10 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
         cov = len(rec.seq_data_coords & ref_coords) / median_ref_length
         candidates.append(_build_candidate(
             "kicked", None, rec, set(rec.ids), cov, {rec.parent}, None))
-        _dbg("  CANDIDATE kicked %s (%d cols) cov=%.3f",
+        _log("  CANDIDATE kicked %s (%d cols) cov=%.3f",
              kicked_node, len(rec.seq_data_coords), cov)
 
-    _dbg("  total candidates: %d", len(candidates))
+    _log("  total candidates: %d", len(candidates))
     return candidates
 
 
@@ -643,7 +633,7 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
 # ---------------------------------------------------------------------------
 
 def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
-           median_ref_length, max_id_distance, gene, fh,
+           median_ref_length, max_id_distance, gene,
            wall_positions=None):
     """Find alt-splice modules and pair them with donor scaffolds.
 
@@ -659,10 +649,8 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
     - ``merged_scaffolds``: ``{consumed_idx: set[node]}`` of scaffolds
       paired with each consumed cluster, for chained re-parenting.
     """
-    global _dbg_fh
-    _dbg_fh = fh
     large_thresh = median_ref_length * 0.40
-    _dbg("[%s] large_thresh=%.1f (median_ref=%.1f)", gene, large_thresh,
+    _log("[%s] large_thresh=%.1f (median_ref=%.1f)", gene, large_thresh,
          median_ref_length)
 
     alt_results = []
@@ -676,7 +664,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
     donors = [ci for ci in range(len(cluster_results))
               if info[ci] is not None and info[ci].scaffolds]
 
-    _log(fh, f"[{gene}] PASS2 donors={len(donors)}")
+    _log("[%s] PASS2 donors=%d", gene, len(donors))
 
     candidates = _build_candidates(
         cluster_results, info, p1_kicks, node_to_rec,
@@ -700,7 +688,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
         cand_label = rec.node
         if "original_nodes" in cand:
             cand_label = "+".join(sorted(cand["original_nodes"]))
-        _dbg("  EVAL %s (source=%s, cluster=%s, strand=%s, "
+        _log("  EVAL %s (source=%s, cluster=%s, strand=%s, "
              "cols=%d, cov=%.3f, gpos=%s)",
              cand_label, cand["source"], cand.get("cluster_idx"),
              rec.strand, len(rec.seq_data_coords), cand["cov"],
@@ -743,14 +731,14 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                     nearest_ci = ci_other
             if nearest_ci is not None and nearest_ci in eligible_donors:
                 eligible_donors = [nearest_ci]
-                _dbg("    tiling: nearest_ci=%d is donor, restricting",
+                _log("    tiling: nearest_ci=%d is donor, restricting",
                      nearest_ci)
             else:
-                _dbg("    tiling: nearest_ci=%s not a donor -> SKIP",
+                _log("    tiling: nearest_ci=%s not a donor -> SKIP",
                      nearest_ci)
                 continue
 
-        _dbg("    eligible_donors=%s", eligible_donors)
+        _log("    eligible_donors=%s", eligible_donors)
         best_donor, best_scaff_nodes, best_scaff_members, best_cov = (
             _find_best_donor(
                 rec, cand["ids"], cand["cov"], rec.strand,
@@ -762,7 +750,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
         )
 
         if best_donor is None:
-            _dbg("    -> NO DONOR FOUND")
+            _log("    -> NO DONOR FOUND")
             continue
 
         cand_nodes = cand.get("original_nodes", {rec.node})
@@ -815,9 +803,9 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
             label = rec.node
             if cand["source"] == "kicked":
                 label += " (kicked)"
-        _log(fh, f"[{gene}] ALT_SPLICE {label} + scaffolds "
-                 f"from cluster[{best_donor}] cov={best_cov:.3f} "
-                 f"iso={best_donor}_{iso_num}")
+        _log("[%s] ALT_SPLICE %s + scaffolds "
+             "from cluster[%d] cov=%.3f iso=%d_%d",
+             gene, label, best_donor, best_cov, best_donor, iso_num)
 
     return (alt_results, alt_isoforms, merged_indices,
             merged_to_donor, merged_scaffolds)
@@ -969,20 +957,21 @@ def cluster_ids(
     that survived (i.e., were not consumed by a Pass 2 merge) and the
     new alt-splice clusters appended.
     """
-    fh = _open_log(gene)
+    global _dbg_fh
+    _dbg_fh = _open_log(gene)
     ref_coords_set = (frozenset(ref_coords)
                       if not isinstance(ref_coords, frozenset)
                       else ref_coords)
 
-    _log(fh, f"[{gene}] records={len(ids)}")
+    _log("[%s] records=%d", gene, len(ids))
 
     # ---- Pass 1 ----
     p1_results, p1_kicks, _ = _cluster_ids_pass1(
         gene, ids, max_id_distance, max_gap, ref_coords,
         median_ref_length, output_csv=False, **kwargs)
 
-    _log(fh, f"[{gene}] PASS1 clusters={len(p1_results)} "
-             f"kicks={len(p1_kicks)}")
+    _log("[%s] PASS1 clusters=%d kicks=%d",
+         gene, len(p1_results), len(p1_kicks))
 
     # ---- Pass 2 ----
     node_to_rec = {r.node: r for r in ids}
@@ -990,7 +979,7 @@ def cluster_ids(
     (alt_results, alt_isoforms, merged_indices,
      merged_to_donor, merged_scaffolds) = _pass2(
         p1_results, p1_kicks, node_to_rec, ref_coords_set,
-        median_ref_length, max_id_distance, gene, fh,
+        median_ref_length, max_id_distance, gene,
         wall_positions=kwargs.get("wall_positions"))
 
     # ---- Merge Pass 1 + Pass 2 results ----
@@ -1026,13 +1015,14 @@ def cluster_ids(
     all_isoforms = kept_isoforms + final_alt_isoforms
     _renumber_isoforms(all_isoforms)
 
-    _log(fh, f"[{gene}] PASS2 alt_splice={len(alt_results)} "
-             f"merged_out={len(merged_indices)}")
-    _log(fh, f"[{gene}] FINAL clusters={len(all_results)} "
-             f"kicks={len(p1_kicks)}")
+    _log("[%s] PASS2 alt_splice=%d merged_out=%d",
+         gene, len(alt_results), len(merged_indices))
+    _log("[%s] FINAL clusters=%d kicks=%d",
+         gene, len(all_results), len(p1_kicks))
 
-    if fh:
-        fh.close()
+    if _dbg_fh is not None:
+        _dbg_fh.close()
+        _dbg_fh = None
 
     if output_csv:
         csv_data = [iso.to_csv() for iso in all_isoforms]
