@@ -709,6 +709,7 @@ class Aligner:
 
 def main(args, is_genome, is_second_run):
     tk = TimeKeeper(KeeperMode.DIRECT)
+    overwrite = args.overwrite or is_genome
     input_folder = args.INPUT
 
     orthoset_input = args.orthoset_input
@@ -754,7 +755,7 @@ def main(args, is_genome, is_second_run):
     nt_path = path.join(orthoset_root, "nt", "{}.nt.fa")
 
     align_path = path.join(orthoset_root, "align")
-    if args.overwrite:
+    if overwrite:
         rmtree(align_path, ignore_errors=True)
 
     aa_result_path = path.join(orthoset_root, "align", "aa", "{}.aa.fa")
@@ -796,7 +797,7 @@ def main(args, is_genome, is_second_run):
     ran_genes = []
 
     def _skip_existing(g):
-        return not args.overwrite and (
+        return not overwrite and (
             path.exists(aa_result_path.format(g))
             or path.exists(aa_result_path.format(g) + ".gz")
         )
@@ -843,7 +844,7 @@ def main(args, is_genome, is_second_run):
         else:
             success = success and bool(result)
 
-    can_write_gff = args.overwrite or len(ran_genes) == len(genes)
+    can_write_gff = overwrite or len(ran_genes) == len(genes)
     if (gff_culls or gff_intron_culls) and can_write_gff:
         source_gff = path.join(orthoset_root, "coords", f"{args.orthoset}_coords.gff")
         output_gff = path.join(
