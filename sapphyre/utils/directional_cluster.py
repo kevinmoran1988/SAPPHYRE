@@ -1388,19 +1388,28 @@ def cluster_ids(
         def accept(rec, role, direction):
             nonlocal current_direction, last_rec
             new_member = ClusterMember(rec, role)
-            cluster_members = [m.rec for m in members_meta]
-            partners = _cassette_partners(
-                rec, cluster_members, median_ref_length,
-            )
             members_meta.append(new_member)
             current_indices.update(rec.ids)
             cluster_coords.update(rec.seq_data_coords)
-            if partners:
-                _assign_cassette_group(new_member, partners, members_meta)
-                _dbg("    cassette annotation for %s with partners %s -> group %s",
-                     _bare(rec.node),
-                     "; ".join(_bare(p.node) for p in partners),
-                     new_member.cassette_group)
+            # Cassette annotation only fires for cassette-role accepts
+            # (cassette short-circuit, Path B containment).  PATH A / C
+            # are clean / seam-overlap extensions by routing definition,
+            # so post-hoc cassette geometry on those accepts produces
+            # spurious groupings (the in-slot intersection passes for
+            # seam-overlapping siblings even when the candidate's data
+            # mostly extends past the partner's range).
+            if role == "cassette":
+                cluster_members = [m.rec for m in members_meta[:-1]]
+                partners = _cassette_partners(
+                    rec, cluster_members, median_ref_length,
+                )
+                if partners:
+                    _assign_cassette_group(new_member, partners, members_meta)
+                    _dbg("    cassette annotation for %s with partners %s "
+                         "-> group %s",
+                         _bare(rec.node),
+                         "; ".join(_bare(p.node) for p in partners),
+                         new_member.cassette_group)
             if direction is not None and direction != "bi":
                 current_direction = direction
             # Path A/C members are "extending"; only Path B sets role="cassette".
