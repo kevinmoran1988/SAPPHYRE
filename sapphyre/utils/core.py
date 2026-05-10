@@ -43,8 +43,8 @@ def get_temp_dir():
     -------
         Any: Computed result for get temp dir.
     """
-    if path.exists("/run/shm"):
-        return "/run/shm"
     if path.exists("/dev/shm"):
         return "/dev/shm"
+    if path.exists("/run/shm"):
+        return "/run/shm"
     return None

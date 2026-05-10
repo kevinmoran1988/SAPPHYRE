@@ -21,7 +21,7 @@ from wrap_rocks import RocksDB
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import printv
+from .utils.core import printv, get_temp_dir
 from .utils.common import hits_db_path, run_root
 
 DNA_CODONS = {
@@ -278,11 +278,7 @@ def directory_check(target_output_path) -> str:
     -------
         str: Computed result for directory check.
     """
-    tmp_path = None
-    if path.exists("/run/shm"):
-        tmp_path = "/run/shm"
-    elif path.exists("/dev/shm"):
-        tmp_path = "/dev/shm"
+    tmp_path = get_temp_dir()
 
     aa_merged_path = path.join(target_output_path, "merge", "aa")
     nt_merged_path = path.join(target_output_path, "merge", "nt")
