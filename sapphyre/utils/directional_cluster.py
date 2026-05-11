@@ -280,15 +280,15 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
     if sub_gene_cap is not None and (len_a >= sub_gene_cap or len_b >= sub_gene_cap):
         return False
 
-    # Pure-containment cases (one record's data is a strict subset of the
-    # other's) aren't mutual alt-cassettes -- the contained record has no
-    # unique cols.  Defer to the Path B containment branch, which gates
-    # them on edge-touching + direction validity.  Without this, the
-    # cassette short-circuit accepts interior-containment fragments
-    # (genomically far from the partner, MSA-wise inside it) as cassettes.
+    # Candidate-as-fragment containment (rec_a's data ⊆ rec_b's data)
+    # defers to Path B containment branch, which gates on edge-touching
+    # and direction validity.  The inverse case -- candidate strictly
+    # contains an existing member's data -- is the longer-of-two-alt-
+    # cassettes shape (shared splice on one end, candidate extending
+    # past partner on the other; Dscam-style alt-exon arrays produce
+    # many such pairs).  Those are real cassettes; don't reject them
+    # here.
     if rec_a.seq_data_coords <= rec_b.seq_data_coords:
-        return False
-    if rec_b.seq_data_coords <= rec_a.seq_data_coords:
         return False
 
     # Pair-wise MSA intersection: trim flank cruft outside the shared slot.
