@@ -1,4 +1,19 @@
-"""Directional clustering for split-alignment hits.
+"""DEFERRAL VARIANT of directional clustering for split-alignment hits.
+
+Experimental variant for testing.  Before a PATH A forward extension
+is accepted, peek at the next same-strand record; if it sits MSA-
+closer to the current frontier than the candidate, defer the candidate
+via ``speedbump_stash`` and let the closer record process first.  After
+each accept, replay the stash against the (now advanced) frontier and
+accept any that fit.  On ``break_and_seed`` the stash is cleared so
+deferred records can't leak into the next cluster.
+
+NOTE: deferral only reorders.  A candidate that was deferred because
+something else was closer to the frontier still gets re-considered
+once the frontier has moved.  At that point it usually fits as a
+PATH A extension from the new frontier.  Deferral is not a noise
+filter; it just prevents one out-of-order candidate from breaking a
+cluster.
 
 Pass 1 of the alt-splice pipeline. Each candidate is classified along
 two axes against the cluster being built:
@@ -1454,7 +1469,12 @@ def cluster_ids(
         current_direction = None
         cluster_coords = None     # set[int]
         last_rec = None           # the iteration frontier
-        speedbump_stash = []
+        speedbump_stash = []      # existing write-only suspicious-record drop
+        # Separate list for deferred-by-peek records: these are PATH A
+        # candidates pushed aside so a closer-to-frontier successor can
+        # process first.  Replay only re-considers these; speedbump
+        # stashes from PATH C/D stay write-only as in the baseline.
+        deferral_stash = []
 
         def start(rec):
             nonlocal members_meta, current_indices, current_direction
@@ -1508,11 +1528,48 @@ def cluster_ids(
                 cluster_coords=cluster_coords,
             )
             speedbump_stash.clear()
+            deferral_stash.clear()
             start(rec)
             _dbg("  START new cluster with seed %s (MSA %d-%d, "
                  "gstart=%s, direction=%s)",
                  _bare(rec.node), rec.start, rec.end, rec.genomic_start,
                  current_direction)
+
+        def _replay_stash():
+            """Re-classify deferred records against the current frontier.
+
+            Single-step: accepts at most one deferred record per call.
+            Only ``deferral_stash`` is consulted -- existing speedbump
+            stashes (PATH C/D suspicious-record drops) are intentionally
+            not replayed.
+            """
+            for i in range(len(deferral_stash)):
+                stashed = deferral_stash[i]
+                cluster_members_now = [m.rec for m in members_meta]
+                s_extends, s_overlaps, s_direction, _m = classify_candidate(
+                    stashed, cluster_members_now, cluster_coords,
+                    last_rec, current_direction, max_gap,
+                    max_candidate_overlap, min_new_fraction,
+                    min_new_coverage, median_ref_length,
+                )
+                if s_extends and not s_overlaps:
+                    del deferral_stash[i]
+                    _dbg("  => REPLAY accept %s (from defer)",
+                         _bare(stashed.node))
+                    accept(stashed, role="extending",
+                           direction=s_direction)
+                    return
+
+        def _peek_closer_to_frontier(idx_, rec_):
+            """True if the next same-strand record sits MSA-closer to
+            the current frontier than ``rec_`` does."""
+            if idx_ + 1 >= len(strand_ids):
+                return False
+            peek = strand_ids[idx_ + 1]
+            if peek.parent != rec_.parent or peek.strand != rec_.strand:
+                return False
+            # peek must be forward of frontier but closer than rec_
+            return last_rec.end < peek.start < rec_.start
 
         for idx, rec in enumerate(strand_ids):
             rec_name = _bare(rec.node)
@@ -1522,6 +1579,13 @@ def cluster_ids(
                      len(rec.seq_data_coords), rec.genomic_start)
                 start(rec)
                 continue
+
+            # ---- Replay stash ----
+            # The frontier may have moved since records were deferred.
+            # Try to absorb any deferred records into the cluster before
+            # classifying the next record.
+            if deferral_stash:
+                _replay_stash()
 
             current_rec = last_rec
             curr_name = _bare(current_rec.node)
@@ -1620,6 +1684,16 @@ def cluster_ids(
             # ---- Route ----
             if extends and not overlaps:
                 # Path A: clean extension.
+                # Peek-and-defer: if the next same-strand record sits
+                # MSA-closer to the current frontier than `rec`, defer
+                # `rec` so the closer record can process first.  Replay
+                # at the start of the next iteration picks up the
+                # deferred record once the frontier has moved.
+                if _peek_closer_to_frontier(idx, rec):
+                    _dbg("  => DEFER %s (next record MSA-closer to "
+                         "frontier) -- stash", rec_name)
+                    deferral_stash.append(rec)
+                    continue
                 _dbg("  => PATH A accept %s", rec_name)
                 accept(rec, role="extending", direction=direction)
                 continue
@@ -1823,6 +1897,7 @@ def cluster_ids(
                 cluster_coords=cluster_coords,
             )
         speedbump_stash.clear()
+        deferral_stash.clear()
 
     if output_csv:
         csv_data = []
