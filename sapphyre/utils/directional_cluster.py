@@ -85,8 +85,6 @@ _MIN_PAIR_SPAN_OVERLAP = 0.40   # overlap / larger_span floor (rejects small fra
 _MIN_TRIMMED_DATA_COLS = 10     # min trimmed data cols per side post-intersection
 _CONTAINMENT_EDGE_TOL = 5       # cols of tolerance for "touches container edge"
 _CASSETTE_PSEUDOGENE_RATIO = 0.75  # cassette member < this * group max -> flag as fragment pseudogene
-_SPLIT_FRAGMENT_TILE_TOL = 2    # cols of tolerance for "MSA-touching" when coalescing
-                                # intron-split cassette fragments into a single variant unit
 
 
 # ---- Core data types -----------------------------------------------------
@@ -864,27 +862,30 @@ def _build_cassette_groups(members_meta):
 
 
 def _coalesce_split_fragments(grp):
-    """Coalesce MSA-tiling fragments within a cassette group.
+    """Coalesce intron-split fragments within a cassette group.
 
     Returns a list of variant-units, where each unit is a list of recs
-    that together form one biological variant.  Two members are tiling
-    fragments of the same variant when:
+    that together form one biological variant.
 
-    - their data sets are disjoint (no shared MSA columns), and
-    - their data extents touch: |max_data_col(a) - min_data_col(b)| <=
-      ``_SPLIT_FRAGMENT_TILE_TOL`` (or the symmetric arrangement).
+    A cassette group is sorted by genomic_start in the gene's reading
+    order (ascending on plus strand, descending on minus).  Two members
+    at consecutive sorted positions are tiling fragments of one
+    ancestral exon when their data sets are disjoint: cassette-pair
+    geometry requires competing alt-cassettes to share their splice-
+    slot columns, so disjoint data within a group rules out the
+    competing-variant interpretation -- the pieces don't share columns
+    because the intron sits between them, and they're genomically
+    adjacent because no other variant comes between two pieces of one
+    ancestral exon.
 
-    Mutually-exclusive alt-cassettes always overlap each other in data
-    cols (they compete for the same column slot) so they never satisfy
-    the disjoint+touching pair.  Only intron-split fragments of a single
-    ancestral exon satisfy it -- the pieces don't share columns, and
-    they meet at the column where the gained intron sits.
+    Union-find on the consecutive-and-disjoint relation chains 3+
+    fragments (an exon split by two introns produces three adjacent
+    pieces).
     """
     n = len(grp)
     if n < 2:
         return [[r] for r in grp]
 
-    # Union-find on the tiling relation.
     parent = list(range(n))
 
     def find(x):
@@ -898,29 +899,23 @@ def _coalesce_split_fragments(grp):
         if ra != rb:
             parent[ra] = rb
 
-    for i in range(n):
+    for i in range(n - 1):
         a = grp[i]
-        if not a.seq_data_coords:
+        b = grp[i + 1]
+        if not a.seq_data_coords or not b.seq_data_coords:
             continue
-        a_min, a_max = a.min_data_col, a.max_data_col
-        for j in range(i + 1, n):
-            b = grp[j]
-            if not b.seq_data_coords:
-                continue
-            if a.seq_data_coords & b.seq_data_coords:
-                continue
-            b_min, b_max = b.min_data_col, b.max_data_col
-            gap_ab = b_min - a_max if b_min >= a_max else None
-            gap_ba = a_min - b_max if a_min >= b_max else None
-            gap = gap_ab if gap_ab is not None else gap_ba
-            if gap is not None and gap <= _SPLIT_FRAGMENT_TILE_TOL:
-                union(i, j)
+        if a.parent != b.parent or a.strand != b.strand:
+            continue
+        if a.seq_data_coords & b.seq_data_coords:
+            continue
+        union(i, i + 1)
 
     units_by_root = defaultdict(list)
     for i in range(n):
         units_by_root[find(i)].append(grp[i])
-    # Preserve original group order: order each unit's members by their
-    # appearance in grp; order units by the earliest index they contain.
+    # Order each unit's members by their sorted-group position; order
+    # units by the earliest position they contain (preserves the
+    # original gpos-sorted reading order of the group).
     order = sorted(units_by_root.keys(),
                    key=lambda r: min(grp.index(m) for m in units_by_root[r]))
     return [units_by_root[r] for r in order]
