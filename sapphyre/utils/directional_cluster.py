@@ -85,6 +85,8 @@ _MIN_PAIR_SPAN_OVERLAP = 0.40   # overlap / larger_span floor (rejects small fra
 _MIN_TRIMMED_DATA_COLS = 10     # min trimmed data cols per side post-intersection
 _CONTAINMENT_EDGE_TOL = 5       # cols of tolerance for "touches container edge"
 _CASSETTE_PSEUDOGENE_RATIO = 0.75  # cassette member < this * group max -> flag as fragment pseudogene
+_SPLIT_FRAGMENT_TILE_TOL = 2    # cols of tolerance for "MSA-touching" when coalescing
+                                # intron-split cassette fragments into a single variant unit
 
 
 # ---- Core data types -----------------------------------------------------
@@ -861,20 +863,92 @@ def _build_cassette_groups(members_meta):
     return groups
 
 
+def _coalesce_split_fragments(grp):
+    """Coalesce MSA-tiling fragments within a cassette group.
+
+    Returns a list of variant-units, where each unit is a list of recs
+    that together form one biological variant.  Two members are tiling
+    fragments of the same variant when:
+
+    - their data sets are disjoint (no shared MSA columns), and
+    - their data extents touch: |max_data_col(a) - min_data_col(b)| <=
+      ``_SPLIT_FRAGMENT_TILE_TOL`` (or the symmetric arrangement).
+
+    Mutually-exclusive alt-cassettes always overlap each other in data
+    cols (they compete for the same column slot) so they never satisfy
+    the disjoint+touching pair.  Only intron-split fragments of a single
+    ancestral exon satisfy it -- the pieces don't share columns, and
+    they meet at the column where the gained intron sits.
+    """
+    n = len(grp)
+    if n < 2:
+        return [[r] for r in grp]
+
+    # Union-find on the tiling relation.
+    parent = list(range(n))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    for i in range(n):
+        a = grp[i]
+        if not a.seq_data_coords:
+            continue
+        a_min, a_max = a.min_data_col, a.max_data_col
+        for j in range(i + 1, n):
+            b = grp[j]
+            if not b.seq_data_coords:
+                continue
+            if a.seq_data_coords & b.seq_data_coords:
+                continue
+            b_min, b_max = b.min_data_col, b.max_data_col
+            gap_ab = b_min - a_max if b_min >= a_max else None
+            gap_ba = a_min - b_max if a_min >= b_max else None
+            gap = gap_ab if gap_ab is not None else gap_ba
+            if gap is not None and gap <= _SPLIT_FRAGMENT_TILE_TOL:
+                union(i, j)
+
+    units_by_root = defaultdict(list)
+    for i in range(n):
+        units_by_root[find(i)].append(grp[i])
+    # Preserve original group order: order each unit's members by their
+    # appearance in grp; order units by the earliest index they contain.
+    order = sorted(units_by_root.keys(),
+                   key=lambda r: min(grp.index(m) for m in units_by_root[r]))
+    return [units_by_root[r] for r in order]
+
+
 def _flag_cassette_pseudogenes(cassette_groups):
-    """Bare names of cassette members < ratio * group max seq_data_coords."""
+    """Bare names of cassette members < ratio * group max seq_data_coords.
+
+    Intron-split fragments of one variant (detected by
+    ``_coalesce_split_fragments``) are pooled before the comparison, so
+    a small fragment whose union with its sibling clears the threshold
+    isn't flagged as pseudogenic for being individually small.
+    """
     flagged = set()
     for grp in cassette_groups:
         if len(grp) < 2:
             continue
-        sizes = [len(r.seq_data_coords) for r in grp]
-        max_size = max(sizes)
+        units = _coalesce_split_fragments(grp)
+        unit_sizes = [
+            sum(len(r.seq_data_coords) for r in u) for u in units
+        ]
+        max_size = max(unit_sizes)
         if max_size == 0:
             continue
         threshold = max_size * _CASSETTE_PSEUDOGENE_RATIO
-        for r, n in zip(grp, sizes):
-            if n < threshold:
-                flagged.add(_bare(r.node))
+        for unit, total in zip(units, unit_sizes):
+            if total < threshold:
+                flagged.update(_bare(r.node) for r in unit)
     return flagged
 
 
@@ -1024,47 +1098,60 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         expanded_groups, shared_recs,
     )
 
-    # Each entry: (recs_in_reading_order, label).
+    # Each entry: (variant_units, label).  A variant-unit is one or more
+    # recs that together form one biological variant.  Mutually-exclusive
+    # alt-cassettes are single-rec units; intron-split fragments of one
+    # ancestral exon coalesce into a multi-rec unit so the cassette is
+    # treated as one variant for placeholder/row purposes.
     expand_groups = []
     for grp, label in terminal_groups:
-        expand_groups.append((grp, label))
+        expand_groups.append((_coalesce_split_fragments(grp), label))
     for grp in internal_groups:
-        expand_groups.append((grp, "MXE"))
+        expand_groups.append((_coalesce_split_fragments(grp), "MXE"))
 
-    # Base representative per group: the earliest non-pseudogenic
-    # variant (first in protein-direction order that isn't flagged).
-    # Fall back to the genomically-first variant if every member of the
-    # group is flagged pseudogenic.  These reps are used as fixed
+    def _unit_names(unit):
+        return [_bare(r.node) for r in unit]
+
+    def _unit_is_pseudogenic(unit):
+        # A unit is fully pseudogenic only if every rec in it is flagged
+        # (pooled-size flagging means split fragments stand or fall as
+        # one).  We check 'all' for symmetry with that pooling.
+        return all(_bare(r.node) in cassette_pseudogenes for r in unit)
+
+    # Base unit per group: the earliest non-pseudogenic variant unit in
+    # protein-direction order.  Fall back to the first unit if every
+    # variant in the group is flagged.  These base units are the fixed
     # placeholders for every MXE row (so each non-base row substitutes
-    # exactly one position relative to the base; placeholders don't
-    # jitter group-by-group based on the focal's gpos), and as the
-    # fragment row's per-group representatives.
-    base_reps = []
-    for grp_recs, _label in expand_groups:
+    # exactly one variant unit relative to the base) and the fragment
+    # row's per-group representatives.
+    base_units = []
+    for grp_units, _label in expand_groups:
         rep = None
-        for v in grp_recs:
-            if _bare(v.node) not in cassette_pseudogenes:
-                rep = v
+        for u in grp_units:
+            if not _unit_is_pseudogenic(u):
+                rep = u
                 break
-        if rep is None and grp_recs:
-            rep = grp_recs[0]
-        base_reps.append(rep)
-    base_rep_names = [_bare(r.node) for r in base_reps if r is not None]
+        if rep is None and grp_units:
+            rep = grp_units[0]
+        base_units.append(rep)
+    base_unit_names = []
+    for u in base_units:
+        if u is not None:
+            base_unit_names.extend(_unit_names(u))
 
     rows = []
     iso_counter = 0
     emitted = set()
 
-    # Emit base row first: focal = base_reps[0], placeholders = base_reps[1..].
+    # Emit base row first: focal = base_units[0], placeholders = base_units[1..].
     # This guarantees suffix=None goes to the canonical "earliest
     # non-pseudogenic of each group" combination regardless of where
     # pseudogenic variants happen to fall in iteration order.
-    if expand_groups and base_reps and base_reps[0] is not None:
-        iso_nodes = sorted(set(shared_names) | set(base_rep_names))
+    if expand_groups and base_units and base_units[0] is not None:
+        iso_nodes = sorted(set(shared_names) | set(base_unit_names))
         row_key = tuple(iso_nodes)
         emitted.add(row_key)
-        focal_name = _bare(base_reps[0].node)
-        row_tag = "Pseudogenic" if focal_name in cassette_pseudogenes else ""
+        row_tag = "Pseudogenic" if _unit_is_pseudogenic(base_units[0]) else ""
         rows.append(IsoformRow(
             gene=gene,
             cluster_index=cluster_index,
@@ -1079,31 +1166,32 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         ))
         iso_counter = 1
 
-    # Non-base rows: each variant of each group, substituting that one
-    # variant for its group's base rep.  All other groups stay at their
-    # base reps.  One substitution per row.
-    for gi, (grp_recs, label) in enumerate(expand_groups):
-        if base_reps[gi] is None:
+    # Non-base rows: each variant unit of each group, substituting that
+    # one unit for its group's base.  All other groups stay at their
+    # base units.  One substitution per row.  Split-fragment units emit
+    # ONE row (with every fragment listed in nodes), not one per fragment.
+    for gi, (grp_units, label) in enumerate(expand_groups):
+        if base_units[gi] is None:
             continue
-        other_rep_names = [
-            _bare(base_reps[j].node)
-            for j in range(len(expand_groups))
-            if j != gi and base_reps[j] is not None
-        ]
-        for variant in grp_recs:
-            if variant is base_reps[gi]:
+        other_unit_names = []
+        for j in range(len(expand_groups)):
+            if j == gi or base_units[j] is None:
+                continue
+            other_unit_names.extend(_unit_names(base_units[j]))
+        for unit in grp_units:
+            if unit is base_units[gi]:
                 continue  # already emitted as base
-            focal_name = _bare(variant.node)
+            focal_names = _unit_names(unit)
             iso_nodes = sorted(
                 set(shared_names)
-                | set(other_rep_names)
-                | {focal_name}
+                | set(other_unit_names)
+                | set(focal_names)
             )
             row_key = tuple(iso_nodes)
             if row_key in emitted:
                 continue
             emitted.add(row_key)
-            row_tag = "Pseudogenic" if focal_name in cassette_pseudogenes else ""
+            row_tag = "Pseudogenic" if _unit_is_pseudogenic(unit) else ""
             rows.append(IsoformRow(
                 gene=gene,
                 cluster_index=cluster_index,
@@ -1118,8 +1206,8 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             ))
             iso_counter += 1
 
-    # Fragment-row default focals = base reps (defined above).
-    default_focal_names = base_rep_names
+    # Fragment-row default focals = base unit names (flat).
+    default_focal_names = base_unit_names
 
     for grp in dissolved_groups:
         # Survivor names are members of this dissolved group that aren't
