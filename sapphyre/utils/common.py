@@ -237,42 +237,28 @@ def has_non_refrence_entry(
     return False
 
 
-def get_node_to_seq(hits_db):
-    """Get a dictionary of headers to sequences from the hits DB.
+def get_node_to_seq(hits_db, nt_db):
+    """Get a dictionary of headers to sequences for the filtered nodes.
 
-    The filtered node-to-seq map is orthoset-specific (Diamond writes only the
-    headers that hit references for the active orthoset), so it lives in the
-    per-orthoset hits DB.
+    Diamond persists only the surviving header IDs in the per-orthoset hits
+    DB (orthoset-specific filter result). The actual sequences are reread
+    from the per-taxa nt DB on demand and dropped down to the stored list.
 
     Args:
     ----
         hits_db (RocksDB): The per-orthoset hits rocksdb database.
+        nt_db (RocksDB): The per-taxa nt rocksdb database.
     Returns:
     -------
         dict[int, bytes]: A dictionary of headers to sequences.
     """
+    from .diamond_utils import get_head_to_seq
 
-    batches = hits_db.get("getall:filtered_batches")
-    if batches is None:
-        head_to_seq = json.decode(
-            hits_db.get_bytes("getall:nodetoseq"), type=dict[int, bytes]
-        )
-    else:
-        if batches == "1":
-            head_to_seq = json.decode(
-                hits_db.get_bytes("getall:nodetoseq:1"), type=dict[int, bytes]
-            )
-        else:
-            head_to_seq = {}
-            for batch in batches.split(","):
-                head_to_seq.update(
-                    json.decode(
-                        hits_db.get_bytes(f"getall:nodetoseq:{batch}"),
-                        type=dict[int, bytes],
-                    )
-                )
-
-    return head_to_seq
+    headers = json.decode(
+        hits_db.get_bytes("getall:filtered_headers"), type=set[int]
+    )
+    recipe = nt_db.get("getall:batches").split(",")
+    return get_head_to_seq(nt_db, recipe, headers)
 
 
 def is_genome_by_flag(path):

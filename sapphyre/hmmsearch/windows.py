@@ -765,8 +765,9 @@ def main(args):
 
     map_full_sequence = args.map_full_sequence
 
-    # Preload entire filtered sequence map (lives in hits DB) for speed
-    seq_source = get_node_to_seq(hits_db)
+    # Preload the filtered sequence map by re-reading nt_db and filtering
+    # against the header list persisted by Diamond.
+    seq_source = get_node_to_seq(hits_db, nt_db)
 
     # Load original_coords first — needed for scaffold index and coordinate assignment
     original_coords = {}

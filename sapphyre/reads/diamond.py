@@ -50,7 +50,6 @@ OVERSHOOT_AMOUNT = 1.5
 MINIMUM_HEADERS = 32000
 MINIMUM_CHUNKSIZE = 5000
 MAP_MODES = frozenset({"map", "mapmulti"})
-BATCH_SIZE = 500_000
 DIAMOND_EXTENSIONS = [".tsv.gz", ".tsv.tar.gz", ".tsv"]
 
 
@@ -321,30 +320,6 @@ def _extract_hit_sequence(
     if hit.frame < 0:
         seq = bio_revcomp(seq)
     return seq
-
-
-# ---------------------------------------------------------------------------
-# DB write helpers
-# ---------------------------------------------------------------------------
-
-
-def _write_head_to_seq(hits_db: RocksDB, head_to_seq: dict, encoder):
-    """Write head_to_seq to the per-orthoset hits DB, batching if over BATCH_SIZE entries."""
-    if len(head_to_seq) > BATCH_SIZE:
-        items = list(head_to_seq.items())
-        batches: list[str] = []
-        for batch_start in range(0, len(items), BATCH_SIZE):
-            chunk = dict(items[batch_start: batch_start + BATCH_SIZE])
-            batch_id = str(len(batches))
-            hits_db.put_bytes(
-                f"getall:nodetoseq:{batch_id}",
-                encoder.encode(chunk),
-            )
-            batches.append(batch_id)
-        hits_db.put("getall:filtered_batches", ",".join(batches))
-    else:
-        hits_db.put("getall:filtered_batches", "0")
-        hits_db.put_bytes("getall:nodetoseq:0", encoder.encode(head_to_seq))
 
 
 # ---------------------------------------------------------------------------
@@ -641,7 +616,10 @@ def main(args: Namespace) -> bool:
         db.put("getall:presentgenes", ",".join(present_genes_sorted))
         db.put_bytes("getall:gene_counts", json_encoder.encode(gene_to_hit_count))
 
-        _write_head_to_seq(db, head_to_seq, json_encoder)
+        db.put_bytes(
+            "getall:filtered_headers",
+            json_encoder.encode(list(head_to_seq.keys())),
+        )
         del head_to_seq
 
         db.put_bytes(

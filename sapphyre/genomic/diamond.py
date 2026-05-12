@@ -889,6 +889,7 @@ def main(args: Namespace) -> bool:
         encoder = json.Encoder()
         present_genes = []
         gene_to_hit_count = {}
+        nodes_with_output = set()
         for result in output:
             hits, gene = result.hits, result.gene
 
@@ -898,6 +899,7 @@ def main(args: Namespace) -> bool:
             out = []
             for hit in hits:
                 this_seq = head_to_seq[hit.node]
+                nodes_with_output.add(hit.node)
 
                 if args.map_full_sequence or args.gene_finding_mode == "mapreads":
                     this_seq = this_seq.decode()
@@ -945,35 +947,10 @@ def main(args: Namespace) -> bool:
         present_genes = [i[0] for i in present_genes]
         db.put("getall:presentgenes", ",".join(present_genes))
 
-        if len(head_to_seq) > 500000:
-            # Batch
-            # Splitting into 500000s
-            head_to_seq = list(head_to_seq.items())
-            batches = []
-            current_count = 0
-            current_head = {}
-            for head, seq in head_to_seq:
-                current_count += 1
-                current_head[head] = seq
-                if current_count >= 500000:
-                    db.put_bytes(
-                        f"getall:nodetoseq:{len(batches)}",
-                        json_encoder.encode(current_head),
-                    )
-                    batches.append(str(len(batches)))
-                    current_count = 0
-                    current_head = {}
-            if current_head:
-                db.put_bytes(
-                    f"getall:nodetoseq:{len(batches)}",
-                    json_encoder.encode(current_head),
-                )
-                batches.append(str(len(batches)))
-
-            db.put("getall:filtered_batches", ",".join(batches))
-        else:
-            db.put("getall:filtered_batches", "0")
-            db.put_bytes("getall:nodetoseq:0", json_encoder.encode(head_to_seq))
+        db.put_bytes(
+            "getall:filtered_headers",
+            json_encoder.encode(list(head_to_seq.keys())),
+        )
 
         del head_to_seq
 
