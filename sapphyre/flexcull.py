@@ -23,6 +23,7 @@ from sapphyre_tools import (
 from .utils.common import get_orthoset, run_root
 from wrap_rocks import RocksDB
 
+from .utils.split_calc import build_ref_columns, conserved_ref_columns
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.core import iter_queue, printv
 from .utils.parsers import parse_fasta, write_fasta
@@ -797,12 +798,9 @@ class Flexcull:
                 }
                 ids.append((_extract_node_id(header), data_cols, start, end))
 
-            ref_coords = set()
-            for _, sequence in references:
-                start, end = find_index_pair(sequence, "-")
-                for i, let in enumerate(sequence[start:end], start):
-                    if let != "-":
-                        ref_coords.add(i)
+            ref_coords = conserved_ref_columns(
+                build_ref_columns([sequence for _, sequence in references])
+            )
 
             clusters = do_cluster(ids, ref_coords)
             if clusters:

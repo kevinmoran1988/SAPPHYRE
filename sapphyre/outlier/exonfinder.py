@@ -21,6 +21,7 @@ from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.split_calc import (
     build_ref_columns,
     calculate_split,
+    conserved_ref_columns,
     detect_cassette_groups,
     is_cassette_pair,
 )
@@ -471,21 +472,21 @@ def _build_gene_metrics_ctx(
     aa_path: str,
 ) -> Tuple[Dict[str, Tuple[set, str]], set, float]:
     node_data: Dict[str, Tuple[set, str]] = {}
-    ref_coords: set = set()
+    ref_only_seqs: List[str] = []
     ref_lens: List[int] = []
 
     for header, seq in parse_fasta(aa_path):
         if header.endswith("."):
             ref_lens.append(sum(1 for c in seq if c != "-"))
-            for i, c in enumerate(seq):
-                if c != "-":
-                    ref_coords.add(i)
+            ref_only_seqs.append(seq)
             continue
 
         parts = header.split("|")
         token = parts[3]
         data_cols = {i for i, c in enumerate(seq) if c != "-"}
         node_data[token] = (data_cols, seq)
+
+    ref_coords = conserved_ref_columns(build_ref_columns(ref_only_seqs))
 
     ref_lens.sort()
     n = len(ref_lens)

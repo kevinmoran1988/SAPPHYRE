@@ -46,6 +46,32 @@ def build_ref_columns(ref_seqs: List[str]) -> Dict[int, Counter]:
     return columns
 
 
+REF_COL_THRESHOLD = 0.33
+
+
+def conserved_ref_columns(
+    ref_columns: Dict[int, Counter],
+    threshold: float = REF_COL_THRESHOLD,
+) -> set:
+    """Return the set of MSA columns where >= ``threshold`` of spanning
+    refs have a non-gap residue.
+
+    Use this instead of the union of any-ref-has-data columns whenever
+    you intend to measure candidate coverage against the reference: an
+    outlier ref's long tail should not contribute equal weight to a
+    column where 90% of refs agree.
+    """
+    conserved = set()
+    for col, counts in ref_columns.items():
+        total = sum(counts.values())
+        if total <= 0:
+            continue
+        occupied = total - counts.get("-", 0)
+        if occupied / total >= threshold:
+            conserved.add(col)
+    return conserved
+
+
 def _score(letter: str, ref_counts: Counter) -> int:
     score = ref_counts[letter] if letter in ref_counts else -1
     if letter == "-":

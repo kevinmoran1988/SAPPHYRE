@@ -29,7 +29,7 @@ from ..utils.common import run_root, to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
-from ..utils.split_calc import build_ref_columns, calculate_split, is_cassette_pair
+from ..utils.split_calc import build_ref_columns, calculate_split, conserved_ref_columns, is_cassette_pair
 
 # ---- Debug logging for genome_resolve ----
 _log_file = None
@@ -201,14 +201,9 @@ def log_resolved_consensus(
 
     ref_lens = []
     aa_nodes = []
-    reference_cluster_data = set()
     ref_only_seqs: list = []
     for header, seq in raw_aa:
         if header.endswith("."):
-            start, end = find_index_pair(seq, "-")
-            for i, bp in enumerate(seq[start:end], start):
-                if bp != "-":
-                    reference_cluster_data.add(i)
             ref_lens.append(bp_count(seq))
             ref_only_seqs.append(seq)
             continue
@@ -225,6 +220,7 @@ def log_resolved_consensus(
 
     ref_avg_len = sum(ref_lens) / len(ref_lens)
     ref_consensus = build_ref_columns(ref_only_seqs)
+    reference_cluster_data = conserved_ref_columns(ref_consensus)
     kicked_headers = set()
 
     try:

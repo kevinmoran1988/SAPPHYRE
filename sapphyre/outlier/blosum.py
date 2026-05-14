@@ -22,6 +22,7 @@ from wrap_rocks import RocksDB
 
 from ..utils.common import hits_db_path, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
+from ..utils.split_calc import build_ref_columns, conserved_ref_columns
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import iter_queue, printv
 from ..utils.parsers import parse_fasta, write_two_line_fasta
@@ -432,17 +433,13 @@ class Blosum:
         if self.is_genome:
             # Rescue: save failing candidates that fall in passing clusters
             passed = {candidate.id for candidate in passing}
-            ref_coords = set()
+            ref_only_seqs = [ref.raw for ref in reference_records]
             ref_lens = []
-            for ref in reference_records:
-                start, end = find_index_pair(ref.raw, "-")
-                ref_bp = 0
-                for i, let in enumerate(ref.raw[start:end], start):
-                    if let != "-":
-                        ref_coords.add(i)
-                        ref_bp += 1
-                ref_lens.append(ref_bp)
+            for seq in ref_only_seqs:
+                start, end = find_index_pair(seq, "-")
+                ref_lens.append(sum(1 for let in seq[start:end] if let != "-"))
             median_ref_len = median(ref_lens)
+            ref_coords = conserved_ref_columns(build_ref_columns(ref_only_seqs))
 
             # Split candidate ids once for reuse across multiple passes
             cand_id_parts = [candidate.id.split("|") for candidate in candidate_records]
