@@ -936,6 +936,69 @@ def _coalesce_split_fragments(grp):
     return [units_by_root[r] for r in order]
 
 
+def _detect_paralog_lanes(expand_groups):
+    """Return paralog lanes if cassette groups form linked transcript paths.
+
+    Two cassette groups are "linked" when each chromosomal paralog
+    contributes one variant to each group.  An isoform must then pick
+    every cassette-position variant from a single paralog -- you can't
+    mix paralog 3's variant at group 0 with paralog 4's at group 1
+    (the spliceosome can't jump chromosomal copies mid-transcript).
+
+    Lane detection:
+    - All groups must have the same number of variant-units.
+    - Sort each group's units by min gpos and pair by sort index across
+      groups (i-th unit of every group forms lane i).
+    - Each lane's gpos range = (min gpos, max gpos) over its members.
+    - Lanes must be MUTUALLY DISJOINT in gpos.  Disjoint ranges =
+      separate chromosomal copies; overlapping ranges = alt-splice
+      within one paralog (no linkage).
+
+    Returns lanes sorted by ascending min gpos (earliest first = base
+    lane) -- or ``None`` if the linkage preconditions don't hold,
+    leaving the caller in per-variant emission mode.
+    """
+    if not expand_groups:
+        return None
+    sizes = [len(grp_units) for grp_units, _ in expand_groups]
+    if len(set(sizes)) > 1 or sizes[0] < 2:
+        return None
+    n_lanes = sizes[0]
+
+    def _unit_gpos_min(unit):
+        gs = [r.genomic_start for r in unit if r.genomic_start is not None]
+        return min(gs) if gs else 0
+
+    def _unit_gpos_max(unit):
+        gs = [r.genomic_start for r in unit if r.genomic_start is not None]
+        return max(gs) if gs else 0
+
+    sorted_groups = [
+        sorted(grp_units, key=_unit_gpos_min)
+        for grp_units, _ in expand_groups
+    ]
+
+    lanes = [
+        [sorted_groups[g][i] for g in range(len(expand_groups))]
+        for i in range(n_lanes)
+    ]
+
+    lane_ranges = []
+    for lane in lanes:
+        gs_min = min(_unit_gpos_min(u) for u in lane)
+        gs_max = max(_unit_gpos_max(u) for u in lane)
+        lane_ranges.append((gs_min, gs_max))
+
+    order = sorted(range(n_lanes), key=lambda i: lane_ranges[i][0])
+    for k in range(len(order) - 1):
+        i = order[k]
+        j = order[k + 1]
+        if lane_ranges[i][1] >= lane_ranges[j][0]:
+            return None  # overlapping -> alt-splice mode
+
+    return [lanes[i] for i in order]
+
+
 def _flag_cassette_pseudogenes(cassette_groups):
     """Bare names of cassette members < ratio * group max seq_data_coords.
 
@@ -1128,22 +1191,30 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         # one).  We check 'all' for symmetry with that pooling.
         return all(_bare(r.node) in cassette_pseudogenes for r in unit)
 
-    # Base unit per group: the earliest non-pseudogenic variant unit in
-    # protein-direction order.  Fall back to the first unit if every
-    # variant in the group is flagged.  These base units are the fixed
-    # placeholders for every MXE row (so each non-base row substitutes
-    # exactly one variant unit relative to the base) and the fragment
-    # row's per-group representatives.
-    base_units = []
-    for grp_units, _label in expand_groups:
-        rep = None
-        for u in grp_units:
-            if not _unit_is_pseudogenic(u):
-                rep = u
-                break
-        if rep is None and grp_units:
-            rep = grp_units[0]
-        base_units.append(rep)
+    # Paralog-lane detection: if every cassette group has the same
+    # number of variant-units and the units pair up across groups into
+    # gpos-disjoint lanes, the cluster contains multiple chromosomal
+    # paralogs and isoforms must pick all positions from one lane.
+    # Otherwise fall through to per-variant emission (alt-splice mode).
+    lanes = _detect_paralog_lanes(expand_groups)
+
+    if lanes is not None:
+        base_units = list(lanes[0])
+    else:
+        # Per-variant mode: base unit per group = earliest non-
+        # pseudogenic variant unit in reading order, fallback to first
+        # unit if every variant is flagged.  These base units are the
+        # fixed placeholders for every MXE row.
+        base_units = []
+        for grp_units, _label in expand_groups:
+            rep = None
+            for u in grp_units:
+                if not _unit_is_pseudogenic(u):
+                    rep = u
+                    break
+            if rep is None and grp_units:
+                rep = grp_units[0]
+            base_units.append(rep)
     base_unit_names = []
     for u in base_units:
         if u is not None:
@@ -1176,15 +1247,49 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         ))
         iso_counter = 1
 
-    # Non-base rows: each variant unit of each group, substituting that
-    # one unit for its group's base.  All other groups stay at their
-    # base units.  One substitution per row.  Split-fragment units emit
-    # ONE row (with every fragment listed in nodes), not one per fragment.
-    for gi, (grp_units, label) in enumerate(expand_groups):
+    # Non-base rows.
+    #
+    # Paralog-lane mode: one row per non-base lane.  Each lane row
+    # substitutes ALL of the lane's units simultaneously -- you can't
+    # mix paralog variants across positions.
+    #
+    # Per-variant mode: one row per non-base variant per group, each
+    # row substituting one position relative to the base.
+    if lanes is not None:
+        for lane in lanes[1:]:
+            focal_names = []
+            for u in lane:
+                focal_names.extend(_unit_names(u))
+            iso_nodes = sorted(set(shared_names) | set(focal_names))
+            row_key = tuple(iso_nodes)
+            if row_key in emitted:
+                continue
+            emitted.add(row_key)
+            row_tag = "Pseudogenic" if all(
+                _unit_is_pseudogenic(u) for u in lane
+            ) else ""
+            rows.append(IsoformRow(
+                gene=gene,
+                cluster_index=cluster_index,
+                isoform_suffix=None if iso_counter == 0 else iso_counter,
+                count=len(iso_nodes),
+                coverage=cluster_coverage,
+                ambiguous_positions=ambiguous_positions,
+                ambiguous_fraction=ambiguous_fraction,
+                nodes=iso_nodes,
+                pseudo_tag=row_tag,
+                label=expand_groups[0][1] if expand_groups else "",
+            ))
+            iso_counter += 1
+        expand_groups_for_substitution = []
+    else:
+        expand_groups_for_substitution = expand_groups
+
+    for gi, (grp_units, label) in enumerate(expand_groups_for_substitution):
         if base_units[gi] is None:
             continue
         other_unit_names = []
-        for j in range(len(expand_groups)):
+        for j in range(len(expand_groups_for_substitution)):
             if j == gi or base_units[j] is None:
                 continue
             other_unit_names.extend(_unit_names(base_units[j]))
@@ -1791,33 +1896,24 @@ def cluster_ids(
                         # clan4 101387 seeds the 101388/101388_1/101389
                         # cluster that forms around it).
                     else:
-                        pair_min = min(min(rec.seq_data_coords),
-                                       min(container_rec.seq_data_coords))
+                        # Upstream-context check: require a cluster member
+                        # whose data ends strictly before the candidate's
+                        # data begins -- a member that sits entirely
+                        # before the candidate in MSA, providing real
+                        # N-term scaffolding.  The older "min < pair_min"
+                        # form fired on any member with a lower min, even
+                        # one that overlapped the candidate's region;
+                        # that admitted second-gene starts (paralog 3's
+                        # N-term joining paralog 1's cluster) as fake
+                        # cassettes of the cluster's own N-term records.
+                        rec_min = min(rec.seq_data_coords)
                         has_upstream = any(
                             m.rec is not container_rec
                             and m.rec.seq_data_coords
-                            and min(m.rec.seq_data_coords) < pair_min
+                            and max(m.rec.seq_data_coords) < rec_min
                             for m in members_meta
                         )
-                        # MSA-range overlap with the frontier rescues
-                        # alt-cassette pairs where direction=None and
-                        # the candidate isn't strictly at_frontier (e.g.
-                        # candidate extends past the frontier on one
-                        # side -- reverse containment of the frontier),
-                        # but the two share MSA cols and an edge, which
-                        # is the same-splice-slot signature.  Disjoint-
-                        # MSA paralog cases (no overlap with frontier)
-                        # stay rejected.
-                        msa_overlaps_frontier = (
-                            rec.start < current_rec.end
-                            and rec.end > current_rec.start
-                        )
-                        direction_valid = (
-                            direction is not None
-                            or at_frontier
-                            or msa_overlaps_frontier
-                        )
-                        if has_upstream and direction_valid:
+                        if has_upstream:
                             _dbg("  => PATH B cassette accept %s vs %s "
                                  "(%s containment, ratio=%.3f, edge-touching)",
                                  rec_name, _bare(container_rec.node),
@@ -1834,12 +1930,6 @@ def cluster_ids(
                                      _bare(container_rec.node),
                                      new_member.cassette_group)
                             continue
-                        if has_upstream and not direction_valid:
-                            _dbg("  -> PATH B drop: direction-incompatible "
-                                 "containment %s in %s (ratio=%.3f, "
-                                 "transcript monotonicity violation)",
-                                 rec_name, _bare(container_rec.node), ratio)
-                            # fall through to break_and_seed below
                 if direction is None:
                     _dbg("  => PATH B reject %s -- direction-incompatible "
                          "with frontier (monotonicity)", rec_name)
