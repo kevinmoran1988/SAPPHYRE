@@ -1896,6 +1896,15 @@ def cluster_ids(
                         # clan4 101387 seeds the 101388/101388_1/101389
                         # cluster that forms around it).
                     else:
+                        # Size-ratio gate: PATH B reverse-containment can
+                        # otherwise fit a small exon into a much larger
+                        # one's MSA range, accepting a "cassette" that's
+                        # really a fragment far smaller than its claimed
+                        # partner. Real MXE pairs are size-comparable.
+                        if ratio < 0.50:
+                            _dbg("  => PATH B reject %s vs %s -- size "
+                                 "mismatch (ratio=%.3f < 0.50)",
+                                 rec_name, _bare(container_rec.node), ratio)
                         # Upstream-context check: require a cluster member
                         # whose data ends strictly before the candidate's
                         # data begins -- a member that sits entirely
@@ -1913,7 +1922,7 @@ def cluster_ids(
                             and max(m.rec.seq_data_coords) < rec_min
                             for m in members_meta
                         )
-                        if has_upstream:
+                        if ratio >= 0.50 and has_upstream:
                             _dbg("  => PATH B cassette accept %s vs %s "
                                  "(%s containment, ratio=%.3f, edge-touching)",
                                  rec_name, _bare(container_rec.node),
