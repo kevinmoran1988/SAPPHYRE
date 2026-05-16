@@ -203,6 +203,50 @@ def dump_recluster_tsv(
         f.write("\r\n")
 
 
+def dump_cluster_decisions_tsv(
+    decision_rows: list[dict],
+    out_fp: str,
+) -> None:
+    """Write per-iteration cluster_correct_hits decisions as TSV."""
+    fields = [
+        "action", "split_reason",
+        "cluster_index", "cluster_size_before",
+        "node", "chomp_start", "chomp_end",
+        "gene", "normalized_gene", "hmm_start", "score",
+        "current_direction", "last_cluster_from", "last_cluster_to",
+        "overlap_with_last", "gap_to_last", "node_distance", "direction_result",
+    ]
+    lines = ["\t".join(fields)]
+    for row in decision_rows:
+        lines.append("\t".join(
+            "" if row.get(k) is None else str(row.get(k)) for k in fields
+        ))
+    with open(out_fp, "w", newline="") as f:
+        f.write("\n".join(lines))
+        f.write("\n")
+
+
+def dump_cluster_summary_tsv(
+    summary_rows: list[dict],
+    out_fp: str,
+) -> None:
+    """Write one row per output cluster: bird's-eye view."""
+    fields = [
+        "cluster_id", "parent", "strand",
+        "chomp_start", "chomp_end", "n_hits",
+        "winner_norm", "winner_score", "winner_support",
+        "families_present",
+    ]
+    lines = ["\t".join(fields)]
+    for row in summary_rows:
+        lines.append("\t".join(
+            "" if row.get(k) is None else str(row.get(k)) for k in fields
+        ))
+    with open(out_fp, "w", newline="") as f:
+        f.write("\n".join(lines))
+        f.write("\n")
+
+
 def get_hmmresults(
     rocks_hits_db: RocksDB,
     list_of_wanted_genes: list,
@@ -450,18 +494,6 @@ def normalize_gene_name(gene: str) -> str:
     """
     gene = _ITERATION_PREFIX_RE.sub("", gene)
     return _GROUP_SUFFIX_RE.sub("", gene)
-
-
-def get_hmm_model_key(hit: Hit) -> str:
-    """Return the raw HMM/model identifier used for coordinate comparisons.
-
-    Args:
-    ----
-        hit (Hit): Hit to inspect.
-    Returns:
-        str: Raw model identifier.
-    """
-    return str(getattr(hit, "query", None) or hit.gene)
 
 
 def get_hit_length(hit: Hit) -> int:
@@ -948,6 +980,8 @@ def cluster_correct_hits(
     cluster_gap_bp: int | None = None,
     change_log: list[str] | None = None,
     cluster_meta_by_id: dict[int, dict] | None = None,
+    decision_trace_sink: list[dict] | None = None,
+    cluster_summary_sink: list[dict] | None = None,
 ) -> list[Hit]:
     """Cluster hits by proximity and reconcile gene labels within clusters.
 
@@ -958,6 +992,8 @@ def cluster_correct_hits(
         cluster_gap_bp (int | None): Max bp gap to allow in clusters.
         change_log (list[str] | None): Optional change log sink.
         cluster_meta_by_id (dict[int, dict] | None): Optional cluster metadata output.
+        decision_trace_sink (list[dict] | None): Optional per-split decision log.
+        cluster_summary_sink (list[dict] | None): Optional per-output-cluster summary.
     Returns:
         list[Hit]: Updated hits.
     """
@@ -1017,13 +1053,19 @@ def cluster_correct_hits(
                 best_tiebreak[key] = hit_tb
         target_clusters.extend(best_hits.values())
 
+    # Bucket chomp_start to a coarse window so hits at the same locus group
+    # together and the strongest anchors the cluster decision, while spatially
+    # distinct loci on the same node stay separated in their natural genomic
+    # order. Small chomp_start differences within a bucket are alignment slop.
+    chomp_bucket_bp = 50
     target_clusters.sort(
         key=lambda hit: (
             hit.parent,
             hit.strand,
-            hit.chomp_start if hit.strand == "+" else -hit.chomp_start,
-            _pn(hit),
+            (hit.chomp_start // chomp_bucket_bp if hit.strand == "+"
+             else -(hit.chomp_start // chomp_bucket_bp)),
             -hit.score,
+            hit.chomp_start if hit.strand == "+" else -hit.chomp_start,
             get_hit_evalue(hit),
         )
     )
@@ -1054,24 +1096,7 @@ def cluster_correct_hits(
             return False
         return cluster_hmm_max - new_hmm_start > threshold
 
-    # Track the genomic extent of the cluster for HMM backtrack detection.
-    # Per-model dict avoids mixing coordinate systems across different HMM
-    # models (fixes false splits when e.g. Novel vs Bitter coords are compared).
-    # Global max provides a fallback for models never seen in the cluster
-    # (catches distant orphan hits from unrelated gene families).
-    cluster_hmm_max_by_model = {}
-    cluster_hmm_max_global = None
-    cluster_genomic_min = None
-    cluster_genomic_max = None
-
-    def _reset_cluster_hmm(hmm_start, model_key):
-        """Return fresh (per-model dict, global max) for a new cluster."""
-        by_model = {}
-        if hmm_start is not None:
-            by_model[model_key] = hmm_start
-        return by_model, hmm_start
-
-    def _start_new_cluster(hit, sign, hit_hmm_start, hit_model_key, node_id=None):
+    def _start_new_cluster(hit, sign, node_id=None):
         """Return fresh cluster state for a new cluster starting at hit."""
         return (
             [hit],                                          # current_cluster
@@ -1080,58 +1105,58 @@ def cluster_correct_hits(
             "reverse" if sign == -1 else "forward",         # current_direction
             hit.parent,                                     # current_parent
             hit.strand,                                     # current_strand
-            [node_id if node_id is not None else _pn(hit)],  # cluster_nodes (sorted list for bisect)
-            *_reset_cluster_hmm(hit_hmm_start, hit_model_key),  # hmm_max_by_model, hmm_max_global
-            hit.chomp_start,                                # cluster_genomic_min
-            hit.chomp_end,                                  # cluster_genomic_max
+            [node_id if node_id is not None else _pn(hit)], # cluster_nodes
         )
+
+    def _trace(hit, action, split_reason, **kwargs):
+        # Only splits and walk_splits land in the trace. Extends are skipped.
+        if decision_trace_sink is None:
+            return
+        if action == "extend":
+            return
+        row = {
+            "action": action,
+            "split_reason": split_reason,
+            "cluster_index": kwargs.get("cluster_index"),
+            "cluster_size_before": kwargs.get("cluster_size"),
+            "node": hit.node,
+            "chomp_start": hit.chomp_start,
+            "chomp_end": hit.chomp_end,
+            "gene": hit.gene,
+            "normalized_gene": normalize_gene_name(hit.gene),
+            "hmm_start": _get_hmm_start(hit),
+            "score": hit.score,
+            "current_direction": kwargs.get("current_direction"),
+            "last_cluster_from": kwargs.get("last_cluster_from"),
+            "last_cluster_to": kwargs.get("last_cluster_to"),
+            "gap_to_last": kwargs.get("gap_to_last"),
+            "overlap_with_last": kwargs.get("overlap_with_last"),
+            "node_distance": kwargs.get("node_distance"),
+            "direction_result": kwargs.get("direction_result"),
+        }
+        decision_trace_sink.append(row)
 
     for hit in target_clusters:
         sign = hit.frame // abs(hit.frame)
-        hit_hmm_start = _get_hmm_start(hit)
-        hit_model_key = get_hmm_model_key(hit)
 
         if current_cluster is None:
             (current_cluster, last_cluster_from, last_cluster_to,
              current_direction, current_parent, current_strand,
-             cluster_nodes, cluster_hmm_max_by_model, cluster_hmm_max_global,
-             cluster_genomic_min, cluster_genomic_max) = _start_new_cluster(
-                hit, sign, hit_hmm_start, hit_model_key)
+             cluster_nodes) = _start_new_cluster(hit, sign)
             continue
 
         # Break cluster on parent/strand change.
         if hit.parent != current_parent or hit.strand != current_strand:
+            _trace(
+                hit, "new_cluster", "parent_strand_change",
+                cluster_index=len(clusters) + 1, cluster_size=len(current_cluster),
+                current_direction=current_direction,
+                last_cluster_from=last_cluster_from, last_cluster_to=last_cluster_to,
+            )
             clusters.append(current_cluster)
             (current_cluster, last_cluster_from, last_cluster_to,
              current_direction, current_parent, current_strand,
-             cluster_nodes, cluster_hmm_max_by_model, cluster_hmm_max_global,
-             cluster_genomic_min, cluster_genomic_max) = _start_new_cluster(
-                hit, sign, hit_hmm_start, hit_model_key)
-            continue
-
-        # Check for HMM coordinate backtracking indicating a new gene copy.
-        # Only check when the hit does NOT overlap with the cluster's genomic extent,
-        # to avoid false positives from multiple query hits to the same genomic region.
-        hit_overlaps_cluster = (
-            cluster_genomic_min is not None
-            and cluster_genomic_max is not None
-            and hit.chomp_start <= cluster_genomic_max
-            and hit.chomp_end >= cluster_genomic_min
-        )
-        # Use per-model comparison when the model has been seen in the cluster;
-        # fall back to the global HMM max for models never seen (orphan hits
-        # from unrelated gene families that should not be absorbed).
-        model_hmm_max = cluster_hmm_max_by_model.get(hit_model_key)
-        backtrack_ref = (
-            model_hmm_max if model_hmm_max is not None else cluster_hmm_max_global
-        )
-        if not hit_overlaps_cluster and _is_hmm_backtrack(hit_hmm_start, backtrack_ref):
-            clusters.append(current_cluster)
-            (current_cluster, last_cluster_from, last_cluster_to,
-             current_direction, current_parent, current_strand,
-             cluster_nodes, cluster_hmm_max_by_model, cluster_hmm_max_global,
-             cluster_genomic_min, cluster_genomic_max) = _start_new_cluster(
-                hit, sign, hit_hmm_start, hit_model_key)
+             cluster_nodes) = _start_new_cluster(hit, sign)
             continue
 
         if current_cluster[0].frame // abs(current_cluster[0].frame) != sign:
@@ -1172,38 +1197,217 @@ def cluster_correct_hits(
         else:
             node_distance = 0
 
-        if (
+        coord_ok = (
             overlap is not None
             or gap <= gap_limit
             or node_distance <= cluster_max_distance
-        ) and direction is not None:
+        )
+        # Overlapping hits bypass the direction check: tiny chomp_start jitter
+        # within the same footprint isn't a real direction reversal, just
+        # alignment slop between sibling hits at one locus.
+        direction_ok = direction is not None or overlap is not None
+        if coord_ok and direction_ok:
             current_cluster.append(hit)
             last_cluster_from = hit.chomp_start
             last_cluster_to = hit.chomp_end
-            current_direction = direction
+            # Overlap-bypass extends preserve prior direction.
+            if direction is not None:
+                current_direction = direction
             bisect.insort(cluster_nodes, node_id)
-            # Update HMM coordinate bounds for the cluster
-            if hit_hmm_start is not None:
-                cluster_hmm_max_by_model[hit_model_key] = max(
-                    cluster_hmm_max_by_model.get(hit_model_key, hit_hmm_start),
-                    hit_hmm_start,
-                )
-                cluster_hmm_max_global = max(
-                    cluster_hmm_max_global, hit_hmm_start
-                ) if cluster_hmm_max_global is not None else hit_hmm_start
-            # Update genomic extent for HMM backtrack detection
-            cluster_genomic_min = min(cluster_genomic_min, hit.chomp_start) if cluster_genomic_min is not None else hit.chomp_start
-            cluster_genomic_max = max(cluster_genomic_max, hit.chomp_end) if cluster_genomic_max is not None else hit.chomp_end
         else:
+            if not direction_ok and not coord_ok:
+                reason = "direction_none_and_coord_fail"
+            elif not direction_ok:
+                reason = "direction_none"
+            else:
+                reason = "coord_predicates_fail"
+            _trace(
+                hit, "new_cluster", reason,
+                cluster_index=len(clusters) + 1, cluster_size=len(current_cluster),
+                current_direction=current_direction,
+                last_cluster_from=last_cluster_from, last_cluster_to=last_cluster_to,
+                overlap_with_last=overlap, gap_to_last=gap,
+                node_distance=node_distance, direction_result=direction,
+            )
             clusters.append(current_cluster)
             (current_cluster, last_cluster_from, last_cluster_to,
              current_direction, current_parent, current_strand,
-             cluster_nodes, cluster_hmm_max_by_model, cluster_hmm_max_global,
-             cluster_genomic_min, cluster_genomic_max) = _start_new_cluster(
-                hit, sign, hit_hmm_start, hit_model_key, node_id)
+             cluster_nodes) = _start_new_cluster(hit, sign, node_id)
 
     if current_cluster:
         clusters.append(current_cluster)
+
+    # Per-family walk splitter. Each structural cluster is decomposed into
+    # per-family monotonic walks using the existing backtrack threshold (100).
+    # The winning family is whichever has the highest-scoring single walk; that
+    # family's walks define the output cluster boundaries. Other families'
+    # hits get assigned by genomic position. sdscam-style noise fragments
+    # within its own family but never touches other families' walks.
+    def _walks_for_family(family_hits: list[Hit], reverse: bool):
+        # Walk family hits in genomic order, breaking when a hit's hmm_start
+        # drops more than the threshold below the running max. Isolated upward
+        # spikes are detected first and excluded from max-updates so a single
+        # bad hit can't corrupt the running max and orphan legitimate
+        # continuations as false backtracks.
+        ordered = sorted(
+            family_hits,
+            key=lambda h: -h.chomp_start if reverse else h.chomp_start,
+        )
+        n = len(ordered)
+        coords = [_get_hmm_start(h) for h in ordered]
+
+        # Mark isolated upward spikes: hmm_start jumps far above both neighbors
+        # in genomic order. Uses the same threshold as backtrack detection.
+        is_spike = [False] * n
+        for i in range(n):
+            ci = coords[i]
+            if ci is None:
+                continue
+            # Look back to last coord-bearing hit, look forward to next.
+            prev_idx = i - 1
+            while prev_idx >= 0 and coords[prev_idx] is None:
+                prev_idx -= 1
+            next_idx = i + 1
+            while next_idx < n and coords[next_idx] is None:
+                next_idx += 1
+            if prev_idx < 0 or next_idx >= n:
+                continue
+            cp = coords[prev_idx]
+            cn = coords[next_idx]
+            # Spike if ci is far above both neighbors AND the neighbors are
+            # closer to each other than they are to ci. This catches both flat
+            # surroundings (cp ~= cn) and forward-walk surroundings (cp < cn)
+            # while still rejecting genuine upward steps.
+            up_from_prev = ci - cp
+            up_from_next = ci - cn
+            if up_from_prev > 100 and up_from_next > 100:
+                neighbor_gap = abs(cn - cp)
+                if neighbor_gap < min(up_from_prev, up_from_next):
+                    is_spike[i] = True
+
+        walks: list[list[Hit]] = []
+        current: list[Hit] = []
+        running_max: int | None = None
+        # Count coord-bearing non-spike hits absorbed in the current walk.
+        # Spike-skip only fires once the walk has 3+ established hits; below
+        # that the walk has no trajectory worth defending and spikes can join
+        # normally and update the max.
+        walk_size = 0
+        spike_active_threshold = 3
+        for i, h in enumerate(ordered):
+            hs = coords[i]
+            if hs is None:
+                if current:
+                    current.append(h)
+                continue
+            # Spike treatment only activates once the walk is established.
+            effective_spike = is_spike[i] and walk_size >= spike_active_threshold
+            if running_max is None or not _is_hmm_backtrack(hs, running_max):
+                current.append(h)
+                if not effective_spike:
+                    running_max = hs if running_max is None else max(running_max, hs)
+                    walk_size += 1
+            else:
+                if current:
+                    walks.append(current)
+                current = [h]
+                running_max = hs if not effective_spike else None
+                walk_size = 0 if effective_spike else 1
+        if current:
+            walks.append(current)
+        return walks
+
+    def _walk_span(walk: list[Hit]) -> tuple[int, int]:
+        starts = [h.chomp_start for h in walk if h.chomp_start is not None]
+        ends = [h.chomp_end for h in walk if h.chomp_end is not None]
+        return (min(starts) if starts else 0, max(ends) if ends else 0)
+
+    split_clusters: list[list[Hit]] = []
+    for cluster in clusters:
+        if not cluster:
+            continue
+        reverse = cluster[0].strand == "-"
+        # Group hits by normalized gene.
+        hits_by_norm: dict[str, list[Hit]] = defaultdict(list)
+        for h in cluster:
+            hits_by_norm[normalize_gene_name(h.gene)].append(h)
+        # Each family computes its own walks.
+        walks_by_norm: dict[str, list[list[Hit]]] = {
+            norm: _walks_for_family(fhits, reverse)
+            for norm, fhits in hits_by_norm.items()
+        }
+        # Score each walk; pick the family with the highest single walk score.
+        best_family = None
+        best_walk_score = -1.0
+        for norm, walks in walks_by_norm.items():
+            for w in walks:
+                s = sum(h.score for h in w)
+                if s > best_walk_score:
+                    best_walk_score = s
+                    best_family = norm
+        if best_family is None:
+            split_clusters.append(cluster)
+            continue
+        winner_walks = walks_by_norm[best_family]
+        if len(winner_walks) <= 1:
+            # One winner walk; structural cluster stays whole.
+            split_clusters.append(cluster)
+            continue
+        # Winner has multiple walks. Each walk defines an output cluster span.
+        # Assign other families' hits to output clusters by chomp_start position.
+        spans = [_walk_span(w) for w in winner_walks]
+        # Sort spans in genomic walk order so assignment is unambiguous.
+        span_order = sorted(range(len(spans)), key=lambda i: -spans[i][0] if reverse else spans[i][0])
+        ordered_spans = [spans[i] for i in span_order]
+        ordered_walks = [winner_walks[i] for i in span_order]
+        out_clusters: list[list[Hit]] = [list(w) for w in ordered_walks]
+        # For non-winner hits, find the output cluster whose span contains the
+        # hit's chomp_start; if none contains it, fall back to nearest span.
+        for norm, fhits in hits_by_norm.items():
+            if norm == best_family:
+                continue
+            for h in fhits:
+                cs = h.chomp_start
+                if cs is None:
+                    out_clusters[0].append(h)
+                    continue
+                placed = False
+                for idx, (lo, hi) in enumerate(ordered_spans):
+                    if lo <= cs <= hi:
+                        out_clusters[idx].append(h)
+                        placed = True
+                        break
+                if not placed:
+                    best_idx = min(
+                        range(len(ordered_spans)),
+                        key=lambda i: min(
+                            abs(cs - ordered_spans[i][0]),
+                            abs(cs - ordered_spans[i][1]),
+                        ),
+                    )
+                    out_clusters[best_idx].append(h)
+        split_clusters.extend(out_clusters)
+
+        # Emit a trace row per walk split.
+        if decision_trace_sink is not None and len(winner_walks) > 1:
+            for idx, w in enumerate(ordered_walks):
+                anchor = w[0]
+                lo, hi = ordered_spans[idx]
+                decision_trace_sink.append({
+                    "action": "walk_split",
+                    "split_reason": "winner_multiwalk",
+                    "cluster_index": idx,
+                    "cluster_size_before": len(w),
+                    "node": anchor.node,
+                    "chomp_start": lo,
+                    "chomp_end": hi,
+                    "gene": anchor.gene,
+                    "normalized_gene": best_family,
+                    "hmm_start": _get_hmm_start(anchor),
+                    "score": sum(h.score for h in w),
+                })
+
+    clusters = split_clusters
 
     keep_threshold = Decimal("0.1") ** Decimal(10)
     raw_node_meta = {} if cluster_meta_by_id is not None else None
@@ -1250,6 +1454,22 @@ def cluster_correct_hits(
                     if normalize_gene_name(hit.gene) == winning_norm
                 ]
             )
+
+        if cluster_summary_sink is not None:
+            starts = [h.chomp_start for h in cluster if h.chomp_start is not None]
+            ends = [h.chomp_end for h in cluster if h.chomp_end is not None]
+            cluster_summary_sink.append({
+                "cluster_id": cluster_id,
+                "parent": cluster[0].parent,
+                "strand": cluster[0].strand,
+                "chomp_start": min(starts) if starts else None,
+                "chomp_end": max(ends) if ends else None,
+                "n_hits": len(cluster),
+                "winner_norm": winning_norm,
+                "winner_score": round(score_by_norm[winning_norm], 1),
+                "winner_support": winning_count,
+                "families_present": ",".join(sorted(score_by_norm.keys())),
+            })
 
         if cluster_meta_by_id is not None:
             cluster_uid = f"{cluster_id}|{cluster[0].parent}|{cluster[0].strand}"
@@ -1909,22 +2129,18 @@ def main(args: Namespace):
     )
 
     gene_to_hits = defaultdict(list)
-    global_merge_log = []
-    global_repeats_log = []
     global_change_log = []
     for (
         gene,
         before_merge_count,
         hits,
-        merge_log,
-        repeats_removed,
+        _merge_log,
+        _repeats_removed,
         change_log,
     ) in prepared:
         if not hits:
             continue
         gene_to_hits[gene].extend(hits)
-        global_merge_log.extend(merge_log)
-        global_repeats_log.extend(repeats_removed)
         global_change_log.extend(change_log)
 
     all_hits = []
@@ -1938,11 +2154,15 @@ def main(args: Namespace):
             dump_recluster_tsv(all_hits, path.join(log_dir, "recluster_pre.csv"))
 
         cluster_meta_by_id = {} if args.debug else None
+        decision_trace_sink = [] if args.debug >= 2 else None
+        cluster_summary_sink = [] if args.debug >= 2 else None
         all_hits = cluster_correct_hits(
             all_hits,
             cluster_gap_bp=1500,
             change_log=global_change_log,
             cluster_meta_by_id=cluster_meta_by_id,
+            decision_trace_sink=decision_trace_sink,
+            cluster_summary_sink=cluster_summary_sink,
         )
 
         if args.debug:
@@ -1950,6 +2170,15 @@ def main(args: Namespace):
                 all_hits,
                 path.join(log_dir, "recluster_post.csv"),
                 cluster_meta_by_id=cluster_meta_by_id,
+            )
+        if args.debug >= 2:
+            dump_cluster_decisions_tsv(
+                decision_trace_sink,
+                path.join(log_dir, "cluster_decisions.tsv"),
+            )
+            dump_cluster_summary_tsv(
+                cluster_summary_sink,
+                path.join(log_dir, "cluster_summary.tsv"),
             )
 
         printv(
@@ -1971,7 +2200,7 @@ def main(args: Namespace):
                 global_change_log, gene, "collapse duplicate nodes", before, len(hits)
             )
             before = len(hits)
-            hits, merge_log = merge_hits(hits)
+            hits, _ = merge_hits(hits)
             log_count_change(
                 global_change_log, gene, "merge_hits after recluster", before, len(hits)
             )
@@ -1980,7 +2209,6 @@ def main(args: Namespace):
             for hit in hits:
                 hit.coords = [(hit.chomp_start, hit.chomp_end)]
             gene_to_hits[gene] = hits
-            global_merge_log.extend(merge_log)
 
         all_hits = []
         for gene in sorted(gene_to_hits.keys()):
@@ -1991,11 +2219,13 @@ def main(args: Namespace):
             args.verbose,
         )
     # Filter multi-gene overlaps on the same parent/strand/node.
-    if args.debug:
+    # Bulk per-hit dumps and the in-filter trace gate behind verbose debug;
+    # they double the log size with detail rarely needed for casual runs.
+    if args.debug >= 2:
         dump_hits_tsv(all_hits, path.join(log_dir, "hits_pre_multi_overlap.csv"))
     if not args.disable_multi_overlap_filter:
         before = len(all_hits)
-        multi_overlap_log = [] if args.debug else None
+        multi_overlap_log = [] if args.debug >= 2 else None
         all_hits = filter_multi_overlaps(all_hits, debug_log=multi_overlap_log)
         log_count_change(
             global_change_log, "ALL", "multi overlap filter", before, len(all_hits)
@@ -2004,7 +2234,7 @@ def main(args: Namespace):
             log_path = path.join(log_dir, "multi_overlap.log")
             with open(log_path, "w") as fp:
                 fp.write("\n".join(multi_overlap_log))
-    if args.debug:
+    if args.debug >= 2:
         dump_hits_tsv(all_hits, path.join(log_dir, "hits_post_multi_overlap.csv"))
 
     printv(
@@ -2173,11 +2403,6 @@ def main(args: Namespace):
         aa_output[gene] = aa_core_sequences + aa_out
         nt_output[gene] = nt_out
 
-    # Final writing and filtering logic
-    if args.debug and coords_path:
-        with open(path.join(log_dir, "Diamond_merges.txt"), "w") as fp:
-            fp.write("\n".join(global_merge_log))
-
     removed_gff_tuples = set()  # To store (gene, node, frame)
 
     def extract_gff_info(line):
@@ -2201,7 +2426,7 @@ def main(args: Namespace):
 
         return (gene_val, node_val, frame_val)
 
-    _gff_fail_path = path.join(log_dir, "reporter_gff_fails.gff") if args.debug else os.devnull
+    _gff_fail_path = path.join(log_dir, "reporter_gff_fails.gff") if args.debug >= 2 else os.devnull
     with open(_gff_fail_path, "w") as log_fp:
         for parent, rows in parent_gff_output.items():
             if parent in end_bp:
@@ -2335,18 +2560,11 @@ def main(args: Namespace):
             nt_output_path = path.join(nt_out_path, gene + ".nt.fa")
             write_fasta(nt_output_path, filtered_nt_out, args.compress)
 
-    # Debug logs
+    # Debug logs. reporter.log is the main change log (always when debug).
     if args.debug:
-        with open(path.join(log_dir, "repeats_removed.log"), "w") as fp:
-            fp.write("\n".join(global_repeats_log))
-
-    if args.debug:
-        if global_change_log:
-            with open(path.join(log_dir, "reporter.log"), "w") as fp:
-                fp.write(_format_change_log(global_change_log))
-        else:
-            with open(path.join(log_dir, "reporter.log"), "w") as fp:
-                fp.write("No changes recorded.")
+        log_text = _format_change_log(global_change_log) if global_change_log else "No changes recorded."
+        with open(path.join(log_dir, "reporter.log"), "w") as fp:
+            fp.write(log_text)
 
     if gff_output:
         with open(path.join(coords_path, args.orthoset + "_coords.gff"), "w") as fp:
