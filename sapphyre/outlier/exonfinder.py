@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import msgspec.json as mjson
 from multiprocessing import Pool
 from time import time
 import traceback
@@ -10,7 +11,7 @@ from os import listdir, makedirs, path
 from pathlib import Path
 from shutil import copy, rmtree
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from sapphyre_tools import exon_dp, hmm_align, cull_columns, apply_gff_culls, is_low_complexity_nt, is_same_kmer, compute_pssm_for_window
 
@@ -657,75 +658,6 @@ def _build_flank_recovery(
     )
 
 
-def _register_survivors(
-    survivors: List[Recovery],
-    kind: str,
-    name_counters: Dict[str, int],
-    all_renames: Dict[str, Dict[str, str]],
-    gff_nodes: Dict[str, Tuple[str, int, int, str]],
-    all_gff_lines: List[str],
-    recovered_log: List[str],
-) -> int:
-    survivors_sorted = sorted(survivors, key=lambda r: (
-        r.locus.scaffold, r.locus.strand,
-        r.locus.bp_start, r.locus.bp_end, r.locus.frame,
-    ))
-    is_flank = kind == "FLANK"
-    gff_source = "FlankScan" if is_flank else "ExonFinder"
-    note_prefix = "flank_recovered" if is_flank else "gap_recovered"
-    for r in survivors_sorted:
-        gene_key = r.gene_key
-        tmp_tag = r.tag
-        parts = tmp_tag.split("_")
-        gene_base = parts[2] if len(parts) > 2 else ""
-        idx = name_counters[gene_key]
-        name_counters[gene_key] = idx + 1
-        final_tag = f"{kind}_{gene_base}_{idx}"
-        r.final_tag = final_tag
-        all_renames[gene_key][tmp_tag] = final_tag
-        gff_nodes[final_tag] = (
-            r.locus.scaffold, r.locus.bp_start, r.locus.bp_end, r.locus.strand,
-        )
-        culled_aa_len = (r.locus.bp_end - r.locus.bp_start) // 3
-        if is_flank:
-            attrs = (
-                f"ID={final_tag};Name={final_tag};Parent={gene_base};"
-                f"Note={note_prefix},frame={r.locus.frame},aa_len={culled_aa_len}"
-            )
-            anchor_line = f"  adj_node={r.flank_anchor.adj_node}"
-            direction = "leading" if r.flank_anchor.is_leading else "trailing"
-            header_suffix = f" ({direction})"
-        else:
-            na, nb = r.gap_anchor.node_a, r.gap_anchor.node_b
-            attrs = (
-                f"ID={final_tag};Name={final_tag};Parent={gene_base};"
-                f"Note={note_prefix},frame={r.locus.frame},aa_len={culled_aa_len},"
-                f"between={na}+{nb},cluster={r.cluster_key}"
-            )
-            anchor_line = f"  between={na}+{nb}"
-            header_suffix = ""
-        all_gff_lines.append(
-            f"{r.locus.scaffold}\t{gff_source}\texon\t{r.locus.bp_start}\t{r.locus.bp_end}"
-            f"\t.\t{r.locus.strand}\t.\t{attrs}"
-        )
-        region = f"{r.locus.scaffold}:{r.locus.bp_start}-{r.locus.bp_end}({r.locus.strand})"
-        cassette_label = (
-            f" CASSETTE={r.cassette.cassette_type}" if r.cassette else ""
-        )
-        recovered_log.append(
-            f"RECOVERED {final_tag}{header_suffix} gene={gene_key} "
-            f"cluster={r.cluster_key} win_cols={r.score.win_start}-{r.score.win_end} "
-            f"frame={r.locus.frame}{cassette_label}\n"
-            f"  region={region}\n"
-            f"{anchor_line}\n"
-            f"  full_blosum={r.score.full_blosum:.1f}% "
-            f"covered_blosum={r.score.covered_blosum:.1f}% "
-            f"gap_residues={r.score.gap_residues}\n"
-            f"  aa={r.aa_seq}\n"
-            f"  nt={r.nt_seq}"
-        )
-    return len(survivors_sorted)
-
 
 def classify_pair(
     cand: Recovery,
@@ -969,31 +901,14 @@ def _emit_group_summary(
 _MIN_AA_AFTER_SPLIT = 15
 
 
-class SplitPayload(NamedTuple):
-    aa_records: List[Tuple[str, str]]
-    cull_nt_seqs: Dict[str, str]
-    nt_cull_map: Dict[str, Set[int]]
-    cluster_by_header: Dict[str, str]
-    orig_aa_len_by_header: Dict[str, int]
-    dst_aa: str
-    dst_nt: str
-    tmpdir: str
-    aa_file: str
-    table: int
-    verbose: int
-    compress: str
-    skip_exon_split: bool
-    gene_tag: str
-
-
 class GeneJob(NamedTuple):
     aa_file: str
     input_aa_path: str
     input_nt_path: str
     out_aa_path: str
     out_nt_path: str
-    flank_hits: Optional[List["Recovery"]]
-    gap_hits: Optional[List["Recovery"]]
+    flank_raw_path: Optional[str]  # path to JSON temp file (multiprocessing)
+    gap_raw_path: Optional[str]    # path to JSON temp file (multiprocessing)
     compress: str
     table: int
     verbose: int
@@ -1002,6 +917,8 @@ class GeneJob(NamedTuple):
     taxa: str = ""
     skip_exon_split: bool = False
     disable_column_cull: bool = False
+    flank_raw_mem: Optional[List[Tuple[dict, str, str, str]]] = None  # in-memory (single-thread)
+    gap_raw_mem: Optional[List[Tuple[dict, str, str, str]]] = None    # in-memory (single-thread)
 
 
 # Module-level globals set by init_pool_worker for multiprocessing Pool
@@ -1320,7 +1237,7 @@ def parse_fasta_str(filepath):
         yield (str(header) if isinstance(header, int) else header), seq
 
 
-def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"], List["Recovery"], List[str], Tuple[float, float, float], Optional[SplitPayload]]:
+def post_process_gene(job: GeneJob) -> Tuple:
     gff_nodes = pool_gff_nodes
     tmpdir = pool_tmpdir
     clusters_by_gene = pool_clusters
@@ -1333,16 +1250,44 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
     dst_nt = path.join(job.out_nt_path, nt_file)
 
     def _empty():
-        return set(), set(), [], [], [], (0.0, 0.0, 0.0), None
+        return (
+            set(), set(), [], [], [],
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            {}, [], set(), [], [], {},
+            job.aa_file.removesuffix(".gz"),
+        )
 
-    if job.flank_hits is None and job.gap_hits is None:
+    if job.flank_raw_path is None and job.gap_raw_path is None and job.flank_raw_mem is None and job.gap_raw_mem is None:
         copy(src_aa, dst_aa)
         if path.exists(src_nt):
             copy(src_nt, dst_nt)
         return _empty()
 
-    flank_hits = job.flank_hits or []
-    gap_hits = job.gap_hits or []
+    flank_hits = []
+    if job.flank_raw_mem is not None:
+        for d, h, t, gk in job.flank_raw_mem:
+            flank_hits.append(_build_flank_recovery(d, h, t, gk))
+    elif job.flank_raw_path:
+        with open(job.flank_raw_path, "rb") as f:
+            for d, h, t, gk in mjson.decode(f.read()):
+                flank_hits.append(_build_flank_recovery(d, h, t, gk))
+
+    # Gap candidates: defer Recovery construction until the gap dedup loop.
+    gap_raw_by_header: Dict[str, List[Tuple[dict, str, str, str]]] = defaultdict(list)
+    gap_header_seqs: Dict[str, Tuple[str, str]] = {}  # header -> (aa_seq, nt_seq)
+
+    def _load_gap_entries(entries):
+        for entry in entries:
+            d, h, t, gk = entry
+            gap_raw_by_header[h].append(entry)
+            if h not in gap_header_seqs:
+                gap_header_seqs[h] = (d["aa_seq"], d["nt_seq"])
+
+    if job.gap_raw_mem is not None:
+        _load_gap_entries(job.gap_raw_mem)
+    elif job.gap_raw_path:
+        with open(job.gap_raw_path, "rb") as f:
+            _load_gap_entries(mjson.decode(f.read()))
     rejection_log: List[str] = []
 
     try:
@@ -1366,11 +1311,8 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
 
     gap_recoveries_by_header: Dict[str, List[Recovery]] = defaultdict(list)
     gap_seen_headers: Set[str] = set()
-    for gr in gap_hits:
-        if gr.header not in gap_seen_headers:
-            cands_aa.append((gr.header, gr.aa_seq))
-            gap_seen_headers.add(gr.header)
-        gap_recoveries_by_header[gr.header].append(gr)
+    for header, (aa_seq, _nt_seq) in gap_header_seqs.items():
+        cands_aa.append((header, aa_seq))
 
     t_hmm = time()
     gene_name = aa_file.split(".", 1)[0]
@@ -1388,8 +1330,8 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
     for fr in flank_hits:
         cull_nt_seqs[fr.header] = fr.nt_seq
 
-    for gr in gap_hits:
-        cull_nt_seqs[gr.header] = gr.nt_seq
+    for header, (_aa_seq, nt_seq) in gap_header_seqs.items():
+        cull_nt_seqs[header] = nt_seq
 
     t_cull = time()
     if job.disable_column_cull:
@@ -1406,6 +1348,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
         )
     t_cull = time() - t_cull
 
+    t_flank_start = time()
     culled_headers = {h for h, _ in culled_records if not h.endswith(".")}
     if culled_headers and cull_nt_seqs:
         lc_kicked = set()
@@ -1427,8 +1370,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
         rec: Optional[Recovery] = None
         if header in flank_recoveries_by_header:
             rec = flank_recoveries_by_header[header]
-        elif header in gap_recoveries_by_header:
-            rec = gap_recoveries_by_header[header][0]
+        # Gap locus trims are deferred to lazy Recovery construction
         if rec is None:
             continue
         if id(rec) in _updated_recoveries:
@@ -1575,8 +1517,39 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
             )
 
         culled_records = filtered_culled
+    t_flank = time() - t_flank_start
 
+    t_gap_start = time()
     surviving_gaps: List[Recovery] = []
+
+    # Build Recovery objects only for gap headers that survived cull.
+    if gap_raw_by_header:
+        culled_header_set = {h for h, _ in culled_records if not h.endswith(".")}
+        for header in culled_header_set:
+            raw_entries = gap_raw_by_header.get(header)
+            if raw_entries is None:
+                continue
+            for d, h, t, gk in raw_entries:
+                # Register temp tag in gff_nodes for genomic_sort_key
+                gff_nodes[t] = (d["scaffold"], d["hit_start"], d["hit_end"], d["strand"])
+                rec = _build_gap_recovery(d, h, t, gk)
+                # Apply cull trim if applicable
+                drops = nt_cull_map.get(header, set())
+                if drops:
+                    orig_aa_len = len(rec.aa_seq)
+                    left_trim = 0
+                    while left_trim < orig_aa_len and left_trim in drops:
+                        left_trim += 1
+                    right_trim = 0
+                    if left_trim < orig_aa_len:
+                        while right_trim < orig_aa_len and (orig_aa_len - 1 - right_trim) in drops:
+                            right_trim += 1
+                    if left_trim > 0 or right_trim > 0:
+                        new_locus = rec.locus.trim_aa(left_trim, right_trim)
+                        if new_locus.bp_start <= new_locus.bp_end:
+                            rec.locus = new_locus
+                gap_recoveries_by_header[header].append(rec)
+
     if gap_recoveries_by_header:
         aln_len = len(culled_records[0][1]) if culled_records else 0
         ref_seqs_culled = [s for h, s in culled_records if h.endswith(".")]
@@ -1592,23 +1565,36 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
         filtered_culled = []
         pending_by_cluster: Dict[str, List[Tuple[str, str, Recovery]]] = defaultdict(list)
         _window_cache: Dict[Tuple[int, int], Tuple[Set[int], Dict[int, Tuple[Dict[str, float], float]], float]] = {}
+        _bounds_cache: Dict[str, Tuple[int, int]] = {}  # node_name -> (first, last)
+        _gap_counts = {
+            "headers_total": 0,
+            "anchors_total": 0,
+            "kick_gap_residues": 0,
+            "kick_low_blosum": 0,
+            "kick_mxe_length": 0,
+            "kick_mxe_similarity": 0,
+            "pass_blosum": 0,
+        }
+        _t_gap_pssm = 0.0
+        _t_gap_score = 0.0
+        _t_gap_mxe = 0.0
         for header, seq in culled_records:
             if header not in gap_recoveries_by_header:
                 filtered_culled.append((header, seq))
                 continue
 
+            _gap_counts["headers_total"] += 1
             best_rec: Optional[Recovery] = None
             best_blosum = -1.0
             all_rejected_reasons: List[str] = []
 
             for rec in gap_recoveries_by_header[header]:
+                _gap_counts["anchors_total"] += 1
                 node_a_name = rec.gap_anchor.node_a
                 node_b_name = rec.gap_anchor.node_b
                 seq_a = gap_node_to_seq.get(node_a_name)
                 seq_b = gap_node_to_seq.get(node_b_name)
 
-                tag = rec.tag
-                region = f"{rec.locus.scaffold}:{rec.locus.bp_start}-{rec.locus.bp_end}({rec.locus.strand})"
                 cluster = rec.cluster_key
                 strand = rec.locus.strand
 
@@ -1619,8 +1605,17 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
                     win_start = gap_start
                     win_end = min(gap_end, aln_len)
                 else:
-                    a_first, a_last = _seq_residue_bounds(seq_a)
-                    b_first, b_last = _seq_residue_bounds(seq_b)
+                    # Cache residue bounds per node
+                    a_bounds = _bounds_cache.get(node_a_name)
+                    if a_bounds is None:
+                        a_bounds = _seq_residue_bounds(seq_a)
+                        _bounds_cache[node_a_name] = a_bounds
+                    b_bounds = _bounds_cache.get(node_b_name)
+                    if b_bounds is None:
+                        b_bounds = _seq_residue_bounds(seq_b)
+                        _bounds_cache[node_b_name] = b_bounds
+                    a_first, a_last = a_bounds
+                    b_first, b_last = b_bounds
                     if a_first == -1 or b_first == -1:
                         win_start = gap_start
                         win_end = min(gap_end, aln_len)
@@ -1631,26 +1626,32 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
                         win_start = a_last + 1
                         win_end = b_first
 
-                if win_end <= win_start:
-                    continue
-
                 _wkey = (win_start, win_end)
                 cached = _window_cache.get(_wkey)
                 if cached is None:
+                    _t0 = time()
                     ref_data_cols, pssm, full_max = compute_pssm_for_window(
                         ref_seqs_culled, win_start, win_end
                     )
+                    _t_gap_pssm += time() - _t0
                     _window_cache[_wkey] = (ref_data_cols, pssm, full_max)
                 else:
                     ref_data_cols, pssm, full_max = cached
 
                 gap_residues = sum(1 for col in ref_data_cols if col < len(seq) and seq[col] not in "-.")
                 if gap_residues < 15:
+                    _gap_counts["kick_gap_residues"] += 1
                     continue
 
+                _t0 = time()
                 cand_total, max_total, scored_cols = _score_candidate(seq, pssm)
+                _t_gap_score += time() - _t0
                 blosum_pct = (cand_total / full_max * 100.0) if full_max > 0 else 0.0
                 covered_pct = (cand_total / max_total * 100.0) if max_total > 0 else 0.0
+
+                # Deferred: only compute tag/region for candidates that survive cheap filters
+                tag = rec.tag
+                region = f"{rec.locus.scaffold}:{rec.locus.bp_start}-{rec.locus.bp_end}({rec.locus.strand})"
 
                 if job.debug_level:
                     pssm_total_cols = len(pssm)
@@ -1661,6 +1662,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
                     )
 
                 if covered_pct < 20.0:
+                    _gap_counts["kick_low_blosum"] += 1
                     aa_len = sum(1 for ch in seq if ch not in "-.")
                     all_rejected_reasons.append(
                         f"REJECTED {tag} reason=low_blosum "
@@ -1670,6 +1672,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
                     )
                     continue
 
+                _t_mxe0 = time()
                 mxe_slot = rec.mxe_anchor.slot_node if rec.mxe_anchor else ""
                 if mxe_slot:
                     sibling_tokens = _collect_mxe_slot_siblings(
@@ -1699,6 +1702,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
                         min_len = min(sib_lens)
                         max_len = max(sib_lens)
                         if cand_len < min_len * 0.8 or cand_len > max_len * 1.2:
+                            _gap_counts["kick_mxe_length"] += 1
                             all_rejected_reasons.append(
                                 f"REJECTED {tag} reason=mxe_length "
                                 f"cand_len={cand_len} range=[{min_len},{max_len}] "
@@ -1712,6 +1716,7 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
                         ]
                         best_sib, best_sim = max(sim_scores, key=lambda x: x[1])
                         if best_sim < 0.25:
+                            _gap_counts["kick_mxe_similarity"] += 1
                             sim_report = ", ".join(
                                 f"{s}={v:.1%}" for s, v in sim_scores
                             )
@@ -1731,6 +1736,8 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
                             )
 
                 if blosum_pct > best_blosum:
+                    _gap_counts["pass_blosum"] += 1
+                    _t_gap_mxe += time() - _t_mxe0
                     best_blosum = blosum_pct
                     data_cols = frozenset(i for i, ch in enumerate(seq) if ch not in "-.")
                     rec.locus = rec.locus._replace(msa_cols=data_cols)
@@ -1772,7 +1779,17 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
                 counts=counts,
             )
         culled_records = filtered_culled
+        print(f"    [{aa_file}] gap filter funnel:")
+        print(f"      headers={_gap_counts['headers_total']}, anchors={_gap_counts['anchors_total']}")
+        print(f"      kick: gap_res={_gap_counts['kick_gap_residues']}, "
+              f"blosum={_gap_counts['kick_low_blosum']}, "
+              f"mxe_len={_gap_counts['kick_mxe_length']}, "
+              f"mxe_sim={_gap_counts['kick_mxe_similarity']}")
+        print(f"      pass: {_gap_counts['pass_blosum']}")
+        print(f"      time: pssm={_t_gap_pssm:.2f}s, score={_t_gap_score:.2f}s, mxe={_t_gap_mxe:.2f}s")
+    t_gap = time() - t_gap_start
 
+    t_finalize_start = time()
     cluster_by_header: Dict[str, str] = {}
     orig_aa_len_by_header: Dict[str, int] = {}
     for fr in surviving_flanks:
@@ -1797,31 +1814,195 @@ def post_process_gene(job: GeneJob) -> Tuple[Set[str], Set[str], List["Recovery"
             if node_name:
                 kicked_nodes.add(node_name)
 
+    # ---- Assign final tags in-worker (no cross-gene dependency) ----
+    gene_key = job.aa_file.removesuffix(".gz")
+    flank_renames: Dict[str, str] = {}
+    gap_renames: Dict[str, str] = {}
+    worker_gff_lines: List[str] = []
+    recovered_log: List[str] = []
+
+    def _assign_tags(survivors, kind, renames):
+        sorted_surv = sorted(survivors, key=lambda r: (
+            r.locus.scaffold, r.locus.strand,
+            r.locus.bp_start, r.locus.bp_end, r.locus.frame,
+        ))
+        gff_source = "FlankScan" if kind == "FLANK" else "ExonFinder"
+        note_prefix = "flank_recovered" if kind == "FLANK" else "gap_recovered"
+        for idx, r in enumerate(sorted_surv):
+            tmp_tag = r.tag
+            parts = tmp_tag.split("_")
+            gene_base = parts[2] if len(parts) > 2 else ""
+            final_tag = f"{kind}_{gene_base}_{idx}"
+            r.final_tag = final_tag
+            renames[tmp_tag] = final_tag
+            gff_nodes[final_tag] = (
+                r.locus.scaffold, r.locus.bp_start, r.locus.bp_end, r.locus.strand,
+            )
+            culled_aa_len = (r.locus.bp_end - r.locus.bp_start) // 3
+            if kind == "FLANK":
+                attrs = (
+                    f"ID={final_tag};Name={final_tag};Parent={gene_base};"
+                    f"Note={note_prefix},frame={r.locus.frame},aa_len={culled_aa_len}"
+                )
+                anchor_line = f"  adj_node={r.flank_anchor.adj_node}"
+                direction = "leading" if r.flank_anchor.is_leading else "trailing"
+                header_suffix = f" ({direction})"
+            else:
+                na, nb = r.gap_anchor.node_a, r.gap_anchor.node_b
+                attrs = (
+                    f"ID={final_tag};Name={final_tag};Parent={gene_base};"
+                    f"Note={note_prefix},frame={r.locus.frame},aa_len={culled_aa_len},"
+                    f"between={na}+{nb},cluster={r.cluster_key}"
+                )
+                anchor_line = f"  between={na}+{nb}"
+                header_suffix = ""
+            worker_gff_lines.append(
+                f"{r.locus.scaffold}\t{gff_source}\texon\t{r.locus.bp_start}\t{r.locus.bp_end}"
+                f"\t.\t{r.locus.strand}\t.\t{attrs}"
+            )
+            region = f"{r.locus.scaffold}:{r.locus.bp_start}-{r.locus.bp_end}({r.locus.strand})"
+            cassette_label = (
+                f" CASSETTE={r.cassette.cassette_type}" if r.cassette else ""
+            )
+            recovered_log.append(
+                f"RECOVERED {final_tag}{header_suffix} gene={gene_key} "
+                f"cluster={r.cluster_key} win_cols={r.score.win_start}-{r.score.win_end} "
+                f"frame={r.locus.frame}{cassette_label}\n"
+                f"  region={region}\n"
+                f"{anchor_line}\n"
+                f"  full_blosum={r.score.full_blosum:.1f}% "
+                f"covered_blosum={r.score.covered_blosum:.1f}% "
+                f"gap_residues={r.score.gap_residues}\n"
+                f"  aa={r.aa_seq}\n"
+                f"  nt={r.nt_seq}"
+            )
+
+    _assign_tags(surviving_flanks, "FLANK", flank_renames)
+    _assign_tags(surviving_gaps, "GAP", gap_renames)
+    rename_map = {**flank_renames, **gap_renames}
+
+    # ---- Apply renames to records ----
     refs_out = [(h, s.upper()) for h, s in culled_records if h.endswith(".")]
     cands_out = [(h, s.upper()) for h, s in culled_records if not h.endswith(".")]
     cands_out.sort(key=lambda r: genomic_sort_key(r, gff_nodes))
     culled_records = refs_out + cands_out
 
-    split_payload = SplitPayload(
-        aa_records=culled_records,
-        cull_nt_seqs=cull_nt_seqs,
-        nt_cull_map=nt_cull_map,
-        cluster_by_header=cluster_by_header,
-        orig_aa_len_by_header=orig_aa_len_by_header,
-        dst_aa=dst_aa,
-        dst_nt=dst_nt,
-        tmpdir=tmpdir,
-        aa_file=aa_file,
-        table=job.table,
-        verbose=job.verbose,
-        compress=job.compress,
+    if rename_map:
+        def _rh(hdr: str, _rm=rename_map) -> str:
+            parts = hdr.split("|")
+            if len(parts) <= 3:
+                return hdr
+            new_tag = _rm.get(parts[3])
+            if new_tag is None:
+                return hdr
+            parts[3] = new_tag
+            return "|".join(parts)
+
+        renamed_records = [(_rh(h), s) for h, s in culled_records]
+        renamed_cluster_by_header = {_rh(h): v for h, v in cluster_by_header.items()}
+        renamed_orig_aa_len = {_rh(h): v for h, v in orig_aa_len_by_header.items()}
+        renamed_nt_cull_map = {_rh(h): v for h, v in nt_cull_map.items()}
+        renamed_cull_nt_seqs = {_rh(h): v for h, v in cull_nt_seqs.items()}
+    else:
+        renamed_records = culled_records
+        renamed_cluster_by_header = cluster_by_header
+        renamed_orig_aa_len = orig_aa_len_by_header
+        renamed_nt_cull_map = nt_cull_map
+        renamed_cull_nt_seqs = cull_nt_seqs
+
+    # ---- run_final_split ----
+    (
+        post_split_records,
+        split_kicked_headers,
+        gene_split_trim,
+        gene_split_calc_log,
+    ) = run_final_split(
+        gene_tag=gene_key,
+        records=renamed_records,
+        cluster_by_header=renamed_cluster_by_header,
+        orig_aa_len_by_header=renamed_orig_aa_len,
+        nt_cull_map=renamed_nt_cull_map,
+        gff_nodes=gff_nodes,
         skip_exon_split=bool(getattr(job, "skip_exon_split", False)),
-        gene_tag=job.aa_file.removesuffix(".gz"),
     )
+
+    # Apply split trims to Recovery loci
+    if gene_split_trim:
+        tag_to_rec: Dict[str, Recovery] = {
+            (r.final_tag or r.tag): r
+            for r in (*surviving_flanks, *surviving_gaps)
+        }
+        for node_name, (l, r) in gene_split_trim.items():
+            rec = tag_to_rec.get(node_name)
+            if rec is not None and (l > 0 or r > 0):
+                rec.locus = rec.locus.trim_aa(l, r)
+
+    split_kicked_tags: Set[str] = set()
+    for hdr in split_kicked_headers:
+        tag = _tag_from_header(hdr)
+        if tag:
+            split_kicked_tags.add(tag)
+    kicked_headers.update(split_kicked_headers)
+
+    # ---- Write AA fasta ----
+    refs_final = [(h, s.upper()) for h, s in post_split_records if h.endswith(".")]
+    cands_final = [(h, s.upper()) for h, s in post_split_records if not h.endswith(".")]
+    cands_final.sort(key=lambda r: genomic_sort_key(r, gff_nodes))
+    final_records = refs_final + cands_final
+    write_fasta(dst_aa, final_records, job.compress)
+
+    # ---- Write NT fasta ----
+    t_nt = time()
+    if renamed_cull_nt_seqs:
+        nt_input = []
+        for header, _ in final_records:
+            if header.endswith(".") or header not in renamed_cull_nt_seqs:
+                continue
+            nt_seq = renamed_cull_nt_seqs[header]
+            drops = renamed_nt_cull_map.get(header)
+            if drops:
+                codons = [nt_seq[i:i + 3] for i in range(0, len(nt_seq), 3)]
+                for idx in sorted(set(drops), reverse=True):
+                    if 0 <= idx < len(codons):
+                        codons.pop(idx)
+                nt_seq = "".join(codons)
+            nt_input.append((header, nt_seq.upper()))
+        if nt_input:
+            safe_name = aa_file.replace("/", "_").replace("\\", "_")
+            tmp_nt = path.join(tmpdir, f"exonfinder_nt_{safe_name}")
+            write_fasta(tmp_nt, nt_input, False)
+            codon_map_align_nt(
+                dst_aa, tmp_nt, dst_nt,
+                job.table, job.verbose, job.compress,
+            )
+    t_nt_time = time() - t_nt
+
+    # ---- Build node occupancy ----
+    node_occupancy: Dict[str, Set[int]] = {}
+    gene_has_gaps = any(
+        not h.endswith(".") and _tag_from_header(h).startswith("GAP_")
+        for h, _ in final_records
+    )
+    if gene_has_gaps:
+        for h, s in final_records:
+            if h.endswith("."):
+                continue
+            hf = h.split("|")
+            if len(hf) <= 3:
+                continue
+            node_occupancy[hf[3]] = {i for i, ch in enumerate(s) if ch not in "-."}
+
+    t_finalize = time() - t_finalize_start
 
     return (
         kicked_headers, kicked_nodes, surviving_flanks, surviving_gaps,
-        rejection_log, (t_hmm, t_cull, 0.0), split_payload,
+        rejection_log,
+        (t_hmm, t_cull, t_nt_time, t_flank, t_gap, t_finalize),
+        gene_split_trim, gene_split_calc_log,
+        split_kicked_tags,
+        worker_gff_lines, recovered_log,
+        node_occupancy,
+        gene_key,
     )
 
 
@@ -1886,7 +2067,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     gap_total_hits = 0
     total_gaps = 0
     total_hits = 0
+    _debug_level = args.debug
+    # Per-window search log rows; consumed at end to build exonfinder_search.log.
+    search_window_rows: List[Dict[str, Any]] = []
 
+    t_gap_insert = time()
     for gi, result in enumerate(rust_output["results"]):
         gene_name = genes[gi] if gi < len(genes) else "?"
         gaps = result["gaps"]
@@ -1925,7 +2110,15 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
         gene_base = gene.split(".")[0]
 
+        # Precompute header prefix/suffix once per gene
+        header_fields = template_header.split("|")
+        _has_fields = len(header_fields) > 5
+        if _has_fields:
+            _hdr_prefix = "|".join(header_fields[:3]) + "|"
+            _hdr_suffix = "|" + "|".join(header_fields[6:]) if len(header_fields) > 6 else ""
+
         gene_csv_key = gene_aa_file.removesuffix(".gz")
+        gene_key = gene_csv_key
         for ci, cand in enumerate(gap_cands):
             cand_cluster_key = cand.get("cluster_key", "")
             if cand_cluster_key and (gene_csv_key, cand_cluster_key) in pseudogenic_cluster_keys:
@@ -1933,22 +2126,32 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             scaf_short = cand["scaffold"].rsplit(".", 1)[-1] if "." in cand["scaffold"] else cand["scaffold"]
             gap_tag = f"_TMPGAP_{gene_base}_{scaf_short}_{cand['hit_start']}_{cand['hit_end']}_{cand['strand']}_{cand['frame']}"
 
-            header_fields = template_header.split("|")
-            if len(header_fields) > 5:
-                header_fields[3] = gap_tag
-                header_fields[4] = str(cand["frame"])
-                header_fields[5] = "1"
-            gap_header = "|".join(header_fields)
+            if _has_fields:
+                gap_header = f"{_hdr_prefix}{gap_tag}|{cand['frame']}|1{_hdr_suffix}"
+            else:
+                gap_header = template_header
 
-            gff_nodes[gap_tag] = (cand["scaffold"], cand["hit_start"], cand["hit_end"], cand["strand"])
-
-            gene_key = gene_aa_file.removesuffix(".gz")
             gene_to_gap[gene_aa_file].append(
-                _build_gap_recovery(cand, gap_header, gap_tag, gene_key)
+                (cand, gap_header, gap_tag, gene_key)
             )
             gap_total_hits += 1
 
-    print(f"  Gap candidate insertion: {gap_total_hits} candidates across {len(gene_to_gap)} genes")
+            if _debug_level:
+                search_window_rows.append({
+                    "type": "gap",
+                    "gene": gene_key,
+                    "scaffold": cand["scaffold"],
+                    "strand": cand["strand"],
+                    "frame": cand["frame"],
+                    "window_start": cand.get("gap_start"),
+                    "window_end": cand.get("gap_end"),
+                    "hit_start": cand["hit_start"],
+                    "hit_end": cand["hit_end"],
+                    "cluster_key": cand.get("cluster_key", ""),
+                    "tag": gap_tag,
+                })
+
+    print(f"  Gap candidate insertion: {time() - t_gap_insert:.2f}s ({gap_total_hits} candidates across {len(gene_to_gap)} genes)")
 
     t_flank_start = time()
     tmpdir = get_temp_dir()
@@ -2010,9 +2213,23 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             gff_nodes[flank_tag] = (cand["scaffold"], cand["hit_start"], cand["hit_end"], cand["strand"])
 
             gene_to_flank[gene_aa_file].append(
-                _build_flank_recovery(cand, flank_header, flank_tag, gene)
+                (cand, flank_header, flank_tag, gene)
             )
             flank_total_hits += 1
+
+            search_window_rows.append({
+                "type": "flank",
+                "gene": gene_aa_file.removesuffix(".gz"),
+                "scaffold": cand["scaffold"],
+                "strand": cand["strand"],
+                "frame": cand["frame"],
+                "window_start": cand.get("gap_start"),
+                "window_end": cand.get("gap_end"),
+                "hit_start": cand["hit_start"],
+                "hit_end": cand["hit_end"],
+                "cluster_key": cand.get("cluster_key", ""),
+                "tag": flank_tag,
+            })
 
     t_flank_insert = time()
     print(f"  Flank candidate insertion: {t_flank_insert - t_flank_start:.2f}s ({flank_total_hits} candidates across {len(gene_to_flank)} genes)")
@@ -2024,33 +2241,72 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     input_nt_path = str(input_folder / "nt")
     table = args.table
 
-    _debug_level = args.debug
     _log_dir = path.join(str(orthoset_root), "logs") if _debug_level else None
 
     taxa = path.basename(str(folder).rstrip("/\\"))
 
+    t_job_build = time()
+    use_pool = args.processes > 1
     jobs = []
+    if use_pool:
+        _cand_tmpdir = path.join(tmpdir, "ef_candidates")
+        makedirs(_cand_tmpdir, exist_ok=True)
     for aa_file in all_genes:
         flank = gene_to_flank.get(aa_file)
         gap = gene_to_gap.get(aa_file)
-        jobs.append(GeneJob(
-            aa_file=aa_file,
-            input_aa_path=input_aa_path,
-            input_nt_path=input_nt_path,
-            out_aa_path=out_aa_path,
-            out_nt_path=out_nt_path,
-            flank_hits=flank,
-            gap_hits=gap,
-            compress=compress,
-            table=table,
-            verbose=args.verbose,
-            debug_level=_debug_level,
-            log_dir=_log_dir,
-            taxa=taxa,
-            skip_exon_split=getattr(args, "skip_exon_split", False),
-            disable_column_cull=args.disable_column_cull,
-        ))
 
+        if use_pool:
+            flank_path = None
+            if flank:
+                flank_path = path.join(_cand_tmpdir, aa_file + ".flank.json")
+                with open(flank_path, "wb") as f:
+                    f.write(mjson.encode(flank))
+
+            gap_path = None
+            if gap:
+                gap_path = path.join(_cand_tmpdir, aa_file + ".gap.json")
+                with open(gap_path, "wb") as f:
+                    f.write(mjson.encode(gap))
+
+            jobs.append(GeneJob(
+                aa_file=aa_file,
+                input_aa_path=input_aa_path,
+                input_nt_path=input_nt_path,
+                out_aa_path=out_aa_path,
+                out_nt_path=out_nt_path,
+                flank_raw_path=flank_path,
+                gap_raw_path=gap_path,
+                compress=compress,
+                table=table,
+                verbose=args.verbose,
+                debug_level=_debug_level,
+                log_dir=_log_dir,
+                taxa=taxa,
+                skip_exon_split=getattr(args, "skip_exon_split", False),
+                disable_column_cull=args.disable_column_cull,
+            ))
+        else:
+            jobs.append(GeneJob(
+                aa_file=aa_file,
+                input_aa_path=input_aa_path,
+                input_nt_path=input_nt_path,
+                out_aa_path=out_aa_path,
+                out_nt_path=out_nt_path,
+                flank_raw_path=None,
+                gap_raw_path=None,
+                compress=compress,
+                table=table,
+                verbose=args.verbose,
+                debug_level=_debug_level,
+                log_dir=_log_dir,
+                taxa=taxa,
+                skip_exon_split=getattr(args, "skip_exon_split", False),
+                disable_column_cull=args.disable_column_cull,
+                flank_raw_mem=flank,
+                gap_raw_mem=gap,
+            ))
+
+    print(f"  Job construction: {time() - t_job_build:.2f}s ({len(jobs)} jobs, pool={'yes' if use_pool else 'no'})")
     t_post_start = time()
     if args.processes <= 1:
         init_pool_worker(gff_nodes, tmpdir, clusters_by_gene)
@@ -2064,20 +2320,18 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         ) as pool:
             results = pool.map(post_process_gene, jobs, chunksize=chunksize)
     t_post_end = time()
-    total_hmm = total_cull = total_nt = 0.0
+    total_hmm = total_cull = total_nt = total_flank = total_gap = total_finalize = 0.0
 
     t_kick_start = time()
     flank_survived = gap_survived = 0
     flank_recovered_log: List[str] = []
     gap_recovered_log: List[str] = []
-    flank_name_counters: Dict[str, int] = defaultdict(int)
-    gap_name_counters: Dict[str, int] = defaultdict(int)
-    all_renames: Dict[str, Dict[str, str]] = defaultdict(dict)
     all_rejections: List[str] = []
+    all_renames: Dict[str, Dict[str, str]] = defaultdict(dict)
     all_split_calc_log: List[str] = []
     all_split_trim: Dict[str, Tuple[int, int]] = {}
     gene_states: Dict[str, GeneState] = {}
-    payloads_by_gene: Dict[str, SplitPayload] = {}
+    split_kicked_final_tags: Set[str] = set()
 
     def _gene_state(gene_key: str) -> GeneState:
         gs = gene_states.get(gene_key)
@@ -2086,147 +2340,63 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             gene_states[gene_key] = gs
         return gs
 
-    for gene_kicked, gene_nodes, surviving_flanks, surviving_gaps, gene_rejections, gene_timings, gene_split_payload in results:
+    for (
+        gene_kicked, gene_nodes, surviving_flanks, surviving_gaps,
+        gene_rejections, gene_timings,
+        gene_split_trim, gene_split_calc_log,
+        gene_split_kicked_tags,
+        gene_gff_lines, gene_recovered_log,
+        gene_node_occupancy,
+        gene_key,
+    ) in results:
         kicked_headers.update(gene_kicked)
         all_kicked_nodes.update(gene_nodes)
         all_rejections.extend(gene_rejections)
         total_hmm += gene_timings[0]
         total_cull += gene_timings[1]
         total_nt += gene_timings[2]
-        if gene_split_payload is not None:
-            payloads_by_gene[gene_split_payload.gene_tag] = gene_split_payload
+        total_flank += gene_timings[3] if len(gene_timings) > 3 else 0.0
+        total_gap += gene_timings[4] if len(gene_timings) > 4 else 0.0
+        total_finalize += gene_timings[5] if len(gene_timings) > 5 else 0.0
+
+        gs = _gene_state(gene_key)
         for _r in (*surviving_flanks, *surviving_gaps):
-            _gene_state(_r.gene_key).recoveries.append(_r)
+            gs.recoveries.append(_r)
         if gene_nodes:
-            _gk = (
-                surviving_flanks[0].gene_key if surviving_flanks
-                else surviving_gaps[0].gene_key if surviving_gaps
-                else gene_split_payload.gene_tag if gene_split_payload is not None
-                else ""
-            )
-            if _gk:
-                _gene_state(_gk).kicked_nodes.update(gene_nodes)
-        flank_survived += _register_survivors(
-            surviving_flanks, "FLANK", flank_name_counters,
-            all_renames, gff_nodes, all_gff_lines, flank_recovered_log,
-        )
-        gap_survived += _register_survivors(
-            surviving_gaps, "GAP", gap_name_counters,
-            all_renames, gff_nodes, all_gff_lines, gap_recovered_log,
-        )
+            gs.kicked_nodes.update(gene_nodes)
+        if gene_node_occupancy:
+            gs.node_occupancy = gene_node_occupancy
 
-    split_kicked_final_tags: Set[str] = set()
-    t_nt_total = 0.0
-    for gene_key, payload in payloads_by_gene.items():
-        rename_map = all_renames.get(gene_key, {})
+        flank_survived += len(surviving_flanks)
+        gap_survived += len(surviving_gaps)
 
-        if rename_map:
-            def _rh(hdr: str, _rm=rename_map) -> str:
-                parts = hdr.split("|")
-                if len(parts) <= 3:
-                    return hdr
-                new_tag = _rm.get(parts[3])
-                if new_tag is None:
-                    return hdr
-                parts[3] = new_tag
-                return "|".join(parts)
+        # Collect worker-produced GFF lines and logs
+        all_gff_lines.extend(gene_gff_lines)
+        flank_recovered_log.extend([l for l in gene_recovered_log if "FLANK_" in l])
+        gap_recovered_log.extend([l for l in gene_recovered_log if "GAP_" in l])
 
-            renamed_records = [(_rh(h), s) for h, s in payload.aa_records]
-            renamed_cluster_by_header = {_rh(h): v for h, v in payload.cluster_by_header.items()}
-            renamed_orig_aa_len = {_rh(h): v for h, v in payload.orig_aa_len_by_header.items()}
-            renamed_nt_cull_map = {_rh(h): v for h, v in payload.nt_cull_map.items()}
-            renamed_cull_nt_seqs = {_rh(h): v for h, v in payload.cull_nt_seqs.items()}
-        else:
-            # No renames for this gene — reuse the worker's payloads as-is.
-            renamed_records = payload.aa_records
-            renamed_cluster_by_header = payload.cluster_by_header
-            renamed_orig_aa_len = payload.orig_aa_len_by_header
-            renamed_nt_cull_map = payload.nt_cull_map
-            renamed_cull_nt_seqs = payload.cull_nt_seqs
+        # Register gff_nodes from worker results
+        for _r in (*surviving_flanks, *surviving_gaps):
+            if _r.final_tag:
+                gff_nodes[_r.final_tag] = (
+                    _r.locus.scaffold, _r.locus.bp_start, _r.locus.bp_end, _r.locus.strand,
+                )
 
-        (
-            post_split_records,
-            split_kicked_headers,
-            gene_split_trim,
-            gene_split_calc_log,
-        ) = run_final_split(
-            gene_tag=payload.gene_tag,
-            records=renamed_records,
-            cluster_by_header=renamed_cluster_by_header,
-            orig_aa_len_by_header=renamed_orig_aa_len,
-            nt_cull_map=renamed_nt_cull_map,
-            gff_nodes=gff_nodes,
-            skip_exon_split=payload.skip_exon_split,
-        )
+        # Build rename map from worker-assigned tags
+        gene_rename_map: Dict[str, str] = {}
+        for _r in (*surviving_flanks, *surviving_gaps):
+            if _r.final_tag and _r.tag != _r.final_tag:
+                gene_rename_map[_r.tag] = _r.final_tag
+        if gene_rename_map:
+            all_renames[gene_key] = gene_rename_map
 
+        # Accumulate split data
         if gene_split_calc_log:
             all_split_calc_log.extend(gene_split_calc_log)
-        gs_for_split = gene_states.get(gene_key)
-        if gs_for_split is not None and gene_split_trim:
-            tag_to_rec: Dict[str, Recovery] = {
-                (r.final_tag or r.tag): r for r in gs_for_split.recoveries
-            }
-            for node_name, (l, r) in gene_split_trim.items():
-                rec = tag_to_rec.get(node_name)
-                if rec is not None and (l > 0 or r > 0):
-                    rec.locus = rec.locus.trim_aa(l, r)
         for node_name, (l, r) in gene_split_trim.items():
             prev_l, prev_r = all_split_trim.get(node_name, (0, 0))
             all_split_trim[node_name] = (prev_l + l, prev_r + r)
-
-        for hdr in split_kicked_headers:
-            tag = _tag_from_header(hdr)
-            if tag:
-                split_kicked_final_tags.add(tag)
-        kicked_headers.update(split_kicked_headers)
-
-        refs_out = [(h, s.upper()) for h, s in post_split_records if h.endswith(".")]
-        cands_out = [(h, s.upper()) for h, s in post_split_records if not h.endswith(".")]
-        cands_out.sort(key=lambda r: genomic_sort_key(r, gff_nodes))
-        final_records = refs_out + cands_out
-        write_fasta(payload.dst_aa, final_records, payload.compress)
-
-        t_nt = time()
-        if renamed_cull_nt_seqs:
-            nt_input = []
-            for header, _ in final_records:
-                if header.endswith(".") or header not in renamed_cull_nt_seqs:
-                    continue
-                nt_seq = renamed_cull_nt_seqs[header]
-                drops = renamed_nt_cull_map.get(header)
-                if drops:
-                    codons = [nt_seq[i:i + 3] for i in range(0, len(nt_seq), 3)]
-                    for idx in sorted(set(drops), reverse=True):
-                        if 0 <= idx < len(codons):
-                            codons.pop(idx)
-                    nt_seq = "".join(codons)
-                nt_input.append((header, nt_seq.upper()))
-            if nt_input:
-                safe_name = payload.aa_file.replace("/", "_").replace("\\", "_")
-                tmp_nt = path.join(payload.tmpdir, f"exonfinder_nt_{safe_name}")
-                write_fasta(tmp_nt, nt_input, False)
-                codon_map_align_nt(
-                    payload.dst_aa, tmp_nt, payload.dst_nt,
-                    payload.table, payload.verbose, payload.compress,
-                )
-        t_nt_total += time() - t_nt
-
-        gene_has_gaps = any(
-            not h.endswith(".") and _tag_from_header(h).startswith("GAP_")
-            for h, _ in final_records
-        )
-        if gene_has_gaps:
-            node_occ: Dict[str, Set[int]] = {}
-            for h, s in final_records:
-                if h.endswith("."):
-                    continue
-                hf = h.split("|")
-                if len(hf) <= 3:
-                    continue
-                node_occ[hf[3]] = {i for i, ch in enumerate(s) if ch not in "-."}
-            _gene_state(gene_key).node_occupancy = node_occ
-
-    total_nt += t_nt_total
+        split_kicked_final_tags.update(gene_split_kicked_tags)
 
     if split_kicked_final_tags:
         for _gs in gene_states.values():
@@ -2298,14 +2468,19 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     print(f"  Post-processing: {t_post_end - t_post_start:.2f}s ({len(jobs)} genes)")
     print(f"    hmm_align:    {total_hmm:.2f}s")
     print(f"    column_cull:  {total_cull:.2f}s")
+    print(f"    flank_score:  {total_flank:.2f}s")
+    print(f"    gap_dedup:    {total_gap:.2f}s")
+    print(f"    finalize:     {total_finalize:.2f}s")
     print(f"    codon_map_nt: {total_nt:.2f}s")
     print(f"  Kick filtering: {t_kick_end - t_kick_start:.2f}s ({len(kicked_headers)} kicked headers, {len(all_kicked_nodes)} kicked nodes)")
 
+    t_log_start = time()
     # Write logs
     log_dir = path.join(str(orthoset_root), "logs")
     makedirs(log_dir, exist_ok=True)
 
-    if _debug_level:
+    # Bulk Rust DP traces gated behind verbose debug.
+    if _debug_level >= 2:
         with open(path.join(log_dir, "internal_search.log"), "w") as f:
             f.write("\n".join(all_log))
         if flank_log:
@@ -2351,20 +2526,123 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             f.write("\n".join(actual_rejections))
             f.write("\n")
 
-    if all_split_calc_log:
+    # Exon-split calc is deep-debug detail.
+    if _debug_level >= 2 and all_split_calc_log:
         with open(path.join(log_dir, "exon_split_calc.log"), "w") as f:
             f.write("\n".join(all_split_calc_log))
             f.write("\n")
 
+    # Search-window log: per-window, per-gene, and global tallies.
+    # Built from search_window_rows (gap + flank insertions), survivor tags
+    # gathered from post-processing, and the rejection reason histogram.
     if _debug_level:
-        debug_entries = [r for r in all_rejections if r.startswith("DEBUG")]
-        if debug_entries:
-            with open(path.join(log_dir, "exonfinder_debug.log"), "w") as f:
-                f.write("\n".join(debug_entries))
-                f.write("\n")
+        # Pull survivor tags by walking the results list again.
+        survivor_tags: Set[str] = set()
+        for r in results:
+            (
+                _kicked, _nodes, surv_flanks, surv_gaps, _rej, _t,
+                _split_trim, _split_log, _split_kicked, _gff, _rec_log,
+                _node_occ, _gkey,
+            ) = r
+            for rec in surv_flanks:
+                survivor_tags.add(rec.tag)
+            for rec in surv_gaps:
+                survivor_tags.add(rec.tag)
+        # Per-gene reason histogram from rejection lines: "REJECTED <header> reason=<name>".
+        _reason_re = re.compile(r"reason=(\S+)")
+        reasons_by_gene: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        for line in actual_rejections:
+            if not line.startswith("REJECTED"):
+                continue
+            m = _reason_re.search(line)
+            reason = m.group(1) if m else "unknown"
+            # Header is the 2nd whitespace-delimited token; gene info is encoded.
+            parts = line.split()
+            hdr = parts[1] if len(parts) > 1 else ""
+            # Heuristic: gene name appears in header pipes; just bucket under
+            # "ALL" if extraction is ambiguous, since per-gene attribution from
+            # rejection lines alone is fragile across the various reject sites.
+            reasons_by_gene["ALL"][reason] += 1
+        # Per-gene tallies from window rows.
+        per_gene_tallies: Dict[str, Dict[str, int]] = defaultdict(
+            lambda: {"gap_windows": 0, "gap_survived": 0, "flank_windows": 0, "flank_survived": 0}
+        )
+        gap_sizes: List[int] = []
+        flank_sizes: List[int] = []
+        for w in search_window_rows:
+            g = w["gene"]
+            t = w["type"]
+            survived = w["tag"] in survivor_tags
+            if t == "gap":
+                per_gene_tallies[g]["gap_windows"] += 1
+                if survived:
+                    per_gene_tallies[g]["gap_survived"] += 1
+                ws, we = w.get("window_start"), w.get("window_end")
+                if ws is not None and we is not None:
+                    gap_sizes.append(abs(we - ws))
+            else:
+                per_gene_tallies[g]["flank_windows"] += 1
+                if survived:
+                    per_gene_tallies[g]["flank_survived"] += 1
+                ws, we = w.get("window_start"), w.get("window_end")
+                if ws is not None and we is not None:
+                    flank_sizes.append(abs(we - ws))
 
+        def _stats(xs: List[int]) -> str:
+            if not xs:
+                return "n=0"
+            xs_sorted = sorted(xs)
+            mean = sum(xs_sorted) / len(xs_sorted)
+            median = xs_sorted[len(xs_sorted) // 2]
+            return f"n={len(xs_sorted)} mean={mean:.0f} median={median} min={xs_sorted[0]} max={xs_sorted[-1]}"
+
+        with open(path.join(log_dir, "exonfinder_search.log"), "w") as f:
+            f.write("# ExonFinder search-window log\n")
+            f.write(f"# Sections: WINDOWS (one per candidate), GENES (per-gene tally), TOTAL (global)\n\n")
+            f.write("=== WINDOWS ===\n")
+            for w in search_window_rows:
+                ws = w.get("window_start")
+                we = w.get("window_end")
+                size = abs(we - ws) if (ws is not None and we is not None) else 0
+                kept = "kept" if w["tag"] in survivor_tags else "rejected"
+                ck = w["cluster_key"] or "none"
+                f.write(
+                    f"{w['type'].upper():5s} gene={w['gene']} scaffold={w['scaffold']} "
+                    f"strand={w['strand']} frame={w['frame']} "
+                    f"window={ws}-{we} size_bp={size} "
+                    f"hit={w['hit_start']}-{w['hit_end']} "
+                    f"cluster={ck} status={kept}\n"
+                )
+            f.write("\n=== GENES ===\n")
+            for g in sorted(per_gene_tallies.keys()):
+                t = per_gene_tallies[g]
+                f.write(
+                    f"GENE gene={g} "
+                    f"gap_windows={t['gap_windows']} gap_survived={t['gap_survived']} "
+                    f"flank_windows={t['flank_windows']} flank_survived={t['flank_survived']}\n"
+                )
+            f.write("\n=== TOTAL ===\n")
+            f.write(
+                f"gap_candidates={gap_total_hits} gap_survived={gap_survived} "
+                f"flank_candidates={flank_total_hits} flank_survived={flank_survived} "
+                f"genes_with_gap={len(gene_to_gap)} genes_with_flank={len(gene_to_flank)}\n"
+            )
+            f.write(f"gap_window_sizes: {_stats(gap_sizes)}\n")
+            f.write(f"flank_window_sizes: {_stats(flank_sizes)}\n")
+            if reasons_by_gene.get("ALL"):
+                f.write("\n=== REJECTION REASONS (global tally) ===\n")
+                for reason, count in sorted(
+                    reasons_by_gene["ALL"].items(), key=lambda x: -x[1]
+                ):
+                    f.write(f"{reason}: {count}\n")
+
+    t_log_end = time()
+    print(f"  Log writing: {t_log_end - t_log_start:.2f}s")
+
+    t_finalize_cassettes = time()
     for _gs in gene_states.values():
         _gs.finalize_cassettes()
+    print(f"  Finalize cassettes: {time() - t_finalize_cassettes:.2f}s")
 
     t_csv_start = time()
 
@@ -2724,6 +3002,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     t_csv_end = time()
     print(f"  CSV update: {t_csv_end - t_csv_start:.2f}s")
 
+    t_audit_start = time()
     if _debug_level and (
         cassette_recs_all or cassette_entries or group_summary_entries or iso_gap_log
     ):
@@ -2824,6 +3103,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 f.write("\n".join(iso_gap_log))
                 f.write("\n")
 
+    print(f"  Audit logging: {time() - t_audit_start:.2f}s")
     t_gff_start = time()
     if resolve_gff_path and path.exists(resolve_gff_path):
         with open(resolve_gff_path) as fp:
