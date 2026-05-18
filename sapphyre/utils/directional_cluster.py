@@ -1,18 +1,20 @@
-"""DEFERRAL VARIANT of directional clustering for split-alignment hits.
+"""REWIND VARIANT of directional clustering for split-alignment hits.
 
-Experimental variant for testing.  Before a PATH A forward extension
-is accepted, peek at the next same-strand record; if it sits MSA-
-closer to the current frontier than the candidate, defer the candidate
-via ``speedbump_stash`` and let the closer record process first.  After
-each accept, replay the stash against the (now advanced) frontier and
-accept any that fit.  On ``break_and_seed`` the stash is cleared so
-deferred records can't leak into the next cluster.
+Experimental variant for testing.  Snapshot the cluster state at each
+accept.  Before committing a PATH D break, tentatively un-accept the
+most recent record and re-classify the break-trigger against the
+prior frontier.  If the break-trigger now fits cleanly, commit the
+un-accept (drop the rewound record) and continue with the new
+classification.  If it still breaks, redo the original accept and
+proceed with the break normally.
 
-NOTE: deferral only reorders.  A candidate that was deferred because
-something else was closer to the frontier still gets re-considered
-once the frontier has moved.  At that point it usually fits as a
-PATH A extension from the new frontier.  Deferral is not a noise
-filter; it just prevents one out-of-order candidate from breaking a
+Single-step only -- try undoing the most recent accept and see if
+the break-trigger now fits.  No iterative backtracking; if a single
+step doesn't rescue the break, the break commits as normal.
+
+Rewound records are dropped, not stashed.  They were already shown
+to be the wrong accept (they caused the next record to break), so
+they don't get re-considered for the current cluster or any later
 cluster.
 
 Pass 1 of the alt-splice pipeline. Each candidate is classified along
@@ -274,8 +276,13 @@ def _bare(node_or_header) -> str:
 # ---- Cassette detection --------------------------------------------------
 
 def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
-                      cluster_members=None):
-    """Cassette-pair geometry plus upstream cluster member context."""
+                      cluster_members=None,
+                      in_established_group=False):
+    """Cassette-pair geometry plus upstream cluster member context.
+
+    ``in_established_group`` relaxes size-driven gates when the
+    candidate would join a cassette group that already exists.
+    """
     if rec_a.genomic_start is None or rec_b.genomic_start is None:
         return False
     if rec_a.parent != rec_b.parent or rec_a.strand != rec_b.strand:
@@ -295,25 +302,18 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
     if sub_gene_cap is not None and (len_a >= sub_gene_cap or len_b >= sub_gene_cap):
         return False
 
-    # Candidate-as-fragment containment (rec_a's data ⊆ rec_b's data)
-    # defers to Path B containment branch, which gates on edge-touching
-    # and direction validity.  The inverse case -- candidate strictly
-    # contains an existing member's data -- is the longer-of-two-alt-
-    # cassettes shape (shared splice on one end, candidate extending
-    # past partner on the other; Dscam-style alt-exon arrays produce
-    # many such pairs).  Those are real cassettes; don't reject them
-    # here.
-    if rec_a.seq_data_coords <= rec_b.seq_data_coords:
-        return False
+    if not in_established_group:
+        if rec_a.seq_data_coords <= rec_b.seq_data_coords:
+            return False
 
-    # Pair-wise MSA intersection: trim flank cruft outside the shared slot.
     msa_lo = max(rec_a.start, rec_b.start)
     msa_hi = min(rec_a.end, rec_b.end)
     if msa_hi <= msa_lo:
         return False
-    larger_span = max(rec_a.end - rec_a.start, rec_b.end - rec_b.start)
-    if larger_span > 0 and (msa_hi - msa_lo) / larger_span < _MIN_PAIR_SPAN_OVERLAP:
-        return False
+    if not in_established_group:
+        larger_span = max(rec_a.end - rec_a.start, rec_b.end - rec_b.start)
+        if larger_span > 0 and (msa_hi - msa_lo) / larger_span < _MIN_PAIR_SPAN_OVERLAP:
+            return False
 
     a_in = {c for c in rec_a.seq_data_coords if msa_lo <= c < msa_hi}
     b_in = {c for c in rec_b.seq_data_coords if msa_lo <= c < msa_hi}
@@ -321,8 +321,9 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
         return False
 
     smaller_in = min(len(a_in), len(b_in))
-    if smaller_in / max(len(a_in), len(b_in)) < 0.50:
-        return False
+    if not in_established_group:
+        if smaller_in / max(len(a_in), len(b_in)) < 0.50:
+            return False
     if len(a_in & b_in) / smaller_in < _MIN_CASSETTE_OVERLAP:
         return False
 
@@ -343,19 +344,23 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
     return True
 
 
-def _is_cassette_of_any(rec, cluster_members, median_ref_length=None):
+def _is_cassette_of_any(rec, cluster_members, median_ref_length=None,
+                         in_established_group=False):
     """Return True if rec is a cassette of any member in cluster_members."""
     return any(
-        _is_cassette_pair(rec, m, median_ref_length, cluster_members)
+        _is_cassette_pair(rec, m, median_ref_length, cluster_members,
+                          in_established_group=in_established_group)
         for m in cluster_members
     )
 
 
-def _cassette_partners(rec, cluster_members, median_ref_length=None):
+def _cassette_partners(rec, cluster_members, median_ref_length=None,
+                        in_established_group=False):
     """Return the subset of cluster_members that cassette-pair with rec."""
     return [
         m for m in cluster_members
-        if _is_cassette_pair(rec, m, median_ref_length, cluster_members)
+        if _is_cassette_pair(rec, m, median_ref_length, cluster_members,
+                             in_established_group=in_established_group)
     ]
 
 
@@ -921,7 +926,7 @@ def _coalesce_split_fragments(grp):
             continue
         if a.parent != b.parent or a.strand != b.strand:
             continue
-        if a.seq_data_coords & b.seq_data_coords:
+        if len(a.seq_data_coords & b.seq_data_coords) > _CONTAINMENT_EDGE_TOL:
             continue
         union(i, i + 1)
 
@@ -1568,18 +1573,22 @@ def cluster_ids(
                        -(x.genomic_start if x.genomic_start is not None else x.start)),
     )
 
+    # Rewind: single-step only.  Try un-accepting the most recent
+    # accept; if the break-trigger fits, commit, otherwise restore.
+    # Chaining (deeper rewinds) is disabled on purpose.
+    _REWIND_MAX_DEPTH = 1
+
     for strand_ids in (negative_ids, positive_ids):
         members_meta = None       # list[ClusterMember] or None
         current_indices = None    # set[int]
         current_direction = None
         cluster_coords = None     # set[int]
         last_rec = None           # the iteration frontier
-        speedbump_stash = []      # existing write-only suspicious-record drop
-        # Separate list for deferred-by-peek records: these are PATH A
-        # candidates pushed aside so a closer-to-frontier successor can
-        # process first.  Replay only re-considers these; speedbump
-        # stashes from PATH C/D stay write-only as in the baseline.
-        deferral_stash = []
+        speedbump_stash = []
+        # Stack of snapshots (one per "extending" accept).  Each entry
+        # captures the state prior to that accept so it can be restored
+        # by ``_try_rewind`` without re-running upstream classification.
+        accept_snapshots = []
 
         def start(rec):
             nonlocal members_meta, current_indices, current_direction
@@ -1592,10 +1601,25 @@ def cluster_ids(
             current_direction = "forward"
             cluster_coords = set(rec.seq_data_coords)
             last_rec = rec
+            accept_snapshots.clear()
 
         def accept(rec, role, direction):
             nonlocal current_direction, last_rec
             new_member = ClusterMember(rec, role)
+            # Snapshot pre-accept state so a later rewind can undo this
+            # accept cleanly.  We snapshot every "extending" accept;
+            # cassette accepts (role=='cassette') still snapshot since
+            # they also move the frontier.
+            accept_snapshots.append({
+                "rec": rec,
+                "role": role,
+                "direction": direction,
+                "prev_last_rec": last_rec,
+                "prev_direction": current_direction,
+                "added_ids": set(rec.ids) - current_indices,
+                "added_coords": set(rec.seq_data_coords) - cluster_coords,
+                "members_count": len(members_meta),
+            })
             members_meta.append(new_member)
             current_indices.update(rec.ids)
             cluster_coords.update(rec.seq_data_coords)
@@ -1608,8 +1632,14 @@ def cluster_ids(
             # mostly extends past the partner's range).
             if role == "cassette":
                 cluster_members = [m.rec for m in members_meta[:-1]]
+                in_established_group = any(
+                    m.cassette_group is not None
+                    and m.rec.seq_data_coords & rec.seq_data_coords
+                    for m in members_meta[:-1]
+                )
                 partners = _cassette_partners(
                     rec, cluster_members, median_ref_length,
+                    in_established_group=in_established_group,
                 )
                 if partners:
                     _assign_cassette_group(new_member, partners, members_meta)
@@ -1633,48 +1663,65 @@ def cluster_ids(
                 cluster_coords=cluster_coords,
             )
             speedbump_stash.clear()
-            deferral_stash.clear()
             start(rec)
             _dbg("  START new cluster with seed %s (MSA %d-%d, "
                  "gstart=%s, direction=%s)",
                  _bare(rec.node), rec.start, rec.end, rec.genomic_start,
                  current_direction)
 
-        def _replay_stash():
-            """Re-classify deferred records against the current frontier.
+        def _undo_last_accept():
+            """Pop the most recent accept's snapshot and restore state.
 
-            Single-step: accepts at most one deferred record per call.
-            Only ``deferral_stash`` is consulted -- existing speedbump
-            stashes (PATH C/D suspicious-record drops) are intentionally
-            not replayed.
+            Returns the rec that was un-accepted, or None if the stack
+            is empty (i.e., nothing to rewind to -- the cluster is at
+            its seed).
             """
-            for i in range(len(deferral_stash)):
-                stashed = deferral_stash[i]
+            nonlocal current_direction, last_rec
+            if not accept_snapshots:
+                return None
+            snap = accept_snapshots.pop()
+            members_meta[:] = members_meta[: snap["members_count"]]
+            current_indices.difference_update(snap["added_ids"])
+            cluster_coords.difference_update(snap["added_coords"])
+            last_rec = snap["prev_last_rec"]
+            current_direction = snap["prev_direction"]
+            return snap["rec"]
+
+        def _try_rewind(rec):
+            """Tentatively un-accept recent records until `rec` classifies
+            without breaking, or we exhaust the rewind budget.
+
+            On success, returns the (extends, overlaps, direction)
+            metrics for `rec` against the rewound frontier and the list
+            of recs that were rolled off.  On failure, restores every
+            rolled-off accept and returns (None, []).
+            """
+            rolled = []
+            for _ in range(_REWIND_MAX_DEPTH):
+                undone = _undo_last_accept()
+                if undone is None:
+                    break
+                rolled.append(undone)
                 cluster_members_now = [m.rec for m in members_meta]
-                s_extends, s_overlaps, s_direction, _m = classify_candidate(
-                    stashed, cluster_members_now, cluster_coords,
-                    last_rec, current_direction, max_gap,
+                r_extends, r_overlaps, r_direction, _m = classify_candidate(
+                    rec, cluster_members_now, cluster_coords, last_rec,
+                    current_direction, max_gap,
                     max_candidate_overlap, min_new_fraction,
                     min_new_coverage, median_ref_length,
                 )
-                if s_extends and not s_overlaps:
-                    del deferral_stash[i]
-                    _dbg("  => REPLAY accept %s (from defer)",
-                         _bare(stashed.node))
-                    accept(stashed, role="extending",
-                           direction=s_direction)
-                    return
-
-        def _peek_closer_to_frontier(idx_, rec_):
-            """True if the next same-strand record sits MSA-closer to
-            the current frontier than ``rec_`` does."""
-            if idx_ + 1 >= len(strand_ids):
-                return False
-            peek = strand_ids[idx_ + 1]
-            if peek.parent != rec_.parent or peek.strand != rec_.strand:
-                return False
-            # peek must be forward of frontier but closer than rec_
-            return last_rec.end < peek.start < rec_.start
+                # Only commit the rewind if `rec` now passes as a clean
+                # PATH A extension (no overlap, has direction, has
+                # new content).  Other routings (Path B/C cassette)
+                # require more state; conservative -- if rec doesn't
+                # fit as PATH A, don't commit.
+                if r_extends and not r_overlaps:
+                    return (r_extends, r_overlaps, r_direction), rolled
+            # No commit -- re-accept every rolled record in original
+            # order to restore the cluster's pre-rewind state.
+            for r in reversed(rolled):
+                accept(r, role="extending",
+                       direction=current_direction or "forward")
+            return None, []
 
         for idx, rec in enumerate(strand_ids):
             rec_name = _bare(rec.node)
@@ -1684,13 +1731,6 @@ def cluster_ids(
                      len(rec.seq_data_coords), rec.genomic_start)
                 start(rec)
                 continue
-
-            # ---- Replay stash ----
-            # The frontier may have moved since records were deferred.
-            # Try to absorb any deferred records into the cluster before
-            # classifying the next record.
-            if deferral_stash:
-                _replay_stash()
 
             current_rec = last_rec
             curr_name = _bare(current_rec.node)
@@ -1768,10 +1808,16 @@ def cluster_ids(
             # alt-splice continuation from paralog start.
             at_frontier = _at_frontier_position(rec, current_rec)
             gate_passed = direction is not None or at_frontier
+            in_established_group = any(
+                m.cassette_group is not None
+                and m.rec.seq_data_coords & rec.seq_data_coords
+                for m in members_meta
+            )
             cassette_geom = (
                 overlaps
                 and _is_cassette_of_any(
-                    rec, cluster_members, median_ref_length)
+                    rec, cluster_members, median_ref_length,
+                    in_established_group=in_established_group)
             )
             if cassette_geom and gate_passed:
                 _dbg("  => CASSETTE accept %s (direction=%s, at_frontier=%s)",
@@ -1789,16 +1835,6 @@ def cluster_ids(
             # ---- Route ----
             if extends and not overlaps:
                 # Path A: clean extension.
-                # Peek-and-defer: if the next same-strand record sits
-                # MSA-closer to the current frontier than `rec`, defer
-                # `rec` so the closer record can process first.  Replay
-                # at the start of the next iteration picks up the
-                # deferred record once the frontier has moved.
-                if _peek_closer_to_frontier(idx, rec):
-                    _dbg("  => DEFER %s (next record MSA-closer to "
-                         "frontier) -- stash", rec_name)
-                    deferral_stash.append(rec)
-                    continue
                 _dbg("  => PATH A accept %s", rec_name)
                 accept(rec, role="extending", direction=direction)
                 continue
@@ -1890,21 +1926,31 @@ def cluster_ids(
                              "(tol=%d)",
                              overhang_left, overhang_right,
                              _CONTAINMENT_EDGE_TOL)
-                        # Fall through to break_and_seed -- the candidate
-                        # isn't a cassette of the container but may
-                        # legitimately seed its own cluster (e.g. test30
-                        # clan4 101387 seeds the 101388/101388_1/101389
-                        # cluster that forms around it).
+                        # Stray-fragment lookahead: peek at next same-
+                        # strand record.  If it would PATH-A-extend the
+                        # current cluster, the candidate is a stray;
+                        # suppress and continue rather than breaking.
+                        next_rec = (
+                            strand_ids[idx + 1]
+                            if idx + 1 < len(strand_ids) else None
+                        )
+                        if (next_rec is not None
+                                and next_rec.parent == current_rec.parent):
+                            next_extends_cluster, _, _, _ = classify_candidate(
+                                next_rec, cluster_members, cluster_coords,
+                                current_rec, current_direction, max_gap,
+                                max_candidate_overlap, min_new_fraction,
+                                min_new_coverage, median_ref_length,
+                            )
+                            if next_extends_cluster:
+                                _dbg("  => SPEEDBUMP %s (Path B, "
+                                     "no-edge-contact stray: next %s "
+                                     "extends cluster)",
+                                     rec_name, _bare(next_rec.node))
+                                speedbump_stash.append(rec)
+                                continue
+                        # Fall through to break_and_seed.
                     else:
-                        # Size-ratio gate: PATH B reverse-containment can
-                        # otherwise fit a small exon into a much larger
-                        # one's MSA range, accepting a "cassette" that's
-                        # really a fragment far smaller than its claimed
-                        # partner. Real MXE pairs are size-comparable.
-                        if ratio < 0.50:
-                            _dbg("  => PATH B reject %s vs %s -- size "
-                                 "mismatch (ratio=%.3f < 0.50)",
-                                 rec_name, _bare(container_rec.node), ratio)
                         # Upstream-context check: require a cluster member
                         # whose data ends strictly before the candidate's
                         # data begins -- a member that sits entirely
@@ -1922,7 +1968,17 @@ def cluster_ids(
                             and max(m.rec.seq_data_coords) < rec_min
                             for m in members_meta
                         )
-                        if ratio >= 0.50 and has_upstream:
+                        established_group_here = any(
+                            m.cassette_group is not None
+                            and m.rec.seq_data_coords & rec.seq_data_coords
+                            for m in members_meta
+                        )
+                        if ratio < 0.50 and not established_group_here:
+                            _dbg("  => PATH B reject %s vs %s -- size "
+                                 "mismatch (ratio=%.3f < 0.50)",
+                                 rec_name, _bare(container_rec.node), ratio)
+                            # Fall through to break_and_seed.
+                        elif has_upstream:
                             _dbg("  => PATH B cassette accept %s vs %s "
                                  "(%s containment, ratio=%.3f, edge-touching)",
                                  rec_name, _bare(container_rec.node),
@@ -1985,6 +2041,23 @@ def cluster_ids(
                     speedbump_stash.append(rec)
                     continue
 
+            # ---- Rewind attempt ----
+            # Before committing the break, try un-accepting one or more
+            # recent records to see if `rec` was just out-of-order in
+            # gpos space (e.g. a small/noise candidate that jumped the
+            # frontier forward past where `rec` should have landed).
+            # Successful rewind: drop the rolled records, accept rec.
+            rewind_result, rolled = _try_rewind(rec)
+            if rewind_result is not None:
+                r_extends, r_overlaps, r_direction = rewind_result
+                _dbg("  => REWIND %s: dropped %s, accept as PATH A "
+                     "(direction=%s)",
+                     rec_name,
+                     "; ".join(_bare(r.node) for r in rolled),
+                     r_direction)
+                accept(rec, role="extending", direction=r_direction)
+                continue
+
             _dbg("  => PATH D break on %s", rec_name)
             break_and_seed(rec)
 
@@ -1996,7 +2069,6 @@ def cluster_ids(
                 cluster_coords=cluster_coords,
             )
         speedbump_stash.clear()
-        deferral_stash.clear()
 
     if output_csv:
         csv_data = []
