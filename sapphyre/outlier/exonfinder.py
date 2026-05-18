@@ -1779,14 +1779,12 @@ def post_process_gene(job: GeneJob) -> Tuple:
                 counts=counts,
             )
         culled_records = filtered_culled
-        print(f"    [{aa_file}] gap filter funnel:")
-        print(f"      headers={_gap_counts['headers_total']}, anchors={_gap_counts['anchors_total']}")
-        print(f"      kick: gap_res={_gap_counts['kick_gap_residues']}, "
-              f"blosum={_gap_counts['kick_low_blosum']}, "
-              f"mxe_len={_gap_counts['kick_mxe_length']}, "
-              f"mxe_sim={_gap_counts['kick_mxe_similarity']}")
-        print(f"      pass: {_gap_counts['pass_blosum']}")
-        print(f"      time: pssm={_t_gap_pssm:.2f}s, score={_t_gap_score:.2f}s, mxe={_t_gap_mxe:.2f}s")
+        print(f"    [{aa_file}] gaps: {_gap_counts['headers_total']} headers, "
+              f"{_gap_counts['anchors_total']} anchors -> "
+              f"{_gap_counts['pass_blosum']} pass "
+              f"(kick: res={_gap_counts['kick_gap_residues']} "
+              f"blosum={_gap_counts['kick_low_blosum']} "
+              f"mxe={_gap_counts['kick_mxe_length'] + _gap_counts['kick_mxe_similarity']})")
     t_gap = time() - t_gap_start
 
     t_finalize_start = time()
@@ -2245,7 +2243,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     taxa = path.basename(str(folder).rstrip("/\\"))
 
-    t_job_build = time()
     use_pool = args.processes > 1
     jobs = []
     if use_pool:
@@ -2306,7 +2303,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 gap_raw_mem=gap,
             ))
 
-    print(f"  Job construction: {time() - t_job_build:.2f}s ({len(jobs)} jobs, pool={'yes' if use_pool else 'no'})")
     t_post_start = time()
     if args.processes <= 1:
         init_pool_worker(gff_nodes, tmpdir, clusters_by_gene)
@@ -2468,11 +2464,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     print(f"  Post-processing: {t_post_end - t_post_start:.2f}s ({len(jobs)} genes)")
     print(f"    hmm_align:    {total_hmm:.2f}s")
     print(f"    column_cull:  {total_cull:.2f}s")
-    print(f"    flank_score:  {total_flank:.2f}s")
     print(f"    gap_dedup:    {total_gap:.2f}s")
-    print(f"    finalize:     {total_finalize:.2f}s")
     print(f"    codon_map_nt: {total_nt:.2f}s")
-    print(f"  Kick filtering: {t_kick_end - t_kick_start:.2f}s ({len(kicked_headers)} kicked headers, {len(all_kicked_nodes)} kicked nodes)")
 
     t_log_start = time()
     # Write logs
@@ -2637,12 +2630,10 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     f.write(f"{reason}: {count}\n")
 
     t_log_end = time()
-    print(f"  Log writing: {t_log_end - t_log_start:.2f}s")
 
     t_finalize_cassettes = time()
     for _gs in gene_states.values():
         _gs.finalize_cassettes()
-    print(f"  Finalize cassettes: {time() - t_finalize_cassettes:.2f}s")
 
     t_csv_start = time()
 
@@ -3103,7 +3094,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 f.write("\n".join(iso_gap_log))
                 f.write("\n")
 
-    print(f"  Audit logging: {time() - t_audit_start:.2f}s")
     t_gff_start = time()
     if resolve_gff_path and path.exists(resolve_gff_path):
         with open(resolve_gff_path) as fp:
