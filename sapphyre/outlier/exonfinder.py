@@ -1,6 +1,7 @@
 """Exon recovery via PSSM-to-genome DP alignment."""
 from __future__ import annotations
 
+import csv
 import re
 import msgspec.json as mjson
 from multiprocessing import Pool
@@ -2066,7 +2067,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     total_gaps = 0
     total_hits = 0
     _debug_level = args.debug
-    # Per-window search log rows; consumed at end to build exonfinder_search.log.
+    # Per-window rows; consumed at end to build exonfinder_search.csv.
     search_window_rows: List[Dict[str, Any]] = []
 
     t_gap_insert = time()
@@ -2135,8 +2136,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             gap_total_hits += 1
 
             if _debug_level:
+                row_type = "mxe" if cand.get("mxe_slot_node") else "gap"
                 search_window_rows.append({
-                    "type": "gap",
+                    "type": row_type,
                     "gene": gene_key,
                     "scaffold": cand["scaffold"],
                     "strand": cand["strand"],
@@ -2147,6 +2149,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     "hit_end": cand["hit_end"],
                     "cluster_key": cand.get("cluster_key", ""),
                     "tag": gap_tag,
+                    "node_a": cand.get("node_a_name", ""),
+                    "node_b": cand.get("node_b_name", ""),
                 })
 
     print(f"  Gap candidate insertion: {time() - t_gap_insert:.2f}s ({gap_total_hits} candidates across {len(gene_to_gap)} genes)")
@@ -2227,6 +2231,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 "hit_end": cand["hit_end"],
                 "cluster_key": cand.get("cluster_key", ""),
                 "tag": flank_tag,
+                "node_a": cand.get("node_name", ""),
+                "node_b": "",
             })
 
     t_flank_insert = time()
@@ -2541,93 +2547,55 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 survivor_tags.add(rec.tag)
             for rec in surv_gaps:
                 survivor_tags.add(rec.tag)
-        # Per-gene reason histogram from rejection lines: "REJECTED <header> reason=<name>".
-        _reason_re = re.compile(r"reason=(\S+)")
-        reasons_by_gene: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
-        for line in actual_rejections:
-            if not line.startswith("REJECTED"):
-                continue
-            m = _reason_re.search(line)
-            reason = m.group(1) if m else "unknown"
-            # Header is the 2nd whitespace-delimited token; gene info is encoded.
-            parts = line.split()
-            hdr = parts[1] if len(parts) > 1 else ""
-            # Heuristic: gene name appears in header pipes; just bucket under
-            # "ALL" if extraction is ambiguous, since per-gene attribution from
-            # rejection lines alone is fragile across the various reject sites.
-            reasons_by_gene["ALL"][reason] += 1
-        # Per-gene tallies from window rows.
-        per_gene_tallies: Dict[str, Dict[str, int]] = defaultdict(
-            lambda: {"gap_windows": 0, "gap_survived": 0, "flank_windows": 0, "flank_survived": 0}
-        )
-        gap_sizes: List[int] = []
-        flank_sizes: List[int] = []
+        # Aggregate per window, pooling across reading frames. Gap/MXE windows
+        # key on (type, gene, scaffold, strand, node_a, node_b, window_start,
+        # window_end); flank windows key on (type, gene, scaffold, strand,
+        # node_a, hit_start, hit_end).
+        _csv_fields = [
+            "type", "gene", "scaffold", "strand",
+            "gap_size_bp", "window_start", "window_end",
+            "node_a", "node_b",
+            "n_orfs", "n_kept", "n_rejected",
+        ]
+        windows: Dict[Tuple, Dict[str, Any]] = {}
         for w in search_window_rows:
-            g = w["gene"]
-            t = w["type"]
-            survived = w["tag"] in survivor_tags
-            if t == "gap":
-                per_gene_tallies[g]["gap_windows"] += 1
-                if survived:
-                    per_gene_tallies[g]["gap_survived"] += 1
-                ws, we = w.get("window_start"), w.get("window_end")
-                if ws is not None and we is not None:
-                    gap_sizes.append(abs(we - ws))
+            ws = w.get("window_start")
+            we = w.get("window_end")
+            if w["type"] == "flank":
+                key = ("flank", w["gene"], w["scaffold"], w["strand"],
+                       w.get("node_a", ""), w["hit_start"], w["hit_end"])
             else:
-                per_gene_tallies[g]["flank_windows"] += 1
-                if survived:
-                    per_gene_tallies[g]["flank_survived"] += 1
-                ws, we = w.get("window_start"), w.get("window_end")
-                if ws is not None and we is not None:
-                    flank_sizes.append(abs(we - ws))
+                key = (w["type"], w["gene"], w["scaffold"], w["strand"],
+                       w.get("node_a", ""), w.get("node_b", ""), ws, we)
+            agg = windows.get(key)
+            if agg is None:
+                gap_bp = abs(we - ws) if (ws is not None and we is not None) else ""
+                agg = {
+                    "type": w["type"],
+                    "gene": w["gene"],
+                    "scaffold": w["scaffold"],
+                    "strand": w["strand"],
+                    "gap_size_bp": gap_bp,
+                    "window_start": "" if w["type"] == "flank" else ws,
+                    "window_end": "" if w["type"] == "flank" else we,
+                    "node_a": w.get("node_a", ""),
+                    "node_b": w.get("node_b", ""),
+                    "n_orfs": 0,
+                    "n_kept": 0,
+                    "n_rejected": 0,
+                }
+                windows[key] = agg
+            agg["n_orfs"] += 1
+            if w["tag"] in survivor_tags:
+                agg["n_kept"] += 1
+            else:
+                agg["n_rejected"] += 1
 
-        def _stats(xs: List[int]) -> str:
-            if not xs:
-                return "n=0"
-            xs_sorted = sorted(xs)
-            mean = sum(xs_sorted) / len(xs_sorted)
-            median = xs_sorted[len(xs_sorted) // 2]
-            return f"n={len(xs_sorted)} mean={mean:.0f} median={median} min={xs_sorted[0]} max={xs_sorted[-1]}"
-
-        with open(path.join(log_dir, "exonfinder_search.log"), "w") as f:
-            f.write("# ExonFinder search-window log\n")
-            f.write(f"# Sections: WINDOWS (one per candidate), GENES (per-gene tally), TOTAL (global)\n\n")
-            f.write("=== WINDOWS ===\n")
-            for w in search_window_rows:
-                ws = w.get("window_start")
-                we = w.get("window_end")
-                size = abs(we - ws) if (ws is not None and we is not None) else 0
-                kept = "kept" if w["tag"] in survivor_tags else "rejected"
-                ck = w["cluster_key"] or "none"
-                f.write(
-                    f"{w['type'].upper():5s} gene={w['gene']} scaffold={w['scaffold']} "
-                    f"strand={w['strand']} frame={w['frame']} "
-                    f"window={ws}-{we} size_bp={size} "
-                    f"hit={w['hit_start']}-{w['hit_end']} "
-                    f"cluster={ck} status={kept}\n"
-                )
-            f.write("\n=== GENES ===\n")
-            for g in sorted(per_gene_tallies.keys()):
-                t = per_gene_tallies[g]
-                f.write(
-                    f"GENE gene={g} "
-                    f"gap_windows={t['gap_windows']} gap_survived={t['gap_survived']} "
-                    f"flank_windows={t['flank_windows']} flank_survived={t['flank_survived']}\n"
-                )
-            f.write("\n=== TOTAL ===\n")
-            f.write(
-                f"gap_candidates={gap_total_hits} gap_survived={gap_survived} "
-                f"flank_candidates={flank_total_hits} flank_survived={flank_survived} "
-                f"genes_with_gap={len(gene_to_gap)} genes_with_flank={len(gene_to_flank)}\n"
-            )
-            f.write(f"gap_window_sizes: {_stats(gap_sizes)}\n")
-            f.write(f"flank_window_sizes: {_stats(flank_sizes)}\n")
-            if reasons_by_gene.get("ALL"):
-                f.write("\n=== REJECTION REASONS (global tally) ===\n")
-                for reason, count in sorted(
-                    reasons_by_gene["ALL"].items(), key=lambda x: -x[1]
-                ):
-                    f.write(f"{reason}: {count}\n")
+        with open(path.join(log_dir, "exonfinder_search.csv"), "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=_csv_fields)
+            writer.writeheader()
+            for agg in windows.values():
+                writer.writerow(agg)
 
     t_log_end = time()
 
