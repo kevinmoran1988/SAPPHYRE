@@ -72,10 +72,6 @@ _MIN_CASSETTE_COL_OVERLAP = 0.80
 _MIN_CASSETTE_COL_OVERLAP_LARGER = 0.75
 _MIN_INTRON_BP = 30
 
-# Debug: surface multi-exon MXE candidates (e.g. MXE pieces with internal
-# introns) by disabling MXE-specific filters. Off in production.
-_MXE_NO_FILTER = True
-
 
 class Locus(NamedTuple):
     scaffold: str
@@ -1526,6 +1522,7 @@ def post_process_gene(job: GeneJob) -> Tuple:
 
     t_gap_start = time()
     surviving_gaps: List[Recovery] = []
+    mxe_late_kicks: Set[str] = set()
 
     # Build Recovery objects only for gap headers that survived cull.
     if gap_raw_by_header:
@@ -1699,43 +1696,14 @@ def post_process_gene(job: GeneJob) -> Tuple:
 
                     if sibling_slices:
                         cand_slice = seq[win_start:win_end]
-                        cand_len = sum(1 for c in cand_slice if c not in "-.")
-                        sib_lens = [
-                            sum(1 for c in s if c not in "-.")
-                            for _, s in sibling_slices
-                        ]
-                        min_len = min(sib_lens)
-                        max_len = max(sib_lens)
-                        if not _MXE_NO_FILTER and (cand_len < min_len * 0.8 or cand_len > max_len * 1.2):
-                            _gap_counts["kick_mxe_length"] += 1
-                            all_rejected_reasons.append(
-                                f"REJECTED {tag} reason=mxe_length "
-                                f"cand_len={cand_len} range=[{min_len},{max_len}] "
-                                f"siblings={sorted(s for s, _ in sibling_slices)} "
-                                f"slot={mxe_slot} cluster={cluster} region={region}"
-                            )
-                            continue
                         sim_scores = [
                             (sib, _blosum_identity(cand_slice, sib_slice))
                             for sib, sib_slice in sibling_slices
                         ]
                         best_sib, best_sim = max(sim_scores, key=lambda x: x[1])
-                        if not _MXE_NO_FILTER and best_sim < 0.25:
-                            _gap_counts["kick_mxe_similarity"] += 1
-                            sim_report = ", ".join(
-                                f"{s}={v:.1%}" for s, v in sim_scores
-                            )
-                            all_rejected_reasons.append(
-                                f"REJECTED {tag} reason=mxe_similarity "
-                                f"best_sim={best_sim:.1%} thr=25.0% "
-                                f"against={best_sib} sims=[{sim_report}] "
-                                f"slot={mxe_slot} cluster={cluster} region={region}"
-                            )
-                            continue
                         if job.debug_level:
                             rejection_log.append(
-                                f"DEBUG_MXE_SIB {tag} cand_len={cand_len} "
-                                f"range=[{min_len},{max_len}] "
+                                f"DEBUG_MXE_SIB {tag} "
                                 f"best_sim={best_sim:.1%} against={best_sib} "
                                 f"slot={mxe_slot} region={region}"
                             )
@@ -1824,6 +1792,68 @@ def post_process_gene(job: GeneJob) -> Tuple:
               f"(kick: res={_gap_counts['kick_gap_residues']} "
               f"blosum={_gap_counts['kick_low_blosum']} "
               f"mxe={_gap_counts['kick_mxe_length'] + _gap_counts['kick_mxe_similarity']})")
+
+        # Re-enabled MXE length and similarity gates, applied AFTER _dedup_group
+        # so paired cassette members (real fragments that compose) are exempt.
+        # Only unpaired MXE-scan candidates are judged against sibling baselines.
+        seq_by_token: Dict[str, str] = {}
+        for h, s in culled_records:
+            if h.endswith("."):
+                continue
+            parts = h.split("|")
+            if len(parts) > 3:
+                seq_by_token[parts[3]] = s
+
+        mxe_late_kick_headers: Set[str] = set()
+        kept_gaps: List[Recovery] = []
+        for rec in surviving_gaps:
+            if rec.mxe_anchor is None or rec.cassette is not None:
+                kept_gaps.append(rec)
+                continue
+            sibs = _collect_mxe_slot_siblings(
+                rec.gene_key, rec.cluster_key,
+                rec.mxe_anchor.left_flank, rec.mxe_anchor.right_flank,
+                rec.mxe_anchor.slot_node, clusters_by_gene,
+            )
+            sib_seqs = [(t, seq_by_token[t]) for t in sibs if t in seq_by_token]
+            if not sib_seqs:
+                kept_gaps.append(rec)
+                continue
+            sib_lens = [sum(1 for c in s if c not in "-.") for _, s in sib_seqs]
+            min_len = min(sib_lens)
+            max_len = max(sib_lens)
+            r_len = sum(1 for c in rec.aa_seq if c not in "-.")
+            region = f"{rec.locus.scaffold}:{rec.locus.bp_start}-{rec.locus.bp_end}({rec.locus.strand})"
+            if r_len < min_len * 0.8 or r_len > max_len * 1.2:
+                _gap_counts["kick_mxe_length"] += 1
+                mxe_late_kicks.add(rec.final_tag or rec.tag)
+                mxe_late_kick_headers.add(rec.header)
+                rejection_log.append(
+                    f"REJECTED {rec.tag} reason=mxe_length "
+                    f"cand_len={r_len} range=[{min_len},{max_len}] "
+                    f"slot={rec.mxe_anchor.slot_node} cluster={rec.cluster_key} region={region}"
+                )
+                continue
+            sim_scores = [
+                (t, _blosum_identity(rec.aa_seq, s)) for t, s in sib_seqs
+            ]
+            best_sib, best_sim = max(sim_scores, key=lambda x: x[1])
+            if best_sim < 0.25:
+                _gap_counts["kick_mxe_similarity"] += 1
+                mxe_late_kicks.add(rec.final_tag or rec.tag)
+                mxe_late_kick_headers.add(rec.header)
+                rejection_log.append(
+                    f"REJECTED {rec.tag} reason=mxe_similarity "
+                    f"best_sim={best_sim:.1%} thr=25.0% against={best_sib} "
+                    f"slot={rec.mxe_anchor.slot_node} cluster={rec.cluster_key} region={region}"
+                )
+                continue
+            kept_gaps.append(rec)
+        surviving_gaps = kept_gaps
+        if mxe_late_kick_headers:
+            culled_records = [
+                (h, s) for h, s in culled_records if h not in mxe_late_kick_headers
+            ]
     t_gap = time() - t_gap_start
 
     t_finalize_start = time()
@@ -1840,6 +1870,7 @@ def post_process_gene(job: GeneJob) -> Tuple:
 
     kicked_headers: Set[str] = set()
     kicked_nodes: Set[str] = set()
+    kicked_nodes.update(mxe_late_kicks)
 
     culled_header_set = {h for h, _ in culled_records}
 
@@ -3025,25 +3056,21 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 if not insertions and not m_ins and not has_cassette:
                     if gene_kicks or gene_subs:
                         node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
-                        if gene_subs:
-                            node_tokens = [gene_subs.get(t, t) for t in node_tokens]
-                        filtered = [t for t in node_tokens if t not in gene_kicks]
-                        original = [t.strip() for t in fields[6].split("; ") if t.strip()]
-                        if filtered == original:
+                        new_tokens = [gene_subs.get(t, t) for t in node_tokens if t not in gene_kicks]
+                        if new_tokens == node_tokens:
                             fp.write(line)
                             continue
-                        if not filtered:
+                        if not new_tokens:
                             continue
-                        fields[6] = "; ".join(filtered)
-                        fields[2] = str(len(filtered))
+                        fields[6] = "; ".join(new_tokens)
+                        fields[2] = str(len(new_tokens))
                         _emit_row(fields, fp)
                     else:
                         fp.write(line)
                     continue
 
                 node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
-                if gene_subs:
-                    node_tokens = [gene_subs.get(t, t) for t in node_tokens]
+                node_tokens = [gene_subs.get(t, t) for t in node_tokens]
                 if insertions:
                     node_tokens = _apply_insertions(node_tokens, insertions)
 
@@ -3112,6 +3139,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     t_csv_end = time()
     print(f"  CSV update: {t_csv_end - t_csv_start:.2f}s")
+
 
     t_audit_start = time()
     if _debug_level and (
