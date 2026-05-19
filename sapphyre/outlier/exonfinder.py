@@ -2818,6 +2818,109 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     cassette_entries = [r for r in all_rejections if r.startswith("CASSETTE_DETECTED")]
     group_summary_entries = [r for r in all_rejections if r.startswith("GROUP_SUMMARY")]
 
+    # Detect natives superseded by GAP recoveries (genomic containment or
+    # >=80% overlap of native length, same scaffold+strand+parent gene).
+    # Names get pushed into per-gene kicked_nodes (filters CSV node tokens
+    # and downstream GFF via all_kicked_nodes) and dropped from aa/nt fastas.
+    superseded_audit_lines: List[str] = []
+    superseded_by_gene: Dict[str, Set[str]] = defaultdict(set)
+    supersession_map: Dict[str, Dict[str, str]] = defaultdict(dict)
+    parent_to_gene_key: Dict[str, str] = {}
+    if resolve_gff_path and path.exists(resolve_gff_path):
+        gaps_by_parent: Dict[str, List[Tuple[str, int, int, str, str]]] = defaultdict(list)
+        for gk, _gs in gene_states.items():
+            parent = gk.removesuffix(".gz").removesuffix(".aa.fa")
+            parent_to_gene_key[parent] = gk
+            for r in _gs.recoveries:
+                if not r.final_tag or not r.final_tag.startswith("GAP_"):
+                    continue
+                gaps_by_parent[parent].append((
+                    r.locus.scaffold, r.locus.bp_start, r.locus.bp_end,
+                    r.locus.strand, r.final_tag,
+                ))
+        if gaps_by_parent:
+            with open(resolve_gff_path) as _gfp:
+                for _line in _gfp:
+                    _line = _line.rstrip("\n")
+                    if not _line or _line.startswith("#"):
+                        continue
+                    _parts = _line.split("\t")
+                    if len(_parts) < 9:
+                        continue
+                    n_name = None
+                    n_parent = None
+                    for attr in _parts[8].split(";"):
+                        a = attr.strip()
+                        if a.startswith("Name="):
+                            n_name = a[5:]
+                        elif a.startswith("Parent="):
+                            n_parent = a[7:]
+                    if not n_name or not n_parent:
+                        continue
+                    if n_parent not in gaps_by_parent:
+                        continue
+                    if n_name.startswith(("GAP_", "FLANK_")):
+                        continue
+                    try:
+                        n_start = int(_parts[3])
+                        n_end = int(_parts[4])
+                    except ValueError:
+                        continue
+                    n_scaf = _parts[0]
+                    n_strand = _parts[6]
+                    n_len = n_end - n_start + 1
+                    if n_len <= 0:
+                        continue
+                    for g_scaf, g_start, g_end, g_strand, g_tag in gaps_by_parent[n_parent]:
+                        if g_scaf != n_scaf or g_strand != n_strand:
+                            continue
+                        contained = n_start >= g_start and n_end <= g_end
+                        overlap = max(0, min(g_end, n_end) - max(g_start, n_start) + 1)
+                        if contained or overlap / n_len >= 0.80:
+                            all_kicked_nodes.add(n_name)
+                            gk = parent_to_gene_key.get(n_parent)
+                            if gk is not None:
+                                superseded_by_gene[gk].add(n_name)
+                                supersession_map[gk][n_name] = g_tag
+                            superseded_audit_lines.append(
+                                f"SUPERSEDED_NATIVE {n_name} superseded_by={g_tag} "
+                                f"native={n_scaf}:{n_start}-{n_end}({n_strand}) "
+                                f"gap={g_scaf}:{g_start}-{g_end}({g_strand}) "
+                                f"overlap_bp={overlap}/{n_len} contained={contained}"
+                            )
+                            break
+
+    # Drop superseded natives from per-gene aa/nt fasta outputs. Header pipe
+    # field 3 holds the node name; matching records are removed.
+    for gk, kicked_names in superseded_by_gene.items():
+        if not kicked_names:
+            continue
+        aa_file = gk + ".gz" if path.exists(path.join(out_aa_path, gk + ".gz")) else gk
+        aa_path_full = path.join(out_aa_path, aa_file)
+        if not path.exists(aa_path_full):
+            continue
+        is_gz = aa_file.endswith(".gz")
+        kept_aa = []
+        for h, s in parse_fasta(aa_path_full):
+            parts = h.split("|")
+            node = parts[3] if len(parts) > 3 else h
+            if node in kicked_names:
+                continue
+            kept_aa.append((h, s))
+        write_fasta(aa_path_full, kept_aa, is_gz)
+
+        nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
+        nt_path_full = path.join(out_nt_path, nt_file)
+        if path.exists(nt_path_full):
+            kept_nt = []
+            for h, s in parse_fasta(nt_path_full):
+                parts = h.split("|")
+                node = parts[3] if len(parts) > 3 else h
+                if node in kicked_names:
+                    continue
+                kept_nt.append((h, s))
+            write_fasta(nt_path_full, kept_nt, nt_file.endswith(".gz"))
+
     # Populated by the CSV emit loop below; read after to surface
     # CASSETTE_EMISSION_ORPHAN entries (cassette groups that survived
     # dedup + rep promotion but never had alts emitted -- a smoking gun
@@ -2917,12 +3020,16 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 )
 
                 gene_kicks = gs.kicked_nodes if gs is not None else set()
+                gene_subs = supersession_map.get(gene_file, {})
 
                 if not insertions and not m_ins and not has_cassette:
-                    if gene_kicks:
+                    if gene_kicks or gene_subs:
                         node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+                        if gene_subs:
+                            node_tokens = [gene_subs.get(t, t) for t in node_tokens]
                         filtered = [t for t in node_tokens if t not in gene_kicks]
-                        if len(filtered) == len(node_tokens):
+                        original = [t.strip() for t in fields[6].split("; ") if t.strip()]
+                        if filtered == original:
                             fp.write(line)
                             continue
                         if not filtered:
@@ -2935,6 +3042,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     continue
 
                 node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+                if gene_subs:
+                    node_tokens = [gene_subs.get(t, t) for t in node_tokens]
                 if insertions:
                     node_tokens = _apply_insertions(node_tokens, insertions)
 
@@ -3003,107 +3112,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     t_csv_end = time()
     print(f"  CSV update: {t_csv_end - t_csv_start:.2f}s")
-
-    # Detect natives superseded by GAP recoveries (genomic containment or
-    # >=80% overlap of native length, same scaffold+strand+parent gene).
-    # Suppressed natives get added to all_kicked_nodes for GFF filtering and
-    # also removed from the per-gene aa/nt fasta outputs.
-    superseded_audit_lines: List[str] = []
-    superseded_by_gene: Dict[str, Set[str]] = defaultdict(set)
-    parent_to_gene_key: Dict[str, str] = {}
-    if resolve_gff_path and path.exists(resolve_gff_path):
-        gaps_by_parent: Dict[str, List[Tuple[str, int, int, str, str]]] = defaultdict(list)
-        for gk, _gs in gene_states.items():
-            parent = gk.removesuffix(".gz").removesuffix(".aa.fa")
-            parent_to_gene_key[parent] = gk
-            for r in _gs.recoveries:
-                if not r.final_tag or not r.final_tag.startswith("GAP_"):
-                    continue
-                gaps_by_parent[parent].append((
-                    r.locus.scaffold, r.locus.bp_start, r.locus.bp_end,
-                    r.locus.strand, r.final_tag,
-                ))
-        if gaps_by_parent:
-            with open(resolve_gff_path) as _gfp:
-                for _line in _gfp:
-                    _line = _line.rstrip("\n")
-                    if not _line or _line.startswith("#"):
-                        continue
-                    _parts = _line.split("\t")
-                    if len(_parts) < 9:
-                        continue
-                    n_name = None
-                    n_parent = None
-                    for attr in _parts[8].split(";"):
-                        a = attr.strip()
-                        if a.startswith("Name="):
-                            n_name = a[5:]
-                        elif a.startswith("Parent="):
-                            n_parent = a[7:]
-                    if not n_name or not n_parent:
-                        continue
-                    if n_parent not in gaps_by_parent:
-                        continue
-                    if n_name.startswith(("GAP_", "FLANK_")):
-                        continue
-                    try:
-                        n_start = int(_parts[3])
-                        n_end = int(_parts[4])
-                    except ValueError:
-                        continue
-                    n_scaf = _parts[0]
-                    n_strand = _parts[6]
-                    n_len = n_end - n_start + 1
-                    if n_len <= 0:
-                        continue
-                    for g_scaf, g_start, g_end, g_strand, g_tag in gaps_by_parent[n_parent]:
-                        if g_scaf != n_scaf or g_strand != n_strand:
-                            continue
-                        contained = n_start >= g_start and n_end <= g_end
-                        overlap = max(0, min(g_end, n_end) - max(g_start, n_start) + 1)
-                        if contained or overlap / n_len >= 0.80:
-                            all_kicked_nodes.add(n_name)
-                            gk = parent_to_gene_key.get(n_parent)
-                            if gk is not None:
-                                superseded_by_gene[gk].add(n_name)
-                            superseded_audit_lines.append(
-                                f"SUPERSEDED_NATIVE {n_name} superseded_by={g_tag} "
-                                f"native={n_scaf}:{n_start}-{n_end}({n_strand}) "
-                                f"gap={g_scaf}:{g_start}-{g_end}({g_strand}) "
-                                f"overlap_bp={overlap}/{n_len} contained={contained}"
-                            )
-                            break
-
-    # Drop superseded natives from per-gene aa/nt fasta outputs. Header pipe
-    # field 3 holds the node name; matching records are removed.
-    for gk, kicked_names in superseded_by_gene.items():
-        if not kicked_names:
-            continue
-        aa_file = gk + ".gz" if path.exists(path.join(out_aa_path, gk + ".gz")) else gk
-        aa_path_full = path.join(out_aa_path, aa_file)
-        if not path.exists(aa_path_full):
-            continue
-        is_gz = aa_file.endswith(".gz")
-        kept_aa = []
-        for h, s in parse_fasta(aa_path_full):
-            parts = h.split("|")
-            node = parts[3] if len(parts) > 3 else h
-            if node in kicked_names:
-                continue
-            kept_aa.append((h, s))
-        write_fasta(aa_path_full, kept_aa, is_gz)
-
-        nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
-        nt_path_full = path.join(out_nt_path, nt_file)
-        if path.exists(nt_path_full):
-            kept_nt = []
-            for h, s in parse_fasta(nt_path_full):
-                parts = h.split("|")
-                node = parts[3] if len(parts) > 3 else h
-                if node in kicked_names:
-                    continue
-                kept_nt.append((h, s))
-            write_fasta(nt_path_full, kept_nt, nt_file.endswith(".gz"))
 
     t_audit_start = time()
     if _debug_level and (
