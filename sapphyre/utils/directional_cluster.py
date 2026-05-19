@@ -1158,7 +1158,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             ambiguous_positions=ambiguous_positions,
             ambiguous_fraction=ambiguous_fraction,
             nodes=all_node_names,
-            pseudo_tag=base_tag,
+            pseudo_tag="",
             label="",
         )]
 
@@ -1270,7 +1270,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             ambiguous_positions=ambiguous_positions,
             ambiguous_fraction=ambiguous_fraction,
             nodes=iso_nodes,
-            pseudo_tag=row_tag,
+            pseudo_tag="",
             label=expand_groups[0][1],
         ))
         iso_counter = 1
@@ -1305,7 +1305,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                 ambiguous_positions=ambiguous_positions,
                 ambiguous_fraction=ambiguous_fraction,
                 nodes=iso_nodes,
-                pseudo_tag=row_tag,
+                pseudo_tag="",
                 label=expand_groups[0][1] if expand_groups else "",
             ))
             iso_counter += 1
@@ -1344,7 +1344,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                 ambiguous_positions=ambiguous_positions,
                 ambiguous_fraction=ambiguous_fraction,
                 nodes=iso_nodes,
-                pseudo_tag=row_tag,
+                pseudo_tag="",
                 label=label,
             ))
             iso_counter += 1
@@ -1382,7 +1382,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                 ambiguous_positions=ambiguous_positions,
                 ambiguous_fraction=ambiguous_fraction,
                 nodes=iso_nodes,
-                pseudo_tag="Pseudogenic",
+                pseudo_tag="",
                 label="",
             ))
             iso_counter += 1
