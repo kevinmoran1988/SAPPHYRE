@@ -302,8 +302,13 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
     if sub_gene_cap is not None and (len_a >= sub_gene_cap or len_b >= sub_gene_cap):
         return False
 
+    # Forward containment (rec_a's data ⊆ rec_b's data) is admitted
+    # only when the candidate edge-touches the container at one MSA
+    # boundary -- truncated-alignment cassette signature.  No edge
+    # contact defers to Path B containment branch.
     if not in_established_group:
-        if rec_a.seq_data_coords <= rec_b.seq_data_coords:
+        if (rec_a.seq_data_coords <= rec_b.seq_data_coords
+                and not _edge_touches(rec_a, rec_b)):
             return False
 
     msa_lo = max(rec_a.start, rec_b.start)
@@ -710,6 +715,24 @@ def _edge_touches(contained_rec, container_rec):
     """
     left, right = _container_overhang(contained_rec, container_rec)
     return left <= _CONTAINMENT_EDGE_TOL or right <= _CONTAINMENT_EDGE_TOL
+
+
+def _reverse_contained_union_size(rec, members_meta):
+    """Total unique data cols across all cluster members the candidate
+    reverse-contains.  See main directional_cluster.py for details.
+    """
+    rec_cols = rec.seq_data_coords
+    if not rec_cols:
+        return 0
+    union = set()
+    for m in members_meta:
+        m_rec = m.rec
+        if m_rec is rec or not m_rec.seq_data_coords:
+            continue
+        if (m_rec.start >= rec.start and m_rec.end <= rec.end
+                and m_rec.seq_data_coords.issubset(rec_cols)):
+            union |= m_rec.seq_data_coords
+    return len(union)
 
 
 def _find_containment(rec, members_meta):
@@ -1973,10 +1996,22 @@ def cluster_ids(
                             and m.rec.seq_data_coords & rec.seq_data_coords
                             for m in members_meta
                         )
-                        if ratio < 0.50 and not established_group_here:
+                        effective_ratio = ratio
+                        # Untested union-ratio rescue for reverse direction;
+                        # held back for a separate patch.
+                        # if ctn_dir == "reverse":
+                        #     union_size = _reverse_contained_union_size(
+                        #         rec, members_meta)
+                        #     rec_len = len(rec.seq_data_coords)
+                        #     if rec_len > 0:
+                        #         union_ratio = union_size / rec_len
+                        #         if union_ratio > effective_ratio:
+                        #             effective_ratio = union_ratio
+                        if effective_ratio < 0.50 and not established_group_here:
                             _dbg("  => PATH B reject %s vs %s -- size "
                                  "mismatch (ratio=%.3f < 0.50)",
-                                 rec_name, _bare(container_rec.node), ratio)
+                                 rec_name, _bare(container_rec.node),
+                                 effective_ratio)
                             # Fall through to break_and_seed.
                         elif has_upstream:
                             _dbg("  => PATH B cassette accept %s vs %s "
