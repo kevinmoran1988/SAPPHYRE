@@ -72,6 +72,10 @@ _MIN_CASSETTE_COL_OVERLAP = 0.80
 _MIN_CASSETTE_COL_OVERLAP_LARGER = 0.75
 _MIN_INTRON_BP = 30
 
+# Debug: surface multi-exon MXE candidates (e.g. MXE pieces with internal
+# introns) by disabling MXE-specific filters. Off in production.
+_MXE_NO_FILTER = True
+
 
 class Locus(NamedTuple):
     scaffold: str
@@ -1702,7 +1706,7 @@ def post_process_gene(job: GeneJob) -> Tuple:
                         ]
                         min_len = min(sib_lens)
                         max_len = max(sib_lens)
-                        if cand_len < min_len * 0.8 or cand_len > max_len * 1.2:
+                        if not _MXE_NO_FILTER and (cand_len < min_len * 0.8 or cand_len > max_len * 1.2):
                             _gap_counts["kick_mxe_length"] += 1
                             all_rejected_reasons.append(
                                 f"REJECTED {tag} reason=mxe_length "
@@ -1716,7 +1720,7 @@ def post_process_gene(job: GeneJob) -> Tuple:
                             for sib, sib_slice in sibling_slices
                         ]
                         best_sib, best_sim = max(sim_scores, key=lambda x: x[1])
-                        if best_sim < 0.25:
+                        if not _MXE_NO_FILTER and best_sim < 0.25:
                             _gap_counts["kick_mxe_similarity"] += 1
                             sim_report = ", ".join(
                                 f"{s}={v:.1%}" for s, v in sim_scores
@@ -1758,6 +1762,40 @@ def post_process_gene(job: GeneJob) -> Tuple:
 
         def _gap_cassette_type(_r: Recovery) -> str:
             return "MXE"
+
+        # Cross-cluster genomic dedup: same physical ORF emitted under multiple
+        # cluster framings keeps only the highest covered_blosum.
+        _geno_best: Dict[Tuple[str, int, int, str], Tuple[str, int, float]] = {}
+        for ck, cands in pending_by_cluster.items():
+            for idx, (_hdr, _seq, rec) in enumerate(cands):
+                key = (rec.locus.scaffold, rec.locus.bp_start, rec.locus.bp_end, rec.locus.strand)
+                prev = _geno_best.get(key)
+                if prev is None or rec.score.covered_blosum > prev[2]:
+                    _geno_best[key] = (ck, idx, rec.score.covered_blosum)
+        _kept_positions: Dict[str, Set[int]] = defaultdict(set)
+        for ck, idx, _ in _geno_best.values():
+            _kept_positions[ck].add(idx)
+        _new_pending: Dict[str, List[Tuple[str, str, Recovery]]] = defaultdict(list)
+        for ck, cands in pending_by_cluster.items():
+            kept_idx = _kept_positions.get(ck, set())
+            for idx, entry in enumerate(cands):
+                if idx in kept_idx:
+                    _new_pending[ck].append(entry)
+                else:
+                    _hdr, _seq, rec = entry
+                    key = (rec.locus.scaffold, rec.locus.bp_start, rec.locus.bp_end, rec.locus.strand)
+                    winner_ck, winner_idx, _ = _geno_best[key]
+                    winner_rec = pending_by_cluster[winner_ck][winner_idx][2]
+                    region = f"{rec.locus.scaffold}:{rec.locus.bp_start}-{rec.locus.bp_end}({rec.locus.strand})"
+                    rejection_log.append(
+                        f"REJECTED {rec.tag} reason=duplicate_genomic_coords_across_clusters "
+                        f"partner={winner_rec.tag} "
+                        f"cluster={rec.cluster_key} partner_cluster={winner_rec.cluster_key} "
+                        f"covered_blosum={rec.score.covered_blosum:.1f}% "
+                        f"partner_covered_blosum={winner_rec.score.covered_blosum:.1f}% "
+                        f"region={region}"
+                    )
+        pending_by_cluster = _new_pending
 
         for cluster_key, cands in pending_by_cluster.items():
             cands.sort(key=lambda c: -c[2].score.full_blosum)
@@ -2120,8 +2158,13 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         gene_key = gene_csv_key
         for ci, cand in enumerate(gap_cands):
             cand_cluster_key = cand.get("cluster_key", "")
-            if cand_cluster_key and (gene_csv_key, cand_cluster_key) in pseudogenic_cluster_keys:
-                continue
+            # if cand_cluster_key and (gene_csv_key, cand_cluster_key) in pseudogenic_cluster_keys:
+            #     all_log.append(
+            #         f"REJECTED _TMPGAP_{gene_base}_{cand['scaffold']}_{cand['hit_start']}_{cand['hit_end']}_{cand['strand']}_{cand['frame']} "
+            #         f"reason=pseudogenic_cluster cluster={cand_cluster_key} "
+            #         f"region={cand['scaffold']}:{cand['hit_start']}-{cand['hit_end']}({cand['strand']})"
+            #     )
+            #     continue
             scaf_short = cand["scaffold"].rsplit(".", 1)[-1] if "." in cand["scaffold"] else cand["scaffold"]
             gap_tag = f"_TMPGAP_{gene_base}_{scaf_short}_{cand['hit_start']}_{cand['hit_end']}_{cand['strand']}_{cand['frame']}"
 
@@ -2961,9 +3004,111 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     t_csv_end = time()
     print(f"  CSV update: {t_csv_end - t_csv_start:.2f}s")
 
+    # Detect natives superseded by GAP recoveries (genomic containment or
+    # >=80% overlap of native length, same scaffold+strand+parent gene).
+    # Suppressed natives get added to all_kicked_nodes for GFF filtering and
+    # also removed from the per-gene aa/nt fasta outputs.
+    superseded_audit_lines: List[str] = []
+    superseded_by_gene: Dict[str, Set[str]] = defaultdict(set)
+    parent_to_gene_key: Dict[str, str] = {}
+    if resolve_gff_path and path.exists(resolve_gff_path):
+        gaps_by_parent: Dict[str, List[Tuple[str, int, int, str, str]]] = defaultdict(list)
+        for gk, _gs in gene_states.items():
+            parent = gk.removesuffix(".gz").removesuffix(".aa.fa")
+            parent_to_gene_key[parent] = gk
+            for r in _gs.recoveries:
+                if not r.final_tag or not r.final_tag.startswith("GAP_"):
+                    continue
+                gaps_by_parent[parent].append((
+                    r.locus.scaffold, r.locus.bp_start, r.locus.bp_end,
+                    r.locus.strand, r.final_tag,
+                ))
+        if gaps_by_parent:
+            with open(resolve_gff_path) as _gfp:
+                for _line in _gfp:
+                    _line = _line.rstrip("\n")
+                    if not _line or _line.startswith("#"):
+                        continue
+                    _parts = _line.split("\t")
+                    if len(_parts) < 9:
+                        continue
+                    n_name = None
+                    n_parent = None
+                    for attr in _parts[8].split(";"):
+                        a = attr.strip()
+                        if a.startswith("Name="):
+                            n_name = a[5:]
+                        elif a.startswith("Parent="):
+                            n_parent = a[7:]
+                    if not n_name or not n_parent:
+                        continue
+                    if n_parent not in gaps_by_parent:
+                        continue
+                    if n_name.startswith(("GAP_", "FLANK_")):
+                        continue
+                    try:
+                        n_start = int(_parts[3])
+                        n_end = int(_parts[4])
+                    except ValueError:
+                        continue
+                    n_scaf = _parts[0]
+                    n_strand = _parts[6]
+                    n_len = n_end - n_start + 1
+                    if n_len <= 0:
+                        continue
+                    for g_scaf, g_start, g_end, g_strand, g_tag in gaps_by_parent[n_parent]:
+                        if g_scaf != n_scaf or g_strand != n_strand:
+                            continue
+                        contained = n_start >= g_start and n_end <= g_end
+                        overlap = max(0, min(g_end, n_end) - max(g_start, n_start) + 1)
+                        if contained or overlap / n_len >= 0.80:
+                            all_kicked_nodes.add(n_name)
+                            gk = parent_to_gene_key.get(n_parent)
+                            if gk is not None:
+                                superseded_by_gene[gk].add(n_name)
+                            superseded_audit_lines.append(
+                                f"SUPERSEDED_NATIVE {n_name} superseded_by={g_tag} "
+                                f"native={n_scaf}:{n_start}-{n_end}({n_strand}) "
+                                f"gap={g_scaf}:{g_start}-{g_end}({g_strand}) "
+                                f"overlap_bp={overlap}/{n_len} contained={contained}"
+                            )
+                            break
+
+    # Drop superseded natives from per-gene aa/nt fasta outputs. Header pipe
+    # field 3 holds the node name; matching records are removed.
+    for gk, kicked_names in superseded_by_gene.items():
+        if not kicked_names:
+            continue
+        aa_file = gk + ".gz" if path.exists(path.join(out_aa_path, gk + ".gz")) else gk
+        aa_path_full = path.join(out_aa_path, aa_file)
+        if not path.exists(aa_path_full):
+            continue
+        is_gz = aa_file.endswith(".gz")
+        kept_aa = []
+        for h, s in parse_fasta(aa_path_full):
+            parts = h.split("|")
+            node = parts[3] if len(parts) > 3 else h
+            if node in kicked_names:
+                continue
+            kept_aa.append((h, s))
+        write_fasta(aa_path_full, kept_aa, is_gz)
+
+        nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
+        nt_path_full = path.join(out_nt_path, nt_file)
+        if path.exists(nt_path_full):
+            kept_nt = []
+            for h, s in parse_fasta(nt_path_full):
+                parts = h.split("|")
+                node = parts[3] if len(parts) > 3 else h
+                if node in kicked_names:
+                    continue
+                kept_nt.append((h, s))
+            write_fasta(nt_path_full, kept_nt, nt_file.endswith(".gz"))
+
     t_audit_start = time()
     if _debug_level and (
         cassette_recs_all or cassette_entries or group_summary_entries or iso_gap_log
+        or superseded_audit_lines
     ):
         def _audit_region(r: Recovery) -> str:
             return f"{r.locus.scaffold}:{r.locus.bp_start}-{r.locus.bp_end}({r.locus.strand})"
@@ -3053,6 +3198,10 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             if cassette_entries:
                 f.write("=== CASSETTE DETECTIONS ===\n\n")
                 f.write("\n".join(cassette_entries))
+                f.write("\n\n")
+            if superseded_audit_lines:
+                f.write(f"=== NATIVE SUPERSESSIONS ({len(superseded_audit_lines)}) ===\n\n")
+                f.write("\n".join(superseded_audit_lines))
                 f.write("\n\n")
             if iso_gap_log:
                 f.write(
