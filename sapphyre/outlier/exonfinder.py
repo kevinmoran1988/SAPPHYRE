@@ -991,6 +991,7 @@ def run_final_split(
     nt_cull_map: Dict[str, Set[int]],
     gff_nodes: Dict[str, Tuple[str, int, int, str]],
     skip_exon_split: bool,
+    native_cluster_members: Optional[Dict[str, List[str]]] = None,
 ) -> Tuple[
     List[Tuple[str, str]],
     Set[str],
@@ -1016,6 +1017,15 @@ def run_final_split(
     for hdr, ck in cluster_by_header.items():
         if hdr in records_map:
             cluster_members[ck].append(hdr)
+    # Add natives so recoveries can be split against the native exons sharing
+    # their cluster slot, not only against other recoveries.
+    if native_cluster_members:
+        for ck, hdrs in native_cluster_members.items():
+            existing = set(cluster_members[ck])
+            for hdr in hdrs:
+                if hdr in records_map and hdr not in existing:
+                    cluster_members[ck].append(hdr)
+                    existing.add(hdr)
 
     def _header_to_gff(hdr: str) -> Optional[Tuple[str, int, str]]:
         tag = _tag_from_header(hdr)
@@ -1090,12 +1100,14 @@ def run_final_split(
                 split_k = calculate_split(
                     seq_a, seq_b, overlap_start, overlap_end, ref_columns,
                 )
+                a_native = not a_tag.startswith(("GAP_", "FLANK_", "_TMPGAP_", "_TMPFLANK_"))
+                b_native = not b_tag.startswith(("GAP_", "FLANK_", "_TMPGAP_", "_TMPFLANK_"))
                 a_drop_cols = set(range(split_k, a_last + 1))
                 b_drop_cols = set(range(b_first, split_k))
-                a_dropped = _apply_drop(
+                a_dropped = 0 if a_native else _apply_drop(
                     a_hdr, a_drop_cols, records_map, nt_cull_map, orig_aa_len_by_header,
                 )
-                b_dropped = _apply_drop(
+                b_dropped = 0 if b_native else _apply_drop(
                     b_hdr, b_drop_cols, records_map, nt_cull_map, orig_aa_len_by_header,
                 )
                 if a_dropped:
@@ -1731,38 +1743,70 @@ def post_process_gene(job: GeneJob) -> Tuple:
         def _gap_cassette_type(_r: Recovery) -> str:
             return "MXE"
 
-        # Cross-cluster genomic dedup: same physical ORF emitted under multiple
-        # cluster framings keeps only the highest covered_blosum.
-        _geno_best: Dict[Tuple[str, int, int, str], Tuple[str, int, float]] = {}
+        # Cross-cluster genomic dedup: the same physical locus emitted under
+        # multiple cluster framings (exact coords OR overlapping bp ranges on
+        # the same scaffold+strand) keeps only the best. Real cassette siblings
+        # never genomically overlap, so any overlap is a same-locus duplicate.
+        # Winner ranks by full_blosum, then residue length.
+        GENO_OVERLAP_FRAC = 0.5
+        _all_recs: List[Tuple[str, int, Recovery]] = []
         for ck, cands in pending_by_cluster.items():
             for idx, (_hdr, _seq, rec) in enumerate(cands):
-                key = (rec.locus.scaffold, rec.locus.bp_start, rec.locus.bp_end, rec.locus.strand)
-                prev = _geno_best.get(key)
-                if prev is None or rec.score.covered_blosum > prev[2]:
-                    _geno_best[key] = (ck, idx, rec.score.covered_blosum)
-        _kept_positions: Dict[str, Set[int]] = defaultdict(set)
-        for ck, idx, _ in _geno_best.values():
-            _kept_positions[ck].add(idx)
+                _all_recs.append((ck, idx, rec))
+
+        def _rec_rank(rec: Recovery) -> Tuple[float, int]:
+            rlen = sum(1 for c in rec.aa_seq if c not in "-.")
+            return (rec.score.full_blosum, rlen)
+
+        _losers: Set[Tuple[str, int]] = set()
+        _loser_winner: Dict[Tuple[str, int], Recovery] = {}
+        for i in range(len(_all_recs)):
+            ck_i, idx_i, rec_i = _all_recs[i]
+            if (ck_i, idx_i) in _losers:
+                continue
+            for j in range(i + 1, len(_all_recs)):
+                ck_j, idx_j, rec_j = _all_recs[j]
+                if (ck_j, idx_j) in _losers:
+                    continue
+                if rec_i.locus.scaffold != rec_j.locus.scaffold:
+                    continue
+                if rec_i.locus.strand != rec_j.locus.strand:
+                    continue
+                lo = max(rec_i.locus.bp_start, rec_j.locus.bp_start)
+                hi = min(rec_i.locus.bp_end, rec_j.locus.bp_end)
+                overlap = hi - lo + 1
+                if overlap <= 0:
+                    continue
+                len_i = rec_i.locus.bp_end - rec_i.locus.bp_start + 1
+                len_j = rec_j.locus.bp_end - rec_j.locus.bp_start + 1
+                if overlap < GENO_OVERLAP_FRAC * min(len_i, len_j):
+                    continue
+                if _rec_rank(rec_i) >= _rec_rank(rec_j):
+                    win, lose = (ck_i, idx_i, rec_i), (ck_j, idx_j, rec_j)
+                else:
+                    win, lose = (ck_j, idx_j, rec_j), (ck_i, idx_i, rec_i)
+                _losers.add((lose[0], lose[1]))
+                _loser_winner[(lose[0], lose[1])] = win[2]
+                if (lose[0], lose[1]) == (ck_i, idx_i):
+                    break
+
         _new_pending: Dict[str, List[Tuple[str, str, Recovery]]] = defaultdict(list)
         for ck, cands in pending_by_cluster.items():
-            kept_idx = _kept_positions.get(ck, set())
             for idx, entry in enumerate(cands):
-                if idx in kept_idx:
+                if (ck, idx) not in _losers:
                     _new_pending[ck].append(entry)
-                else:
-                    _hdr, _seq, rec = entry
-                    key = (rec.locus.scaffold, rec.locus.bp_start, rec.locus.bp_end, rec.locus.strand)
-                    winner_ck, winner_idx, _ = _geno_best[key]
-                    winner_rec = pending_by_cluster[winner_ck][winner_idx][2]
-                    region = f"{rec.locus.scaffold}:{rec.locus.bp_start}-{rec.locus.bp_end}({rec.locus.strand})"
-                    rejection_log.append(
-                        f"REJECTED {rec.tag} reason=duplicate_genomic_coords_across_clusters "
-                        f"partner={winner_rec.tag} "
-                        f"cluster={rec.cluster_key} partner_cluster={winner_rec.cluster_key} "
-                        f"covered_blosum={rec.score.covered_blosum:.1f}% "
-                        f"partner_covered_blosum={winner_rec.score.covered_blosum:.1f}% "
-                        f"region={region}"
-                    )
+                    continue
+                _hdr, _seq, rec = entry
+                winner_rec = _loser_winner[(ck, idx)]
+                region = f"{rec.locus.scaffold}:{rec.locus.bp_start}-{rec.locus.bp_end}({rec.locus.strand})"
+                rejection_log.append(
+                    f"REJECTED {rec.tag} reason=duplicate_genomic_locus_across_clusters "
+                    f"partner={winner_rec.tag} "
+                    f"cluster={rec.cluster_key} partner_cluster={winner_rec.cluster_key} "
+                    f"full_blosum={rec.score.full_blosum:.1f}% "
+                    f"partner_full_blosum={winner_rec.score.full_blosum:.1f}% "
+                    f"region={region}"
+                )
         pending_by_cluster = _new_pending
 
         for cluster_key, cands in pending_by_cluster.items():
@@ -1978,7 +2022,88 @@ def post_process_gene(job: GeneJob) -> Tuple:
         renamed_nt_cull_map = nt_cull_map
         renamed_cull_nt_seqs = cull_nt_seqs
 
+    # Supersession (pre-split): a GAP recovery that genomically contains a
+    # native exon, or overlaps >=80% of the native's length, supersedes it.
+    # Decided on pre-split GAP coords so a later split trim cannot erase a
+    # supersession that was valid at full length. Superseded natives are
+    # removed from the records the split sees (they must not anchor it) and
+    # from the fasta the worker writes.
+    superseded_names: Set[str] = set()
+    supersession_pairs: Dict[str, str] = {}      # native_token -> gap_final_tag
+    supersession_audit: List[str] = []
+    gene_clusters_for_super = clusters_by_gene.get(gene_key, {})
+    if gene_clusters_for_super:
+        native_tokens: Set[str] = set()
+        for _ck, _toks in gene_clusters_for_super.items():
+            native_tokens.update(_toks)
+        gap_loci = [
+            (r.locus.scaffold, r.locus.bp_start, r.locus.bp_end, r.locus.strand,
+             r.final_tag or r.tag)
+            for r in surviving_gaps
+            if (r.final_tag or r.tag).startswith("GAP_")
+        ]
+        for n_tok in native_tokens:
+            if n_tok.startswith(("GAP_", "FLANK_")):
+                continue
+            n_entry = gff_nodes.get(n_tok)
+            if n_entry is None:
+                continue
+            n_scaf, n_start, n_end, n_strand = n_entry
+            n_len = n_end - n_start + 1
+            if n_len <= 0:
+                continue
+            for g_scaf, g_start, g_end, g_strand, g_tag in gap_loci:
+                if g_scaf != n_scaf or g_strand != n_strand:
+                    continue
+                contained = n_start >= g_start and n_end <= g_end
+                overlap = max(0, min(g_end, n_end) - max(g_start, n_start) + 1)
+                if contained or overlap / n_len >= 0.80:
+                    superseded_names.add(n_tok)
+                    supersession_pairs[n_tok] = g_tag
+                    supersession_audit.append(
+                        f"SUPERSEDED_NATIVE {n_tok} superseded_by={g_tag} "
+                        f"native={n_scaf}:{n_start}-{n_end}({n_strand}) "
+                        f"gap={g_scaf}:{g_start}-{g_end}({g_strand}) "
+                        f"overlap_bp={overlap}/{n_len} contained={contained}"
+                    )
+                    break
+    # Remove superseded natives from the records the split and fasta see.
+    if superseded_names:
+        def _hdr_node(h: str) -> str:
+            parts = h.split("|")
+            return parts[3] if len(parts) > 3 else ""
+        renamed_records = [
+            (h, s) for h, s in renamed_records
+            if h.endswith(".") or _hdr_node(h) not in superseded_names
+        ]
+        renamed_cluster_by_header = {
+            h: v for h, v in renamed_cluster_by_header.items()
+            if _hdr_node(h) not in superseded_names
+        }
+        kicked_nodes.update(superseded_names)
+
     # ---- run_final_split ----
+    # Map native tokens of each recovery's cluster to their MSA headers so the
+    # split can trim recoveries against the native exons in the same slot.
+    native_cluster_members: Dict[str, List[str]] = defaultdict(list)
+    if renamed_cluster_by_header:
+        token_to_header: Dict[str, str] = {}
+        for h, _s in renamed_records:
+            if h.endswith("."):
+                continue
+            parts = h.split("|")
+            if len(parts) > 3:
+                token_to_header[parts[3]] = h
+        gene_clusters = clusters_by_gene.get(gene_key, {})
+        recovery_cks = set(renamed_cluster_by_header.values())
+        for ck in recovery_cks:
+            seen_h: Set[str] = set()
+            for tok in gene_clusters.get(ck, []):
+                hdr = token_to_header.get(tok)
+                if hdr is not None and hdr not in seen_h:
+                    native_cluster_members[ck].append(hdr)
+                    seen_h.add(hdr)
+
     (
         post_split_records,
         split_kicked_headers,
@@ -1992,6 +2117,7 @@ def post_process_gene(job: GeneJob) -> Tuple:
         nt_cull_map=renamed_nt_cull_map,
         gff_nodes=gff_nodes,
         skip_exon_split=bool(getattr(job, "skip_exon_split", False)),
+        native_cluster_members=native_cluster_members,
     )
 
     # Apply split trims to Recovery loci
@@ -2071,6 +2197,7 @@ def post_process_gene(job: GeneJob) -> Tuple:
         worker_gff_lines, recovered_log,
         node_occupancy,
         gene_key,
+        superseded_names, supersession_pairs, supersession_audit,
     )
 
 
@@ -2408,6 +2535,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     all_split_trim: Dict[str, Tuple[int, int]] = {}
     gene_states: Dict[str, GeneState] = {}
     split_kicked_final_tags: Set[str] = set()
+    # Supersession payload accumulated from workers (decided pre-split).
+    supersession_map: Dict[str, Dict[str, str]] = defaultdict(dict)
+    superseded_audit_lines: List[str] = []
 
     def _gene_state(gene_key: str) -> GeneState:
         gs = gene_states.get(gene_key)
@@ -2424,10 +2554,17 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         gene_gff_lines, gene_recovered_log,
         gene_node_occupancy,
         gene_key,
+        gene_superseded_names, gene_supersession_pairs, gene_supersession_audit,
     ) in results:
         kicked_headers.update(gene_kicked)
         all_kicked_nodes.update(gene_nodes)
         all_rejections.extend(gene_rejections)
+        if gene_superseded_names:
+            all_kicked_nodes.update(gene_superseded_names)
+        if gene_supersession_pairs:
+            supersession_map[gene_key].update(gene_supersession_pairs)
+        if gene_supersession_audit:
+            superseded_audit_lines.extend(gene_supersession_audit)
         total_hmm += gene_timings[0]
         total_cull += gene_timings[1]
         total_nt += gene_timings[2]
@@ -2612,11 +2749,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         # Pull survivor tags by walking the results list again.
         survivor_tags: Set[str] = set()
         for r in results:
-            (
-                _kicked, _nodes, surv_flanks, surv_gaps, _rej, _t,
-                _split_trim, _split_log, _split_kicked, _gff, _rec_log,
-                _node_occ, _gkey,
-            ) = r
+            surv_flanks = r[2]
+            surv_gaps = r[3]
             for rec in surv_flanks:
                 survivor_tags.add(rec.tag)
             for rec in surv_gaps:
@@ -2849,108 +2983,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     cassette_entries = [r for r in all_rejections if r.startswith("CASSETTE_DETECTED")]
     group_summary_entries = [r for r in all_rejections if r.startswith("GROUP_SUMMARY")]
 
-    # Detect natives superseded by GAP recoveries (genomic containment or
-    # >=80% overlap of native length, same scaffold+strand+parent gene).
-    # Names get pushed into per-gene kicked_nodes (filters CSV node tokens
-    # and downstream GFF via all_kicked_nodes) and dropped from aa/nt fastas.
-    superseded_audit_lines: List[str] = []
-    superseded_by_gene: Dict[str, Set[str]] = defaultdict(set)
-    supersession_map: Dict[str, Dict[str, str]] = defaultdict(dict)
-    parent_to_gene_key: Dict[str, str] = {}
-    if resolve_gff_path and path.exists(resolve_gff_path):
-        gaps_by_parent: Dict[str, List[Tuple[str, int, int, str, str]]] = defaultdict(list)
-        for gk, _gs in gene_states.items():
-            parent = gk.removesuffix(".gz").removesuffix(".aa.fa")
-            parent_to_gene_key[parent] = gk
-            for r in _gs.recoveries:
-                if not r.final_tag or not r.final_tag.startswith("GAP_"):
-                    continue
-                gaps_by_parent[parent].append((
-                    r.locus.scaffold, r.locus.bp_start, r.locus.bp_end,
-                    r.locus.strand, r.final_tag,
-                ))
-        if gaps_by_parent:
-            with open(resolve_gff_path) as _gfp:
-                for _line in _gfp:
-                    _line = _line.rstrip("\n")
-                    if not _line or _line.startswith("#"):
-                        continue
-                    _parts = _line.split("\t")
-                    if len(_parts) < 9:
-                        continue
-                    n_name = None
-                    n_parent = None
-                    for attr in _parts[8].split(";"):
-                        a = attr.strip()
-                        if a.startswith("Name="):
-                            n_name = a[5:]
-                        elif a.startswith("Parent="):
-                            n_parent = a[7:]
-                    if not n_name or not n_parent:
-                        continue
-                    if n_parent not in gaps_by_parent:
-                        continue
-                    if n_name.startswith(("GAP_", "FLANK_")):
-                        continue
-                    try:
-                        n_start = int(_parts[3])
-                        n_end = int(_parts[4])
-                    except ValueError:
-                        continue
-                    n_scaf = _parts[0]
-                    n_strand = _parts[6]
-                    n_len = n_end - n_start + 1
-                    if n_len <= 0:
-                        continue
-                    for g_scaf, g_start, g_end, g_strand, g_tag in gaps_by_parent[n_parent]:
-                        if g_scaf != n_scaf or g_strand != n_strand:
-                            continue
-                        contained = n_start >= g_start and n_end <= g_end
-                        overlap = max(0, min(g_end, n_end) - max(g_start, n_start) + 1)
-                        if contained or overlap / n_len >= 0.80:
-                            all_kicked_nodes.add(n_name)
-                            gk = parent_to_gene_key.get(n_parent)
-                            if gk is not None:
-                                superseded_by_gene[gk].add(n_name)
-                                supersession_map[gk][n_name] = g_tag
-                            superseded_audit_lines.append(
-                                f"SUPERSEDED_NATIVE {n_name} superseded_by={g_tag} "
-                                f"native={n_scaf}:{n_start}-{n_end}({n_strand}) "
-                                f"gap={g_scaf}:{g_start}-{g_end}({g_strand}) "
-                                f"overlap_bp={overlap}/{n_len} contained={contained}"
-                            )
-                            break
-
-    # Drop superseded natives from per-gene aa/nt fasta outputs. Header pipe
-    # field 3 holds the node name; matching records are removed.
-    for gk, kicked_names in superseded_by_gene.items():
-        if not kicked_names:
-            continue
-        aa_file = gk + ".gz" if path.exists(path.join(out_aa_path, gk + ".gz")) else gk
-        aa_path_full = path.join(out_aa_path, aa_file)
-        if not path.exists(aa_path_full):
-            continue
-        is_gz = aa_file.endswith(".gz")
-        kept_aa = []
-        for h, s in parse_fasta(aa_path_full):
-            parts = h.split("|")
-            node = parts[3] if len(parts) > 3 else h
-            if node in kicked_names:
-                continue
-            kept_aa.append((h, s))
-        write_fasta(aa_path_full, kept_aa, is_gz)
-
-        nt_file = aa_file.replace(".aa.", ".nt.").replace("aa.fa", "nt.fa")
-        nt_path_full = path.join(out_nt_path, nt_file)
-        if path.exists(nt_path_full):
-            kept_nt = []
-            for h, s in parse_fasta(nt_path_full):
-                parts = h.split("|")
-                node = parts[3] if len(parts) > 3 else h
-                if node in kicked_names:
-                    continue
-                kept_nt.append((h, s))
-            write_fasta(nt_path_full, kept_nt, nt_file.endswith(".gz"))
 
     # Populated by the CSV emit loop below; read after to surface
     # CASSETTE_EMISSION_ORPHAN entries (cassette groups that survived
