@@ -57,13 +57,8 @@ _BLOSUM62 = {
 _GAP_ISOFORM_UNFILLED_THRESHOLD = 0.55
 _SLOT_AUTHORITATIVE_THRESHOLD = 1.0 - _GAP_ISOFORM_UNFILLED_THRESHOLD
 
-# Routing for SlotKind.PARTIAL: iso has SOME material in the slot but
-# below _SLOT_AUTHORITATIVE_THRESHOLD.  "accept" treats it like EMPTY
-# (current behavior; the GAP propagates and biology sorts out the
-# overlap).  "reject" treats it like AUTHORITATIVE_FILL (any iso
-# material claims the slot).  Decision is per-installation; PARTIAL
-# cases in test1 are all shared_a=False shared_b=True (alt-terminal
-# topology with fragmentary downstream-only iso residues).
+# SlotKind.PARTIAL routing: "accept" treats it like EMPTY (GAP propagates),
+# "reject" treats it like AUTHORITATIVE_FILL (any iso material claims the slot).
 _PARTIAL_SLOT_POLICY = "accept"
 
 _DEDUP_MAX_OVERLAP = 8
@@ -204,16 +199,7 @@ class PairKind:
 
 class PairRelation(NamedTuple):
     kind: str
-    acc_tag: str = ""
-    col_overlap: int = 0
-    msa_overlap_frac: float = 0.0
-    same_locus: bool = False
-    genomic_overlap: bool = False
     genomic_dist: int = 0
-    size_ratio: float = 0.0
-    col_overlap_frac_smaller: float = 0.0
-    col_overlap_frac_larger: float = 0.0
-    score_ratio_ok: bool = True
 
 
 @dataclass
@@ -427,6 +413,7 @@ def _score_candidate(
 
 
 def _seq_residue_bounds(seq: str) -> Tuple[int, int]:
+    """(first, last) residue column indices; (-1, -1) if all-gap."""
     first = last = -1
     for col in range(len(seq)):
         if seq[col] not in "-.":
@@ -436,19 +423,29 @@ def _seq_residue_bounds(seq: str) -> Tuple[int, int]:
     return first, last
 
 
+def _data_cols(seq: str) -> Set[int]:
+    """Set of column indices holding a residue (non-gap, non-dot)."""
+    return {i for i, ch in enumerate(seq) if ch not in "-."}
+
+
+def _interval_overlap_bp(
+    start_a: int, end_a: int, start_b: int, end_b: int,
+) -> int:
+    """Inclusive-coordinate genomic overlap in bp; 0 if disjoint."""
+    return max(0, min(end_a, end_b) - max(start_a, start_b) + 1)
+
+
 def _parse_resolve_clusters(
     path_str: str,
-) -> Tuple[Dict[str, Dict[str, List[str]]], Set[Tuple[str, str]]]:
-    """Parse resolve_clusters.csv. Skip Pseudogenic rows from the cluster
-    lookup and return their (gene, cluster_key) pairs so downstream can
-    drop gap candidates that target a pseudogenic cassette slot."""
+) -> Dict[str, Dict[str, List[str]]]:
+    """Parse resolve_clusters.csv into {gene: {cluster_key: [tokens]}}.
+    Pseudogenic rows are dropped from the lookup."""
     result: Dict[str, Dict[str, List[str]]] = {}
-    pseudogenic_cluster_keys: Set[Tuple[str, str]] = set()
     try:
         with open(path_str, "r") as f:
             header = f.readline()
             if not header:
-                return result, pseudogenic_cluster_keys
+                return result
             for line in f:
                 line = line.rstrip("\n")
                 if not line:
@@ -461,13 +458,12 @@ def _parse_resolve_clusters(
                 nodes_field = parts[6]
                 pseudo_flag = parts[7].strip() if len(parts) >= 8 else ""
                 if pseudo_flag == "Pseudogenic":
-                    pseudogenic_cluster_keys.add((gene, cluster_key))
                     continue
                 tokens = [t.strip() for t in nodes_field.split(";") if t.strip()]
                 result.setdefault(gene, {})[cluster_key] = tokens
     except (OSError, ValueError):
         pass
-    return result, pseudogenic_cluster_keys
+    return result
 
 
 def _build_gene_metrics_ctx(
@@ -483,10 +479,7 @@ def _build_gene_metrics_ctx(
             ref_only_seqs.append(seq)
             continue
 
-        parts = header.split("|")
-        token = parts[3]
-        data_cols = {i for i, c in enumerate(seq) if c != "-"}
-        node_data[token] = (data_cols, seq)
+        node_data[_tag_from_header(header)] = (_data_cols(seq), seq)
 
     ref_coords = conserved_ref_columns(build_ref_columns(ref_only_seqs))
 
@@ -695,11 +688,10 @@ def classify_pair(
         cand.locus.scaffold == acc.locus.scaffold
         and cand.locus.strand == acc.locus.strand
     )
-    genomic_overlap = (
-        same_locus
-        and max(cand.locus.bp_start, acc.locus.bp_start)
-            <= min(cand.locus.bp_end, acc.locus.bp_end)
-    )
+    genomic_overlap = same_locus and _interval_overlap_bp(
+        cand.locus.bp_start, cand.locus.bp_end,
+        acc.locus.bp_start, acc.locus.bp_end,
+    ) > 0
     genomic_dist = abs(cand.locus.bp_start - acc.locus.bp_start) if same_locus else 0
 
     smaller = min(cand.score.gap_residues, acc.score.gap_residues)
@@ -713,27 +705,13 @@ def classify_pair(
         >= acc.score.covered_blosum * min_cassette_score_ratio
     )
 
-    facts = dict(
-        col_overlap=col_overlap,
-        msa_overlap_frac=msa_overlap_frac,
-        same_locus=same_locus,
-        genomic_overlap=genomic_overlap,
-        genomic_dist=genomic_dist,
-        size_ratio=size_ratio,
-        col_overlap_frac_smaller=col_overlap_frac_smaller,
-        col_overlap_frac_larger=col_overlap_frac_larger,
-        score_ratio_ok=score_ratio_ok,
-    )
-
     msa_cassette_skip = (
         shorter_span > 0 and msa_overlap_frac >= cassette_overlap_frac
     )
 
     if col_overlap > max_overlap:
         if genomic_overlap:
-            return PairRelation(
-                kind=PairKind.SLOT_DUPLICATE, acc_tag=acc.tag, **facts,
-            )
+            return PairRelation(PairKind.SLOT_DUPLICATE, genomic_dist)
         cassette_geometry = (
             same_locus
             and larger > 0
@@ -744,11 +722,11 @@ def classify_pair(
             and score_ratio_ok
         )
         if cassette_geometry:
-            return PairRelation(kind=PairKind.CASSETTE, acc_tag=acc.tag, **facts)
-        return PairRelation(kind=PairKind.SLOT_DUPLICATE, acc_tag=acc.tag, **facts)
+            return PairRelation(PairKind.CASSETTE, genomic_dist)
+        return PairRelation(PairKind.SLOT_DUPLICATE, genomic_dist)
 
     if not same_locus:
-        return PairRelation(kind=PairKind.INDEPENDENT, acc_tag=acc.tag, **facts)
+        return PairRelation(PairKind.INDEPENDENT, genomic_dist)
 
     if not cand_is_mxe_scan and not msa_cassette_skip:
         mono_break = False
@@ -763,16 +741,12 @@ def classify_pair(
             elif cand.locus.bp_start < acc.locus.bp_start and cand_msa_min < acc_msa_min:
                 mono_break = True
         if mono_break:
-            return PairRelation(
-                kind=PairKind.MONOTONICITY_BREAK, acc_tag=acc.tag, **facts,
-            )
+            return PairRelation(PairKind.MONOTONICITY_BREAK, genomic_dist)
 
     if genomic_overlap:
-        return PairRelation(
-            kind=PairKind.GENOMIC_OVERLAP, acc_tag=acc.tag, **facts,
-        )
+        return PairRelation(PairKind.GENOMIC_OVERLAP, genomic_dist)
 
-    return PairRelation(kind=PairKind.INDEPENDENT, acc_tag=acc.tag, **facts)
+    return PairRelation(PairKind.INDEPENDENT, genomic_dist)
 
 
 def _dedup_group(
@@ -922,29 +896,70 @@ class GeneJob(NamedTuple):
     gap_raw_mem: Optional[List[Tuple[dict, str, str, str]]] = None    # in-memory (single-thread)
 
 
+class GeneResult(NamedTuple):
+    """Per-gene output of post_process_gene. Named fields so the structure
+    cannot silently drift from its consumer."""
+    kicked_headers: Set[str]
+    kicked_nodes: Set[str]
+    surviving_flanks: List[Recovery]
+    surviving_gaps: List[Recovery]
+    rejection_log: List[str]
+    timings: Tuple[float, float, float, float, float, float]
+    split_trim: Dict[str, Tuple[int, int]]
+    split_calc_log: List[str]
+    split_kicked_tags: Set[str]
+    gff_lines: List[str]
+    recovered_log: List[str]
+    node_occupancy: Dict[str, Set[int]]
+    gene_key: str
+    supersession_pairs: Dict[str, str]
+    supersession_audit: List[str]
+
+
 # Module-level globals set by init_pool_worker for multiprocessing Pool
 pool_gff_nodes: Dict[str, Tuple[str, int, int, str]] = {}
 pool_tmpdir: str = ""
 pool_clusters: Dict[str, Dict[str, List[str]]] = {}
 
 
-def _first_res_col(seq: str) -> int:
-    for idx, ch in enumerate(seq):
-        if ch not in "-.":
-            return idx
-    return len(seq)
-
-
-def _last_res_col(seq: str) -> int:
-    for idx in range(len(seq) - 1, -1, -1):
-        if seq[idx] not in "-.":
-            return idx
-    return -1
-
-
 def _tag_from_header(hdr: str) -> str:
     parts = hdr.split("|")
     return parts[3] if len(parts) > 3 else hdr
+
+
+def _token_seq_map(
+    records: List[Tuple[str, str]], exclude: Set[str] = frozenset(),
+) -> Dict[str, str]:
+    """Map node token (header field 3) -> aligned seq, skipping refs and `exclude`."""
+    out: Dict[str, str] = {}
+    for h, s in records:
+        if h.endswith(".") or h in exclude:
+            continue
+        tag = _tag_from_header(h)
+        if tag != h:
+            out[tag] = s
+    return out
+
+
+def _apply_cull_trim(rec: "Recovery", drops: Set[int]) -> None:
+    """Trim rec.locus by the leading/trailing culled columns in `drops`."""
+    if not drops:
+        return
+    orig_aa_len = len(rec.aa_seq)
+    left_trim = 0
+    while left_trim < orig_aa_len and left_trim in drops:
+        left_trim += 1
+    if left_trim == orig_aa_len:
+        return
+    right_trim = 0
+    while right_trim < orig_aa_len and (orig_aa_len - 1 - right_trim) in drops:
+        right_trim += 1
+    if left_trim == 0 and right_trim == 0:
+        return
+    new_locus = rec.locus.trim_aa(left_trim, right_trim)
+    if new_locus.bp_start > new_locus.bp_end:
+        return
+    rec.locus = new_locus
 
 
 def _apply_drop(
@@ -1051,7 +1066,7 @@ def run_final_split(
         if len(members) < 2 and not groups:
             continue
 
-        members.sort(key=lambda h: (_first_res_col(records_map[h]), h))
+        members.sort(key=lambda h: (_seq_residue_bounds(records_map[h])[0], h))
         cluster_block: List[str] = []
 
         for i in range(len(members)):
@@ -1064,14 +1079,12 @@ def run_final_split(
                     continue
                 seq_a = records_map[a_hdr]
                 seq_b = records_map[b_hdr]
-                data_cols_a = {c for c, ch in enumerate(seq_a) if ch not in "-."}
-                data_cols_b = {c for c, ch in enumerate(seq_b) if ch not in "-."}
+                data_cols_a = _data_cols(seq_a)
+                data_cols_b = _data_cols(seq_b)
                 if not (data_cols_a & data_cols_b):
                     continue
-                a_first = _first_res_col(seq_a)
-                a_last = _last_res_col(seq_a)
-                b_first = _first_res_col(seq_b)
-                b_last = _last_res_col(seq_b)
+                a_first, a_last = _seq_residue_bounds(seq_a)
+                b_first, b_last = _seq_residue_bounds(seq_b)
                 overlap_start = max(a_first, b_first)
                 overlap_end = min(a_last, b_last) + 1
                 if overlap_end <= overlap_start:
@@ -1145,8 +1158,7 @@ def run_final_split(
             if rep_hdr not in records_map:
                 continue
             rep_seq = records_map[rep_hdr]
-            rep_start = _first_res_col(rep_seq)
-            rep_last = _last_res_col(rep_seq)
+            rep_start, rep_last = _seq_residue_bounds(rep_seq)
             rep_end = rep_last + 1 if rep_last >= 0 else rep_start
             rep_tag = _tag_from_header(rep_hdr)
             rep_kicked = rep_hdr in split_kicked
@@ -1155,8 +1167,7 @@ def run_final_split(
                 if sib_hdr in split_kicked or sib_hdr not in records_map:
                     continue
                 sib_seq = records_map[sib_hdr]
-                sib_first = _first_res_col(sib_seq)
-                sib_last = _last_res_col(sib_seq)
+                sib_first, sib_last = _seq_residue_bounds(sib_seq)
                 sib_end = sib_last + 1 if sib_last >= 0 else sib_first
 
                 trim_cols: Set[int] = set()
@@ -1263,11 +1274,17 @@ def post_process_gene(job: GeneJob) -> Tuple:
     dst_nt = path.join(job.out_nt_path, nt_file)
 
     def _empty():
-        return (
-            set(), set(), [], [], [],
-            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-            {}, [], set(), [], [], {},
-            job.aa_file.removesuffix(".gz"),
+        return GeneResult(
+            kicked_headers=set(), kicked_nodes=set(),
+            surviving_flanks=[], surviving_gaps=[],
+            rejection_log=[],
+            timings=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            split_trim={}, split_calc_log=[],
+            split_kicked_tags=set(),
+            gff_lines=[], recovered_log=[],
+            node_occupancy={},
+            gene_key=job.aa_file.removesuffix(".gz"),
+            supersession_pairs={}, supersession_audit=[],
         )
 
     if job.flank_raw_path is None and job.gap_raw_path is None and job.flank_raw_mem is None and job.gap_raw_mem is None:
@@ -1323,7 +1340,6 @@ def post_process_gene(job: GeneJob) -> Tuple:
         flank_recoveries_by_header[fr.header] = fr
 
     gap_recoveries_by_header: Dict[str, List[Recovery]] = defaultdict(list)
-    gap_seen_headers: Set[str] = set()
     for header, (aa_seq, _nt_seq) in gap_header_seqs.items():
         cands_aa.append((header, aa_seq))
 
@@ -1376,36 +1392,13 @@ def post_process_gene(job: GeneJob) -> Tuple:
             for h in lc_kicked:
                 cull_nt_seqs.pop(h, None)
 
-    _updated_recoveries: Set[int] = set()
-    for header, seq in culled_records:
+    # Gap locus trims are deferred to lazy Recovery construction.
+    for header, _seq in culled_records:
         if header.endswith("."):
             continue
-        rec: Optional[Recovery] = None
-        if header in flank_recoveries_by_header:
-            rec = flank_recoveries_by_header[header]
-        # Gap locus trims are deferred to lazy Recovery construction
-        if rec is None:
-            continue
-        if id(rec) in _updated_recoveries:
-            continue
-        _updated_recoveries.add(id(rec))
-
-        drops = nt_cull_map.get(header, set())
-        orig_aa_len = len(rec.aa_seq)
-        left_trim = 0
-        while left_trim < orig_aa_len and left_trim in drops:
-            left_trim += 1
-        if left_trim == orig_aa_len:
-            continue
-        right_trim = 0
-        while right_trim < orig_aa_len and (orig_aa_len - 1 - right_trim) in drops:
-            right_trim += 1
-        if left_trim == 0 and right_trim == 0:
-            continue
-        new_locus = rec.locus.trim_aa(left_trim, right_trim)
-        if new_locus.bp_start > new_locus.bp_end:
-            continue
-        rec.locus = new_locus
+        rec = flank_recoveries_by_header.get(header)
+        if rec is not None:
+            _apply_cull_trim(rec, nt_cull_map.get(header, set()))
 
     surviving_flanks: List[Recovery] = []
     if flank_recoveries_by_header:
@@ -1413,13 +1406,9 @@ def post_process_gene(job: GeneJob) -> Tuple:
 
         ref_seqs_culled = [s for h, s in culled_records if h.endswith(".")]
 
-        node_to_seq = {}
-        for h, s in culled_records:
-            if h.endswith(".") or h in flank_recoveries_by_header:
-                continue
-            fields = h.split("|")
-            if len(fields) > 3:
-                node_to_seq[fields[3]] = s
+        node_to_seq = _token_seq_map(
+            culled_records, exclude=set(flank_recoveries_by_header)
+        )
 
         filtered_culled = []
         pending_flanks: List[Tuple[str, str, Recovery]] = []
@@ -1486,8 +1475,7 @@ def post_process_gene(job: GeneJob) -> Tuple:
                 )
                 continue
 
-            data_cols = frozenset(i for i, ch in enumerate(seq) if ch not in "-.")
-            rec.locus = rec.locus._replace(msa_cols=data_cols)
+            rec.locus = rec.locus._replace(msa_cols=frozenset(_data_cols(seq)))
             rec.score = ScoreInfo(
                 full_blosum=blosum_pct,
                 covered_blosum=covered_pct,
@@ -1547,34 +1535,16 @@ def post_process_gene(job: GeneJob) -> Tuple:
                 # Register temp tag in gff_nodes for genomic_sort_key
                 gff_nodes[t] = (d["scaffold"], d["hit_start"], d["hit_end"], d["strand"])
                 rec = _build_gap_recovery(d, h, t, gk)
-                # Apply cull trim if applicable
-                drops = nt_cull_map.get(header, set())
-                if drops:
-                    orig_aa_len = len(rec.aa_seq)
-                    left_trim = 0
-                    while left_trim < orig_aa_len and left_trim in drops:
-                        left_trim += 1
-                    right_trim = 0
-                    if left_trim < orig_aa_len:
-                        while right_trim < orig_aa_len and (orig_aa_len - 1 - right_trim) in drops:
-                            right_trim += 1
-                    if left_trim > 0 or right_trim > 0:
-                        new_locus = rec.locus.trim_aa(left_trim, right_trim)
-                        if new_locus.bp_start <= new_locus.bp_end:
-                            rec.locus = new_locus
+                _apply_cull_trim(rec, nt_cull_map.get(header, set()))
                 gap_recoveries_by_header[header].append(rec)
 
     if gap_recoveries_by_header:
         aln_len = len(culled_records[0][1]) if culled_records else 0
         ref_seqs_culled = [s for h, s in culled_records if h.endswith(".")]
 
-        gap_node_to_seq = {}
-        for h, s in culled_records:
-            if h.endswith(".") or h in gap_recoveries_by_header:
-                continue
-            fields = h.split("|")
-            if len(fields) > 3:
-                gap_node_to_seq[fields[3]] = s
+        gap_node_to_seq = _token_seq_map(
+            culled_records, exclude=set(gap_recoveries_by_header)
+        )
 
         filtered_culled = []
         pending_by_cluster: Dict[str, List[Tuple[str, str, Recovery]]] = defaultdict(list)
@@ -1589,9 +1559,6 @@ def post_process_gene(job: GeneJob) -> Tuple:
             "kick_mxe_similarity": 0,
             "pass_blosum": 0,
         }
-        _t_gap_pssm = 0.0
-        _t_gap_score = 0.0
-        _t_gap_mxe = 0.0
         for header, seq in culled_records:
             if header not in gap_recoveries_by_header:
                 filtered_culled.append((header, seq))
@@ -1643,11 +1610,9 @@ def post_process_gene(job: GeneJob) -> Tuple:
                 _wkey = (win_start, win_end)
                 cached = _window_cache.get(_wkey)
                 if cached is None:
-                    _t0 = time()
                     ref_data_cols, pssm, full_max = compute_pssm_for_window(
                         ref_seqs_culled, win_start, win_end
                     )
-                    _t_gap_pssm += time() - _t0
                     _window_cache[_wkey] = (ref_data_cols, pssm, full_max)
                 else:
                     ref_data_cols, pssm, full_max = cached
@@ -1657,9 +1622,7 @@ def post_process_gene(job: GeneJob) -> Tuple:
                     _gap_counts["kick_gap_residues"] += 1
                     continue
 
-                _t0 = time()
                 cand_total, max_total, scored_cols = _score_candidate(seq, pssm)
-                _t_gap_score += time() - _t0
                 blosum_pct = (cand_total / full_max * 100.0) if full_max > 0 else 0.0
                 covered_pct = (cand_total / max_total * 100.0) if max_total > 0 else 0.0
 
@@ -1686,34 +1649,35 @@ def post_process_gene(job: GeneJob) -> Tuple:
                     )
                     continue
 
-                _t_mxe0 = time()
-                mxe_slot = rec.mxe_anchor.slot_node if rec.mxe_anchor else ""
-                if mxe_slot:
-                    sibling_tokens = _collect_mxe_slot_siblings(
-                        gene=aa_file.removesuffix(".gz"),
-                        candidate_cluster_key=rec.cluster_key,
-                        left_flank=rec.mxe_anchor.left_flank,
-                        right_flank=rec.mxe_anchor.right_flank,
-                        mxe_slot_node=mxe_slot,
-                        clusters=clusters_by_gene,
-                    )
-                    sibling_slices: List[Tuple[str, str]] = []
-                    for sib in sibling_tokens:
-                        sib_row = gap_node_to_seq.get(sib)
-                        if sib_row is None:
-                            continue
-                        sib_slice = sib_row[win_start:win_end]
-                        if any(c not in "-." for c in sib_slice):
-                            sibling_slices.append((sib, sib_slice))
-
-                    if sibling_slices:
-                        cand_slice = seq[win_start:win_end]
-                        sim_scores = [
-                            (sib, _blosum_identity(cand_slice, sib_slice))
-                            for sib, sib_slice in sibling_slices
-                        ]
-                        best_sib, best_sim = max(sim_scores, key=lambda x: x[1])
-                        if job.debug_level:
+                # MXE sibling similarity is diagnostic only; the real MXE
+                # length/similarity gate runs post-dedup below.
+                if job.debug_level:
+                    mxe_slot = rec.mxe_anchor.slot_node if rec.mxe_anchor else ""
+                    if mxe_slot:
+                        sibling_slices: List[Tuple[str, str]] = []
+                        for sib in _collect_mxe_slot_siblings(
+                            gene=aa_file.removesuffix(".gz"),
+                            candidate_cluster_key=rec.cluster_key,
+                            left_flank=rec.mxe_anchor.left_flank,
+                            right_flank=rec.mxe_anchor.right_flank,
+                            mxe_slot_node=mxe_slot,
+                            clusters=clusters_by_gene,
+                        ):
+                            sib_row = gap_node_to_seq.get(sib)
+                            if sib_row is None:
+                                continue
+                            sib_slice = sib_row[win_start:win_end]
+                            if any(c not in "-." for c in sib_slice):
+                                sibling_slices.append((sib, sib_slice))
+                        if sibling_slices:
+                            cand_slice = seq[win_start:win_end]
+                            best_sib, best_sim = max(
+                                (
+                                    (sib, _blosum_identity(cand_slice, sib_slice))
+                                    for sib, sib_slice in sibling_slices
+                                ),
+                                key=lambda x: x[1],
+                            )
                             rejection_log.append(
                                 f"DEBUG_MXE_SIB {tag} "
                                 f"best_sim={best_sim:.1%} against={best_sib} "
@@ -1722,10 +1686,8 @@ def post_process_gene(job: GeneJob) -> Tuple:
 
                 if blosum_pct > best_blosum:
                     _gap_counts["pass_blosum"] += 1
-                    _t_gap_mxe += time() - _t_mxe0
                     best_blosum = blosum_pct
-                    data_cols = frozenset(i for i, ch in enumerate(seq) if ch not in "-.")
-                    rec.locus = rec.locus._replace(msa_cols=data_cols)
+                    rec.locus = rec.locus._replace(msa_cols=frozenset(_data_cols(seq)))
                     rec.score = ScoreInfo(
                         full_blosum=blosum_pct,
                         covered_blosum=covered_pct,
@@ -1772,9 +1734,10 @@ def post_process_gene(job: GeneJob) -> Tuple:
                     continue
                 if rec_i.locus.strand != rec_j.locus.strand:
                     continue
-                lo = max(rec_i.locus.bp_start, rec_j.locus.bp_start)
-                hi = min(rec_i.locus.bp_end, rec_j.locus.bp_end)
-                overlap = hi - lo + 1
+                overlap = _interval_overlap_bp(
+                    rec_i.locus.bp_start, rec_i.locus.bp_end,
+                    rec_j.locus.bp_start, rec_j.locus.bp_end,
+                )
                 if overlap <= 0:
                     continue
                 len_i = rec_i.locus.bp_end - rec_i.locus.bp_start + 1
@@ -1830,23 +1793,11 @@ def post_process_gene(job: GeneJob) -> Tuple:
                 counts=counts,
             )
         culled_records = filtered_culled
-        print(f"    [{aa_file}] gaps: {_gap_counts['headers_total']} headers, "
-              f"{_gap_counts['anchors_total']} anchors -> "
-              f"{_gap_counts['pass_blosum']} pass "
-              f"(kick: res={_gap_counts['kick_gap_residues']} "
-              f"blosum={_gap_counts['kick_low_blosum']} "
-              f"mxe={_gap_counts['kick_mxe_length'] + _gap_counts['kick_mxe_similarity']})")
 
         # Re-enabled MXE length and similarity gates, applied AFTER _dedup_group
         # so paired cassette members (real fragments that compose) are exempt.
         # Only unpaired MXE-scan candidates are judged against sibling baselines.
-        seq_by_token: Dict[str, str] = {}
-        for h, s in culled_records:
-            if h.endswith("."):
-                continue
-            parts = h.split("|")
-            if len(parts) > 3:
-                seq_by_token[parts[3]] = s
+        seq_by_token = _token_seq_map(culled_records)
 
         mxe_late_kick_headers: Set[str] = set()
         kept_gaps: List[Recovery] = []
@@ -1898,6 +1849,12 @@ def post_process_gene(job: GeneJob) -> Tuple:
             culled_records = [
                 (h, s) for h, s in culled_records if h not in mxe_late_kick_headers
             ]
+        print(f"    [{aa_file}] gaps: {_gap_counts['headers_total']} headers, "
+              f"{_gap_counts['anchors_total']} anchors -> "
+              f"{_gap_counts['pass_blosum']} pass "
+              f"(kick: res={_gap_counts['kick_gap_residues']} "
+              f"blosum={_gap_counts['kick_low_blosum']} "
+              f"mxe={_gap_counts['kick_mxe_length'] + _gap_counts['kick_mxe_similarity']})")
     t_gap = time() - t_gap_start
 
     t_finalize_start = time()
@@ -1920,9 +1877,7 @@ def post_process_gene(job: GeneJob) -> Tuple:
 
     for header, _seq in existing:
         if not header.endswith(".") and header not in culled_header_set:
-            fields = header.split("|")
-            node_field = fields[3] if len(fields) > 3 else ""
-            node_name = node_field
+            node_name = _tag_from_header(header)
             if node_name:
                 kicked_nodes.add(node_name)
 
@@ -1994,9 +1949,9 @@ def post_process_gene(job: GeneJob) -> Tuple:
     rename_map = {**flank_renames, **gap_renames}
 
     # ---- Apply renames to records ----
+    # Genomic sort is applied post-split to final_records; no need to sort here.
     refs_out = [(h, s.upper()) for h, s in culled_records if h.endswith(".")]
     cands_out = [(h, s.upper()) for h, s in culled_records if not h.endswith(".")]
-    cands_out.sort(key=lambda r: genomic_sort_key(r, gff_nodes))
     culled_records = refs_out + cands_out
 
     if rename_map:
@@ -2023,11 +1978,8 @@ def post_process_gene(job: GeneJob) -> Tuple:
         renamed_cull_nt_seqs = cull_nt_seqs
 
     # Supersession (pre-split): a GAP recovery that genomically contains a
-    # native exon, or overlaps >=80% of the native's length, supersedes it.
-    # Decided on pre-split GAP coords so a later split trim cannot erase a
-    # supersession that was valid at full length. Superseded natives are
-    # removed from the records the split sees (they must not anchor it) and
-    # from the fasta the worker writes.
+    # native exon, or overlaps >=80% of its length, supersedes it. Decided on
+    # pre-split coords; superseded natives are dropped from split + fasta.
     superseded_names: Set[str] = set()
     supersession_pairs: Dict[str, str] = {}      # native_token -> gap_final_tag
     supersession_audit: List[str] = []
@@ -2056,7 +2008,7 @@ def post_process_gene(job: GeneJob) -> Tuple:
                 if g_scaf != n_scaf or g_strand != n_strand:
                     continue
                 contained = n_start >= g_start and n_end <= g_end
-                overlap = max(0, min(g_end, n_end) - max(g_start, n_start) + 1)
+                overlap = _interval_overlap_bp(g_start, g_end, n_start, n_end)
                 if contained or overlap / n_len >= 0.80:
                     superseded_names.add(n_tok)
                     supersession_pairs[n_tok] = g_tag
@@ -2069,16 +2021,13 @@ def post_process_gene(job: GeneJob) -> Tuple:
                     break
     # Remove superseded natives from the records the split and fasta see.
     if superseded_names:
-        def _hdr_node(h: str) -> str:
-            parts = h.split("|")
-            return parts[3] if len(parts) > 3 else ""
         renamed_records = [
             (h, s) for h, s in renamed_records
-            if h.endswith(".") or _hdr_node(h) not in superseded_names
+            if h.endswith(".") or _tag_from_header(h) not in superseded_names
         ]
         renamed_cluster_by_header = {
             h: v for h, v in renamed_cluster_by_header.items()
-            if _hdr_node(h) not in superseded_names
+            if _tag_from_header(h) not in superseded_names
         }
         kicked_nodes.update(superseded_names)
 
@@ -2091,9 +2040,9 @@ def post_process_gene(job: GeneJob) -> Tuple:
         for h, _s in renamed_records:
             if h.endswith("."):
                 continue
-            parts = h.split("|")
-            if len(parts) > 3:
-                token_to_header[parts[3]] = h
+            tag = _tag_from_header(h)
+            if tag != h:
+                token_to_header[tag] = h
         gene_clusters = clusters_by_gene.get(gene_key, {})
         recovery_cks = set(renamed_cluster_by_header.values())
         for ck in recovery_cks:
@@ -2181,23 +2130,28 @@ def post_process_gene(job: GeneJob) -> Tuple:
         for h, s in final_records:
             if h.endswith("."):
                 continue
-            hf = h.split("|")
-            if len(hf) <= 3:
-                continue
-            node_occupancy[hf[3]] = {i for i, ch in enumerate(s) if ch not in "-."}
+            tag = _tag_from_header(h)
+            if tag != h:
+                node_occupancy[tag] = _data_cols(s)
 
     t_finalize = time() - t_finalize_start
 
-    return (
-        kicked_headers, kicked_nodes, surviving_flanks, surviving_gaps,
-        rejection_log,
-        (t_hmm, t_cull, t_nt_time, t_flank, t_gap, t_finalize),
-        gene_split_trim, gene_split_calc_log,
-        split_kicked_tags,
-        worker_gff_lines, recovered_log,
-        node_occupancy,
-        gene_key,
-        superseded_names, supersession_pairs, supersession_audit,
+    return GeneResult(
+        kicked_headers=kicked_headers,
+        kicked_nodes=kicked_nodes,
+        surviving_flanks=surviving_flanks,
+        surviving_gaps=surviving_gaps,
+        rejection_log=rejection_log,
+        timings=(t_hmm, t_cull, t_nt_time, t_flank, t_gap, t_finalize),
+        split_trim=gene_split_trim,
+        split_calc_log=gene_split_calc_log,
+        split_kicked_tags=split_kicked_tags,
+        gff_lines=worker_gff_lines,
+        recovered_log=recovered_log,
+        node_occupancy=node_occupancy,
+        gene_key=gene_key,
+        supersession_pairs=supersession_pairs,
+        supersession_audit=supersession_audit,
     )
 
 
@@ -2240,7 +2194,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     # Cluster CSV path (needed for post-processing CSV update)
     cluster_csv_path = str(input_folder / "resolve_clusters.csv")
-    clusters_by_gene, pseudogenic_cluster_keys = _parse_resolve_clusters(cluster_csv_path)
+    clusters_by_gene = _parse_resolve_clusters(cluster_csv_path)
 
     # Call Rust via pyo3 — reads RocksDB, GFF, clusters, FASTAs directly
     printv("Running exon_dp...", args.verbose)
@@ -2280,7 +2234,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         if not gap_cands:
             continue
 
-        gene = gene_name.rstrip(".gz") if gene_name.endswith(".gz") else gene_name
+        gene = gene_name.removesuffix(".gz")
         gene_aa_file = gene_name
         if gene_aa_file not in all_genes:
             gene_aa_file_gz = gene_name + ".gz" if not gene_name.endswith(".gz") else gene_name
@@ -2315,14 +2269,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         gene_csv_key = gene_aa_file.removesuffix(".gz")
         gene_key = gene_csv_key
         for ci, cand in enumerate(gap_cands):
-            cand_cluster_key = cand.get("cluster_key", "")
-            # if cand_cluster_key and (gene_csv_key, cand_cluster_key) in pseudogenic_cluster_keys:
-            #     all_log.append(
-            #         f"REJECTED _TMPGAP_{gene_base}_{cand['scaffold']}_{cand['hit_start']}_{cand['hit_end']}_{cand['strand']}_{cand['frame']} "
-            #         f"reason=pseudogenic_cluster cluster={cand_cluster_key} "
-            #         f"region={cand['scaffold']}:{cand['hit_start']}-{cand['hit_end']}({cand['strand']})"
-            #     )
-            #     continue
             scaf_short = cand["scaffold"].rsplit(".", 1)[-1] if "." in cand["scaffold"] else cand["scaffold"]
             gap_tag = f"_TMPGAP_{gene_base}_{scaf_short}_{cand['hit_start']}_{cand['hit_end']}_{cand['strand']}_{cand['frame']}"
 
@@ -2525,7 +2471,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     t_post_end = time()
     total_hmm = total_cull = total_nt = total_flank = total_gap = total_finalize = 0.0
 
-    t_kick_start = time()
     flank_survived = gap_survived = 0
     flank_recovered_log: List[str] = []
     gap_recovered_log: List[str] = []
@@ -2546,21 +2491,27 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             gene_states[gene_key] = gs
         return gs
 
-    for (
-        gene_kicked, gene_nodes, surviving_flanks, surviving_gaps,
-        gene_rejections, gene_timings,
-        gene_split_trim, gene_split_calc_log,
-        gene_split_kicked_tags,
-        gene_gff_lines, gene_recovered_log,
-        gene_node_occupancy,
-        gene_key,
-        gene_superseded_names, gene_supersession_pairs, gene_supersession_audit,
-    ) in results:
+    for gr in results:
+        gene_kicked = gr.kicked_headers
+        gene_nodes = gr.kicked_nodes
+        surviving_flanks = gr.surviving_flanks
+        surviving_gaps = gr.surviving_gaps
+        gene_rejections = gr.rejection_log
+        gene_timings = gr.timings
+        gene_split_trim = gr.split_trim
+        gene_split_calc_log = gr.split_calc_log
+        gene_split_kicked_tags = gr.split_kicked_tags
+        gene_gff_lines = gr.gff_lines
+        gene_recovered_log = gr.recovered_log
+        gene_node_occupancy = gr.node_occupancy
+        gene_key = gr.gene_key
+        gene_supersession_pairs = gr.supersession_pairs
+        gene_supersession_audit = gr.supersession_audit
+
+        # kicked_nodes already includes superseded natives (merged in-worker).
         kicked_headers.update(gene_kicked)
         all_kicked_nodes.update(gene_nodes)
         all_rejections.extend(gene_rejections)
-        if gene_superseded_names:
-            all_kicked_nodes.update(gene_superseded_names)
         if gene_supersession_pairs:
             supersession_map[gene_key].update(gene_supersession_pairs)
         if gene_supersession_audit:
@@ -2627,9 +2578,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         return None
 
     if kicked_headers:
-        kicked_gff_nodes = {
-            (h.split("|")[3] if len(h.split("|")) > 3 else "") for h in kicked_headers
-        }
+        kicked_gff_nodes = {_tag_from_header(h) for h in kicked_headers}
         kicked_gff_nodes.discard("")
         all_gff_lines = [
             line for line in all_gff_lines
@@ -2677,14 +2626,12 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             rewritten.append("\t".join(parts))
         all_gff_lines = rewritten
 
-    t_kick_end = time()
     print(f"  Post-processing: {t_post_end - t_post_start:.2f}s ({len(jobs)} genes)")
     print(f"    hmm_align:    {total_hmm:.2f}s")
     print(f"    column_cull:  {total_cull:.2f}s")
     print(f"    gap_dedup:    {total_gap:.2f}s")
     print(f"    codon_map_nt: {total_nt:.2f}s")
 
-    t_log_start = time()
     # Write logs
     log_dir = path.join(str(orthoset_root), "logs")
     makedirs(log_dir, exist_ok=True)
@@ -2805,9 +2752,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             for agg in windows.values():
                 writer.writerow(agg)
 
-    t_log_end = time()
-
-    t_finalize_cassettes = time()
     for _gs in gene_states.values():
         _gs.finalize_cassettes()
 
@@ -3124,11 +3068,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 if gs is None:
                     continue
 
-                # Cassette alts and MXE replacement rows share emission
-                # mechanics: substitute one slot token, advance the iso
-                # suffix counter, write the row.  Naming uses base_c_key so
-                # 25_1's siblings emit as 25_2/25_3 (harmonized with the
-                # CSV's existing isoform numbering via mxe_iso_counters).
+                # Cassette alts / MXE replacements: substitute one slot token,
+                # advance the iso suffix counter, write the row. base_c_key
+                # keeps sibling numbering aligned with mxe_iso_counters.
                 base_c_key = c_key.rsplit("_", 1)[0] if "_" in c_key else c_key
                 counter_key = (gene_file, base_c_key)
 
@@ -3173,7 +3115,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     print(f"  CSV update: {t_csv_end - t_csv_start:.2f}s")
 
 
-    t_audit_start = time()
     if _debug_level and (
         cassette_recs_all or cassette_entries or group_summary_entries or iso_gap_log
         or superseded_audit_lines
