@@ -1897,8 +1897,9 @@ def post_process_gene(job: GeneJob) -> Tuple:
         note_prefix = "flank_recovered" if kind == "FLANK" else "gap_recovered"
         for idx, r in enumerate(sorted_surv):
             tmp_tag = r.tag
-            parts = tmp_tag.split("_")
-            gene_base = parts[2] if len(parts) > 2 else ""
+            # Derive gene_base from gene_key, not by re-splitting the temp tag
+            # (which truncates gene ids that contain underscores).
+            gene_base = r.gene_key.split(".")[0]
             final_tag = f"{kind}_{gene_base}_{idx}"
             r.final_tag = final_tag
             renames[tmp_tag] = final_tag
@@ -2086,6 +2087,9 @@ def post_process_gene(job: GeneJob) -> Tuple:
         if tag:
             split_kicked_tags.add(tag)
     kicked_headers.update(split_kicked_headers)
+    # Nodes dropped by the final split must also leave the CSV/GFF, not just
+    # the fasta (a split-kicked native would otherwise crash metric recompute).
+    kicked_nodes.update(split_kicked_tags)
 
     # ---- Write AA fasta ----
     refs_final = [(h, s.upper()) for h, s in post_split_records if h.endswith(".")]
@@ -2696,8 +2700,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         # Pull survivor tags by walking the results list again.
         survivor_tags: Set[str] = set()
         for r in results:
-            surv_flanks = r[2]
-            surv_gaps = r[3]
+            surv_flanks = r.surviving_flanks
+            surv_gaps = r.surviving_gaps
             for rec in surv_flanks:
                 survivor_tags.add(rec.tag)
             for rec in surv_gaps:
