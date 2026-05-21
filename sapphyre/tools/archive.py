@@ -100,7 +100,6 @@ def process_folder(args, superfolder_path):
             "hmmsearch",
             "rocksdb",
             "miniprot",
-            "exonerate",
             "coords",
             "aa",
             "nt",

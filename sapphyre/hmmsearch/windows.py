@@ -557,8 +557,6 @@ class Hmmsearch:
 
         if queries is None:
             # In-process 6-frame translation via sapphyre_tools.translate.
-            # Skips fastatranslate subprocess + temp file roundtrip; only
-            # translates the frames actually requested by required_frames.
             for node, parent_seq in unaligned_sequences:
                 frames_needed = required_frames[node]
                 if not frames_needed:

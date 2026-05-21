@@ -27,12 +27,7 @@ from ..utils.timekeeper import TimeKeeper, KeeperMode
 
 
 def _build_all_nodes_aa(out_path, seq_source, table=1):
-    """Write 6-frame translated AA FASTA for every node, in-process via sapphyre_tools.translate.
-
-    Replaces the previous fastatranslate subprocess pipeline (write nt fasta →
-    fastatranslate → re-parse → rewrite headers) with a single pass that
-    translates each frame in Rust and writes directly to the output file.
-    """
+    """Write 6-frame translated AA FASTA for every node, in-process via sapphyre_tools.translate."""
     with open(out_path, "wb") as out_fp:
         for node, seq in seq_source.items():
             if isinstance(seq, bytes):
