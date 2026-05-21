@@ -436,7 +436,10 @@ def main(args: Namespace) -> bool:
         args.verbose,
     )
 
-    nt_db = RocksDB(nt_db_path)
+    # NT DB is created in prepare and never written to from here on, so open
+    # read-only — this drops the RocksDB exclusive lock so other tools (and
+    # parallel sapphyre invocations against the same taxa) aren't blocked.
+    nt_db = RocksDB(nt_db_path, read_only=True)
 
     hit_evalue_threshold = args.hit_evalue
     if args.gene_finding_mode in map_modes:
@@ -961,7 +964,7 @@ def main(args: Namespace) -> bool:
         return empty_file(db, nt_db, input_path, move_dir)
 
     db.flush()
-    nt_db.flush()
+    # nt_db opened read_only above; no flush needed.
     del db
     del nt_db
 

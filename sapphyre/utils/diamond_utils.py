@@ -579,7 +579,7 @@ def empty_file(db, nt_db, input_folder, move_dir):
     if db:
         db.put("getall:presentgenes", "")
         db.flush()
-    nt_db.flush()
+    # nt_db is opened read_only by callers; nothing to flush.
     del db
     del nt_db
 

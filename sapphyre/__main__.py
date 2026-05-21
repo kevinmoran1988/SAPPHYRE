@@ -607,9 +607,13 @@ def reporter(args):
             if rocky.get_pointer("rocks_orthoset_db"):
                 rocky.close_pointer("rocks_orthoset_db")
 
+            # Orthoset DB is created by makeref and only read from here on —
+            # open read_only so concurrent jobs against the same orthoset
+            # don't block.
             rocky.create_pointer(
                 "rocks_orthoset_db",
                 os.path.join(orthoset_path, "rocksdb"),
+                read_only=True,
             )
             current_orthoset = orthoset_path
 

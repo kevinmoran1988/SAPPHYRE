@@ -401,9 +401,13 @@ def main(args: Namespace):
     taxa_path = args.INPUT
     taxa_id = clean_taxa(path.basename(taxa_path))
     orthoset_root = run_root(taxa_path, args.orthoset)
+    # rocks_nt_db is read-only here (created in prepare, only .get() in this
+    # module). Mirrors genomic/reporter.py and drops the exclusive lock so
+    # parallel jobs against the same taxa don't block on it.
     rocky.create_pointer(
         "rocks_nt_db",
         sequences_db_path(taxa_path),
+        read_only=True,
     )
 
     rocky.create_pointer(
