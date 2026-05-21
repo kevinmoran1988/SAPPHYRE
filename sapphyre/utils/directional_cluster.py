@@ -545,7 +545,14 @@ def _chain_step_ok(peek, prev):
 
 def _lookahead_extends_walk(rec, idx, strand_ids, frontier_rec,
                              max_id_distance):
-    """Chain walk forward from rec; True if some peek extends past frontier."""
+    """Chain walk forward from rec; True if some peek extends past frontier.
+
+    Records outside rec's ID neighborhood are genomic interleavers from
+    other loci; they are SKIPPED, not treated as the end of the chain.
+    The walk only advances ``prev`` and applies the chain-step check
+    within the ID neighborhood, so it can't jump a real gene boundary
+    to a coincidental far extension.
+    """
     rec_id = rec.get_first_id()
     frontier_end = frontier_rec.end
     rec_id_set = {rec_id}
@@ -555,7 +562,7 @@ def _lookahead_extends_walk(rec, idx, strand_ids, frontier_rec,
         if peek.parent != rec.parent or peek.strand != rec.strand:
             break
         if get_min_distance(rec_id_set, peek.ids) > max_id_distance:
-            break
+            continue  # interleaver from another locus; step over it
         if not _chain_step_ok(peek, prev):
             break
         if peek.end - frontier_end >= _MIN_LOOKAHEAD_EXTENSION:
@@ -1898,7 +1905,28 @@ def cluster_ids(
                 # has a shared splice site) AND clear the size threshold.
                 # Internal-only or low-ratio = drop; edge-touching with
                 # upstream-evidence = cassette.
-                ctn = _find_containment(rec, members_meta)
+                #
+                # Frontier-monotonicity gate applies here too. Containment
+                # matches against ANY member, so a record nested behind a
+                # far-ahead frontier (direction=None, not in the frontier's
+                # MSA span) finds an early member as a spurious container.
+                # The forward chain decides: a real interior alt-path
+                # rejoins and extends the cluster past the frontier
+                # (lookahead True); a contained second copy re-walks
+                # already-covered columns and never extends (lookahead
+                # False -> fall to break/seed).
+                pathb_gate = (
+                    direction is not None
+                    or _at_frontier_position(rec, current_rec)
+                    or _lookahead_extends_walk(
+                        rec, idx, strand_ids, current_rec, max_id_distance)
+                )
+                ctn = _find_containment(rec, members_meta) if pathb_gate else None
+                if not pathb_gate:
+                    _dbg("  -> PATH B containment skipped: %s fails "
+                         "frontier-monotonicity and forward chain does not "
+                         "extend past frontier MSA %d-%d",
+                         rec_name, current_rec.start, current_rec.end)
                 if ctn is not None and median_ref_length is not None:
                     _container_rec = ctn[0]
                     _sub_gene_cap = median_ref_length * _SUB_GENE_FRACTION
