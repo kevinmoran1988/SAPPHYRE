@@ -1854,12 +1854,6 @@ def post_process_gene(job: GeneJob) -> Tuple:
             culled_records = [
                 (h, s) for h, s in culled_records if h not in mxe_late_kick_headers
             ]
-        print(f"    [{aa_file}] gaps: {_gap_counts['headers_total']} headers, "
-              f"{_gap_counts['anchors_total']} anchors -> "
-              f"{_gap_counts['pass_blosum']} pass "
-              f"(kick: res={_gap_counts['kick_gap_residues']} "
-              f"blosum={_gap_counts['kick_low_blosum']} "
-              f"mxe={_gap_counts['kick_mxe_length'] + _gap_counts['kick_mxe_similarity']})")
     t_gap = time() - t_gap_start
 
     t_finalize_start = time()
