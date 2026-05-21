@@ -1137,20 +1137,25 @@ def run_final_split(
                     f"remaining={a_remaining}/{b_remaining}"
                 )
 
-                if a_remaining < _MIN_AA_AFTER_SPLIT:
+                # Floor-kick each side independently. Natives are exempt: the
+                # split never trims a native, so a sub-floor native was already
+                # short and must not be dropped here.
+                a_kicked = False
+                if a_remaining < _MIN_AA_AFTER_SPLIT and not a_native:
                     split_kicked.add(a_hdr)
+                    a_kicked = True
                     cluster_block.append(
                         f"gene={gene_tag} cluster={ck} KICK {a_tag} "
                         f"reason=<{_MIN_AA_AFTER_SPLIT}_aa_after_split remaining={a_remaining}"
                     )
-                    break
-                if b_remaining < _MIN_AA_AFTER_SPLIT:
+                if b_remaining < _MIN_AA_AFTER_SPLIT and not b_native:
                     split_kicked.add(b_hdr)
                     cluster_block.append(
                         f"gene={gene_tag} cluster={ck} KICK {b_tag} "
                         f"reason=<{_MIN_AA_AFTER_SPLIT}_aa_after_split remaining={b_remaining}"
                     )
-                    continue
+                if a_kicked:
+                    break
 
         for group in groups:
             rep_hdr = group[0]
@@ -1978,22 +1983,34 @@ def post_process_gene(job: GeneJob) -> Tuple:
         renamed_nt_cull_map = nt_cull_map
         renamed_cull_nt_seqs = cull_nt_seqs
 
-    # Supersession (pre-split): a GAP recovery that genomically contains a
-    # native exon, or overlaps >=80% of its length, supersedes it. Decided on
-    # pre-split coords; superseded natives are dropped from split + fasta.
+    # Supersession (pre-split, MXE only): an MXE-slot recovery (one carrying an
+    # mxe_anchor, from the dedicated MXE region scan) that genomically contains
+    # a native exon, or overlaps >=80% of its length, supersedes it. Plain gap
+    # recoveries are never supersession candidates.
     superseded_names: Set[str] = set()
     supersession_pairs: Dict[str, str] = {}      # native_token -> gap_final_tag
     supersession_audit: List[str] = []
+    # Re-find rejection: the gap path scans whole inter-member intervals and
+    # re-discovers any native exon inside them. A plain gap recovery coincident
+    # with an existing native is not novel -- drop it, keep the native. This is
+    # a rejection, not a supersession.
+    refind_rejects: Set[str] = set()             # gap final_tag -> drop
     gene_clusters_for_super = clusters_by_gene.get(gene_key, {})
     if gene_clusters_for_super:
         native_tokens: Set[str] = set()
         for _ck, _toks in gene_clusters_for_super.items():
             native_tokens.update(_toks)
-        gap_loci = [
+        mxe_gap_loci = [
             (r.locus.scaffold, r.locus.bp_start, r.locus.bp_end, r.locus.strand,
              r.final_tag or r.tag)
             for r in surviving_gaps
-            if (r.final_tag or r.tag).startswith("GAP_")
+            if r.mxe_anchor is not None
+        ]
+        plain_gap_loci = [
+            (r.locus.scaffold, r.locus.bp_start, r.locus.bp_end, r.locus.strand,
+             r.final_tag or r.tag)
+            for r in surviving_gaps
+            if r.mxe_anchor is None and (r.final_tag or r.tag).startswith("GAP_")
         ]
         for n_tok in native_tokens:
             if n_tok.startswith(("GAP_", "FLANK_")):
@@ -2005,7 +2022,8 @@ def post_process_gene(job: GeneJob) -> Tuple:
             n_len = n_end - n_start + 1
             if n_len <= 0:
                 continue
-            for g_scaf, g_start, g_end, g_strand, g_tag in gap_loci:
+            # MXE supersession: an MXE recovery may replace the native.
+            for g_scaf, g_start, g_end, g_strand, g_tag in mxe_gap_loci:
                 if g_scaf != n_scaf or g_strand != n_strand:
                     continue
                 contained = n_start >= g_start and n_end <= g_end
@@ -2020,15 +2038,42 @@ def post_process_gene(job: GeneJob) -> Tuple:
                         f"overlap_bp={overlap}/{n_len} contained={contained}"
                     )
                     break
-    # Remove superseded natives from the records the split and fasta see.
-    if superseded_names:
+            # Re-find rejection: a plain gap recovery coincident with the
+            # native duplicates it; drop the recovery.
+            for g_scaf, g_start, g_end, g_strand, g_tag in plain_gap_loci:
+                if g_scaf != n_scaf or g_strand != n_strand:
+                    continue
+                contained = n_start >= g_start and n_end <= g_end
+                overlap = _interval_overlap_bp(g_start, g_end, n_start, n_end)
+                if contained or overlap / n_len >= 0.80:
+                    refind_rejects.add(g_tag)
+                    supersession_audit.append(
+                        f"REJECTED_REFIND {g_tag} duplicates_native={n_tok} "
+                        f"native={n_scaf}:{n_start}-{n_end}({n_strand}) "
+                        f"gap={g_scaf}:{g_start}-{g_end}({g_strand}) "
+                        f"overlap_bp={overlap}/{n_len} contained={contained}"
+                    )
+    # Drop rejected re-find gaps from the surviving set and worker GFF.
+    if refind_rejects:
+        surviving_gaps = [
+            r for r in surviving_gaps
+            if (r.final_tag or r.tag) not in refind_rejects
+        ]
+        worker_gff_lines = [
+            _ln for _ln in worker_gff_lines
+            if not any(f"Name={_t};" in _ln for _t in refind_rejects)
+        ]
+    # Remove superseded natives (substituted by their MXE recovery) and
+    # rejected re-find gaps from the records the split and fasta see.
+    drop_tags = superseded_names | refind_rejects
+    if drop_tags:
         renamed_records = [
             (h, s) for h, s in renamed_records
-            if h.endswith(".") or _tag_from_header(h) not in superseded_names
+            if h.endswith(".") or _tag_from_header(h) not in drop_tags
         ]
         renamed_cluster_by_header = {
             h: v for h, v in renamed_cluster_by_header.items()
-            if _tag_from_header(h) not in superseded_names
+            if _tag_from_header(h) not in drop_tags
         }
         kicked_nodes.update(superseded_names)
 
@@ -3117,7 +3162,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     t_csv_end = time()
     print(f"  CSV update: {t_csv_end - t_csv_start:.2f}s")
-
 
     if _debug_level and (
         cassette_recs_all or cassette_entries or group_summary_entries or iso_gap_log
