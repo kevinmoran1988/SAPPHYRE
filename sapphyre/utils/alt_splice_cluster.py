@@ -25,6 +25,7 @@ file has been replaced by typed-record operations.
 
 from __future__ import annotations
 
+import os
 from collections import namedtuple
 from dataclasses import replace
 
@@ -35,6 +36,7 @@ from .directional_cluster import (
     IsoformRow,
     determine_direction,
     get_min_distance,
+    _bare,
     _cluster_ids_pass1,
     _has_wall_between,
 )
@@ -44,17 +46,28 @@ _alt_splice_debug = False
 _alt_splice_log_dir = None
 
 # Per-cluster info computed once and reused by donor/candidate logic.
+# ``strand_coords`` maps strand -> union of member data columns on that
+# strand, precomputed so the donor N-anchor filter doesn't rebuild it
+# per candidate.
 ClusterInfo = namedtuple(
-    "ClusterInfo", "members ids coords largest scaffolds is_module")
+    "ClusterInfo", "members ids largest scaffolds is_module strand_coords")
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _bare(node):
-    """Strip the ``NODE_`` prefix from a node identifier."""
-    return node.removeprefix("NODE_")
+def _seed_iso_counts(isoforms):
+    """Max ``isoform_suffix`` seen per cluster_index, for collision-free
+    Pass 2 isoform numbering."""
+    counts = {}
+    for iso in isoforms:
+        if iso.isoform_suffix is None:
+            continue
+        base = iso.cluster_index
+        if iso.isoform_suffix > counts.get(base, 0):
+            counts[base] = iso.isoform_suffix
+    return counts
 
 
 def _make_synthetic_rec(members, largest):
@@ -101,7 +114,6 @@ def _open_log(gene):
     if not _alt_splice_debug:
         return None
     if _alt_splice_log_dir:
-        import os
         os.makedirs(_alt_splice_log_dir, exist_ok=True)
         # Per the project convention, debug logs are overwritten each
         # invocation, never appended.
@@ -216,9 +228,7 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         # so cand must start at the donor's N-terminus (within 5% of the
         # donor's MSA span). Body-internal cands cannot be valid N-term
         # alts regardless of how the scaffold filtering shakes out.
-        donor_strand_coords = set().union(
-            *(m.seq_data_coords for m in ci.members
-              if m.strand == module_strand))
+        donor_strand_coords = ci.strand_coords.get(module_strand, set())
         if donor_strand_coords and cand_coords:
             d_lo = min(donor_strand_coords)
             d_hi = max(donor_strand_coords)
@@ -451,10 +461,12 @@ def _build_cluster_info(cluster_results, large_thresh):
 
         recs = [m.rec for m in extending]
         all_ids = set()
-        all_coords = set()
+        strand_coords = {}
         for r in recs:
             all_ids.update(r.ids)
-            all_coords.update(r.seq_data_coords)
+            if r.strand is not None:
+                strand_coords.setdefault(r.strand, set()).update(
+                    r.seq_data_coords)
 
         largest = max(recs, key=lambda r: len(r.seq_data_coords))
         is_module = len(largest.seq_data_coords) >= large_thresh
@@ -516,8 +528,9 @@ def _build_cluster_info(cluster_results, large_thresh):
                 len(scaffolds), scaff_names or "none",
                 len(body_fragments), frag_names or "none")
 
-        info.append(ClusterInfo(recs, all_ids, all_coords,
-                                largest, scaffolds, is_module))
+        info.append(ClusterInfo(recs, all_ids,
+                                largest, scaffolds, is_module,
+                                strand_coords))
     return info
 
 
@@ -546,7 +559,9 @@ def _is_body_array(ci, median_ref_length, large_thresh):
 
 
 def _build_candidate(source, ci, rec, ids, cov, parents,
-                     exclude_donor, original_nodes=None):
+                     exclude_donor, original_nodes=None,
+                     is_tiling=False, is_tiled_module=False,
+                     is_body_array=False):
     """Build a candidate dict with a consistent key set."""
     cand = {
         "source": source,
@@ -559,6 +574,12 @@ def _build_candidate(source, ci, rec, ids, cov, parents,
     }
     if original_nodes is not None:
         cand["original_nodes"] = original_nodes
+    if is_tiling:
+        cand["is_tiling"] = True
+    if is_tiled_module:
+        cand["is_tiled_module"] = True
+    if is_body_array:
+        cand["is_body_array"] = True
     return cand
 
 
@@ -586,12 +607,11 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
                 # the same risk shape as multi/Novel-style sub-module
                 # tiling.
                 synth = _make_synthetic_rec(c.members, c.largest)
-                cand = _build_candidate(
+                candidates.append(_build_candidate(
                     "cluster", ci, synth, c.ids, cr.coverage,
                     parents, ci,
-                    original_nodes={m.node for m in c.members})
-                cand["is_tiled_module"] = True
-                candidates.append(cand)
+                    original_nodes={m.node for m in c.members},
+                    is_tiled_module=True))
                 _log("  CANDIDATE cluster[%d] tiled module (%s) "
                      "synth=%d cols, cov=%.3f",
                      ci, "; ".join(m.node for m in c.members),
@@ -612,12 +632,11 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
             # alt-splice-merge the array with a donor that supplies the
             # missing C-/N-term scaffolds.
             synth = _make_synthetic_rec(c.members, c.largest)
-            cand = _build_candidate(
+            candidates.append(_build_candidate(
                 "cluster", ci, synth, c.ids, cr.coverage,
                 parents, ci,
-                original_nodes={m.node for m in c.members})
-            cand["is_body_array"] = True
-            candidates.append(cand)
+                original_nodes={m.node for m in c.members},
+                is_body_array=True))
             _log("  CANDIDATE cluster[%d] body-array (%s) "
                  "synth=%d cols, cov=%.3f",
                  ci, "; ".join(m.node for m in c.members),
@@ -633,7 +652,8 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
             candidates.append(_build_candidate(
                 "cluster", ci, synth, c.ids, cr.coverage,
                 parents, ci,
-                original_nodes={m.node for m in c.members}))
+                original_nodes={m.node for m in c.members},
+                is_tiling=True))
             _log("  CANDIDATE cluster[%d] tiling (%s) "
                  "synth=%d cols, cov=%.3f",
                  ci, "; ".join(m.node for m in c.members),
@@ -721,15 +741,8 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
     # Seed isoform counters from Pass 1 IsoformRows so that Pass 2
     # suffixes never collide with existing _N isoform rows
     # (e.g. from MXE expansion in the first pass).
-    donor_iso_count = {}
-    for cr in cluster_results:
-        for iso in cr.isoform_rows:
-            base = iso.cluster_index
-            suffix = iso.isoform_suffix
-            if suffix is None:
-                continue
-            if suffix > donor_iso_count.get(base, 0):
-                donor_iso_count[base] = suffix
+    donor_iso_count = _seed_iso_counts(
+        iso for cr in cluster_results for iso in cr.isoform_rows)
 
     # Body-outward processing order for tiling cluster cands: on +
     # strand the body sits at high cluster_idx (cassettes are id-lower);
@@ -739,11 +752,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
     # cassette's), cascading outward through the cassette array.
     # Kicks and other sources stay in their original order.
     def _cand_sort_key(c):
-        is_tiling_cluster = (
-            "original_nodes" in c and c["source"] == "cluster"
-            and not c.get("is_body_array")
-            and not c.get("is_tiled_module"))
-        if not is_tiling_cluster:
+        if not c.get("is_tiling"):
             return (0, 0)
         strand = c["rec"].strand
         idx = c.get("cluster_idx", 0)
@@ -778,9 +787,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
         # body-outward (descending idx on +, ascending on -) plus
         # absorbing merged ids into the donor lets the cascade walk
         # outward through the cassette array.
-        if ("original_nodes" in cand and cand["source"] == "cluster"
-                and not cand.get("is_body_array")
-                and not cand.get("is_tiled_module")):
+        if cand.get("is_tiling"):
             cand_ids_set = cand["ids"]
             cand_strand = rec.strand
             cand_parents = cand["parents"]
@@ -1084,12 +1091,7 @@ def cluster_ids(
 
     # If alt-splice donor itself was consumed, the alt rows need
     # re-parenting and recombining with the new donor's scaffolds.
-    donor_iso_count = {}
-    for iso in kept_isoforms + alt_isoforms:
-        if iso.isoform_suffix is None:
-            continue
-        if iso.isoform_suffix > donor_iso_count.get(iso.cluster_index, 0):
-            donor_iso_count[iso.cluster_index] = iso.isoform_suffix
+    donor_iso_count = _seed_iso_counts(kept_isoforms + alt_isoforms)
     final_alt_isoforms = _reparent_alt_isoforms(
         alt_isoforms, merged_to_donor, merged_scaffolds,
         node_to_rec, ref_coords_set, median_ref_length,

@@ -332,7 +332,7 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
     if len(a_in & b_in) / smaller_in < _MIN_CASSETTE_OVERLAP:
         return False
 
-    pair_min = min(min(rec_a.seq_data_coords), min(rec_b.seq_data_coords))
+    pair_min = min(rec_a.min_data_col, rec_b.min_data_col)
     if not (bool(cluster_members) and any(
             m is not rec_a and m is not rec_b
             and m.seq_data_coords
@@ -369,6 +369,19 @@ def _cassette_partners(rec, cluster_members, median_ref_length=None,
     ]
 
 
+def _col_extent(recs):
+    """Return (min_col, max_col) over recs that have data, else (None, None)."""
+    lo = hi = None
+    for rec in recs:
+        if not rec.seq_data_coords:
+            continue
+        if lo is None or rec.min_data_col < lo:
+            lo = rec.min_data_col
+        if hi is None or rec.max_data_col > hi:
+            hi = rec.max_data_col
+    return lo, hi
+
+
 def _classify_cassette_groups(cassette_groups, shared_recs):
     """Classify cassette groups as terminal (N/C) or internal.
 
@@ -380,36 +393,14 @@ def _classify_cassette_groups(cassette_groups, shared_recs):
     if not shared_recs:
         return [], list(cassette_groups)
 
-    shared_min = None
-    shared_max = None
-    for rec in shared_recs:
-        if not rec.seq_data_coords:
-            continue
-        rmin = min(rec.seq_data_coords)
-        rmax = max(rec.seq_data_coords)
-        if shared_min is None or rmin < shared_min:
-            shared_min = rmin
-        if shared_max is None or rmax > shared_max:
-            shared_max = rmax
-
+    shared_min, shared_max = _col_extent(shared_recs)
     if shared_min is None:
         return [], list(cassette_groups)
 
     terminal = []
     internal = []
     for grp in cassette_groups:
-        grp_min = None
-        grp_max = None
-        for rec in grp:
-            if not rec.seq_data_coords:
-                continue
-            rmin = min(rec.seq_data_coords)
-            rmax = max(rec.seq_data_coords)
-            if grp_min is None or rmin < grp_min:
-                grp_min = rmin
-            if grp_max is None or rmax > grp_max:
-                grp_max = rmax
-
+        grp_min, grp_max = _col_extent(grp)
         if grp_min is None:
             internal.append(grp)
             continue
@@ -624,16 +615,18 @@ def classify_candidate(
             extends = True
             virtual_module_promoted = True
 
-    metrics = {
-        "overlap_cols": len(overlap_cols),
-        "overlap_vs_cand": overlap_vs_cand,
-        "overlap_vs_cluster": overlap_vs_cluster,
-        "candidate_overlap": candidate_overlap,
-        "new_fraction": new_fraction,
-        "new_coverage": new_coverage,
-        "has_new_content": has_new_content,
-        "virtual_module": virtual_module_promoted,
-    }
+    metrics = {}
+    if _log_enabled:
+        metrics = {
+            "overlap_cols": len(overlap_cols),
+            "overlap_vs_cand": overlap_vs_cand,
+            "overlap_vs_cluster": overlap_vs_cluster,
+            "candidate_overlap": candidate_overlap,
+            "new_fraction": new_fraction,
+            "new_coverage": new_coverage,
+            "has_new_content": has_new_content,
+            "virtual_module": virtual_module_promoted,
+        }
     return extends, overlaps, direction, metrics
 
 
@@ -1445,7 +1438,6 @@ def _compute_ambiguity(members_meta, cluster_data_cols):
 def finalize_cluster(
     cluster_index, members_meta, current_indices, ref_coords,
     cluster_results, kicks, req_seq_coverage, median_ref_length, gene,
-    cluster_coords=None,
 ):
     """Finalize the current cluster: evict fragments, score, emit rows.
 
@@ -1478,7 +1470,6 @@ def finalize_cluster(
                 {i for m in members_meta for i in m.rec.ids},
                 ref_coords, cluster_results, kicks, req_seq_coverage,
                 median_ref_length, gene,
-                cluster_coords=None,
             )
 
         # Re-derive coords from the surviving members; the loop's
@@ -1625,7 +1616,6 @@ def cluster_ids(
         current_direction = None
         cluster_coords = None     # set[int]
         last_rec = None           # the iteration frontier
-        speedbump_stash = []
         # Stack of snapshots (one per "extending" accept).  Each entry
         # captures the state prior to that accept so it can be restored
         # by ``_try_rewind`` without re-running upstream classification.
@@ -1701,9 +1691,7 @@ def cluster_ids(
                 cluster_index, members_meta, current_indices, ref_coords,
                 cluster_results, kicks, req_seq_coverage,
                 median_ref_length, gene,
-                cluster_coords=cluster_coords,
             )
-            speedbump_stash.clear()
             start(rec)
             _dbg("  START new cluster with seed %s (MSA %d-%d, "
                  "gstart=%s, direction=%s)",
@@ -1833,15 +1821,16 @@ def cluster_ids(
                 current_direction, max_gap, max_candidate_overlap,
                 min_new_fraction, min_new_coverage, median_ref_length,
             )
-            _dbg("  classify: extends=%s, overlaps=%s, direction=%s, "
-                 "ov_cols=%d, ov_vs_cand=%.3f, ov_vs_clust=%.3f, "
-                 "cand_ov=%.3f, new_frac=%.3f, new_cov=%.3f, "
-                 "has_new=%s, vm_promoted=%s",
-                 extends, overlaps, direction,
-                 metrics["overlap_cols"], metrics["overlap_vs_cand"],
-                 metrics["overlap_vs_cluster"], metrics["candidate_overlap"],
-                 metrics["new_fraction"], metrics["new_coverage"],
-                 metrics["has_new_content"], metrics["virtual_module"])
+            if _log_enabled:
+                _dbg("  classify: extends=%s, overlaps=%s, direction=%s, "
+                     "ov_cols=%d, ov_vs_cand=%.3f, ov_vs_clust=%.3f, "
+                     "cand_ov=%.3f, new_frac=%.3f, new_cov=%.3f, "
+                     "has_new=%s, vm_promoted=%s",
+                     extends, overlaps, direction,
+                     metrics["overlap_cols"], metrics["overlap_vs_cand"],
+                     metrics["overlap_vs_cluster"], metrics["candidate_overlap"],
+                     metrics["new_fraction"], metrics["new_coverage"],
+                     metrics["has_new_content"], metrics["virtual_module"])
 
             # ---- Cassette short-circuit ----
             # Frontier-monotonicity gate: direction inferred OR contained
@@ -1893,9 +1882,8 @@ def cluster_ids(
                     if _is_mxe_speedbump(
                             rec, cluster_members, cluster_coords,
                             median_ref_length, current_direction):
-                        _dbg("  => SPEEDBUMP %s (Path C paralog) -- stash",
+                        _dbg("  => SPEEDBUMP %s (Path C paralog) -- skip",
                              rec_name)
-                        speedbump_stash.append(rec)
                         continue
                     break_and_seed(rec)
                     continue
@@ -1944,29 +1932,30 @@ def cluster_ids(
                         or overhang_right <= _CONTAINMENT_EDGE_TOL
                     )
                     if not touches_edge:
-                        _dbg("  -> PATH B drop: internal containment %s in %s "
-                             "(ratio=%.3f, no edge contact)",
-                             rec_name, _bare(container_rec.node), ratio)
-                        contained_dbg = _data_block_summary(contained_ref)
-                        container_dbg = _data_block_summary(container_ref)
-                        _dbg("    contained=%s span=%d-%d data=%d "
-                             "extent=%s-%s max_internal_gap=%d at %s-%s",
-                             _bare(contained_ref.node),
-                             contained_ref.start, contained_ref.end,
-                             contained_dbg[0], contained_dbg[1],
-                             contained_dbg[2], contained_dbg[3],
-                             contained_dbg[4], contained_dbg[5])
-                        _dbg("    container=%s span=%d-%d data=%d "
-                             "extent=%s-%s max_internal_gap=%d at %s-%s",
-                             _bare(container_ref.node),
-                             container_ref.start, container_ref.end,
-                             container_dbg[0], container_dbg[1],
-                             container_dbg[2], container_dbg[3],
-                             container_dbg[4], container_dbg[5])
-                        _dbg("    overhang (data cols): left=%d right=%d "
-                             "(tol=%d)",
-                             overhang_left, overhang_right,
-                             _CONTAINMENT_EDGE_TOL)
+                        if _log_enabled:
+                            _dbg("  -> PATH B drop: internal containment "
+                                 "%s in %s (ratio=%.3f, no edge contact)",
+                                 rec_name, _bare(container_rec.node), ratio)
+                            contained_dbg = _data_block_summary(contained_ref)
+                            container_dbg = _data_block_summary(container_ref)
+                            _dbg("    contained=%s span=%d-%d data=%d "
+                                 "extent=%s-%s max_internal_gap=%d at %s-%s",
+                                 _bare(contained_ref.node),
+                                 contained_ref.start, contained_ref.end,
+                                 contained_dbg[0], contained_dbg[1],
+                                 contained_dbg[2], contained_dbg[3],
+                                 contained_dbg[4], contained_dbg[5])
+                            _dbg("    container=%s span=%d-%d data=%d "
+                                 "extent=%s-%s max_internal_gap=%d at %s-%s",
+                                 _bare(container_ref.node),
+                                 container_ref.start, container_ref.end,
+                                 container_dbg[0], container_dbg[1],
+                                 container_dbg[2], container_dbg[3],
+                                 container_dbg[4], container_dbg[5])
+                            _dbg("    overhang (data cols): left=%d right=%d "
+                                 "(tol=%d)",
+                                 overhang_left, overhang_right,
+                                 _CONTAINMENT_EDGE_TOL)
                         # Stray-fragment lookahead: peek at next same-
                         # strand record.  If it would PATH-A-extend the
                         # current cluster, the candidate is a stray;
@@ -1988,7 +1977,6 @@ def cluster_ids(
                                      "no-edge-contact stray: next %s "
                                      "extends cluster)",
                                      rec_name, _bare(next_rec.node))
-                                speedbump_stash.append(rec)
                                 continue
                         # Fall through to break_and_seed.
                     else:
@@ -2002,16 +1990,11 @@ def cluster_ids(
                         # that admitted second-gene starts (paralog 3's
                         # N-term joining paralog 1's cluster) as fake
                         # cassettes of the cluster's own N-term records.
-                        rec_min = min(rec.seq_data_coords)
+                        rec_min = rec.min_data_col
                         has_upstream = any(
                             m.rec is not container_rec
                             and m.rec.seq_data_coords
-                            and max(m.rec.seq_data_coords) < rec_min
-                            for m in members_meta
-                        )
-                        established_group_here = any(
-                            m.cassette_group is not None
-                            and m.rec.seq_data_coords & rec.seq_data_coords
+                            and m.rec.max_data_col < rec_min
                             for m in members_meta
                         )
                         effective_ratio = ratio
@@ -2025,7 +2008,7 @@ def cluster_ids(
                         #         union_ratio = union_size / rec_len
                         #         if union_ratio > effective_ratio:
                         #             effective_ratio = union_ratio
-                        if effective_ratio < 0.50 and not established_group_here:
+                        if effective_ratio < 0.50 and not in_established_group:
                             _dbg("  => PATH B reject %s vs %s -- size "
                                  "mismatch (ratio=%.3f < 0.50)",
                                  rec_name, _bare(container_rec.node),
@@ -2060,8 +2043,7 @@ def cluster_ids(
             if _is_mxe_speedbump(
                     rec, cluster_members, cluster_coords,
                     median_ref_length, current_direction):
-                _dbg("  => SPEEDBUMP %s (Path D) -- stash", rec_name)
-                speedbump_stash.append(rec)
+                _dbg("  => SPEEDBUMP %s (Path D) -- skip", rec_name)
                 continue
 
             # Lookahead-1 stray-fragment detection. Before Path D
@@ -2091,7 +2073,6 @@ def cluster_ids(
                     _dbg("  => SPEEDBUMP %s (Path D, stray-fragment "
                          "lookahead: next %s extends cluster but not rec)",
                          rec_name, _bare(next_rec.node))
-                    speedbump_stash.append(rec)
                     continue
 
             # ---- Rewind attempt ----
@@ -2119,9 +2100,7 @@ def cluster_ids(
                 cluster_index, members_meta, current_indices, ref_coords,
                 cluster_results, kicks, req_seq_coverage,
                 median_ref_length, gene,
-                cluster_coords=cluster_coords,
             )
-        speedbump_stash.clear()
 
     if output_csv:
         csv_data = []
