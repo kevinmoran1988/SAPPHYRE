@@ -607,9 +607,6 @@ def reporter(args):
             if rocky.get_pointer("rocks_orthoset_db"):
                 rocky.close_pointer("rocks_orthoset_db")
 
-            # Orthoset DB is created by makeref and only read from here on —
-            # open read_only so concurrent jobs against the same orthoset
-            # don't block.
             rocky.create_pointer(
                 "rocks_orthoset_db",
                 os.path.join(orthoset_path, "rocksdb"),
@@ -797,13 +794,6 @@ def outlier_args(par):
 
     # resolve-specific arguments
     resolve_args = par.add_argument_group("resolve-specific arguments")
-    resolve_args.add_argument(
-        "-alm",
-        "--align_method",
-        choices=["clustal", "mafft", "famsa"],
-        default="mafft",
-        help="Alignment method for resolve. {DEFAULT: mafft}",
-    )
     resolve_args.add_argument(
         "-ec",
         "--resolve-consensus",
@@ -2291,7 +2281,6 @@ def subcmd_toolset(subparser):
 
 
 def main():
-    # Check mafft exists
     """Run the top-level CLI entry point.
 
     Args:
@@ -2301,15 +2290,6 @@ def main():
     -------
         None: None.
     """
-    if not which("mafft"):
-        raise FileNotFoundError(
-            "MAFFT binary not found in PATH. Verify installation or permissions."
-        )
-    # Check clustalo exists
-    if not which("clustalo"):
-        raise FileNotFoundError(
-            "Clustalo binary not found in PATH. Verify installation or permissions."
-        )
     # Check diamond exists
     if not which("diamond"):
         raise FileNotFoundError(
@@ -2460,6 +2440,15 @@ def main():
     if not hasattr(args, "func"):
         parser.print_help()
         parser.exit()
+    _OPTIONAL_ALIGNERS = {"mafft": "mafft", "clustal": "clustalo"}
+    selected_aligner = getattr(args, "align_method", None)
+    aligner_binary = _OPTIONAL_ALIGNERS.get(selected_aligner)
+    if aligner_binary and not which(aligner_binary):
+        print(
+            f"WARNING: '{selected_aligner}' was selected as the alignment method, "
+            f"but the '{aligner_binary}' binary was not found in PATH. "
+            f"Install {aligner_binary} or select a different --align_method (e.g. famsa)."
+        )
     if getattr(args, "needs_orthoset", False) and not args.orthoset:
         parser.error("the following arguments are required: -os/--orthoset")
     if args.alt_splice:
