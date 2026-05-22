@@ -653,11 +653,10 @@ def do_folder(input_folder, args):
                 end = fields[4]
 
                 node_to_gff_data[name] = parent, int(start), int(end), strand
+                gff_data[name] = parent, int(start), int(end), strand
+                gff_result[parent].append((int(start), line.strip()))
 
                 if alternative_gene_finding_mode:
-                    gff_data[name] = parent, int(start), int(end), strand
-                    gff_result[parent].append((int(start), line.strip()))
-
                     if gene != current_gene:
                         current_gene = gene
                         current_group_index += 1
