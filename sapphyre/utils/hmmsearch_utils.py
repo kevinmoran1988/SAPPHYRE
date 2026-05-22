@@ -135,52 +135,12 @@ def get_results(hmm_output):
     return data.items()
 
 
-_CIGAR_RE = re.compile(r"(\d+)([MIDFBN])")
-
-
-def cigar_clean_slice(target_nt, cigar):
-    """Walk a BATH CIGAR and emit a codon-aligned NT slice.
-
-    The output, translated naively from position 0, yields the protein BATH
-    inferred (with X for frameshift-corrected codons):
-      M, I -> copy target NT verbatim (matched / inserted codons)
-      F    -> drop spurious target NT (1- or 2-nt frameshift insertion)
-      B, D -> pad with 'N' (1-2 nt frameshift deletion, or full-codon deletion)
-      N    -> skip target NT entirely (intron)
-    Trailing 1-2 nt are trimmed so the final length is a multiple of 3.
-
-    target_nt is the slice covering ali_from..ali_to in 5'-to-3' alignment
-    direction (already reverse-complemented for hits on the minus strand).
-    """
-    out = []
-    pos = 0
-    for count, op in _CIGAR_RE.findall(cigar):
-        count = int(count)
-        if op == "M" or op == "I":
-            out.append(target_nt[pos:pos + count])
-            pos += count
-        elif op == "F" or op == "N":
-            pos += count
-        elif op == "B" or op == "D":
-            out.append("N" * count)
-    result = "".join(out)
-    extra = len(result) % 3
-    if extra:
-        result = result[:-extra]
-    return result
-
-
 def get_bath_results(tbl_output):
     """Parse a BATH bathsearch --tblout file and group hits by target.
 
     v2 prepends a 'hit ID' column to v1's layout, shifting every field by +1.
     We autodetect by scanning the comment header for that label and applying
     the offset uniformly. ali_from > ali_to means reverse strand.
-
-    The CIGAR (when --cigar is set on bathsearch) replaces the trailing
-    'description' column, so it's always the last token on a data line.
-    Returned per-hit tuple is:
-      (ali_from, ali_to, score, hmm_start_0, hmm_end, evalue, cigar_or_None)
     """
     data = defaultdict(list)
 
@@ -244,16 +204,8 @@ def get_bath_results(tbl_output):
         evalue = float(fields[evalue_idx])
         score = float(fields[score_idx])
 
-        # When --cigar was passed to bathsearch the CIGAR replaces the
-        # trailing description column. Detect by sniffing the last token:
-        # CIGAR strings only contain digits and the opcode letters.
-        cigar = None
-        last = fields[-1]
-        if last and last != "-" and all(c.isdigit() or c in "MIDFBN" for c in last):
-            cigar = last
-
         data[target_name].append(
-            (ali_from, ali_to, score, hmm_start, hmm_end, evalue, cigar)
+            (ali_from, ali_to, score, hmm_start, hmm_end, evalue)
         )
 
     return data.items()

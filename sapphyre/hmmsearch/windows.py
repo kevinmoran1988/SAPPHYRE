@@ -104,14 +104,14 @@ def add_new_result(
 
     in_cluster_full = target_node in cluster_full
 
-    for ali_from, ali_to, score, hmm_start, hmm_end, evalue, cigar in results:
+    for ali_from, ali_to, score, hmm_start, hmm_end, evalue in results:
         if ali_from > ali_to:
             strand_sign = -1
             fwd_lo = ali_to - 1
             fwd_hi = ali_from
             if fwd_lo < 0 or fwd_hi > chomp_len or fwd_lo >= fwd_hi:
                 continue
-            target_nt = bio_revcomp(raw[fwd_lo:fwd_hi])
+            sequence = bio_revcomp(raw[fwd_lo:fwd_hi])
             qstart = chomp_len - ali_from
             qend = chomp_len - ali_to + 1
         else:
@@ -120,25 +120,23 @@ def add_new_result(
             qend = ali_to
             if qstart < 0 or qend > chomp_len or qstart >= qend:
                 continue
-            target_nt = raw[qstart:qend]
+            sequence = raw[qstart:qend]
 
-        if not target_nt:
-            continue
-
-        # With --cigar, walk BATH's CIGAR to drop F (spurious frameshift
-        # insertion nt) and pad B/D as N so the result is a clean
-        # codon-aligned ORF whose naive translation matches BATH's inferred
-        # protein. Without CIGAR fall back to a raw slice + trailing trim.
-        if cigar:
-            sequence = cigar_clean_slice(target_nt, cigar)
-        else:
-            sequence = target_nt
-            extra = len(sequence) % 3
-            if extra:
-                sequence = sequence[:-extra]
         if not sequence:
             continue
-        qend = qstart + len(sequence)
+
+        # BATH's frameshift-aware pipeline returns ali_from/ali_to spanning the
+        # entire NT alignment including 1- or 2-nt indels that shift the frame.
+        # Trim the dangling 1-2 nt here and shrink qend by the same amount so
+        # downstream code (which translates seq directly) sees a clean codon
+        # multiple. qend - qstart == len(sequence) before trimming in both
+        # orientations, so subtracting extra from qend keeps the invariant.
+        extra = len(sequence) % 3
+        if extra:
+            sequence = sequence[:-extra]
+            qend -= extra
+            if not sequence:
+                continue
 
         key = (target_node, strand_sign)
 
@@ -488,7 +486,6 @@ class Hmmsearch:
                         "--cpu",
                         "1",
                         "--fs",
-                        "--cigar",
                         "--tblout",
                         this_tbl_output,
                         "-o",
