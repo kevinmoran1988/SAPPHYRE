@@ -614,15 +614,17 @@ def do_folder(input_folder, args):
 
     gff_consecutive_genes = defaultdict(dict)
     expected_gff_path = path.join(orthoset_root, "coords", args.orthoset + "_coords.gff")
-    if alternative_gene_finding_mode:
-        for gff_candidate in [
-            path.join(orthoset_root, "outlier", "exonfinder", f"{args.orthoset}_exonfinder_coords.gff"),
-            path.join(orthoset_root, "outlier", "resolve", f"{args.orthoset}_resolve_coords.gff"),
-            path.join(orthoset_root, "outlier", "excise", f"{args.orthoset}_splice_coords.gff"),
-        ]:
-            if path.exists(gff_candidate):
-                expected_gff_path = gff_candidate
-                break
+    column_cull_gff = path.join(orthoset_root, "coords", args.orthoset + "_column_cull_coords.gff")
+    if path.exists(column_cull_gff):
+        expected_gff_path = column_cull_gff
+    for gff_candidate in [
+        path.join(orthoset_root, "outlier", "exonfinder", f"{args.orthoset}_exonfinder_coords.gff"),
+        path.join(orthoset_root, "outlier", "resolve", f"{args.orthoset}_resolve_coords.gff"),
+        path.join(orthoset_root, "outlier", "excise", f"{args.orthoset}_splice_coords.gff"),
+    ]:
+        if path.exists(gff_candidate):
+            expected_gff_path = gff_candidate
+            break
 
     gff_data = {}
     gff_parents = {}
@@ -662,50 +664,48 @@ def do_folder(input_folder, args):
                         current_group_index += 1
                     gff_consecutive_genes[gene][name] = current_group_index
 
-    # Load resolve cluster assignments
+    # Load resolve cluster assignments (also exists in normal genome mode: exonfinder always runs).
     resolve_clusters = defaultdict(list)
-    if alternative_gene_finding_mode:
-        resolve_csv_path = path.join(orthoset_root, "outlier", "exonfinder", "exonfinder_clusters.csv")
-        if not path.exists(resolve_csv_path):
-            resolve_csv_path = path.join(orthoset_root, "outlier", "resolve", "resolve_clusters.csv")
-        if not path.exists(resolve_csv_path):
-            resolve_csv_path = path.join(orthoset_root, "outlier", "excise", "resolve_clusters.csv")
-        if path.exists(resolve_csv_path):
-            with open(resolve_csv_path) as csv_fp:
-                reader = csv_reader(csv_fp)
-                next(reader)
-                for row in reader:
-                    node_set = [n.strip() for n in row[6].split("; ") if n.strip()]
-                    pseudo_tag = row[7].strip() if len(row) > 7 else ""
-                    raw_line = ",".join(row)
-                    resolve_clusters[row[0]].append(
-                        (row[1], float(row[3]), node_set, pseudo_tag, raw_line)
-                    )
+    resolve_csv_path = path.join(orthoset_root, "outlier", "exonfinder", "exonfinder_clusters.csv")
+    if not path.exists(resolve_csv_path):
+        resolve_csv_path = path.join(orthoset_root, "outlier", "resolve", "resolve_clusters.csv")
+    if not path.exists(resolve_csv_path):
+        resolve_csv_path = path.join(orthoset_root, "outlier", "excise", "resolve_clusters.csv")
+    if path.exists(resolve_csv_path):
+        with open(resolve_csv_path) as csv_fp:
+            reader = csv_reader(csv_fp)
+            next(reader)
+            for row in reader:
+                node_set = [n.strip() for n in row[6].split("; ") if n.strip()]
+                pseudo_tag = row[7].strip() if len(row) > 7 else ""
+                raw_line = ",".join(row)
+                resolve_clusters[row[0]].append(
+                    (row[1], float(row[3]), node_set, pseudo_tag, raw_line)
+                )
 
-    # Load disablement flags from pseudogene_results.csv
+    # Load disablement flags from pseudogene_results.csv (produced by exonfinder in any genome run).
     cluster_disablement_flags = {}
-    if alternative_gene_finding_mode:
-        pseudogene_csv_candidates = [
-            path.join(orthoset_root, "outlier", "exonfinder", "pseudogene_results.csv"),
-            path.join(orthoset_root, "outlier", "resolve", "pseudogene_results.csv"),
-            path.join(orthoset_root, "outlier", "excise", "pseudogene_results.csv"),
-        ]
-        for pseudo_csv_path in pseudogene_csv_candidates:
-            if path.exists(pseudo_csv_path):
-                with open(pseudo_csv_path) as pseudo_fp:
-                    pseudo_reader = csv_reader(pseudo_fp)
-                    pseudo_header = next(pseudo_reader)
-                    try:
-                        flags_col = pseudo_header.index("disablement_flags")
-                        id_col = pseudo_header.index("cluster_id")
-                    except ValueError:
-                        break
-                    for pseudo_row in pseudo_reader:
-                        if len(pseudo_row) > max(flags_col, id_col):
-                            flags = pseudo_row[flags_col].strip()
-                            if flags and flags.lower() != "none":
-                                cluster_disablement_flags[pseudo_row[id_col].strip()] = flags
-                break
+    pseudogene_csv_candidates = [
+        path.join(orthoset_root, "outlier", "exonfinder", "pseudogene_results.csv"),
+        path.join(orthoset_root, "outlier", "resolve", "pseudogene_results.csv"),
+        path.join(orthoset_root, "outlier", "excise", "pseudogene_results.csv"),
+    ]
+    for pseudo_csv_path in pseudogene_csv_candidates:
+        if path.exists(pseudo_csv_path):
+            with open(pseudo_csv_path) as pseudo_fp:
+                pseudo_reader = csv_reader(pseudo_fp)
+                pseudo_header = next(pseudo_reader)
+                try:
+                    flags_col = pseudo_header.index("disablement_flags")
+                    id_col = pseudo_header.index("cluster_id")
+                except ValueError:
+                    break
+                for pseudo_row in pseudo_reader:
+                    if len(pseudo_row) > max(flags_col, id_col):
+                        flags = pseudo_row[flags_col].strip()
+                        if flags and flags.lower() != "none":
+                            cluster_disablement_flags[pseudo_row[id_col].strip()] = flags
+            break
 
     consensus_merge = ConsensusMerge(
         aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
@@ -752,6 +752,13 @@ def do_folder(input_folder, args):
         if args.debug and log:
             log_output.extend(log)
 
+    # In normal mode, do_gene doesn't iterate resolve_clusters, so the cluster CSV is empty.
+    # Synthesize it from the loaded resolve_clusters so gene/pseudogene features still get emitted.
+    if not this_cluster_csv and resolve_clusters:
+        for gene_entries in resolve_clusters.values():
+            for _idx, _cov, _nodes, _pseudo, raw_line in gene_entries:
+                this_cluster_csv.append(raw_line)
+
     csv_log_output = path.join(orthoset_root, "merge", f"{args.orthoset}_cluster_iter{iter_num}.csv")
     all_clustered_nodes = set()
     if this_cluster_csv:
@@ -762,13 +769,12 @@ def do_folder(input_folder, args):
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
-                if alternative_gene_finding_mode:
-                    try:
-                        cov = float(as_fields[3])
-                    except (ValueError, TypeError, IndexError):
-                        cov = 0.0
-                    if cov < args.cluster_min_coverage:
-                        continue
+                try:
+                    cov = float(as_fields[3])
+                except (ValueError, TypeError, IndexError):
+                    cov = 0.0
+                if cov < args.cluster_min_coverage:
+                    continue
 
                 nodes = [n.strip() for n in as_fields[6].split("; ") if n.strip()]
                 gene = as_fields[0].split(".")[0]
@@ -812,7 +818,7 @@ def do_folder(input_folder, args):
                 csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type}\n")
 
     # Emit unclustered nodes as pseudogenic_exon fragments
-    if alternative_gene_finding_mode and gff_data:
+    if gff_data and resolve_clusters:
         unclustered_nodes = set(gff_data.keys()) - all_clustered_nodes
         for node_name in unclustered_nodes:
             gff_parent, gff_start, gff_end, gff_frame = gff_data[node_name]
