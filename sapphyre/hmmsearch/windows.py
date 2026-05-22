@@ -142,8 +142,6 @@ def add_new_result(
 
         if in_cluster_full:
             # Locus-expansion node: attribute via the locus's best query.
-            if key in parents_done:
-                continue
             strands_present = cluster_full[target_node]
             wanted = "+" if strand_sign > 0 else "-"
             if strands_present and wanted not in strands_present:
@@ -161,16 +159,21 @@ def add_new_result(
         else:
             parent_hit = parents.get(key)
             if parent_hit is None:
-                # Not a locus-expansion node, not a diamond parent for this
-                # strand; drop (mirrors original "no parents/children" branch).
-                continue
-            if key in parents_done:
-                continue
-            attributed_node = parent_hit.node
-            out_gene = parent_hit.gene
-            out_query = parent_hit.query
-            where_from = None
-            log_this = False
+                # Strand BATH reported wasn't in diamond's parent set for this
+                # node. Fall back to attributing under the searched gene with
+                # the node as its own query so we don't silently drop the hit
+                # (mirrors the old children/shifted-frame rescue path).
+                attributed_node = target_node
+                out_gene = gene
+                out_query = str(target_node)
+                where_from = "BATH cross-strand"
+                log_this = True
+            else:
+                attributed_node = parent_hit.node
+                out_gene = parent_hit.gene
+                out_query = parent_hit.query
+                where_from = None
+                log_this = False
 
         if map_full_sequence:
             full_seq = raw if strand_sign > 0 else bio_revcomp(raw)

@@ -130,8 +130,6 @@ def add_new_result(
         parent_key = (target_node, strand_sign)
         parent_hit = parents.get(parent_key)
         if parent_hit is not None:
-            if parent_key in parents_done:
-                continue
             frame = parent_hit.frame
             out_gene = parent_hit.gene
             out_query = parent_hit.query

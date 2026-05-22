@@ -138,34 +138,9 @@ def get_results(hmm_output):
 def get_bath_results(tbl_output):
     """Parse a BATH bathsearch --tblout file and group hits by target.
 
-    Empirical column layout for bathsearch v1.0.4 --tblout (no --cigar):
-      [0]  target_name          (node id in our pipeline)
-      [1]  target_accession     ('-' when none)
-      [2]  query_name           (HMM name, e.g. 'clan2.aln')
-      [3]  query_accession      ('-' when none)
-      [4]  hmm_len
-      [5]  hmm_from
-      [6]  hmm_to
-      [7]  seq_len
-      [8]  ali_from             (NT, 1-based; > ali_to means reverse strand)
-      [9]  ali_to
-      [10] env_from
-      [11] env_to
-      [12] E-value
-      [13] score
-      [14] bias
-      [15] shifts               (only with frameshift pipeline)
-      [16] stops
-      [17] pipe                 ('fs' or 'std')
-      [18] description          ('-' when none)
-
-    The leading 'hit ID' column mentioned in the BATH tutorial is not actually
-    present in the emitted file; do not introduce an off-by-one by trusting the
-    docs alone.
-
-    Returns an iterable of (target_name, [hit_tuple, ...]) where each hit_tuple
-    is (ali_from, ali_to, score, hmm_start_0, hmm_end, evalue) with hmm_start_0
-    converted to 0-based.
+    v2 prepends a 'hit ID' column to v1's layout, shifting every field by +1.
+    We autodetect by scanning the comment header for that label and applying
+    the offset uniformly. ali_from > ali_to means reverse strand.
     """
     data = defaultdict(list)
 
@@ -191,20 +166,43 @@ def get_bath_results(tbl_output):
         with igzip.open(tbl_output + ".gz", "wt") as f:
             f.writelines(file_content)
 
+    # Detect v2 layout: the header line lists 'hit ID' as the first column.
+    # When detected, every column we care about is shifted by +1 relative to
+    # the v1.0.4 layout.
+    layout_offset = 0
+    for line in file_content:
+        if line.startswith("#"):
+            # Header lines vary in spacing; just look for the hit-ID label.
+            if "hit ID" in line or "hit id" in line.lower():
+                layout_offset = 1
+                break
+            # Stop scanning once we hit the dashed separator (`#---...`).
+            if line.startswith("#---"):
+                break
+
+    target_idx = 0 + layout_offset
+    hmm_from_idx = 5 + layout_offset
+    hmm_to_idx = 6 + layout_offset
+    ali_from_idx = 8 + layout_offset
+    ali_to_idx = 9 + layout_offset
+    evalue_idx = 12 + layout_offset
+    score_idx = 13 + layout_offset
+    min_fields = score_idx + 1
+
     for line in file_content:
         if line.startswith("#"):
             continue
         fields = line.split()
-        if len(fields) < 14:
+        if len(fields) < min_fields:
             continue
 
-        target_name = fields[0]
-        hmm_start = int(fields[5]) - 1
-        hmm_end = int(fields[6])
-        ali_from = int(fields[8])
-        ali_to = int(fields[9])
-        evalue = float(fields[12])
-        score = float(fields[13])
+        target_name = fields[target_idx]
+        hmm_start = int(fields[hmm_from_idx]) - 1
+        hmm_end = int(fields[hmm_to_idx])
+        ali_from = int(fields[ali_from_idx])
+        ali_to = int(fields[ali_to_idx])
+        evalue = float(fields[evalue_idx])
+        score = float(fields[score_idx])
 
         data[target_name].append(
             (ali_from, ali_to, score, hmm_start, hmm_end, evalue)
