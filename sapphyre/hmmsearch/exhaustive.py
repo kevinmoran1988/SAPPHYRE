@@ -255,14 +255,21 @@ class Hmmsearch:
         if queries is None:
             with NamedTemporaryFile(dir=get_temp_dir(), suffix=".bhmm", delete=False) as bhmm_temp_file:
                 bhmm_path = bhmm_temp_file.name
+            with NamedTemporaryFile(dir=get_temp_dir(), suffix=".hmm", delete=False) as hmm_temp_file:
+                hmm_path = hmm_temp_file.name
             try:
-                bbuild = ["bathbuild"]
-                if self.codon_table and self.codon_table != 1:
-                    bbuild += ["--ct", str(self.codon_table)]
-                bbuild += [bhmm_path, aln_file]
+                # bathbuild v2.0.0-rc1 has a parser regression on aligned-FASTA
+                # input: it misreads a single MSA as a multi-MSA stream and
+                # aborts with "I need name annotation on each alignment;
+                # failed on #2", even with --informat afa and -n set. Workaround:
+                # build with HMMER3's hmmbuild (stable parser, produces a
+                # standard HMMER3 .hmm) and then bathconvert that to BATH's
+                # .bhmm format. The codon table is applied at the convert
+                # step since the .hmm itself is plain protein.
+                hbuild = ["hmmbuild", "--amino", "-n", gene, hmm_path, aln_file]
                 try:
                     subprocess.run(
-                        bbuild,
+                        hbuild,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.PIPE,
                         check=True,
@@ -270,8 +277,27 @@ class Hmmsearch:
                 except subprocess.CalledProcessError as e:
                     stderr_txt = (e.stderr or b"").decode(errors="replace").strip()
                     raise RuntimeError(
-                        f"bathbuild failed with code {e.returncode} for {gene}\n"
-                        f"command: {' '.join(bbuild)}\n"
+                        f"hmmbuild failed with code {e.returncode} for {gene}\n"
+                        f"command: {' '.join(hbuild)}\n"
+                        f"stderr:\n{stderr_txt}"
+                    ) from e
+
+                bconvert = ["bathconvert"]
+                if self.codon_table and self.codon_table != 1:
+                    bconvert += ["--ct", str(self.codon_table)]
+                bconvert += [bhmm_path, hmm_path]
+                try:
+                    subprocess.run(
+                        bconvert,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        check=True,
+                    )
+                except subprocess.CalledProcessError as e:
+                    stderr_txt = (e.stderr or b"").decode(errors="replace").strip()
+                    raise RuntimeError(
+                        f"bathconvert failed with code {e.returncode} for {gene}\n"
+                        f"command: {' '.join(bconvert)}\n"
                         f"stderr:\n{stderr_txt}"
                     ) from e
 
@@ -282,7 +308,7 @@ class Hmmsearch:
                     "bathsearch",
                     "--cpu",
                     "1",
-                    "--fsonly",
+                    "--fs",
                     "--tblout",
                     this_tbl_output,
                     "-o",
@@ -307,6 +333,8 @@ class Hmmsearch:
             finally:
                 if path.exists(bhmm_path):
                     remove(bhmm_path)
+                if path.exists(hmm_path):
+                    remove(hmm_path)
 
         if self.debug > 2:
             return "", [], [], [], set()

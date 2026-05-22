@@ -431,14 +431,19 @@ class Hmmsearch:
                     dir=self.temp_dir, suffix=".bhmm", delete=False
                 ) as bhmm_temp_file:
                     bhmm_path = bhmm_temp_file.name
+                with NamedTemporaryFile(
+                    dir=self.temp_dir, suffix=".hmm", delete=False
+                ) as hmm_temp_file:
+                    hmm_path = hmm_temp_file.name
                 try:
-                    bbuild = ["bathbuild"]
-                    if self.table and self.table != 1:
-                        bbuild += ["--ct", str(self.table)]
-                    bbuild += [bhmm_path, aln_file]
+                    # bathbuild v2.0.0-rc1 has a parser regression on
+                    # aligned-FASTA input (misreads single MSA as multi-MSA).
+                    # Workaround: build with HMMER3's hmmbuild then bathconvert
+                    # to BATH's .bhmm format. Codon table is applied at convert.
+                    hbuild = ["hmmbuild", "--amino", "-n", gene, hmm_path, aln_file]
                     try:
                         subprocess.run(
-                            bbuild,
+                            hbuild,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE,
                             check=True,
@@ -446,8 +451,27 @@ class Hmmsearch:
                     except subprocess.CalledProcessError as e:
                         stderr_txt = (e.stderr or b"").decode(errors="replace").strip()
                         raise RuntimeError(
-                            f"bathbuild failed with code {e.returncode} for {gene}\n"
-                            f"command: {' '.join(bbuild)}\n"
+                            f"hmmbuild failed with code {e.returncode} for {gene}\n"
+                            f"command: {' '.join(hbuild)}\n"
+                            f"stderr:\n{stderr_txt}"
+                        ) from e
+
+                    bconvert = ["bathconvert"]
+                    if self.table and self.table != 1:
+                        bconvert += ["--ct", str(self.table)]
+                    bconvert += [bhmm_path, hmm_path]
+                    try:
+                        subprocess.run(
+                            bconvert,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE,
+                            check=True,
+                        )
+                    except subprocess.CalledProcessError as e:
+                        stderr_txt = (e.stderr or b"").decode(errors="replace").strip()
+                        raise RuntimeError(
+                            f"bathconvert failed with code {e.returncode} for {gene}\n"
+                            f"command: {' '.join(bconvert)}\n"
                             f"stderr:\n{stderr_txt}"
                         ) from e
 
@@ -458,6 +482,7 @@ class Hmmsearch:
                         "bathsearch",
                         "--cpu",
                         "1",
+                        "--fs",
                         "--tblout",
                         this_tbl_output,
                         "-o",
@@ -482,6 +507,8 @@ class Hmmsearch:
                 finally:
                     if path.exists(bhmm_path):
                         remove(bhmm_path)
+                    if path.exists(hmm_path):
+                        remove(hmm_path)
             finally:
                 if not keep_input and path.exists(nt_in_path):
                     remove(nt_in_path)
