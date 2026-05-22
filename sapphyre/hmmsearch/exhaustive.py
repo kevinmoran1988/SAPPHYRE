@@ -1,4 +1,11 @@
-"""Genomic hmmsearch in exhaustive mode (full search space)."""
+"""Genomic translated HMM search in exhaustive mode (full search space).
+
+Runs BATH (bathsearch) with frameshift-aware translated alignment against the
+raw nucleotide sequence of every node. BATH replaces the prior hmmbuild +
+hmmsearch pipeline because hmmsearch on per-frame translations cannot bridge a
+real exon that crosses a frame change or a single-base indel, whereas BATH's
+translated HMM search models frameshifts directly.
+"""
 
 from bisect import bisect_left
 from time import time
@@ -6,11 +13,11 @@ import math
 import subprocess
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
-from os import makedirs, path, remove, system
+from os import devnull, makedirs, path, remove, system
 from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
 from msgspec import Struct, json
-from sapphyre_tools import bio_revcomp, translate
+from sapphyre_tools import bio_revcomp
 from ..utils.core import printv, get_temp_dir
 from ..utils.common import (
     get_node_to_seq,
@@ -19,73 +26,24 @@ from ..utils.common import (
     run_root,
     sequences_db_path,
     top_dir,
-    trim_to_codon,
 )
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
 
 
-def _build_all_nodes_aa(out_path, seq_source, table=1):
-    """Write 6-frame translated AA FASTA for every node, in-process via sapphyre_tools.translate."""
+def _build_all_nodes_nt(out_path, seq_source):
+    """Write a single NT FASTA with one record per node, named by node id.
+
+    BATH performs its own 6-frame translation internally, so we no longer
+    enumerate frames here. The sequence name is the bare node id; downstream
+    we recover the node by parsing that name.
+    """
     with open(out_path, "wb") as out_fp:
         for node, seq in seq_source.items():
             if isinstance(seq, bytes):
                 seq = seq.decode()
-            for frame in (1, 2, 3):
-                trimmed = trim_to_codon(seq[frame - 1:])
-                if not trimmed:
-                    continue
-                out_fp.write(f">{node}|{frame}\n{translate(trimmed, table)}\n".encode())
-            rc = bio_revcomp(seq)
-            for frame in (1, 2, 3):
-                trimmed = trim_to_codon(rc[frame - 1:])
-                if not trimmed:
-                    continue
-                out_fp.write(f">{node}|-{frame}\n{translate(trimmed, table)}\n".encode())
-
-
-def _full_frame_seq(raw, frame):
-    """Return the full frame-shifted, codon-padded sequence as a decoded str.
-
-    Used only on the map_full_sequence path, where the entire query sequence is
-    emitted verbatim.
-    """
-    s = raw.decode() if isinstance(raw, bytes) else raw
-    if frame < 0:
-        s = bio_revcomp(s)
-    shift = abs(frame) - 1 if frame < 0 else frame - 1
-    if shift:
-        s = s[shift:]
-    if len(s) % 3 != 0:
-        s += "N" * (3 - len(s) % 3)
-    return s
-
-
-def _slice_seq(raw, frame, start_nt, end_nt):
-    """Return the frame-shifted NT slice as a decoded str.
-
-    Slices the raw bytes directly so that only the slice is decoded (and only
-    the slice is reverse-complemented for negative frames). Avoids the per-query
-    cost of materialising the full contig that the previous _get_nt_sequence
-    incurred.
-    """
-    if isinstance(raw, str):
-        raw = raw.encode()
-    if frame > 0:
-        shift = frame - 1
-        return raw[shift + start_nt : shift + end_nt].decode()
-    L = len(raw)
-    shift = abs(frame) - 1
-    a = L - shift - end_nt
-    b = L - shift - start_nt
-    if a < 0:
-        a = 0
-    if b > L:
-        b = L
-    if a >= b:
-        return ""
-    return bio_revcomp(raw[a:b].decode())
+            out_fp.write(f">{node}\n{seq}\n".encode())
 
 
 class Cluster(Struct):
@@ -99,7 +57,7 @@ class Cluster(Struct):
 def add_new_result(
     map_full_sequence,
     gene,
-    query,
+    target_name,
     results,
     source_seqs,
     parents,
@@ -110,69 +68,98 @@ def add_new_result(
     hmm_log_template,
     debug,
 ):
-    """Convert HMM results into HmmHit records and append them to output.
+    """Convert BATH bathsearch results into HmmHit records.
 
-    If the query matches a known diamond parent hit, the hit's original
-    gene/query attribution is preserved. Otherwise the exhaustive fallback
-    assigns the HMM gene name as the query key. uid is left None here and
-    assigned in bulk by the caller once all hits are collected.
+    BATH abstracts the codon frame internally (it can bridge frameshifts within
+    one alignment), so hits are attributed by strand only. The frame field on
+    HmmHit is collapsed to +1/-1; parent attribution from diamond is matched on
+    (node, sign(frame)) instead of the exact signed frame the prior hmmsearch
+    pipeline produced.
+
+    BATH ali_from/ali_to are 1-based forward-strand coordinates; ali_from
+    greater than ali_to indicates a reverse-strand hit.
     """
-    node_str, frame_str = query.split("|")
-    id = int(node_str)
-
-    if query in parents:
-        hit = parents[query]
-        if (hit.node, hit.frame) in parents_done:
-            return
-        frame = hit.frame
-        target_node = hit.node
-        out_gene = hit.gene
-        out_query = hit.query
-    else:
-        # Exhaustive fallback: query not in parents, but hmmsearch returned it.
-        try:
-            frame = int(frame_str)
-        except (ValueError, TypeError):
-            return
-        target_node = id
-        out_gene = gene
-        out_query = gene
+    try:
+        target_node = int(target_name)
+    except ValueError:
+        return
 
     raw = source_seqs.get(target_node)
     if raw is None:
         return
+    if isinstance(raw, bytes):
+        raw = raw.decode()
+    chomp_len = len(raw)
 
-    full_seq = _full_frame_seq(raw, frame) if map_full_sequence else None
-
-    for result in results:
-        start, end, score, hmm_start, hmm_end, evalue = result
-        start *= 3
-        end *= 3
-
-        if map_full_sequence:
-            sequence = full_seq
-            start = 0
+    for ali_from, ali_to, score, hmm_start, hmm_end, evalue in results:
+        if ali_from > ali_to:
+            strand_sign = -1
+            fwd_lo = ali_to - 1
+            fwd_hi = ali_from
+            if fwd_lo < 0 or fwd_hi > chomp_len or fwd_lo >= fwd_hi:
+                continue
+            sequence = bio_revcomp(raw[fwd_lo:fwd_hi])
+            qstart = chomp_len - ali_from
+            qend = chomp_len - ali_to + 1
         else:
-            sequence = _slice_seq(raw, frame, start, end)
+            strand_sign = 1
+            qstart = ali_from - 1
+            qend = ali_to
+            if qstart < 0 or qend > chomp_len or qstart >= qend:
+                continue
+            sequence = raw[qstart:qend]
+
+        if not sequence:
+            continue
+
+        # BATH's frameshift-aware pipeline returns ali_from/ali_to spanning the
+        # entire NT alignment including 1- or 2-nt indels that shift the frame.
+        # That means (ali_to - ali_from + 1) is intentionally not always a
+        # multiple of 3. Downstream code translates `seq` directly and assumes
+        # clean codons, so trim the dangling 1-2 nt here and shrink qend by the
+        # same amount in both strand orientations (verified: qend - qstart ==
+        # len(sequence) before trimming, so subtracting extra from qend keeps
+        # the invariant in either direction).
+        extra = len(sequence) % 3
+        if extra:
+            sequence = sequence[:-extra]
+            qend -= extra
             if not sequence:
                 continue
 
-        new_qstart = start
-        if frame < 0:
-            new_qstart -= 3 - abs(frame)
+        parent_key = (target_node, strand_sign)
+        parent_hit = parents.get(parent_key)
+        if parent_hit is not None:
+            if parent_key in parents_done:
+                continue
+            frame = parent_hit.frame
+            out_gene = parent_hit.gene
+            out_query = parent_hit.query
+            attributed_node = parent_hit.node
         else:
-            new_qstart += frame
+            frame = strand_sign
+            out_gene = gene
+            out_query = gene
+            attributed_node = target_node
 
-        passed_ids.add(target_node)
-        parents_done.add((target_node, frame))
+        if map_full_sequence:
+            full_seq = raw if strand_sign > 0 else bio_revcomp(raw)
+            if len(full_seq) % 3 != 0:
+                full_seq += "N" * (3 - len(full_seq) % 3)
+            sequence = full_seq
+            qstart = 0
+            qend = len(full_seq)
+
+        passed_ids.add(attributed_node)
+        parents_done.add((attributed_node, strand_sign))
 
         new_hit = HmmHit(
-            node=target_node,
+            node=attributed_node,
             score=score,
             frame=frame,
             evalue=evalue,
-            qstart=new_qstart,
-            qend=new_qstart + len(sequence),
+            qstart=qstart,
+            qend=qend,
             hmm_start=hmm_start,
             hmm_end=hmm_end,
             gene=out_gene,
@@ -196,7 +183,8 @@ class Hmmsearch:
         evalue_threshold,
         cluster_max_distance,
         force,
-        translated_fasta_path=None,
+        nt_fasta_path=None,
+        codon_table=1,
     ):
         self.source_seqs = source_seqs
         self.map_full_sequence = map_full_sequence
@@ -210,7 +198,8 @@ class Hmmsearch:
         self.force = force
         self.job_queue = None
         self.results_queue = None
-        self.translated_fasta_path = translated_fasta_path
+        self.nt_fasta_path = nt_fasta_path
+        self.codon_table = codon_table
 
     def search_jobs(self, index):
         """Worker loop for multiprocessing to consume jobs and emit results."""
@@ -226,22 +215,25 @@ class Hmmsearch:
         return index, (end - start)
 
     def search(self, gene, raw_hits):
-        """Run hmmsearch for one gene against ALL translated nodes.
+        """Run bathsearch for one gene against ALL nodes (raw NT).
 
-        The pre-built all-nodes AA FASTA is passed directly to hmmsearch,
-        so every node in the database is searched exhaustively.
+        The pre-built all-nodes NT FASTA is passed directly to bathsearch with
+        --fs, so frameshifts within an alignment are modelled instead of being
+        broken across hmmsearch's per-frame translations.
         """
         diamond_hits = json.decode(raw_hits, type=list[Hit])
         printv(f"Processing: {gene}", self.verbose, 2)
-        this_hmm_output = path.join(self.hmm_output_folder, f"{gene}.hmmout")
+        this_tbl_output = path.join(self.hmm_output_folder, f"{gene}.bathtbl")
 
         # Register diamond hits as parents so their gene/query attribution
-        # is preserved when hmmsearch rediscovers them.
+        # is preserved when BATH rediscovers them. BATH abstracts the codon
+        # frame, so we collapse to (node, sign(frame)).
         parents = {}
-        query_template = "{}|{}"
         for hit in diamond_hits:
-            query = query_template.format(hit.node, hit.frame)
-            parents[query] = hit
+            sign = 1 if hit.frame > 0 else -1
+            key = (hit.node, sign)
+            if key not in parents:
+                parents[key] = hit
 
         aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa")
         if not path.exists(aln_file):
@@ -252,70 +244,81 @@ class Hmmsearch:
         hmm_log = []
         hmm_log_template = "{},{},{},{}"
         queries = None
-        # Reuse prior hmmsearch results when possible.
+        # Reuse prior bathsearch results when possible.
         if (
             self.debug <= 2
             and not self.overwrite
-            and (path.exists(this_hmm_output + ".gz") or path.exists(this_hmm_output))
+            and (path.exists(this_tbl_output + ".gz") or path.exists(this_tbl_output))
         ):
-            queries = get_results(this_hmm_output)
+            queries = get_bath_results(this_tbl_output)
 
-        aligned_input_path = None
         if queries is None:
-            aligned_input_path = self.translated_fasta_path
-
-            with NamedTemporaryFile(dir=get_temp_dir()) as hmm_temp_file:
-                hmmb = ["hmmbuild", hmm_temp_file.name, aln_file]
+            with NamedTemporaryFile(dir=get_temp_dir(), suffix=".bhmm", delete=False) as bhmm_temp_file:
+                bhmm_path = bhmm_temp_file.name
+            try:
+                bbuild = ["bathbuild"]
+                if self.codon_table and self.codon_table != 1:
+                    bbuild += ["--ct", str(self.codon_table)]
+                bbuild += [bhmm_path, aln_file]
                 try:
                     subprocess.run(
-                        hmmb,
+                        bbuild,
                         stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
                         check=True,
                     )
                 except subprocess.CalledProcessError as e:
+                    stderr_txt = (e.stderr or b"").decode(errors="replace").strip()
                     raise RuntimeError(
-                        f"hmmbuild failed with code {e.returncode} for {gene}"
+                        f"bathbuild failed with code {e.returncode} for {gene}\n"
+                        f"command: {' '.join(bbuild)}\n"
+                        f"stderr:\n{stderr_txt}"
                     ) from e
 
+                main_out = devnull
                 if self.debug > 2:
-                    this_hmm_in = path.join(self.hmm_output_folder, f"{gene}_input.fa")
-                    if aligned_input_path:
-                        this_hmm_in = aligned_input_path
-                    system(
-                        f"hmmsearch -o {this_hmm_output} --nobias --domT 20.0 {hmm_temp_file.name} {this_hmm_in} > /dev/null",
+                    main_out = path.join(self.hmm_output_folder, f"{gene}.bathout")
+                bsearch = [
+                    "bathsearch",
+                    "--cpu",
+                    "1",
+                    "--fsonly",
+                    "--tblout",
+                    this_tbl_output,
+                    "-o",
+                    main_out,
+                    bhmm_path,
+                    self.nt_fasta_path,
+                ]
+                try:
+                    subprocess.run(
+                        bsearch,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        check=True,
                     )
-                else:
-                    hmms = [
-                        "hmmsearch",
-                        "--cpu",
-                        "1",
-                        "--nobias",
-                        "--domtblout",
-                        this_hmm_output,
-                        "--domT",
-                        "10.0",
-                        hmm_temp_file.name,
-                        aligned_input_path,
-                    ]
-                    try:
-                        subprocess.run(hmms, stdout=subprocess.DEVNULL, check=True)
-                    except subprocess.CalledProcessError as e:
-                        raise RuntimeError(
-                            f"hmmsearch failed with code {e.returncode} for {gene}"
-                        ) from e
+                except subprocess.CalledProcessError as e:
+                    stderr_txt = (e.stderr or b"").decode(errors="replace").strip()
+                    raise RuntimeError(
+                        f"bathsearch failed with code {e.returncode} for {gene}\n"
+                        f"command: {' '.join(bsearch)}\n"
+                        f"stderr:\n{stderr_txt}"
+                    ) from e
+            finally:
+                if path.exists(bhmm_path):
+                    remove(bhmm_path)
 
         if self.debug > 2:
             return "", [], [], [], set()
 
         if queries is None:
-            queries = get_results(this_hmm_output)
+            queries = get_bath_results(this_tbl_output)
 
-        for query, results in (queries or []):
+        for target_name, results in (queries or []):
             add_new_result(
                 self.map_full_sequence,
                 gene,
-                query,
+                target_name,
                 results,
                 self.source_seqs,
                 parents,
@@ -334,7 +337,8 @@ class Hmmsearch:
         diamond_kicks = []
         rescued_indices = []
         for hit in diamond_hits:
-            if (hit.node, hit.frame) not in parents_done:
+            hit_sign = 1 if hit.frame > 0 else -1
+            if (hit.node, hit_sign) not in parents_done:
                 # Rescue diamond hits when nearby HMM hits suggest a valid region.
                 if self.force or (
                     hit.evalue > 0
@@ -384,7 +388,7 @@ class Hmmsearch:
                         )
                         output.append(new_hit)
                         rescued_indices.append(len(output) - 1)
-                        parents_done.add((hit.node, hit.frame))
+                        parents_done.add((hit.node, hit_sign))
                         if self.debug:
                             hmm_log.append(
                                 hmm_log_template.format(
@@ -466,16 +470,16 @@ def main(args):
     if aln_ref_location is None:
         printv("ERROR: Could not find alignment reference", args.verbose, 0)
         return False
-    aa_tmp = NamedTemporaryFile(
+    nt_tmp = NamedTemporaryFile(
         dir=get_temp_dir(),
-        prefix="hmmsearch_all_nodes_",
-        suffix=".aa.fa",
+        prefix="bathsearch_all_nodes_",
+        suffix=".nt.fa",
         delete=False,
     )
-    aa_tmp_path = aa_tmp.name
-    aa_tmp.close()
+    nt_tmp_path = nt_tmp.name
+    nt_tmp.close()
     try:
-        _build_all_nodes_aa(aa_tmp_path, seq_source, args.table)
+        _build_all_nodes_nt(nt_tmp_path, seq_source)
 
         hmmsearch_wrapper = Hmmsearch(
             seq_source,
@@ -488,10 +492,11 @@ def main(args):
             args.evalue_threshold,
             args.cluster_max_distance,
             args.force_rescue,
-            translated_fasta_path=aa_tmp_path,
+            nt_fasta_path=nt_tmp_path,
+            codon_table=args.table,
         )
 
-        printv("Running hmmsearch", args.verbose, 1)
+        printv("Running bathsearch", args.verbose, 1)
         all_hits = []
         if args.processes <= 1:
             for gene, transcripts in transcripts_mapped_to:
@@ -500,8 +505,8 @@ def main(args):
             with ThreadPool(args.processes) as p:
                 all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to)
     finally:
-        if path.exists(aa_tmp_path):
-            remove(aa_tmp_path)
+        if path.exists(nt_tmp_path):
+            remove(nt_tmp_path)
     klog = ["Gene,Node,Frame,Info"]
     kick_log = ["Gene,Node,Frame,Info"]
     gene_based_results = {gene: [] for gene in diamond_genes}

@@ -135,6 +135,84 @@ def get_results(hmm_output):
     return data.items()
 
 
+def get_bath_results(tbl_output):
+    """Parse a BATH bathsearch --tblout file and group hits by target.
+
+    Empirical column layout for bathsearch v1.0.4 --tblout (no --cigar):
+      [0]  target_name          (node id in our pipeline)
+      [1]  target_accession     ('-' when none)
+      [2]  query_name           (HMM name, e.g. 'clan2.aln')
+      [3]  query_accession      ('-' when none)
+      [4]  hmm_len
+      [5]  hmm_from
+      [6]  hmm_to
+      [7]  seq_len
+      [8]  ali_from             (NT, 1-based; > ali_to means reverse strand)
+      [9]  ali_to
+      [10] env_from
+      [11] env_to
+      [12] E-value
+      [13] score
+      [14] bias
+      [15] shifts               (only with frameshift pipeline)
+      [16] stops
+      [17] pipe                 ('fs' or 'std')
+      [18] description          ('-' when none)
+
+    The leading 'hit ID' column mentioned in the BATH tutorial is not actually
+    present in the emitted file; do not introduce an off-by-one by trusting the
+    docs alone.
+
+    Returns an iterable of (target_name, [hit_tuple, ...]) where each hit_tuple
+    is (ali_from, ali_to, score, hmm_start_0, hmm_end, evalue) with hmm_start_0
+    converted to 0-based.
+    """
+    data = defaultdict(list)
+
+    is_gz = True
+    file_content = None
+    if path.exists(tbl_output + ".gz"):
+        try:
+            with igzip.open(tbl_output + ".gz", "rt") as f:
+                file_content = f.readlines()
+        except EOFError:
+            file_content = ""
+    else:
+        if path.exists(tbl_output):
+            with open(tbl_output, "r") as f:
+                file_content = f.readlines()
+            is_gz = False
+
+    if not file_content:
+        return None
+
+    if not is_gz:
+        remove(tbl_output)
+        with igzip.open(tbl_output + ".gz", "wt") as f:
+            f.writelines(file_content)
+
+    for line in file_content:
+        if line.startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) < 14:
+            continue
+
+        target_name = fields[0]
+        hmm_start = int(fields[5]) - 1
+        hmm_end = int(fields[6])
+        ali_from = int(fields[8])
+        ali_to = int(fields[9])
+        evalue = float(fields[12])
+        score = float(fields[13])
+
+        data[target_name].append(
+            (ali_from, ali_to, score, hmm_start, hmm_end, evalue)
+        )
+
+    return data.items()
+
+
 def get_diamondhits(
     rocks_hits_db: RocksDB,
 ) -> dict[str, list]:
