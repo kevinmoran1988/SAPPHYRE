@@ -462,6 +462,12 @@ def reporter_args(par):
         action="store_true",
         help="Skip reclustering stage in reporter.",
     )
+    par.add_argument(
+        "--skip-merge",
+        dest="skip_merge",
+        action="store_true",
+        help="Skip hit merging in reporter (both initial and post-recluster).",
+    )
 
 
 def subcmd_hmmsearch(subparsers):

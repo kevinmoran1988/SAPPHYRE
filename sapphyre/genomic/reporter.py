@@ -1834,6 +1834,7 @@ class Reporter:
         debug,
         table,
         gene_finding_mode,
+        skip_merge=False,
     ):
         """Initialize a Reporter instance.
 
@@ -1845,6 +1846,7 @@ class Reporter:
             debug (int): Debug level.
             table (int): Translation table number.
             gene_finding_mode (str): Gene finding mode string.
+            skip_merge (bool): If True, skip the per-gene merge_hits stage.
         """
         self.taxa_id = taxa_id
         self.verbose = verbose
@@ -1852,6 +1854,7 @@ class Reporter:
         self.debug = debug
         self.table = table
         self.gene_finding_mode = gene_finding_mode
+        self.skip_merge = skip_merge
 
         self.jobs_queue = None
         self.results_queue = None
@@ -1943,8 +1946,11 @@ class Reporter:
         before_merge_count = len(this_hits)
 
         before = len(this_hits)
-        this_hits, merge_log = merge_hits(this_hits)
-        log_count_change(change_log, gene, "merge_hits", before, len(this_hits))
+        if self.skip_merge:
+            merge_log = []
+        else:
+            this_hits, merge_log = merge_hits(this_hits)
+            log_count_change(change_log, gene, "merge_hits", before, len(this_hits))
 
         update_hit_frame_and_header(this_hits, header_template, self.taxa_id)
 
@@ -2077,6 +2083,7 @@ def main(args: Namespace):
         args.debug,
         args.table,
         args.gene_finding_mode,
+        skip_merge=args.skip_merge,
     )
 
     manager = None
@@ -2199,11 +2206,12 @@ def main(args: Namespace):
             log_count_change(
                 global_change_log, gene, "collapse duplicate nodes", before, len(hits)
             )
-            before = len(hits)
-            hits, _ = merge_hits(hits)
-            log_count_change(
-                global_change_log, gene, "merge_hits after recluster", before, len(hits)
-            )
+            if not args.skip_merge:
+                before = len(hits)
+                hits, _ = merge_hits(hits)
+                log_count_change(
+                    global_change_log, gene, "merge_hits after recluster", before, len(hits)
+                )
             update_hit_frame_and_header(hits, header_template, taxa_id)
             translate_sequences(hits, args.table)
             for hit in hits:
