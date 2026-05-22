@@ -91,14 +91,14 @@ def add_new_result(
         raw = raw.decode()
     chomp_len = len(raw)
 
-    for ali_from, ali_to, score, hmm_start, hmm_end, evalue in results:
+    for ali_from, ali_to, score, hmm_start, hmm_end, evalue, cigar in results:
         if ali_from > ali_to:
             strand_sign = -1
             fwd_lo = ali_to - 1
             fwd_hi = ali_from
             if fwd_lo < 0 or fwd_hi > chomp_len or fwd_lo >= fwd_hi:
                 continue
-            sequence = bio_revcomp(raw[fwd_lo:fwd_hi])
+            target_nt = bio_revcomp(raw[fwd_lo:fwd_hi])
             qstart = chomp_len - ali_from
             qend = chomp_len - ali_to + 1
         else:
@@ -107,25 +107,26 @@ def add_new_result(
             qend = ali_to
             if qstart < 0 or qend > chomp_len or qstart >= qend:
                 continue
-            sequence = raw[qstart:qend]
+            target_nt = raw[qstart:qend]
 
-        if not sequence:
+        if not target_nt:
             continue
 
-        # BATH's frameshift-aware pipeline returns ali_from/ali_to spanning the
-        # entire NT alignment including 1- or 2-nt indels that shift the frame.
-        # That means (ali_to - ali_from + 1) is intentionally not always a
-        # multiple of 3. Downstream code translates `seq` directly and assumes
-        # clean codons, so trim the dangling 1-2 nt here and shrink qend by the
-        # same amount in both strand orientations (verified: qend - qstart ==
-        # len(sequence) before trimming, so subtracting extra from qend keeps
-        # the invariant in either direction).
-        extra = len(sequence) % 3
-        if extra:
-            sequence = sequence[:-extra]
-            qend -= extra
-            if not sequence:
-                continue
+        # With --cigar, walk BATH's CIGAR to drop the F (1-2 nt spurious
+        # frameshift insertion) bases and pad B/D as N so the result is a
+        # clean codon-aligned ORF whose naive translation matches BATH's
+        # inferred protein. Without CIGAR we fall back to a raw slice plus
+        # a trailing partial-codon trim.
+        if cigar:
+            sequence = cigar_clean_slice(target_nt, cigar)
+        else:
+            sequence = target_nt
+            extra = len(sequence) % 3
+            if extra:
+                sequence = sequence[:-extra]
+        if not sequence:
+            continue
+        qend = qstart + len(sequence)
 
         parent_key = (target_node, strand_sign)
         parent_hit = parents.get(parent_key)
@@ -307,6 +308,7 @@ class Hmmsearch:
                     "--cpu",
                     "1",
                     "--fs",
+                    "--cigar",
                     "--tblout",
                     this_tbl_output,
                     "-o",
