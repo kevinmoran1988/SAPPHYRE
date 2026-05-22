@@ -1,11 +1,8 @@
 """Genomic translated HMM search in windowed (non-exhaustive) mode.
 
-Runs BATH (bathsearch) with frameshift-aware translated alignment against the
+Runs BATH (bathsearch)against the
 raw nucleotide sequence of nodes inside per-gene candidate loci. BATH replaces
-the prior hmmbuild + hmmsearch pipeline because hmmsearch on per-frame
-translations cannot bridge a real exon that crosses a frame change or a
-single-base indel, whereas BATH's translated HMM search models frameshifts
-directly.
+the prior hmmbuild + hmmsearch pipeline.
 """
 
 from bisect import bisect_left, bisect_right
@@ -82,13 +79,6 @@ def add_new_result(
 ):
     """Convert BATH bathsearch results into HmmHit records (windowed mode).
 
-    BATH abstracts the codon frame internally (it can bridge frameshifts within
-    one alignment), so hits are attributed by strand only. The `frame` field on
-    HmmHit is collapsed to +1/-1; parent attribution from diamond is matched on
-    (node, sign(frame)) instead of the exact signed frame the prior hmmsearch
-    pipeline produced. cluster_full nodes still attribute through
-    cluster_queries[source_clusters[node]].
-
     BATH ali_from/ali_to are 1-based forward-strand coordinates; ali_from
     greater than ali_to indicates a reverse-strand hit.
     """
@@ -124,19 +114,6 @@ def add_new_result(
 
         if not sequence:
             continue
-
-        # BATH's frameshift-aware pipeline returns ali_from/ali_to spanning the
-        # entire NT alignment including 1- or 2-nt indels that shift the frame.
-        # Trim the dangling 1-2 nt here and shrink qend by the same amount so
-        # downstream code (which translates seq directly) sees a clean codon
-        # multiple. qend - qstart == len(sequence) before trimming in both
-        # orientations, so subtracting extra from qend keeps the invariant.
-        extra = len(sequence) % 3
-        if extra:
-            sequence = sequence[:-extra]
-            qend -= extra
-            if not sequence:
-                continue
 
         key = (target_node, strand_sign)
 
@@ -485,7 +462,6 @@ class Hmmsearch:
                         "bathsearch",
                         "--cpu",
                         "1",
-                        "--fs",
                         "--tblout",
                         this_tbl_output,
                         "-o",

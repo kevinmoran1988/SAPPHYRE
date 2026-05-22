@@ -1,10 +1,7 @@
 """Genomic translated HMM search in exhaustive mode (full search space).
 
-Runs BATH (bathsearch) with frameshift-aware translated alignment against the
-raw nucleotide sequence of every node. BATH replaces the prior hmmbuild +
-hmmsearch pipeline because hmmsearch on per-frame translations cannot bridge a
-real exon that crosses a frame change or a single-base indel, whereas BATH's
-translated HMM search models frameshifts directly.
+Runs BATH (bathsearch) against the raw nucleotide sequence of every node.
+BATH replaces the prior hmmbuild + hmmsearch pipeline.
 """
 
 from bisect import bisect_left
@@ -70,12 +67,6 @@ def add_new_result(
 ):
     """Convert BATH bathsearch results into HmmHit records.
 
-    BATH abstracts the codon frame internally (it can bridge frameshifts within
-    one alignment), so hits are attributed by strand only. The frame field on
-    HmmHit is collapsed to +1/-1; parent attribution from diamond is matched on
-    (node, sign(frame)) instead of the exact signed frame the prior hmmsearch
-    pipeline produced.
-
     BATH ali_from/ali_to are 1-based forward-strand coordinates; ali_from
     greater than ali_to indicates a reverse-strand hit.
     """
@@ -111,22 +102,6 @@ def add_new_result(
 
         if not sequence:
             continue
-
-        # BATH's frameshift-aware pipeline returns ali_from/ali_to spanning the
-        # entire NT alignment including 1- or 2-nt indels that shift the frame.
-        # That means (ali_to - ali_from + 1) is intentionally not always a
-        # multiple of 3. Downstream code translates `seq` directly and assumes
-        # clean codons, so trim the dangling 1-2 nt here and shrink qend by the
-        # same amount in both strand orientations (verified: qend - qstart ==
-        # len(sequence) before trimming, so subtracting extra from qend keeps
-        # the invariant in either direction).
-        extra = len(sequence) % 3
-        if extra:
-            sequence = sequence[:-extra]
-            qend -= extra
-            if not sequence:
-                continue
-
         parent_key = (target_node, strand_sign)
         parent_hit = parents.get(parent_key)
         if parent_hit is not None:
@@ -213,12 +188,7 @@ class Hmmsearch:
         return index, (end - start)
 
     def search(self, gene, raw_hits):
-        """Run bathsearch for one gene against ALL nodes (raw NT).
-
-        The pre-built all-nodes NT FASTA is passed directly to bathsearch with
-        --fs, so frameshifts within an alignment are modelled instead of being
-        broken across hmmsearch's per-frame translations.
-        """
+        """Run bathsearch for one gene against ALL nodes (raw NT)."""
         diamond_hits = json.decode(raw_hits, type=list[Hit])
         printv(f"Processing: {gene}", self.verbose, 2)
         this_tbl_output = path.join(self.hmm_output_folder, f"{gene}.bathtbl")
@@ -256,14 +226,6 @@ class Hmmsearch:
             with NamedTemporaryFile(dir=get_temp_dir(), suffix=".hmm", delete=False) as hmm_temp_file:
                 hmm_path = hmm_temp_file.name
             try:
-                # bathbuild v2.0.0-rc1 has a parser regression on aligned-FASTA
-                # input: it misreads a single MSA as a multi-MSA stream and
-                # aborts with "I need name annotation on each alignment;
-                # failed on #2", even with --informat afa and -n set. Workaround:
-                # build with HMMER3's hmmbuild (stable parser, produces a
-                # standard HMMER3 .hmm) and then bathconvert that to BATH's
-                # .bhmm format. The codon table is applied at the convert
-                # step since the .hmm itself is plain protein.
                 hbuild = ["hmmbuild", "--amino", "-n", gene, hmm_path, aln_file]
                 try:
                     subprocess.run(
@@ -306,7 +268,6 @@ class Hmmsearch:
                     "bathsearch",
                     "--cpu",
                     "1",
-                    "--fs",
                     "--tblout",
                     this_tbl_output,
                     "-o",
