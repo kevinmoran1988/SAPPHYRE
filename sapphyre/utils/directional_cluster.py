@@ -923,13 +923,17 @@ def _coalesce_split_fragments(grp):
 
     Union-find on the consecutive-and-disjoint relation chains 3+
     fragments (an exon split by two introns produces three adjacent
-    pieces).
+    pieces).  Tiling fragments must be MUTUALLY disjoint, so a fragment
+    only joins a unit when it is disjoint from every member already in
+    it -- adjacent disjointness alone would chain a competing alternative
+    (which overlaps a non-adjacent unit member) into a tiling unit.
     """
     n = len(grp)
     if n < 2:
         return [[r] for r in grp]
 
     parent = list(range(n))
+    comp = {i: [i] for i in range(n)}  # root -> member indices
 
     def find(x):
         while parent[x] != x:
@@ -941,6 +945,7 @@ def _coalesce_split_fragments(grp):
         ra, rb = find(a), find(b)
         if ra != rb:
             parent[ra] = rb
+            comp[rb].extend(comp.pop(ra))
 
     for i in range(n - 1):
         a = grp[i]
@@ -950,6 +955,10 @@ def _coalesce_split_fragments(grp):
         if a.parent != b.parent or a.strand != b.strand:
             continue
         if len(a.seq_data_coords & b.seq_data_coords) > _CONTAINMENT_EDGE_TOL:
+            continue
+        # b must be disjoint from every member already chained with a.
+        if any(len(grp[k].seq_data_coords & b.seq_data_coords) > _CONTAINMENT_EDGE_TOL
+               for k in comp[find(i)]):
             continue
         union(i, i + 1)
 
