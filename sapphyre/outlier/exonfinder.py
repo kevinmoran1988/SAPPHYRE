@@ -981,20 +981,21 @@ def _apply_drop(
     if not residue_cols:
         return 0
     orig_len = orig_aa_len_by_header.get(hdr, 0)
-    if orig_len > 0:
-        existing = nt_cull_map.get(hdr, set())
-        kept_sorted = sorted(set(range(orig_len)) - existing)
-        residue_col_set = set(residue_cols)
-        aligned_idx = 0
-        new_drops: List[int] = []
-        for col, ch in enumerate(seq):
-            if ch in "-.":
-                continue
-            if col in residue_col_set and aligned_idx < len(kept_sorted):
-                new_drops.append(kept_sorted[aligned_idx])
-            aligned_idx += 1
-        if new_drops:
-            nt_cull_map.setdefault(hdr, set()).update(new_drops)
+    if orig_len <= 0:
+        raise ValueError(f"_apply_drop: no orig AA len for {hdr}; NT drops cannot sync")
+    existing = nt_cull_map.get(hdr, set())
+    kept_sorted = sorted(set(range(orig_len)) - existing)
+    residue_col_set = set(residue_cols)
+    aligned_idx = 0
+    new_drops: List[int] = []
+    for col, ch in enumerate(seq):
+        if ch in "-.":
+            continue
+        if col in residue_col_set and aligned_idx < len(kept_sorted):
+            new_drops.append(kept_sorted[aligned_idx])
+        aligned_idx += 1
+    if new_drops:
+        nt_cull_map.setdefault(hdr, set()).update(new_drops)
     return len(residue_cols)
 
 
@@ -1007,6 +1008,7 @@ def run_final_split(
     gff_nodes: Dict[str, Tuple[str, int, int, str]],
     skip_exon_split: bool,
     native_cluster_members: Optional[Dict[str, List[str]]] = None,
+    debug: bool = False,
 ) -> Tuple[
     List[Tuple[str, str]],
     Set[str],
@@ -1018,7 +1020,8 @@ def run_final_split(
     split_trim: Dict[str, List[int]] = defaultdict(lambda: [0, 0])  # node -> [left, right]
 
     if skip_exon_split:
-        split_calc_log.append(f"gene={gene_tag} SKIPPED (--skip-exon-split)")
+        if debug:
+            split_calc_log.append(f"gene={gene_tag} SKIPPED (--skip-exon-split)")
         return records, split_kicked, {}, split_calc_log
 
     if not cluster_by_header or not records:
@@ -1100,9 +1103,10 @@ def run_final_split(
                         gff_a[0], gff_a[1],
                         gff_b[0], gff_b[1],
                     ):
-                        cluster_block.append(
-                            f"gene={gene_tag} cluster={ck} CASSETTE_SKIP {a_tag} vs {b_tag}"
-                        )
+                        if debug:
+                            cluster_block.append(
+                                f"gene={gene_tag} cluster={ck} CASSETTE_SKIP {a_tag} vs {b_tag}"
+                            )
                         continue
 
                 kmer_a = seq_a[overlap_start:overlap_end]
@@ -1131,11 +1135,12 @@ def run_final_split(
                 a_remaining = sum(1 for ch in records_map[a_hdr] if ch not in "-.")
                 b_remaining = sum(1 for ch in records_map[b_hdr] if ch not in "-.")
 
-                cluster_block.append(
-                    f"gene={gene_tag} cluster={ck} PAIR {a_tag} vs {b_tag} "
-                    f"split_at={split_k} trimmed={a_dropped}/{b_dropped} "
-                    f"remaining={a_remaining}/{b_remaining}"
-                )
+                if debug:
+                    cluster_block.append(
+                        f"gene={gene_tag} cluster={ck} PAIR {a_tag} vs {b_tag} "
+                        f"split_at={split_k} trimmed={a_dropped}/{b_dropped} "
+                        f"remaining={a_remaining}/{b_remaining}"
+                    )
 
                 # Floor-kick each side independently. Natives are exempt: the
                 # split never trims a native, so a sub-floor native was already
@@ -1144,16 +1149,18 @@ def run_final_split(
                 if a_remaining < _MIN_AA_AFTER_SPLIT and not a_native:
                     split_kicked.add(a_hdr)
                     a_kicked = True
-                    cluster_block.append(
-                        f"gene={gene_tag} cluster={ck} KICK {a_tag} "
-                        f"reason=<{_MIN_AA_AFTER_SPLIT}_aa_after_split remaining={a_remaining}"
-                    )
+                    if debug:
+                        cluster_block.append(
+                            f"gene={gene_tag} cluster={ck} KICK {a_tag} "
+                            f"reason=<{_MIN_AA_AFTER_SPLIT}_aa_after_split remaining={a_remaining}"
+                        )
                 if b_remaining < _MIN_AA_AFTER_SPLIT and not b_native:
                     split_kicked.add(b_hdr)
-                    cluster_block.append(
-                        f"gene={gene_tag} cluster={ck} KICK {b_tag} "
-                        f"reason=<{_MIN_AA_AFTER_SPLIT}_aa_after_split remaining={b_remaining}"
-                    )
+                    if debug:
+                        cluster_block.append(
+                            f"gene={gene_tag} cluster={ck} KICK {b_tag} "
+                            f"reason=<{_MIN_AA_AFTER_SPLIT}_aa_after_split remaining={b_remaining}"
+                        )
                 if a_kicked:
                     break
 
@@ -1201,19 +1208,21 @@ def run_final_split(
                 if right_trim:
                     split_trim[tag][1] += right_trim
 
-                rep_kick_note = " rep_kicked=True" if rep_kicked else ""
-                cluster_block.append(
-                    f"gene={gene_tag} cluster={ck} CASSETTE_TRIM rep={rep_tag} sib={tag} "
-                    f"dropped={dropped} left={left_trim} right={right_trim} "
-                    f"window=[{rep_start},{rep_end}) remaining={remaining}{rep_kick_note}"
-                )
+                if debug:
+                    rep_kick_note = " rep_kicked=True" if rep_kicked else ""
+                    cluster_block.append(
+                        f"gene={gene_tag} cluster={ck} CASSETTE_TRIM rep={rep_tag} sib={tag} "
+                        f"dropped={dropped} left={left_trim} right={right_trim} "
+                        f"window=[{rep_start},{rep_end}) remaining={remaining}{rep_kick_note}"
+                    )
 
                 if remaining < _MIN_AA_AFTER_SPLIT:
                     split_kicked.add(sib_hdr)
-                    cluster_block.append(
-                        f"gene={gene_tag} cluster={ck} KICK {tag} "
-                        f"reason=<{_MIN_AA_AFTER_SPLIT}_aa_after_cassette_trim remaining={remaining}"
-                    )
+                    if debug:
+                        cluster_block.append(
+                            f"gene={gene_tag} cluster={ck} KICK {tag} "
+                            f"reason=<{_MIN_AA_AFTER_SPLIT}_aa_after_cassette_trim remaining={remaining}"
+                        )
 
         if cluster_block:
             gene_cluster_sections.extend(cluster_block)
@@ -1867,6 +1876,13 @@ def post_process_gene(job: GeneJob) -> Tuple:
         if gr.cluster_key:
             cluster_by_header[gr.header] = gr.cluster_key
             orig_aa_len_by_header[gr.header] = len(gr.aa_seq)
+    # Natives too: the cassette path trims native siblings, and _apply_drop
+    # needs orig_len to map AA drops to NT codon drops. cull_nt_seqs is the
+    # pre-cull basis nt_cull_map indexes against.
+    for header, nt_seq in cull_nt_seqs.items():
+        if header.endswith("."):
+            continue
+        orig_aa_len_by_header.setdefault(header, len(nt_seq) // 3)
 
     kicked_headers: Set[str] = set()
     kicked_nodes: Set[str] = set()
@@ -2107,6 +2123,7 @@ def post_process_gene(job: GeneJob) -> Tuple:
         gff_nodes=gff_nodes,
         skip_exon_split=bool(getattr(job, "skip_exon_split", False)),
         native_cluster_members=native_cluster_members,
+        debug=job.debug_level >= 2,
     )
 
     # Apply split trims to Recovery loci
@@ -3281,6 +3298,55 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 data_lines.append(line)
 
         data_lines.extend(all_gff_lines)
+
+        # Propagate native split trims to source-GFF coords. Recovery lines were
+        # already rewritten above (their loci carry the trim); skip them here.
+        if all_split_trim:
+            trimmed_data: List[str] = []
+            for line in data_lines:
+                parts = line.split("\t")
+                if len(parts) < 9:
+                    trimmed_data.append(line)
+                    continue
+                name = None
+                for attr in parts[8].split(";"):
+                    a = attr.strip()
+                    if a.startswith("Name="):
+                        name = a[5:]
+                        break
+                trim = all_split_trim.get(name) if name else None
+                if trim is None or name.startswith(("FLANK_", "GAP_")):
+                    trimmed_data.append(line)
+                    continue
+                left, right = trim
+                try:
+                    s, e = int(parts[3]), int(parts[4])
+                except ValueError:
+                    trimmed_data.append(line)
+                    continue
+                # Minus strand: left/right are AA-end trims, so swap bp ends.
+                if parts[6] == "-":
+                    s += right * 3
+                    e -= left * 3
+                else:
+                    s += left * 3
+                    e -= right * 3
+                if s > e:
+                    continue  # fully trimmed away; kick handles removal
+                parts[3], parts[4] = str(s), str(e)
+                new_aa_len = (e - s) // 3
+                attrs = parts[8].split(";")
+                for idx, a in enumerate(attrs):
+                    a_stripped = a.strip()
+                    if "aa_len=" in a_stripped:
+                        prefix, _, rest = a_stripped.partition("aa_len=")
+                        tail = rest.split(",", 1)
+                        attrs[idx] = f"{prefix}aa_len={new_aa_len}" + (
+                            "," + tail[1] if len(tail) > 1 else ""
+                        )
+                parts[8] = ";".join(attrs)
+                trimmed_data.append("\t".join(parts))
+            data_lines = trimmed_data
 
         if all_kicked_nodes:
             filtered_data = []
