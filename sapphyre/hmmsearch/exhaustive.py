@@ -90,12 +90,12 @@ def add_new_result(
             if fwd_lo < 0 or fwd_hi > chomp_len or fwd_lo >= fwd_hi:
                 continue
             sequence = bio_revcomp(raw[fwd_lo:fwd_hi])
-            # OLD hmmsearch baked a (3 - abs(frame)) shift into qstart for
-            # reverse hits, and reporter's chomp math compensates for it.
-            # BATH gives NT-clean coords, so we re-introduce the same +2
-            # offset on both endpoints to keep GFF positions aligned.
-            qstart = chomp_len - ali_from + 2
-            qend = chomp_len - ali_to + 3
+            # Reporter's reverse chomp math (chomp_len - q + offset) bakes in
+            # a shift that the OLD hmmsearch pipeline compensated for; without
+            # it, BATH GFFs land 4 nt low on both endpoints. Subtract 2 from
+            # the raw revcomp coords to push reporter's chomp_X up by 2 each.
+            qstart = chomp_len - ali_from - 2
+            qend = chomp_len - ali_to - 1
         else:
             strand_sign = 1
             fwd_lo = ali_from - 1
