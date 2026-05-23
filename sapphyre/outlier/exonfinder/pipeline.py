@@ -1,0 +1,1339 @@
+"""Pipeline orchestrator and per-folder output writers.
+
+Owns the high-level flow:
+  * Resolve paths, run the Rust exon-DP, insert gap and flank candidates
+    as temp recoveries, fan out to the worker pool, fold the per-gene
+    results back together.
+  * Emit the cluster CSV (with iso-gap propagation, MXE-replacement /
+    cassette-alt rows, recomputed coverage / ambiguity metrics).
+  * Merge worker GFF lines into the resolve GFF (apply native split
+    trims, drop kicked nodes, sort, write).
+  * Write the cassette / MXE / supersession / iso-gap audit log.
+  * Hand off to pseudogene detection.
+
+Per-gene number-crunching lives in :mod:`.post_process`; foundational
+types and helpers live in :mod:`.core`; cluster utilities, dedup, and
+the final split live in :mod:`.recovery`.
+"""
+from __future__ import annotations
+
+import csv
+import re
+import traceback
+from collections import defaultdict
+from multiprocessing import Pool
+from os import listdir, makedirs, path
+from pathlib import Path
+from shutil import rmtree
+from time import time
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+import msgspec.json as mjson
+from sapphyre_tools import exon_dp
+
+from ...utils.common import is_genome_by_flag, run_root
+from ...utils.core import get_temp_dir, printv
+from ...utils.parsers import parse_fasta
+from ...utils.timekeeper import KeeperMode, TimeKeeper
+from .. import mxm_label, pseudogene_detect
+from .core import (
+    GeneJob,
+    GeneState,
+    IsoApply,
+    IsoState,
+    Recovery,
+    SlotKind,
+    _DROP_LINE,
+    _GAP_ISOFORM_UNFILLED_THRESHOLD,
+    _PARTIAL_SLOT_POLICY,
+    _gff_name,
+    _is_final_recovery_tag,
+    _is_recovered_token,
+    _rewrite_gff_lines,
+    _tag_from_header,
+    parse_fasta_str,
+)
+from .post_process import init_pool_worker, post_process_gene
+from .recovery import (
+    _build_gene_metrics_ctx,
+    _parse_resolve_clusters,
+    _recompute_cluster_metrics,
+    slot_state,
+)
+
+
+# ---------------------------------------------------------------------------
+# Cluster CSV writer
+# ---------------------------------------------------------------------------
+
+def _gap_applies_to_isoform(
+    gap_data_cols: frozenset,
+    base_flanks: Tuple[str, str],
+    iso: IsoState,
+) -> Tuple[bool, Optional[str], str]:
+    node_a, node_b = base_flanks
+    iso_tokens = iso.raw_tokens
+    share_a = node_a and node_a in iso_tokens
+    share_b = node_b and node_b in iso_tokens
+    if not (share_a or share_b):
+        return False, None, "no_shared_flank"
+    if not gap_data_cols:
+        return True, None, "accepted(no_data_cols)"
+
+    occupancy = slot_state(gap_data_cols, iso)
+    gap_first = min(gap_data_cols)
+    gap_last = max(gap_data_cols)
+    unfilled_frac = (
+        (occupancy.total - occupancy.cover) / occupancy.total
+        if occupancy.total > 0 else 1.0
+    )
+    cover_str = f"cover={occupancy.cover}/{occupancy.total}"
+    share_str = f"shared_a={bool(share_a)},shared_b={bool(share_b)}"
+
+    if occupancy.kind == SlotKind.AUTHORITATIVE_FILL:
+        if occupancy.tok_cols is not None:
+            tok_lo, tok_hi = occupancy.tok_cols
+            return False, None, (
+                f"AUTHORITATIVE_FILL(by={occupancy.by},"
+                f"tok_cols={tok_lo}-{tok_hi},"
+                f"gap_cols={gap_first}-{gap_last},{cover_str})"
+            )
+        return False, None, (
+            f"AUTHORITATIVE_FILL(by={occupancy.by},"
+            f"unfilled={unfilled_frac:.2f}<{_GAP_ISOFORM_UNFILLED_THRESHOLD},"
+            f"{cover_str})"
+        )
+
+    if occupancy.kind == SlotKind.PARTIAL and _PARTIAL_SLOT_POLICY == "reject":
+        return False, None, (
+            f"PARTIAL_REJECTED(by={occupancy.by},"
+            f"unfilled={unfilled_frac:.2f},{cover_str},{share_str})"
+        )
+
+    # EMPTY, OUT_OF_SCAN_SCOPE, or PARTIAL-with-accept-policy: accept.
+    best_tok: Optional[str] = None
+    best_last = -1
+    for tok in iso_tokens:
+        if _is_recovered_token(tok):
+            continue
+        cols = iso.node_occupancy.get(tok)
+        if not cols:
+            continue
+        last = max(cols)
+        if last < gap_first and last > best_last:
+            best_last = last
+            best_tok = tok
+
+    if best_tok is None and share_b and node_b:
+        try:
+            j = iso_tokens.index(node_b) - 1
+            while j >= 0 and _is_recovered_token(iso_tokens[j]):
+                j -= 1
+            if j >= 0:
+                best_tok = iso_tokens[j]
+        except ValueError:
+            pass
+
+    return True, best_tok, (
+        f"{occupancy.kind.upper()}(unfilled={unfilled_frac:.2f},"
+        f"{cover_str},{share_str})"
+    )
+
+
+def propagate_iso_gaps(
+    cluster_csv_path: str,
+    gene_states: Dict[str, GeneState],
+) -> List[str]:
+    """Walk the input cluster CSV; for each (base_gap, iso) decide if the
+    gap applies. Mutates each accepted recovery's ``iso_applies`` list and
+    returns the per-decision audit log."""
+    iso_gap_log: List[str] = []
+    if not gene_states or not path.exists(cluster_csv_path):
+        return iso_gap_log
+
+    with open(cluster_csv_path) as _fp:
+        for _li, raw in enumerate(_fp):
+            if _li == 0:
+                continue
+            stripped_line = raw.rstrip("\n")
+            if not stripped_line:
+                continue
+            fields = stripped_line.split(",")
+            if len(fields) < 7:
+                continue
+            gene_file_csv = fields[0].removesuffix(".gz")
+            c_key_csv = fields[1]
+            if "_" not in c_key_csv:
+                continue
+            base_key_csv = c_key_csv.rsplit("_", 1)[0]
+
+            # Rust may give us .gz or non-.gz; try both.
+            gs = gene_states.get(gene_file_csv) or gene_states.get(gene_file_csv + ".gz")
+            if gs is None:
+                continue
+
+            base_gaps = gs.base_gaps_for_propagation(base_key_csv)
+            if not base_gaps:
+                continue
+
+            iso_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+            if not iso_tokens:
+                continue
+
+            iso_native_recoveries = gs.by_cluster(c_key_csv)
+
+            _scan_lo, _scan_hi = -1, -1
+            for _tok in iso_tokens:
+                if _is_recovered_token(_tok):
+                    continue
+                _cols = gs.node_occupancy.get(_tok)
+                if _cols:
+                    _tlo, _thi = min(_cols), max(_cols)
+                    if _scan_lo == -1 or _tlo < _scan_lo:
+                        _scan_lo = _tlo
+                    if _thi > _scan_hi:
+                        _scan_hi = _thi
+            if _scan_lo == -1:
+                _scan_lo, _scan_hi = 0, -1
+
+            iso_state = IsoState(
+                iso_key=c_key_csv,
+                raw_tokens=iso_tokens,
+                native_recoveries=iso_native_recoveries,
+                scan_scope=(_scan_lo, _scan_hi),
+                node_occupancy=gs.node_occupancy,
+            )
+
+            for gap_rec in base_gaps:
+                node_a = gap_rec.gap_anchor.node_a
+                node_b = gap_rec.gap_anchor.node_b
+                gap_data_cols = gap_rec.locus.msa_cols
+                gap_tag = gap_rec.current_tag
+                accepted, iso_after, reason = _gap_applies_to_isoform(
+                    gap_data_cols, (node_a, node_b), iso_state,
+                )
+                iso_gap_log.append(
+                    f"gene={gene_file_csv} iso={c_key_csv} gap={gap_tag} "
+                    f"base_flanks=({node_a},{node_b}) -> "
+                    f"{'ACCEPT' if accepted else 'REJECT'} {reason}"
+                    + (f" iso_after={iso_after}" if iso_after else "")
+                )
+                if accepted:
+                    anchor = iso_after if iso_after else node_a
+                    gap_rec.iso_applies.append(IsoApply(
+                        iso_key=c_key_csv,
+                        anchor_node=anchor,
+                        slot_kind=SlotKind.EMPTY,
+                    ))
+
+    return iso_gap_log
+
+
+def _apply_insertions(node_tokens, insertions):
+    for new_node, after_node, before_node in insertions:
+        if before_node and not any(
+            t == before_node for t in node_tokens if not _is_recovered_token(t)
+        ):
+            continue
+        for ni, token in enumerate(node_tokens):
+            if token == after_node:
+                node_tokens.insert(ni + 1, new_node)
+                break
+    return node_tokens
+
+
+def write_clusters_csv(
+    cluster_csv_path: str,
+    csv_out: str,
+    gene_states: Dict[str, GeneState],
+    supersession_map: Dict[str, Dict[str, str]],
+    out_aa_path: str,
+) -> Set[Tuple[str, str]]:
+    """Write the exonfinder cluster CSV. Returns the set of (gene_file,
+    cluster_key) pairs that emitted cassette-alt isoform rows; used by the
+    audit log to flag cassette groups whose alts never made it out."""
+    cassette_emitted_clusters: Set[Tuple[str, str]] = set()
+    if not path.exists(cluster_csv_path):
+        return cassette_emitted_clusters
+
+    with open(cluster_csv_path) as fp:
+        csv_lines = fp.readlines()
+
+    metrics_ctx_cache: Dict[
+        str, Tuple[Dict[str, Tuple[set, str]], set, float]
+    ] = {}
+
+    def _get_metrics_ctx(
+        gene_file_token: str,
+    ) -> Tuple[Dict[str, Tuple[set, str]], set, float]:
+        if gene_file_token in metrics_ctx_cache:
+            return metrics_ctx_cache[gene_file_token]
+        aa_path = path.join(out_aa_path, gene_file_token)
+        if not path.exists(aa_path):
+            gz_path = aa_path + ".gz"
+            if path.exists(gz_path):
+                aa_path = gz_path
+        ctx = _build_gene_metrics_ctx(aa_path)
+        metrics_ctx_cache[gene_file_token] = ctx
+        return ctx
+
+    def _emit_row(out_fields: List[str], fp_) -> None:
+        nd, rc, mrl = _get_metrics_ctx(out_fields[0])
+        row_tokens = [t.strip() for t in out_fields[6].split("; ") if t.strip()]
+        cov, ambig, ambig_frac = _recompute_cluster_metrics(
+            row_tokens, nd, rc, mrl,
+        )
+        out_fields[3] = f"{cov}"
+        out_fields[4] = f"{ambig}"
+        out_fields[5] = f"{ambig_frac}"
+        fp_.write(",".join(out_fields) + "\n")
+
+    mxe_iso_counters: Dict[Tuple[str, str], int] = {}
+    for line in csv_lines[1:]:
+        stripped = line.rstrip("\n")
+        if not stripped:
+            continue
+        f = stripped.split(",")
+        if len(f) < 2:
+            continue
+        gf = f[0].removesuffix(".gz")
+        ck = f[1]
+        bk = ck.rsplit("_", 1)[0] if "_" in ck else ck
+        try:
+            suffix = int(ck.rsplit("_", 1)[1]) + 1 if "_" in ck else 1
+        except ValueError:
+            suffix = 1
+        key = (gf, bk)
+        if key not in mxe_iso_counters or suffix > mxe_iso_counters[key]:
+            mxe_iso_counters[key] = suffix
+
+    with open(csv_out, "w") as fp:
+        if csv_lines:
+            fp.write(csv_lines[0])
+
+        for line in csv_lines[1:]:
+            stripped = line.rstrip("\n")
+            if not stripped:
+                continue
+            fields = stripped.split(",")
+            if len(fields) < 7:
+                fp.write(line)
+                continue
+
+            gene_file = fields[0].removesuffix(".gz")
+            c_key = fields[1]
+
+            gs = gene_states.get(gene_file) or gene_states.get(gene_file + ".gz")
+
+            if gs is not None:
+                if "_" in c_key:
+                    insertions = (
+                        gs.iso_propagation_anchors(c_key)
+                        + gs.gap_insertions_for_cluster(c_key)
+                    )
+                else:
+                    insertions = gs.gap_insertions_for_cluster(c_key)
+                m_ins = gs.flank_insertions()
+            else:
+                insertions = []
+                m_ins = []
+
+            if not insertions:
+                insertions = None
+
+            has_cassette = (
+                gs is not None
+                and gs.cassette_rep_for(c_key) is not None
+            )
+
+            gene_kicks = gs.kicked_nodes if gs is not None else set()
+            gene_subs = supersession_map.get(gene_file, {})
+
+            if not insertions and not m_ins and not has_cassette:
+                if gene_kicks or gene_subs:
+                    node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+                    new_tokens = [gene_subs.get(t, t) for t in node_tokens if t not in gene_kicks]
+                    if new_tokens == node_tokens:
+                        fp.write(line)
+                        continue
+                    if not new_tokens:
+                        continue
+                    fields[6] = "; ".join(new_tokens)
+                    fields[2] = str(len(new_tokens))
+                    _emit_row(fields, fp)
+                else:
+                    fp.write(line)
+                continue
+
+            node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+            node_tokens = [gene_subs.get(t, t) for t in node_tokens]
+            if insertions:
+                node_tokens = _apply_insertions(node_tokens, insertions)
+
+            for flank_node, adj_node, is_leading in m_ins:
+                for ni, token in enumerate(node_tokens):
+                    if token == adj_node:
+                        node_tokens.insert(ni if is_leading else ni + 1, flank_node)
+                        break
+
+            if gene_kicks:
+                node_tokens = [t for t in node_tokens if t not in gene_kicks]
+            if not node_tokens:
+                continue
+
+            fields[6] = "; ".join(node_tokens)
+            fields[2] = str(len(node_tokens))
+            _emit_row(fields, fp)
+
+            if gs is None:
+                continue
+
+            # Cassette alts / MXE replacements: substitute one slot token,
+            # advance the iso suffix counter, write the row. base_c_key
+            # keeps sibling numbering aligned with mxe_iso_counters.
+            base_c_key = c_key.rsplit("_", 1)[0] if "_" in c_key else c_key
+            counter_key = (gene_file, base_c_key)
+
+            def _emit_iso(repl_tag: str, slot_token: str, cassette_type: str,
+                          _nt=node_tokens, _ck=counter_key,
+                          _fields=fields, _bk=base_c_key) -> None:
+                if slot_token not in _nt:
+                    return
+                iso_tokens = [repl_tag if t == slot_token else t for t in _nt]
+                idx = mxe_iso_counters.get(_ck, 1)
+                mxe_iso_counters[_ck] = idx + 1
+                out_fields = list(_fields)
+                out_fields[1] = f"{_bk}_{idx}"
+                out_fields[6] = "; ".join(iso_tokens)
+                out_fields[2] = str(len(iso_tokens))
+                while len(out_fields) < 9:
+                    out_fields.append("")
+                out_fields[8] = cassette_type
+                _emit_row(out_fields, fp)
+
+            # Cassette alts: lookup by full c_key (cassette pairs are
+            # single-cluster, keyed under the cluster they were detected
+            # in -- including any _N suffix).  Both base and iso rows can
+            # carry their own cassette group; whichever c_key matches the
+            # index is the row that emits.
+            rep = gs.cassette_rep_for(c_key)
+            alts = gs.cassette_alternatives(c_key)
+            if rep is not None and alts:
+                rep_tag = rep.current_tag
+                cassette_type = (
+                    alts[0].cassette.cassette_type if alts[0].cassette else "MXE"
+                )
+                for alt in alts:
+                    _emit_iso(alt.current_tag, rep_tag, cassette_type)
+                cassette_emitted_clusters.add((gene_file, c_key))
+
+            # MXE replacements are gene-keyed (no per-cluster index);
+            # gating on base rows prevents per-iso duplication.
+            if "_" not in c_key:
+                for repl_tag, slot_node, _repl_cluster in gs.mxe_replacements():
+                    _emit_iso(repl_tag, slot_node, "MXE")
+
+    return cassette_emitted_clusters
+
+
+# ---------------------------------------------------------------------------
+# GFF merge
+# ---------------------------------------------------------------------------
+
+def write_exonfinder_gff(
+    resolve_gff_path: Optional[str],
+    out_gff_path: str,
+    worker_gff_lines: List[str],
+    gene_states: Dict[str, GeneState],
+    all_split_trim: Dict[str, Tuple[int, int]],
+    all_kicked_nodes: Set[str],
+) -> None:
+    """Read resolve_gff_path, append worker_gff_lines, apply native split
+    trims, drop kicked nodes, sort, and write to out_gff_path. Returns
+    silently if resolve_gff_path is missing."""
+    if not resolve_gff_path or not path.exists(resolve_gff_path):
+        return
+
+    with open(resolve_gff_path) as fp:
+        raw_lines = [line.rstrip("\n") for line in fp]
+
+    version_line = ""
+    seq_region_lines: Dict[str, str] = {}
+    data_lines = []
+    for line in raw_lines:
+        if line.startswith("##gff-version"):
+            version_line = line
+        elif line.startswith("##sequence-region"):
+            parts = line.split()
+            if len(parts) >= 2:
+                seq_region_lines[parts[1]] = line
+        elif line and not line.startswith("#"):
+            data_lines.append(line)
+
+    data_lines.extend(worker_gff_lines)
+
+    # Propagate native split trims to source-GFF coords. Recovery lines were
+    # already rewritten in the worker (their loci carry the trim); skip them
+    # here.
+    if all_split_trim:
+        def _native_span(parts, name):
+            if not name or _is_final_recovery_tag(name):
+                return None
+            trim = all_split_trim.get(name)
+            if trim is None:
+                return None
+            left, right = trim
+            try:
+                s, e = int(parts[3]), int(parts[4])
+            except ValueError:
+                return None
+            # Minus strand: left/right are AA-end trims, so swap bp ends.
+            if parts[6] == "-":
+                s += right * 3
+                e -= left * 3
+            else:
+                s += left * 3
+                e -= right * 3
+            if s > e:
+                return _DROP_LINE  # fully trimmed away
+            return s, e
+
+        data_lines = _rewrite_gff_lines(data_lines, _native_span)
+
+    if all_kicked_nodes:
+        filtered_data = []
+        for line in data_lines:
+            parts = line.split("\t")
+            if len(parts) >= 9:
+                if _gff_name(parts) in all_kicked_nodes:
+                    continue
+            filtered_data.append(line)
+        data_lines = filtered_data
+
+    def _gff_sort_key(line):
+        parts = line.split("\t")
+        scaffold = parts[0]
+        try:
+            start = int(parts[3])
+        except (ValueError, IndexError):
+            start = 0
+        try:
+            end = int(parts[4])
+        except (ValueError, IndexError):
+            end = 0
+        return (scaffold, start, end)
+
+    data_lines.sort(key=_gff_sort_key)
+
+    gff_lines_out = [version_line] if version_line else []
+    current_scaffold = None
+    for line in data_lines:
+        scaffold = line.split("\t", 1)[0]
+        if scaffold != current_scaffold:
+            current_scaffold = scaffold
+            region_line = seq_region_lines.get(scaffold)
+            if region_line:
+                gff_lines_out.append(region_line)
+        gff_lines_out.append(line)
+
+    with open(out_gff_path, "w") as fp:
+        fp.write("\n".join(gff_lines_out) + "\n")
+
+
+def rewrite_recovery_gff_spans(
+    all_gff_lines: List[str],
+    gene_states: Dict[str, GeneState],
+) -> List[str]:
+    """Rewrite recovery-line bp ranges to match their post-split loci.
+    Collapsed recoveries (bp_start >= bp_end after split) keep the old
+    coords; the subsequent kick filter drops them entirely."""
+    rec_by_final_tag: Dict[str, Recovery] = {
+        r.final_tag: r for _gs in gene_states.values() for r in _gs.recoveries
+        if r.final_tag is not None
+    }
+
+    def _recovery_span(parts, name):
+        if not name or not _is_final_recovery_tag(name):
+            return None
+        rec = rec_by_final_tag.get(name)
+        if rec is None:
+            return None
+        s, e = rec.locus.bp_start, rec.locus.bp_end
+        if s >= e:
+            return None
+        return s, e
+
+    return _rewrite_gff_lines(all_gff_lines, _recovery_span)
+
+
+# ---------------------------------------------------------------------------
+# Cassette audit log
+# ---------------------------------------------------------------------------
+
+def write_cassette_audit_log(
+    log_dir: str,
+    gene_states: Dict[str, GeneState],
+    all_rejections: List[str],
+    iso_gap_log: List[str],
+    superseded_audit_lines: List[str],
+    cassette_emitted_clusters: Set[Tuple[str, str]],
+) -> None:
+    cassette_recs_all: List[Tuple[str, Recovery]] = [
+        (gk, r) for gk, _gs in gene_states.items()
+        for r in _gs.cassette_recoveries()
+    ]
+    cassette_entries = [r for r in all_rejections if r.startswith("CASSETTE_DETECTED")]
+    group_summary_entries = [r for r in all_rejections if r.startswith("GROUP_SUMMARY")]
+
+    if not (cassette_recs_all or cassette_entries or group_summary_entries
+            or iso_gap_log or superseded_audit_lines):
+        return
+
+    def _audit_region(r: Recovery) -> str:
+        return f"{r.locus.scaffold}:{r.locus.bp_start}-{r.locus.bp_end}({r.locus.strand})"
+
+    def _audit_stats(r: Recovery) -> str:
+        return (f"blosum={r.score.full_blosum:.1f}%/{r.score.covered_blosum:.1f}% "
+                f"len={r.score.gap_residues}")
+
+    per_gene_tmp_to_rec: Dict[str, Dict[str, Recovery]] = defaultdict(dict)
+    for gk, _gs in gene_states.items():
+        for r in _gs.recoveries:
+            per_gene_tmp_to_rec[gk][r.tag] = r
+
+    audit_lines: List[str] = []
+    orphan_count = paired_count = 0
+    for gene_key, rec in cassette_recs_all:
+        base_kind = "FLANK" if rec.kind == "FLANK" else "GAP"
+        partner_tmp = rec.cassette.partner_tag
+        final_tag = rec.current_tag
+        ctype = rec.cassette.cassette_type
+
+        if not partner_tmp:
+            audit_lines.append(
+                f"CASSETTE_ORPHAN {final_tag} kind={base_kind} type={ctype} "
+                f"reason=no_partner_tmp gene={gene_key} cluster={rec.cluster_key}"
+            )
+            audit_lines.append(f"  {final_tag}: region={_audit_region(rec)} {_audit_stats(rec)}")
+            orphan_count += 1
+            continue
+        partner_rec = per_gene_tmp_to_rec.get(gene_key, {}).get(partner_tmp)
+        if partner_rec is None or partner_rec.final_tag is None:
+            audit_lines.append(
+                f"CASSETTE_ORPHAN {final_tag} kind={base_kind} type={ctype} "
+                f"reason=partner_dropped partner_tmp={partner_tmp} "
+                f"gene={gene_key} cluster={rec.cluster_key}"
+            )
+            audit_lines.append(f"  {final_tag}: region={_audit_region(rec)} {_audit_stats(rec)}")
+            orphan_count += 1
+            continue
+        if partner_rec.cassette is None:
+            raise RuntimeError(
+                f"cassette partner {partner_rec.final_tag} of {final_tag} "
+                f"survived but has no cassette field; bidirectional "
+                f"cassette metadata propagation broken"
+            )
+        audit_lines.append(
+            f"CASSETTE_PAIRED {final_tag} <-> {partner_rec.final_tag} "
+            f"kind={base_kind} type={ctype} cluster={rec.cluster_key}"
+        )
+        audit_lines.append(f"  {final_tag}: region={_audit_region(rec)} {_audit_stats(rec)}")
+        audit_lines.append(
+            f"  {partner_rec.final_tag}: region={_audit_region(partner_rec)} "
+            f"{_audit_stats(partner_rec)}"
+        )
+        paired_count += 1
+
+    emission_orphans: List[str] = []
+    for gk, gs in gene_states.items():
+        for cluster_key, members in gs.cassette_groups_by_cluster().items():
+            if len(members) < 2:
+                continue
+            if (gk, cluster_key) in cassette_emitted_clusters:
+                continue
+            rep = members[0]
+            alt_tags = [m.current_tag for m in members[1:]]
+            emission_orphans.append(
+                f"CASSETTE_EMISSION_ORPHAN gene={gk} cluster={cluster_key} "
+                f"rep={rep.current_tag} "
+                f"orphaned_alts=[{','.join(alt_tags)}] "
+                f"reason=csv_writer_did_not_consume_cluster_key"
+            )
+
+    with open(path.join(log_dir, "exonfinder_cassette_audit.log"), "w") as f:
+        f.write("# ExonFinder cassette/MXE audit\n\n")
+        if audit_lines:
+            f.write(f"=== SURVIVAL AUDIT ({paired_count} paired, {orphan_count} orphan) ===\n\n")
+            f.write("\n".join(audit_lines))
+            f.write("\n\n")
+        f.write(f"=== EMISSION ORPHANS ({len(emission_orphans)}) ===\n\n")
+        if emission_orphans:
+            f.write("\n".join(emission_orphans))
+            f.write("\n\n")
+        if group_summary_entries:
+            f.write("=== GROUP SUMMARIES ===\n\n")
+            f.write("\n".join(group_summary_entries))
+            f.write("\n\n")
+        if cassette_entries:
+            f.write("=== CASSETTE DETECTIONS ===\n\n")
+            f.write("\n".join(cassette_entries))
+            f.write("\n\n")
+        if superseded_audit_lines:
+            f.write(f"=== NATIVE SUPERSESSIONS ({len(superseded_audit_lines)}) ===\n\n")
+            f.write("\n".join(superseded_audit_lines))
+            f.write("\n\n")
+        if iso_gap_log:
+            f.write(
+                f"=== ISO GAP PROPAGATION (threshold "
+                f">={_GAP_ISOFORM_UNFILLED_THRESHOLD:.0%} unfilled) ===\n\n"
+            )
+            f.write("\n".join(iso_gap_log))
+            f.write("\n")
+
+
+# ---------------------------------------------------------------------------
+# do_folder orchestrator
+# ---------------------------------------------------------------------------
+
+def do_folder(folder: str, args, sub_dir: str) -> bool:
+    tk = TimeKeeper(KeeperMode.DIRECT)
+
+    is_genome = is_genome_by_flag(folder)
+    if not is_genome:
+        printv(f"Skipping {folder}: not a genome assembly.", args.verbose)
+        return True
+
+    printv(f"ExonFinder processing: {folder}", args.verbose)
+
+    # Resolve input paths
+    orthoset_root = Path(run_root(folder, args.orthoset))
+    input_folder = Path(orthoset_root, "outlier", sub_dir)
+    if not input_folder.exists():
+        input_folder = Path(orthoset_root, sub_dir)
+
+    input_aa_path = str(input_folder / "aa")
+
+    # Output directory
+    output_folder = path.join(str(orthoset_root), "outlier", "exonfinder")
+    out_aa_path = path.join(output_folder, "aa")
+    out_nt_path = path.join(output_folder, "nt")
+
+    if path.exists(output_folder):
+        rmtree(output_folder)
+    makedirs(out_aa_path, exist_ok=True)
+    makedirs(out_nt_path, exist_ok=True)
+
+    # Find GFF path (needed for post-processing GFF merge)
+    resolve_gff_path = None
+    for search_dir in [input_folder, Path(orthoset_root, "outlier", "resolve")]:
+        if search_dir.exists():
+            matches = sorted(search_dir.glob("*_coords.gff"))
+            if matches:
+                resolve_gff_path = str(matches[0])
+                break
+
+    # Cluster CSV path (needed for post-processing CSV update)
+    cluster_csv_path = str(input_folder / "resolve_clusters.csv")
+    clusters_by_gene = _parse_resolve_clusters(cluster_csv_path)
+
+    # Call Rust via pyo3 — reads RocksDB, GFF, clusters, FASTAs directly
+    printv("Running exon_dp...", args.verbose)
+    start = time()
+    rust_output = exon_dp(str(orthoset_root), sub_dir, str(folder))
+    print(f"Rust took {time()-start:.2f}s")
+
+    gff_nodes: Dict[str, Tuple[str, int, int, str]] = {
+        name: (e["scaffold"], e["start"], e["end"], e["strand"])
+        for name, e in rust_output["gff_nodes"].items()
+    }
+    genes = rust_output["genes"]
+    genome_count = rust_output["genome_count"]
+    all_genes = [i for i in listdir(input_aa_path) if i.endswith(".fa") or ".fa." in i]
+
+    all_log: List[str] = []
+    all_gff_lines: List[str] = []
+    gene_to_gap: Dict[str, List[Recovery]] = defaultdict(list)
+    gap_total_hits = 0
+    total_gaps = 0
+    total_hits = 0
+    _debug_level = args.debug
+    # Per-window rows; consumed at end to build exonfinder_search.csv.
+    search_window_rows: List[Dict[str, Any]] = []
+
+    t_gap_insert = time()
+    for gi, result in enumerate(rust_output["results"]):
+        gene_name = genes[gi] if gi < len(genes) else "?"
+        gaps = result["gaps"]
+        hits = result["hits"]
+        all_log.extend(result["log"])
+        total_gaps += gaps
+        total_hits += hits
+
+        # Process gap candidates from this gene's result
+        gap_cands = result.get("gap_candidates", [])
+        if not gap_cands:
+            continue
+
+        gene = gene_name.removesuffix(".gz")
+        gene_aa_file = gene_name
+        if gene_aa_file not in all_genes:
+            gene_aa_file_gz = gene_name + ".gz" if not gene_name.endswith(".gz") else gene_name
+            if gene_aa_file_gz in all_genes:
+                gene_aa_file = gene_aa_file_gz
+            else:
+                continue
+
+        src_aa = path.join(input_aa_path, gene_aa_file)
+        try:
+            gene_records = list(parse_fasta(src_aa))
+        except (ValueError, OSError):
+            continue
+
+        template_header = None
+        for h, _s in gene_records:
+            if not h.endswith("."):
+                template_header = h
+                break
+        if template_header is None:
+            continue
+
+        gene_base = gene.split(".")[0]
+
+        # Precompute header prefix/suffix once per gene
+        header_fields = template_header.split("|")
+        _has_fields = len(header_fields) > 5
+        if _has_fields:
+            _hdr_prefix = "|".join(header_fields[:3]) + "|"
+            _hdr_suffix = "|" + "|".join(header_fields[6:]) if len(header_fields) > 6 else ""
+
+        gene_csv_key = gene_aa_file.removesuffix(".gz")
+        gene_key = gene_csv_key
+        for ci, cand in enumerate(gap_cands):
+            scaf_short = cand["scaffold"].rsplit(".", 1)[-1] if "." in cand["scaffold"] else cand["scaffold"]
+            gap_tag = f"_TMPGAP_{gene_base}_{scaf_short}_{cand['hit_start']}_{cand['hit_end']}_{cand['strand']}_{cand['frame']}"
+
+            if _has_fields:
+                gap_header = f"{_hdr_prefix}{gap_tag}|{cand['frame']}|1{_hdr_suffix}"
+            else:
+                gap_header = template_header
+
+            gene_to_gap[gene_aa_file].append(
+                (cand, gap_header, gap_tag, gene_key)
+            )
+            gap_total_hits += 1
+
+            if _debug_level:
+                row_type = "mxe" if cand.get("mxe_slot_node") else "gap"
+                search_window_rows.append({
+                    "type": row_type,
+                    "gene": gene_key,
+                    "scaffold": cand["scaffold"],
+                    "strand": cand["strand"],
+                    "frame": cand["frame"],
+                    "window_start": cand.get("gap_start"),
+                    "window_end": cand.get("gap_end"),
+                    "hit_start": cand["hit_start"],
+                    "hit_end": cand["hit_end"],
+                    "cluster_key": cand.get("cluster_key", ""),
+                    "tag": gap_tag,
+                    "node_a": cand.get("node_a_name", ""),
+                    "node_b": cand.get("node_b_name", ""),
+                })
+
+    print(f"  Gap candidate insertion: {time() - t_gap_insert:.2f}s ({gap_total_hits} candidates across {len(gene_to_gap)} genes)")
+
+    t_flank_start = time()
+    tmpdir = get_temp_dir()
+    flank_log: List[str] = rust_output.get("flank_log", [])
+    flank_candidates_raw = rust_output.get("flank_candidates", [])
+    gene_to_flank: Dict[str, List[Recovery]] = defaultdict(list)
+    flank_total_hits = 0
+
+    for fc in flank_candidates_raw:
+        gene = fc["gene"]
+        candidates = fc["candidates"]
+        if not candidates:
+            continue
+
+        gene_aa_file = gene
+        if gene_aa_file not in all_genes:
+            gene_aa_file_gz = gene + ".gz"
+            if gene_aa_file_gz in all_genes:
+                gene_aa_file = gene_aa_file_gz
+            else:
+                continue
+
+        src_aa = path.join(input_aa_path, gene_aa_file)
+        try:
+            gene_records = list(parse_fasta_str(src_aa))
+        except (ValueError, OSError):
+            continue
+
+        template_header = None
+        for h, _s in gene_records:
+            if not h.endswith("."):
+                template_header = h
+                break
+        if template_header is None:
+            continue
+
+        gene_base = gene.split(".")[0]
+
+        seen_coords = set()
+        deduped = []
+        for cand in candidates:
+            key = (cand["scaffold"], cand["hit_start"], cand["hit_end"], cand["strand"])
+            if key not in seen_coords:
+                seen_coords.add(key)
+                deduped.append(cand)
+        candidates = deduped
+
+        for ci, cand in enumerate(candidates):
+            scaf_short = cand["scaffold"].rsplit(".", 1)[-1] if "." in cand["scaffold"] else cand["scaffold"]
+            flank_tag = f"_TMPFLANK_{gene_base}_{scaf_short}_{cand['hit_start']}_{cand['hit_end']}_{cand['strand']}_{cand['frame']}"
+
+            header_fields = template_header.split("|")
+            if len(header_fields) > 5:
+                header_fields[3] = flank_tag
+                header_fields[4] = str(cand["frame"])
+                header_fields[5] = "1"
+            flank_header = "|".join(header_fields)
+
+            gff_nodes[flank_tag] = (cand["scaffold"], cand["hit_start"], cand["hit_end"], cand["strand"])
+
+            gene_to_flank[gene_aa_file].append(
+                (cand, flank_header, flank_tag, gene)
+            )
+            flank_total_hits += 1
+
+            search_window_rows.append({
+                "type": "flank",
+                "gene": gene_aa_file.removesuffix(".gz"),
+                "scaffold": cand["scaffold"],
+                "strand": cand["strand"],
+                "frame": cand["frame"],
+                "window_start": cand.get("gap_start"),
+                "window_end": cand.get("gap_end"),
+                "hit_start": cand["hit_start"],
+                "hit_end": cand["hit_end"],
+                "cluster_key": cand.get("cluster_key", ""),
+                "tag": flank_tag,
+                "node_a": cand.get("node_name", ""),
+                "node_b": "",
+            })
+
+    t_flank_insert = time()
+    print(f"  Flank candidate insertion: {t_flank_insert - t_flank_start:.2f}s ({flank_total_hits} candidates across {len(gene_to_flank)} genes)")
+
+    # Post-processing: hmm_align, column_cull, codon_map_nt
+    kicked_headers: set = set()
+    all_kicked_nodes: set = set()
+    compress = args.compress
+    input_nt_path = str(input_folder / "nt")
+    table = args.table
+
+    _log_dir = path.join(str(orthoset_root), "logs") if _debug_level else None
+
+    taxa = path.basename(str(folder).rstrip("/\\"))
+
+    use_pool = args.processes > 1
+    jobs = []
+    if use_pool:
+        _cand_tmpdir = path.join(tmpdir, "ef_candidates")
+        makedirs(_cand_tmpdir, exist_ok=True)
+    for aa_file in all_genes:
+        flank = gene_to_flank.get(aa_file)
+        gap = gene_to_gap.get(aa_file)
+
+        if use_pool:
+            flank_path = None
+            if flank:
+                flank_path = path.join(_cand_tmpdir, aa_file + ".flank.json")
+                with open(flank_path, "wb") as f:
+                    f.write(mjson.encode(flank))
+
+            gap_path = None
+            if gap:
+                gap_path = path.join(_cand_tmpdir, aa_file + ".gap.json")
+                with open(gap_path, "wb") as f:
+                    f.write(mjson.encode(gap))
+
+            jobs.append(GeneJob(
+                aa_file=aa_file,
+                input_aa_path=input_aa_path,
+                input_nt_path=input_nt_path,
+                out_aa_path=out_aa_path,
+                out_nt_path=out_nt_path,
+                flank_raw_path=flank_path,
+                gap_raw_path=gap_path,
+                compress=compress,
+                table=table,
+                verbose=args.verbose,
+                debug_level=_debug_level,
+                log_dir=_log_dir,
+                taxa=taxa,
+                skip_exon_split=getattr(args, "skip_exon_split", False),
+                disable_column_cull=args.disable_column_cull,
+            ))
+        else:
+            jobs.append(GeneJob(
+                aa_file=aa_file,
+                input_aa_path=input_aa_path,
+                input_nt_path=input_nt_path,
+                out_aa_path=out_aa_path,
+                out_nt_path=out_nt_path,
+                flank_raw_path=None,
+                gap_raw_path=None,
+                compress=compress,
+                table=table,
+                verbose=args.verbose,
+                debug_level=_debug_level,
+                log_dir=_log_dir,
+                taxa=taxa,
+                skip_exon_split=getattr(args, "skip_exon_split", False),
+                disable_column_cull=args.disable_column_cull,
+                flank_raw_mem=flank,
+                gap_raw_mem=gap,
+            ))
+
+    t_post_start = time()
+    if args.processes <= 1:
+        init_pool_worker(gff_nodes, tmpdir, clusters_by_gene)
+        results = [post_process_gene(job) for job in jobs]
+    else:
+        chunksize = max(1, len(jobs) // (args.processes * 4))
+        with Pool(
+            args.processes,
+            initializer=init_pool_worker,
+            initargs=(gff_nodes, tmpdir, clusters_by_gene),
+        ) as pool:
+            results = pool.map(post_process_gene, jobs, chunksize=chunksize)
+    t_post_end = time()
+    total_hmm = total_cull = total_nt = total_flank = total_gap = total_finalize = 0.0
+
+    flank_survived = gap_survived = 0
+    flank_recovered_log: List[str] = []
+    gap_recovered_log: List[str] = []
+    all_rejections: List[str] = []
+    all_renames: Dict[str, Dict[str, str]] = defaultdict(dict)
+    all_split_calc_log: List[str] = []
+    all_split_trim: Dict[str, Tuple[int, int]] = {}
+    gene_states: Dict[str, GeneState] = {}
+    split_kicked_final_tags: Set[str] = set()
+    # Supersession payload accumulated from workers (decided pre-split).
+    supersession_map: Dict[str, Dict[str, str]] = defaultdict(dict)
+    superseded_audit_lines: List[str] = []
+
+    def _gene_state(gene_key: str) -> GeneState:
+        gs = gene_states.get(gene_key)
+        if gs is None:
+            gs = GeneState(gene_key=gene_key)
+            gene_states[gene_key] = gs
+        return gs
+
+    for gr in results:
+        gene_kicked = gr.kicked_headers
+        gene_nodes = gr.kicked_nodes
+        surviving_flanks = gr.surviving_flanks
+        surviving_gaps = gr.surviving_gaps
+        gene_rejections = gr.rejection_log
+        gene_timings = gr.timings
+        gene_split_trim = gr.split_trim
+        gene_split_calc_log = gr.split_calc_log
+        gene_split_kicked_tags = gr.split_kicked_tags
+        gene_gff_lines = gr.gff_lines
+        gene_recovered_log = gr.recovered_log
+        gene_node_occupancy = gr.node_occupancy
+        gene_key = gr.gene_key
+        gene_supersession_pairs = gr.supersession_pairs
+        gene_supersession_audit = gr.supersession_audit
+
+        # kicked_nodes already includes superseded natives (merged in-worker).
+        kicked_headers.update(gene_kicked)
+        all_kicked_nodes.update(gene_nodes)
+        all_rejections.extend(gene_rejections)
+        if gene_supersession_pairs:
+            supersession_map[gene_key].update(gene_supersession_pairs)
+        if gene_supersession_audit:
+            superseded_audit_lines.extend(gene_supersession_audit)
+        total_hmm += gene_timings[0]
+        total_cull += gene_timings[1]
+        total_nt += gene_timings[2]
+        total_flank += gene_timings[3] if len(gene_timings) > 3 else 0.0
+        total_gap += gene_timings[4] if len(gene_timings) > 4 else 0.0
+        total_finalize += gene_timings[5] if len(gene_timings) > 5 else 0.0
+
+        gs = _gene_state(gene_key)
+        for _r in (*surviving_flanks, *surviving_gaps):
+            gs.recoveries.append(_r)
+        if gene_nodes:
+            gs.kicked_nodes.update(gene_nodes)
+        if gene_node_occupancy:
+            gs.node_occupancy = gene_node_occupancy
+
+        flank_survived += len(surviving_flanks)
+        gap_survived += len(surviving_gaps)
+
+        # Collect worker-produced GFF lines and logs
+        all_gff_lines.extend(gene_gff_lines)
+        flank_recovered_log.extend([l for l in gene_recovered_log if "FLANK_" in l])
+        gap_recovered_log.extend([l for l in gene_recovered_log if "GAP_" in l])
+
+        # Register gff_nodes from worker results
+        for _r in (*surviving_flanks, *surviving_gaps):
+            if _r.final_tag:
+                gff_nodes[_r.final_tag] = (
+                    _r.locus.scaffold, _r.locus.bp_start, _r.locus.bp_end, _r.locus.strand,
+                )
+
+        # Build rename map from worker-assigned tags
+        gene_rename_map: Dict[str, str] = {}
+        for _r in (*surviving_flanks, *surviving_gaps):
+            if _r.final_tag and _r.tag != _r.final_tag:
+                gene_rename_map[_r.tag] = _r.final_tag
+        if gene_rename_map:
+            all_renames[gene_key] = gene_rename_map
+
+        # Accumulate split data
+        if gene_split_calc_log:
+            all_split_calc_log.extend(gene_split_calc_log)
+        for node_name, (l, r) in gene_split_trim.items():
+            prev_l, prev_r = all_split_trim.get(node_name, (0, 0))
+            all_split_trim[node_name] = (prev_l + l, prev_r + r)
+        split_kicked_final_tags.update(gene_split_kicked_tags)
+
+    if split_kicked_final_tags:
+        for _gs in gene_states.values():
+            _gs.recoveries = [
+                r for r in _gs.recoveries
+                if (r.current_tag) not in split_kicked_final_tags
+            ]
+            _gs.finalize_cassettes()
+
+    if kicked_headers:
+        kicked_gff_nodes = {_tag_from_header(h) for h in kicked_headers}
+        kicked_gff_nodes.discard("")
+        all_gff_lines = [
+            line for line in all_gff_lines
+            if not (
+                len(line.split("\t")) >= 9
+                and _gff_name(line.split("\t")) in kicked_gff_nodes
+            )
+        ]
+
+    if all_split_trim:
+        all_gff_lines = rewrite_recovery_gff_spans(all_gff_lines, gene_states)
+
+    print(f"  Post-processing: {t_post_end - t_post_start:.2f}s ({len(jobs)} genes)")
+    print(f"    hmm_align:    {total_hmm:.2f}s")
+    print(f"    column_cull:  {total_cull:.2f}s")
+    print(f"    gap_dedup:    {total_gap:.2f}s")
+    print(f"    codon_map_nt: {total_nt:.2f}s")
+
+    # Write logs
+    log_dir = path.join(str(orthoset_root), "logs")
+    makedirs(log_dir, exist_ok=True)
+
+    # Bulk Rust DP traces gated behind verbose debug.
+    if _debug_level >= 2:
+        with open(path.join(log_dir, "internal_search.log"), "w") as f:
+            f.write("\n".join(all_log))
+        if flank_log:
+            with open(path.join(log_dir, "flanking_search.log"), "w") as f:
+                f.write("\n".join(flank_log))
+
+    with open(path.join(log_dir, "exonfinder_recovered.log"), "w") as f:
+        f.write(f"# ExonFinder recovery summary\n")
+        f.write(f"# Internal exons: {gap_survived}/{gap_total_hits} candidates survived\n")
+        f.write(f"# Flanking exons: {flank_survived}/{flank_total_hits} candidates survived\n\n")
+        if gap_recovered_log:
+            f.write("=== INTERNAL EXONS ===\n\n")
+            f.write("\n\n".join(gap_recovered_log))
+            f.write("\n\n")
+        if flank_recovered_log:
+            f.write("=== FLANKING EXONS ===\n\n")
+            f.write("\n\n".join(flank_recovered_log))
+            f.write("\n")
+
+    if all_renames and all_rejections:
+        flat_rename: Dict[str, str] = {}
+        for rmap in all_renames.values():
+            flat_rename.update(rmap)
+        if flat_rename:
+            ordered_tmps = sorted(flat_rename, key=len, reverse=True)
+            tmp_pattern = re.compile("|".join(re.escape(k) for k in ordered_tmps))
+            all_rejections = [
+                tmp_pattern.sub(
+                    lambda m: f"{flat_rename[m.group(0)]} (tmp={m.group(0)})",
+                    line,
+                )
+                for line in all_rejections
+            ]
+
+    actual_rejections = [
+        r for r in all_rejections
+        if not r.startswith(("CASSETTE_DETECTED", "GROUP_SUMMARY", "DEBUG"))
+    ]
+
+    if actual_rejections:
+        with open(path.join(log_dir, "exonfinder_rejections.log"), "w") as f:
+            f.write(f"# ExonFinder rejections: {len(actual_rejections)} candidates rejected\n\n")
+            f.write("\n".join(actual_rejections))
+            f.write("\n")
+
+    # Exon-split calc is deep-debug detail.
+    if _debug_level >= 2 and all_split_calc_log:
+        with open(path.join(log_dir, "exon_split_calc.log"), "w") as f:
+            f.write("\n".join(all_split_calc_log))
+            f.write("\n")
+
+    if _debug_level:
+        _write_search_window_csv(log_dir, search_window_rows, results)
+
+    for _gs in gene_states.values():
+        _gs.finalize_cassettes()
+
+    t_csv_start = time()
+    iso_gap_log = propagate_iso_gaps(cluster_csv_path, gene_states)
+
+    csv_out = path.join(output_folder, "exonfinder_clusters.csv")
+    cassette_emitted_clusters = write_clusters_csv(
+        cluster_csv_path, csv_out, gene_states, supersession_map, out_aa_path,
+    )
+    t_csv_end = time()
+    print(f"  CSV update: {t_csv_end - t_csv_start:.2f}s")
+
+    if _debug_level:
+        write_cassette_audit_log(
+            log_dir, gene_states, all_rejections, iso_gap_log,
+            superseded_audit_lines, cassette_emitted_clusters,
+        )
+
+    t_gff_start = time()
+    out_gff_path = None
+    if resolve_gff_path and path.exists(resolve_gff_path):
+        orthoset = args.orthoset
+        if orthoset:
+            out_gff_name = f"{orthoset}_exonfinder_coords.gff"
+        else:
+            out_gff_name = path.basename(resolve_gff_path).replace("_resolve_", "_exonfinder_")
+        out_gff_path = path.join(output_folder, out_gff_name)
+        write_exonfinder_gff(
+            resolve_gff_path, out_gff_path, all_gff_lines, gene_states,
+            all_split_trim, all_kicked_nodes,
+        )
+    t_gff_end = time()
+    print(f"  GFF update: {t_gff_end - t_gff_start:.2f}s")
+
+    t_pseudo_start = time()
+    if out_gff_path and path.exists(out_gff_path) and path.exists(csv_out):
+        pseudogene_detect.run(
+            gff_path=out_gff_path,
+            csv_path=csv_out,
+            aa_dir=out_aa_path,
+            output_path=path.join(output_folder, "pseudogene_results.csv"),
+            verbose=args.verbose,
+        )
+        mxm_label.run(
+            gff_path=out_gff_path,
+            csv_path=csv_out,
+            aa_dir=out_aa_path,
+            verbose=args.verbose,
+        )
+    t_pseudo_end = time()
+    print(f"  Pseudogene detection: {t_pseudo_end - t_pseudo_start:.2f}s")
+
+    if path.exists(tmpdir):
+        rmtree(tmpdir, ignore_errors=True)
+
+    printv(
+        f"ExonFinder: {total_gaps} gaps examined, "
+        f"{gap_survived}/{gap_total_hits} internal candidates recovered, "
+        f"{flank_survived}/{flank_total_hits} flanking candidates recovered, "
+        f"{genome_count} scaffolds cached. Took {tk.differential():.2f}s",
+        args.verbose,
+    )
+
+    return True
+
+
+def _write_search_window_csv(
+    log_dir: str,
+    search_window_rows: List[Dict[str, Any]],
+    results,
+) -> None:
+    """Per-window survivor/rejection tallies for exonfinder_search.csv."""
+    survivor_tags: Set[str] = set()
+    for r in results:
+        for rec in r.surviving_flanks:
+            survivor_tags.add(rec.tag)
+        for rec in r.surviving_gaps:
+            survivor_tags.add(rec.tag)
+    # Aggregate per window, pooling across reading frames. Gap/MXE windows
+    # key on (type, gene, scaffold, strand, node_a, node_b, window_start,
+    # window_end); flank windows key on (type, gene, scaffold, strand,
+    # node_a, hit_start, hit_end).
+    _csv_fields = [
+        "type", "gene", "scaffold", "strand",
+        "gap_size_bp", "window_start", "window_end",
+        "node_a", "node_b",
+        "n_orfs", "n_kept", "n_rejected",
+    ]
+    windows: Dict[Tuple, Dict[str, Any]] = {}
+    for w in search_window_rows:
+        ws = w.get("window_start")
+        we = w.get("window_end")
+        if w["type"] == "flank":
+            key = ("flank", w["gene"], w["scaffold"], w["strand"],
+                   w.get("node_a", ""), w["hit_start"], w["hit_end"])
+        else:
+            key = (w["type"], w["gene"], w["scaffold"], w["strand"],
+                   w.get("node_a", ""), w.get("node_b", ""), ws, we)
+        agg = windows.get(key)
+        if agg is None:
+            gap_bp = abs(we - ws) if (ws is not None and we is not None) else ""
+            agg = {
+                "type": w["type"],
+                "gene": w["gene"],
+                "scaffold": w["scaffold"],
+                "strand": w["strand"],
+                "gap_size_bp": gap_bp,
+                "window_start": "" if w["type"] == "flank" else ws,
+                "window_end": "" if w["type"] == "flank" else we,
+                "node_a": w.get("node_a", ""),
+                "node_b": w.get("node_b", ""),
+                "n_orfs": 0,
+                "n_kept": 0,
+                "n_rejected": 0,
+            }
+            windows[key] = agg
+        agg["n_orfs"] += 1
+        if w["tag"] in survivor_tags:
+            agg["n_kept"] += 1
+        else:
+            agg["n_rejected"] += 1
+
+    with open(path.join(log_dir, "exonfinder_search.csv"), "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=_csv_fields)
+        writer.writeheader()
+        for agg in windows.values():
+            writer.writerow(agg)
+
+
+def main(args, sub_dir: str) -> bool:
+    if isinstance(args.INPUT, list):
+        return all(do_folder(folder, args, sub_dir) for folder in args.INPUT)
+    if isinstance(args.INPUT, str):
+        return do_folder(args.INPUT, args, sub_dir)
+    return False
+
+
+__all__ = [
+    "do_folder",
+    "main",
+    "propagate_iso_gaps",
+    "write_clusters_csv",
+    "write_exonfinder_gff",
+    "rewrite_recovery_gff_spans",
+    "write_cassette_audit_log",
+]
