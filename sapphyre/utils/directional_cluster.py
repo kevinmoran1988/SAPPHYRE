@@ -1741,6 +1741,18 @@ def cluster_ids(
             of recs that were rolled off.  On failure, restores every
             rolled-off accept and returns (None, []).
             """
+            # True if `rec` sorts at-or-before `rolled` in reading order
+            # (plus: ascending gpos, minus: descending). The rewind only
+            # exists for out-of-order candidates the frontier jumped past;
+            # a candidate downstream of the dropped rec is not that case.
+            def _precedes_in_reading_order(rolled_rec):
+                if (rec.genomic_start is None
+                        or rolled_rec.genomic_start is None):
+                    return True
+                if rec.strand == "-":
+                    return rec.genomic_start >= rolled_rec.genomic_start
+                return rec.genomic_start <= rolled_rec.genomic_start
+
             rolled = []
             for _ in range(_REWIND_MAX_DEPTH):
                 undone = _undo_last_accept()
@@ -1756,10 +1768,12 @@ def cluster_ids(
                 )
                 # Only commit the rewind if `rec` now passes as a clean
                 # PATH A extension (no overlap, has direction, has
-                # new content).  Other routings (Path B/C cassette)
+                # new content) AND it actually precedes the dropped rec
+                # in reading order. Other routings (Path B/C cassette)
                 # require more state; conservative -- if rec doesn't
                 # fit as PATH A, don't commit.
-                if r_extends and not r_overlaps:
+                if (r_extends and not r_overlaps
+                        and _precedes_in_reading_order(undone)):
                     return (r_extends, r_overlaps, r_direction), rolled
             # No commit -- re-accept every rolled record in original
             # order to restore the cluster's pre-rewind state.
