@@ -341,9 +341,12 @@ def write_clusters_csv(
             if not insertions:
                 insertions = None
 
-            has_cassette = (
-                gs is not None
-                and gs.cassette_rep_for(c_key) is not None
+            rep = gs.cassette_rep_for(c_key) if gs is not None else None
+            alts = gs.cassette_alternatives(c_key) if rep is not None else []
+            has_cassette = rep is not None and bool(alts)
+            cassette_type = (
+                (alts[0].cassette.cassette_type if alts[0].cassette else "MXE")
+                if has_cassette else None
             )
 
             gene_kicks = gs.kicked_nodes if gs is not None else set()
@@ -370,10 +373,17 @@ def write_clusters_csv(
             if insertions:
                 node_tokens = _apply_insertions(node_tokens, insertions)
 
-            for flank_node, adj_node, is_leading in m_ins:
+            for flank_node, adj_node, is_leading, strand in m_ins:
+                # is_leading is MSA-direction (leading == left of adj_node
+                # in alignment columns). The cluster CSV is in genomic-
+                # ascending order, which matches MSA order on '+' strand
+                # but is reversed on '-' strand. Flip the insert side on
+                # '-' so the flank lands on the correct genomic flank of
+                # adj_node.
+                insert_before = is_leading != (strand == "-")
                 for ni, token in enumerate(node_tokens):
                     if token == adj_node:
-                        node_tokens.insert(ni if is_leading else ni + 1, flank_node)
+                        node_tokens.insert(ni if insert_before else ni + 1, flank_node)
                         break
 
             if gene_kicks:
@@ -383,6 +393,16 @@ def write_clusters_csv(
 
             fields[6] = "; ".join(node_tokens)
             fields[2] = str(len(node_tokens))
+            # When a fresh exonfinder cassette pair lives in this cluster,
+            # stamp cassette_type onto the rep's (base) row too. _emit_iso
+            # only labels the alt row; without this stamp the rep half of
+            # the pair would silently emit with no isoform_type. Preserve
+            # any pre-existing label from resolve.
+            if has_cassette:
+                while len(fields) < 9:
+                    fields.append("")
+                if not fields[8]:
+                    fields[8] = cassette_type
             _emit_row(fields, fp)
 
             if gs is None:
@@ -415,14 +435,10 @@ def write_clusters_csv(
             # single-cluster, keyed under the cluster they were detected
             # in -- including any _N suffix).  Both base and iso rows can
             # carry their own cassette group; whichever c_key matches the
-            # index is the row that emits.
-            rep = gs.cassette_rep_for(c_key)
-            alts = gs.cassette_alternatives(c_key)
-            if rep is not None and alts:
+            # index is the row that emits. rep / alts / cassette_type
+            # were resolved alongside has_cassette above.
+            if has_cassette:
                 rep_tag = rep.current_tag
-                cassette_type = (
-                    alts[0].cassette.cassette_type if alts[0].cassette else "MXE"
-                )
                 for alt in alts:
                     _emit_iso(alt.current_tag, rep_tag, cassette_type)
                 cassette_emitted_clusters.add((gene_file, c_key))

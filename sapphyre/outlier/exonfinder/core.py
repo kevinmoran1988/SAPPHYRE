@@ -654,9 +654,14 @@ class GeneState:
             and not self._is_cassette_alt(r)
         ]
 
-    def flank_insertions(self) -> List[Tuple[str, str, bool]]:
+    def flank_insertions(self) -> List[Tuple[str, str, bool, str]]:
         return [
-            (r.current_tag, r.flank_anchor.adj_node, r.flank_anchor.is_leading)
+            (
+                r.current_tag,
+                r.flank_anchor.adj_node,
+                r.flank_anchor.is_leading,
+                r.locus.strand,
+            )
             for r in self.recoveries
             if r.kind == "FLANK" and not self._is_cassette_alt(r)
         ]
@@ -683,15 +688,35 @@ class GeneState:
         """Cassette recoveries grouped by their full cluster_key (with any
         _N isoform suffix preserved).  Cassette pairs are formed inside a
         single per-cluster dedup pass, so members never span clusters;
-        keying by full cluster_key is the natural index."""
+        keying by full cluster_key is the natural index.
+
+        Sort picks the *rep* (members[0]) as the member genomically closest
+        to its cassette anchor:
+
+        * FLANK cassettes share a single ``adj_node``. The flank that sits
+          immediately adjacent to ``adj_node`` in the protein-reading
+          direction is the rep; the more distant alternative becomes
+          ``_N``. The XOR ``is_leading != (strand == '-')`` encodes
+          "MSA direction, reversed on '-' strand" and equals True iff
+          the closer-to-adj_node member has the *higher* bp.
+        * GAP/MXE cassettes have two flanking anchors so "closer" is
+          ill-defined; keep the legacy genomic-first-in-protein-reading
+          convention.
+        """
         groups: Dict[str, List[Recovery]] = defaultdict(list)
         for r in self.recoveries:
             if r.cassette is not None:
                 groups[r.cluster_key].append(r)
         for members in groups.values():
             if len(members) >= 2:
-                is_minus = members[0].locus.strand == "-"
-                members.sort(key=lambda r: r.locus.bp_start, reverse=is_minus)
+                r0 = members[0]
+                if r0.flank_anchor is not None:
+                    descending = r0.flank_anchor.is_leading != (
+                        r0.locus.strand == "-"
+                    )
+                else:
+                    descending = r0.locus.strand == "-"
+                members.sort(key=lambda r: r.locus.bp_start, reverse=descending)
         return groups
 
     def iso_propagation_anchors(
