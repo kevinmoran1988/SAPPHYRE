@@ -1427,6 +1427,16 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             pseudo_tag="",
             label="",
         )]
+
+    # Base row (suffix=None) is the anchor others diff against, not an
+    # alternative; label it BASE rather than letting it inherit a slot
+    # type. Only when alternatives exist -- a lone row stays constitutive.
+    if len(rows) > 1:
+        for row in rows:
+            if row.isoform_suffix is None:
+                row.label = "BASE"
+                break
+
     return rows
 
 
