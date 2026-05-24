@@ -393,16 +393,28 @@ def write_clusters_csv(
 
             fields[6] = "; ".join(node_tokens)
             fields[2] = str(len(node_tokens))
-            # When a fresh exonfinder cassette pair lives in this cluster,
-            # stamp cassette_type onto the rep's (base) row too. _emit_iso
-            # only labels the alt row; without this stamp the rep half of
-            # the pair would silently emit with no isoform_type. Preserve
-            # any pre-existing label from resolve.
-            if has_cassette:
+            # MXE replacements emit an alt against this row only when the
+            # row is a base (no _N) and a replacement's slot is present.
+            # Mirror _emit_iso's gating so the base-label test matches what
+            # actually emits below.
+            has_mxe_alt = (
+                gs is not None
+                and "_" not in c_key
+                and any(
+                    slot_node in node_tokens
+                    for _t, slot_node, _c in gs.mxe_replacements()
+                )
+            )
+            # The rep / base row is the anchor others diff against, not an
+            # alternative; label it BASE whenever alternatives exist (a
+            # cassette pair here, or an MXE replacement targeting this row).
+            # The alt rows are labeled by _emit_iso. Preserve any
+            # pre-existing resolve label.
+            if has_cassette or has_mxe_alt:
                 while len(fields) < 9:
                     fields.append("")
                 if not fields[8]:
-                    fields[8] = cassette_type
+                    fields[8] = "BASE"
             _emit_row(fields, fp)
 
             if gs is None:
