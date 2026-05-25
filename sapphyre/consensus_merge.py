@@ -274,7 +274,7 @@ def _build_merge_header(raw_gene, merge_nodes, is_genome, is_gfm, cluster_index,
     new_node, new_ref, old_taxa = get_header_parts(merge_nodes)
     if is_genome:
         coords, strand = get_group_gff_coords_and_strand(merge_nodes, node_to_gff_data)
-        cluster_suffix = f"|clus_{cluster_index}" if is_gfm and cluster_index is not None else ""
+        cluster_suffix = f"|clus_{cluster_index}" if (is_gfm or is_genome) and cluster_index is not None else ""
         return new_node, f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}|{coords}|{strand}{cluster_suffix}"
     total = sum(node.count for node in (threshold_group or merge_nodes))
     return new_node, f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}|{total}"
@@ -367,7 +367,8 @@ class ConsensusMerge:
             return raw_gene, [], [], [], set()
 
         this_cluster_csv = []
-        if not self.is_gfm:
+        use_cluster_iter = self.is_gfm or self.is_genome
+        if not use_cluster_iter:
             final_clusters = [(None, None)]
         else:
             resolve_entries = self.resolve_clusters.get(aa_gene, [])
@@ -389,12 +390,12 @@ class ConsensusMerge:
 
             if not final_clusters:
                 return raw_gene, [], cluster_coords, this_cluster_csv, set()
-            
+
         for cluster_set, cluster_index in final_clusters:
             aa_subset = [n for n in aa_candidates if cluster_set is None or n.node in cluster_set]
             aa_subset.sort(key=lambda x: x.start)
-            
-            if self.is_gfm:
+
+            if use_cluster_iter:
                 aa_overlap_groups = [aa_subset]
             else:
                 aa_overlap_groups = disperse_into_overlap_groups(
@@ -458,7 +459,7 @@ class ConsensusMerge:
 
             candidates_subset.sort(key=lambda x: x.start)
 
-            if self.is_gfm:
+            if use_cluster_iter:
                 nt_overlap_groups = [candidates_subset]
             else:
                 nt_overlap_groups = disperse_into_overlap_groups(
@@ -472,9 +473,9 @@ class ConsensusMerge:
             ambig_fails = set()
             for group, tag in final_aa_overlap_groups:
                 merge_nodes = list(group)
-                if not self.is_gfm:
+                if not use_cluster_iter:
                     merge_nodes.sort(key=lambda x: (x.start, x.node))
-                    
+
                 new_node, new_header = _build_merge_header(
                     raw_gene, merge_nodes, self.is_genome, self.is_gfm,
                     cluster_index, self.node_to_gff_data, group,
@@ -502,7 +503,7 @@ class ConsensusMerge:
             # NT consensus merge
             for group, tag in final_nt_overlap_groups:
                 merge_nodes = list(group)
-                if not self.is_gfm:
+                if not use_cluster_iter:
                     merge_nodes.sort(key=lambda x: (x.start, x.node))
 
                 new_node, new_header = _build_merge_header(
