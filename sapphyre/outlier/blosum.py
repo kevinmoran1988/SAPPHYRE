@@ -479,18 +479,64 @@ class Blosum:
                         cols.add(i)
                 cand_data_cols[node] = cols
 
+            n_clusters = len(cluster_results)
+            cc_parent = list(range(n_clusters))
+
+            def _find(i):
+                while cc_parent[i] != i:
+                    cc_parent[i] = cc_parent[cc_parent[i]]
+                    i = cc_parent[i]
+                return i
+
+            def _union(i, j):
+                ri, rj = _find(i), _find(j)
+                if ri != rj:
+                    cc_parent[ri] = rj
+
+            node_first_cluster = {}
+            for _ci, _cr in enumerate(cluster_results):
+                for _n in _cr.node_set:
+                    if _n in node_first_cluster:
+                        _union(node_first_cluster[_n], _ci)
+                    else:
+                        node_first_cluster[_n] = _ci
+
+            components = defaultdict(list)
+            for _ci in range(n_clusters):
+                components[_find(_ci)].append(_ci)
+
             rescue_clusters = []
-            for cr in cluster_results:
-                node_set = cr.node_set
-                passed_in_cluster = node_set & passing_node_ids
-                if not passed_in_cluster:
+            # Cached per-component qualification, reused by the debug log
+            # below so we don't re-derive the same coverage numbers.
+            component_info = {}  # root -> (member_clusters, pooled_members,
+                                 #          pooled_passing, pooled_cov, verdict)
+            for _root, _member_cis in components.items():
+                _pooled_members = set()
+                for _ci in _member_cis:
+                    _pooled_members.update(cluster_results[_ci].node_set)
+                _pooled_passing = _pooled_members & passing_node_ids
+                if not _pooled_passing:
+                    component_info[_root] = (
+                        _member_cis, _pooled_members, _pooled_passing,
+                        0.0, "REJECTED_NO_PASSING_MEMBERS",
+                    )
                     continue
-                passed_cols = set()
-                for node in passed_in_cluster:
-                    passed_cols.update(cand_data_cols.get(node, set()))
-                passed_coverage = len(passed_cols.intersection(ref_coords)) / median_ref_len
-                if passed_coverage > self.passing_rescue_percent:
-                    rescue_clusters.append(node_set)
+                _pooled_cols = set()
+                for _n in _pooled_passing:
+                    _pooled_cols.update(cand_data_cols.get(_n, set()))
+                _pooled_cov = (
+                    len(_pooled_cols & ref_coords) / median_ref_len
+                )
+                if _pooled_cov > self.passing_rescue_percent:
+                    for _ci in _member_cis:
+                        rescue_clusters.append(cluster_results[_ci].node_set)
+                    _verdict = "QUALIFIED"
+                else:
+                    _verdict = "REJECTED_LOW_PASSED_COVERAGE"
+                component_info[_root] = (
+                    _member_cis, _pooled_members, _pooled_passing,
+                    _pooled_cov, _verdict,
+                )
 
             if rescue_clusters:
                 rescue_nodes = set.union(*rescue_clusters) - kicks
@@ -521,6 +567,103 @@ class Blosum:
                 or (_node := c.id.split("|")[3]) not in all_cluster_nodes
                 or _node in valid_nodes
             ]
+
+        rescue_log: list = []
+        if self.is_genome and self.debug:
+            # Per-gene rescue decision trace. Aggregated and written to
+            # logs/blosum_rescue.log by do_folder. Answers:
+            #   * which clusters are linked into the same shared-member
+            #     component (i.e. isoforms of one module)?
+            #   * what's each component's pooled passed coverage and
+            #     verdict?
+            #   * was each failing node rescued? If not, was the cause
+            #     subset_fragment_eviction, cluster_failed_threshold, or
+            #     orphan_no_cluster?
+            #   * which initially-passing nodes were reverse-kicked
+            #     because their component didn't qualify?
+            node_to_cluster_idx = {}
+            for _ci, _cr in enumerate(cluster_results):
+                for _node in _cr.node_set:
+                    node_to_cluster_idx[_node] = _ci
+
+            cluster_to_component = {}
+            for _root, _member_cis in components.items():
+                for _ci in _member_cis:
+                    cluster_to_component[_ci] = _root
+
+            rescue_node_set = (
+                set.union(*rescue_clusters) if rescue_clusters else set()
+            )
+
+            rescue_log.append(f"=== gene={filename} ===")
+            rescue_log.append(
+                f"clusters={len(cluster_results)} "
+                f"components={len(components)} kicks={len(kicks)} "
+                f"initial_passing={len(passing_node_ids)} "
+                f"initial_failing={len(failing)} "
+                f"rescue_threshold={self.passing_rescue_percent}"
+            )
+
+            for _root in sorted(components):
+                (_member_cis, _pooled_members, _pooled_passing,
+                 _pooled_cov, _verdict) = component_info[_root]
+                rescue_log.append(
+                    f"  component[{_root}] clusters={sorted(_member_cis)} "
+                    f"pooled_members={len(_pooled_members)} "
+                    f"pooled_passing={len(_pooled_passing)} "
+                    f"pooled_cov={_pooled_cov:.3f} "
+                    f"thr={self.passing_rescue_percent} -> {_verdict}"
+                )
+                for _ci in sorted(_member_cis):
+                    _members = cluster_results[_ci].node_set
+                    _passed_in = _members & passing_node_ids
+                    _failed_in = _members - passing_node_ids
+                    rescue_log.append(
+                        f"    cluster[{_ci}] members={len(_members)} "
+                        f"passing={len(_passed_in)} failing={len(_failed_in)}"
+                    )
+                    if _passed_in:
+                        rescue_log.append(
+                            f"      passing_members: {sorted(_passed_in)}"
+                        )
+                    if _failed_in:
+                        rescue_log.append(
+                            f"      failing_members: {sorted(_failed_in)}"
+                        )
+
+            failing_ids_seen = {
+                c.id.split("|")[3] for c in failing
+            }
+            for _fid in sorted(failing_ids_seen):
+                _ci = node_to_cluster_idx.get(_fid)
+                _comp = cluster_to_component.get(_ci) if _ci is not None else None
+                if _fid in rescue_node_set and _fid not in kicks:
+                    _out = f"RESCUED (cluster={_ci}, component={_comp})"
+                elif _fid in kicks:
+                    _out = (
+                        f"NOT_RESCUED reason=subset_fragment_eviction "
+                        f"(cluster={_ci}, component={_comp})"
+                    )
+                elif _ci is not None:
+                    _out = (
+                        f"NOT_RESCUED reason=component_failed_threshold "
+                        f"(cluster={_ci}, component={_comp})"
+                    )
+                else:
+                    _out = "NOT_RESCUED reason=orphan_no_cluster"
+                rescue_log.append(f"  failing_node {_fid}: {_out}")
+
+            for _nid in sorted(passing_node_ids):
+                if _nid in all_cluster_nodes and _nid not in valid_nodes:
+                    _ci = node_to_cluster_idx.get(_nid)
+                    _comp = cluster_to_component.get(_ci) if _ci is not None else None
+                    rescue_log.append(
+                        f"  passing_node {_nid}: REVERSE_KICKED "
+                        f"reason=component_failed_threshold "
+                        f"(cluster={_ci}, component={_comp})"
+                    )
+
+            rescue_log.append("")
 
         passing = original_order_sort(original_order, passing)
         for candidate in passing:
@@ -572,12 +715,12 @@ class Blosum:
                     lines.append(sequence)
             except (ValueError, OSError):
                 print(f"[blosum] Failed to parse NT fasta '{nt_input_path}' for gene '{filename}': {traceback.format_exc()}")
-                return logs, cluster_out
+                return logs, cluster_out, rescue_log
 
             non_empty_lines = remove_excluded_sequences(lines, to_be_excluded)
             write_two_line_fasta(nt_output_path, non_empty_lines, self.compress)
 
-        return logs, cluster_out
+        return logs, cluster_out, rescue_log
 
 
 
@@ -707,19 +850,33 @@ def do_folder(folder, args, is_genome, gene_source):
     if args.debug:
         log_folder_path = path.join(output_path, "logs")
         global_csv_path = path.join(log_folder_path, "outliers_global.csv")
+        rescue_log_path = path.join(log_folder_path, "blosum_rescue.log")
+        rescue_lines_all: list = []
         with open(global_csv_path, "w", encoding="UTF-8") as global_csv:
             global_csv.write("Header,Candidate_Median,Upper_Bound, Grade, IQR\n")
             cluster_data = []
-            for log_data, cluster_line in process_data:
+            for log_data, cluster_line, rescue_lines in process_data:
                 cluster_data.append(cluster_line)
+                if rescue_lines:
+                    rescue_lines_all.extend(rescue_lines)
                 for line in log_data:
                     if line.split(",")[-2] != "Pass":
                         if line[-1] != "\n":
                             line = f"{line}\n"
                         global_csv.write(line)
+        if rescue_lines_all:
+            with open(rescue_log_path, "w", encoding="UTF-8") as fp:
+                fp.write(
+                    "# BLOSUM cluster-rescue decisions (genome mode).\n"
+                    "# Per gene: cluster verdicts (QUALIFIED / REJECTED_*),\n"
+                    "# per-failing-node outcome (RESCUED / NOT_RESCUED reason=...),\n"
+                    "# and reverse-kicks (passing dropped because cluster didn't qualify).\n\n"
+                )
+                fp.write("\n".join(rescue_lines_all))
+                fp.write("\n")
     else:
         cluster_data = []
-        for log_data, cluster_line in process_data:
+        for log_data, cluster_line, _rescue_lines in process_data:
             cluster_data.append(cluster_line)
 
     cluster_data = [x for x in cluster_data if x]
