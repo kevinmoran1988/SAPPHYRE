@@ -393,6 +393,8 @@ class ConsensusMerge:
 
         for cluster_set, cluster_index in final_clusters:
             aa_subset = [n for n in aa_candidates if cluster_set is None or n.node in cluster_set]
+            if not aa_subset:
+                continue
             aa_subset.sort(key=lambda x: x.start)
 
             if use_cluster_iter:
