@@ -267,6 +267,14 @@ def analyze_cluster(
 
     # --- Consecutive-pair checks: deletions and intron violations ---
     #
+    # DISABLED. Both checks fire on adjacent-pair geometry alone and
+    # can't distinguish a real disruption from an upstream detection
+    # artifact (a single continuous exon split into two records by the
+    # detector). Until we have a cleanly-extensible-pair rescue to
+    # disambiguate, both branches are commented out so legitimate
+    # clusters don't get tagged pseudogenic for small-gap artifacts.
+    # Stop-codon detection above still fires.
+    #
     # For each adjacent pair on the same scaffold, try the more specific
     # diagnosis first (deletion), then fall through to the catch-all
     # (intron violation).  Each pair gets at most one tag.
@@ -280,32 +288,32 @@ def analyze_cluster(
     deletions = 0
     intron_violations = 0
 
-    for i in range(len(nodes) - 1):
-        na, nb = nodes[i], nodes[i + 1]
-
-        if na.scaffold != nb.scaffold:
-            continue
-
-        gap = _genomic_gap(na, nb)
-
-        # --- Try deletion first (more specific) ---
-        is_deletion = False
-        if gap >= 0 and na.covered_cols and nb.covered_cols:
-            col_end_a = max(na.covered_cols)
-            col_start_b = min(nb.covered_cols)
-            expected_cols = sum(
-                1 for col in range(col_end_a + 1, col_start_b)
-                if col in ref_columns
-            )
-            if expected_cols > 0:
-                expected_nt = expected_cols * 3
-                if gap < expected_nt:
-                    deletions += 1
-                    is_deletion = True
-
-        # --- Fall through to intron violation ---
-        if not is_deletion and gap < MIN_INTRON_BP:
-            intron_violations += 1
+    # for i in range(len(nodes) - 1):
+    #     na, nb = nodes[i], nodes[i + 1]
+    #
+    #     if na.scaffold != nb.scaffold:
+    #         continue
+    #
+    #     gap = _genomic_gap(na, nb)
+    #
+    #     # --- Try deletion first (more specific) ---
+    #     is_deletion = False
+    #     if gap >= 0 and na.covered_cols and nb.covered_cols:
+    #         col_end_a = max(na.covered_cols)
+    #         col_start_b = min(nb.covered_cols)
+    #         expected_cols = sum(
+    #             1 for col in range(col_end_a + 1, col_start_b)
+    #             if col in ref_columns
+    #         )
+    #         if expected_cols > 0:
+    #             expected_nt = expected_cols * 3
+    #             if gap < expected_nt:
+    #                 deletions += 1
+    #                 is_deletion = True
+    #
+    #     # --- Fall through to intron violation ---
+    #     if not is_deletion and gap < MIN_INTRON_BP:
+    #         intron_violations += 1
 
     # --- Genomic span ---
     gff_start = min(n.start for n in nodes)
