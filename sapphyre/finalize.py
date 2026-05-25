@@ -5,6 +5,7 @@ import traceback
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from math import ceil
+from statistics import median
 from multiprocessing.pool import Pool
 from pathlib import Path
 import re
@@ -222,6 +223,144 @@ def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, renamed_to_orig
         if taxon not in to_kick and taxa not in to_kick:
             out.append((header, sequence))
     return out
+
+
+# --- Isoform picker --------------------------------------------------------
+
+ISOFORM_IDENTITY_THRESHOLD = 0.95
+ISOFORM_CONTAINMENT_FRACTION = 0.80
+
+
+def _ungapped_len(seq, start, end):
+    return sum(1 for c in seq[start:end] if c != "-")
+
+
+def _overlap_identity(seq_a, seq_b, start, end):
+    match = 0
+    total = 0
+    for i in range(start, end):
+        a, b = seq_a[i], seq_b[i]
+        if a == "-" or b == "-":
+            continue
+        total += 1
+        if a == b:
+            match += 1
+    return match / total if total else 1.0
+
+
+def _contained_fraction(short_start, short_end, long_start, long_end):
+    if short_end <= short_start:
+        return 1.0
+    ov_start = max(short_start, long_start)
+    ov_end = min(short_end, long_end)
+    if ov_end <= ov_start:
+        return 0.0
+    return (ov_end - ov_start) / (short_end - short_start)
+
+
+def _pick_isoform_winner(members, spans):
+    """Return the header of the best isoform in the group.
+
+    Mirrors makeref.splice_overlap: containment-drop for pairs, median
+    pairwise-distance for >=3, with a deterministic tiebreaker.
+    """
+    # Pass 2 (pairs): high-identity containment -> keep the longer
+    if len(members) == 2:
+        (h_a, s_a, _), (h_b, s_b, _) = members
+        a_start, a_end = spans[h_a]
+        b_start, b_end = spans[h_b]
+        a_len = _ungapped_len(s_a, a_start, a_end)
+        b_len = _ungapped_len(s_b, b_start, b_end)
+        if a_len <= b_len:
+            short_h, long_h, short_seq, long_seq = h_a, h_b, s_a, s_b
+        else:
+            short_h, long_h, short_seq, long_seq = h_b, h_a, s_b, s_a
+        s_start, s_end = spans[short_h]
+        l_start, l_end = spans[long_h]
+        if _contained_fraction(s_start, s_end, l_start, l_end) >= ISOFORM_CONTAINMENT_FRACTION:
+            ov_start = max(s_start, l_start)
+            ov_end = min(s_end, l_end)
+            if ov_end > ov_start:
+                ident = _overlap_identity(short_seq, long_seq, ov_start, ov_end)
+                if ident >= ISOFORM_IDENTITY_THRESHOLD:
+                    return long_h
+
+    # Pass 3 (>=3): lowest median pairwise distance
+    if len(members) >= 3:
+        dists = {h: [] for h, _, _ in members}
+        for i, (h_a, s_a, _) in enumerate(members):
+            a_start, a_end = spans[h_a]
+            for j in range(i + 1, len(members)):
+                h_b, s_b, _ = members[j]
+                b_start, b_end = spans[h_b]
+                ov_start = max(a_start, b_start)
+                ov_end = min(a_end, b_end)
+                if ov_end <= ov_start:
+                    continue
+                d = 1.0 - _overlap_identity(s_a, s_b, ov_start, ov_end)
+                dists[h_a].append(d)
+                dists[h_b].append(d)
+        scored = [
+            (h, median(dists[h]) if dists[h] else float("inf"))
+            for h, _, _ in members
+        ]
+        if any(s != float("inf") for _, s in scored):
+            return min(scored, key=lambda x: x[1])[0]
+
+    # Tiebreaker: longest non-gap -> fewest X/* -> primary (iso=None) -> header
+    def _key(member):
+        h, s, iso = member
+        start, end = spans[h]
+        length = _ungapped_len(s, start, end)
+        x_count = s.count("X") + s.count("*")
+        is_primary = 0 if iso is None else 1
+        return (-length, x_count, is_primary, h)
+
+    return min(members, key=_key)[0]
+
+
+def pick_best_isoforms(aa_content, nt_content):
+    """Drop all-but-best sibling isoforms per (taxon, cluster_base).
+
+    Self-gates on header shape: only triggers when at least one header
+    carries a ``clus_`` node field (i.e. combine has rewritten it).
+    Non-genome data passes through unchanged.
+
+    Returns ``(aa_content, nt_content, dropped_headers)``.
+    """
+    groups = defaultdict(list)  # (taxon, base) -> [(header, seq, iso_id), ...]
+    for header, seq in aa_content:
+        if header.endswith("."):
+            continue
+        parts = header.split("|")
+        if len(parts) < 4:
+            continue
+        base, iso = _parse_clus_node(parts[3])
+        if base is None:
+            continue
+        groups[(parts[1], base)].append((header, seq, iso))
+
+    if not groups:
+        return aa_content, nt_content, set()
+
+    dropped = set()
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        spans = {}
+        for h, s, _ in members:
+            spans[h] = find_index_pair(s, "-")
+        winner = _pick_isoform_winner(members, spans)
+        for h, _, _ in members:
+            if h != winner:
+                dropped.add(h)
+
+    if not dropped:
+        return aa_content, nt_content, dropped
+
+    aa_out = [(h, s) for h, s in aa_content if h not in dropped]
+    nt_out = [(h, s) for h, s in nt_content if h not in dropped]
+    return aa_out, nt_out, dropped
 
 
 def coverage_kick_masked(
@@ -684,6 +823,10 @@ def clean_gene(gene_config: GeneConfig):
         nt_content = kick_taxa(
             nt_content, gene_config.to_kick, gene_config.is_gfm, renamed_to_original
         )
+
+    aa_content, nt_content, _isoforms_dropped = pick_best_isoforms(
+        aa_content, nt_content,
+    )
 
     if gene_config.localcull:
         aa_content, aa_kicks, cols_to_kick = kick_empty_columns(
