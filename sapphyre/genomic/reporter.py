@@ -749,26 +749,43 @@ def _format_change_log(entries: list[str]) -> str:
     return "\n".join(sections)
 
 
-def update_hit_frame_and_header(
-    hits: list[Hit], header_template: str, taxa_id: str
-) -> None:
-    """Update frame values and header strings based on chomped start.
+def _load_parent_lens(nt_db) -> dict[str, int]:
+    """Build a {scaffold_name: bp_length} map from the NT RocksDB."""
+    if nt_db is None:
+        return {}
+    raw = nt_db.get("scaffold_index")
+    if not raw:
+        return {}
+    out: dict[str, int] = {}
+    for row in raw.splitlines():
+        parts = row.split("\t")
+        if len(parts) != 4:
+            continue
+        try:
+            out[parts[0]] = int(parts[3])
+        except ValueError:
+            continue
+    return out
 
-    Args:
-    ----
-        hits (list[Hit]): Hits to update.
-        header_template (str): Header format string.
-        taxa_id (str): Taxon id for headers.
-    Returns:
-        None
-    """
+
+def update_hit_frame_and_header(
+    hits: list[Hit],
+    header_template: str,
+    taxa_id: str,
+    parent_lens: dict[str, int],
+) -> None:
+    """Update hit.frame and hit.header from the hit's parent coordinates."""
     for hit in hits:
         if hit.chomp_start is None:
             continue
+        # Codon-grid offset of the protein's 5' end from the parent's 5' end.
         if hit.frame > 0:
-            hit.frame = ((hit.chomp_start - 1) % 3) + 1
+            sign = 1
+            offset = hit.chomp_start - 1
         else:
-            hit.frame = -3 + ((hit.chomp_start - 1) % 3)
+            sign = -1
+            offset = parent_lens[hit.parent] - hit.chomp_end
+        hit.frame = sign * ((offset % 3) + 1)
         hit.header = header_template.format(
             hit.gene, hit.query, taxa_id, get_merge_header(hit), hit.frame, 1
         )
@@ -1834,6 +1851,7 @@ class Reporter:
         debug,
         table,
         gene_finding_mode,
+        parent_lens,
         skip_merge=False,
     ):
         """Initialize a Reporter instance.
@@ -1846,6 +1864,7 @@ class Reporter:
             debug (int): Debug level.
             table (int): Translation table number.
             gene_finding_mode (str): Gene finding mode string.
+            parent_lens (dict[str, int]): Per-scaffold bp lengths.
             skip_merge (bool): If True, skip the per-gene merge_hits stage.
         """
         self.taxa_id = taxa_id
@@ -1855,6 +1874,7 @@ class Reporter:
         self.table = table
         self.gene_finding_mode = gene_finding_mode
         self.skip_merge = skip_merge
+        self.parent_lens = parent_lens
 
         self.jobs_queue = None
         self.results_queue = None
@@ -1952,7 +1972,9 @@ class Reporter:
             this_hits, merge_log = merge_hits(this_hits)
             log_count_change(change_log, gene, "merge_hits", before, len(this_hits))
 
-        update_hit_frame_and_header(this_hits, header_template, self.taxa_id)
+        update_hit_frame_and_header(
+            this_hits, header_template, self.taxa_id, self.parent_lens,
+        )
 
         # Refresh translation after merges and trims.
         translate_sequences(this_hits, table)
@@ -2060,6 +2082,8 @@ def main(args: Namespace):
 
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
 
+    parent_lens = _load_parent_lens(rocky.get_rock("rocks_nt_db"))
+
     coords_path = path.join(orthoset_root, "coords")
     if path.exists(coords_path):
         rmtree(coords_path)
@@ -2083,6 +2107,7 @@ def main(args: Namespace):
         args.debug,
         args.table,
         args.gene_finding_mode,
+        parent_lens,
         skip_merge=args.skip_merge,
     )
 
@@ -2212,7 +2237,9 @@ def main(args: Namespace):
                 log_count_change(
                     global_change_log, gene, "merge_hits after recluster", before, len(hits)
                 )
-            update_hit_frame_and_header(hits, header_template, taxa_id)
+            update_hit_frame_and_header(
+                hits, header_template, taxa_id, parent_lens,
+            )
             translate_sequences(hits, args.table)
             for hit in hits:
                 hit.coords = [(hit.chomp_start, hit.chomp_end)]
@@ -2283,7 +2310,9 @@ def main(args: Namespace):
 
     for hits in gene_to_hits.values():
         hits.sort(key=global_genomic_position_sort_key)
-        update_hit_frame_and_header(hits, header_template, taxa_id)
+        update_hit_frame_and_header(
+            hits, header_template, taxa_id, parent_lens,
+        )
 
     printv(
         f"Reclustering done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing coord data.",
