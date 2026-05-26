@@ -34,6 +34,9 @@ from openpyxl.utils.cell import (
 )  # Borrow the get col letter function from excel
 
 
+HEADER_TEMPLATE = "{}|{}|{}|{}|{}|{}"
+
+
 # Extend hit with new functions
 class Hit(HmmHit):  # , frozen=True):
     """Reporter hit with merge/annotation fields added on top of HmmHit.
@@ -297,12 +300,22 @@ def get_hmmresults(
     return gene_based_results
 
 
-def merge_hits(hits: list[Hit], minimum_bp_overlap=1) -> tuple[list[Hit], list[str]]:
+def merge_hits(
+    hits: list[Hit],
+    parent_lens: dict[str, int],
+    taxa_id: str,
+    minimum_bp_overlap=1,
+) -> tuple[list[Hit], list[str]]:
     """Iteratively merge overlapping hits on the same parent/strand.
 
     Args:
     ----
         hits (list[Hit]): Candidate hits to merge.
+        parent_lens (dict[str, int]): Per-scaffold bp lengths; used to
+            re-canonicalize hit.frame inline whenever a merge widens the
+            hit's chomp coords.
+        taxa_id (str): Taxon id; used to rebuild hit.header inline whenever
+            a merge changes coords/query/children.
         minimum_bp_overlap (int): Minimum overlap for a merge.
     Returns:
         tuple[list[Hit], list[str]]: Merged hits and merge log.
@@ -450,6 +463,8 @@ def merge_hits(hits: list[Hit], minimum_bp_overlap=1) -> tuple[list[Hit], list[s
                         # Update coords to span the merged region.
                         hit_a.chomp_start = min(hit_a.chomp_start, hit_b.chomp_start)
                         hit_a.chomp_end = max(hit_a.chomp_end, hit_b.chomp_end)
+                        _compute_hit_frame(hit_a, parent_lens)
+                        _build_hit_header(hit_a, taxa_id)
 
                         hits[j] = None
                         merge_occured = True
@@ -768,27 +783,43 @@ def _load_parent_lens(nt_db) -> dict[str, int]:
     return out
 
 
+def _compute_hit_frame(hit: Hit, parent_lens: dict[str, int]) -> None:
+    """Canonicalize hit.frame from the hit's parent coordinates (sign preserved)."""
+    # Codon-grid offset of the protein's 5' end from the parent's 5' end.
+    if hit.frame > 0:
+        sign = 1
+        offset = hit.chomp_start - 1
+    else:
+        sign = -1
+        offset = parent_lens[hit.parent] - hit.chomp_end
+    hit.frame = sign * ((offset % 3) + 1)
+
+
+def _build_hit_header(hit: Hit, taxa_id: str) -> None:
+    """Rebuild hit.header from the hit's current state, skipping if unchanged."""
+    new_header = HEADER_TEMPLATE.format(
+        hit.gene, hit.query, taxa_id, get_merge_header(hit), hit.frame, 1
+    )
+    if hit.header != new_header:
+        hit.header = new_header
+
+
 def update_hit_frame_and_header(
     hits: list[Hit],
-    header_template: str,
     taxa_id: str,
     parent_lens: dict[str, int],
 ) -> None:
-    """Update hit.frame and hit.header from the hit's parent coordinates."""
+    """Initial canonicalize: compute hit.frame and hit.header for every hit.
+
+    Called once per gene before any mutators run. After this pass, every
+    mutator is responsible for keeping frame/header in sync with its
+    own changes (see merge_hits, detect_repeat_nucleotides, etc.).
+    """
     for hit in hits:
         if hit.chomp_start is None:
             continue
-        # Codon-grid offset of the protein's 5' end from the parent's 5' end.
-        if hit.frame > 0:
-            sign = 1
-            offset = hit.chomp_start - 1
-        else:
-            sign = -1
-            offset = parent_lens[hit.parent] - hit.chomp_end
-        hit.frame = sign * ((offset % 3) + 1)
-        hit.header = header_template.format(
-            hit.gene, hit.query, taxa_id, get_merge_header(hit), hit.frame, 1
-        )
+        _compute_hit_frame(hit, parent_lens)
+        _build_hit_header(hit, taxa_id)
 
 
 def filter_multi_overlaps(
@@ -993,6 +1024,7 @@ def filter_multi_overlaps(
 
 def cluster_correct_hits(
     hits: list[Hit],
+    taxa_id: str,
     cluster_max_distance: int = 100,
     cluster_gap_bp: int | None = None,
     change_log: list[str] | None = None,
@@ -1005,6 +1037,8 @@ def cluster_correct_hits(
     Args:
     ----
         hits (list[Hit]): Hits to recluster.
+        taxa_id (str): Taxon id; used to rebuild hit.header inline whenever
+            a hit is relabeled with a new gene/query.
         cluster_max_distance (int): Max node distance for clusters.
         cluster_gap_bp (int | None): Max bp gap to allow in clusters.
         change_log (list[str] | None): Optional change log sink.
@@ -1534,6 +1568,7 @@ def cluster_correct_hits(
                 old_query = target_hit.query
                 target_hit.gene = winning_gene
                 target_hit.query = winning_query
+                _build_hit_header(target_hit, taxa_id)
                 if change_log is not None:
                     change_log.append(
                         f"cluster_correct_hits: {target_hit.node} {old_gene}->{winning_gene} ({old_query}->{winning_query})"
@@ -1568,13 +1603,12 @@ def cluster_correct_hits(
     return hits
 
 
-def make_hits_unique(hits, header_template, taxa_id):
+def make_hits_unique(hits, taxa_id):
     """Make node headers unique within a gene by suffixing duplicates.
 
     Args:
     ----
         hits (list[Hit]): Hits to update.
-        header_template (str): Header format string.
         taxa_id (str): Taxon id for headers.
     Returns:
         list[Hit]: Updated hits.
@@ -1594,19 +1628,13 @@ def make_hits_unique(hits, header_template, taxa_id):
             key=lambda hit: hit.chomp_start if hit.chomp_start is not None else 0
         )
         for idx, hit in enumerate(base_hits):
-            hit.header = header_template.format(
-                hit.gene, hit.query, taxa_id, hit.node, hit.frame, 1
-            )
-            if idx == 0:
+            if idx > 0:
+                current_count = header_mapped_x_times[base_header]
+                header_mapped_x_times[base_header] = current_count + 1
+                hit.node = base_header_template.format(base_header, current_count)
+            else:
                 header_mapped_x_times[base_header] = 1
-                continue
-            current_count = header_mapped_x_times[base_header]
-            header_mapped_x_times[base_header] += 1
-            modified_header = base_header_template.format(base_header, current_count)
-            hit.node = modified_header
-            hit.header = header_template.format(
-                hit.gene, hit.query, taxa_id, hit.node, hit.frame, 1
-            )
+            _build_hit_header(hit, taxa_id)
 
     return [i for i in hits if i is not None]
 
@@ -1646,6 +1674,7 @@ def dedupe_preserve_order(items: list) -> list:
 
 def collapse_duplicate_nodes(
     hits: list[Hit],
+    taxa_id: str,
     change_log: list[str] | None = None,
     stage: str = "dedupe",
 ) -> list[Hit]:
@@ -1654,6 +1683,8 @@ def collapse_duplicate_nodes(
     Args:
     ----
         hits (list[Hit]): Hits to collapse.
+        taxa_id (str): Taxon id; used to rebuild hit.header inline whenever
+            children are merged into the kept hit (changes get_merge_header).
         change_log (list[str] | None): Optional change log sink.
         stage (str): Stage label for logging.
     Returns:
@@ -1701,6 +1732,7 @@ def collapse_duplicate_nodes(
         best.raw_children = dedupe_preserve_order(
             [child for hit in group for child in (hit.raw_children or [])]
         )
+        _build_hit_header(best, taxa_id)
         collapsed.append(best)
         if change_log is not None:
             change_log.append(
@@ -1711,12 +1743,14 @@ def collapse_duplicate_nodes(
     return collapsed
 
 
-def make_nodes_globally_unique(hits: list[Hit]) -> None:
+def make_nodes_globally_unique(hits: list[Hit], taxa_id: str) -> None:
     """Ensure node names are unique across all genes by suffixing clashes.
 
     Args:
     ----
         hits (list[Hit]): Hits to update in place.
+        taxa_id (str): Taxon id; used to rebuild hit.header inline whenever
+            a clash rename changes hit.node.
     Returns:
         None
     """
@@ -1742,12 +1776,19 @@ def make_nodes_globally_unique(hits: list[Hit]) -> None:
             idx += 1
             if candidate not in seen:
                 hit.node = candidate
+                _build_hit_header(hit, taxa_id)
                 seen.add(candidate)
                 next_index[base_node] = idx
                 break
 
 
-def detect_repeat_nucleotides(hits: list[Hit], debug, verbose) -> list[Hit]:
+def detect_repeat_nucleotides(
+    hits: list[Hit],
+    debug,
+    verbose,
+    parent_lens: dict[str, int],
+    taxa_id: str,
+) -> list[Hit]:
     """Trim repeated nucleotide runs at sequence ends.
 
     Args:
@@ -1755,6 +1796,10 @@ def detect_repeat_nucleotides(hits: list[Hit], debug, verbose) -> list[Hit]:
         hits (list[Hit]): Hits to trim.
         debug (bool): Whether to capture debug output.
         verbose (int): Verbosity level.
+        parent_lens (dict[str, int]): Per-scaffold bp lengths; used to
+            re-canonicalize hit.frame inline whenever trimming shifts coords.
+        taxa_id (str): Taxon id; used to rebuild hit.header inline whenever
+            trimming shifts coords (which also bumps the frame).
     Returns:
         tuple[list[Hit], list[str]]: Updated hits and debug log.
     """
@@ -1829,6 +1874,12 @@ def detect_repeat_nucleotides(hits: list[Hit], debug, verbose) -> list[Hit]:
                         changes_made_right += bp_to_remove
                         r_trimmed = True
                         break
+
+        if change_mades_left or changes_made_right:
+            # Coords shifted; canonicalize frame and refresh header right
+            # here so downstream code sees consistent state.
+            _compute_hit_frame(hit, parent_lens)
+            _build_hit_header(hit, taxa_id)
 
         if debug and (changes_made_right or change_mades_left):
             gaps_left = "-" * change_mades_left
@@ -1919,8 +1970,6 @@ class Reporter:
         for hit in this_hits:
             hit.seq = hit.seq.upper()
 
-        header_template = "{}|{}|{}|{}|{}|{}"
-
         table = self.table
 
         translate_sequences(this_hits, table)
@@ -1929,10 +1978,14 @@ class Reporter:
         this_hits = check_minimum_bp(this_hits, self.minimum_bp)
         log_count_change(change_log, gene, "min_bp initial", before, len(this_hits))
 
+        # Canonicalize frames and build headers up-front; every mutator
+        # below is responsible for keeping them in sync inline from here on.
+        update_hit_frame_and_header(this_hits, self.taxa_id, self.parent_lens)
+
         before_lengths = {id(hit): len(hit.seq) for hit in this_hits}
         repeats_removed = []
         this_hits, repeats_removed = detect_repeat_nucleotides(
-            this_hits, self.debug, self.verbose
+            this_hits, self.debug, self.verbose, self.parent_lens, self.taxa_id,
         )
         changed_hits = 0
         bp_trimmed = 0
@@ -1959,7 +2012,7 @@ class Reporter:
         # orphaned suffix gaps (e.g. bare "129561" consumed by a hit
         # that is later filtered, leaving only "129561_1" and "129561_2").
         before_nodes = {id(hit): hit.node for hit in this_hits}
-        this_hits = make_hits_unique(this_hits, header_template, self.taxa_id)
+        this_hits = make_hits_unique(this_hits, self.taxa_id)
         renamed = sum(1 for hit in this_hits if before_nodes.get(id(hit)) != hit.node)
         if renamed:
             change_log.append(f"{gene}: make_hits_unique renamed {renamed} nodes")
@@ -1969,12 +2022,10 @@ class Reporter:
         if self.skip_merge:
             merge_log = []
         else:
-            this_hits, merge_log = merge_hits(this_hits)
+            this_hits, merge_log = merge_hits(
+                this_hits, self.parent_lens, self.taxa_id,
+            )
             log_count_change(change_log, gene, "merge_hits", before, len(this_hits))
-
-        update_hit_frame_and_header(
-            this_hits, header_template, self.taxa_id, self.parent_lens,
-        )
 
         # Refresh translation after merges and trims.
         translate_sequences(this_hits, table)
@@ -2083,7 +2134,6 @@ def main(args: Namespace):
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
 
     parent_lens = _load_parent_lens(rocky.get_rock("rocks_nt_db"))
-    print(parent_lens)
 
     coords_path = path.join(orthoset_root, "coords")
     if path.exists(coords_path):
@@ -2180,7 +2230,6 @@ def main(args: Namespace):
     for gene in sorted(gene_to_hits.keys()):
         all_hits.extend(gene_to_hits[gene])
 
-    header_template = "{}|{}|{}|{}|{}|{}"
     if not args.skip_recluster:
         # Recluster and merge to resolve overlapping/duplicate hits.
         if args.debug:
@@ -2191,6 +2240,7 @@ def main(args: Namespace):
         cluster_summary_sink = [] if args.debug >= 2 else None
         all_hits = cluster_correct_hits(
             all_hits,
+            taxa_id,
             cluster_gap_bp=1500,
             change_log=global_change_log,
             cluster_meta_by_id=cluster_meta_by_id,
@@ -2227,20 +2277,17 @@ def main(args: Namespace):
             hits = gene_to_hits[gene]
             before = len(hits)
             hits = collapse_duplicate_nodes(
-                hits, change_log=global_change_log, stage="recluster"
+                hits, taxa_id, change_log=global_change_log, stage="recluster",
             )
             log_count_change(
                 global_change_log, gene, "collapse duplicate nodes", before, len(hits)
             )
             if not args.skip_merge:
                 before = len(hits)
-                hits, _ = merge_hits(hits)
+                hits, _ = merge_hits(hits, parent_lens, taxa_id)
                 log_count_change(
                     global_change_log, gene, "merge_hits after recluster", before, len(hits)
                 )
-            update_hit_frame_and_header(
-                hits, header_template, taxa_id, parent_lens,
-            )
             translate_sequences(hits, args.table)
             for hit in hits:
                 hit.coords = [(hit.chomp_start, hit.chomp_end)]
@@ -2279,7 +2326,7 @@ def main(args: Namespace):
     )
 
     before_nodes = {id(hit): hit.node for hit in all_hits}
-    make_nodes_globally_unique(all_hits)
+    make_nodes_globally_unique(all_hits, taxa_id)
     renamed = sum(1 for hit in all_hits if before_nodes.get(id(hit)) != hit.node)
     if renamed:
         global_change_log.append(
@@ -2305,15 +2352,14 @@ def main(args: Namespace):
         for norm, raw_genes in norm_to_raw_genes.items():
             for raw_gene in raw_genes:
                 for hit in gene_to_hits[raw_gene]:
-                    hit.gene = norm
+                    if hit.gene != norm:
+                        hit.gene = norm
+                        _build_hit_header(hit, taxa_id)
                     merged_gene_to_hits[norm].append(hit)
         gene_to_hits = merged_gene_to_hits
 
     for hits in gene_to_hits.values():
         hits.sort(key=global_genomic_position_sort_key)
-        update_hit_frame_and_header(
-            hits, header_template, taxa_id, parent_lens,
-        )
 
     printv(
         f"Reclustering done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing coord data.",
