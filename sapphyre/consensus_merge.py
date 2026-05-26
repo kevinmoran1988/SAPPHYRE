@@ -669,7 +669,9 @@ def do_folder(input_folder, args):
 
     # Load resolve cluster assignments (also exists in normal genome mode: exonfinder always runs).
     resolve_clusters = defaultdict(list)
-    resolve_csv_path = path.join(orthoset_root, "outlier", "exonfinder", "exonfinder_clusters.csv")
+    resolve_csv_path = path.join(orthoset_root, "outlier", "clusters", "cluster_clusters.csv")
+    if not path.exists(resolve_csv_path):
+        resolve_csv_path = path.join(orthoset_root, "outlier", "exonfinder", "exonfinder_clusters.csv")
     if not path.exists(resolve_csv_path):
         resolve_csv_path = path.join(orthoset_root, "outlier", "resolve", "resolve_clusters.csv")
     if not path.exists(resolve_csv_path):
