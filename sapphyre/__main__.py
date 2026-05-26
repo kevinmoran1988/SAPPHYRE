@@ -13,8 +13,9 @@ Post-processing:
     10. Finalize
 """
 import argparse
-from shutil import which
 import os
+from shutil import which
+import sys
 from wrap_rocks import RocksDB
 
 from . import rocky
@@ -27,6 +28,31 @@ from .utils.common import (
 )
 
 _ITERATE_ARG_EXCLUDE = {"func", "formathelp", "INPUT", "is_genome"}
+
+
+def _log_cli_history(args):
+    """Append the current invocation to <INPUT>/logs/cli_history.log for each INPUT.
+
+    Bug-diagnostic trail: lets us see which CLI args (gfm, --alt-splice,
+    subcommand-specific flags, etc.) were used to produce a given taxa's
+    output without having to ask.
+    """
+    inputs = getattr(args, "INPUT", None)
+    if inputs is None:
+        return
+    if isinstance(inputs, str):
+        inputs = [inputs]
+    cmdline = " ".join([os.path.basename(sys.argv[0])] + sys.argv[1:])
+    for inp in inputs:
+        if not isinstance(inp, str) or not os.path.isdir(inp):
+            continue
+        logs_dir = os.path.join(inp, "logs")
+        try:
+            os.makedirs(logs_dir, exist_ok=True)
+            with open(os.path.join(logs_dir, "cli_history.log"), "a") as fh:
+                fh.write(f"{cmdline}\n")
+        except OSError:
+            pass
 
 
 def _show_format_help(args, add_blank_line=False):
@@ -2461,6 +2487,7 @@ def main():
         os.environ["SAPPHYRE_ALT_SPLICE_CLUSTER"] = "1"
     else:
         os.environ.pop("SAPPHYRE_ALT_SPLICE_CLUSTER", None)
+    _log_cli_history(args)
     args.func(args)
 
 
