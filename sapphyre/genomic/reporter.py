@@ -2083,6 +2083,7 @@ def main(args: Namespace):
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
 
     parent_lens = _load_parent_lens(rocky.get_rock("rocks_nt_db"))
+    print(parent_lens)
 
     coords_path = path.join(orthoset_root, "coords")
     if path.exists(coords_path):

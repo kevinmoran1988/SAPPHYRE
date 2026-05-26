@@ -267,7 +267,7 @@ class GeneResult(NamedTuple):
     surviving_flanks: List[Recovery]
     surviving_gaps: List[Recovery]
     rejection_log: List[str]
-    timings: Tuple[float, float, float, float, float, float]
+    timings: List[Tuple[str, float, float]]  # (stage, start_wall, end_wall)
     split_trim: Dict[str, Tuple[int, int]]
     split_calc_log: List[str]
     split_kicked_tags: Set[str]
@@ -299,9 +299,16 @@ def _count_residues(seq: str) -> int:
     return sum(1 for ch in seq if ch not in _GAP_CHARS)
 
 
+_UNGAP_TRANSLATION = str.maketrans("", "", "-.")
+
+
 def _ungap(seq: str) -> str:
-    """Strip gap characters from an aligned sequence."""
-    return seq.replace("-", "").replace(".", "")
+    """Strip gap characters from an aligned sequence.
+
+    Single-pass C-level deletion via ``str.translate`` -- faster than chained
+    ``replace`` calls, which would allocate an intermediate string.
+    """
+    return seq.translate(_UNGAP_TRANSLATION)
 
 
 def _load_payload(

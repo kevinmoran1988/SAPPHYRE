@@ -25,7 +25,7 @@ from multiprocessing import Pool
 from os import listdir, makedirs, path
 from pathlib import Path
 from shutil import rmtree
-from time import time
+from time import perf_counter
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import msgspec.json as mjson
@@ -766,9 +766,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     # Call Rust via pyo3 — reads RocksDB, GFF, clusters, FASTAs directly
     printv("Running exon_dp...", args.verbose)
-    start = time()
+    start = perf_counter()
     rust_output = exon_dp(str(orthoset_root), sub_dir, str(folder))
-    print(f"Rust took {time()-start:.2f}s")
+    print(f"Rust took {perf_counter()-start:.2f}s")
 
     gff_nodes: Dict[str, Tuple[str, int, int, str]] = {
         name: (e["scaffold"], e["start"], e["end"], e["strand"])
@@ -788,7 +788,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     # Per-window rows; consumed at end to build exonfinder_search.csv.
     search_window_rows: List[Dict[str, Any]] = []
 
-    t_gap_insert = time()
+    t_gap_insert = perf_counter()
     for gi, result in enumerate(rust_output["results"]):
         gene_name = genes[gi] if gi < len(genes) else "?"
         gaps = result["gaps"]
@@ -868,9 +868,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                     "node_b": cand.get("node_b_name", ""),
                 })
 
-    print(f"  Gap candidate insertion: {time() - t_gap_insert:.2f}s ({gap_total_hits} candidates across {len(gene_to_gap)} genes)")
+    print(f"  Gap candidate insertion: {perf_counter() - t_gap_insert:.2f}s ({gap_total_hits} candidates across {len(gene_to_gap)} genes)")
 
-    t_flank_start = time()
+    t_flank_start = perf_counter()
     tmpdir = get_temp_dir()
     flank_log: List[str] = rust_output.get("flank_log", [])
     flank_candidates_raw = rust_output.get("flank_candidates", [])
@@ -950,7 +950,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 "node_b": "",
             })
 
-    t_flank_insert = time()
+    t_flank_insert = perf_counter()
     print(f"  Flank candidate insertion: {t_flank_insert - t_flank_start:.2f}s ({flank_total_hits} candidates across {len(gene_to_flank)} genes)")
 
     # Post-processing: hmm_align, column_cull, codon_map_nt
@@ -1024,7 +1024,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 gap_raw_mem=gap,
             ))
 
-    t_post_start = time()
+    t_post_start = perf_counter()
     if args.processes <= 1:
         init_pool_worker(gff_nodes, tmpdir, clusters_by_gene)
         results = [post_process_gene(job) for job in jobs]
@@ -1036,8 +1036,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             initargs=(gff_nodes, tmpdir, clusters_by_gene),
         ) as pool:
             results = pool.map(post_process_gene, jobs, chunksize=chunksize)
-    t_post_end = time()
-    total_hmm = total_cull = total_nt = total_flank = total_gap = total_finalize = 0.0
+    t_post_end = perf_counter()
+    stage_intervals: Dict[str, List[Tuple[float, float]]] = defaultdict(list)
 
     flank_survived = gap_survived = 0
     flank_recovered_log: List[str] = []
@@ -1084,12 +1084,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             supersession_map[gene_key].update(gene_supersession_pairs)
         if gene_supersession_audit:
             superseded_audit_lines.extend(gene_supersession_audit)
-        total_hmm += gene_timings[0]
-        total_cull += gene_timings[1]
-        total_nt += gene_timings[2]
-        total_flank += gene_timings[3] if len(gene_timings) > 3 else 0.0
-        total_gap += gene_timings[4] if len(gene_timings) > 4 else 0.0
-        total_finalize += gene_timings[5] if len(gene_timings) > 5 else 0.0
+        for stage, start, end in gene_timings:
+            stage_intervals[stage].append((start, end))
 
         gs = _gene_state(gene_key)
         for _r in (*surviving_flanks, *surviving_gaps):
@@ -1152,11 +1148,25 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     if all_split_trim:
         all_gff_lines = rewrite_recovery_gff_spans(all_gff_lines, gene_states)
 
-    print(f"  Post-processing: {t_post_end - t_post_start:.2f}s ({len(jobs)} genes)")
-    print(f"    hmm_align:    {total_hmm:.2f}s")
-    print(f"    column_cull:  {total_cull:.2f}s")
-    print(f"    gap_dedup:    {total_gap:.2f}s")
-    print(f"    codon_map_nt: {total_nt:.2f}s")
+    # Stage totals are CPU time -- sum of per-worker time spent in each
+    # stage.  These sum to the total CPU work done in the post-processing
+    # block.  Wall time at the top is what the orchestrator actually waited.
+    def _stage_total(intervals: List[Tuple[float, float]]) -> float:
+        return sum(e - s for s, e in intervals)
+
+    wall = t_post_end - t_post_start
+    stage_order = ("hmm_align", "column_cull", "flank", "gap", "codon_map_nt", "finalize")
+    stage_totals = {st: _stage_total(stage_intervals.get(st, [])) for st in stage_order}
+    total_cpu = sum(stage_totals.values())
+    print(
+        f"  Post-processing: {wall:.2f}s ({len(jobs)} genes, "
+        f"{total_cpu:.2f}s CPU across stages)"
+    )
+    for _stage in stage_order:
+        t = stage_totals[_stage]
+        if t > 0:
+            pct = (t / total_cpu * 100.0) if total_cpu > 0 else 0.0
+            print(f"    {_stage:13s} {t:7.2f}s  ({pct:5.1f}%)")
 
     # Write logs
     log_dir = path.join(str(orthoset_root), "logs")
@@ -1221,14 +1231,14 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     for _gs in gene_states.values():
         _gs.finalize_cassettes()
 
-    t_csv_start = time()
+    t_csv_start = perf_counter()
     iso_gap_log = propagate_iso_gaps(cluster_csv_path, gene_states)
 
     csv_out = path.join(output_folder, "exonfinder_clusters.csv")
     cassette_emitted_clusters = write_clusters_csv(
         cluster_csv_path, csv_out, gene_states, supersession_map, out_aa_path,
     )
-    t_csv_end = time()
+    t_csv_end = perf_counter()
     print(f"  CSV update: {t_csv_end - t_csv_start:.2f}s")
 
     if _debug_level:
@@ -1237,7 +1247,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             superseded_audit_lines, cassette_emitted_clusters,
         )
 
-    t_gff_start = time()
+    t_gff_start = perf_counter()
     out_gff_path = None
     if resolve_gff_path and path.exists(resolve_gff_path):
         orthoset = args.orthoset
@@ -1250,10 +1260,10 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             resolve_gff_path, out_gff_path, all_gff_lines, gene_states,
             all_split_trim, all_kicked_nodes,
         )
-    t_gff_end = time()
+    t_gff_end = perf_counter()
     print(f"  GFF update: {t_gff_end - t_gff_start:.2f}s")
 
-    t_pseudo_start = time()
+    t_pseudo_start = perf_counter()
     if out_gff_path and path.exists(out_gff_path) and path.exists(csv_out):
         pseudogene_detect.run(
             gff_path=out_gff_path,
@@ -1268,7 +1278,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             aa_dir=out_aa_path,
             verbose=args.verbose,
         )
-    t_pseudo_end = time()
+    t_pseudo_end = perf_counter()
     print(f"  Pseudogene detection: {t_pseudo_end - t_pseudo_start:.2f}s")
 
     if path.exists(tmpdir):

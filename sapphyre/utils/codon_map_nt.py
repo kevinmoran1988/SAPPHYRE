@@ -197,3 +197,88 @@ def align_nt(
     write_fasta(str(out_file), records, compress)
 
     return True
+
+
+def align_nt_from_records(
+    aa_records: list[AARecord],
+    nt_records: list[NTRecord],
+    out_file: str,
+    specified_dna_table: int,
+    verbose: int,
+    compress: bool,
+    gene: str = "",
+) -> bool:
+    """In-memory variant of :func:`align_nt`.
+
+    Skips the AA/NT fasta reads (and the temp NT write that callers would
+    otherwise have to do) by accepting the records the caller already has on
+    hand.  ``aa_records`` is the full AA list (refs + candidates) in whatever
+    order the caller wrote it to disk; the output NT fasta is written in the
+    same order, so downstream consumers see no behaviour change.
+    """
+    if not gene:
+        gene = path.basename(out_file).split(".")[0]
+    printv(f"Doing: {gene}", verbose, 2)
+
+    nt_map: dict[str, NTRecord] = {h: (h, s) for h, s in nt_records}
+    nt_has_refs = any(h.endswith(".") for h in nt_map)
+
+    aa_refs: list[AARecord] = []
+    aa_cands: list[AARecord] = []
+    aa_order: list[str] = []
+    for header, seq in aa_records:
+        clean_header = header.strip()
+        clean_seq = seq.strip().replace(".", "-")
+        if clean_header.endswith("."):
+            aa_refs.append((clean_header, clean_seq))
+            continue
+        aa_order.append(clean_header)
+        aa_cands.append((clean_header, clean_seq))
+
+    # pn2codon expects candidates sorted by (first_non_gap, last_non_gap).
+    aa_cands.sort(key=lambda record: find_index_pair(record[1], "-"))
+    aa_final = aa_refs + aa_cands if nt_has_refs else aa_cands
+
+    if len(nt_map) > len(aa_final):
+        printv(
+            (
+                f"ERROR CAUGHT in {gene}: There are more headers in NUC sequence FASTA "
+                f"({len(nt_map)}) file than in PEP sequence FASTA file "
+                f"({len(aa_final)})"
+            ),
+            verbose, 0,
+        )
+        return False
+
+    seqs: Pn2CodonInput = {}
+    for header, aa_seq in aa_final:
+        if header not in nt_map:
+            printv(
+                (
+                    f"ERROR CAUGHT in {gene}: There is a single header in PEP sequence "
+                    f"FASTA file that does not exist in NUC sequence FASTA file"
+                ),
+                verbose, 0,
+            )
+            printv(f"SEQUENCE MISSING: {header!r}", verbose, 0)
+            return False
+        nt_header, nt_seq = nt_map[header]
+        seqs[header] = ((header, aa_seq), (len(seqs), nt_header, nt_seq))
+
+    printv(f"{gene}: AA/NT pairs={len(seqs)} order={len(aa_order)}", verbose, 3)
+
+    outfile_stem = path.basename(out_file).split(".")[0]
+    try:
+        # The aa_file / nt_file args are only used by pn2codon for error
+        # context; pass the gene name as a stand-in.
+        aligned_result = pn2codon(
+            outfile_stem, gene, gene, specified_dna_table, seqs,
+        )
+    except ValueError as exc:
+        printv(f"ERROR in {gene}: {exc}\n{traceback.format_exc()}", verbose, 0)
+        return False
+
+    records = _parse_aligned_result(aligned_result)
+    records = _sort_records_by_original_order(aa_order, records)
+    write_fasta(str(out_file), records, compress)
+    return True
