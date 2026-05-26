@@ -119,6 +119,40 @@ def _load_resolve_clusters(resolve_csv_path):
     return clusters
 
 
+def _find_cluster_csv(orthoset_root):
+    """Find the upstream cluster CSV: exonfinder > resolve > excise."""
+    for sub, name in (
+        ("exonfinder", "exonfinder_clusters.csv"),
+        ("resolve", "resolve_clusters.csv"),
+        ("excise", "resolve_clusters.csv"),
+    ):
+        candidate = path.join(orthoset_root, "outlier", sub, name)
+        if path.exists(candidate):
+            return candidate
+    return None
+
+
+def _write_surviving_clusters_csv(source_csv, output_csv, surviving_by_gene):
+    """Re-emit source_csv with only rows whose (gene_key, cluster_index) survived."""
+    with open(source_csv) as fp_in:
+        lines = fp_in.readlines()
+    if not lines:
+        return
+    with open(output_csv, "w") as fp_out:
+        fp_out.write(lines[0])
+        for line in lines[1:]:
+            stripped = line.rstrip("\n")
+            if not stripped:
+                continue
+            fields = stripped.split(",")
+            if len(fields) < 2:
+                continue
+            gene_key = fields[0].split(".")[0]
+            cluster_index = fields[1]
+            if cluster_index in surviving_by_gene.get(gene_key, set()):
+                fp_out.write(line if line.endswith("\n") else line + "\n")
+
+
 def do_gene(
     gene, aa_gene_input_path, nt_gene_input_path,
     aa_gene_output_path, nt_gene_output_path,
@@ -152,7 +186,7 @@ def do_gene(
         nt_out = list(parse_fasta(path.join(nt_gene_input_path, nt_gene_name)))
         write_fasta(path.join(aa_gene_output_path, gene), aa_parsed, compress=compress)
         write_fasta(path.join(nt_gene_output_path, nt_gene_name), nt_out, compress=compress)
-        return events
+        return events, set()
 
     # Build ClusterObj instances from resolve CSV data
     final_clusters = []
@@ -184,7 +218,7 @@ def do_gene(
         nt_out = list(parse_fasta(path.join(nt_gene_input_path, gene.replace(".aa.", ".nt."))))
         write_fasta(path.join(aa_gene_output_path, gene), aa_out, compress=compress)
         write_fasta(path.join(nt_gene_output_path, gene.replace(".aa.", ".nt.")), nt_out, compress=compress)
-        return events
+        return events, set()
 
     # Filter 1: Coverage
     final_clusters = within_highest_coverage(
@@ -311,7 +345,10 @@ def do_gene(
     write_fasta(path.join(aa_gene_output_path, gene), aa_out, compress=compress)
     write_fasta(path.join(nt_gene_output_path, nt_gene_name), nt_out, compress=compress)
 
-    return events
+    surviving_cluster_indices = {
+        final_clusters[i].cluster_index for i in cluster_consensi
+    }
+    return events, surviving_cluster_indices
 
 
 def _find_source_gff(folder):
@@ -382,9 +419,10 @@ def do_folder(args, folder, from_folder):
     makedirs(aa_gene_output_path, exist_ok=True)
     makedirs(nt_gene_output_path, exist_ok=True)
 
-    # Load cluster assignments from genome_resolve's CSV
-    resolve_csv_path = path.join(orthoset_root, "outlier", "resolve", "resolve_clusters.csv")
-    all_clusters = _load_resolve_clusters(resolve_csv_path)
+    # Load cluster assignments from the most up-to-date upstream CSV
+    # (exonfinder > resolve > excise), matching consensus_merge's lookup.
+    source_csv_path = _find_cluster_csv(orthoset_root)
+    all_clusters = _load_resolve_clusters(source_csv_path) if source_csv_path else {}
 
     genes = listdir(aa_gene_input_path)
 
@@ -406,13 +444,25 @@ def do_folder(args, folder, from_folder):
         logs = [do_gene(*arg) for arg in arguments]
 
     final_events = []
-    for events in logs:
+    surviving_by_gene = {}
+    for (events, surviving), arg in zip(logs, arguments):
         if events:
             final_events.extend(events)
+        gene_key = arg[0].split(".")[0]
+        surviving_by_gene[gene_key] = surviving
 
     report_text = render_cluster_analysis_report(final_events)
     with open(path.join(gene_output_path, "Cluster_log_analysis.txt"), "w") as f:
         f.write(report_text + "\n")
+
+    # Emit a filtered cluster CSV so downstream (consensus_merge) doesn't see
+    # rows whose nodes we just dropped from the FASTAs.
+    if source_csv_path is not None:
+        _write_surviving_clusters_csv(
+            source_csv_path,
+            path.join(gene_output_path, "cluster_clusters.csv"),
+            surviving_by_gene,
+        )
 
     # Write a filtered GFF containing only nodes that survived clustering.
     source_gff = _find_source_gff(orthoset_root)
