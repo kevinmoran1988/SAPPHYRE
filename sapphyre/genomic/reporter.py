@@ -1,7 +1,6 @@
 from argparse import Namespace
 import bisect
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from functools import lru_cache
 from itertools import combinations, product
@@ -2050,61 +2049,6 @@ class Reporter:
         )
 
 
-def _filter_and_write_gene_output(
-    gene: str,
-    aa_records: list[tuple[str, str]],
-    nt_records: list[tuple[str, str]],
-    aa_out_path: str,
-    nt_out_path: str,
-    removed_gff_tuples: set,
-    compress: bool,
-) -> tuple[str, int, int, bool, int, int]:
-    """Filter gff-removed entries and write the per-gene AA/NT fasta pair.
-
-    Worker for the threaded fasta-write pool. Each gene is independent
-    (different output paths, disjoint records), so dispatching this in
-    parallel is safe. isal_gzip releases the GIL during compression, so
-    threads give real CPU parallelism for the gzip path.
-
-    Args:
-    ----
-        gene (str): Gene name (used for filenames and log entries).
-        aa_records (list[tuple[str, str]]): (header, seq) AA records to write.
-        nt_records (list[tuple[str, str]]): (header, seq) NT records to write.
-        aa_out_path (str): Target AA output directory.
-        nt_out_path (str): Target NT output directory.
-        removed_gff_tuples (set): (gene, node, frame) keys to skip.
-        compress (bool): Whether to gzip outputs.
-    Returns:
-        tuple: (gene, aa_in, aa_filtered, wrote, nt_in, nt_filtered).
-        When `wrote` is False, the gene was skipped (no non-ref entries
-        after AA filtering) and nt_in/nt_filtered are 0.
-    """
-    filtered_aa = []
-    for header, seq in aa_records:
-        if not header.endswith("."):
-            parts = header.split("|")
-            if (parts[0], parts[3], parts[4]) in removed_gff_tuples:
-                continue
-        filtered_aa.append((header, seq))
-
-    if not has_non_refrence_entry(filtered_aa):
-        return gene, len(aa_records), len(filtered_aa), False, 0, 0
-
-    write_fasta(path.join(aa_out_path, gene + ".aa.fa"), filtered_aa, compress)
-
-    filtered_nt = []
-    for header, seq in nt_records:
-        parts = header.split("|")
-        if (parts[0], parts[3], parts[4]) in removed_gff_tuples:
-            continue
-        filtered_nt.append((header, seq))
-
-    write_fasta(path.join(nt_out_path, gene + ".nt.fa"), filtered_nt, compress)
-
-    return gene, len(aa_records), len(filtered_aa), True, len(nt_records), len(filtered_nt)
-
-
 def get_raw_nodes(hit: Hit) -> list[int]:
     """Return all raw node ids associated with a hit (including children)."""
     primary = get_primary_node_int(hit)
@@ -2418,7 +2362,7 @@ def main(args: Namespace):
         hits.sort(key=global_genomic_position_sort_key)
 
     printv(
-        f"Reclustering done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Building per-gene output records.",
+        f"Reclustering done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing coord data.",
         args.verbose,
     )
 
@@ -2543,11 +2487,6 @@ def main(args: Namespace):
         aa_output[gene] = aa_core_sequences + aa_out
         nt_output[gene] = nt_out
 
-    printv(
-        f"Built per-gene output records. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Filtering GFF overlaps.",
-        args.verbose,
-    )
-
     removed_gff_tuples = set()  # To store (gene, node, frame)
 
     def extract_gff_info(line):
@@ -2654,51 +2593,56 @@ def main(args: Namespace):
             f"ALL: gff overlap filter removed {len(removed_gff_tuples)} entries total"
         )
 
-    printv(
-        f"GFF overlap filter done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing fasta files.",
-        args.verbose,
-    )
+    for gene in aa_output:
+        aa_output_path = path.join(aa_out_path, gene + ".aa.fa")
 
-    # Per-gene AA/NT writes dominate reporter runtime because gzip is
-    # CPU-heavy. Dispatch them across a thread pool — isal_gzip releases
-    # the GIL during compression, so threads give real parallelism without
-    # the pickling overhead of a process pool.
-    write_jobs = [
-        (gene, aa_output[gene], nt_output.get(gene, []))
-        for gene in aa_output
-    ]
+        filtered_aa_out = []
+        for header, seq in aa_output[gene]:
+            if not header.endswith("."):
 
-    def _dispatch(job):
-        gene, aa_records, nt_records = job
-        return _filter_and_write_gene_output(
-            gene,
-            aa_records,
-            nt_records,
-            aa_out_path,
-            nt_out_path,
-            removed_gff_tuples,
-            args.compress,
-        )
+                parts = header.split("|")
+                hit_gene = parts[0]
+                node = parts[3]
+                frame = parts[4]
 
-    if num_threads > 1 and len(write_jobs) > 1:
-        with ThreadPoolExecutor(max_workers=num_threads) as executor:
-            write_results = list(executor.map(_dispatch, write_jobs))
-    else:
-        write_results = [_dispatch(job) for job in write_jobs]
+                if (hit_gene, node, frame) in removed_gff_tuples:
+                    continue
 
-    for gene, aa_in, aa_filtered, wrote, nt_in, nt_filtered in write_results:
+            filtered_aa_out.append((header, seq))
+
         log_count_change(
-            global_change_log, gene, "gff removal (aa)", aa_in, aa_filtered,
+            global_change_log,
+            gene,
+            "gff removal (aa)",
+            len(aa_output[gene]),
+            len(filtered_aa_out),
         )
-        if wrote:
+
+        if has_non_refrence_entry(filtered_aa_out):
+            write_fasta(aa_output_path, filtered_aa_out, args.compress)
+
+            filtered_nt_out = []
+            for header, seq in nt_output[gene]:
+                parts = header.split("|")
+                hit_gene = parts[0]
+                node = parts[3]
+                frame = parts[4]
+
+                if (hit_gene, node, frame) in removed_gff_tuples:
+                    continue
+
+                filtered_nt_out.append((header, seq))
+
             log_count_change(
-                global_change_log, gene, "gff removal (nt)", nt_in, nt_filtered,
+                global_change_log,
+                gene,
+                "gff removal (nt)",
+                len(nt_output[gene]),
+                len(filtered_nt_out),
             )
 
-    printv(
-        f"Wrote fasta files. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing logs and coord data.",
-        args.verbose,
-    )
+            nt_output_path = path.join(nt_out_path, gene + ".nt.fa")
+            write_fasta(nt_output_path, filtered_nt_out, args.compress)
 
     # Debug logs. reporter.log is the main change log (always when debug).
     if args.debug:
@@ -2715,7 +2659,7 @@ def main(args: Namespace):
             fp.write("\n".join(original_parents))
 
     printv(
-        f"Done! Took {time_keeper.differential():.2f}s overall. Found {final_count} sequences. Logs/coords took {time_keeper.lap():.2f}s.",
+        f"Done! Took {time_keeper.differential():.2f}s overall. Found {final_count} sequences. Coords took {time_keeper.lap():.2f}s.",
         args.verbose,
     )
 
