@@ -63,6 +63,7 @@ _SUB_GENE_FRACTION = 0.40
 _FRAGMENT_SUBSET_THRESHOLD = 0.80
 _PAIRWISE_FRAGMENT_GUARD = 0.20    # paralog-check member-overlap floor
 _MIN_LOOKAHEAD_EXTENSION = 10      # MSA cols past frontier to count as extension
+_SERIAL_NEW_FRACTION = 0.30        # paralog-skip needs >=30% new content past member
 _MIN_PAIR_SPAN_OVERLAP = 0.40      # span overlap / larger floor
 _MIN_TRIMMED_DATA_COLS = 10        # trimmed data cols per side post-intersection
 _CONTAINMENT_EDGE_TOL = 5          # tolerance for "touches container edge"
@@ -245,10 +246,14 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
     if sub_gene_cap is not None and (len_a >= sub_gene_cap or len_b >= sub_gene_cap):
         return False
 
-    # Forward containment only when edge-touching; else defer to Path B.
+    # Containment without an edge touch in either direction = pseudogenic
+    # buried fragment, not an alt-cassette. Defer to Path B.
     if not in_established_group:
         if (rec_a.seq_data_coords <= rec_b.seq_data_coords
                 and not _edge_touches(rec_a, rec_b)):
+            return False
+        if (rec_b.seq_data_coords <= rec_a.seq_data_coords
+                and not _edge_touches(rec_b, rec_a)):
             return False
 
     msa_lo = max(rec_a.start, rec_b.start)
@@ -526,23 +531,14 @@ def classify_candidate(
     max_gap, max_candidate_overlap, min_new_fraction, min_new_coverage,
     median_ref_length,
 ):
-    """Returns (extends, overlaps, direction, metrics).
-    extends = direction inferred AND has meaningful new MSA content.
-    Virtual-module: genomic overlap with a member promotes to Path A."""
+    """Returns (extends, overlaps, direction, metrics). extends requires
+    direction + past-frontier new content (interior gap-fill doesn't
+    count). VM rescue promotes genomic-overlap partners to Path A."""
     overlap_cols = rec.seq_data_coords & cluster_coords
     overlap_vs_cand = len(overlap_cols) / max(1, len(rec.seq_data_coords))
     overlap_vs_cluster = len(overlap_cols) / max(1, len(cluster_coords))
     candidate_overlap = max(overlap_vs_cand, overlap_vs_cluster)
     overlaps = candidate_overlap >= max_candidate_overlap
-
-    new_cols = rec.seq_data_coords - cluster_coords
-    new_fraction = len(new_cols) / max(1, len(rec.seq_data_coords))
-    new_coverage = (
-        len(new_cols) / median_ref_length if median_ref_length else 0.0
-    )
-    has_new_content = (
-        new_fraction >= min_new_fraction or new_coverage >= min_new_coverage
-    )
 
     cluster_overlap = get_overlap(
         rec.start, rec.end, frontier_rec.start, frontier_rec.end, -(max_gap) + 1,
@@ -556,11 +552,37 @@ def classify_candidate(
             current_direction,
         )
 
+    # New content = cols past the cluster's frontier in the direction.
+    if direction == "forward" and cluster_coords:
+        frontier_col = max(cluster_coords)
+        new_cols = {c for c in rec.seq_data_coords if c > frontier_col}
+    elif direction == "reverse" and cluster_coords:
+        frontier_col = min(cluster_coords)
+        new_cols = {c for c in rec.seq_data_coords if c < frontier_col}
+    else:
+        new_cols = set()
+    new_fraction = len(new_cols) / max(1, len(rec.seq_data_coords))
+    new_coverage = (
+        len(new_cols) / median_ref_length if median_ref_length else 0.0
+    )
+    has_new_content = (
+        new_fraction >= min_new_fraction or new_coverage >= min_new_coverage
+    )
+
     extends = (direction is not None) and has_new_content
 
     virtual_module_promoted = False
-    if not extends and not overlaps and has_new_content:
-        if _is_virtual_module_partner(rec, cluster_members):
+    if not extends and not overlaps:
+        # VM rescue: no MSA overlap, so use full non-overlap as signal.
+        vm_new = rec.seq_data_coords - cluster_coords
+        vm_new_frac = len(vm_new) / max(1, len(rec.seq_data_coords))
+        vm_new_cov = (
+            len(vm_new) / median_ref_length if median_ref_length else 0.0
+        )
+        vm_has_new = (
+            vm_new_frac >= min_new_fraction or vm_new_cov >= min_new_coverage
+        )
+        if vm_has_new and _is_virtual_module_partner(rec, cluster_members):
             direction = current_direction
             extends = True
             virtual_module_promoted = True
@@ -705,13 +727,14 @@ def _cassette_rep_window(member, members_meta):
 
 
 def _paralog_check(rec, m_rec, m_coords, len_r, max_candidate_overlap):
-    """Single paralog check vs one member's coords. True = paralog fires.
-    Skipped when rec forward-extends past m (serial next exon with seam
-    overlap, not a same-slot paralog)."""
+    """Paralog check vs one member. Skipped only when rec is a serial
+    next exon (forward-extends past m with substantial new content)."""
+    overlap = rec.seq_data_coords & m_coords
     if (m_rec.max_data_col is not None and rec.max_data_col is not None
             and rec.max_data_col >= m_rec.max_data_col + _MIN_LOOKAHEAD_EXTENSION):
-        return False
-    overlap = rec.seq_data_coords & m_coords
+        new_past = len_r - len(overlap)
+        if new_past >= len_r * _SERIAL_NEW_FRACTION:
+            return False
     if not overlap:
         return False
     ov_vs_rec = len(overlap) / max(1, len_r)
