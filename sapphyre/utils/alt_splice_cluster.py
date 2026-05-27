@@ -50,7 +50,8 @@ _alt_splice_log_dir = None
 # strand, precomputed so the donor N-anchor filter doesn't rebuild it
 # per candidate.
 ClusterInfo = namedtuple(
-    "ClusterInfo", "members ids largest scaffolds is_module strand_coords")
+    "ClusterInfo",
+    "members ids largest scaffolds is_module strand_coords coverage")
 
 
 # ---------------------------------------------------------------------------
@@ -71,14 +72,8 @@ def _seed_iso_counts(isoforms):
 
 
 def _make_synthetic_rec(members, largest):
-    """Collapse *members* into one synthetic ClusterRec.
-
-    The returned record has ``seq_data_coords`` equal to the union of
-    all members so it represents the full module region as a single
-    block.  ``genomic_start`` is chosen from the member closest to where
-    scaffolds would sit (lowest gpos on minus strand, highest on plus
-    strand) so direction and monotonicity checks work.
-    """
+    """Collapse *members* into one synthetic ClusterRec with union coords
+    and the scaffold-side gpos (min on minus strand, max on plus)."""
     union_coords = set().union(*(m.seq_data_coords for m in members))
     strand = largest.strand
     gpos_members = [m for m in members if m.genomic_start is not None]
@@ -141,12 +136,7 @@ def _log(fmt, *args):
 # ---------------------------------------------------------------------------
 
 def _check_monotonicity(cand_rec, scaff_mems, module_strand):
-    """Return the subset of *scaff_mems* whose genomic-to-MSA-column
-    relationship is consistent with *module_strand*.
-
-    On plus-strand genes, higher gpos must correspond to higher MSA
-    columns.  On minus-strand genes the relationship is inverted.
-    """
+    """Return scaff_mems with gpos/MSA monotonicity consistent with strand."""
     if not scaff_mems or cand_rec.genomic_start is None:
         return list(scaff_mems)
     if not cand_rec.seq_data_coords:
@@ -192,15 +182,10 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                      donors, info, ref_coords, median_ref_length,
                      max_id_distance, cand_parents, wall_positions=None,
                      is_kicked=False):
-    """Find the closest same-strand donor for a candidate module.
-
-    Returns ``(best_donor, best_scaff_nodes, best_scaff_members, best_cov)``
-    or ``(None, None, None, 0.0)``.
-
-    When *is_kicked* is True the candidate is restricted to its nearest
-    eligible donor; if that donor fails any downstream check the search
-    returns no match rather than falling through to a more distant donor.
-    """
+    """Find the closest same-strand donor for a candidate. Returns
+    (best_donor, best_scaff_nodes, best_scaff_members, best_cov) or
+    (None, None, None, 0.0). is_kicked restricts to nearest eligible
+    donor only."""
     best_dist = float("inf")
     best_donor = None
     best_scaff_nodes = None
@@ -224,24 +209,29 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         if not (cand_parents & {m.parent for m in ci.members}):
             continue
 
-        # N-anchor filter: alt-splice in this module is N-terminal only,
-        # so cand must start at the donor's N-terminus (within 5% of the
-        # donor's MSA span). Body-internal cands cannot be valid N-term
-        # alts regardless of how the scaffold filtering shakes out.
+        # Cand must MSA-overlap the donor body, and start at the donor's
+        # N-terminus (within 5% of the donor's MSA span).
         donor_strand_coords = ci.strand_coords.get(module_strand, set())
         if donor_strand_coords and cand_coords:
             d_lo = min(donor_strand_coords)
             d_hi = max(donor_strand_coords)
+            cand_lo_v = min(cand_coords)
+            cand_hi = max(cand_coords)
+            msa_gap = max(d_lo - cand_hi, cand_lo_v - d_hi, 0)
+            if msa_gap > 0:
+                _log("    donor[%d] SKIP MSA-disjoint "
+                     "(cand MSA %d-%d, donor MSA %d-%d, gap=%d)",
+                     di, cand_lo_v, cand_hi, d_lo, d_hi, msa_gap)
+                continue
             d_span = d_hi - d_lo
             if d_span > 0:
-                gap = min(cand_coords) - d_lo
+                gap = cand_lo_v - d_lo
                 if gap > 0.05 * d_span:
                     _log("    donor[%d] SKIP not N-anchored "
                          "(cand_lo=%d, donor_lo=%d, gap=%d, span=%d, %.1f%%)",
-                         di, min(cand_coords), d_lo, gap, d_span,
+                         di, cand_lo_v, d_lo, gap, d_span,
                          100 * gap / d_span)
                     continue
-
         if nearest_eligible_dist is not None and dist < nearest_eligible_dist:
             nearest_eligible_dist = dist
 
@@ -330,28 +320,6 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         if progr_failed:
             continue
 
-        # Body-internal cassette guard: cand must cover at least 70%
-        # of the territory the donor scaffolds it displaces. By here,
-        # scaff_mems is the final set going into the merge; anything
-        # in same_strand not in scaff_mems was dropped (overlap filter,
-        # wall, monotonicity, progression). Aggregate cand-coverage
-        # (rather than per-scaffold) lets a partial-cassette alt that
-        # genuinely misses one of several scaffolds still merge, while
-        # rejecting extreme-truncation cands that pass the N-anchor
-        # check but cover too little of the displaced region.
-        dropped = [s for s in same_strand if s not in scaff_mems]
-        if dropped:
-            dropped_coords = set().union(
-                *(s.seq_data_coords for s in dropped))
-            if dropped_coords:
-                cand_cov_frac = (len(dropped_coords & cand_coords)
-                                 / len(dropped_coords))
-                if cand_cov_frac < 0.70:
-                    _log("    donor[%d] SKIP body-internal cand "
-                         "(cand covers %.0f%% of %d dropped cols)",
-                         di, 100 * cand_cov_frac, len(dropped_coords))
-                    continue
-
         scaff_coords = set().union(*(s.seq_data_coords for s in scaff_mems))
 
         if cand_gpos is not None:
@@ -382,6 +350,12 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         if combined_cov <= cand_cov:
             _log("    donor[%d] SKIP no coverage improvement "
                  "(combined=%.3f <= cand=%.3f)", di, combined_cov, cand_cov)
+            continue
+        # Merged coverage must be >= 70% of the donor's original.
+        if combined_cov < ci.coverage * 0.70:
+            _log("    donor[%d] SKIP substitute weaker than donor "
+                 "(combined=%.3f < donor=%.3f * 0.70)",
+                 di, combined_cov, ci.coverage)
             continue
 
         _log("    donor[%d] ACCEPT dist=%d cov=%.3f scaffolds=%s",
@@ -436,22 +410,10 @@ def _msa_range_gap(rec_a, rec_b):
 
 
 def _build_cluster_info(cluster_results, large_thresh):
-    """Project each ``ClusterResult`` onto a ``ClusterInfo`` using roles.
-
-    Cassette members are excluded from module/scaffold consideration -
-    they are mutually-exclusive alternatives, not tiling pieces.  The
-    module is the largest ``role=='extending'`` member when its column
-    count reaches ``large_thresh``; scaffolds are the remaining
-    extending members whose overlap with the largest is below 0.70.
-
-    Body-fragment scaffolds are filtered out.  A "scaffold" candidate
-    whose MSA range is essentially continuous with the body's range
-    (gap < ``_MIN_SCAFFOLD_MSA_GAP``) is a split-alignment continuation
-    of the same protein region, not a distinct constitutive exon.  Such
-    members stay in ``ci.members`` but are excluded from ``ci.scaffolds``
-    so the cluster routes as a module-only candidate (synthesizing all
-    members) rather than as a "complete gene + scaffolds" donor.
-    """
+    """Project each ClusterResult onto a ClusterInfo. Module = largest
+    extending member with cols >= large_thresh. Scaffolds = other
+    extending members with <70% overlap with largest, excluding
+    body-fragment continuations (MSA-adjacent body-class pieces)."""
     info = []
     for cr in cluster_results:
         extending = [m for m in cr.members if m.role == "extending"]
@@ -483,33 +445,16 @@ def _build_cluster_info(cluster_results, large_thresh):
                 ov = len(r.seq_data_coords & largest.seq_data_coords)
                 if ov / max(1, len(r.seq_data_coords)) >= 0.70:
                     continue
-                # Distinct-from-body MSA range: real constitutive scaffold.
-                # Body-fragment detection: scaffold's span is disjoint
-                # from the body's span (no MSA overlap) and the gap
-                # between them is small -- a clean split-alignment
-                # continuation of the body in MSA, not a distinct
-                # constitutive exon.  Span-overlapping members are kept
-                # as real scaffolds even if their data_cols overlap is
-                # below 70%.
                 if is_module:
                     gap = _msa_range_gap(r, largest)
-                    # Body-fragment if the candidate is body-class sized
-                    # (>=25% of body) AND MSA-adjacent (gap<15).  Small
-                    # flanking scaffolds with small MSA gaps are real
-                    # downstream exons; body-class pieces with small gaps
-                    # are tile-pieces of the body.
+                    # Body-class sized + MSA-adjacent = body-fragment.
                     is_close = gap is not None and gap < _MIN_SCAFFOLD_MSA_GAP
                     is_body_sized = (len(r.seq_data_coords)
                                      >= len(largest.seq_data_coords) * 0.25)
                     if is_close and is_body_sized:
                         body_fragments.append(r)
                         continue
-                    # Pass 2 routes N-terminal-isoform candidates; their
-                    # scaffolds must lie positionally downstream of the
-                    # body (end past the body's end).  A candidate whose
-                    # MSA range ends at or before the body's end is a
-                    # tile-piece sitting in the body slot, not a real
-                    # downstream-flanking scaffold.
+                    # Scaffolds must end past the body's end.
                     if r.end <= largest.end:
                         body_fragments.append(r)
                         continue
@@ -530,38 +475,26 @@ def _build_cluster_info(cluster_results, large_thresh):
 
         info.append(ClusterInfo(recs, all_ids,
                                 largest, scaffolds, is_module,
-                                strand_coords))
+                                strand_coords, cr.coverage))
     return info
 
 
-def _is_body_array(ci, median_ref_length, large_thresh):
-    """Return True if the cluster is a borderline body-array.
+_BODY_ARRAY_COVERAGE_CEILING = 0.85
 
-    A body-array looks like "module + scaffolds" structurally
-    (``is_module`` and there are non-overlapping members) but is
-    really one isoform's body composed of body-class exons with no
-    truly small constitutive C-/N-term scaffold.  The largest member
-    is only modestly above the sub-gene cap (< 0.55 * median_ref) and
-    every member is at least half the sub-gene cap; clusters with at
-    least one small constitutive scaffold (< half the cap) fail this
-    test and are treated as complete genes.
 
-    Marked candidates are routed through alt-splice as a synthetic
-    tiling candidate so they can find a donor that supplies the
-    missing scaffolds.
-    """
+def _is_body_array(ci, median_ref_length, cluster_coverage):
+    """``is_module`` + >=2 members + largest < 0.55*median_ref + cov below
+    the complete-gene ceiling."""
     if not ci.is_module or len(ci.members) < 2:
         return False
     if len(ci.largest.seq_data_coords) >= median_ref_length * 0.55:
         return False
-    body_floor = large_thresh * 0.50
-    return all(len(r.seq_data_coords) >= body_floor for r in ci.members)
+    return cluster_coverage < _BODY_ARRAY_COVERAGE_CEILING
 
 
 def _build_candidate(source, ci, rec, ids, cov, parents,
                      exclude_donor, original_nodes=None,
-                     is_tiling=False, is_tiled_module=False,
-                     is_body_array=False):
+                     is_tiling=False):
     """Build a candidate dict with a consistent key set."""
     cand = {
         "source": source,
@@ -576,10 +509,6 @@ def _build_candidate(source, ci, rec, ids, cov, parents,
         cand["original_nodes"] = original_nodes
     if is_tiling:
         cand["is_tiling"] = True
-    if is_tiled_module:
-        cand["is_tiled_module"] = True
-    if is_body_array:
-        cand["is_body_array"] = True
     return cand
 
 
@@ -596,22 +525,12 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
 
         if c.is_module and not c.scaffolds:
             if len(c.members) > 1:
-                # Multi-member with a real module piece + body-fragment
-                # continuations (split-alignment pieces of the same
-                # protein region).  Synthesize so all columns are used
-                # in donor matching.  Marked as a "tiled module" so the
-                # tiling restriction (which constrains true small-piece
-                # tiling from skipping over intervening clusters) does
-                # not apply -- the synth contains a real module piece,
-                # so reaching across cluster gaps for a donor is not
-                # the same risk shape as multi/Novel-style sub-module
-                # tiling.
+                # Module piece + body-fragment continuations; synthesize.
                 synth = _make_synthetic_rec(c.members, c.largest)
                 candidates.append(_build_candidate(
                     "cluster", ci, synth, c.ids, cr.coverage,
                     parents, ci,
-                    original_nodes={m.node for m in c.members},
-                    is_tiled_module=True))
+                    original_nodes={m.node for m in c.members}))
                 _log("  CANDIDATE cluster[%d] tiled module (%s) "
                      "synth=%d cols, cov=%.3f",
                      ci, "; ".join(m.node for m in c.members),
@@ -624,30 +543,20 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
                      ci, c.largest.node,
                      len(c.largest.seq_data_coords), cr.coverage)
 
-        elif _is_body_array(c, median_ref_length, large_thresh):
-            # Borderline body-array: looks like "module + scaffolds"
-            # because the largest member is just over the sub-gene cap,
-            # but every member is body-class (no small constitutive
-            # scaffold).  Route as a tiling candidate so Pass 2 can
-            # alt-splice-merge the array with a donor that supplies the
-            # missing C-/N-term scaffolds.
+        elif _is_body_array(c, median_ref_length, cr.coverage):
+            # Body-array: module+scaffolds shape but incomplete coverage.
             synth = _make_synthetic_rec(c.members, c.largest)
             candidates.append(_build_candidate(
                 "cluster", ci, synth, c.ids, cr.coverage,
                 parents, ci,
-                original_nodes={m.node for m in c.members},
-                is_body_array=True))
+                original_nodes={m.node for m in c.members}))
             _log("  CANDIDATE cluster[%d] body-array (%s) "
                  "synth=%d cols, cov=%.3f",
                  ci, "; ".join(m.node for m in c.members),
                  len(synth.seq_data_coords), cr.coverage)
 
         elif not c.is_module and len(c.members) > 1:
-            # Tiling: union of sub-module members. Small unions (below
-            # large_thresh) are allowed in too; the tiling restriction
-            # in _pass2 limits them to their nearest cluster, and the
-            # body-internal guard in _find_best_donor catches merges
-            # that would strand donor MSA territory.
+            # Tiling: union of sub-module members.
             synth = _make_synthetic_rec(c.members, c.largest)
             candidates.append(_build_candidate(
                 "cluster", ci, synth, c.ids, cr.coverage,
@@ -667,9 +576,7 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
                      ci, c.largest.node,
                      len(c.largest.seq_data_coords))
 
-    # Kicked singletons.  is_kicked=True in _find_best_donor restricts
-    # each one to its nearest eligible donor as a safety net.  Sorted
-    # for deterministic candidate order since p1_kicks is a set.
+    # Kicked singletons; sorted for deterministic order.
     for kicked_node in sorted(p1_kicks):
         rec = node_to_rec.get(kicked_node)
         if rec is None:
@@ -692,19 +599,8 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
            median_ref_length, max_id_distance, gene,
            wall_positions=None):
     """Find alt-splice modules and pair them with donor scaffolds.
-
-    Returns ``(alt_results, alt_isoforms, merged_indices, merged_to_donor,
-    merged_scaffolds)``.
-
-    - ``alt_results``: list of new ``ClusterResult`` objects representing
-      alt-splice merges.
-    - ``alt_isoforms``: ``IsoformRow`` list emitted for the merges.
-    - ``merged_indices``: set of Pass 1 cluster indices consumed.
-    - ``merged_to_donor``: ``{consumed_idx: donor_idx}`` mapping for
-      isoform re-parenting.
-    - ``merged_scaffolds``: ``{consumed_idx: set[node]}`` of scaffolds
-      paired with each consumed cluster, for chained re-parenting.
-    """
+    Returns (alt_results, alt_isoforms, merged_indices, merged_to_donor,
+    merged_scaffolds)."""
     large_thresh = median_ref_length * 0.40
     _log("[%s] large_thresh=%.1f (median_ref=%.1f)", gene, large_thresh,
          median_ref_length)
@@ -717,15 +613,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
 
     info = _build_cluster_info(cluster_results, large_thresh)
 
-    # Donor eligibility: a cluster qualifies as a donor only if it
-    # looks like a real (possibly fragmented) body. Two paths:
-    #   (a) >=3 members -- structurally complex enough to be a real
-    #       fragmented body even if individual members are small
-    #   (b) coverage >= 0.50 -- a full or near-full body even with
-    #       fewer members (e.g. an is_module=True module with one
-    #       large piece)
-    # 2-member tiling clusters with low coverage are typically random
-    # adjacent fragments that pair spuriously with nearby kicks.
+    # Donor eligibility: has scaffolds AND (>=3 members OR cov >= 0.50).
     donors = [ci for ci in range(len(cluster_results))
               if info[ci] is not None
               and info[ci].scaffolds
@@ -738,26 +626,9 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
         cluster_results, info, p1_kicks, node_to_rec,
         ref_coords, median_ref_length, large_thresh)
 
-    # Seed isoform counters from Pass 1 IsoformRows so that Pass 2
-    # suffixes never collide with existing _N isoform rows
-    # (e.g. from MXE expansion in the first pass).
+    # Seed iso counters from Pass 1 so Pass 2 suffixes don't collide.
     donor_iso_count = _seed_iso_counts(
         iso for cr in cluster_results for iso in cr.isoform_rows)
-
-    # Body-outward processing order for tiling cluster cands: on +
-    # strand the body sits at high cluster_idx (cassettes are id-lower);
-    # on - strand the body is at low cluster_idx. Processing closest-to-
-    # body first lets each successive cassette resolve its nearest-by-id
-    # cluster to the already-merged donor (whose ids absorb the merged
-    # cassette's), cascading outward through the cassette array.
-    # Kicks and other sources stay in their original order.
-    def _cand_sort_key(c):
-        if not c.get("is_tiling"):
-            return (0, 0)
-        strand = c["rec"].strand
-        idx = c.get("cluster_idx", 0)
-        return (1, -idx if strand == "+" else idx)
-    candidates.sort(key=_cand_sort_key)
 
     for cand in candidates:
         rec = cand["rec"]
@@ -773,20 +644,8 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
         eligible_donors = [di for di in donors
                            if di != cand["exclude_donor"]]
 
-        # Tiling-exon candidates must pair with their nearest same-strand
-        # neighbor cluster.  Body-array and tiled-module candidates are
-        # exempt: their synth contains a real module piece (or full body
-        # coverage), so reaching across intervening clusters to find a
-        # donor is not the same risk shape as small-piece tiling.
-        #
-        # Direction matters: on + strand the body sits at higher
-        # cluster_idx than N-terminal cassettes (Pass 1 indexes
-        # genomically), on - strand at lower. We only consider clusters
-        # in the body direction so that a cassette's siblings on the
-        # wrong-side-of-body don't sibling-lock the search. Processing
-        # body-outward (descending idx on +, ascending on -) plus
-        # absorbing merged ids into the donor lets the cascade walk
-        # outward through the cassette array.
+        # Tiling cands restrict to nearest body donor (cov >= 0.50) to
+        # avoid sibling-lock with tandem cassettes.
         if cand.get("is_tiling"):
             cand_ids_set = cand["ids"]
             cand_strand = rec.strand
@@ -799,12 +658,10 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                     continue
                 if ci_other in merged_indices:
                     continue
-                if cand_strand == "+" and ci_other <= cand_idx_local:
-                    continue
-                if cand_strand == "-" and ci_other >= cand_idx_local:
-                    continue
                 c_other = info[ci_other]
                 if c_other is None:
+                    continue
+                if cluster_results[ci_other].coverage < 0.50:
                     continue
                 if not (cand_parents & {m.parent for m in c_other.members}):
                     continue
@@ -881,12 +738,6 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
             merged_indices.add(cand["cluster_idx"])
             merged_to_donor[cand["cluster_idx"]] = best_donor
             merged_scaffolds[cand["cluster_idx"]] = best_scaff_nodes
-            # Absorb the cassette's ids into the donor's so subsequent
-            # tiling cands processed body-outward see the donor as the
-            # nearest cluster.
-            absorbed = info[cand["cluster_idx"]]
-            if absorbed is not None and info[best_donor] is not None:
-                info[best_donor].ids.update(absorbed.ids)
 
         if "original_nodes" in cand:
             label = "+".join(sorted(cand["original_nodes"]))
