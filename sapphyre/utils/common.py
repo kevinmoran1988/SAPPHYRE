@@ -109,6 +109,21 @@ def iterate_built_orthoset(taxa_dir, orthoset, n):
     )
 
 
+_iteration_target_cap = None
+
+
+def set_iteration_target_cap(target):
+    """Clamp ``current_iteration_index`` to ``target`` for the rest of this process.
+
+    Set by ``auto.main`` when the user passes ``--iterate N`` so the
+    pipeline targets iteration N even if higher iteration<M>/ folders
+    already exist on disk with stale pipeline data. Pass ``None`` (or
+    ``0``) to disable.
+    """
+    global _iteration_target_cap
+    _iteration_target_cap = target if target and target > 0 else None
+
+
 def current_iteration_index(taxa_dir, orthoset):
     """Iteration index this run writes into, for genome inputs.
 
@@ -120,10 +135,13 @@ def current_iteration_index(taxa_dir, orthoset):
         iteration<N+1>/iterate/<orthoset> spec exists: return N+1
         (advance into the freshly-prepared iteration).
       - Otherwise: return N (refresh the latest iteration in place).
+
+    When ``set_iteration_target_cap`` has been set, the result is clamped
+    so we never resolve past the user-requested target iteration.
     """
     n = latest_iteration(taxa_dir, orthoset)
     if n == 0:
-        return 1
+        return _apply_cap(1)
     iter_dir = iteration_dir(taxa_dir, orthoset, n)
     if not _iteration_has_pipeline_data(iter_dir):
         # iteration<n>/iterate exists but no pipeline output yet.
@@ -133,12 +151,18 @@ def current_iteration_index(taxa_dir, orthoset):
         # crashed mid-way -- fall back to the latest iteration with real
         # data so the next iterate run can rebuild iter<n>/iterate cleanly.
         if _spec_is_complete(iter_dir, orthoset):
-            return n
-        return max(latest_iteration_with_data(taxa_dir, orthoset), 1)
+            return _apply_cap(n)
+        return _apply_cap(max(latest_iteration_with_data(taxa_dir, orthoset), 1))
     next_spec_dir = iteration_dir(taxa_dir, orthoset, n + 1)
     if _spec_is_complete(next_spec_dir, orthoset):
-        return n + 1
-    return n
+        return _apply_cap(n + 1)
+    return _apply_cap(n)
+
+
+def _apply_cap(n):
+    if _iteration_target_cap is None:
+        return n
+    return min(n, _iteration_target_cap)
 
 
 def _spec_is_complete(iter_dir, orthoset):

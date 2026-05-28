@@ -5,7 +5,7 @@ import shutil
 from glob import glob
 import gc
 
-from .utils.common import get_orthoset, hits_db_path
+from .utils.common import get_orthoset, hits_db_path, set_iteration_target_cap
 
 from . import rocky
 from .__main__ import (
@@ -243,7 +243,14 @@ def main(args):
     iteration_count = 1
     iteration_rounds = 0
     iteration_remaining = None
+    set_iteration_target_cap(None)
     if args.iterate > 0 and args.gene_finding_mode != "normal":
+        # Clamp ``current_iteration_index`` so the pipeline targets
+        # iteration<args.iterate> even when higher iteration<M>/ folders
+        # with stale pipeline data already exist (e.g. user previously
+        # ran ``--iterate 2`` and now re-runs ``--iterate 1`` to refresh
+        # iteration1 in place).
+        set_iteration_target_cap(args.iterate)
         # Drop any iteration<target>/iterate/<orthoset> markers first so
         # ``current_iteration_index`` resolves to ``args.iterate`` (refresh)
         # rather than ``args.iterate + 1`` (advance) when the user re-runs
