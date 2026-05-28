@@ -25,6 +25,7 @@ from multiprocessing import Pool
 from os import listdir, makedirs, path
 from pathlib import Path
 from shutil import rmtree
+from tempfile import mkdtemp
 from time import perf_counter
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -871,7 +872,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     print(f"  Gap candidate insertion: {perf_counter() - t_gap_insert:.2f}s ({gap_total_hits} candidates across {len(gene_to_gap)} genes)")
 
     t_flank_start = perf_counter()
-    tmpdir = get_temp_dir()
+    tmpdir = mkdtemp(prefix="sapphyre_ef_", dir=get_temp_dir())
     flank_log: List[str] = rust_output.get("flank_log", [])
     flank_candidates_raw = rust_output.get("flank_candidates", [])
     gene_to_flank: Dict[str, List[Recovery]] = defaultdict(list)
