@@ -539,7 +539,13 @@ class Blosum:
                 )
 
             if rescue_clusters:
-                rescue_nodes = set.union(*rescue_clusters) - kicks
+                # Cluster membership is authoritative: if a node is a member
+                # of a cluster in a qualified component, it belongs. Earlier
+                # pass-1 kick history is irrelevant here because the
+                # two-pass alt-splice path can promote a kicked singleton
+                # into a valid alt cluster -- subtracting `kicks` here would
+                # silently override that promotion.
+                rescue_nodes = set.union(*rescue_clusters)
                 for i, candidate in enumerate(failing):
                     cand_node = candidate.id.split("|")[3]
                     if cand_node not in rescue_nodes:
@@ -557,7 +563,7 @@ class Blosum:
                 all_cluster_nodes.update(cr.node_set)
 
             if rescue_clusters:
-                valid_nodes = (set.union(*rescue_clusters) - kicks)
+                valid_nodes = set.union(*rescue_clusters)
             else:
                 valid_nodes = set()
 
