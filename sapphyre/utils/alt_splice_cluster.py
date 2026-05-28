@@ -851,6 +851,21 @@ def _reparent_alt_isoforms(alt_isoforms, merged_to_donor, merged_scaffolds,
     return fixed
 
 
+def _label_base_isoforms(isoforms):
+    """Label each cluster's base row (suffix=None) BASE when it has
+    alternatives, mirroring Pass 1's labeling."""
+    by_cluster = {}
+    for iso in isoforms:
+        by_cluster.setdefault(iso.cluster_index, []).append(iso)
+    for rows in by_cluster.values():
+        if len(rows) <= 1:
+            continue
+        for row in rows:
+            if row.isoform_suffix is None:
+                row.label = "BASE"
+                break
+
+
 def _renumber_isoforms(isoforms):
     """Sort isoform rows under their base row and renumber sequentially.
 
@@ -948,6 +963,7 @@ def cluster_ids(
     )
 
     all_isoforms = kept_isoforms + final_alt_isoforms
+    _label_base_isoforms(all_isoforms)
     _renumber_isoforms(all_isoforms)
 
     _log("[%s] PASS2 alt_splice=%d merged_out=%d",
