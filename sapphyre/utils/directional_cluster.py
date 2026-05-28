@@ -571,47 +571,6 @@ def _lookahead_extends_walk(rec, idx, strand_ids, frontier_rec,
     return False
 
 
-def _chain_completes_to_frontier_end(rec, idx, strand_ids, frontier_rec,
-                                      max_id_distance,
-                                      max_internal_gap=_MIN_LOOKAHEAD_EXTENSION,
-                                      end_tol=_CONTAINMENT_EDGE_TOL):
-    """Walk forward chain from rec; True if it tiles contiguously up to
-    the frontier's MSA end -- the terminal-alt cassette case.
-
-    A C-terminal alt-cassette substitution (an alt that replaces the
-    cluster's last exon(s) and ends the gene at the current frontier)
-    cannot trigger ``_lookahead_extends_walk``: the chain doesn't go
-    past the frontier, it IS the frontier.  This helper recognises that
-    case while still rejecting outside partial copies:
-
-      - chain has no large internal MSA gap (rejects discontinuous runs
-        whose hole would leave a stretch of the protein untiled, e.g.
-        the coleo 219453 chain with its 506->1016 jump)
-      - chain max column reaches the frontier's end (rejects outside
-        partial copies whose chain stops short, e.g. clan2 6725x
-        topping out at MSA 671 vs frontier end 978)
-    """
-    frontier_end = frontier_rec.end
-    rec_id_set = {rec.get_first_id()}
-    if rec.end >= frontier_end - end_tol:
-        return True
-    prev = rec
-    for j in range(idx + 1, len(strand_ids)):
-        peek = strand_ids[j]
-        if peek.parent != rec.parent or peek.strand != rec.strand:
-            break
-        if get_min_distance(rec_id_set, peek.ids) > max_id_distance:
-            continue  # interleaver from another locus; step over it
-        if not _chain_step_ok(peek, prev):
-            break
-        if peek.start - prev.end > max_internal_gap:
-            return False  # chain has a hole; not a clean re-tile
-        if peek.end >= frontier_end - end_tol:
-            return True
-        prev = peek
-    return False
-
-
 # ---- Two-axis classification --------------------------------------------
 
 def classify_candidate(
@@ -1987,17 +1946,6 @@ def cluster_ids(
                      rec_name, current_rec.end)
                 accept(rec, role="cassette", direction=current_direction)
                 continue
-            if cassette_geom and _chain_completes_to_frontier_end(
-                    rec, idx, strand_ids, current_rec, max_id_distance):
-                # Terminal alt-cassette: chain tiles contiguously up to the
-                # cluster's current end (the gene ends at the substitution,
-                # so the lookahead-extends test can't fire).  Contiguity +
-                # reach-end check rejects outside partial copies.
-                _dbg("  => CASSETTE accept %s "
-                     "(chain completes to frontier.end=%d)",
-                     rec_name, current_rec.end)
-                accept(rec, role="cassette", direction=current_direction)
-                continue
 
             # ---- Route ----
             if extends and not overlaps:
@@ -2044,17 +1992,11 @@ def cluster_ids(
                 # rejoins and extends the cluster past the frontier
                 # (lookahead True); a contained second copy re-walks
                 # already-covered columns and never extends (lookahead
-                # False -> fall to break/seed).  Terminal alt-cassettes
-                # (alts that replace the cluster's last exons and end at
-                # the frontier rather than continuing past it) can't
-                # trigger lookahead-extends; they are recognised by the
-                # contiguity-to-frontier-end check.
+                # False -> fall to break/seed).
                 pathb_gate = (
                     direction is not None
                     or _at_frontier_position(rec, current_rec)
                     or _lookahead_extends_walk(
-                        rec, idx, strand_ids, current_rec, max_id_distance)
-                    or _chain_completes_to_frontier_end(
                         rec, idx, strand_ids, current_rec, max_id_distance)
                 )
                 ctn = _find_containment(rec, members_meta) if pathb_gate else None
