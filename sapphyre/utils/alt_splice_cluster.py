@@ -209,8 +209,10 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         if not (cand_parents & {m.parent for m in ci.members}):
             continue
 
-        # Cand must MSA-overlap the donor body, and start at the donor's
-        # N-terminus (within 5% of the donor's MSA span).
+        # Cand must MSA-overlap the donor body, and anchor at one of the
+        # donor's termini (within 5% of the donor's MSA span). Either the
+        # N-terminus or the C-terminus; internal alts are not allowed.
+        c_anchored = False
         donor_strand_coords = ci.strand_coords.get(module_strand, set())
         if donor_strand_coords and cand_coords:
             d_lo = min(donor_strand_coords)
@@ -225,13 +227,16 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                 continue
             d_span = d_hi - d_lo
             if d_span > 0:
-                gap = cand_lo_v - d_lo
-                if gap > 0.05 * d_span:
-                    _log("    donor[%d] SKIP not N-anchored "
-                         "(cand_lo=%d, donor_lo=%d, gap=%d, span=%d, %.1f%%)",
-                         di, cand_lo_v, d_lo, gap, d_span,
-                         100 * gap / d_span)
+                n_gap = cand_lo_v - d_lo       # offset from donor N-terminus
+                c_gap = d_hi - cand_hi         # offset from donor C-terminus
+                if min(n_gap, c_gap) > 0.05 * d_span:
+                    _log("    donor[%d] SKIP not terminal-anchored "
+                         "(cand MSA %d-%d, donor %d-%d, n_gap=%d, c_gap=%d, "
+                         "span=%d)",
+                         di, cand_lo_v, cand_hi, d_lo, d_hi,
+                         n_gap, c_gap, d_span)
                     continue
+                c_anchored = c_gap < n_gap
         if nearest_eligible_dist is not None and dist < nearest_eligible_dist:
             nearest_eligible_dist = dist
 
@@ -327,15 +332,21 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                           if s.genomic_start is not None]
             if scaff_gpos:
                 avg_scaff_gpos = sum(scaff_gpos) / len(scaff_gpos)
-                if module_strand == "-" and avg_scaff_gpos > cand_gpos:
+                # N-anchored: kept scaffolds lie C-terminal of cand;
+                # C-anchored: they lie N-terminal. The expected gpos side
+                # flips accordingly (minus strand: C-terminal => lower gpos).
+                if not c_anchored:
+                    bad = (avg_scaff_gpos > cand_gpos if module_strand == "-"
+                           else avg_scaff_gpos < cand_gpos)
+                else:
+                    bad = (avg_scaff_gpos < cand_gpos if module_strand == "-"
+                           else avg_scaff_gpos > cand_gpos)
+                if bad:
                     _log("    donor[%d] SKIP genomic direction "
-                         "(- strand, avg_scaff=%.0f > cand=%.0f)",
-                         di, avg_scaff_gpos, cand_gpos)
-                    continue
-                if module_strand == "+" and avg_scaff_gpos < cand_gpos:
-                    _log("    donor[%d] SKIP genomic direction "
-                         "(+ strand, avg_scaff=%.0f < cand=%.0f)",
-                         di, avg_scaff_gpos, cand_gpos)
+                         "(%s strand, c_anchored=%s, avg_scaff=%.0f, "
+                         "cand=%.0f)",
+                         di, module_strand, c_anchored,
+                         avg_scaff_gpos, cand_gpos)
                     continue
 
         ms_ov = len(cand_coords & scaff_coords)
