@@ -1,15 +1,41 @@
-"""Pass 1 of the alt-splice pipeline.
+"""REWIND VARIANT of directional clustering for split-alignment hits.
 
-Each candidate is classified on (extends, overlaps) vs the cluster
-frontier and routed:
-  A (extends, low overlap)   - clean extension
-  B (overlaps, no extension) - cassette / paralog / speedbump
-  C (extends, overlaps)      - extension with seam + paralog check
-  D (neither)                - virtual-module / speedbump / break
+Experimental variant for testing.  Snapshot the cluster state at each
+accept.  Before committing a PATH D break, tentatively un-accept the
+most recent record and re-classify the break-trigger against the
+prior frontier.  If the break-trigger now fits cleanly, commit the
+un-accept (drop the rewound record) and continue with the new
+classification.  If it still breaks, redo the original accept and
+proceed with the break normally.
 
-A single-step rewind un-accepts the most recent record before
-committing a Path D break, in case the break-trigger fits the prior
-frontier.  Rewound records are dropped, not stashed.
+Single-step only -- try undoing the most recent accept and see if
+the break-trigger now fits.  No iterative backtracking; if a single
+step doesn't rescue the break, the break commits as normal.
+
+Rewound records are dropped, not stashed.  They were already shown
+to be the wrong accept (they caused the next record to break), so
+they don't get re-considered for the current cluster or any later
+cluster.
+
+Pass 1 of the alt-splice pipeline. Each candidate is classified along
+two axes against the cluster being built:
+
+  - extends: directional adjacency to the frontier with meaningful new
+    MSA content
+  - overlaps: aggregate overlap with cluster content >= threshold
+
+The four (extends, overlaps) combinations route to:
+
+  Path A (extends, low overlap)   - clean extension; accept
+  Path B (overlaps, no extension) - cassette / paralog / speedbump
+  Path C (extends, overlaps)      - extension with seam; fragment-guard
+                                    + pairwise paralog check
+  Path D (neither)                - virtual-module partner / speedbump
+                                    / break
+
+Output: ``ClusterResult`` objects whose ``ClusterMember`` entries carry
+the role they entered with ("extending" / "cassette") and a
+``cassette_group`` ID populated during the main loop.
 """
 
 import os
@@ -23,8 +49,10 @@ from sapphyre_tools import get_overlap
 
 
 # ---- Debug logging for clustering -----------------------------------------
-# Per-process in-memory buffer; drained by take_cluster_debug_log so
-# concurrent workers don't interleave.
+# Messages are buffered in memory per-process so concurrent workers don't
+# interleave their output in a shared file.  Callers drain the buffer with
+# ``take_cluster_debug_log`` at a natural boundary and emit the lines
+# grouped per gene.
 _log_buffer = []
 _log_enabled = False
 
@@ -37,7 +65,11 @@ def _dbg(msg, *args):
 
 
 def enable_cluster_debug():
-    """Enable in-memory cluster debug logging (drained by take_cluster_debug_log)."""
+    """Enable in-memory cluster debug logging for this process.
+
+    Messages are buffered in memory and drained by the caller once
+    concurrent work has joined.
+    """
     global _log_enabled
     _log_enabled = True
 
@@ -61,12 +93,15 @@ _MIN_CASSETTE_OVERLAP = 0.80
 _MIN_INTRON_BP = 15
 _SUB_GENE_FRACTION = 0.40
 _FRAGMENT_SUBSET_THRESHOLD = 0.80
-_PAIRWISE_FRAGMENT_GUARD = 0.20    # paralog-check member-overlap floor
-_MIN_LOOKAHEAD_EXTENSION = 10      # MSA cols past frontier to count as extension
-_MIN_PAIR_SPAN_OVERLAP = 0.40      # span overlap / larger floor
-_MIN_TRIMMED_DATA_COLS = 10        # trimmed data cols per side post-intersection
-_CONTAINMENT_EDGE_TOL = 5          # tolerance for "touches container edge"
-_CASSETTE_PSEUDOGENE_RATIO = 0.75  # below this * group max -> pseudogenic
+_PAIRWISE_FRAGMENT_GUARD = 0.20  # member-overlap floor for paralog check
+_MIN_LOOKAHEAD_EXTENSION = 10   # MSA cols past frontier required to count as
+                                # a real column-walk extension (filters out
+                                # alignment-edge slop where another gene's
+                                # last exon crosses frontier.end by 1-2 cols)
+_MIN_PAIR_SPAN_OVERLAP = 0.40   # overlap / larger_span floor (rejects small fragment of big record)
+_MIN_TRIMMED_DATA_COLS = 10     # min trimmed data cols per side post-intersection
+_CONTAINMENT_EDGE_TOL = 5       # cols of tolerance for "touches container edge"
+_CASSETTE_PSEUDOGENE_RATIO = 0.75  # cassette member < this * group max -> flag as fragment pseudogene
 
 
 # ---- Core data types -----------------------------------------------------
@@ -86,23 +121,31 @@ class ClusterRec:
 
     @cached_property
     def ids(self):
+        """Return parsed integer node IDs for this record."""
         return node_to_ids(self.node)
 
     @cached_property
     def min_data_col(self):
+        """Smallest data column index, or None if no data cols."""
         return min(self.seq_data_coords) if self.seq_data_coords else None
 
     @cached_property
     def max_data_col(self):
+        """Largest data column index, or None if no data cols."""
         return max(self.seq_data_coords) if self.seq_data_coords else None
 
     def get_first_id(self):
+        """Return the smallest integer node ID."""
         return min(self.ids)
 
 
 @dataclass
 class ClusterMember:
-    """Accepted record. role = 'extending' (Path A/C) or 'cassette' (Path B)."""
+    """A record accepted into a cluster, tagged by role and cassette group.
+
+    role: "extending" (Path A or C) or "cassette" (Path B).
+    cassette_group: int ID shared with cassette partners, or None.
+    """
     rec: ClusterRec
     role: str
     cassette_group: Optional[int] = None
@@ -110,7 +153,12 @@ class ClusterMember:
 
 @dataclass
 class IsoformRow:
-    """One CSV row. Base row: isoform_suffix=None. MXE/N-/C-term: int suffix."""
+    """One CSV row describing a cluster (or one of its isoform variants).
+
+    Base row uses ``isoform_suffix=None``; expanded MXE / N-/C-terminal
+    isoforms use sequential integer suffixes. ``label`` carries the
+    isoform type ("" / "MXE" / "N-terminal" / "C-terminal").
+    """
     gene: str
     cluster_index: int
     isoform_suffix: Optional[int]
@@ -137,7 +185,12 @@ class IsoformRow:
 
 @dataclass
 class ClusterResult:
-    """Finalized cluster: members (post-eviction), cassette groups, isoform rows."""
+    """A finalized cluster.
+
+    ``members`` are the ClusterMember objects (after subset-fragment
+    eviction).  ``cassette_groups`` lists each group as bare node names
+    in reading order.  ``isoform_rows`` are the emitted CSV rows.
+    """
     members: list
     id_range: tuple
     coverage: float
@@ -225,7 +278,11 @@ def _bare(node_or_header) -> str:
 def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
                       cluster_members=None,
                       in_established_group=False):
-    """Cassette-pair geometry. in_established_group relaxes size gates."""
+    """Cassette-pair geometry plus upstream cluster member context.
+
+    ``in_established_group`` relaxes size-driven gates when the
+    candidate would join a cassette group that already exists.
+    """
     if rec_a.genomic_start is None or rec_b.genomic_start is None:
         return False
     if rec_a.parent != rec_b.parent or rec_a.strand != rec_b.strand:
@@ -245,7 +302,10 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
     if sub_gene_cap is not None and (len_a >= sub_gene_cap or len_b >= sub_gene_cap):
         return False
 
-    # Forward containment only when edge-touching; else defer to Path B.
+    # Forward containment (rec_a's data ⊆ rec_b's data) is admitted
+    # only when the candidate edge-touches the container at one MSA
+    # boundary -- truncated-alignment cassette signature.  No edge
+    # contact defers to Path B containment branch.
     if not in_established_group:
         if (rec_a.seq_data_coords <= rec_b.seq_data_coords
                 and not _edge_touches(rec_a, rec_b)):
@@ -323,8 +383,13 @@ def _col_extent(recs):
 
 
 def _classify_cassette_groups(cassette_groups, shared_recs):
-    """Split groups into terminal (N/C-term) and internal.
-    Returns (terminal[(group,label)], internal[groups])."""
+    """Classify cassette groups as terminal (N/C) or internal.
+
+    Terminal if no constitutive (shared) exon has data columns beyond
+    the group's MSA range (N-terminal: nothing before group's earliest
+    col; C-terminal: nothing after its latest). Returns
+    ``(terminal_groups [(group, label)], internal_groups [groups])``.
+    """
     if not shared_recs:
         return [], list(cassette_groups)
 
@@ -355,9 +420,13 @@ def _classify_cassette_groups(cassette_groups, shared_recs):
 
 def _is_mxe_speedbump(rec, current_cluster, cluster_coords, median_ref_length,
                       current_direction):
-    """True if rec is a small pseudogenic MXE remnant to step over: sub-gene,
-    no new cols, fails direction check vs every member, has a same-strand
-    genomic neighbor, and smaller than median of overlapping members."""
+    """Return True if rec is a small pseudogenic MXE remnant to step over.
+
+    Sub-gene sized, contributes (almost) no new MSA columns, fails
+    direction check vs every member, sits at distinct gpos on same
+    contig/strand as a member, and is smaller than the median size of
+    cluster members it overlaps in MSA space.
+    """
     if rec.genomic_start is None:
         return False
 
@@ -420,8 +489,13 @@ def _has_wall_between(wall_positions, left, right) -> bool:
 # ---- Virtual-module detection (Path A promotion) ------------------------
 
 def _is_virtual_module_partner(rec, cluster_members):
-    """True if rec genomically overlaps any member (same parent/strand).
-    Promotes split-alignment hits into Path A despite MSA-space distance."""
+    """Return True if rec genomically overlaps any member at same parent/strand.
+
+    Promotes split-alignment hits with complementary protein-model
+    coordinates into Path A even when they're too far apart in MSA
+    space for the standard direction check. One coding region split
+    across two alignments is one cluster, not two.
+    """
     if rec.genomic_start is None:
         return False
     rec_span = len(rec.seq_data_coords) * 3
@@ -471,8 +545,14 @@ def _chain_step_ok(peek, prev):
 
 def _lookahead_extends_walk(rec, idx, strand_ids, frontier_rec,
                              max_id_distance):
-    """Walk forward from rec; True if some peek extends past frontier.
-    ID-distant peeks are skipped as interleavers, not chain terminators."""
+    """Chain walk forward from rec; True if some peek extends past frontier.
+
+    Records outside rec's ID neighborhood are genomic interleavers from
+    other loci; they are SKIPPED, not treated as the end of the chain.
+    The walk only advances ``prev`` and applies the chain-step check
+    within the ID neighborhood, so it can't jump a real gene boundary
+    to a coincidental far extension.
+    """
     rec_id = rec.get_first_id()
     frontier_end = frontier_rec.end
     rec_id_set = {rec_id}
@@ -495,9 +575,22 @@ def _chain_completes_to_frontier_end(rec, idx, strand_ids, frontier_rec,
                                       max_id_distance,
                                       max_internal_gap=_MIN_LOOKAHEAD_EXTENSION,
                                       end_tol=_CONTAINMENT_EDGE_TOL):
-    """Terminal-alt cassette case: True if the forward chain tiles
-    contiguously (no large MSA gap) AND reaches the frontier's end.
-    Rejects discontinuous runs and short outside partial copies."""
+    """Walk forward chain from rec; True if it tiles contiguously up to
+    the frontier's MSA end -- the terminal-alt cassette case.
+
+    A C-terminal alt-cassette substitution (an alt that replaces the
+    cluster's last exon(s) and ends the gene at the current frontier)
+    cannot trigger ``_lookahead_extends_walk``: the chain doesn't go
+    past the frontier, it IS the frontier.  This helper recognises that
+    case while still rejecting outside partial copies:
+
+      - chain has no large internal MSA gap (rejects discontinuous runs
+        whose hole would leave a stretch of the protein untiled, e.g.
+        the coleo 219453 chain with its 506->1016 jump)
+      - chain max column reaches the frontier's end (rejects outside
+        partial copies whose chain stops short, e.g. clan2 6725x
+        topping out at MSA 671 vs frontier end 978)
+    """
     frontier_end = frontier_rec.end
     rec_id_set = {rec.get_first_id()}
     if rec.end >= frontier_end - end_tol:
@@ -526,9 +619,14 @@ def classify_candidate(
     max_gap, max_candidate_overlap, min_new_fraction, min_new_coverage,
     median_ref_length,
 ):
-    """Returns (extends, overlaps, direction, metrics).
-    extends = direction inferred AND has meaningful new MSA content.
-    Virtual-module: genomic overlap with a member promotes to Path A."""
+    """Compute (extends, overlaps, direction, metrics) for a candidate.
+
+    extends: directional adjacency to ``frontier_rec`` AND meaningful
+      new MSA content (cassettes report False here).
+    overlaps: max(cand-side, cluster-side) ratio >= ``max_candidate_overlap``.
+    direction: inferred against frontier (None if no adjacency).
+    Virtual-module promotion: genomic overlap with a member promotes to Path A.
+    """
     overlap_cols = rec.seq_data_coords & cluster_coords
     overlap_vs_cand = len(overlap_cols) / max(1, len(rec.seq_data_coords))
     overlap_vs_cluster = len(overlap_cols) / max(1, len(cluster_coords))
@@ -583,7 +681,12 @@ def classify_candidate(
 # ---- Path C gates --------------------------------------------------------
 
 def _is_contained_fragment(rec, frontier_rec, fragment_ratio):
-    """True if rec is a small data-subset of frontier (Path C first gate)."""
+    """True if rec is a small column-subset of the frontier with no new cols.
+
+    First gate inside Path C: a candidate that passes the direction
+    check via high MSA overlap but contributes no new columns and is
+    significantly smaller than the frontier is a fragment, not an extension.
+    """
     if not (rec.start >= frontier_rec.start and rec.end <= frontier_rec.end):
         return False
     cand_len = len(rec.seq_data_coords)
@@ -596,7 +699,12 @@ def _is_contained_fragment(rec, frontier_rec, fragment_ratio):
 
 
 def _data_block_summary(rec):
-    """Returns (count, min, max, max_gap, gap_left, gap_right) for diagnostics."""
+    """Internal-gap layout of a record's data cols.
+
+    Returns ``(count, min_col, max_col, largest_internal_gap, gap_left,
+    gap_right)``. The largest-gap fields surface the sub-exon split
+    structure of joined ``X&&Y`` records for path-B-drop diagnostics.
+    """
     cols = sorted(rec.seq_data_coords)
     if not cols:
         return (0, None, None, 0, None, None)
@@ -617,8 +725,15 @@ def _data_block_summary(rec):
 
 
 def _container_overhang(contained_rec, container_rec):
-    """Return (left, right): container data cols outside contained's extent.
-    Data-col space, so internal-gap stretches in joined X&&Y records collapse."""
+    """Count container data cols outside contained's extent.
+
+    Returns ``(left, right)`` -- container data cols below
+    ``contained.min_data_col`` and above ``contained.max_data_col``. Counts
+    in data-col space (gap-stretch cols inside the container don't show up
+    because they aren't in ``seq_data_coords`` to begin with), so a joined
+    ``X&&Y`` record whose two sub-exons are separated by a long internal
+    gap reads as data-adjacent on the data side that the gap touches.
+    """
     if not contained_rec.seq_data_coords:
         return (0, 0)
     cmin = contained_rec.min_data_col
@@ -634,13 +749,19 @@ def _container_overhang(contained_rec, container_rec):
 
 
 def _edge_touches(contained_rec, container_rec):
-    """True if either-side overhang is within _CONTAINMENT_EDGE_TOL data cols."""
+    """True if container's data overhang touches at least one edge.
+
+    Either side overhang within ``_CONTAINMENT_EDGE_TOL`` data cols counts
+    as a shared splice site.
+    """
     left, right = _container_overhang(contained_rec, container_rec)
     return left <= _CONTAINMENT_EDGE_TOL or right <= _CONTAINMENT_EDGE_TOL
 
 
 def _reverse_contained_union_size(rec, members_meta):
-    """Union of data cols across members that rec reverse-contains."""
+    """Total unique data cols across all cluster members the candidate
+    reverse-contains.  See main directional_cluster.py for details.
+    """
     rec_cols = rec.seq_data_coords
     if not rec_cols:
         return 0
@@ -656,8 +777,16 @@ def _reverse_contained_union_size(rec, members_meta):
 
 
 def _find_containment(rec, members_meta):
-    """Return (member_rec, "forward"|"reverse", smaller/larger) or None.
-    Prefers an edge-touching container (Dscam-array case)."""
+    """Return (member_rec, direction, ratio) for a containing/contained match.
+
+    direction = "forward" (rec data ⊆ member data) or "reverse" (member ⊆ rec).
+    ratio = smaller_data_count / larger_data_count.
+    Prefers an edge-touching container if any exists (Dscam-array case
+    where multiple cassette siblings could each contain the candidate;
+    the one whose MSA edge aligns is the right partner).  Falls back to
+    the first match otherwise.  None if no member has a containment
+    relationship with rec.
+    """
     rec_cols = rec.seq_data_coords
     rec_len = len(rec_cols)
     if rec_len == 0:
@@ -671,6 +800,9 @@ def _find_containment(rec, members_meta):
             continue
         if (rec.start >= m_rec.start and rec.end <= m_rec.end
                 and rec_cols.issubset(m_cols)):
+            # Edge-touching counted in data-col space so an internal-gap
+            # stretch in the container (e.g. joined `X&&Y` records) doesn't
+            # inflate the apparent edge gap.
             match = (m_rec, "forward", rec_len / m_len)
             if _edge_touches(rec, m_rec):
                 return match
@@ -705,12 +837,7 @@ def _cassette_rep_window(member, members_meta):
 
 
 def _paralog_check(rec, m_rec, m_coords, len_r, max_candidate_overlap):
-    """Single paralog check vs one member's coords. True = paralog fires.
-    Skipped when rec forward-extends past m (serial next exon with seam
-    overlap, not a same-slot paralog)."""
-    if (m_rec.max_data_col is not None and rec.max_data_col is not None
-            and rec.max_data_col >= m_rec.max_data_col + _MIN_LOOKAHEAD_EXTENSION):
-        return False
+    """Single paralog check vs one member's coords. True = paralog fires."""
     overlap = rec.seq_data_coords & m_coords
     if not overlap:
         return False
@@ -755,7 +882,12 @@ def _has_paralog_overlap(rec, members_meta, max_candidate_overlap):
 # ---- Cassette group bookkeeping during the loop ------------------------
 
 def _assign_cassette_group(new_member, partner_members, members_meta):
-    """Assign or merge a cassette group ID for new_member + partners. Returns the ID."""
+    """Assign or merge a cassette group ID for new_member and its partners.
+
+    ``members_meta`` is the list of ClusterMember objects parallel to
+    the cluster's accepted records; partners are looked up by identity
+    of their underlying ``rec``. Returns the assigned group ID.
+    """
     partner_ids = {id(m.rec): m for m in members_meta}
     partner_metas = [partner_ids[id(p)] for p in partner_members
                      if id(p) in partner_ids]
@@ -786,8 +918,12 @@ def _assign_cassette_group(new_member, partner_members, members_meta):
 
 
 def _build_cassette_groups(members_meta):
-    """Group members by cassette_group ID, sorted in reading order.
-    Singletons dropped."""
+    """Group members_meta entries by ``cassette_group`` ID.
+
+    Returns a list of lists of ClusterRec objects, each sorted by
+    genomic_start in reading order (ascending plus, descending minus).
+    Singleton groups (no surviving partner) are dropped.
+    """
     by_group = defaultdict(list)
     for m in members_meta:
         if m.cassette_group is None:
@@ -810,10 +946,29 @@ def _build_cassette_groups(members_meta):
 
 
 def _coalesce_split_fragments(grp):
-    """Coalesce intron-split fragments into variant-units.
-    Consecutive sorted members with mutually-disjoint data cols are tiling
-    pieces of one variant (cassettes share their slot columns; disjoint
-    pieces with no intervening variant are intron-split fragments)."""
+    """Coalesce intron-split fragments within a cassette group.
+
+    Returns a list of variant-units, where each unit is a list of recs
+    that together form one biological variant.
+
+    A cassette group is sorted by genomic_start in the gene's reading
+    order (ascending on plus strand, descending on minus).  Two members
+    at consecutive sorted positions are tiling fragments of one
+    ancestral exon when their data sets are disjoint: cassette-pair
+    geometry requires competing alt-cassettes to share their splice-
+    slot columns, so disjoint data within a group rules out the
+    competing-variant interpretation -- the pieces don't share columns
+    because the intron sits between them, and they're genomically
+    adjacent because no other variant comes between two pieces of one
+    ancestral exon.
+
+    Union-find on the consecutive-and-disjoint relation chains 3+
+    fragments (an exon split by two introns produces three adjacent
+    pieces).  Tiling fragments must be MUTUALLY disjoint, so a fragment
+    only joins a unit when it is disjoint from every member already in
+    it -- adjacent disjointness alone would chain a competing alternative
+    (which overlaps a non-adjacent unit member) into a tiling unit.
+    """
     n = len(grp)
     if n < 2:
         return [[r] for r in grp]
@@ -851,7 +1006,9 @@ def _coalesce_split_fragments(grp):
     units_by_root = defaultdict(list)
     for i in range(n):
         units_by_root[find(i)].append(grp[i])
-    # Order units by earliest position they contain (preserves reading order).
+    # Order each unit's members by their sorted-group position; order
+    # units by the earliest position they contain (preserves the
+    # original gpos-sorted reading order of the group).
     order = sorted(units_by_root.keys(),
                    key=lambda r: min(grp.index(m) for m in units_by_root[r]))
     return [units_by_root[r] for r in order]
@@ -859,9 +1016,26 @@ def _coalesce_split_fragments(grp):
 
 def _detect_paralog_lanes(expand_groups):
     """Return paralog lanes if cassette groups form linked transcript paths.
-    Requires equal unit counts per group and mutually gpos-disjoint lanes
-    (paired by gpos sort index across groups). Returns lanes sorted by min
-    gpos (earliest = base), or None if linkage preconditions fail."""
+
+    Two cassette groups are "linked" when each chromosomal paralog
+    contributes one variant to each group.  An isoform must then pick
+    every cassette-position variant from a single paralog -- you can't
+    mix paralog 3's variant at group 0 with paralog 4's at group 1
+    (the spliceosome can't jump chromosomal copies mid-transcript).
+
+    Lane detection:
+    - All groups must have the same number of variant-units.
+    - Sort each group's units by min gpos and pair by sort index across
+      groups (i-th unit of every group forms lane i).
+    - Each lane's gpos range = (min gpos, max gpos) over its members.
+    - Lanes must be MUTUALLY DISJOINT in gpos.  Disjoint ranges =
+      separate chromosomal copies; overlapping ranges = alt-splice
+      within one paralog (no linkage).
+
+    Returns lanes sorted by ascending min gpos (earliest first = base
+    lane) -- or ``None`` if the linkage preconditions don't hold,
+    leaving the caller in per-variant emission mode.
+    """
     if not expand_groups:
         return None
     sizes = [len(grp_units) for grp_units, _ in expand_groups]
@@ -904,7 +1078,13 @@ def _detect_paralog_lanes(expand_groups):
 
 
 def _flag_cassette_pseudogenes(cassette_groups):
-    """Bare names of cassette members < ratio * group max (post-coalesce)."""
+    """Bare names of cassette members < ratio * group max seq_data_coords.
+
+    Intron-split fragments of one variant (detected by
+    ``_coalesce_split_fragments``) are pooled before the comparison, so
+    a small fragment whose union with its sibling clears the threshold
+    isn't flagged as pseudogenic for being individually small.
+    """
     flagged = set()
     for grp in cassette_groups:
         if len(grp) < 2:
@@ -926,8 +1106,18 @@ def _flag_cassette_pseudogenes(cassette_groups):
 # ---- Subset-fragment eviction (post-loop) -------------------------------
 
 def _evict_subset_fragments(members_meta, median_ref_length):
-    """Drop sub-gene members whose data cols are largely subsets of larger
-    same-strand members at distinct loci. Cassette-group siblings protected."""
+    """Drop members whose columns are subsets of larger members at distinct loci.
+
+    Pseudogenic echoes (e.g., from local duplications) can enter as the
+    seed before a larger module arrives; the pairwise gate's fragment
+    guard protects them from rejection, so they need post-hoc removal.
+    Members in the same cassette group are protected.
+
+    Sorted+bucketed sweep replaces the previous K^2 over the full list:
+    eviction is one-way (smaller-than-larger), so sorting by ascending
+    column count and starting the inner loop at i+1 halves visits, and
+    pre-bucketing by (parent, strand) skips cross-bucket pairs entirely.
+    """
     n = len(members_meta)
     if n < 2:
         return members_meta
@@ -1024,10 +1214,20 @@ def _filter_monotonic_shared(focal_recs, shared_recs, strand):
 def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                          cluster_coverage, ambiguous_positions,
                          ambiguous_fraction, cassette_pseudogenes=None):
-    """Build IsoformRows for a cluster.
-    Base row = shared + each group's base rep (earliest non-pseudogenic).
-    Per non-base variant: shared + other groups' base reps + that variant.
-    Identical iso_nodes sets dedupe via `emitted`."""
+    """Build the IsoformRow list for one cluster.
+
+    No cassette groups: emit one base row with every member.  Otherwise
+    pick a base representative per cassette group (earliest non-
+    pseudogenic variant in protein-direction order, with a fallback to
+    the genomically-first variant if every member is flagged), then
+    emit:
+      - one base row (suffix=None) = shared + every group's base rep,
+      - one row per non-base variant = shared + base reps of all OTHER
+        groups + that variant.
+    Each non-base row substitutes exactly ONE position relative to the
+    base; placeholders don't jitter group-by-group based on the focal's
+    gpos.  Identical iso_nodes sets dedupe via ``emitted``.
+    """
     all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
     cassette_pseudogenes = cassette_pseudogenes or set()
 
@@ -1046,7 +1246,10 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             label="",
         )]
 
-    # < 2 non-pseudogenic survivors -> no MXE; survivor goes constitutive.
+    # Single-survivor groups (< 2 non-pseudogenic members) don't expand to
+    # MXE: only one valid alternative, no real mutually-exclusive pair. The
+    # valid survivor becomes constitutive; the pseudogenic gets a tagged
+    # row of its own (label="" so isoform_type is blank, not MXE).
     expanded_groups = []
     dissolved_groups = []
     for grp in cassette_groups:
@@ -1091,8 +1294,11 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         expanded_groups, shared_recs,
     )
 
-    # (variant_units, label): each unit is one biological variant
-    # (single-rec MXE, or multi-rec coalesced split fragments).
+    # Each entry: (variant_units, label).  A variant-unit is one or more
+    # recs that together form one biological variant.  Mutually-exclusive
+    # alt-cassettes are single-rec units; intron-split fragments of one
+    # ancestral exon coalesce into a multi-rec unit so the cassette is
+    # treated as one variant for placeholder/row purposes.
     expand_groups = []
     for grp, label in terminal_groups:
         expand_groups.append((_coalesce_split_fragments(grp), label))
@@ -1103,17 +1309,25 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         return [_bare(r.node) for r in unit]
 
     def _unit_is_pseudogenic(unit):
-        # All-or-nothing: split fragments are flagged as a pool.
+        # A unit is fully pseudogenic only if every rec in it is flagged
+        # (pooled-size flagging means split fragments stand or fall as
+        # one).  We check 'all' for symmetry with that pooling.
         return all(_bare(r.node) in cassette_pseudogenes for r in unit)
 
-    # Paralog lanes: gpos-disjoint variant pairings -> pick all positions
-    # from one paralog. Else per-variant (alt-splice) emission.
+    # Paralog-lane detection: if every cassette group has the same
+    # number of variant-units and the units pair up across groups into
+    # gpos-disjoint lanes, the cluster contains multiple chromosomal
+    # paralogs and isoforms must pick all positions from one lane.
+    # Otherwise fall through to per-variant emission (alt-splice mode).
     lanes = _detect_paralog_lanes(expand_groups)
 
     if lanes is not None:
         base_units = list(lanes[0])
     else:
-        # Per-variant mode: base = earliest non-pseudogenic, fallback to first.
+        # Per-variant mode: base unit per group = earliest non-
+        # pseudogenic variant unit in reading order, fallback to first
+        # unit if every variant is flagged.  These base units are the
+        # fixed placeholders for every MXE row.
         base_units = []
         for grp_units, _label in expand_groups:
             rep = None
@@ -1133,7 +1347,10 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
     iso_counter = 0
     emitted = set()
 
-    # Emit base row first so suffix=None always maps to the canonical combo.
+    # Emit base row first: focal = base_units[0], placeholders = base_units[1..].
+    # This guarantees suffix=None goes to the canonical "earliest
+    # non-pseudogenic of each group" combination regardless of where
+    # pseudogenic variants happen to fall in iteration order.
     if expand_groups and base_units and base_units[0] is not None:
         iso_nodes = sorted(
             _shared_for(base_unit_names) | set(base_unit_names))
@@ -1172,8 +1389,14 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         ))
         iso_counter = 1
 
-    # Non-base rows: lane mode substitutes all of a lane's units at once;
-    # per-variant mode substitutes one position at a time.
+    # Non-base rows.
+    #
+    # Paralog-lane mode: one row per non-base lane.  Each lane row
+    # substitutes ALL of the lane's units simultaneously -- you can't
+    # mix paralog variants across positions.
+    #
+    # Per-variant mode: one row per non-base variant per group, each
+    # row substituting one position relative to the base.
     if lanes is not None:
         for lane in lanes[1:]:
             focal_names = []
@@ -1243,8 +1466,11 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
     default_focal_names = base_unit_names
 
     for grp in dissolved_groups:
-        # Pseudogenic substitutes for the survivor in the fragment row; drop
-        # the survivor from shared so the row doesn't carry both.
+        # Survivor names are members of this dissolved group that aren't
+        # flagged pseudogenic; the pseudogenic in this group SUBSTITUTES
+        # for the survivor in the fragment row, so we exclude the
+        # survivor (which is in shared_names by default-focal logic) from
+        # the row's nodes -- otherwise the row would have both.
         survivor_names = {
             _bare(r.node) for r in grp
             if _bare(r.node) not in cassette_pseudogenes
@@ -1288,8 +1514,9 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             label="",
         )]
 
-    # Base row is the anchor others diff against; label BASE only when
-    # alternatives exist (lone row stays constitutive).
+    # Base row (suffix=None) is the anchor others diff against, not an
+    # alternative; label it BASE rather than letting it inherit a slot
+    # type. Only when alternatives exist -- a lone row stays constitutive.
     if len(rows) > 1:
         for row in rows:
             if row.isoform_suffix is None:
@@ -1324,7 +1551,11 @@ def finalize_cluster(
     cluster_index, members_meta, current_indices, ref_coords,
     cluster_results, kicks, req_seq_coverage, median_ref_length, gene,
 ):
-    """Evict fragments, score, emit rows. Returns next cluster_index."""
+    """Finalize the current cluster: evict fragments, score, emit rows.
+
+    ``members_meta`` is the ClusterMember list accumulated by the main
+    loop, with cassette annotations populated. Returns next cluster_index.
+    """
     all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
     _dbg("finalize_cluster(index=%d, members=%d): %s",
          cluster_index, len(members_meta), "; ".join(all_node_names))
@@ -1353,7 +1584,9 @@ def finalize_cluster(
                 median_ref_length, gene,
             )
 
-        # Re-derive from survivors; loop's cluster_coords may include evicted.
+        # Re-derive coords from the surviving members; the loop's
+        # incremental ``cluster_coords`` may include columns from
+        # evicted records.
         cluster_data_cols = set()
         for m in members_meta:
             cluster_data_cols.update(m.rec.seq_data_coords)
@@ -1382,7 +1615,9 @@ def finalize_cluster(
                 _dbg("    group %d: %s", gi,
                      "; ".join(_bare(r.node) for r in grp))
 
-        # Full NODE_ names so consumers can match ClusterResult.node_set.
+        # Cassette groups carry full ``NODE_...`` names so consumers can
+        # match against ``ClusterResult.node_set`` directly.  Bare names
+        # are used only in IsoformRow CSV serialization.
         cassette_group_names = [
             [r.node for r in grp] for grp in cassette_groups
         ]
@@ -1456,15 +1691,21 @@ def cluster_ids(
     fragment_ratio=0.90,
     wall_positions=None,
 ):
-    """Cluster ids by directional + overlap rules.
-    Returns (cluster_results, kicks, csv_data | None)."""
+    """Cluster ids by directional + overlap rules using classify-then-route.
+
+    Returns ``(cluster_results, kicks, csv_data)``. ``csv_data`` is a
+    list of CSV row strings if ``output_csv`` is True, else None.
+    """
     forced_pairs = forced_pairs or {}
 
     cluster_results = []
     kicks = set()
     cluster_index = 0
 
-    # Sort in protein reading order: + ascending gpos, - descending gpos.
+    # Sort each strand for protein-reading order (N->C), with
+    # current_direction == "forward" in both cases. Plus = ascending
+    # gpos; minus = descending gpos (gpos vs protein direction
+    # inverted). Cluster builds N->C in MSA cols on both strands.
     positive_ids = sorted(
         [x for x in ids if x.strand == "+"],
         key=lambda x: (x.parent or "",
@@ -1476,7 +1717,9 @@ def cluster_ids(
                        -(x.genomic_start if x.genomic_start is not None else x.start)),
     )
 
-    # Single-step rewind only; chaining disabled on purpose.
+    # Rewind: single-step only.  Try un-accepting the most recent
+    # accept; if the break-trigger fits, commit, otherwise restore.
+    # Chaining (deeper rewinds) is disabled on purpose.
     _REWIND_MAX_DEPTH = 1
 
     for strand_ids in (negative_ids, positive_ids):
@@ -1485,7 +1728,9 @@ def cluster_ids(
         current_direction = None
         cluster_coords = None     # set[int]
         last_rec = None           # the iteration frontier
-        # Pre-accept state snapshots so _try_rewind can restore cleanly.
+        # Stack of snapshots (one per "extending" accept).  Each entry
+        # captures the state prior to that accept so it can be restored
+        # by ``_try_rewind`` without re-running upstream classification.
         accept_snapshots = []
 
         def start(rec):
@@ -1504,7 +1749,10 @@ def cluster_ids(
         def accept(rec, role, direction):
             nonlocal current_direction, last_rec
             new_member = ClusterMember(rec, role)
-            # Snapshot pre-accept state for rewind (both roles move the frontier).
+            # Snapshot pre-accept state so a later rewind can undo this
+            # accept cleanly.  We snapshot every "extending" accept;
+            # cassette accepts (role=='cassette') still snapshot since
+            # they also move the frontier.
             accept_snapshots.append({
                 "rec": rec,
                 "role": role,
@@ -1518,8 +1766,13 @@ def cluster_ids(
             members_meta.append(new_member)
             current_indices.update(rec.ids)
             cluster_coords.update(rec.seq_data_coords)
-            # Cassette annotation only on cassette-role accepts; Path A/C
-            # extensions would otherwise pick up spurious seam groupings.
+            # Cassette annotation only fires for cassette-role accepts
+            # (cassette short-circuit, Path B containment).  PATH A / C
+            # are clean / seam-overlap extensions by routing definition,
+            # so post-hoc cassette geometry on those accepts produces
+            # spurious groupings (the in-slot intersection passes for
+            # seam-overlapping siblings even when the candidate's data
+            # mostly extends past the partner's range).
             if role == "cassette":
                 cluster_members = [m.rec for m in members_meta[:-1]]
                 in_established_group = any(
@@ -1540,6 +1793,8 @@ def cluster_ids(
                          new_member.cassette_group)
             if direction is not None and direction != "bi":
                 current_direction = direction
+            # Path A/C members are "extending"; only Path B sets role="cassette".
+            # Either way, the iteration frontier moves forward.
             last_rec = rec
 
         def break_and_seed(rec):
@@ -1556,8 +1811,12 @@ def cluster_ids(
                  current_direction)
 
         def _undo_last_accept():
-            """Pop the most recent snapshot and restore state.
-            Returns the un-accepted rec, or None if at seed."""
+            """Pop the most recent accept's snapshot and restore state.
+
+            Returns the rec that was un-accepted, or None if the stack
+            is empty (i.e., nothing to rewind to -- the cluster is at
+            its seed).
+            """
             nonlocal current_direction, last_rec
             if not accept_snapshots:
                 return None
@@ -1570,12 +1829,18 @@ def cluster_ids(
             return snap["rec"]
 
         def _try_rewind(rec):
-            """Un-accept recent records until `rec` classifies cleanly.
-            Returns ((extends,overlaps,direction), rolled) on commit,
-            else (None, []) after restoring all rolled accepts."""
-            # Only commit when rec precedes the dropped record in reading
-            # order -- rewind exists for out-of-order candidates the frontier
-            # jumped past, not for downstream ones.
+            """Tentatively un-accept recent records until `rec` classifies
+            without breaking, or we exhaust the rewind budget.
+
+            On success, returns the (extends, overlaps, direction)
+            metrics for `rec` against the rewound frontier and the list
+            of recs that were rolled off.  On failure, restores every
+            rolled-off accept and returns (None, []).
+            """
+            # True if `rec` sorts at-or-before `rolled` in reading order
+            # (plus: ascending gpos, minus: descending). The rewind only
+            # exists for out-of-order candidates the frontier jumped past;
+            # a candidate downstream of the dropped rec is not that case.
             def _precedes_in_reading_order(rolled_rec):
                 if (rec.genomic_start is None
                         or rolled_rec.genomic_start is None):
@@ -1597,11 +1862,17 @@ def cluster_ids(
                     max_candidate_overlap, min_new_fraction,
                     min_new_coverage, median_ref_length,
                 )
-                # Only commit on clean PATH A AND reading-order precedence.
+                # Only commit the rewind if `rec` now passes as a clean
+                # PATH A extension (no overlap, has direction, has
+                # new content) AND it actually precedes the dropped rec
+                # in reading order. Other routings (Path B/C cassette)
+                # require more state; conservative -- if rec doesn't
+                # fit as PATH A, don't commit.
                 if (r_extends and not r_overlaps
                         and _precedes_in_reading_order(undone)):
                     return (r_extends, r_overlaps, r_direction), rolled
-            # No commit -- restore rolled accepts in original order.
+            # No commit -- re-accept every rolled record in original
+            # order to restore the cluster's pre-rewind state.
             for r in reversed(rolled):
                 accept(r, role="extending",
                        direction=current_direction or "forward")
@@ -1688,7 +1959,9 @@ def cluster_ids(
                      metrics["has_new_content"], metrics["virtual_module"])
 
             # ---- Cassette short-circuit ----
-            # Gate = direction or at_frontier; lookahead is the fallback.
+            # Frontier-monotonicity gate: direction inferred OR contained
+            # in frontier. When the gate fails, lookahead distinguishes
+            # alt-splice continuation from paralog start.
             at_frontier = _at_frontier_position(rec, current_rec)
             gate_passed = direction is not None or at_frontier
             in_established_group = any(
@@ -1696,10 +1969,8 @@ def cluster_ids(
                 and m.rec.seq_data_coords & rec.seq_data_coords
                 for m in members_meta
             )
-            # `extends=True` candidates are forward extensions (Path C),
-            # not cassettes: cassette geometry alone isn't enough.
             cassette_geom = (
-                overlaps and not extends
+                overlaps
                 and _is_cassette_of_any(
                     rec, cluster_members, median_ref_length,
                     in_established_group=in_established_group)
@@ -1718,7 +1989,10 @@ def cluster_ids(
                 continue
             if cassette_geom and _chain_completes_to_frontier_end(
                     rec, idx, strand_ids, current_rec, max_id_distance):
-                # Terminal alt-cassette: chain ends AT the frontier, not past.
+                # Terminal alt-cassette: chain tiles contiguously up to the
+                # cluster's current end (the gene ends at the substitution,
+                # so the lookahead-extends test can't fire).  Contiguity +
+                # reach-end check rejects outside partial copies.
                 _dbg("  => CASSETTE accept %s "
                      "(chain completes to frontier.end=%d)",
                      rec_name, current_rec.end)
@@ -1755,11 +2029,26 @@ def cluster_ids(
                 continue
 
             if not extends and overlaps:
-                # Path B: containment cassette (edge-touch + upstream).
-                # Frontier-monotonicity gate prevents spurious matches
-                # against an early member when rec is behind a far frontier;
-                # lookahead-extends covers interior alts, completes-to-end
-                # covers terminal alts.
+                # Path B: cassettes already accepted above. Containment
+                # check with positional aspect: a contained record must
+                # touch one of the container's MSA edges (real alt-cassette
+                # has a shared splice site) AND clear the size threshold.
+                # Internal-only or low-ratio = drop; edge-touching with
+                # upstream-evidence = cassette.
+                #
+                # Frontier-monotonicity gate applies here too. Containment
+                # matches against ANY member, so a record nested behind a
+                # far-ahead frontier (direction=None, not in the frontier's
+                # MSA span) finds an early member as a spurious container.
+                # The forward chain decides: a real interior alt-path
+                # rejoins and extends the cluster past the frontier
+                # (lookahead True); a contained second copy re-walks
+                # already-covered columns and never extends (lookahead
+                # False -> fall to break/seed).  Terminal alt-cassettes
+                # (alts that replace the cluster's last exons and end at
+                # the frontier rather than continuing past it) can't
+                # trigger lookahead-extends; they are recognised by the
+                # contiguity-to-frontier-end check.
                 pathb_gate = (
                     direction is not None
                     or _at_frontier_position(rec, current_rec)
@@ -1793,7 +2082,13 @@ def cluster_ids(
                         contained_ref, container_ref = rec, container_rec
                     else:
                         contained_ref, container_ref = container_rec, rec
-                    # Data-col overhang: internal X&&Y gaps don't count.
+                    # Edge-touching counted in data-col space: the
+                    # container's data cols outside the contained record's
+                    # extent.  Internal-gap stretches inside the container
+                    # (joined `X&&Y` records) collapse because gap cols
+                    # aren't in seq_data_coords -- so a sub-exon that ends
+                    # at the contained's edge reads as adjacent in data
+                    # space even when raw col indices differ wildly.
                     overhang_left, overhang_right = _container_overhang(
                         contained_ref, container_ref)
                     touches_edge = (
@@ -1825,8 +2120,10 @@ def cluster_ids(
                                  "(tol=%d)",
                                  overhang_left, overhang_right,
                                  _CONTAINMENT_EDGE_TOL)
-                        # Stray-fragment lookahead: if next extends cluster,
-                        # rec is a stray -- speedbump rather than break.
+                        # Stray-fragment lookahead: peek at next same-
+                        # strand record.  If it would PATH-A-extend the
+                        # current cluster, the candidate is a stray;
+                        # suppress and continue rather than breaking.
                         next_rec = (
                             strand_ids[idx + 1]
                             if idx + 1 < len(strand_ids) else None
@@ -1847,9 +2144,16 @@ def cluster_ids(
                                 continue
                         # Fall through to break_and_seed.
                     else:
-                        # Require a member whose data ends strictly before
-                        # rec's -- real N-term scaffolding, not just a lower
-                        # min that could come from an overlapping paralog.
+                        # Upstream-context check: require a cluster member
+                        # whose data ends strictly before the candidate's
+                        # data begins -- a member that sits entirely
+                        # before the candidate in MSA, providing real
+                        # N-term scaffolding.  The older "min < pair_min"
+                        # form fired on any member with a lower min, even
+                        # one that overlapped the candidate's region;
+                        # that admitted second-gene starts (paralog 3's
+                        # N-term joining paralog 1's cluster) as fake
+                        # cassettes of the cluster's own N-term records.
                         rec_min = rec.min_data_col
                         has_upstream = any(
                             m.rec is not container_rec
@@ -1906,9 +2210,13 @@ def cluster_ids(
                 _dbg("  => SPEEDBUMP %s (Path D) -- skip", rec_name)
                 continue
 
-            # Lookahead-1 stray detection: if next extends cluster but not
-            # rec-as-singleton, rec is a stray -- speedbump rather than break.
-            # Same-parent gated (classify_candidate is MSA-only).
+            # Lookahead-1 stray-fragment detection. Before Path D
+            # breaks, peek at the next same-strand same-parent record.
+            # If next would Path-A/C extend the *current cluster* but
+            # NOT extend rec (treated as singleton), rec is a stray
+            # between the cluster and its continuation -- speedbump it.
+            # Same-parent gating is required because classify_candidate
+            # is purely MSA-based.
             next_rec = (
                 strand_ids[idx + 1]
                 if idx + 1 < len(strand_ids) else None
@@ -1932,8 +2240,11 @@ def cluster_ids(
                     continue
 
             # ---- Rewind attempt ----
-            # Before breaking, try un-accepting recent records in case rec
-            # was out-of-order behind a noise candidate that jumped ahead.
+            # Before committing the break, try un-accepting one or more
+            # recent records to see if `rec` was just out-of-order in
+            # gpos space (e.g. a small/noise candidate that jumped the
+            # frontier forward past where `rec` should have landed).
+            # Successful rewind: drop the rolled records, accept rec.
             rewind_result, rolled = _try_rewind(rec)
             if rewind_result is not None:
                 r_extends, r_overlaps, r_direction = rewind_result
@@ -1967,8 +2278,12 @@ def cluster_ids(
 # ---- Wall-position helpers ----------------------------------------------
 
 def compute_wall_positions(cluster_recs, node_to_gff_data):
-    """Wall positions = gpos of other genes' nodes on the same contig/strand
-    (hard breaks). Returns defaultdict({parent: {strand: sorted_positions}})."""
+    """Compute wall positions from GFF data, excluding nodes in cluster_recs.
+
+    Walls are gpos of nodes from *other* genes on the same contig/strand;
+    they act as hard breaks in ``cluster_ids``. Returns
+    ``defaultdict({parent: {strand: sorted_list_of_positions}})``.
+    """
     joining_nodes_by_strand = {"+": set(), "-": set()}
     for rec in cluster_recs:
         bare = rec.node.replace("NODE_", "")
@@ -1994,7 +2309,12 @@ def compute_wall_positions(cluster_recs, node_to_gff_data):
 def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
                  median_ref_len, alignment_len, max_id_distance=200,
                  output_csv=False):
-    """Build ClusterRecs, compute walls, run cluster_ids. Returns the same tuple."""
+    """Build ClusterRecs, compute walls, and run cluster_ids for one gene.
+
+    Returns the same ``(cluster_results, kicks, csv_data)`` tuple as
+    ``cluster_ids``.  ``cluster_results`` is a list of ``ClusterResult``
+    objects.
+    """
     from sapphyre_tools import find_index_pair
 
     ids = []
@@ -2019,8 +2339,9 @@ def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
 
 
 # ---- Optional Pass 2 swap -----------------------------------------------
-# SAPPHYRE_ALT_SPLICE_CLUSTER=1 rebinds cluster_ids to the two-pass entry.
-# Pass 1 stays accessible as _cluster_ids_pass1.
+# Public ``cluster_ids`` defaults to Pass 1. When SAPPHYRE_ALT_SPLICE_CLUSTER=1,
+# it rebinds to alt_splice_cluster.cluster_ids (two-pass entry point).
+# Pass 1 stays accessible as ``_cluster_ids_pass1`` for direct callers.
 
 _cluster_ids_pass1 = cluster_ids
 
