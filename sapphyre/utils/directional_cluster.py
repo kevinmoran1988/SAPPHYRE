@@ -1010,6 +1010,40 @@ def _evict_subset_fragments(members_meta, median_ref_length):
 
 # ---- CSV emission --------------------------------------------------------
 
+def _filter_monotonic_shared(focal_recs, shared_recs, strand):
+    """Drop shared recs whose gpos breaks genomic<->MSA monotonicity
+    against the isoform's focal (cassette) members. A constitutive member
+    that is genomically out of order for a given variant's cassette choice
+    belongs to a different isoform (its own copy is recovered downstream)."""
+    usable_focal = [
+        r for r in focal_recs
+        if r.genomic_start is not None and r.seq_data_coords
+    ]
+    kept = []
+    for s in shared_recs:
+        if s.genomic_start is None or not s.seq_data_coords:
+            kept.append(s)
+            continue
+        ok = True
+        for f in usable_focal:
+            if s.max_data_col < f.min_data_col:
+                s_first = True
+            elif f.max_data_col < s.min_data_col:
+                s_first = False
+            else:
+                continue
+            if strand == "-":
+                gpos_ok = (s.genomic_start > f.genomic_start) == s_first
+            else:
+                gpos_ok = (s.genomic_start < f.genomic_start) == s_first
+            if not gpos_ok:
+                ok = False
+                break
+        if ok:
+            kept.append(s)
+    return kept
+
+
 def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                          cluster_coverage, ambiguous_positions,
                          ambiguous_fraction, cassette_pseudogenes=None):
@@ -1065,6 +1099,17 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         if _bare(m.rec.node) not in excluded_from_shared
     ]
 
+    _strand = members_meta[0].rec.strand if members_meta else "+"
+    _rec_by_name = {_bare(m.rec.node): m.rec for m in members_meta}
+
+    def _shared_for(focal_names):
+        """Shared names kept for an isoform with the given focal members,
+        dropping any that break genomic monotonicity against them."""
+        focal_recs = [_rec_by_name[n] for n in focal_names
+                      if n in _rec_by_name]
+        kept = _filter_monotonic_shared(focal_recs, shared_recs, _strand)
+        return {_bare(r.node) for r in kept}
+
     terminal_groups, internal_groups = _classify_cassette_groups(
         expanded_groups, shared_recs,
     )
@@ -1113,7 +1158,8 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
 
     # Emit base row first so suffix=None always maps to the canonical combo.
     if expand_groups and base_units and base_units[0] is not None:
-        iso_nodes = sorted(set(shared_names) | set(base_unit_names))
+        iso_nodes = sorted(
+            _shared_for(base_unit_names) | set(base_unit_names))
         row_key = tuple(iso_nodes)
         emitted.add(row_key)
         row_tag = "" if _unit_is_pseudogenic(base_units[0]) else ""
@@ -1156,7 +1202,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             focal_names = []
             for u in lane:
                 focal_names.extend(_unit_names(u))
-            iso_nodes = sorted(set(shared_names) | set(focal_names))
+            iso_nodes = sorted(_shared_for(focal_names) | set(focal_names))
             row_key = tuple(iso_nodes)
             if row_key in emitted:
                 continue
@@ -1193,10 +1239,9 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             if unit is base_units[gi]:
                 continue  # already emitted as base
             focal_names = _unit_names(unit)
+            combined_focal = set(other_unit_names) | set(focal_names)
             iso_nodes = sorted(
-                set(shared_names)
-                | set(other_unit_names)
-                | set(focal_names)
+                _shared_for(combined_focal) | combined_focal
             )
             row_key = tuple(iso_nodes)
             if row_key in emitted:
