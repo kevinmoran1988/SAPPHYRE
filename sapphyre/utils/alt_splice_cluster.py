@@ -479,17 +479,15 @@ def _build_cluster_info(cluster_results, large_thresh):
     return info
 
 
-_BODY_ARRAY_COVERAGE_CEILING = 0.85
-
-
-def _is_body_array(ci, median_ref_length, cluster_coverage):
-    """``is_module`` + >=2 members + largest < 0.55*median_ref + cov below
-    the complete-gene ceiling."""
+def _is_body_array(ci, median_ref_length, large_thresh):
+    """``is_module`` + >=2 members + largest < 0.55*median_ref + every
+    member >= large_thresh*0.50."""
     if not ci.is_module or len(ci.members) < 2:
         return False
     if len(ci.largest.seq_data_coords) >= median_ref_length * 0.55:
         return False
-    return cluster_coverage < _BODY_ARRAY_COVERAGE_CEILING
+    body_floor = large_thresh * 0.50
+    return all(len(r.seq_data_coords) >= body_floor for r in ci.members)
 
 
 def _build_candidate(source, ci, rec, ids, cov, parents,
@@ -543,7 +541,7 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
                      ci, c.largest.node,
                      len(c.largest.seq_data_coords), cr.coverage)
 
-        elif _is_body_array(c, median_ref_length, cr.coverage):
+        elif _is_body_array(c, median_ref_length, large_thresh):
             # Body-array: module+scaffolds shape but incomplete coverage.
             synth = _make_synthetic_rec(c.members, c.largest)
             candidates.append(_build_candidate(
