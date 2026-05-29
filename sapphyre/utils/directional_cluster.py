@@ -2278,7 +2278,7 @@ def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
         return [], set(), ([] if output_csv else None)
 
     wall_positions = compute_wall_positions(ids, node_to_gff_data)
-    max_gap_size = round(alignment_len * 0.3)
+    max_gap_size = round(alignment_len * 0.5)
 
     return cluster_ids(
         gene, ids, max_id_distance, max_gap_size,
