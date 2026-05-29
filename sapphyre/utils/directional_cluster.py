@@ -1191,7 +1191,6 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
     cassette_pseudogenes = cassette_pseudogenes or set()
 
     if not cassette_groups:
-        base_tag = "" if cassette_pseudogenes & set(all_node_names) else ""
         return [IsoformRow(
             gene=gene,
             cluster_index=cluster_index,
@@ -1201,7 +1200,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             ambiguous_positions=ambiguous_positions,
             ambiguous_fraction=ambiguous_fraction,
             nodes=all_node_names,
-            pseudo_tag=base_tag,
+            pseudo_tag="",
             label="",
         )]
 
@@ -1315,7 +1314,6 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             _shared_for(base_unit_names) | set(base_unit_names))
         row_key = tuple(iso_nodes)
         emitted.add(row_key)
-        row_tag = "" if _unit_is_pseudogenic(base_units[0]) else ""
         rows.append(IsoformRow(
             gene=gene,
             cluster_index=cluster_index,
@@ -1325,7 +1323,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             ambiguous_positions=ambiguous_positions,
             ambiguous_fraction=ambiguous_fraction,
             nodes=iso_nodes,
-            pseudo_tag=row_tag,
+            pseudo_tag="",
             label=expand_groups[0][1],
         ))
         iso_counter = 1
@@ -1366,9 +1364,6 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             if row_key in emitted:
                 continue
             emitted.add(row_key)
-            row_tag = "" if all(
-                _unit_is_pseudogenic(u) for u in lane
-            ) else ""
             rows.append(IsoformRow(
                 gene=gene,
                 cluster_index=cluster_index,
@@ -1378,7 +1373,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                 ambiguous_positions=ambiguous_positions,
                 ambiguous_fraction=ambiguous_fraction,
                 nodes=iso_nodes,
-                pseudo_tag=row_tag,
+                pseudo_tag="",
                 label=expand_groups[0][1] if expand_groups else "",
             ))
             iso_counter += 1
@@ -1406,7 +1401,6 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             if row_key in emitted:
                 continue
             emitted.add(row_key)
-            row_tag = "" if _unit_is_pseudogenic(unit) else ""
             rows.append(IsoformRow(
                 gene=gene,
                 cluster_index=cluster_index,
@@ -1416,7 +1410,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                 ambiguous_positions=ambiguous_positions,
                 ambiguous_fraction=ambiguous_fraction,
                 nodes=iso_nodes,
-                pseudo_tag=row_tag,
+                pseudo_tag="",
                 label=label,
             ))
             iso_counter += 1
