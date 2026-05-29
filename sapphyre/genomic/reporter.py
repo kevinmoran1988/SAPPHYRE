@@ -20,7 +20,7 @@ from ..utils.common import (
     sequences_db_path,
 )
 from wrap_rocks import RocksDB
-from sapphyre_tools import get_overlap
+from sapphyre_tools import bio_revcomp, get_overlap
 from ..utils.directional_cluster import determine_direction, node_to_ids
 from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
@@ -728,6 +728,7 @@ def _format_change_log(entries: list[str]) -> str:
         ("cluster_correct_hits", "Recluster Gene Reassignment"),
         ("collapse duplicate nodes", "Collapse Duplicate Nodes"),
         ("multi overlap filter", "Multi-Gene Overlap Filter"),
+        ("stop_join", "Stop-Codon Split Join"),
         ("GFF overlap", "GFF Overlap Filter"),
         ("gff overlap filter removed", "GFF Overlap Filter"),
         ("gff removal", "GFF Removal from Output"),
@@ -780,6 +781,49 @@ def _load_parent_lens(nt_db) -> dict[str, int]:
             out[parts[0]] = int(parts[3])
         except ValueError:
             continue
+    return out
+
+
+def _load_parent_seqs(nt_db, needed: set[str]) -> dict[str, str]:
+    """Build a {scaffold_name: forward_sequence} map for the needed scaffolds.
+
+    Reads the per-scaffold (batch, byte_offset, length) tuples from
+    scaffold_index and slices each scaffold's forward sequence out of the
+    parentbatch:N blobs written by prepare (the only consumer of those
+    blobs). Only batches containing a needed scaffold are loaded.
+    """
+    if nt_db is None or not needed:
+        return {}
+    raw = nt_db.get("scaffold_index")
+    if not raw:
+        return {}
+
+    # name -> (batch, offset, length); group needed scaffolds by batch.
+    by_batch: dict[str, list[tuple[str, int, int]]] = defaultdict(list)
+    for row in raw.splitlines():
+        parts = row.split("\t")
+        if len(parts) != 4:
+            continue
+        name = parts[0]
+        if name not in needed:
+            continue
+        try:
+            batch, offset, length = parts[1], int(parts[2]), int(parts[3])
+        except ValueError:
+            continue
+        by_batch[batch].append((name, offset, length))
+
+    out: dict[str, str] = {}
+    for batch, entries in by_batch.items():
+        blob = nt_db.get(f"parentbatch:{batch}")
+        if not blob:
+            continue
+        for name, offset, length in entries:
+            seq = blob[offset : offset + length]
+            if len(seq) == length:
+                # Hit seqs are uppercased in prepare_gene_hits; match that so
+                # _calibrate_offset can compare slices exactly.
+                out[name] = seq.upper()
     return out
 
 
@@ -1891,6 +1935,151 @@ def detect_repeat_nucleotides(
     return hits, repeats_removed
 
 
+STOP_JOIN_MAX_GAP = 30  # max bp separation between stop-split fragments to join
+
+
+def _calibrate_offset(parent_seq: str, hit: Hit, strand: str, search: int = 3):
+    """Find the delta where the parent slice at hit coords reproduces hit.seq.
+
+    Forward hits store their forward genomic substring; reverse hits store
+    its reverse-complement. BATH bakes a small coordinate fudge into reverse
+    hits, so the parent slice at the stored coords is shifted by a bp or two.
+    Rather than hardcode that shift, search a tiny window for the delta that
+    makes parent_seq[cs-1+delta : ce+delta] reproduce the hit's own bases.
+    Returns the delta, or None if no shift reproduces them exactly (e.g. an
+    overlap-spliced merge whose seq no longer maps to a single parent slice).
+    """
+    cs, ce = hit.chomp_start, hit.chomp_end
+    if cs is None or ce is None:
+        return None
+    target = hit.seq if strand == "+" else bio_revcomp(hit.seq)
+    if len(target) != ce - cs + 1:
+        return None
+    for delta in range(-search, search + 1):
+        lo = cs - 1 + delta
+        hi = ce + delta
+        if lo < 0 or hi > len(parent_seq):
+            continue
+        if parent_seq[lo:hi] == target:
+            return delta
+    return None
+
+
+def join_stop_split_hits(
+    hits: list[Hit],
+    parent_seqs: dict[str, str],
+    parent_lens: dict[str, int],
+    taxa_id: str,
+    table: int,
+    max_gap: int = STOP_JOIN_MAX_GAP,
+    change_log: list[str] | None = None,
+) -> list[Hit]:
+    """Fuse same-gene, same-frame fragments separated by a small genomic gap.
+
+    bathsearch establishes hit boundaries at stop codons, leaving adjacent
+    same-frame fragments that are really one feature split by an internal
+    stop. For each group sharing (parent, strand, frame), adjacent fragments
+    whose genomic separation is < max_gap are fused into one hit whose
+    sequence spans the gap with the true intervening scaffold bases, so the
+    internal stop survives as a '*' on translation. Joins chain transitively
+    (a 3-way split collapses in one pass). A pair is only fused when both
+    flanks calibrate against the parent sequence at a common offset and the
+    assembled span actually contains both flanks; otherwise the fragments are
+    left untouched.
+    """
+    if not hits:
+        return hits
+
+    groups: dict[tuple, list[Hit]] = defaultdict(list)
+    untouched: list[Hit] = []
+    for hit in hits:
+        if hit.chomp_start is None or hit.chomp_end is None:
+            untouched.append(hit)
+            continue
+        groups[(hit.gene, hit.parent, hit.strand, hit.frame)].append(hit)
+
+    survivors: list[Hit] = []
+    dirty: set[int] = set()
+
+    for (_gene, parent, strand, _frame), group in groups.items():
+        parent_seq = parent_seqs.get(parent)
+        if parent_seq is None or len(group) == 1:
+            survivors.extend(group)
+            continue
+
+        group.sort(key=lambda h: (h.chomp_start, h.chomp_end))
+        current = group[0]
+        cur_delta = _calibrate_offset(parent_seq, current, strand)
+
+        for nxt in group[1:]:
+            gap = nxt.chomp_start - current.chomp_end - 1
+            nxt_delta = _calibrate_offset(parent_seq, nxt, strand)
+            if not (
+                0 <= gap < max_gap
+                and cur_delta is not None
+                and nxt_delta is not None
+                and cur_delta == nxt_delta
+            ):
+                survivors.append(current)
+                current, cur_delta = nxt, nxt_delta
+                continue
+
+            # Assemble the merged forward span from the parent, then orient
+            # it for the strand. lo/hi use the calibrated offsets so the
+            # span lines up with the fragments' true bases.
+            span = parent_seq[current.chomp_start - 1 + cur_delta : nxt.chomp_end + nxt_delta]
+            merged_seq = span if strand == "+" else bio_revcomp(span)
+
+            if strand == "+":
+                flanks_ok = merged_seq.startswith(current.seq) and merged_seq.endswith(nxt.seq)
+            else:
+                flanks_ok = merged_seq.startswith(nxt.seq) and merged_seq.endswith(current.seq)
+            if not flanks_ok:
+                survivors.append(current)
+                current, cur_delta = nxt, nxt_delta
+                continue
+
+            if change_log is not None:
+                change_log.append(
+                    f"{current.gene}: stop_join {current.node}+{nxt.node} gap={gap}bp "
+                    f"({current.chomp_start}-{current.chomp_end} + {nxt.chomp_start}-{nxt.chomp_end})"
+                )
+
+            # Fuse nxt into current. Keep the better (lower non-zero) evalue
+            # and its query, mirroring merge_hits.
+            if current.evalue == 0 or (
+                nxt.evalue is not None and nxt.evalue != 0 and nxt.evalue < current.evalue
+            ):
+                current.evalue = nxt.evalue
+                current.query = nxt.query
+            current.score = max(current.score, nxt.score)
+            current.children.append(nxt.node)
+            current.raw_children.append(nxt.raw_node)
+            current.children.extend(nxt.children)
+            current.raw_children.extend(nxt.raw_children)
+            current.seq = merged_seq
+            current.chomp_start = min(current.chomp_start, nxt.chomp_start)
+            current.chomp_end = max(current.chomp_end, nxt.chomp_end)
+            _compute_hit_frame(current, parent_lens)
+            _build_hit_header(current, taxa_id)
+            dirty.add(id(current))
+            # cur_delta is unchanged (== nxt_delta) and current.seq still
+            # equals the oriented parent span, so the next calibration holds.
+
+        survivors.append(current)
+
+    survivors.extend(untouched)
+
+    # Refresh translation and the single spanning coord tuple only for hits
+    # that actually grew.
+    for hit in survivors:
+        if id(hit) in dirty:
+            hit.aa_sequence = translate_cdna(hit.seq, table)
+            hit.coords = [(hit.chomp_start, hit.chomp_end)]
+
+    return survivors
+
+
 class Reporter:
     """Prepare and clean per-gene hits for final output."""
 
@@ -2321,7 +2510,33 @@ def main(args: Namespace):
         dump_hits_tsv(all_hits, path.join(log_dir, "hits_post_multi_overlap.csv"))
 
     printv(
-        f"Multi-gene overlap filter done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Finalizing nodes and headers.",
+        f"Multi-gene overlap filter done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Joining stop-split hits.",
+        args.verbose,
+    )
+
+    # Fuse same-gene, same-frame fragments split apart by bathsearch's
+    # stop-codon boundaries, bridging gaps < STOP_JOIN_MAX_GAP with the true
+    # intervening scaffold bases. Runs once gene labels are final (post
+    # recluster/multi-overlap) and before node renaming/GFF construction so a
+    # fused hit becomes one spanning exon and one aa/nt record.
+    needed_parents = {h.parent for h in all_hits if h.parent is not None}
+    parent_seqs = _load_parent_seqs(rocky.get_rock("rocks_nt_db"), needed_parents)
+    if parent_seqs:
+        before = len(all_hits)
+        all_hits = join_stop_split_hits(
+            all_hits,
+            parent_seqs,
+            parent_lens,
+            taxa_id,
+            args.table,
+            change_log=global_change_log,
+        )
+        log_count_change(
+            global_change_log, "ALL", "stop_join", before, len(all_hits)
+        )
+
+    printv(
+        f"Stop-split join done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Finalizing nodes and headers.",
         args.verbose,
     )
 
