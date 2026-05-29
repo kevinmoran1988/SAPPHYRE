@@ -31,7 +31,20 @@ _ITERATE_ARG_EXCLUDE = {"func", "formathelp", "INPUT", "is_genome"}
 
 
 def _log_cli_history(args):
-    """Append the current invocation to <INPUT>/logs/cli_history.log for each INPUT.
+    """Append the current invocation to ``<run_root>/logs/cli_history.log``
+    for every taxa reachable from ``args.INPUT``, where ``<run_root>`` is
+    the orthoset/iteration root this run will write into.
+
+    For genome taxa the run root is ``<taxa>/<orthoset>/iteration<N>/``;
+    for reads it's ``<taxa>/<orthoset>/``.  Each ``INPUT`` path may be a
+    taxa folder directly or a parent containing multiple taxa subfolders
+    (detected via the ``sequences/`` marker ``prepare`` writes).  Parent
+    inputs without taxa-shaped children yet (first ``prepare`` run on a
+    folder of raw FASTAs) fall back to ``<input>/logs/``.
+
+    Honours ``--iterate N`` by clamping the iteration index so the log
+    lands in the same iteration the pipeline will write to, even when a
+    higher iteration<M> already exists on disk.
 
     Bug-diagnostic trail: lets us see which CLI args (gfm, --alt-splice,
     subcommand-specific flags, etc.) were used to produce a given taxa's
@@ -43,13 +56,54 @@ def _log_cli_history(args):
     if isinstance(inputs, str):
         inputs = [inputs]
     cmdline = " ".join([os.path.basename(sys.argv[0])] + sys.argv[1:])
+
+    orthoset = getattr(args, "orthoset", None)
+    iterate_target = getattr(args, "iterate", 0) or 0
+    if orthoset and iterate_target > 0:
+        # auto.main sets this cap too, but it runs after us; apply early
+        # so run_root resolves to the iteration this invocation targets.
+        from .utils.common import set_iteration_target_cap
+        set_iteration_target_cap(iterate_target)
+
+    def _is_taxa_dir(d):
+        return os.path.isdir(os.path.join(d, "sequences"))
+
+    def _log_dir_for_taxa(taxa):
+        if orthoset:
+            try:
+                from .utils.common import run_root
+                return os.path.join(run_root(taxa, orthoset), "logs")
+            except Exception:
+                pass
+        return os.path.join(taxa, "logs")
+
+    targets = []  # (path, is_taxa)
     for inp in inputs:
         if not isinstance(inp, str) or not os.path.isdir(inp):
             continue
-        logs_dir = os.path.join(inp, "logs")
+        if _is_taxa_dir(inp):
+            targets.append((inp, True))
+            continue
+        children = []
         try:
-            os.makedirs(logs_dir, exist_ok=True)
-            with open(os.path.join(logs_dir, "cli_history.log"), "a") as fh:
+            for entry in os.listdir(inp):
+                child = os.path.join(inp, entry)
+                if _is_taxa_dir(child):
+                    children.append(child)
+        except OSError:
+            pass
+        if children:
+            targets.extend((c, True) for c in children)
+        else:
+            # No taxa-shaped children -- likely a first-run prepare where
+            # the input still contains raw FASTAs.  Log at the input root.
+            targets.append((inp, False))
+
+    for target, is_taxa in targets:
+        log_dir = _log_dir_for_taxa(target) if is_taxa else os.path.join(target, "logs")
+        try:
+            os.makedirs(log_dir, exist_ok=True)
+            with open(os.path.join(log_dir, "cli_history.log"), "a") as fh:
                 fh.write(f"{cmdline}\n")
         except OSError:
             pass
