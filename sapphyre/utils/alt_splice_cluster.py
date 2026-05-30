@@ -181,11 +181,12 @@ def _no_wall(s, cand_gpos, cand_parent, strand_walls):
 def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                      donors, info, ref_coords, median_ref_length,
                      max_id_distance, cand_parents, wall_positions=None,
-                     is_kicked=False):
+                     is_kicked=False, cand_cluster_idx=None):
     """Find the closest same-strand donor for a candidate. Returns
     (best_donor, best_scaff_nodes, best_scaff_members, best_cov) or
     (None, None, None, 0.0). is_kicked restricts to nearest eligible
-    donor only."""
+    donor only. cand_cluster_idx is the candidate's own cluster index
+    (excluded from the contiguity guard)."""
     best_dist = float("inf")
     best_donor = None
     best_scaff_nodes = None
@@ -195,6 +196,8 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
 
     cand_coords = cand_rec.seq_data_coords
     cand_gpos = cand_rec.genomic_start
+    # Body-size threshold for the contiguity guard (matches _pass2).
+    large_thresh = median_ref_length * 0.40
 
     for di in donors:
         ci = info[di]
@@ -209,8 +212,10 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         if not (cand_parents & {m.parent for m in ci.members}):
             continue
 
-        # Cand must MSA-overlap the donor body, and start at the donor's
-        # N-terminus (within 5% of the donor's MSA span).
+        # MSA-overlap (same-locus) is tested against the full span;
+        # N-anchoring is tested against the scaffold exons the candidate
+        # would take (below), so a body member overlapping the candidate
+        # can't widen the span and mask it as an internal alt.
         donor_strand_coords = ci.strand_coords.get(module_strand, set())
         if donor_strand_coords and cand_coords:
             d_lo = min(donor_strand_coords)
@@ -223,14 +228,31 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                      "(cand MSA %d-%d, donor MSA %d-%d, gap=%d)",
                      di, cand_lo_v, cand_hi, d_lo, d_hi, msa_gap)
                 continue
-            d_span = d_hi - d_lo
-            if d_span > 0:
-                gap = cand_lo_v - d_lo
-                if gap > 0.05 * d_span:
+            # Anchoring span = scaffolds the cand would take (<50%
+            # overlap, monotonicity-consistent). Monotonicity drops a
+            # genomically out-of-order exon so it can't widen the span.
+            # Fall back to full span if none (dropped downstream anyway).
+            anchor_scaffs = [
+                s for s in ci.scaffolds
+                if s.strand == module_strand
+                and len(s.seq_data_coords & cand_coords)
+                    / max(1, len(s.seq_data_coords)) < 0.50
+            ]
+            anchor_scaffs = _check_monotonicity(
+                cand_rec, anchor_scaffs, module_strand)
+            anchor_coords = set().union(
+                *(s.seq_data_coords for s in anchor_scaffs)
+            ) if anchor_scaffs else donor_strand_coords
+            a_lo = min(anchor_coords)
+            a_hi = max(anchor_coords)
+            a_span = a_hi - a_lo
+            if a_span > 0:
+                gap = cand_lo_v - a_lo
+                if gap > 0.05 * a_span:
                     _log("    donor[%d] SKIP not N-anchored "
-                         "(cand_lo=%d, donor_lo=%d, gap=%d, span=%d, %.1f%%)",
-                         di, cand_lo_v, d_lo, gap, d_span,
-                         100 * gap / d_span)
+                         "(cand_lo=%d, scaff_lo=%d, gap=%d, span=%d, %.1f%%)",
+                         di, cand_lo_v, a_lo, gap, a_span,
+                         100 * gap / a_span)
                     continue
         if nearest_eligible_dist is not None and dist < nearest_eligible_dist:
             nearest_eligible_dist = dist
@@ -357,6 +379,45 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                  "(combined=%.3f < donor=%.3f * 0.70)",
                  di, combined_cov, ci.coverage)
             continue
+
+        # Contiguity guard: reject if the candidate would span a complete
+        # copy of this gene to reach the donor. Monotonicity checks order,
+        # not contiguity. Blocker = another cluster's body-sized member
+        # (>= large_thresh) sitting in the cand<->scaffold gpos gap whose
+        # columns overlap the donor body (scaff_coords) >= 50%. The
+        # body-overlap test exempts 5' alt exons / MXE partners.
+        if cand_gpos is not None and scaff_coords:
+            scaff_gpos_vals = [s.genomic_start for s in scaff_mems
+                               if s.genomic_start is not None]
+            if scaff_gpos_vals:
+                g_lo = min(cand_gpos, *scaff_gpos_vals)
+                g_hi = max(cand_gpos, *scaff_gpos_vals)
+                crossed = None
+                for cj, cjinfo in enumerate(info):
+                    if cj == di or cj == cand_cluster_idx or cjinfo is None:
+                        continue
+                    for r in cjinfo.members:
+                        if (r.genomic_start is None
+                                or r.parent != cand_rec.parent
+                                or r.strand != module_strand):
+                            continue
+                        if not (g_lo < r.genomic_start < g_hi):
+                            continue
+                        if len(r.seq_data_coords) < large_thresh:
+                            continue
+                        ov = len(r.seq_data_coords & scaff_coords)
+                        denom = max(1, min(len(r.seq_data_coords),
+                                           len(scaff_coords)))
+                        if ov / denom >= 0.50:
+                            crossed = (cj, r.node, r.genomic_start)
+                            break
+                    if crossed is not None:
+                        break
+                if crossed is not None:
+                    _log("    donor[%d] SKIP crosses intervening complete "
+                         "module cluster[%d] body %s (gpos %d in gap %d-%d)",
+                         di, crossed[0], crossed[1], crossed[2], g_lo, g_hi)
+                    continue
 
         _log("    donor[%d] ACCEPT dist=%d cov=%.3f scaffolds=%s",
              di, dist, combined_cov,
@@ -686,6 +747,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 max_id_distance, cand["parents"],
                 wall_positions=wall_positions,
                 is_kicked=(cand["source"] == "kicked"),
+                cand_cluster_idx=cand.get("cluster_idx"),
             )
         )
 
