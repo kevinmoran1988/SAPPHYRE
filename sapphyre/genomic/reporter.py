@@ -3,14 +3,13 @@ import bisect
 from collections import Counter, defaultdict
 from decimal import Decimal
 from functools import lru_cache
-from itertools import combinations, product
+from itertools import product
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
 import os
 from os import makedirs, path
 import re
 from shutil import rmtree
-import csv
 
 from msgspec import field, json
 from ..utils.common import (
@@ -1048,7 +1047,6 @@ def filter_multi_overlaps(
                 selected_gene_indices.update(local_selected)
 
         selected_genes = {genes[i] for i in selected_gene_indices}
-        dropped_genes = set(genes) - selected_genes
 
         for hit in group_hits:
             if hit.gene in selected_genes:

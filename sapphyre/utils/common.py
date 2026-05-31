@@ -1,6 +1,5 @@
 import os
 from msgspec import json
-import sapphyre_tools
 
 
 SEQUENCES_FOLDER_NAME = "sequences"
@@ -96,17 +95,6 @@ def latest_iteration_with_data(taxa_dir, orthoset):
     return max_n
 
 
-def iterate_built_orthoset(taxa_dir, orthoset, n):
-    """True if iteration<n>'s post-pipeline iterate run completed.
-
-    Iterate at the end of iteration<n>'s cycle now writes its produced
-    spec to ``iteration<n+1>/iterate/<orthoset>`` (the spec consumed by
-    iteration<n+1>).  Treat that file's presence as the "iteration<n>
-    is done" marker.
-    """
-    return os.path.isdir(
-        os.path.join(iteration_dir(taxa_dir, orthoset, n + 1), "iterate", orthoset)
-    )
 
 
 _iteration_target_cap = None

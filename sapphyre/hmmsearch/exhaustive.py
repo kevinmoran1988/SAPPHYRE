@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile
 from os import devnull, makedirs, path, remove, system
 from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
-from msgspec import Struct, json
+from msgspec import json
 from sapphyre_tools import bio_revcomp
 from ..utils.core import printv, get_temp_dir
 from ..utils.common import (
@@ -43,12 +43,6 @@ def _build_all_nodes_nt(out_path, seq_source):
             out_fp.write(f">{node}\n{seq}\n".encode())
 
 
-class Cluster(Struct):
-    """Container for clustered hits and their inferred direction."""
-
-    hits: list[Hit]
-    direction: str
-    sign: int
 
 
 def add_new_result(

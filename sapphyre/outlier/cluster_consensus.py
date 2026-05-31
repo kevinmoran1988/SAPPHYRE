@@ -71,9 +71,6 @@ def within_highest_coverage(gene, events, clusters, overlap_perc, within=0.1):
     return kept
 
 
-def _data_coords(consensus):
-    """Return the set of columns where a cluster has actual residue data."""
-    return set(consensus.keys())
 
 
 def _shared_data_cols(consensus_a, consensus_b):

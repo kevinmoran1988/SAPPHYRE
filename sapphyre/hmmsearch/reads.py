@@ -660,7 +660,6 @@ def main(args):
 
     printv("Running miniscule score filter", args.verbose, 1)
 
-    log = ["Gene,Node,Frame"]
     klog = ["Gene,Node,Frame"]
     kick_log = ["Gene,Node,Frame"]
     multi_causing_log = ["Gene,Node,Frame,Evalue,Master Gene"]

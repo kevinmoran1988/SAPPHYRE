@@ -295,49 +295,6 @@ def original_order_sort(original: list, candidate_records: list) -> list:
     return [candidates[h] for h in original if h in candidates]
 
 
-def cull_reference_outliers(reference_records: list) -> list:
-    """Remove reference sequences with unusually large mean distance.
-
-    Returns (kept_records, filtered_records_with_means, total_mean).
-    """
-    distances_by_index = defaultdict(list)
-    all_distances = []
-    indices = {
-        i: find_index_pair(ref.raw, "-")
-        for i, ref in enumerate(reference_records)
-    }
-
-    for i, ref1 in enumerate(reference_records[:-1]):
-        start1, stop1 = indices[i]
-        for j, ref2 in enumerate(reference_records[i + 1:], i + 1):
-            start2, stop2 = indices[j]
-            start = max(start1, start2)
-            stop = min(stop1, stop2)
-            if start >= stop:
-                distances_by_index[i].append(1)
-                distances_by_index[j].append(1)
-                continue
-            dist = blosum62_distance(ref1.raw[start:stop], ref2.raw[start:stop])
-            distances_by_index[i].append(dist)
-            distances_by_index[j].append(dist)
-            all_distances.append(dist)
-
-    total_mean = sum(all_distances) / len(all_distances)
-    allowable = max(total_mean * 2, 0.3)
-
-    filtered = []
-    for index, distances in distances_by_index.items():
-        mean = sum(distances) / len(distances)
-        if mean > allowable:
-            distances_by_index[index] = None
-            filtered.append((reference_records[index], mean))
-
-    output = [
-        reference_records[i]
-        for i in range(len(reference_records))
-        if distances_by_index[i] is not None
-    ]
-    return output, filtered, total_mean
 
 
 def _parse_gff(gff_path):

@@ -14,10 +14,7 @@ from sapphyre_tools import (
     get_overlap,
     is_same_kmer,
     constrained_distance,
-    join_with_exclusions,
-    join_triplets_with_exclusions,
 )
-from collections import defaultdict
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
@@ -122,19 +119,6 @@ class NODE(Struct):
         """
         return [self.header.split("|")[3]] + [i.split("|")[3] for i in self.children]
 
-    def contig_header(self):
-        """Generates a header containg the contig node and all children nodes for debug.
-
-        Args:
-        ----
-            None
-        Returns:
-        -------
-            Any: Computed result for contig header.
-        """
-        contig_node = self.header.split("|")[3]
-        children_nodes = "|".join([i.split("|")[3] for i in self.children])
-        return f"CONTIG_{contig_node}|{children_nodes}"
 
 
 def make_duped_consensus(raw_sequences: list, threshold: float) -> str:

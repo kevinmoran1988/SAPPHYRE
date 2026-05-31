@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import csv
 import re
-import traceback
 from collections import defaultdict
 from multiprocessing import Pool
 from os import listdir, makedirs, path

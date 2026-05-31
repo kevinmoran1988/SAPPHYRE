@@ -9,16 +9,13 @@ from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import makedirs, path
 from shutil import rmtree
-from statistics import median
 
 from blosum import BLOSUM
-from numpy import percentile
 from sapphyre_tools import (
     find_index_pair,
     join_by_tripled_index,
     join_triplets_with_exclusions,
     join_with_exclusions,
-    blosum62_distance,
 )
 from .utils.common import get_orthoset, run_root
 from wrap_rocks import RocksDB
@@ -526,109 +523,6 @@ def cull_codons(
     return out_line, positions_to_trim, kick
 
 
-def trim_large_gaps(
-    aa_out, reference_gap_col, amt_matches, mismatches,
-    post_all_dashes_by_index, post_character_at_each_pos,
-    post_gap_present_threshold, minimum_bp, debug,
-):
-    """Trim gaps of 10+ non-reference-gap columns.
-
-    Returns (aa_out, gap_pass_through, log, kicks).
-    """
-    # Prefix-sum for post_gap_present_threshold — size to max of threshold keys
-    # and sequence lengths so range queries never go out of bounds
-    _pgpt_len = max(post_gap_present_threshold.keys(), default=-1) + 1
-    _max_seq_len = max((len(s) for _, s in aa_out), default=0)
-    _pgpt_size = max(_pgpt_len, _max_seq_len)
-    _pgpt_prefix = [0] * (_pgpt_size + 1)
-    for _i in range(_pgpt_size):
-        _pgpt_prefix[_i + 1] = _pgpt_prefix[_i] + (1 if post_gap_present_threshold.get(_i, False) else 0)
-
-    log = []
-    kicks = []
-    gap_pass_through = {}
-
-    for record_index, record in enumerate(aa_out):
-        header, sequence = record
-        if header.endswith("."):
-            continue
-
-        gap_cull = set()
-        seq_start, seq_end = find_index_pair(sequence, "-")
-        change_made = False
-        non_ref_gap_dash_count = 0
-        raw_dash_count = 0
-        out_line = list(sequence)
-
-        for j, let in enumerate(out_line[seq_start:seq_end], seq_start):
-            if let == "-":
-                if j not in reference_gap_col:
-                    non_ref_gap_dash_count += 1
-                raw_dash_count += 1
-            else:
-                if non_ref_gap_dash_count >= 10:
-                    i = j - (raw_dash_count // 2)
-                    positions = trim_around(
-                        i, seq_start, seq_end, out_line, amt_matches, mismatches,
-                        post_all_dashes_by_index, post_character_at_each_pos,
-                        post_gap_present_threshold,
-                    )
-                    for x in positions:
-                        out_line[x] = "-"
-
-                    left_after = out_line[seq_start:i]
-                    right_after = out_line[i:seq_end]
-
-                    left_ref_data = _pgpt_prefix[i] - _pgpt_prefix[seq_start]
-                    left_data = len(left_after) - left_after.count("-")
-                    right_ref_data = _pgpt_prefix[seq_end] - _pgpt_prefix[i]
-                    right_data = len(right_after) - right_after.count("-")
-
-                    keep_left = False
-                    keep_right = False
-                    if (get_data_difference(left_data, left_ref_data) < 0.75
-                            and get_data_difference(right_data, right_ref_data) < 0.75):
-                        keep_left = left_data >= right_data
-                        keep_right = not keep_left
-
-                    if get_data_difference(left_data, left_ref_data) < 0.75 and not keep_left:
-                        for x in positions:
-                            gap_cull.add(x * 3)
-                        for x in range(seq_start, i):
-                            gap_cull.add(x * 3)
-                            out_line[x] = "-"
-                        change_made = "Left"
-
-                    if get_data_difference(right_data, right_ref_data) < 0.75 and not keep_right:
-                        for x in positions:
-                            gap_cull.add(x * 3)
-                        for x in range(i, seq_end):
-                            gap_cull.add(x * 3)
-                            out_line[x] = "-"
-                        change_made = "Right"
-
-                non_ref_gap_dash_count = 0
-                raw_dash_count = 0
-
-        if change_made:
-            bp_after_cull = len(out_line) - out_line.count("-")
-            if bp_after_cull < minimum_bp:
-                if debug:
-                    removed_section = sequence[:seq_start] + sequence[seq_end:]
-                    data_removed = len(removed_section) - removed_section.count("-")
-                    log.append(
-                        f"{header.split('|')[0]},{header},Not enough BP after gap cull,,{bp_after_cull},{data_removed}\n"
-                    )
-                kicks.append(header)
-                aa_out[record_index] = None
-            else:
-                log.append(f"{header.split('|')[0]},{header},Trimmed {change_made} side,,,\n")
-                aa_out[record_index] = (header, "".join(out_line))
-
-            gap_pass_through[header] = gap_cull
-
-    aa_out = [i for i in aa_out if i is not None]
-    return aa_out, gap_pass_through, log, kicks
 
 
 def align_to_aa_order(nt_out, aa_content):

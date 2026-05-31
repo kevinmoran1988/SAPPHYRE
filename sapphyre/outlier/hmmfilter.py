@@ -13,7 +13,6 @@ from sapphyre_tools import (
     find_index_pair,
     get_overlap,
     is_same_kmer,
-    OverlapTree,
 )
 from wrap_rocks import RocksDB
 
@@ -98,89 +97,6 @@ def do_consensus(nodes, threshold, dupes):
 
     return (("-" * left) + converted.replace("?", "-") + ("-" * right)), has_consensus
 
-
-class Leaf:
-
-    __slots__ = "children", "length"
-
-    def __init__(self, length):
-        """Initialize a Leaf instance.
-
-        Args:
-        ----
-            length (Any): Value for length.
-        Returns:
-        -------
-            None: None.
-        """
-        self.children = []
-        self.length = length
-
-
-def process_kicks(nodes, debug, gene, filtered_sequences_log):
-    """Process kicks.
-
-    Args:
-    ----
-        nodes (Any): Value for nodes.
-        debug (Any): Debug level.
-        gene (Any): Gene identifier.
-        filtered_sequences_log (Any): Value for filtered sequences log.
-    Returns:
-    -------
-        Any: Tuple containing computed output values.
-    """
-    kicks = set()
-    for hit_a in nodes:
-        if hit_a is None:
-            continue
-        for b_index in hit_a.saves:
-            if hit_b := nodes[b_index]:  # walrus operator introduced in version 3.8
-                hit_b.has_been_saved = True
-        for b_index in hit_a.kicks:
-            hit_b = nodes[b_index]
-            if hit_b is None:
-                continue
-            if hit_b.has_been_saved:
-                continue
-            kicks.add(hit_b.header)
-            start, end = get_overlap(hit_a.start, hit_a.end, hit_b.start, hit_b.end, 0)
-            kmer_a = hit_a.sequence[start:end]
-            kmer_b = hit_b.sequence[start:end]
-            if debug:
-                filtered_sequences_log.append(
-                    f"{gene},{hit_b.header},{hit_b.score},{hit_b.start},{hit_b.end},Internal Overlapped with Highest Score,{gene},{hit_a.header},{hit_a.score},{hit_a.start},{hit_a.end}\nHit A Kmer: {kmer_a}\nHit B Kmer: {kmer_b}\n"
-                )
-            nodes[b_index] = None
-    return [node for node in nodes if node], kicks, filtered_sequences_log
-
-
-def compare_hit_to_leaf(hit_a, targets, overlap, score_diff) -> None:
-    """Compare one hit to overlapping targets and mark kicks or saves.
-
-    Args:
-    ----
-        hit_a (Any): Value for hit a.
-        targets (Any): Value for targets.
-        overlap (Any): Value for overlap.
-        score_diff (Any): Value for score diff.
-    Returns:
-    -------
-        None: None.
-    """
-    for hit_b in targets:
-        if hit_a.bh_id == hit_b.bh_id:
-            continue
-        if hit_b.score == 0:
-            continue
-        if hit_a.score / hit_b.score < score_diff:
-            continue
-        kmer_a = hit_a.sequence[overlap[0] : overlap[1]]
-        kmer_b = hit_b.sequence[overlap[0] : overlap[1]]
-        if not is_same_kmer(kmer_b, kmer_a):
-            hit_a.kicks.append(hit_b.index)
-        else:
-            hit_a.saves.append(hit_b.index)
 
 
 

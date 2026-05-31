@@ -17,7 +17,6 @@ from .utils.common import (
     current_iteration_index,
     is_genome_by_flag,
     iteration_dir,
-    orthoset_dir,
     run_root,
 )
 from .utils.parsers import parse_fasta

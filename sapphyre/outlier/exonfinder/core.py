@@ -618,12 +618,7 @@ class GeneState:
     node_occupancy: Dict[str, Set[int]] = field(default_factory=dict)
     cassette_rep_tags: Set[str] = field(default_factory=set)
 
-    @property
-    def gene_stripped(self) -> str:
-        return self.gene_key.removesuffix(".gz")
 
-    def has_recoveries(self) -> bool:
-        return bool(self.recoveries)
 
     def finalize_cassettes(self) -> None:
         self.cassette_rep_tags.clear()

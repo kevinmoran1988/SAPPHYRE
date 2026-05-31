@@ -22,7 +22,6 @@ from . import rocky
 from .utils.core import printv
 from .utils.common import (
     get_orthoset,
-    hits_db_path,
     is_genome_by_flag,
     sequences_db_path,
 )

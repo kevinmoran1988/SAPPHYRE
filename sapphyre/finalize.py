@@ -403,8 +403,6 @@ def coverage_kick_masked(
     if not keep_cols:
         return candidates, [], []
 
-    keep_set = set(keep_cols)
-
     # 2) Per-sequence coverage over keep_cols only
     kicks = []
     passed = []
@@ -1417,7 +1415,6 @@ def process_folder(args, input_path):
     total_clean_len = 0  # columns with no ambiguities and global-max coverage
 
     column_stats_res = []
-    MISMATCHES = 2
 
     taxaculls = Counter()
     gene_recovered = defaultdict(dict)

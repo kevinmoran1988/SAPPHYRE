@@ -5,7 +5,7 @@ import shutil
 from glob import glob
 import gc
 
-from .utils.common import get_orthoset, hits_db_path, set_iteration_target_cap
+from .utils.common import get_orthoset, set_iteration_target_cap
 
 from . import rocky
 from .__main__ import (

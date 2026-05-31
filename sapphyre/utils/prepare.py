@@ -11,7 +11,6 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import sapphyre_tools
 import wrap_rocks
-from isal import igzip as isal_gzip
 from msgspec import json
 from needletail import NeedletailError
 from tqdm import tqdm
@@ -112,12 +111,6 @@ def group_taxa_in_glob(
     return taxa_runs
 
 
-def gz_size(fname: Path) -> int:
-    """Return uncompressed size for `.gz` files or file size otherwise."""
-    if fname.suffix == ".gz":
-        with isal_gzip.open(fname, "rb") as f:
-            return f.seek(0, whence=2)
-    return fname.stat().st_size
 
 
 class GenomicProcessor:

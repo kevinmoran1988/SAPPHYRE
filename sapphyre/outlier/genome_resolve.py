@@ -21,8 +21,6 @@ from ..utils.directional_cluster import (
     cluster_gene,
     enable_cluster_debug,
     take_cluster_debug_log,
-    _MIN_CASSETTE_OVERLAP,
-    _MIN_INTRON_BP,
 )
 
 from ..utils.common import run_root, to_percent

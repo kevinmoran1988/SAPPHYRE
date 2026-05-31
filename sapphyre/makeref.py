@@ -10,7 +10,6 @@ import os
 import re
 import sqlite3
 import subprocess
-import traceback
 from collections import Counter, defaultdict, namedtuple
 from itertools import combinations
 from math import ceil, floor as math_floor
@@ -181,8 +180,6 @@ class Sequence:
         """Return the unaligned AA sequence (gaps already removed at init)."""
         return self.aa_sequence
 
-    def to_tuple(self) -> tuple[str, str]:
-        return self.header, self.aa_sequence
 
     def seq_with_regen_data(self, nt: bool = False) -> tuple[str, str]:
         """Return (header_with_metadata, sequence) for raw file output."""
