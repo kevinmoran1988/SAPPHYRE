@@ -74,13 +74,6 @@ def enable_cluster_debug():
     _log_enabled = True
 
 
-def disable_cluster_debug():
-    """Disable cluster debug logging and drop any buffered messages."""
-    global _log_enabled
-    _log_enabled = False
-    _log_buffer.clear()
-
-
 def take_cluster_debug_log():
     """Return the buffered cluster debug lines and clear the buffer."""
     lines = list(_log_buffer)
@@ -808,7 +801,7 @@ def _cassette_rep_window(member, members_meta):
     return rep.start, rep.end
 
 
-def _paralog_check(rec, m_rec, m_coords, len_r, max_candidate_overlap):
+def _paralog_check(rec, m_coords, len_r, max_candidate_overlap):
     """Single paralog check vs one member's coords. True = paralog fires."""
     overlap = rec.seq_data_coords & m_coords
     if not overlap:
@@ -829,7 +822,7 @@ def _has_paralog_overlap(rec, members_meta, max_candidate_overlap):
         full_coords = m_rec.seq_data_coords
         window = _cassette_rep_window(member, members_meta)
         if window is None:
-            if _paralog_check(rec, m_rec, full_coords, len_r, max_candidate_overlap):
+            if _paralog_check(rec, full_coords, len_r, max_candidate_overlap):
                 return True
             continue
         lo, hi = window
@@ -837,11 +830,11 @@ def _has_paralog_overlap(rec, members_meta, max_candidate_overlap):
         if not windowed_coords:
             continue
         windowed_fires = _paralog_check(
-            rec, m_rec, windowed_coords, len_r, max_candidate_overlap)
+            rec, windowed_coords, len_r, max_candidate_overlap)
         if windowed_fires:
             return True
         if rescued_by_window is None and _paralog_check(
-                rec, m_rec, full_coords, len_r, max_candidate_overlap):
+                rec, full_coords, len_r, max_candidate_overlap):
             rescued_by_window = (m_rec, len(full_coords), len(windowed_coords),
                                  lo, hi)
     if rescued_by_window is not None:
