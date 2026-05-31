@@ -1,4 +1,3 @@
-import re
 from .core import printv
 from isal import igzip
 from collections import defaultdict
@@ -6,8 +5,6 @@ from os import path, remove
 from wrap_rocks import RocksDB
 from msgspec import Struct
 from sapphyre_tools import get_overlap
-
-_GROUP_RE = re.compile(r"(_group\d+)+$")
 
 
 class HmmHit(Struct):
@@ -76,8 +73,6 @@ def get_overlap_amount(a_start: int, a_end: int, b_start: int, b_end: int) -> in
         return 0
 
     return overlap_coords[1] - overlap_coords[0]
-
-
 
 
 def get_bath_results(tbl_output):
