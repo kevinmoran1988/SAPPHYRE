@@ -181,17 +181,20 @@ def _no_wall(s, cand_gpos, cand_parent, strand_walls):
 def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                      donors, info, ref_coords, median_ref_length,
                      max_id_distance, cand_parents, wall_positions=None,
-                     is_kicked=False, cand_cluster_idx=None):
+                     is_kicked=False, cand_cluster_idx=None,
+                     cand_multiexon=False):
     """Find the closest same-strand donor for a candidate. Returns
     (best_donor, best_scaff_nodes, best_scaff_members, best_cov) or
     (None, None, None, 0.0). is_kicked restricts to nearest eligible
     donor only. cand_cluster_idx is the candidate's own cluster index
-    (excluded from the contiguity guard)."""
+    (excluded from the contiguity guard). cand_multiexon enables the
+    C-terminal alternative path (multi-exon modules only)."""
     best_dist = float("inf")
     best_donor = None
     best_scaff_nodes = None
     best_scaff_members = None
     best_cov = 0.0
+    best_c_anchored = False
     nearest_eligible_dist = float("inf") if is_kicked else None
 
     cand_coords = cand_rec.seq_data_coords
@@ -216,6 +219,7 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         # N-anchoring is tested against the scaffold exons the candidate
         # would take (below), so a body member overlapping the candidate
         # can't widen the span and mask it as an internal alt.
+        c_anchored = False
         donor_strand_coords = ci.strand_coords.get(module_strand, set())
         if donor_strand_coords and cand_coords:
             d_lo = min(donor_strand_coords)
@@ -247,13 +251,24 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             a_hi = max(anchor_coords)
             a_span = a_hi - a_lo
             if a_span > 0:
-                gap = cand_lo_v - a_lo
-                if gap > 0.05 * a_span:
-                    _log("    donor[%d] SKIP not N-anchored "
-                         "(cand_lo=%d, scaff_lo=%d, gap=%d, span=%d, %.1f%%)",
-                         di, cand_lo_v, a_lo, gap, a_span,
-                         100 * gap / a_span)
+                n_ok = (cand_lo_v - a_lo) <= 0.05 * a_span
+                # C-terminal alternative: a multi-exon module replacing the
+                # donor's C-terminal exons. It reaches the donor's full
+                # C-terminus, appends past >=2 N-terminal scaffolds (no
+                # overlap), and must be genomically downstream of them
+                # (checked below). Single-exon C-term alts are handled in
+                # directional.
+                d_span = d_hi - d_lo
+                c_ok = (cand_multiexon and len(anchor_scaffs) >= 2
+                        and d_span > 0
+                        and cand_lo_v >= a_hi
+                        and (d_hi - cand_hi) <= 0.05 * d_span)
+                if not (n_ok or c_ok):
+                    _log("    donor[%d] SKIP not anchored "
+                         "(cand %d-%d, scaffolds %d-%d)",
+                         di, cand_lo_v, cand_hi, a_lo, a_hi)
                     continue
+                c_anchored = c_ok and not n_ok
         if nearest_eligible_dist is not None and dist < nearest_eligible_dist:
             nearest_eligible_dist = dist
 
@@ -349,15 +364,21 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                           if s.genomic_start is not None]
             if scaff_gpos:
                 avg_scaff_gpos = sum(scaff_gpos) / len(scaff_gpos)
-                if module_strand == "-" and avg_scaff_gpos > cand_gpos:
+                # N-anchored: scaffolds lie C-terminal of cand (minus =>
+                # lower gpos). C-anchored: scaffolds lie N-terminal, so the
+                # expected gpos side flips.
+                if not c_anchored:
+                    bad = (avg_scaff_gpos > cand_gpos if module_strand == "-"
+                           else avg_scaff_gpos < cand_gpos)
+                else:
+                    bad = (avg_scaff_gpos < cand_gpos if module_strand == "-"
+                           else avg_scaff_gpos > cand_gpos)
+                if bad:
                     _log("    donor[%d] SKIP genomic direction "
-                         "(- strand, avg_scaff=%.0f > cand=%.0f)",
-                         di, avg_scaff_gpos, cand_gpos)
-                    continue
-                if module_strand == "+" and avg_scaff_gpos < cand_gpos:
-                    _log("    donor[%d] SKIP genomic direction "
-                         "(+ strand, avg_scaff=%.0f < cand=%.0f)",
-                         di, avg_scaff_gpos, cand_gpos)
+                         "(%s strand, c_anchored=%s, avg_scaff=%.0f, "
+                         "cand=%.0f)",
+                         di, module_strand, c_anchored, avg_scaff_gpos,
+                         cand_gpos)
                     continue
 
         ms_ov = len(cand_coords & scaff_coords)
@@ -419,8 +440,9 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                          di, crossed[0], crossed[1], crossed[2], g_lo, g_hi)
                     continue
 
-        _log("    donor[%d] ACCEPT dist=%d cov=%.3f scaffolds=%s",
+        _log("    donor[%d] ACCEPT dist=%d cov=%.3f %s scaffolds=%s",
              di, dist, combined_cov,
+             "C-anchored" if c_anchored else "N-anchored",
              "; ".join(s.node for s in scaff_mems))
 
         if dist < best_dist:
@@ -429,13 +451,15 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             best_scaff_nodes = {s.node for s in scaff_mems}
             best_scaff_members = scaff_mems
             best_cov = combined_cov
+            best_c_anchored = c_anchored
 
     if (nearest_eligible_dist is not None
             and best_donor is not None
             and best_dist > nearest_eligible_dist):
-        return None, None, None, 0.0
+        return None, None, None, 0.0, False
 
-    return best_donor, best_scaff_nodes, best_scaff_members, best_cov
+    return (best_donor, best_scaff_nodes, best_scaff_members, best_cov,
+            best_c_anchored)
 
 
 # ---------------------------------------------------------------------------
@@ -739,8 +763,9 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                      nearest_ci)
                 continue
 
-        _log("    eligible_donors=%s", eligible_donors)
-        best_donor, best_scaff_nodes, best_scaff_members, best_cov = (
+        _log("    eligible_donors=%d", len(eligible_donors))
+        (best_donor, best_scaff_nodes, best_scaff_members, best_cov,
+         best_c_anchored) = (
             _find_best_donor(
                 rec, cand["ids"], cand["cov"], rec.strand,
                 eligible_donors, info, ref_coords, median_ref_length,
@@ -748,6 +773,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 wall_positions=wall_positions,
                 is_kicked=(cand["source"] == "kicked"),
                 cand_cluster_idx=cand.get("cluster_idx"),
+                cand_multiexon=len(cand.get("original_nodes") or ()) >= 2,
             )
         )
 
@@ -782,7 +808,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
             ambiguous_fraction=0.0,
             nodes=sorted_node_names,
             pseudo_tag="",
-            label="N-terminal",
+            label="C-terminal" if best_c_anchored else "N-terminal",
         )
         alt_isoforms.append(iso_row)
 
