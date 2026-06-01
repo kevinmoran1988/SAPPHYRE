@@ -1934,6 +1934,26 @@ def detect_repeat_nucleotides(
 
 
 STOP_JOIN_MAX_GAP = 30  # max bp separation between stop-split fragments to join
+# A stop-split join is blocked when the two fragments cover the same HMM
+# model columns -- mutually-exclusive alternative exons (e.g. Dscam MXE),
+# not one feature split by an internal stop. The test is the *fraction* of
+# the shorter fragment's HMM span that overlaps: MXE alternatives cover most
+# of it (~75-100%), while a true split's seam overlaps only a few percent.
+STOP_JOIN_HMM_OVERLAP_FRAC = 0.50
+
+
+def _hmm_overlap_frac(a: tuple, b: tuple):
+    """Fraction of the shorter HMM range covered by overlap with the other.
+
+    Returns 0.0 for a gap/abut, and None when either range is unknown.
+    """
+    if not a or not b or None in a or None in b:
+        return None
+    ov = min(a[1], b[1]) - max(a[0], b[0])
+    if ov <= 0:
+        return 0.0
+    shorter = min(a[1] - a[0], b[1] - b[0])
+    return ov / shorter if shorter > 0 else 1.0
 
 
 def _calibrate_offset(parent_seq: str, hit: Hit, strand: str, search: int = 3):
@@ -2008,10 +2028,12 @@ def join_stop_split_hits(
         group.sort(key=lambda h: (h.chomp_start, h.chomp_end))
         current = group[0]
         cur_delta = _calibrate_offset(parent_seq, current, strand)
+        cur_hmm = (current.hmm_start, current.hmm_end)
 
         for nxt in group[1:]:
             gap = nxt.chomp_start - current.chomp_end - 1
             nxt_delta = _calibrate_offset(parent_seq, nxt, strand)
+            nxt_hmm = (nxt.hmm_start, nxt.hmm_end)
             if not (
                 0 <= gap < max_gap
                 and cur_delta is not None
@@ -2019,7 +2041,7 @@ def join_stop_split_hits(
                 and cur_delta == nxt_delta
             ):
                 survivors.append(current)
-                current, cur_delta = nxt, nxt_delta
+                current, cur_delta, cur_hmm = nxt, nxt_delta, nxt_hmm
                 continue
 
             # Assemble the merged forward span from the parent, then orient
@@ -2034,7 +2056,25 @@ def join_stop_split_hits(
                 flanks_ok = merged_seq.startswith(nxt.seq) and merged_seq.endswith(current.seq)
             if not flanks_ok:
                 survivors.append(current)
-                current, cur_delta = nxt, nxt_delta
+                current, cur_delta, cur_hmm = nxt, nxt_delta, nxt_hmm
+                continue
+
+            # MXE guard: if the fragments cover most of the same HMM model
+            # columns they are mutually-exclusive alternative exons (e.g.
+            # Dscam), not one feature split by a stop. Don't fuse. A small
+            # seam overlap is fine; only a large fraction blocks. Checked
+            # against the accumulated span so a 3-way chain can't sneak an
+            # MXE in.
+            hmm_frac = _hmm_overlap_frac(cur_hmm, nxt_hmm)
+            if hmm_frac is not None and hmm_frac > STOP_JOIN_HMM_OVERLAP_FRAC:
+                if change_log is not None:
+                    change_log.append(
+                        f"{current.gene}: stop_join SKIP hmm-overlap={hmm_frac:.2f} "
+                        f"{current.node}+{nxt.node} "
+                        f"(hmm {cur_hmm[0]}-{cur_hmm[1]} vs {nxt_hmm[0]}-{nxt_hmm[1]})"
+                    )
+                survivors.append(current)
+                current, cur_delta, cur_hmm = nxt, nxt_delta, nxt_hmm
                 continue
 
             if change_log is not None:
@@ -2058,6 +2098,14 @@ def join_stop_split_hits(
             current.seq = merged_seq
             current.chomp_start = min(current.chomp_start, nxt.chomp_start)
             current.chomp_end = max(current.chomp_end, nxt.chomp_end)
+            # Grow the accumulated HMM span so the next fragment is tested
+            # against the whole merged feature, not just the first fragment.
+            if None not in nxt_hmm:
+                if None in cur_hmm:
+                    cur_hmm = nxt_hmm
+                else:
+                    cur_hmm = (min(cur_hmm[0], nxt_hmm[0]),
+                               max(cur_hmm[1], nxt_hmm[1]))
             _compute_hit_frame(current, parent_lens)
             _build_hit_header(current, taxa_id)
             dirty.add(id(current))
