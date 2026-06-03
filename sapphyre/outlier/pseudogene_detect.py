@@ -38,6 +38,10 @@ _W_DELETIONS = 2.0
 _W_INTRON = 3.0
 _W_TOTAL = _W_STOPS + _W_DELETIONS + _W_INTRON
 
+_TRUNC_MIN_DELTA = 10
+_TRUNC_MIN_ALTS = 3
+_TRUNC_MIN_FRACTION = 0.5
+
 
 # ---------------------------------------------------------------------------
 # Data structures
@@ -368,6 +372,39 @@ def _empty_result(cluster_id, cluster_info):
     )
 
 
+def detect_truncated_copies(results: List[PseudoResult]) -> Set[str]:
+    """Return cluster_ids that are truncated tandem copies of their family rep.
+
+    Within each family (cluster_idx sharing a base before any '_' suffix), the
+    BASE row is the representative. An alternative whose missing_internal_cols
+    exceeds the BASE's by >= _TRUNC_MIN_DELTA has a coverage hole the rep
+    doesn't -- its variable exon is a shorter copy with the slot not gap-filled.
+    Tagged only when the family is a truncation array (>= _TRUNC_MIN_FRACTION of
+    >= _TRUNC_MIN_ALTS alternatives share the hole), so a lone legitimate short
+    alternative isn't flagged.
+    """
+    groups: Dict[Tuple[str, str], List[PseudoResult]] = {}
+    for r in results:
+        base_idx = str(r.cluster_idx).split("_")[0]
+        groups.setdefault((r.family, base_idx), []).append(r)
+
+    truncated: Set[str] = set()
+    for (_family, base_idx), grp in groups.items():
+        base = next((r for r in grp if str(r.cluster_idx) == base_idx), None)
+        if base is None:
+            continue
+        alts = [r for r in grp if r is not base]
+        if len(alts) < _TRUNC_MIN_ALTS:
+            continue
+        trunc = [
+            r for r in alts
+            if r.missing_internal_cols - base.missing_internal_cols >= _TRUNC_MIN_DELTA
+        ]
+        if len(trunc) / len(alts) >= _TRUNC_MIN_FRACTION:
+            truncated.update(r.cluster_id for r in trunc)
+    return truncated
+
+
 def _disablement_flags(r: PseudoResult) -> str:
     flags = []
     if r.stops > 0:
@@ -456,8 +493,10 @@ def run(
             cid, cinfo, node_infos, all_ref_columns.get(cinfo.family, set()),
         ))
 
-    # Build set of pseudogenic cluster IDs.
-    pseudo_cids = {r.cluster_id for r in results if r.pseudo_score > 0}
+    # Build set of pseudogenic cluster IDs (scored disruptions + truncated
+    # tandem copies of the family representative).
+    truncated_cids = detect_truncated_copies(results)
+    pseudo_cids = {r.cluster_id for r in results if r.pseudo_score > 0} | truncated_cids
 
     # Write results CSV.
     results.sort(key=lambda r: r.pseudo_score, reverse=True)
@@ -477,7 +516,7 @@ def run(
         for r in results:
             writer.writerow([
                 r.cluster_id, r.family, r.cluster_idx,
-                r.pseudo_score, r.pseudo_score > 0,
+                r.pseudo_score, r.cluster_id in pseudo_cids,
                 r.stops, r.deletions, r.intron_violations,
                 r.csv_coverage, r.missing_internal_cols,
                 r.total_exons, r.scaffold, r.gff_start, r.gff_end,
@@ -492,12 +531,17 @@ def run(
         fieldnames = list(reader.fieldnames)
         if "pseudogenic" not in fieldnames:
             fieldnames.append("pseudogenic")
+        if "isoform_type" not in fieldnames:
+            fieldnames.append("isoform_type")
         for row in reader:
             family = row["gene"].replace(".aa.fa", "")
             cid = f"{family}_clus_{row['cluster_index']}"
             if cid in pseudo_cids:
                 row["pseudogenic"] = "Pseudogenic"
                 tagged_count += 1
+            # Truncated tandem copies get a descriptive isoform type.
+            if cid in truncated_cids:
+                row["isoform_type"] = "truncated"
             rows_out.append(row)
 
     with open(csv_path, "w", newline="") as fout:
@@ -513,7 +557,7 @@ def run(
         f"Pseudogene detect: {len(results)} clusters analyzed, "
         f"{tagged_count} tagged pseudogenic "
         f"(stops={with_stops}, deletions={with_del}, "
-        f"intron_violations={with_intron}). "
+        f"intron_violations={with_intron}, truncated={len(truncated_cids)}). "
         f"Wrote {output_path}",
         verbose,
     )
