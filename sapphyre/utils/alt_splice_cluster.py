@@ -182,7 +182,7 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                      donors, info, ref_coords, median_ref_length,
                      max_id_distance, cand_parents, wall_positions=None,
                      is_kicked=False, cand_cluster_idx=None,
-                     cand_multiexon=False):
+                     cand_multiexon=False, apply_mono_gate=True):
     """Find the closest same-strand donor for a candidate. Returns
     (best_donor, best_scaff_nodes, best_scaff_members, best_cov) or
     (None, None, None, 0.0). is_kicked restricts to nearest eligible
@@ -232,6 +232,37 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                      "(cand MSA %d-%d, donor MSA %d-%d, gap=%d)",
                      di, cand_lo_v, cand_hi, d_lo, d_hi, msa_gap)
                 continue
+            # Internal-bracketing monotonicity: if donor exons flank the
+            # candidate's MSA band on both sides, its gpos must lie between
+            # the nearest flanks' gpos. Catches a paralogous fragment that
+            # aligns into an internal band but sits elsewhere on the contig
+            # (the per-scaffold filter below would just drop a flank).
+            # Terminal candidates have one flank only and are exempt.
+            if apply_mono_gate and cand_gpos is not None:
+                n_flank_g = c_flank_g = None
+                n_best = c_best = None
+                for s in ci.scaffolds:
+                    if (s.strand != module_strand
+                            or s.genomic_start is None
+                            or not s.seq_data_coords):
+                        continue
+                    if s.max_data_col < cand_lo_v:        # strictly N-side
+                        if n_best is None or s.max_data_col > n_best:
+                            n_best = s.max_data_col
+                            n_flank_g = s.genomic_start
+                    elif s.min_data_col > cand_hi:        # strictly C-side
+                        if c_best is None or s.min_data_col < c_best:
+                            c_best = s.min_data_col
+                            c_flank_g = s.genomic_start
+                if n_flank_g is not None and c_flank_g is not None:
+                    lo_g = min(n_flank_g, c_flank_g)
+                    hi_g = max(n_flank_g, c_flank_g)
+                    if not (lo_g < cand_gpos < hi_g):
+                        _log("    donor[%d] SKIP internal monotonicity "
+                             "(cand gpos %d outside flank bracket %d-%d, "
+                             "MSA %d-%d)",
+                             di, cand_gpos, lo_g, hi_g, cand_lo_v, cand_hi)
+                        continue
             # Anchoring span = scaffolds the cand would take (<50%
             # overlap, monotonicity-consistent). Monotonicity drops a
             # genomically out-of-order exon so it can't widen the span.
@@ -776,6 +807,29 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 cand_multiexon=len(cand.get("original_nodes") or ()) >= 2,
             )
         )
+
+        # Audit: re-run without the internal-monotonicity gate and flag
+        # when it alone changed the outcome (the only reason this candidate
+        # is kicked / re-homed). Grep "MONO-KICK" for taxa to reprocess.
+        if _dbg_fh is not None:
+            nogate_donor = _find_best_donor(
+                rec, cand["ids"], cand["cov"], rec.strand,
+                eligible_donors, info, ref_coords, median_ref_length,
+                max_id_distance, cand["parents"],
+                wall_positions=wall_positions,
+                is_kicked=(cand["source"] == "kicked"),
+                cand_cluster_idx=cand.get("cluster_idx"),
+                cand_multiexon=len(cand.get("original_nodes") or ()) >= 2,
+                apply_mono_gate=False,
+            )[0]
+            if nogate_donor != best_donor:
+                if best_donor is None:
+                    _log("    MONO-KICK %s -- gate alone kicks it "
+                         "(would attach to donor[%s])", rec.node, nogate_donor)
+                else:
+                    _log("    MONO-KICK %s -- gate re-homes it "
+                         "(donor[%s] -> donor[%s])",
+                         rec.node, nogate_donor, best_donor)
 
         if best_donor is None:
             _log("    -> NO DONOR FOUND")
