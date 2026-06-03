@@ -95,6 +95,8 @@ _MIN_PAIR_SPAN_OVERLAP = 0.40   # overlap / larger_span floor (rejects small fra
 _MIN_TRIMMED_DATA_COLS = 10     # min trimmed data cols per side post-intersection
 _CONTAINMENT_EDGE_TOL = 5       # cols of tolerance for "touches container edge"
 _CASSETTE_PSEUDOGENE_RATIO = 0.75  # cassette member < this * group max -> flag as fragment pseudogene
+_REP_MIN_LEN_GAIN = 10          # min non-constitutive col gain for a longer
+                                # variant to override the reading-order rep
 
 
 # ---- Core data types -----------------------------------------------------
@@ -979,7 +981,7 @@ def _coalesce_split_fragments(grp):
     return [units_by_root[r] for r in order]
 
 
-def _detect_paralog_lanes(expand_groups):
+def _detect_paralog_lanes(expand_groups, _legacy=False):
     """Return paralog lanes if cassette groups form linked transcript paths.
 
     Two cassette groups are "linked" when each chromosomal paralog
@@ -1002,6 +1004,11 @@ def _detect_paralog_lanes(expand_groups):
     leaving the caller in per-variant emission mode.
     """
     if not expand_groups:
+        return None
+    # Lanes link variants *across* groups; a single group is plain
+    # alt-splice, not lanes. ``_legacy`` skips the guard to reproduce the
+    # old pick for change logging.
+    if not _legacy and len(expand_groups) < 2:
         return None
     sizes = [len(grp_units) for grp_units, _ in expand_groups]
     if len(set(sizes)) > 1 or sizes[0] < 2:
@@ -1179,24 +1186,28 @@ def _filter_monotonic_shared(focal_recs, shared_recs, strand):
 def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                          cluster_coverage, ambiguous_positions,
                          ambiguous_fraction, cassette_pseudogenes=None):
-    """Build the IsoformRow list for one cluster.
+    """Build (IsoformRow list, rep-node set) for one cluster.
 
     No cassette groups: emit one base row with every member.  Otherwise
-    pick a base representative per cassette group (earliest non-
-    pseudogenic variant in protein-direction order, with a fallback to
-    the genomically-first variant if every member is flagged), then
-    emit:
+    pick a base representative per cassette group (the legacy reading-order
+    pick unless another variant is longer by >= _REP_MIN_LEN_GAIN non-
+    constitutive columns), then emit:
       - one base row (suffix=None) = shared + every group's base rep,
       - one row per non-base variant = shared + base reps of all OTHER
         groups + that variant.
     Each non-base row substitutes exactly ONE position relative to the
     base; placeholders don't jitter group-by-group based on the focal's
     gpos.  Identical iso_nodes sets dedupe via ``emitted``.
+
+    The returned rep-node set is the chosen rep per group; the caller
+    leads each cassette group with it so the genome_resolve trim window
+    matches the CSV representative.
     """
     all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
     cassette_pseudogenes = cassette_pseudogenes or set()
 
     if not cassette_groups:
+        # No cassette groups -> no trim reps to sync.
         return [IsoformRow(
             gene=gene,
             cluster_index=cluster_index,
@@ -1208,7 +1219,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             nodes=all_node_names,
             pseudo_tag="",
             label="",
-        )]
+        )], set()
 
     # Single-survivor groups (< 2 non-pseudogenic members) don't expand to
     # MXE: only one valid alternative, no real mutually-exclusive pair. The
@@ -1283,25 +1294,99 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
     # gpos-disjoint lanes, the cluster contains multiple chromosomal
     # paralogs and isoforms must pick all positions from one lane.
     # Otherwise fall through to per-variant emission (alt-splice mode).
+    _shared_cols = set()
+    for _r in shared_recs:
+        _shared_cols.update(_r.seq_data_coords)
+
+    def _unit_aligned_len(unit):
+        # Columns outside the constitutive backbone = the variant's
+        # genuine (post-trim) slot extent, so a copy bleeding into a
+        # constitutive exon scores only its non-overlapping part.
+        cols = set()
+        for r in unit:
+            cols.update(r.seq_data_coords)
+        return len(cols - _shared_cols)
+
+    def _legacy_base_units(detected_lanes):
+        """Old per-group pick: first lane if lanes, else earliest non-
+        pseudogenic in reading order. One entry per group."""
+        if detected_lanes is not None:
+            return list(detected_lanes[0])
+        bu = []
+        for grp_units, _label in expand_groups:
+            if not grp_units:
+                bu.append(None)
+                continue
+            valid = [u for u in grp_units if not _unit_is_pseudogenic(u)]
+            pool = valid if valid else grp_units
+            bu.append(pool[0])
+        return bu
+
+    # Keep the old pick unless another variant is longer by >=
+    # _REP_MIN_LEN_GAIN, so the full-length exon displaces a short copy
+    # but near-equal variants don't swap. Genuine lanes are left intact.
     lanes = _detect_paralog_lanes(expand_groups)
+    legacy_lanes = _detect_paralog_lanes(expand_groups, _legacy=True)
+    legacy_base = _legacy_base_units(legacy_lanes)
 
     if lanes is not None:
         base_units = list(lanes[0])
     else:
-        # Per-variant mode: base unit per group = earliest non-
-        # pseudogenic variant unit in reading order, fallback to first
-        # unit if every variant is flagged.  These base units are the
-        # fixed placeholders for every MXE row.
         base_units = []
-        for grp_units, _label in expand_groups:
-            rep = None
-            for u in grp_units:
-                if not _unit_is_pseudogenic(u):
-                    rep = u
-                    break
-            if rep is None and grp_units:
-                rep = grp_units[0]
-            base_units.append(rep)
+        for g, (grp_units, _label) in enumerate(expand_groups):
+            anchor = legacy_base[g] if g < len(legacy_base) else None
+            if not grp_units:
+                base_units.append(anchor)
+                continue
+            valid = [u for u in grp_units if not _unit_is_pseudogenic(u)]
+            pool = valid if valid else grp_units
+            base_anchor = anchor if anchor is not None else pool[0]
+            cand = max(pool, key=_unit_aligned_len)
+            if (_unit_aligned_len(cand) - _unit_aligned_len(base_anchor)
+                    >= _REP_MIN_LEN_GAIN):
+                base_units.append(cand)
+            else:
+                base_units.append(base_anchor)
+
+    # Rep node per group (longest non-constitutive rec of the chosen unit;
+    # dissolved groups -> their survivor). Drives the genome_resolve trim
+    # window, kept in sync with the CSV base pick above.
+    def _rec_extent(r):
+        return len(set(r.seq_data_coords) - _shared_cols)
+    group_reps = set()
+    for u in base_units:
+        if u:
+            group_reps.add(max(u, key=_rec_extent).node)
+    for grp in dissolved_groups:
+        survivors = [r for r in grp
+                     if _bare(r.node) not in cassette_pseudogenes]
+        if survivors:
+            group_reps.add(max(survivors, key=_rec_extent).node)
+
+    # Grep "REP-CHANGE" for affected taxa to reprocess (anchor guarantees
+    # new == legacy except where a longer exon won).
+    if _log_enabled:
+        new_names = {n for u in base_units if u for n in _unit_names(u)}
+        old_names = {n for u in legacy_base if u for n in _unit_names(u)}
+        if new_names != old_names:
+            def _units_len(units):
+                cols = set()
+                for u in units:
+                    if u:
+                        for r in u:
+                            cols.update(r.seq_data_coords)
+                return len(cols)
+            old_len = _units_len(legacy_base)
+            new_len = _units_len(base_units)
+            _dbg(
+                "REP-CHANGE gene=%s cluster=%s old=%s (len=%d) "
+                "new=%s (len=%d) delta=%+d",
+                gene, cluster_index,
+                ";".join(sorted(old_names)) or "(none)", old_len,
+                ";".join(sorted(new_names)) or "(none)", new_len,
+                new_len - old_len,
+            )
+
     base_unit_names = []
     for u in base_units:
         if u is not None:
@@ -1471,7 +1556,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             nodes=all_node_names,
             pseudo_tag="",
             label="",
-        )]
+        )], group_reps
 
     # Base row (suffix=None) is the anchor others diff against, not an
     # alternative; label it BASE rather than letting it inherit a slot
@@ -1482,7 +1567,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                 row.label = "BASE"
                 break
 
-    return rows
+    return rows, group_reps
 
 
 def _compute_ambiguity(members_meta, cluster_data_cols):
@@ -1574,17 +1659,23 @@ def finalize_cluster(
                 _dbg("    group %d: %s", gi,
                      "; ".join(_bare(r.node) for r in grp))
 
-        # Cassette groups carry full ``NODE_...`` names so consumers can
-        # match against ``ClusterResult.node_set`` directly.  Bare names
-        # are used only in IsoformRow CSV serialization.
-        cassette_group_names = [
-            [r.node for r in grp] for grp in cassette_groups
-        ]
-        isoform_rows = _build_isoform_rows(
+        isoform_rows, group_reps = _build_isoform_rows(
             gene, cluster_index, members_meta, cassette_groups,
             cluster_coverage, ambiguous_positions, ambiguous_fraction,
             cassette_pseudogenes=cassette_pseudogenes,
         )
+        # Cassette groups carry full ``NODE_...`` names so consumers can
+        # match against ``ClusterResult.node_set`` directly.  Bare names
+        # are used only in IsoformRow CSV serialization. Lead each group
+        # with its chosen rep so the genome_resolve trim window matches the
+        # CSV representative.
+        cassette_group_names = []
+        for grp in cassette_groups:
+            names = [r.node for r in grp]
+            lead = next((n for n in names if n in group_reps), None)
+            if lead is not None and names and names[0] != lead:
+                names = [lead] + [n for n in names if n != lead]
+            cassette_group_names.append(names)
 
         cluster_results.append(ClusterResult(
             members=members_meta,
