@@ -11,7 +11,7 @@ import re
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import printv
-from .utils.common import is_genome_by_flag, latest_iteration_with_data
+from .utils.common import is_genome_by_flag, latest_iteration_with_data, run_root
 
 _GENE_NAME_RE = re.compile(r"^iteration\d+_(.+?)_group\d+$")
 
@@ -60,21 +60,21 @@ def _rewrite_candidate_header(header):
 def _resolve_taxa_root(taxa, orthoset, requested_iteration, verbose):
     """Return the per-run output root for this taxa, or None to skip.
 
-    Reads keep the legacy flat layout (``<taxa>/...``).  Genomes nest each
-    run inside ``<taxa>/<orthoset>/iteration<N>/``; ``requested_iteration``
-    pins ``N`` for genome taxa, falling back to the highest iteration found
-    in the folder when it is ``None``.
+    Reads live flat under ``<taxa>/<orthoset>/`` (same root merge writes
+    to via run_root); genomes nest each run in
+    ``<taxa>/<orthoset>/iteration<N>/`` (``requested_iteration`` pins
+    ``N``, else the highest iteration with data).
     """
-    if not is_genome_by_flag(str(taxa)):
-        return taxa
     if not orthoset:
         printv(
-            f"WARNING: {taxa.name} is flagged genome but no --orthoset was "
-            f"provided to resolve its iteration<N> path. Skipping.",
+            f"WARNING: {taxa.name} has no --orthoset to resolve its output "
+            f"path. Skipping.",
             verbose,
             0,
         )
         return None
+    if not is_genome_by_flag(str(taxa)):
+        return Path(run_root(str(taxa), orthoset))
     iteration_n = requested_iteration
     if iteration_n is None:
         # ``latest_iteration_with_data`` skips iteration<N>/ folders that
