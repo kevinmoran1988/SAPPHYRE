@@ -202,13 +202,10 @@ def compare_means(
             found = len(references)
 
         refs_needed = max(2, refs_in_file * ref_min_percent)
+        all_pairs: list = []
         if found < refs_needed:
             has_ref_distances = False
         else:
-            # Pairwise distance matrix.  blosum62_distance is symmetric,
-            # so the previous code computed each pair twice -- once as
-            # (i, j) and again as (j, i).  Build the matrix once for j > i
-            # and read both directions from it.
             n_refs_local = len(ref_alignments)
             dist_matrix = [[None] * n_refs_local for _ in range(n_refs_local)]
             for i in range(n_refs_local):
@@ -220,20 +217,19 @@ def compare_means(
                     d = calc_ref_distance(ref1, ref2, index_pair[0], index_pair[1])
                     dist_matrix[i][j] = d
                     dist_matrix[j][i] = d
+                    all_pairs.append(d)
 
-            ref_distances = [0] * n_refs_local
-            for i, ref1 in enumerate(ref_alignments):
-                rd = [
-                    dist_matrix[i][j]
-                    for j, ref2 in enumerate(ref_alignments)
-                    if j != i and not is_same_variant(ref1.id, ref2.id)
-                ]
-                ref_distances[i] = nanmedian(rd) if rd else nan
-                if dist_log:
+            if dist_log:
+                for i, ref1 in enumerate(ref_alignments):
+                    rd = [
+                        dist_matrix[i][j]
+                        for j, ref2 in enumerate(ref_alignments)
+                        if j != i and not is_same_variant(ref1.id, ref2.id)
+                    ]
                     rd_copy = list(rd)
                     rd_copy.insert(i, "Self")
                     dist_log.write(f"{i}, {ref1.id}, {','.join(str(d) for d in rd_copy)}\n")
-            has_ref_distances = nan_check(ref_distances)
+            has_ref_distances = bool(all_pairs) and nan_check(all_pairs)
 
         if dist_log:
             dist_log.close()
@@ -241,12 +237,12 @@ def compare_means(
         if has_ref_distances:
             gene_label = ref_alignments[0].id.split("|")[0]
             try:
-                Q1 = nanpercentile(ref_distances, 25, method="midpoint")
+                Q1 = nanpercentile(all_pairs, 25, method="midpoint")
             except (IndexError, RuntimeError):
                 Q1 = 0.0
                 print(f"Q1 error caused by references in {gene_label}")
             try:
-                Q3 = nanpercentile(ref_distances, 75, method="midpoint")
+                Q3 = nanpercentile(all_pairs, 75, method="midpoint")
             except (IndexError, RuntimeError):
                 Q3 = 0.0
                 print(f"Q3 error caused by references in {gene_label}")
@@ -792,10 +788,6 @@ def do_folder(folder, args, is_genome, gene_source):
         ref_min_percent, is_genome, top_refs, args.rescue_passing_cluster,
         node_to_gff_data,
     )
-
-    if is_genome and args.debug:
-        from ..utils.alt_splice_cluster import enable_alt_splice_debug
-        enable_alt_splice_debug(path.join(orthoset_root, "logs"), "blosum")
 
     file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)
     if args.processes > 1:
