@@ -665,7 +665,9 @@ class GeneState:
                 r.locus.strand,
             )
             for r in self.recoveries
-            if r.kind == "FLANK" and not self._is_cassette_alt(r)
+            if r.kind == "FLANK"
+            and r.mxe_anchor is None
+            and not self._is_cassette_alt(r)
         ]
 
     def mxe_replacements(self) -> List[Tuple[str, str, str]]:

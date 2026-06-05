@@ -41,6 +41,7 @@ from .core import (
     GeneState,
     IsoApply,
     IsoState,
+    MxeAnchor,
     Recovery,
     SlotKind,
     _DROP_LINE,
@@ -242,12 +243,129 @@ def _apply_insertions(node_tokens, insertions):
     return node_tokens
 
 
+_PARALOG_FLANK_COVERAGE = 0.85
+
+
+def _route_paralog_flanks(
+    gene_states: Dict[str, GeneState],
+    clusters_by_gene: Dict[str, Dict[str, List[str]]],
+    out_aa_path: str,
+) -> Tuple[Dict[str, List[Recovery]], List[str]]:
+    standalone_by_gene: Dict[str, List[Recovery]] = {}
+    audit: List[str] = []
+
+    for gene_file, gs in gene_states.items():
+        flanks = [r for r in gs.recoveries if r.kind == "FLANK"]
+        if not flanks:
+            continue
+        gene_clusters = (
+            clusters_by_gene.get(gene_file)
+            or clusters_by_gene.get(gene_file + ".gz")
+        )
+        if not gene_clusters:
+            continue
+
+        aa_path = path.join(out_aa_path, gene_file)
+        if not path.exists(aa_path):
+            gz = aa_path + ".gz"
+            if path.exists(gz):
+                aa_path = gz
+        if not path.exists(aa_path):
+            continue
+        try:
+            node_data, _ref_coords, _mrl = _build_gene_metrics_ctx(aa_path)
+        except (OSError, ValueError):
+            continue
+
+        to_standalone: List[Recovery] = []
+        to_mxe: List[Tuple[Recovery, str]] = []
+        for fr in flanks:
+            ck = fr.cluster_key
+            if not ck:
+                continue
+            tokens = gene_clusters.get(ck)
+            if not tokens:
+                continue
+            natives = [t for t in tokens if not _is_recovered_token(t)]
+            if not natives:
+                continue
+            flank_cols, _seq = node_data.get(fr.current_tag, (set(), ""))
+            if not flank_cols:
+                continue
+
+            shadowed: List[Tuple[str, float]] = []
+            for tok in natives:
+                cols, _ = node_data.get(tok, (set(), ""))
+                if not cols:
+                    continue
+                cov = len(flank_cols & cols) / len(cols)
+                if cov >= _PARALOG_FLANK_COVERAGE:
+                    shadowed.append((tok, cov))
+
+            if not shadowed:
+                continue
+
+            if len(shadowed) == 1 and len(natives) >= 2:
+                slot_tok, cov = shadowed[0]
+                to_mxe.append((fr, slot_tok))
+                audit.append(
+                    f"MXE_CONVERT_FLANK {fr.current_tag} "
+                    f"gene={gene_file} cluster={ck} slot={slot_tok} "
+                    f"coverage={cov:.3f}"
+                )
+            else:
+                covs = ",".join(f"{t}={c:.2f}" for t, c in shadowed)
+                to_standalone.append(fr)
+                audit.append(
+                    f"STANDALONE_PARALOG_FLANK {fr.current_tag} "
+                    f"gene={gene_file} cluster={ck} "
+                    f"shadowed={len(shadowed)}/{len(natives)} ({covs})"
+                )
+
+        if not to_standalone and not to_mxe:
+            continue
+
+        partner_tmps: Set[str] = set()
+        for fr in to_standalone:
+            if fr.cassette is not None and fr.cassette.partner_tag:
+                partner_tmps.add(fr.cassette.partner_tag)
+        for fr, _slot in to_mxe:
+            if fr.cassette is not None and fr.cassette.partner_tag:
+                partner_tmps.add(fr.cassette.partner_tag)
+
+        for fr, slot_tok in to_mxe:
+            fr.mxe_anchor = MxeAnchor(
+                slot_node=slot_tok,
+                base_cluster_key=fr.cluster_key,
+                left_flank="",
+                right_flank="",
+            )
+            fr.cassette = None
+
+        if to_standalone:
+            standalone_tmps = {fr.tag for fr in to_standalone}
+            gs.recoveries = [
+                r for r in gs.recoveries if r.tag not in standalone_tmps
+            ]
+            standalone_by_gene[gene_file] = list(to_standalone)
+
+        if partner_tmps:
+            for r in gs.recoveries:
+                if r.tag in partner_tmps:
+                    r.cassette = None
+
+        gs.finalize_cassettes()
+
+    return standalone_by_gene, audit
+
+
 def write_clusters_csv(
     cluster_csv_path: str,
     csv_out: str,
     gene_states: Dict[str, GeneState],
     supersession_map: Dict[str, Dict[str, str]],
     out_aa_path: str,
+    standalone_flanks: Optional[Dict[str, List[Recovery]]] = None,
 ) -> Set[Tuple[str, str]]:
     """Write the exonfinder cluster CSV. Returns the set of (gene_file,
     cluster_key) pairs that emitted cassette-alt isoform rows; used by the
@@ -289,6 +407,7 @@ def write_clusters_csv(
         fp_.write(",".join(out_fields) + "\n")
 
     mxe_iso_counters: Dict[Tuple[str, str], int] = {}
+    max_base_idx_per_gene: Dict[str, int] = {}
     for line in csv_lines[1:]:
         stripped = line.rstrip("\n")
         if not stripped:
@@ -306,11 +425,45 @@ def write_clusters_csv(
         key = (gf, bk)
         if key not in mxe_iso_counters or suffix > mxe_iso_counters[key]:
             mxe_iso_counters[key] = suffix
+        try:
+            base_int = int(bk)
+        except ValueError:
+            base_int = -1
+        if base_int >= 0 and base_int > max_base_idx_per_gene.get(gf, -1):
+            max_base_idx_per_gene[gf] = base_int
+
+    next_standalone_idx: Dict[str, int] = {
+        gf: max_base_idx_per_gene.get(gf, -1) + 1
+        for gf in (standalone_flanks or {})
+    }
+    pending_standalone: Dict[str, List[Recovery]] = dict(standalone_flanks or {})
+
+    def _flush_standalone(gene_file_token: str, fp_) -> None:
+        flanks = pending_standalone.pop(gene_file_token, None)
+        if not flanks:
+            return
+        idx = next_standalone_idx.get(gene_file_token, 0)
+        for fr in flanks:
+            out_fields = [
+                gene_file_token,
+                str(idx),
+                "1",
+                "",
+                "",
+                "",
+                fr.current_tag,
+                "",
+                "",
+            ]
+            _emit_row(out_fields, fp_)
+            idx += 1
+        next_standalone_idx[gene_file_token] = idx
 
     with open(csv_out, "w") as fp:
         if csv_lines:
             fp.write(csv_lines[0])
 
+        last_emitted_gene: Optional[str] = None
         for line in csv_lines[1:]:
             stripped = line.rstrip("\n")
             if not stripped:
@@ -321,6 +474,9 @@ def write_clusters_csv(
                 continue
 
             gene_file = fields[0].removesuffix(".gz")
+            if last_emitted_gene is not None and last_emitted_gene != gene_file:
+                _flush_standalone(last_emitted_gene, fp)
+            last_emitted_gene = gene_file
             c_key = fields[1]
 
             gs = gene_states.get(gene_file) or gene_states.get(gene_file + ".gz")
@@ -352,7 +508,19 @@ def write_clusters_csv(
             gene_kicks = gs.kicked_nodes if gs is not None else set()
             gene_subs = supersession_map.get(gene_file, {})
 
-            if not insertions and not m_ins and not has_cassette:
+            _input_token_set = (
+                {t.strip() for t in fields[6].split("; ") if t.strip()}
+                if gs is not None and "_" not in c_key else set()
+            )
+            has_mxe_for_cluster = bool(_input_token_set) and any(
+                slot_node in _input_token_set
+                for _t, slot_node, _c in (
+                    gs.mxe_replacements() if gs is not None else []
+                )
+            )
+
+            if (not insertions and not m_ins and not has_cassette
+                    and not has_mxe_for_cluster):
                 if gene_kicks or gene_subs:
                     node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
                     new_tokens = [gene_subs.get(t, t) for t in node_tokens if t not in gene_kicks]
@@ -460,6 +628,11 @@ def write_clusters_csv(
             if "_" not in c_key:
                 for repl_tag, slot_node, _repl_cluster in gs.mxe_replacements():
                     _emit_iso(repl_tag, slot_node, "MXE")
+
+        if last_emitted_gene is not None:
+            _flush_standalone(last_emitted_gene, fp)
+        for orphan_gene in list(pending_standalone.keys()):
+            _flush_standalone(orphan_gene, fp)
 
     return cassette_emitted_clusters
 
@@ -605,6 +778,7 @@ def write_cassette_audit_log(
     iso_gap_log: List[str],
     superseded_audit_lines: List[str],
     cassette_emitted_clusters: Set[Tuple[str, str]],
+    paralog_flank_audit_lines: Optional[List[str]] = None,
 ) -> None:
     cassette_recs_all: List[Tuple[str, Recovery]] = [
         (gk, r) for gk, _gs in gene_states.items()
@@ -614,7 +788,8 @@ def write_cassette_audit_log(
     group_summary_entries = [r for r in all_rejections if r.startswith("GROUP_SUMMARY")]
 
     if not (cassette_recs_all or cassette_entries or group_summary_entries
-            or iso_gap_log or superseded_audit_lines):
+            or iso_gap_log or superseded_audit_lines
+            or paralog_flank_audit_lines):
         return
 
     def _audit_region(r: Recovery) -> str:
@@ -709,6 +884,10 @@ def write_cassette_audit_log(
         if superseded_audit_lines:
             f.write(f"=== NATIVE SUPERSESSIONS ({len(superseded_audit_lines)}) ===\n\n")
             f.write("\n".join(superseded_audit_lines))
+            f.write("\n\n")
+        if paralog_flank_audit_lines:
+            f.write(f"=== PARALOG FLANKS ({len(paralog_flank_audit_lines)}) ===\n\n")
+            f.write("\n".join(paralog_flank_audit_lines))
             f.write("\n\n")
         if iso_gap_log:
             f.write(
@@ -1231,20 +1410,27 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     for _gs in gene_states.values():
         _gs.finalize_cassettes()
 
+    standalone_flanks, paralog_audit_lines = _route_paralog_flanks(
+        gene_states, clusters_by_gene, out_aa_path,
+    )
+
     t_csv_start = perf_counter()
     iso_gap_log = propagate_iso_gaps(cluster_csv_path, gene_states)
 
     csv_out = path.join(output_folder, "exonfinder_clusters.csv")
     cassette_emitted_clusters = write_clusters_csv(
         cluster_csv_path, csv_out, gene_states, supersession_map, out_aa_path,
+        standalone_flanks=standalone_flanks,
     )
     t_csv_end = perf_counter()
     print(f"  CSV update: {t_csv_end - t_csv_start:.2f}s")
+
 
     if _debug_level:
         write_cassette_audit_log(
             log_dir, gene_states, all_rejections, iso_gap_log,
             superseded_audit_lines, cassette_emitted_clusters,
+            paralog_flank_audit_lines=paralog_audit_lines,
         )
 
     t_gff_start = perf_counter()
