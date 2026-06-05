@@ -793,6 +793,10 @@ def do_folder(folder, args, is_genome, gene_source):
         node_to_gff_data,
     )
 
+    if is_genome and args.debug:
+        from ..utils.alt_splice_cluster import enable_alt_splice_debug
+        enable_alt_splice_debug(path.join(orthoset_root, "logs"), "blosum")
+
     file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)
     if args.processes > 1:
         manager = Manager()

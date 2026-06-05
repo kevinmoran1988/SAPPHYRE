@@ -660,7 +660,7 @@ def main(args, sub_dir):
             pass
         try:
             from ..utils.alt_splice_cluster import enable_alt_splice_debug
-            enable_alt_splice_debug(log_dir)
+            enable_alt_splice_debug(log_dir, "resolve")
         except ImportError:
             pass
 

@@ -43,6 +43,7 @@ from .directional_cluster import (
 
 _alt_splice_debug = False
 _alt_splice_log_dir = None
+_alt_splice_stage = ""
 
 # Per-cluster info computed once and reused by donor/candidate logic.
 # ``strand_coords`` maps strand -> union of member data columns on that
@@ -97,22 +98,23 @@ def _median_col(coords):
     return s[len(s) // 2]
 
 
-def enable_alt_splice_debug(log_dir=None):
+def enable_alt_splice_debug(log_dir=None, stage=""):
     """Enable alt-splice debug logging. Called when args.debug is set."""
-    global _alt_splice_debug, _alt_splice_log_dir
+    global _alt_splice_debug, _alt_splice_log_dir, _alt_splice_stage
     _alt_splice_debug = True
     _alt_splice_log_dir = log_dir
+    _alt_splice_stage = stage
 
 
 def _open_log(gene):
     if not _alt_splice_debug:
         return None
     if _alt_splice_log_dir:
-        os.makedirs(_alt_splice_log_dir, exist_ok=True)
-        # Per the project convention, debug logs are overwritten each
-        # invocation, never appended.
-        return open(os.path.join(_alt_splice_log_dir,
-                                 f"alt_splice_{gene}.log"), "w")
+        log_subdir = os.path.join(_alt_splice_log_dir, "alt_splice")
+        os.makedirs(log_subdir, exist_ok=True)
+        stem = gene.split(".")[0]
+        prefix = f"{_alt_splice_stage}_" if _alt_splice_stage else ""
+        return open(os.path.join(log_subdir, f"{prefix}{stem}.log"), "w")
     return None
 
 
