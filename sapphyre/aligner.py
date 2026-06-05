@@ -614,23 +614,20 @@ class Aligner:
         ref_paths = []
         ref_dir = path.dirname(self.reference_input)
         suffix = path.basename(self.reference_input).replace("{}", "")
-        if path.exists(reference_gene_path):
-            ref_paths = [reference_gene_path]
-            base_variants = {reference_gene_path, reference_gene_path + ".gz",
-                             reference_gene_path.removesuffix(".gz")}
-            for pattern in [f"*{gene}_*{suffix}", f"*{gene}_*{suffix}.gz"]:
-                for p in sorted(glob.glob(path.join(ref_dir, pattern))):
-                    if p not in base_variants:
-                        ref_paths.append(p)
-        else:
-            for pattern in [f"*{gene}*{suffix}", f"*{gene}*{suffix}.gz"]:
-                ref_paths.extend(sorted(glob.glob(path.join(ref_dir, pattern))))
-            if not ref_paths:
-                printv(
-                    f"WARNING: No reference files found for {gene}",
-                    self.verbose,
-                    0,
-                )
+        if not path.exists(reference_gene_path):
+            raise FileNotFoundError(
+                f"No primary reference file for gene {gene!r} at "
+                f"{reference_gene_path}"
+            )
+        ref_paths = [reference_gene_path]
+        base_variants = {reference_gene_path, reference_gene_path + ".gz",
+                         reference_gene_path.removesuffix(".gz")}
+        group_re = re.compile(
+            rf"^iteration\d+_{re.escape(gene)}_group\d+{re.escape(suffix)}(?:\.gz)?$"
+        )
+        for p in sorted(glob.glob(path.join(ref_dir, f"*{gene}*{suffix}*"))):
+            if p not in base_variants and group_re.match(path.basename(p)):
+                ref_paths.append(p)
         subgroups_merged = len(ref_paths) > 1
         force_realign = self.realign or subgroups_merged
 
@@ -690,7 +687,7 @@ class Aligner:
             self.taxa or None,
         )
 
-        return self.output_sequences(
+        result = self.output_sequences(
             self.aa_result_path,
             self.nt_path,
             self.nt_result_path,
@@ -701,6 +698,7 @@ class Aligner:
             target_dict,
             candidate_input_order,
         )
+        return result
 
 
 # ---------------------------------------------------------------------------
