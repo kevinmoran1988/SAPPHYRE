@@ -26,8 +26,7 @@ file has been replaced by typed-record operations.
 from __future__ import annotations
 
 import os
-from collections import namedtuple
-from dataclasses import replace
+from collections import defaultdict, namedtuple
 
 from .directional_cluster import (
     ClusterRec,
@@ -897,22 +896,63 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
 # Isoform-row post-processing (replaces former CSV string surgery)
 # ---------------------------------------------------------------------------
 
-def _reparent_kept_isoforms(p1_isoforms, merged_to_donor):
-    """Drop base rows of consumed clusters; re-parent their child isoforms."""
+def _reparent_kept_isoforms(p1_isoforms, merged_to_donor, merged_scaffolds,
+                            alt_nodesets, node_to_rec, ref_coords,
+                            median_ref_length, donor_iso_count, gene):
+    """Re-parent a consumed cluster's isoforms onto the donor.
+
+    Each isoform (base + cassette children) is recombined with the donor's
+    scaffolds (the constitutive head) under a fresh suffix, so cassette
+    alternatives survive as full isoforms (e.g. 91429_1+91426&&91427 keeps
+    91433_1/91433). The single variant whose node-set matches a PASS2 alt
+    for that donor is the backbone PASS2 already emitted -- skip it so it
+    isn't duplicated. Non-consumed isoforms pass through unchanged."""
     if not merged_to_donor:
         return list(p1_isoforms)
+
+    def _resolve(name):
+        r = node_to_rec.get(name)
+        if r is not None:
+            return r
+        if name.startswith("NODE_"):
+            return node_to_rec.get(name.removeprefix("NODE_"))
+        return node_to_rec.get(f"NODE_{name}")
+
     kept = []
     for iso in p1_isoforms:
-        if iso.cluster_index in merged_to_donor:
-            if iso.isoform_suffix is None:
-                # Base row of a consumed cluster - dropped entirely
-                # because the alt-splice merge supersedes it.
-                continue
-            kept.append(replace(
-                iso, cluster_index=merged_to_donor[iso.cluster_index],
-            ))
-        else:
+        if iso.cluster_index not in merged_to_donor:
             kept.append(iso)
+            continue
+        old_base = iso.cluster_index
+        new_base = merged_to_donor[old_base]
+        new_scaff = merged_scaffolds.get(old_base, set())
+        bare_nodes = {_bare(n) for n in iso.nodes} | {_bare(n) for n in new_scaff}
+        # The backbone variant PASS2 already emitted for this donor.
+        if frozenset(bare_nodes) in alt_nodesets.get(new_base, ()):
+            continue
+        all_coords = set()
+        for nd in list(iso.nodes) + list(new_scaff):
+            r = _resolve(nd)
+            if r is not None:
+                all_coords.update(r.seq_data_coords)
+        combined_cov = (len(all_coords & ref_coords) / median_ref_length
+                        if median_ref_length else iso.coverage)
+        n_iso = donor_iso_count.get(new_base, 0) + 1
+        donor_iso_count[new_base] = n_iso
+        _log("    CASSETTE-RECOVER %s donor=%s nodes=%s",
+             gene, new_base, ";".join(sorted(bare_nodes)))
+        kept.append(IsoformRow(
+            gene=gene,
+            cluster_index=new_base,
+            isoform_suffix=n_iso,
+            count=len(bare_nodes),
+            coverage=combined_cov,
+            ambiguous_positions=0,
+            ambiguous_fraction=0.0,
+            nodes=sorted(bare_nodes),
+            pseudo_tag="",
+            label=iso.label or "N-terminal",
+        ))
     return kept
 
 
@@ -1093,11 +1133,25 @@ def cluster_ids(
     p1_isoforms = []
     for cr in p1_results:
         p1_isoforms.extend(cr.isoform_rows)
-    kept_isoforms = _reparent_kept_isoforms(p1_isoforms, merged_to_donor)
+
+    # Seed suffix counts from rows that keep their cluster (non-merged P1)
+    # plus the PASS2 alts, so re-parented cassette variants get collision-
+    # free suffixes. Index the alts' node-sets per donor so the re-parent
+    # can skip the backbone variant PASS2 already emitted.
+    donor_iso_count = _seed_iso_counts(
+        [iso for iso in p1_isoforms if iso.cluster_index not in merged_to_donor]
+        + alt_isoforms)
+    alt_nodesets = defaultdict(set)
+    for alt in alt_isoforms:
+        alt_nodesets[alt.cluster_index].add(
+            frozenset(_bare(n) for n in alt.nodes))
+
+    kept_isoforms = _reparent_kept_isoforms(
+        p1_isoforms, merged_to_donor, merged_scaffolds, alt_nodesets,
+        node_to_rec, ref_coords_set, median_ref_length, donor_iso_count, gene)
 
     # If alt-splice donor itself was consumed, the alt rows need
     # re-parenting and recombining with the new donor's scaffolds.
-    donor_iso_count = _seed_iso_counts(kept_isoforms + alt_isoforms)
     final_alt_isoforms = _reparent_alt_isoforms(
         alt_isoforms, merged_to_donor, merged_scaffolds,
         node_to_rec, ref_coords_set, median_ref_length,
