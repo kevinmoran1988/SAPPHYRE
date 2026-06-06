@@ -60,25 +60,6 @@ def init_pool_worker(gff_nodes, tmpdir, clusters=None):
     pool_clusters = clusters if clusters is not None else {}
 
 
-def genomic_sort_key(record, gff_nodes):
-    """Kept for callers that still import it."""
-    header = record[0]
-    fields = header.split("|")
-    node_field = fields[3] if len(fields) > 3 else ""
-    gff_entry = gff_nodes.get(node_field)
-    if gff_entry:
-        parent, start, end, _ = gff_entry
-    else:
-        parent = ""
-        start = end = 0
-    primary = node_field.split("&&")[0].split("_")[0]
-    try:
-        node_int = int(primary)
-    except (ValueError, TypeError):
-        node_int = 0
-    return (parent, start, end, node_int, node_field)
-
-
 # ---------------------------------------------------------------------------
 # Input flatteners: raw payload entries -> dicts Rust extracts via FromPyObject
 # ---------------------------------------------------------------------------
@@ -393,7 +374,6 @@ def post_process_gene(job: GeneJob) -> GeneResult:
 
 __all__ = [
     "init_pool_worker",
-    "genomic_sort_key",
     "post_process_gene",
     "pool_gff_nodes",
     "pool_tmpdir",

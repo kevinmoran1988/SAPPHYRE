@@ -2,17 +2,15 @@
 
 Five-module layout:
 
-  * :mod:`.core` -- foundational layer: data classes, BLOSUM62 matrix,
-    thresholds, recovery-tag prefixes, GFF rewriting, gap/column primitives,
-    PSSM scoring, ``Recovery`` factories, and the ``GeneState`` aggregator.
-    No internal dependencies; everything else builds on it.
-  * :mod:`.recovery` -- per-cluster algorithms: cluster CSV parsing &
-    metrics, MXE sibling enumeration, slot occupancy, pairwise pair
-    classification, greedy per-group dedup, and the final per-cluster
-    overlap + cassette split.
-  * :mod:`.post_process` -- the per-gene worker (``post_process_gene``)
-    plus the worker pool globals and the sub-stage helpers
-    (cross-cluster genomic dedup, MXE late-kick, native supersession).
+  * :mod:`.core` -- foundational layer: data classes, slot thresholds,
+    recovery-tag prefixes, GFF rewriting, gap/column primitives, and the
+    ``GeneState`` aggregator. No internal dependencies; everything else
+    builds on it.
+  * :mod:`.recovery` -- cluster utilities: cluster CSV parsing & metrics,
+    ambiguity recompute, and slot occupancy.
+  * :mod:`.post_process` -- the per-gene worker shim (``post_process_gene``)
+    that dispatches to the Rust ``exonfinder_process_gene`` and re-wraps its
+    results, plus the worker-pool globals.
   * :mod:`.pipeline` -- the ``do_folder`` orchestrator and the
     per-folder output writers (cluster CSV, exonfinder GFF, cassette
     audit log).
@@ -31,8 +29,6 @@ from .core import (
     IsoState,
     Locus,
     MxeAnchor,
-    PairKind,
-    PairRelation,
     Recovery,
     ScoreInfo,
     SlotKind,
@@ -52,8 +48,6 @@ __all__ = [
     "IsoState",
     "Locus",
     "MxeAnchor",
-    "PairKind",
-    "PairRelation",
     "Recovery",
     "ScoreInfo",
     "SlotKind",
