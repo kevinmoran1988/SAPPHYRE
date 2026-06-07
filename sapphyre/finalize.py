@@ -1019,22 +1019,22 @@ def scrape_taxa(taxas):
     """
     result = {}
     for taxa in taxas:
+        if taxa in result:
+            continue
+        
         try:
             req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/genome/{taxa}")
             soup = BeautifulSoup(req.content, "html.parser")
             title = soup.title.text
 
-            if "genome" not in title:
+            if "genome" in title:
+                result[taxa] = title.split(" genome")[0]
                 continue
-
-            result[taxa] = title.split(" genome")[0]
         except Exception:
             print(f"Warning: failed to scrape genome page for {taxa}")
             traceback.print_exc()
-            continue
+            print("Continuing instead of excepting")
 
-        if taxa in result:
-            continue
 
         try:
             req = requests.get(f"https://www.ncbi.nlm.nih.gov/sra/{taxa}[accn]")
