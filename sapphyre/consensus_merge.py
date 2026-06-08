@@ -767,10 +767,32 @@ def do_folder(input_folder, args):
     csv_log_output = path.join(orthoset_root, "merge", f"{args.orthoset}_cluster_iter{iter_num}.csv")
     all_clustered_nodes = set()
     if this_cluster_csv:
+        group_exon_counts = defaultdict(set)
+        group_sizes = defaultdict(int)
+        for line in this_cluster_csv:
+            as_fields = line.split(",")
+            try:
+                cov = float(as_fields[3])
+            except (ValueError, TypeError, IndexError):
+                cov = 0.0
+            if cov < args.cluster_min_coverage:
+                continue
+            gene = as_fields[0].split(".")[0]
+            base = as_fields[1].split("_", 1)[0]
+            exon_count = len([n for n in as_fields[6].split("; ") if n.strip()])
+            key = (gene, base)
+            group_exon_counts[key].add(exon_count)
+            group_sizes[key] += 1
+        asymmetric_groups = {
+            key
+            for key, counts in group_exon_counts.items()
+            if group_sizes[key] > 1 and len(counts) > 1
+        }
+
         with open(csv_log_output, "w") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,disablement_flags,isoform_type\n"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,disablement_flags,isoform_type,Asymmetric\n"
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
@@ -790,6 +812,11 @@ def do_folder(input_folder, args):
                 pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
                 base_line = ",".join(as_fields[:7])
                 disable_flags = cluster_disablement_flags.get(cluster_name, "")
+                asymmetric = (
+                    "True"
+                    if (gene, cluster_index.split("_", 1)[0]) in asymmetric_groups
+                    else ""
+                )
 
                 all_clustered_nodes.update(nodes)
 
@@ -801,7 +828,7 @@ def do_folder(input_folder, args):
                         this_parent = this_parent or gff_parent
                         lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                         highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
-                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type}\n")
+                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric}\n")
                     continue
 
                 lowest_start = highest_end = None
@@ -820,7 +847,7 @@ def do_folder(input_folder, args):
                     lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                     highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
 
-                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type}\n")
+                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric}\n")
 
     # Emit unclustered nodes as pseudogenic_exon fragments
     if gff_data and resolve_clusters:
