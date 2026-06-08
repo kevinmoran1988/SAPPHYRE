@@ -1591,7 +1591,7 @@ def subcmd_finalize(subparsers):
         "-sg",
         "--strip_gaps",
         action="store_true",
-        help="Remove alignment columns that are 100%% gaps across all sequences.",
+        help="Remove every gap character from each sequence, collapsing residues to the left.",
     )
     par.set_defaults(func=finalize, formathelp=par.format_help, needs_orthoset=False)
 

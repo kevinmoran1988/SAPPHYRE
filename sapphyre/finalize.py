@@ -661,38 +661,28 @@ def kick_gene(present_taxa, minimum_percentage, global_total_taxon):
 
 
 def strip_gap_columns(aa_content, nt_content):
-    """Remove alignment columns that are 100% gaps across all sequences.
+    """Remove every gap character from each sequence, collapsing left.
 
-    Operates on AA columns; corresponding NT codons (3 columns each) are
-    removed in lockstep.
+    Each sequence is processed independently: all gap characters are dropped
+    and the remaining residues are pulled to the left. Corresponding NT codons
+    (3 columns each) are removed in lockstep with the AA gaps they back.
     """
     if not aa_content:
         return aa_content, nt_content
 
-    aln_len = len(aa_content[0][1])
-    # Find columns where at least one sequence has a non-gap character
-    keep = [False] * aln_len
-    for _header, seq in aa_content:
-        for i, ch in enumerate(seq):
-            if ch != "-":
-                keep[i] = True
-
-    if all(keep):
-        return aa_content, nt_content
-
-    keep_indices = [i for i, k in enumerate(keep) if k]
+    nt_by_header = dict(nt_content)
 
     aa_out = []
+    nt_out = []
     for header, seq in aa_content:
+        keep_indices = [i for i, ch in enumerate(seq) if ch != "-"]
         aa_out.append((header, "".join(seq[i] for i in keep_indices)))
 
-    nt_out = []
-    for header, seq in nt_content:
-        parts = []
-        for i in keep_indices:
-            k = i * 3
-            parts.append(seq[k:k + 3])
-        nt_out.append((header, "".join(parts)))
+        nt_seq = nt_by_header.get(header)
+        if nt_seq is not None:
+            nt_out.append(
+                (header, "".join(nt_seq[i * 3:i * 3 + 3] for i in keep_indices))
+            )
 
     return aa_out, nt_out
 
@@ -1019,22 +1009,22 @@ def scrape_taxa(taxas):
     """
     result = {}
     for taxa in taxas:
-        if taxa in result:
-            continue
-        
         try:
             req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/genome/{taxa}")
             soup = BeautifulSoup(req.content, "html.parser")
             title = soup.title.text
 
-            if "genome" in title:
-                result[taxa] = title.split(" genome")[0]
+            if "genome" not in title:
                 continue
+
+            result[taxa] = title.split(" genome")[0]
         except Exception:
             print(f"Warning: failed to scrape genome page for {taxa}")
             traceback.print_exc()
-            print("Continuing instead of excepting")
+            continue
 
+        if taxa in result:
+            continue
 
         try:
             req = requests.get(f"https://www.ncbi.nlm.nih.gov/sra/{taxa}[accn]")
