@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import traceback
 from collections import defaultdict
 from math import ceil
@@ -182,6 +183,7 @@ def main(args):
     all_aa_paths = []
     all_nt_paths = []
     cluster_csv_entries = []  # (taxa_name, csv_path) for genome-mode taxa
+    gff_entries = []  # (taxa_name, gff_path) for taxa that produced a coords GFF
 
     # Single iteration shared across all INPUTs.  None means "auto-pick the
     # highest iteration found inside each genome's folder".
@@ -225,6 +227,10 @@ def main(args):
                 csv_path = Path(taxa_root, "merge", f"{orthoset}_cluster_iter{iter_num}.csv")
                 if csv_path.exists():
                     cluster_csv_entries.append((taxa.name, csv_path))
+                # Grab the per-taxa coords GFF from the same merge folder.
+                # Short-read taxa don't emit one, so only take it if present.
+                for gff_path in sorted(Path(taxa_root, "merge").glob("*.gff")):
+                    gff_entries.append((taxa.name, gff_path))
             if not aa_path.exists() or not nt_path.exists():
                 printv(
                     f"WARNING: Either {aa_path} or {nt_path} doesn't exist. Skipping.",
@@ -325,6 +331,20 @@ def main(args):
         else:
             with Pool(args.processes) as pool:
                 pool.starmap(write_gene, nt_arguments)
+
+    # Copy each per-taxa coords GFF into <output>/gff/. Named after the taxon
+    # so copies from different taxa (same orthoset/iteration filename) don't collide.
+    if gff_entries:
+        gff_out_path = Path(args.output_directory, "gff")
+        gff_out_path.mkdir(parents=True, exist_ok=True)
+        for taxa_name, gff_path in gff_entries:
+            taxa_stem = taxa_name[:-3] if taxa_name.endswith(".fa") else taxa_name
+            shutil.copy2(gff_path, gff_out_path / f"{taxa_stem}.gff")
+        printv(
+            f"Copied {len(gff_entries)} GFF file(s) to: {gff_out_path}",
+            args.verbose,
+            0,
+        )
 
     # Combined cluster CSV (genome mode only). One header at top, taxa column prepended.
     if cluster_csv_entries:
