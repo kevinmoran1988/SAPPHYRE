@@ -712,7 +712,14 @@ def main(args, is_genome, is_second_run):
 
     orthoset_input = args.orthoset_input
     chosen_orthoset = args.orthoset
-    orthoset_path = get_orthoset(orthoset_input, chosen_orthoset, input_folder)
+    # Orthoset is only required for the first run. The reconcile second run
+    # aligns the flat combined output and resolves references from its own
+    # top/ folder, so only resolve the orthoset path when one was provided.
+    orthoset_path = (
+        get_orthoset(orthoset_input, chosen_orthoset, input_folder)
+        if chosen_orthoset
+        else None
+    )
     # Reconcile (is_second_run=True) hands us a flat combined output as
     # input_folder -- aa/, nt/, align/ all live directly under it without
     # the per-orthoset / iteration<N> nesting that run_root would impose.
@@ -738,7 +745,7 @@ def main(args, is_genome, is_second_run):
     top_path = path.join(orthoset_root, "top")
     if path.exists(top_path):
         reference_input = path.join(top_path, "{}.aln.fa")
-    else:
+    elif orthoset_path is not None:
         for source, template in orthoset_ref_sources:
             ref_path = path.join(orthoset_path, source)
             if path.exists(ref_path):

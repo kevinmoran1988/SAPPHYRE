@@ -2191,6 +2191,12 @@ def subcmd_cross_contam(subparser):
         help="Path to whitelist file. All taxaid in this file will be excluded from kick logic and forced to pass",
     )
     parser.add_argument(
+        "-ovw",
+        "--overwrite",
+        action="store_true",
+        help="Force-regenerate the per-gene BLAST databases/results instead of reusing the cached ones.",
+    )
+    parser.add_argument(
         "-smr", "--skip_merge_rerun", action="store_true", help="Skip rerunning merge"
     )
     parser.add_argument(
@@ -2534,7 +2540,14 @@ def main():
             f"but the '{aligner_binary}' binary was not found in PATH. "
             f"Install {aligner_binary} or select a different --align_method (e.g. famsa)."
         )
-    if getattr(args, "needs_orthoset", False) and not args.orthoset:
+    # Orthoset is only required for the first run. Merge's second run and
+    # reconcile (which always runs as a second run) operate on the flat
+    # combined output and don't resolve paths through the orthoset.
+    if (
+        getattr(args, "needs_orthoset", False)
+        and not args.orthoset
+        and not getattr(args, "second_run", False)
+    ):
         parser.error("the following arguments are required: -os/--orthoset")
     if args.alt_splice:
         os.environ["SAPPHYRE_ALT_SPLICE_CLUSTER"] = "1"

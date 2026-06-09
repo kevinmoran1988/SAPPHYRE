@@ -852,12 +852,15 @@ def do_folder(folder: Path, args):
         orthoset_root = Path(run_root(str(folder), args.orthoset))
     tmp_dir = directory_check(str(orthoset_root))
     dupe_tmp_file = Path(tmp_dir, "DupeSeqs.tmp")
-    rocks_db_path = Path(hits_db_path(str(folder), args.orthoset))
-    if rocks_db_path.exists():
-        rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
-        ref_stats = rocksdb_db.get("getall:valid_refs").split(",")
-    else:
-        ref_stats = []
+    # The hits RocksDB only exists for a standard (first) run, and resolving
+    # its path needs an orthoset. Reconcile / second run on flat combined
+    # input has neither, so skip the lookup when no orthoset was given.
+    ref_stats = []
+    if args.orthoset:
+        rocks_db_path = Path(hits_db_path(str(folder), args.orthoset))
+        if rocks_db_path.exists():
+            rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
+            ref_stats = rocksdb_db.get("getall:valid_refs").split(",")
 
     if args.second_run:
         aa_input = Path(orthoset_root, "aa_blasted")

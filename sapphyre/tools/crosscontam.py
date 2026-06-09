@@ -1,5 +1,6 @@
 from collections import defaultdict, Counter
 import csv
+import hashlib
 from multiprocessing import Pool
 import os
 from shutil import rmtree
@@ -24,6 +25,20 @@ def _load_whitelist(whitelist_file):
         with open(whitelist_file, "r") as bf:
             whitelist = {line.strip() for line in bf if line.strip()}
     return whitelist
+
+
+def _whitelist_hash(whitelist):
+    """Stable fingerprint of the whitelist set.
+
+    Used to namespace the per-gene BLAST cache: whitelisted taxa are excluded
+    from the BLAST DB, so a changed whitelist means a different DB (and a
+    different reported-hit set under max_target_seqs). Keying the cache on this
+    hash makes a whitelist change auto-regenerate instead of reusing stale
+    results. Empty whitelist hashes to a stable value, so unfiltered runs share
+    one cache.
+    """
+    joined = ",".join(sorted(whitelist))
+    return hashlib.sha1(joined.encode()).hexdigest()[:12]
 
 
 def _load_taxonomy(names_file):
@@ -218,6 +233,7 @@ def filter_gene(
     nt_output,
     aa_output,
     compress,
+    overwrite=False,
 ):
     """Filter gene.
 
@@ -252,7 +268,13 @@ def filter_gene(
 
     with NamedTemporaryFile() as tmp_seqs:
         db_path = os.path.join(gene_db_path, "current_db")
-        blast_path = os.path.join(gene_db_path, f"{gene_file}_blast_results.txt")
+        # Namespace the cache by the whitelist fingerprint so a changed
+        # whitelist auto-regenerates instead of reusing results built from a
+        # different DB membership.
+        blast_path = os.path.join(
+            gene_db_path,
+            f"{gene_file}_blast_results.{_whitelist_hash(whitelist)}.txt",
+        )
 
         sequences = {}
         original_seq_names = {}
@@ -266,7 +288,7 @@ def filter_gene(
             sequences[str(i)] = seq
             original_seq_names[str(i)] = header
 
-        if not os.path.exists(blast_path) or os.path.getsize(blast_path) == 0:
+        if overwrite or not os.path.exists(blast_path) or os.path.getsize(blast_path) == 0:
             # Write temporary sequences
             write_fasta(tmp_seqs.name, sequences.items())
 
@@ -421,6 +443,7 @@ def main(args):
     taxonomy_data, generate_names = _load_taxonomy(args.names)
     names_file = args.names
     similarity_log_format = getattr(args, "similarity_log_format", "txt")
+    overwrite = getattr(args, "overwrite", False)
 
     # Define the input folder
     for input_folder in args.INPUT:
@@ -455,6 +478,7 @@ def main(args):
                     nt_output,
                     aa_output,
                     args.compress,
+                    overwrite,
                 )
                 for gene in genes
             ]
@@ -476,6 +500,7 @@ def main(args):
                             nt_output,
                             aa_output,
                             args.compress,
+                            overwrite,
                         )
                         for gene in genes
                     ],
@@ -537,7 +562,8 @@ def main(args):
 
 
 def filter_gene_global(
-    gene_file, input_folders, blast_db_path, full_data, whitelist, compress
+    gene_file, input_folders, blast_db_path, full_data, whitelist, compress,
+    overwrite=False,
 ):
     """Global mode worker: run one BLAST for this gene across all folders.
 
@@ -587,9 +613,15 @@ def filter_gene_global(
 
     with NamedTemporaryFile() as tmp_seqs:
         db_path = os.path.join(gene_db_path, "current_db")
-        blast_path = os.path.join(gene_db_path, f"{gene_file}_blast_results.txt")
+        # Namespace the cache by the whitelist fingerprint so a changed
+        # whitelist auto-regenerates instead of reusing results built from a
+        # different DB membership.
+        blast_path = os.path.join(
+            gene_db_path,
+            f"{gene_file}_blast_results.{_whitelist_hash(whitelist)}.txt",
+        )
 
-        if not os.path.exists(blast_path) or os.path.getsize(blast_path) == 0:
+        if overwrite or not os.path.exists(blast_path) or os.path.getsize(blast_path) == 0:
             write_fasta(tmp_seqs.name, sequences.items())
 
             makeblastdb_command = [
@@ -759,6 +791,7 @@ def global_main(args):
     taxonomy_data, generate_names = _load_taxonomy(args.names)
     names_file = args.names
     similarity_log_format = getattr(args, "similarity_log_format", "txt")
+    overwrite = getattr(args, "overwrite", False)
 
     # Prepare output dirs in all folders
     for folder in args.INPUT:
@@ -795,6 +828,7 @@ def global_main(args):
                 taxonomy_data,
                 whitelist,
                 args.compress,
+                overwrite,
             )
             for gene in sorted(all_genes)
         ]
@@ -810,6 +844,7 @@ def global_main(args):
                         taxonomy_data,
                         whitelist,
                         args.compress,
+                        overwrite,
                     )
                     for gene in sorted(all_genes)
                 ],
