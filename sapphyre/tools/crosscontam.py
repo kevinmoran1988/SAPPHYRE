@@ -1,6 +1,5 @@
 from collections import defaultdict, Counter
 import csv
-import hashlib
 from multiprocessing import Pool
 import os
 from shutil import rmtree
@@ -25,20 +24,6 @@ def _load_whitelist(whitelist_file):
         with open(whitelist_file, "r") as bf:
             whitelist = {line.strip() for line in bf if line.strip()}
     return whitelist
-
-
-def _whitelist_hash(whitelist):
-    """Stable fingerprint of the whitelist set.
-
-    Used to namespace the per-gene BLAST cache: whitelisted taxa are excluded
-    from the BLAST DB, so a changed whitelist means a different DB (and a
-    different reported-hit set under max_target_seqs). Keying the cache on this
-    hash makes a whitelist change auto-regenerate instead of reusing stale
-    results. Empty whitelist hashes to a stable value, so unfiltered runs share
-    one cache.
-    """
-    joined = ",".join(sorted(whitelist))
-    return hashlib.sha1(joined.encode()).hexdigest()[:12]
 
 
 def _load_taxonomy(names_file):
@@ -233,7 +218,6 @@ def filter_gene(
     nt_output,
     aa_output,
     compress,
-    overwrite=False,
 ):
     """Filter gene.
 
@@ -268,27 +252,21 @@ def filter_gene(
 
     with NamedTemporaryFile() as tmp_seqs:
         db_path = os.path.join(gene_db_path, "current_db")
-        # Namespace the cache by the whitelist fingerprint so a changed
-        # whitelist auto-regenerates instead of reusing results built from a
-        # different DB membership.
-        blast_path = os.path.join(
-            gene_db_path,
-            f"{gene_file}_blast_results.{_whitelist_hash(whitelist)}.txt",
-        )
+        blast_path = os.path.join(gene_db_path, f"{gene_file}_blast_results.txt")
 
         sequences = {}
         original_seq_names = {}
 
-        # Read gene file
+        # Read gene file. Whitelisted taxa are kept in the BLAST set (so the
+        # cache stays whitelist-independent); their hits are skipped at parse
+        # time instead.
         for i, (header, seq) in enumerate(parse_fasta(gene_path)):
             third_pipe = header.split("|")[2]
             tax_ids.add(third_pipe)
-            if third_pipe in whitelist:
-                continue
             sequences[str(i)] = seq
             original_seq_names[str(i)] = header
 
-        if overwrite or not os.path.exists(blast_path) or os.path.getsize(blast_path) == 0:
+        if not os.path.exists(blast_path) or os.path.getsize(blast_path) == 0:
             # Write temporary sequences
             write_fasta(tmp_seqs.name, sequences.items())
 
@@ -335,6 +313,11 @@ def filter_gene(
 
                 header_a, header_b = original_seq_names[id_a], original_seq_names[id_b]
                 taxa_a, taxa_b = header_a.split("|")[2], header_b.split("|")[2]
+
+                # Whitelisted taxa are exempt: ignore any hit they're part of
+                # so they're never kicked and never kick another sequence.
+                if taxa_a in whitelist or taxa_b in whitelist:
+                    continue
 
                 if header_a in to_kick or header_b in to_kick:
                     continue
@@ -443,7 +426,6 @@ def main(args):
     taxonomy_data, generate_names = _load_taxonomy(args.names)
     names_file = args.names
     similarity_log_format = getattr(args, "similarity_log_format", "txt")
-    overwrite = getattr(args, "overwrite", False)
 
     # Define the input folder
     for input_folder in args.INPUT:
@@ -478,7 +460,6 @@ def main(args):
                     nt_output,
                     aa_output,
                     args.compress,
-                    overwrite,
                 )
                 for gene in genes
             ]
@@ -500,7 +481,6 @@ def main(args):
                             nt_output,
                             aa_output,
                             args.compress,
-                            overwrite,
                         )
                         for gene in genes
                     ],
@@ -562,8 +542,7 @@ def main(args):
 
 
 def filter_gene_global(
-    gene_file, input_folders, blast_db_path, full_data, whitelist, compress,
-    overwrite=False,
+    gene_file, input_folders, blast_db_path, full_data, whitelist, compress
 ):
     """Global mode worker: run one BLAST for this gene across all folders.
 
@@ -599,8 +578,8 @@ def filter_gene_global(
         for header, seq in parse_fasta(gene_path):
             third_pipe = header.split("|")[2]
             tax_ids.add(third_pipe)
-            if third_pipe in whitelist:
-                continue
+            # Whitelisted taxa stay in the BLAST set (cache is whitelist-
+            # independent); their hits are skipped at parse time instead.
             sequences[str(gid)] = seq
             original_seq_names[str(gid)] = header
             gid += 1
@@ -613,15 +592,9 @@ def filter_gene_global(
 
     with NamedTemporaryFile() as tmp_seqs:
         db_path = os.path.join(gene_db_path, "current_db")
-        # Namespace the cache by the whitelist fingerprint so a changed
-        # whitelist auto-regenerates instead of reusing results built from a
-        # different DB membership.
-        blast_path = os.path.join(
-            gene_db_path,
-            f"{gene_file}_blast_results.{_whitelist_hash(whitelist)}.txt",
-        )
+        blast_path = os.path.join(gene_db_path, f"{gene_file}_blast_results.txt")
 
-        if overwrite or not os.path.exists(blast_path) or os.path.getsize(blast_path) == 0:
+        if not os.path.exists(blast_path) or os.path.getsize(blast_path) == 0:
             write_fasta(tmp_seqs.name, sequences.items())
 
             makeblastdb_command = [
@@ -665,6 +638,11 @@ def filter_gene_global(
 
                 header_a, header_b = original_seq_names[id_a], original_seq_names[id_b]
                 taxa_a, taxa_b = header_a.split("|")[2], header_b.split("|")[2]
+
+                # Whitelisted taxa are exempt: ignore any hit they're part of
+                # so they're never kicked and never kick another sequence.
+                if taxa_a in whitelist or taxa_b in whitelist:
+                    continue
 
                 if header_a in to_kick or header_b in to_kick:
                     continue
@@ -791,7 +769,6 @@ def global_main(args):
     taxonomy_data, generate_names = _load_taxonomy(args.names)
     names_file = args.names
     similarity_log_format = getattr(args, "similarity_log_format", "txt")
-    overwrite = getattr(args, "overwrite", False)
 
     # Prepare output dirs in all folders
     for folder in args.INPUT:
@@ -828,7 +805,6 @@ def global_main(args):
                 taxonomy_data,
                 whitelist,
                 args.compress,
-                overwrite,
             )
             for gene in sorted(all_genes)
         ]
@@ -844,7 +820,6 @@ def global_main(args):
                         taxonomy_data,
                         whitelist,
                         args.compress,
-                        overwrite,
                     )
                     for gene in sorted(all_genes)
                 ],
