@@ -142,7 +142,6 @@ def run(
 
     # Process each MXE row.
     relabeled = 0
-    skipped_pseudogenic = 0
     mxe_seen = 0
 
     try:
@@ -155,15 +154,6 @@ def run(
             gene = row["gene"]
             idx = row["cluster_index"]
             base = _base_cluster(idx)
-            pseudo_flag = (row.get("pseudogenic") or "").strip()
-
-            if pseudo_flag:
-                skipped_pseudogenic += 1
-                log_lines.append(
-                    f"row gene={gene} cluster={idx}: SKIP pseudogenic"
-                    f" (flag={pseudo_flag})"
-                )
-                continue
 
             constit = constitutive.get((gene, base), set())
             node_names = _parse_nodes(row.get("nodes_in_cluster", ""))
@@ -221,8 +211,7 @@ def run(
 
     summary = (
         f"MXM label: {len(all_rows)} rows, {mxe_seen} MXE candidates, "
-        f"{relabeled} relabeled MXE -> MXM, "
-        f"{skipped_pseudogenic} skipped (pseudogenic)."
+        f"{relabeled} relabeled MXE -> MXM."
     )
     log_lines.append(summary)
     printv(summary, verbose)
