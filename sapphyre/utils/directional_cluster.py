@@ -1510,6 +1510,13 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
     default_focal_names = base_unit_names
 
     for grp in dissolved_groups:
+        # Tag the fragment by where its group sits, using the same
+        # classifier the expanded groups use (internal -> MXE). The
+        # pseudogenic nature is carried by the pseudogenic column, not by
+        # blanking the type -- an emitted isoform must always have a tag.
+        _terminal, _ = _classify_cassette_groups([grp], shared_recs)
+        grp_label = _terminal[0][1] if _terminal else "MXE"
+
         # Survivor names are members of this dissolved group that aren't
         # flagged pseudogenic; the pseudogenic in this group SUBSTITUTES
         # for the survivor in the fragment row, so we exclude the
@@ -1540,7 +1547,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                 ambiguous_fraction=ambiguous_fraction,
                 nodes=iso_nodes,
                 pseudo_tag="",
-                label="",
+                label=grp_label,
             ))
             iso_counter += 1
 
