@@ -280,6 +280,7 @@ def main(args):
         iteration_rounds = max(iteration_remaining.values(), default=0)
         iteration_count = iteration_rounds + 1
 
+    failed_inputs = {}  # input_path -> (script, reason); excluded from later stages
     for iteration_i in range(iteration_count):
         is_final_iteration = iteration_i >= iteration_rounds
         if iteration_remaining is None:
@@ -290,6 +291,10 @@ def main(args):
             active_inputs = [
                 p for p, remaining in iteration_remaining.items() if remaining > 0
             ]
+
+        # Datasets that failed an earlier stage are excluded from all
+        # subsequent stages and iterations.
+        active_inputs = [p for p in active_inputs if p not in failed_inputs]
 
         scripts_to_run = scripts[scripts.index(start_script.lower()) :]
 
@@ -339,6 +344,9 @@ def main(args):
                 if not os.path.isdir(input_path) or not os.path.exists(input_path):
                     continue
 
+                if input_path in failed_inputs:
+                    continue
+
                 if args.solo:
                     this_args.INPUT = [input_path]
                 elif script == "prepare":
@@ -358,7 +366,8 @@ def main(args):
                     from .utils import prepare
 
                     if not prepare.main(this_args):
-                        print("Error in Prepare.")
+                        print(f"Error: prepare failed for {input_path}.")
+                        failed_inputs.setdefault(input_path, ("prepare", "stage returned failure"))
                     gc.collect()
                 elif script == "diamond":
                     from .genomic import diamond as genome_diamond
@@ -367,10 +376,12 @@ def main(args):
                     for this_hmm_args, is_genome in iterate_args_per_input(this_args):
                         if is_genome:
                             if not genome_diamond.main(this_hmm_args):
-                                print(f"Error: {script} failed.")
+                                print(f"Error: {script} failed for {input_path}.")
+                                failed_inputs.setdefault(input_path, (script, "stage returned failure"))
                         else:
                             if not reads_diamond.main(this_hmm_args):
-                                print(f"Error: {script} failed.")
+                                print(f"Error: {script} failed for {input_path}.")
+                                failed_inputs.setdefault(input_path, (script, "stage returned failure"))
                     gc.collect()
                 elif script == "hmmsearch":
                     from .hmmsearch import main as hmm_main
@@ -379,10 +390,12 @@ def main(args):
                     for this_hmm_args, is_genome in iterate_args_per_input(this_args):
                         if is_genome:
                             if not hmm_main(this_hmm_args):
-                                print(f"Error: {script} failed.")
+                                print(f"Error: {script} failed for {input_path}.")
+                                failed_inputs.setdefault(input_path, (script, "stage returned failure"))
                         else:
                             if not reads_hmmsearch.main(this_hmm_args):
-                                print(f"Error: {script} failed.")
+                                print(f"Error: {script} failed for {input_path}.")
+                                failed_inputs.setdefault(input_path, (script, "stage returned failure"))
                     gc.collect()
                 elif script == "reporter":
                     from .genomic import reporter as genome_reporter
@@ -414,10 +427,12 @@ def main(args):
 
                         if is_genome:
                             if not genome_reporter.main(this_reporter_args):
-                                print(f"Error: reporter failed.")
+                                print(f"Error: reporter failed for {input_path}.")
+                                failed_inputs.setdefault(input_path, ("reporter", "stage returned failure"))
                         else:
                             if not reads_reporter.main(this_reporter_args):
-                                print(f"Error: reporter failed.")
+                                print(f"Error: reporter failed for {input_path}.")
+                                failed_inputs.setdefault(input_path, ("reporter", "stage returned failure"))
 
                     if rocky.get_pointer("rocks_orthoset_db"):
                         rocky.close_pointer("rocks_orthoset_db")
@@ -427,26 +442,30 @@ def main(args):
 
                     for this_align_args, is_genome in iterate_args_per_input(this_args):
                         if not main(this_align_args, is_genome, False):
-                            print(this_args.formathelp())
+                            print(f"Error: align failed for {input_path}.")
+                            failed_inputs.setdefault(input_path, ("align", "stage returned failure"))
                     gc.collect()
                 elif script == "flexcull":
                     from . import flexcull
 
                     for this_flex_args, is_genome in iterate_args_per_input(this_args):
                         if not flexcull.main(this_flex_args, is_genome):
-                            print("Error in FlexCull.")
+                            print(f"Error: flexcull failed for {input_path}.")
+                            failed_inputs.setdefault(input_path, ("flexcull", "stage returned failure"))
                     gc.collect()
                 elif script == "outlier":
                     from . import outlier
 
                     if not outlier.main(this_args):
-                        print("Error in Outlier.")
+                        print(f"Error: outlier failed for {input_path}.")
+                        failed_inputs.setdefault(input_path, ("outlier", "stage returned failure"))
                     gc.collect()
                 elif script == "merge":
                     from . import consensus_merge
 
                     if not consensus_merge.main(this_args):
-                        print("Error in Merge.")
+                        print(f"Error: merge failed for {input_path}.")
+                        failed_inputs.setdefault(input_path, ("merge", "stage returned failure"))
                     gc.collect()
 
                 elif script == "iterate":
@@ -462,5 +481,18 @@ def main(args):
 
     time = time.differential()
     print(f"Took {time:.2f}s overall.")
+
+    if failed_inputs:
+        print(f"\n{len(failed_inputs)} dataset(s) failed and were excluded:")
+        for _p, (_script, _reason) in failed_inputs.items():
+            print(f"  {_p}: failed at {_script} ({_reason})")
+        _failure_log = os.path.join(args.in_folder, "logs", "auto_failures.log")
+        try:
+            os.makedirs(os.path.dirname(_failure_log), exist_ok=True)
+            with open(_failure_log, "a") as _fh:
+                for _p, (_script, _reason) in failed_inputs.items():
+                    _fh.write(f"{_p}\t{_script}\t{_reason}\n")
+        except OSError as _e:
+            print(f"Warning: could not write {_failure_log}: {_e}")
 
     return True
