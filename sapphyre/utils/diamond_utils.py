@@ -1,20 +1,46 @@
 from bisect import bisect_left
 from collections import Counter, defaultdict
+from decimal import Decimal
 from itertools import combinations
-from os import path, remove, sep, system
+from os import path, remove, sep, stat, system
 import shutil
+import subprocess
 import traceback
 from tempfile import NamedTemporaryFile
 
 from msgspec import Struct
 from pandas import DataFrame, read_csv
 from pyfamsa import Aligner, Sequence
-from sapphyre_tools import get_overlap
+from sapphyre_tools import bio_revcomp, get_overlap
 from numpy import float32, float64, int32, int8, uint32
 from isal import igzip as isal_gzip
 
-from .core import get_temp_dir
+from .core import get_temp_dir, printv
 from .parsers import parse_fasta, parse_fasta_headers, write_fasta
+
+
+# ---------------------------------------------------------------------------
+# Shared constants + structs (diamond genome + reads paths)
+# ---------------------------------------------------------------------------
+
+# Due to the thread bottleneck of chunking a ceiling is set on the threads post reporter
+THREAD_CAP = 32
+# Amount of overshoot in estimating end
+OVERSHOOT_AMOUNT = 1.5
+# Minimum headers to try to estimate thread distribution
+MINIMUM_HEADERS = 32000
+# Minimum amount of hits to delegate to a process
+MINIMUM_CHUNKSIZE = 5000
+MAP_MODES = frozenset({"map", "mapmulti"})
+DIAMOND_EXTENSIONS = [".tsv.gz", ".tsv.tar.gz", ".tsv"]
+
+
+class ProcessingArgs(Struct, frozen=True):
+    i: int
+    grouped_data: DataFrame
+    target_to_taxon: dict[str, tuple[str, str, int]]
+    gene_taxons: dict[str, set[str]]
+    debug: bool
 
 
 class Hit(Struct, frozen=True):
@@ -679,3 +705,91 @@ def parse_csv(out_path: str) -> DataFrame:
         names=names,
         dtype=dtype,
     )
+
+
+def _run_diamond(
+    diamond_db_path: str,
+    input_file_name: str,
+    out_path: str,
+    sensitivity: str,
+    precise_diamond_threshold: Decimal,
+    top_amount: int,
+    num_threads: int,
+    gfm: str,
+    verbose: int,
+) -> str:
+    """Run diamond blastx and return the (possibly .gz) output path."""
+    quiet_flag = ["--quiet"] if verbose == 0 else []
+
+    if sensitivity in {"more", "very", "mid", "ultra"}:
+        sensitivity += "-sensitive"
+
+    top_args = [] if gfm != "normal" else ["--top", str(top_amount)]
+
+    cmd = [
+        "diamond", "blastx",
+        "-d", diamond_db_path,
+        "-q", input_file_name,
+        "-o", out_path,
+        f"--{sensitivity}",
+        "--masking", "0",
+        "-e", str(precise_diamond_threshold),
+        "--compress", "1",
+        "--outfmt", "6",
+        "qseqid", "sseqid", "qframe", "evalue", "bitscore",
+        "qstart", "qend", "sstart", "send", "scovhsp",
+        *quiet_flag,
+        *top_args,
+        "--min-orf", "15",
+        "--max-hsps", "0",
+        "-p", str(num_threads),
+    ]
+
+    subprocess.run(cmd, check=True)
+
+    # Diamond --compress 1 may append .gz
+    if not path.exists(out_path) and path.exists(out_path + ".gz"):
+        out_path += ".gz"
+
+    return out_path
+
+
+def _extract_hit_sequence(
+    hit: ReporterHit,
+    head_to_seq: dict,
+    map_full_sequence: bool,
+    gfm: str,
+) -> str:
+    """Extract and orient the NT sequence for a single hit."""
+    raw = head_to_seq[hit.node]
+
+    if map_full_sequence or gfm == "mapreads":
+        seq = raw.decode()
+        if hit.frame < 0:
+            seq = bio_revcomp(seq)
+        seq = seq[abs(hit.frame) - 1:]
+        remainder = len(seq) % 3
+        if remainder:
+            seq = seq[:-remainder]
+        return seq
+
+    seq = raw[hit.qstart - 1: hit.qend].decode()
+    if hit.frame < 0:
+        seq = bio_revcomp(seq)
+    return seq
+
+
+def _try_load_existing_results(out_path: str, verbose: int) -> DataFrame | None:
+    """Try to load a pre-existing Diamond TSV; return None on failure."""
+    if not path.exists(out_path) or stat(out_path).st_size == 0:
+        return None
+    try:
+        return parse_csv(out_path)
+    except EOFError as e:
+        printv(
+            "Failed to read CSV due to EOFError. Diamond will now regenerate.",
+            verbose, 0,
+        )
+        if verbose > 1:
+            print(e)
+        return None

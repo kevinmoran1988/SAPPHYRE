@@ -12,10 +12,9 @@ from os import listdir, makedirs, path, remove, stat
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
-from msgspec import Struct, json
+from msgspec import json
 from numpy import where
 from pandas import DataFrame
-from sapphyre_tools import bio_revcomp
 from wrap_rocks import RocksDB
 
 from ..utils.common import (
@@ -27,10 +26,20 @@ from ..utils.common import (
 )
 from ..utils.core import get_temp_dir, printv
 from ..utils.diamond_utils import (
+    DIAMOND_EXTENSIONS,
     Hit,
     InternalArgs,
+    MAP_MODES,
+    MINIMUM_CHUNKSIZE,
+    MINIMUM_HEADERS,
     MultiArgs,
+    OVERSHOOT_AMOUNT,
+    ProcessingArgs,
     ReporterHit,
+    THREAD_CAP,
+    _extract_hit_sequence,
+    _run_diamond,
+    _try_load_existing_results,
     empty_file,
     get_head_to_seq,
     get_valid_variants,
@@ -42,28 +51,8 @@ from ..utils.diamond_utils import (
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 
 # ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
-THREAD_CAP = 32
-OVERSHOOT_AMOUNT = 1.5
-MINIMUM_HEADERS = 32000
-MINIMUM_CHUNKSIZE = 5000
-MAP_MODES = frozenset({"map", "mapmulti"})
-DIAMOND_EXTENSIONS = [".tsv.gz", ".tsv.tar.gz", ".tsv"]
-
-
-# ---------------------------------------------------------------------------
 # Processing helpers
 # ---------------------------------------------------------------------------
-
-
-class ProcessingArgs(Struct, frozen=True):
-    i: int
-    grouped_data: DataFrame
-    target_to_taxon: dict[str, tuple[str, str, int]]
-    gene_taxons: dict[str, set[str]]
-    debug: bool
 
 
 def count_taxa(df: DataFrame) -> list[tuple[str, int]]:
@@ -238,88 +227,6 @@ def _build_chunk_indices(
         indices.append((start_index, end_index))
 
     return indices
-
-
-# ---------------------------------------------------------------------------
-# Diamond invocation
-# ---------------------------------------------------------------------------
-
-
-def _run_diamond(
-    diamond_db_path: str,
-    input_file_name: str,
-    out_path: str,
-    sensitivity: str,
-    precise_diamond_threshold: Decimal,
-    top_amount: int,
-    num_threads: int,
-    gfm: str,
-    verbose: int,
-) -> str:
-    """Run diamond blastx and return the (possibly .gz) output path."""
-    quiet_flag = ["--quiet"] if verbose == 0 else []
-
-    if sensitivity in {"more", "very", "mid", "ultra"}:
-        sensitivity += "-sensitive"
-
-    top_args = [] if gfm != "normal" else ["--top", str(top_amount)]
-
-    cmd = [
-        "diamond", "blastx",
-        "-d", diamond_db_path,
-        "-q", input_file_name,
-        "-o", out_path,
-        f"--{sensitivity}",
-        "--masking", "0",
-        "-e", str(precise_diamond_threshold),
-        "--compress", "1",
-        "--outfmt", "6",
-        "qseqid", "sseqid", "qframe", "evalue", "bitscore",
-        "qstart", "qend", "sstart", "send", "scovhsp",
-        *quiet_flag,
-        *top_args,
-        "--min-orf", "15",
-        "--max-hsps", "0",
-        "-p", str(num_threads),
-    ]
-
-    subprocess.run(cmd, check=True)
-
-    # Diamond --compress 1 may append .gz
-    if not path.exists(out_path) and path.exists(out_path + ".gz"):
-        out_path += ".gz"
-
-    return out_path
-
-
-# ---------------------------------------------------------------------------
-# Sequence extraction
-# ---------------------------------------------------------------------------
-
-
-def _extract_hit_sequence(
-    hit: ReporterHit,
-    head_to_seq: dict,
-    map_full_sequence: bool,
-    gfm: str,
-) -> str:
-    """Extract and orient the NT sequence for a single hit."""
-    raw = head_to_seq[hit.node]
-
-    if map_full_sequence or gfm == "mapreads":
-        seq = raw.decode()
-        if hit.frame < 0:
-            seq = bio_revcomp(seq)
-        seq = seq[abs(hit.frame) - 1:]
-        remainder = len(seq) % 3
-        if remainder:
-            seq = seq[:-remainder]
-        return seq
-
-    seq = raw[hit.qstart - 1: hit.qend].decode()
-    if hit.frame < 0:
-        seq = bio_revcomp(seq)
-    return seq
 
 
 # ---------------------------------------------------------------------------
@@ -595,7 +502,7 @@ def main(args: Namespace) -> bool:
 
         if pool is not None:
             pool.close()
-            pool.terminate()
+            pool.join()
 
         if global_log:
             with open(path.join(orthoset_root, "multi.log"), "w") as fp:
@@ -680,22 +587,6 @@ def _handle_missing_orthoset(
         if not path.exists(orthoset_db_path):
             raise FileNotFoundError(orthoset_db_path)
         raise FileNotFoundError(diamond_db_path)
-
-
-def _try_load_existing_results(out_path: str, verbose: int) -> DataFrame | None:
-    """Try to load a pre-existing Diamond TSV; return None on failure."""
-    if not path.exists(out_path) or stat(out_path).st_size == 0:
-        return None
-    try:
-        return parse_csv(out_path)
-    except EOFError as e:
-        printv(
-            "Failed to read CSV due to EOFError. Diamond will now regenerate.",
-            verbose, 0,
-        )
-        if verbose > 1:
-            print(e)
-        return None
 
 
 def _run_and_load_diamond(

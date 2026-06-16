@@ -9,9 +9,8 @@ from os import listdir, makedirs, path, remove, stat
 import subprocess
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from msgspec import Struct, json
+from msgspec import json
 from pandas import DataFrame
-from sapphyre_tools import bio_revcomp
 
 from ..utils.common import (
     get_orthoset,
@@ -26,12 +25,22 @@ from ..utils.core import printv, get_temp_dir
 from ..utils.diamond_utils import (
     ConvertArgs,
     ConvertReturn,
+    DIAMOND_EXTENSIONS,
     Hit,
     InternalArgs,
+    MAP_MODES,
+    MINIMUM_CHUNKSIZE,
+    MINIMUM_HEADERS,
     MultiArgs,
-    ReporterHit,
-    empty_file,
     NodeWindow,
+    OVERSHOOT_AMOUNT,
+    ProcessingArgs,
+    ReporterHit,
+    THREAD_CAP,
+    _extract_hit_sequence,
+    _run_diamond,
+    _try_load_existing_results,
+    empty_file,
     get_head_to_seq,
     get_valid_variants,
     internal_filter,
@@ -39,14 +48,6 @@ from ..utils.diamond_utils import (
     parse_csv,
     top_reference_realign,
 )
-
-
-class ProcessingArgs(Struct, frozen=True):
-    i: int
-    grouped_data: DataFrame
-    target_to_taxon: dict[str, tuple[str, str, int]]
-    gene_taxons: dict[str, set[str]]
-    debug: bool
 
 
 def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]]:
@@ -310,15 +311,6 @@ def main(args: Namespace) -> bool:
     -------
         bool: Whether the process was successful or not.
     """
-    # Due to the thread bottleneck of chunking a ceiling is set on the threads post reporter
-    THREAD_CAP = 32
-    # Amount of overshoot in estimating end
-    OVERSHOOT_AMOUNT = 1.5
-    # Minimum headers to try to estimate thread distribution
-    MINIMUM_HEADERS = 32000
-    # Minimum amount of hits to delegate to a process
-    MINIMUM_CHUNKSIZE = 5000
-
     input_path = args.INPUT
     move_dir = "duds"  # Subfolder to move taxa to if they have no hits
     gfm = args.gene_finding_mode
@@ -429,7 +421,6 @@ def main(args: Namespace) -> bool:
     )
 
     orthoset_db.close()
-    map_modes = {"map", "mapmulti"}
 
     printv(
         f"Got reference data. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Grabbing NT sequences",
@@ -442,7 +433,7 @@ def main(args: Namespace) -> bool:
     nt_db = RocksDB(nt_db_path, read_only=True)
 
     hit_evalue_threshold = args.hit_evalue
-    if args.gene_finding_mode in map_modes:
+    if args.gene_finding_mode in MAP_MODES:
         hit_evalue_threshold = 15
 
     precise_hit_threshold = Decimal("0.1") ** Decimal(
@@ -462,7 +453,7 @@ def main(args: Namespace) -> bool:
         )
     out_path = path.join(diamond_path, sensitivity)
     extension_found = False
-    for extension in [".tsv.gz", ".tsv.tar.gz", ".tsv"]:
+    for extension in DIAMOND_EXTENSIONS:
         possible = out_path + extension
         if path.exists(possible):
             out_path = possible
@@ -474,18 +465,7 @@ def main(args: Namespace) -> bool:
         args.verbose,
     )
 
-    df = None
-    if path.exists(out_path) and stat(out_path).st_size > 0:
-        try:
-            df = parse_csv(out_path)
-        except EOFError as e:
-            printv(
-                "Failed to read csv due to EOFError. Diamond will now regenerate",
-                args.verbose,
-                0,
-            )
-            if args.verbose > 1:
-                print(e)
+    df = _try_load_existing_results(out_path, args.verbose)
 
     if df is None:
         with (
@@ -502,51 +482,17 @@ def main(args: Namespace) -> bool:
                 out_path += ".tsv"
 
             time_keeper.lap()  # Reset timer
-            if sensitivity in {"more", "very", "mid", "ultra"}:
-                sensitivity += "-sensitive"
-
-            cmd = [
-                "diamond",
-                "blastx",
-                "-d",
+            out_path = _run_diamond(
                 diamond_db_path,
-                "-q",
                 input_file.name,
-                "-o",
                 out_path,
-                f"--{sensitivity}",
-                "--masking",
-                "0",
-                "-e",
-                str(precise_diamond_threshold),
-                "--compress",
-                "1",
-                "--outfmt",
-                "6",
-                "qseqid",
-                "sseqid",
-                "qframe",
-                "evalue",
-                "bitscore",
-                "qstart",
-                "qend",
-                "sstart",
-                "send",
-                "scovhsp",
-                "--min-orf",
-                "15",
-                "--max-hsps",
-                "0",
-                "-p",
-                str(num_threads),
-            ]
-            if args.verbose == 0:
-                cmd.append("--quiet")
-            if args.gene_finding_mode == "normal":
-                cmd.extend(["--top", str(top_amount)])
-            subprocess.run(cmd, check=True)
-            if not path.exists(out_path) and path.exists(out_path + ".gz"):
-                out_path += ".gz"
+                sensitivity,
+                precise_diamond_threshold,
+                top_amount,
+                num_threads,
+                gfm,
+                args.verbose,
+            )
 
         printv(
             f"Diamond completed successfully. Took: {time_keeper.lap():.2f}s. Elapsed time {time_keeper.differential():.2f}s. Reading file to memory",
@@ -709,16 +655,16 @@ def main(args: Namespace) -> bool:
         -------
             int: Computed result for  find header end index.
         """
-        matches = where(df[start_index:]["header"].values == last_header)[0]
+        matches = where(df.iloc[start_index:]["header"].values == last_header)[0]
         if len(matches) > 0:
-            return matches[-1] + start_index
+            return int(matches[-1] + start_index)
 
         # Fallback: find last occurrence at/after start_index, or advance by fallback_end.
         all_matches = where(df["header"].values == last_header)[0]
         if len(all_matches) > 0:
             after = all_matches[all_matches >= start_index]
             if len(after) > 0:
-                return after[-1]
+                return int(after[-1])
 
         return min(fallback_end, len(df) - 1)
 
@@ -892,7 +838,6 @@ def main(args: Namespace) -> bool:
         encoder = json.Encoder()
         present_genes = []
         gene_to_hit_count = {}
-        nodes_with_output = set()
         for result in output:
             hits, gene = result.hits, result.gene
 
@@ -901,21 +846,9 @@ def main(args: Namespace) -> bool:
 
             out = []
             for hit in hits:
-                this_seq = head_to_seq[hit.node]
-                nodes_with_output.add(hit.node)
-
-                if args.map_full_sequence or args.gene_finding_mode == "mapreads":
-                    this_seq = this_seq.decode()
-                    if hit.frame < 0:
-                        this_seq = bio_revcomp(this_seq)
-                    this_seq = this_seq[abs(hit.frame) - 1 :]
-                    if len(this_seq) % 3 != 0:
-                        this_seq = this_seq[: -1 * (len(this_seq) % 3)]
-                    hit.seq = this_seq
-                else:
-                    hit.seq = this_seq[hit.qstart - 1 : hit.qend].decode()
-                    if hit.frame < 0:
-                        hit.seq = bio_revcomp(hit.seq)
+                hit.seq = _extract_hit_sequence(
+                    hit, head_to_seq, args.map_full_sequence, args.gene_finding_mode
+                )
                 out.append(hit)
             present_genes.append((gene, len(out)))
 
