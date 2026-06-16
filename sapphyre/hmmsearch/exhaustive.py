@@ -433,7 +433,7 @@ def main(args):
     seq_db = RocksDB(
         sequences_db_path(input_folder), read_only=True
     )
-    map_full_sequence = args.map_full_sequence
+    map_full_sequence = args.map_full_seq
     seq_source = get_node_to_seq(hits_db, seq_db)
 
     hmm_output_folder = path.join(orthoset_root, "hmmsearch")

@@ -644,7 +644,7 @@ def main(args):
 
     transcripts_mapped_to.reverse()
 
-    map_full_sequence = args.map_full_sequence
+    map_full_sequence = args.map_full_seq
 
     # Preload the filtered sequence map by re-reading nt_db and filtering
     # against the header list persisted by Diamond.

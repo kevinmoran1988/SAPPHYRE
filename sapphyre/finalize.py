@@ -1297,7 +1297,7 @@ def process_folder(args, input_path):
             localcull=to_percent(args.localcull),
             kick_ambiguities=to_percent(args.kick_ambiguities),
             coverage=coverage,
-            minimum_bp=args.minimum_bp,
+            minimum_bp=args.min_bp,
             stopcodon=args.stopcodon,
             rename=args.rename,
             taxa_folder=orthoset_root,
@@ -1432,7 +1432,7 @@ def process_folder(args, input_path):
                 nt_content=nt_content,
                 taxa_global=taxa_global,
                 completeness=column_completeness,
-                minimum_bp=args.minimum_bp,
+                minimum_bp=args.min_bp,
             )
 
         if not nt_content:

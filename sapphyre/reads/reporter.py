@@ -475,7 +475,7 @@ def main(args: Namespace):
         nt_out_path,
         args.verbose,
         args.compress,
-        args.minimum_bp,
+        args.min_bp,
         args.debug,
         args.table,
         args.gene_finding_mode,

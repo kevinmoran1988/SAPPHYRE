@@ -286,7 +286,7 @@ def prepare_args(par):
     )
     par.add_argument(
         "-ml",
-        "--minimum-sequence-length",
+        "--min-seq-length",
         default=90,
         type=int,
         help="Minimum length of an input sequence. {DEFAULT: 90}",
@@ -491,7 +491,7 @@ def reporter_args(par):
     """
     par.add_argument(
         "-bp",
-        "--minimum-bp",
+        "--min-bp",
         type=int,
         default=30,
         help="Amount of bp required after trim to retain sequence. {DEFAULT: 30}",
@@ -895,7 +895,7 @@ def outlier_args(par):
     )
     resolve_args.add_argument(
         "-ema",
-        "--resolve-minimum-ambig",
+        "--resolve-min-ambig",
         type=int,
         default=7,
         help="Min ambiguous characters for region assembly. {DEFAULT: 7}",
@@ -923,7 +923,7 @@ def outlier_args(par):
     )
     resolve_args.add_argument(
         "-emd",
-        "--resolve-maximum-depth",
+        "--resolve-max-depth",
         default=100000,
         type=int,
         help="Maximum depth for resolve assembly",
@@ -938,21 +938,21 @@ def outlier_args(par):
     internal_args = par.add_argument_group("Internal-specific arguments - Reads only!")
     internal_args.add_argument(
         "-md",
-        "--minimum-depth",
+        "--min-depth",
         type=int,
         default=5,
         help="Min depth for consensus character. {DEFAULT: 5}",
     )
     internal_args.add_argument(
         "-mcl",
-        "--minimum-candidate-length",
+        "--min-candidate-length",
         type=int,
         default=5,
         help="Min length of candidate region for comparison. {DEFAULT: 5}",
     )
     internal_args.add_argument(
         "-mco",
-        "--minimum-candidate-overlap",
+        "--min-candidate-overlap",
         type=int,
         default=5,
         help="Min overlap for distance check between candidate region and consensus. {DEFAULT: 5}",
@@ -1525,7 +1525,7 @@ def subcmd_finalize(subparsers):
     )
     par.add_argument(
         "-mb",
-        "--minimum-bp",
+        "--min-bp",
         type=int,
         default=30,
         help="Adjustable value for kick columns. Integer value of minimum base pairs {DEFAULT: 30}",
@@ -1957,8 +1957,8 @@ def iterate_args(parser):
         "-fhm", "--filter-hmm-misses", action="store_true", default=False
     )
     parser.add_argument("-re", "--read-existing", action="store_true", default=False)
-    parser.add_argument("-mds", "--minimum-domain-score", type=float, default=0.0)
-    parser.add_argument("-mfs", "--minimum-full-score", type=float, default=0.0)
+    parser.add_argument("-mds", "--min-domain-score", type=float, default=0.0)
+    parser.add_argument("-mfs", "--min-full-score", type=float, default=0.0)
     parser.add_argument("-mev", "--max-evalue", type=float, default=float("inf"))
     parser.add_argument(
         "--max-refs-per-gene",
@@ -2481,7 +2481,7 @@ def main():
     )
     parser.add_argument(
         "-mfs",
-        "--map-full-sequence",
+        "--map-full-seq",
         action="store_true",
         help="Map full sequence.",
     )

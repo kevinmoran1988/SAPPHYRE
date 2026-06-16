@@ -596,7 +596,7 @@ def main(args):
         return False
 
     transcripts_mapped_to.reverse()
-    map_full_sequence = args.map_full_sequence
+    map_full_sequence = args.map_full_seq
     hmm_output_folder = path.join(orthoset_root, "hmmsearch")
 
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):

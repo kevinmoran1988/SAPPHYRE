@@ -666,7 +666,7 @@ def main(args, sub_dir):
         (
             gene, input_folder, output_folder, compress,
             resolve_region_overlap, resolve_consensus,
-            args.resolve_maximum_depth, args.resolve_minimum_ambig,
+            args.resolve_max_depth, args.resolve_min_ambig,
             node_to_gff_data, _debug, log_dir,
         )
         for gene in genes

@@ -486,7 +486,7 @@ def _write_hits_to_db(
         out = []
         for hit in hits:
             hit.seq = _extract_hit_sequence(
-                hit, head_to_seq, args.map_full_sequence, args.gene_finding_mode
+                hit, head_to_seq, args.map_full_seq, args.gene_finding_mode
             )
             out.append(hit)
         present_genes.append((gene, len(out)))

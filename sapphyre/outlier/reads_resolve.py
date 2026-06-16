@@ -1080,7 +1080,7 @@ def main(args, sub_dir):
             args.use_dupes,
             args.compress,
             args.resolve_consensus,
-            args.resolve_minimum_ambig,
+            args.resolve_min_ambig,
             args.debug,
         )
         for gene in genes

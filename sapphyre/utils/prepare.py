@@ -544,7 +544,7 @@ def main(args):
         logv("ERROR: An existing directory must be provided.", level=0)
         return False
 
-    minimum_sequence_length = args.minimum_sequence_length
+    minimum_sequence_length = args.min_seq_length
 
     core_directory = Path(args.out) / input_path.parts[-1]
     secondary_directory = Path.cwd() / core_directory

@@ -2371,7 +2371,7 @@ def main(args: Namespace):
     reporter = Reporter(
         taxa_id,
         args.verbose,
-        args.minimum_bp,
+        args.min_bp,
         args.debug,
         args.table,
         args.gene_finding_mode,

@@ -358,9 +358,9 @@ def main(args, from_folder):
                 args.compress,
                 aa_log_path,
                 nt_log_path,
-                args.minimum_depth,
-                args.minimum_candidate_length,
-                args.minimum_candidate_overlap,
+                args.min_depth,
+                args.min_candidate_length,
+                args.min_candidate_overlap,
                 args.debug,
             ),
         )

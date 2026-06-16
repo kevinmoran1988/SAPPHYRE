@@ -339,12 +339,12 @@ def iterate(folder, args):
                     if any(x == "NaN" for x in [evalue, full_score, dom_score]):
                         continue
 
-                if args.minimum_domain_score and dom_score != "NaN":
-                    if dom_score < args.minimum_domain_score:
+                if args.min_domain_score and dom_score != "NaN":
+                    if dom_score < args.min_domain_score:
                         continue
 
-                if args.minimum_full_score and full_score != "NaN":
-                    if full_score < args.minimum_full_score:
+                if args.min_full_score and full_score != "NaN":
+                    if full_score < args.min_full_score:
                         continue
 
                 if args.max_evalue and evalue != "NaN":
@@ -641,7 +641,7 @@ def iterate(folder, args):
         "processes": args.processes,
         "orthoset_input": args.orthoset_input,
         "orthoset": args.orthoset,
-        "map_full_sequence": args.map_full_sequence,
+        "map_full_seq": args.map_full_seq,
         "cluster_max_distance": args.cluster_max_distance,
         "overlap_length": args.overlap_length,
         "INPUT": new_orthoset_input,

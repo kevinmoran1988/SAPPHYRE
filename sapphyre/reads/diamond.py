@@ -642,7 +642,7 @@ def _write_hits_to_db(
             )
             reporter.seq = _extract_hit_sequence(
                 reporter, head_to_seq,
-                args.map_full_sequence, args.gene_finding_mode,
+                args.map_full_seq, args.gene_finding_mode,
             )
             out.append(reporter)
             dupe_divy_headers[gene].add(hit.node)
