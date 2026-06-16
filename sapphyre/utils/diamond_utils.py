@@ -2,7 +2,7 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from decimal import Decimal
 from itertools import combinations
-from os import path, remove, sep, stat, system
+from os import listdir, makedirs, path, remove, sep, stat, system
 import shutil
 import subprocess
 import traceback
@@ -12,9 +12,10 @@ from msgspec import Struct
 from pandas import DataFrame, read_csv
 from pyfamsa import Aligner, Sequence
 from sapphyre_tools import bio_revcomp, get_overlap
-from numpy import float32, float64, int32, int8, uint32
+from numpy import float32, float64, int32, int8, uint32, where
 from isal import igzip as isal_gzip
 
+from .common import top_dir
 from .core import get_temp_dir, printv
 from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 
@@ -707,6 +708,31 @@ def parse_csv(out_path: str) -> DataFrame:
     )
 
 
+def _find_header_end_index(
+    df: DataFrame,
+    start_index: int,
+    last_header: str,
+    fallback_end: int,
+) -> int:
+    """Return the last row index for ``last_header`` at/after ``start_index``.
+
+    Uses positional (``.iloc``) slicing because the hits frame has a
+    non-contiguous index after merge/boolean filtering.
+    """
+    matches = where(df.iloc[start_index:]["header"].values == last_header)[0]
+    if len(matches) > 0:
+        return int(matches[-1]) + start_index
+
+    # Fallback: search the entire frame from start_index onward.
+    all_matches = where(df["header"].values == last_header)[0]
+    if len(all_matches) > 0:
+        after = all_matches[all_matches >= start_index]
+        if len(after) > 0:
+            return int(after[-1])
+
+    return min(fallback_end, len(df) - 1)
+
+
 def _run_diamond(
     diamond_db_path: str,
     input_file_name: str,
@@ -793,3 +819,131 @@ def _try_load_existing_results(out_path: str, verbose: int) -> DataFrame | None:
         if verbose > 1:
             print(e)
         return None
+
+
+def _run_internal_filters(output, pool, debug):
+    """Run the per-gene internal-overlap filter, mutating ``output`` in place.
+
+    Returns ``(internal_kicks, node_list, log_lines)``.  ``node_list`` is the
+    raw list of every hit node id; callers wrap it (genome in ``NodeWindow``,
+    reads in a ``set``).
+    """
+    requires_internal = defaultdict(dict)
+    internal_order = []
+    node_list = []
+    for gene, hits in output.items():
+        counter = Counter(h.node for h in hits).most_common()
+        node_list.extend(h.node for h in hits)
+
+        multi_nodes = {node for node, count in counter if count > 1}
+        if not multi_nodes:
+            continue
+        total_multi = sum(c for _, c in counter if c > 1)
+        for hit in hits:
+            if hit.node in multi_nodes:
+                requires_internal[gene].setdefault(hit.node, []).append(hit)
+        internal_order.append((gene, total_multi))
+
+    internal_order.sort(key=lambda x: x[1], reverse=True)
+
+    internal_args = [
+        InternalArgs(gene, list(requires_internal[gene].values()), debug)
+        for gene, _ in internal_order
+    ]
+    if pool is not None:
+        internal_results = pool.map(internal_filter, internal_args)
+    else:
+        internal_results = [internal_filter(a) for a in internal_args]
+
+    internal_kicks = 0
+    log_lines = []
+    for result in internal_results:
+        internal_kicks += result.kick_count
+        if debug:
+            log_lines.extend(result.log)
+        output[result.gene] = [
+            h for h in output[result.gene] if h.uid not in result.this_kicks
+        ]
+
+    return internal_kicks, node_list, log_lines
+
+
+def _do_top_reference(
+    args,
+    orthoset_path,
+    input_path,
+    present_genes,
+    target_to_taxon,
+    exclusive_refs,
+    most_common,
+    valid_variants,
+    pool,
+):
+    """Select + realign top references per gene.
+
+    Returns ``(top_ref_picked, quick_top_ref)``.  ``exclusive_refs`` is the set
+    of reference headers to exclude (genome passes a real set; reads passes an
+    empty set).  Persisting ``getall:valid_refs`` is left to the caller.
+    """
+    orthoset_raw_path = path.join(orthoset_path, "raw")
+    top_path = top_dir(input_path, args.orthoset)
+
+    if args.regen_top and path.exists(top_path):
+        shutil.rmtree(top_path)
+    makedirs(top_path, exist_ok=True)
+
+    # Build per-gene target-to-taxa lookup
+    gene_target_to_taxa = defaultdict(dict)
+    for target, (gene, taxa, _) in target_to_taxon.items():
+        clean_target = target.split("|", 1)[1] if "|" in target else target
+        gene_target_to_taxa[gene][clean_target] = taxa
+
+    # Find best available orthoset alignment path
+    ortho_path = orthoset_raw_path
+    suffix = ".fa"
+    for candidate in [
+        path.join(orthoset_path, d)
+        for d in ("final", "cleaned", "trimmed", "aln")
+    ]:
+        if path.exists(candidate):
+            ortho_path = candidate
+            suffix = ".aln.fa"
+            break
+
+    most_common_lookup = dict(most_common)
+    arguments = [
+        (
+            exclusive_refs,
+            args.compress,
+            args.gene_finding_mode,
+            ortho_path,
+            suffix,
+            most_common_lookup,
+            gene_target_to_taxa[gene],
+            valid_variants[gene],
+            top_path,
+            gene,
+            args.top_ref_min,
+            args.top_ref_max,
+            args.top_ref_limit,
+            args.align_method,
+        )
+        for gene in present_genes
+    ]
+
+    # Clean stale files
+    for item in listdir(top_path):
+        if item.split(".", 1)[0] not in present_genes and ".aln.fa" in item:
+            remove(path.join(top_path, item))
+
+    if pool is not None:
+        top_ref_result = pool.starmap(top_reference_realign, arguments)
+    else:
+        top_ref_result = [top_reference_realign(*a) for a in arguments]
+
+    top_ref_picked = dict(top_ref_result)
+    quick_top_ref = set()
+    for gene in present_genes:
+        quick_top_ref.update(top_ref_picked[gene])
+
+    return top_ref_picked, quick_top_ref

@@ -8,12 +8,11 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from math import ceil
 from multiprocessing.pool import Pool
-from os import listdir, makedirs, path, remove, stat
+from os import makedirs, path, stat
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from msgspec import json
-from numpy import where
 from pandas import DataFrame
 from wrap_rocks import RocksDB
 
@@ -22,13 +21,11 @@ from ..utils.common import (
     hits_db_path,
     run_root,
     sequences_db_path,
-    top_dir,
 )
 from ..utils.core import get_temp_dir, printv
 from ..utils.diamond_utils import (
     DIAMOND_EXTENSIONS,
     Hit,
-    InternalArgs,
     MAP_MODES,
     MINIMUM_CHUNKSIZE,
     MINIMUM_HEADERS,
@@ -37,16 +34,17 @@ from ..utils.diamond_utils import (
     ProcessingArgs,
     ReporterHit,
     THREAD_CAP,
+    _do_top_reference,
     _extract_hit_sequence,
+    _find_header_end_index,
     _run_diamond,
+    _run_internal_filters,
     _try_load_existing_results,
     empty_file,
     get_head_to_seq,
     get_valid_variants,
-    internal_filter,
     multi_filter,
     parse_csv,
-    top_reference_realign,
 )
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 
@@ -172,27 +170,6 @@ def process_lines(pargs: ProcessingArgs) -> tuple[str, int, dict[str, list[Hit]]
 # ---------------------------------------------------------------------------
 # Chunking helpers
 # ---------------------------------------------------------------------------
-
-
-def _find_header_end_index(
-    df: DataFrame,
-    start_index: int,
-    last_header: str,
-    fallback_end: int,
-) -> int:
-    """Find the last row index for *last_header* at or after *start_index*."""
-    matches = where(df.iloc[start_index:]["header"].values == last_header)[0]
-    if len(matches) > 0:
-        return int(matches[-1]) + start_index
-
-    # Fallback: search the entire frame from start_index onward
-    all_matches = where(df["header"].values == last_header)[0]
-    if len(all_matches) > 0:
-        after = all_matches[all_matches >= start_index]
-        if len(after) > 0:
-            return int(after[-1])
-
-    return min(fallback_end, len(df) - 1)
 
 
 def _build_chunk_indices(
@@ -435,7 +412,7 @@ def main(args: Namespace) -> bool:
     # ---- Top reference realignment ----
     top_ref_picked, quick_top_ref = _do_top_reference(
         args, orthoset_path, input_path, present_genes,
-        target_to_taxon, most_common, valid_variants, pool, post_threads,
+        target_to_taxon, set(), most_common, valid_variants, pool,
     )
     db.put_bytes("getall:valid_refs", json.encode(top_ref_picked))
 
@@ -467,9 +444,12 @@ def main(args: Namespace) -> bool:
             args.verbose,
         )
 
-        internal_kicks, nodes_present = _run_internal_filters(
-            output, pool, post_threads, args, global_log,
+        internal_kicks, node_list, internal_log = _run_internal_filters(
+            output, pool, args.debug,
         )
+        if args.debug:
+            global_log.extend(internal_log)
+        nodes_present = set(node_list)
 
         printv(
             f"Filtering done. Took {time_keeper.lap():.2f}s. "
@@ -633,75 +613,6 @@ def _run_and_load_diamond(
     return out_path, df
 
 
-def _do_top_reference(
-    args, orthoset_path, input_path, present_genes,
-    target_to_taxon, most_common, valid_variants, pool, post_threads,
-) -> tuple[dict, set]:
-    """Build top-reference alignments and return (top_ref_picked, quick_top_ref)."""
-    orthoset_raw_path = path.join(orthoset_path, "raw")
-    top_path = top_dir(input_path, args.orthoset)
-
-    if args.regen_top and path.exists(top_path):
-        rmtree(top_path)
-    makedirs(top_path, exist_ok=True)
-
-    # Build per-gene target-to-taxa lookup
-    gene_target_to_taxa: dict[str, dict] = defaultdict(dict)
-    for target, (gene, taxa, _) in target_to_taxon.items():
-        clean_target = target.split("|", 1)[1] if "|" in target else target
-        gene_target_to_taxa[gene][clean_target] = taxa
-
-    # Find best available orthoset alignment path
-    ortho_path = orthoset_raw_path
-    suffix = ".fa"
-    for candidate in [
-        path.join(orthoset_path, d)
-        for d in ("final", "cleaned", "trimmed", "aln")
-    ]:
-        if path.exists(candidate):
-            ortho_path = candidate
-            suffix = ".aln.fa"
-            break
-
-    most_common_lookup = dict(most_common)
-    arguments = [
-        (
-            set(),
-            args.compress,
-            args.gene_finding_mode,
-            ortho_path,
-            suffix,
-            most_common_lookup,
-            gene_target_to_taxa[gene],
-            valid_variants[gene],
-            top_path,
-            gene,
-            args.top_ref_min,
-            args.top_ref_max,
-            args.top_ref_limit,
-            args.align_method,
-        )
-        for gene in present_genes
-    ]
-
-    # Clean stale files
-    for item in listdir(top_path):
-        if item.split(".", 1)[0] not in present_genes and ".aln.fa" in item:
-            remove(path.join(top_path, item))
-
-    if pool is not None:
-        top_ref_result = pool.starmap(top_reference_realign, arguments)
-    else:
-        top_ref_result = [top_reference_realign(*a) for a in arguments]
-
-    top_ref_picked = dict(top_ref_result)
-    quick_top_ref: set[str] = set()
-    for gene in present_genes:
-        quick_top_ref.update(top_ref_picked[gene])
-
-    return top_ref_picked, quick_top_ref
-
-
 def _process_all_chunks(
     df, headers, post_threads, pool,
     target_to_taxon, top_ref_picked, args, time_keeper,
@@ -750,55 +661,6 @@ def _process_all_chunks(
             global_log.append(log_csv)
 
     return output, multi_kicks, global_log
-
-
-def _run_internal_filters(
-    output: dict[str, list[Hit]],
-    pool,
-    post_threads: int,
-    args,
-    global_log: list[str],
-) -> tuple[int, set]:
-    """Run internal (within-gene) overlap filters. Mutates *output* in place."""
-    requires_internal: dict[str, dict] = defaultdict(dict)
-    internal_order: list[tuple[str, int]] = []
-    nodes_present: set = set()
-
-    for gene, hits in output.items():
-        counter = Counter(h.node for h in hits).most_common()
-        nodes_present.update(h.node for h in hits)
-
-        multi_nodes = {node for node, count in counter if count > 1}
-        if not multi_nodes:
-            continue
-        total_multi = sum(c for _, c in counter if c > 1)
-        for hit in hits:
-            if hit.node in multi_nodes:
-                requires_internal[gene].setdefault(hit.node, []).append(hit)
-        internal_order.append((gene, total_multi))
-
-    internal_order.sort(key=lambda x: x[1], reverse=True)
-
-    internal_args = [
-        InternalArgs(gene, list(requires_internal[gene].values()), args.debug)
-        for gene, _ in internal_order
-    ]
-
-    if pool is not None:
-        internal_results = pool.map(internal_filter, internal_args)
-    else:
-        internal_results = [internal_filter(a) for a in internal_args]
-
-    internal_kicks = 0
-    for result in internal_results:
-        internal_kicks += result.kick_count
-        if args.debug:
-            global_log.extend(result.log)
-        output[result.gene] = [
-            h for h in output[result.gene] if h.uid not in result.this_kicks
-        ]
-
-    return internal_kicks, nodes_present
 
 
 def _write_hits_to_db(
