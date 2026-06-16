@@ -19,18 +19,15 @@ def create_pointer(key, path, read_only=False):
 
 
 def close_pointer(key):
-    """Remove a cached RocksDB pointer by key.
+    """Close the underlying RocksDB handle and drop the cached pointer.
 
-    Args:
-    ----
-        key (Any): Value for key.
-    Returns:
-    -------
-        None: None.
+    Releases the DB (and its lock) via ``RocksDB.close()`` before removing
+    the reference, rather than relying on garbage collection to free it.
     """
     global rockdb_pointers
-    if rockdb_pointers.get(key):
-        rockdb_pointers.pop(key)
+    db = rockdb_pointers.pop(key, None)
+    if db is not None:
+        db.close()
 
 
 def get_rock(key):

@@ -662,7 +662,7 @@ def main(args):
         original_coords = json.decode(
             raw_data, type=dict[str, tuple[str, int, int, int, int]]
         )
-    del nt_db
+    nt_db.close()
 
     # Build scaffold index: scaffold_id -> sorted list of (start_bp, node_id)
     scaffold_index = defaultdict(list)
@@ -788,6 +788,6 @@ def main(args):
         with open(path.join(log_dir, "hmmsearch_hits.csv"), "w") as f:
             f.write("\n".join(csv_lines))
 
-    del hits_db
+    hits_db.close()
     printv(f"Done with {input_folder}. Took {tk.lap():.2f}s", args.verbose, 1)
     return True

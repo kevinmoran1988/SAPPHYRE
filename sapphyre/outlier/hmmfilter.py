@@ -473,7 +473,7 @@ def do_folder(args: HmmfilterArgs, input_path: str):
         gene_scores = json.decode(
             hits_db.get("getall:hmm_gene_scores"), type=dict[str, dict[str, float]]
         )
-        del hits_db
+        hits_db.close()
 
     if args.from_folder == "align":
         aa_input_path = path.join(orthoset_root, "align")

@@ -755,7 +755,7 @@ def do_folder(folder, args, is_genome, gene_source):
         raise FileNotFoundError(f"cannot find hits database for {folder}/{args.orthoset}")
     rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
     top_refs = set(rocksdb_db.get("getall:valid_refs").split(",")[:1])
-    del rocksdb_db
+    rocksdb_db.close()
 
     if aa_input is None:
         printv(f"WARNING: Can't find aa folder for taxa {folder}. Aborting", args.verbose, 0)

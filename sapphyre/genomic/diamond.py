@@ -428,7 +428,7 @@ def main(args: Namespace) -> bool:
         type=dict[str, list[str | int]],
     )
 
-    del orthoset_db
+    orthoset_db.close()
     map_modes = {"map", "mapmulti"}
 
     printv(
@@ -963,10 +963,9 @@ def main(args: Namespace) -> bool:
         # Move folder to dud
         return empty_file(db, nt_db, input_path, move_dir)
 
-    db.flush()
-    # nt_db opened read_only above; no flush needed.
-    del db
-    del nt_db
+    db.close()  # flushes then releases the handle
+    # nt_db opened read_only above; nothing to flush.
+    nt_db.close()
 
     printv(f"Done! Took {time_keeper.differential():.2f}s overall.", args.verbose)
 

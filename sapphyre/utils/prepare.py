@@ -555,7 +555,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
 
     # Store the count of dupes in the database
     nt_db.put_bytes("getall:dupes", json.encode(duplicates))
-    nt_db.flush()
+    nt_db.close()  # flushes then releases the handle
     printv(
         f"Done! {job.formatted_taxa_out} took {time_keeper.differential():.2f}s overall.",
         job.verbose,

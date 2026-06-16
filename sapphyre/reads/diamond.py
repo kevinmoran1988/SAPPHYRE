@@ -427,7 +427,7 @@ def main(args: Namespace) -> bool:
     target_to_taxon: dict[str, list] = json.decode(
         target_to_taxon_raw, type=dict[str, list[str | int]],
     )
-    del orthoset_db
+    orthoset_db.close()
 
     printv(
         f"Got reference data. Took: {time_keeper.lap():.2f}s. "
@@ -634,9 +634,9 @@ def main(args: Namespace) -> bool:
         db.put("getall:presentgenes", "")
         return empty_file(db, nt_db, input_path, move_dir)
 
-    db.flush()
-    # nt_db opened read_only above; no flush needed.
-    del db, nt_db
+    db.close()  # flushes then releases the handle
+    # nt_db opened read_only above; nothing to flush.
+    nt_db.close()
 
     printv(f"Done! Took {time_keeper.differential():.2f}s overall.", args.verbose)
     return True

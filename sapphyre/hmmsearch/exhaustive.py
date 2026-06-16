@@ -540,8 +540,7 @@ def main(args):
     for gene, hits in gene_based_results.items():
         hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
 
-    hits_db.flush()
-    del hits_db
+    hits_db.close()  # flushes then releases the handle
     if args.debug:
         log_dir = path.join(orthoset_root, "logs")
         makedirs(log_dir, exist_ok=True)

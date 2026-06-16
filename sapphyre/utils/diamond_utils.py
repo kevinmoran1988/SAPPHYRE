@@ -576,12 +576,12 @@ def empty_file(db, nt_db, input_folder, move_dir):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    if db:
+    if db is not None:
         db.put("getall:presentgenes", "")
-        db.flush()
+        db.close()  # flushes then releases the handle
     # nt_db is opened read_only by callers; nothing to flush.
-    del db
-    del nt_db
+    if nt_db is not None:
+        nt_db.close()
 
     if move_dir:
         to = path.normpath(input_folder).split(sep)

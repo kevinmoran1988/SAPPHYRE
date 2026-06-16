@@ -140,7 +140,7 @@ def _is_genome_in_nt_db(path):
 
     nt_db = RocksDB(nt_db_path, read_only=True)
     is_genome = nt_db.get("get:isgenome") == "True"
-    del nt_db
+    nt_db.close()
     return is_genome
 
 
