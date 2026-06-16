@@ -299,6 +299,392 @@ def convert_and_cull(this_args: ConvertArgs) -> ConvertReturn:
     return ConvertReturn(this_args.gene, output)
 
 
+def _find_header_end_index(
+    df: DataFrame,
+    start_index: int,
+    last_header: str,
+    fallback_end: int,
+) -> int:
+    """Return the row index where ``last_header``'s span ends, for chunking."""
+    matches = where(df.iloc[start_index:]["header"].values == last_header)[0]
+    if len(matches) > 0:
+        return int(matches[-1] + start_index)
+
+    # Fallback: find last occurrence at/after start_index, or advance by fallback_end.
+    all_matches = where(df["header"].values == last_header)[0]
+    if len(all_matches) > 0:
+        after = all_matches[all_matches >= start_index]
+        if len(after) > 0:
+            return int(after[-1])
+
+    return min(fallback_end, len(df) - 1)
+
+
+def _process_all_chunks(
+    df,
+    headers,
+    post_threads,
+    target_to_taxon,
+    top_ref_picked,
+    pool,
+    time_keeper,
+    verbose,
+    debug,
+):
+    """Chunk the hits frame by header span and run process_lines in parallel.
+
+    Returns ``(output, multi_kicks, log_lines)`` where ``output`` maps
+    gene -> list of hits.
+    """
+    per_thread = ceil(len(headers) / post_threads)
+    if per_thread <= MINIMUM_CHUNKSIZE:
+        per_thread = MINIMUM_CHUNKSIZE
+        chunks = ceil(len(headers) / per_thread)
+    else:
+        chunks = post_threads
+
+    # Large header sets get a safety multiplier on the estimated chunk end
+    # to absorb uneven distributions; small sets stay tight.
+    overshoot = 1.0 if len(headers) < MINIMUM_HEADERS else OVERSHOOT_AMOUNT
+    estimated_end = ceil((len(df) / chunks) * overshoot)
+
+    indices = []
+    end_index = 0  # Defensive init so the x>1 branch can never see an unbound name
+    for x, i in enumerate(range(0, len(headers), per_thread), 1):
+        start_index = 0 if x == 1 else end_index + 1
+
+        if x != chunks:
+            # Clamp to avoid IndexError if chunks/per_thread ever
+            # desync from the actual loop count in a future refactor.
+            last_header = headers[min(i + per_thread - 1, len(headers) - 1)]
+            end_index = _find_header_end_index(
+                df,
+                start_index,
+                last_header,
+                start_index + estimated_end - 1,
+            )
+        else:
+            end_index = len(df) - 1
+
+        indices.append((start_index, end_index))
+
+    arguments = (
+        ProcessingArgs(
+            i,
+            df.iloc[index[0] : index[1] + 1],
+            target_to_taxon,
+            top_ref_picked,
+            debug,
+        )
+        for i, index in enumerate(indices)
+    )
+
+    if post_threads > 1:
+        encoded_data = pool.map(process_lines, arguments)
+    else:
+        encoded_data = [process_lines(arg) for arg in arguments]
+
+    printv(
+        f"Data processed. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Consolidating threads",
+        verbose,
+    )
+
+    output = defaultdict(list)
+    multi_kicks = 0
+    log_lines = []
+    for this_log, mkicks, this_output in encoded_data:
+        for gene, hits in this_output.items():
+            output[gene].extend(hits)
+        multi_kicks += mkicks
+        if debug:
+            log_lines.extend(this_log)
+
+    return output, multi_kicks, log_lines
+
+
+def _run_and_load_diamond(
+    nt_db,
+    recipe,
+    diamond_db_path,
+    out_path,
+    extension_found,
+    sensitivity,
+    precise_diamond_threshold,
+    top_amount,
+    num_threads,
+    gfm,
+    verbose,
+    time_keeper,
+):
+    """Load an existing Diamond TSV or run Diamond, returning the hits frame.
+
+    Returns None when Diamond produced zero hits (the caller should then move
+    the taxa to ``duds`` via ``empty_file``).
+    """
+    df = _try_load_existing_results(out_path, verbose)
+    if df is not None:
+        printv(
+            f"Found existing Diamond output. Elapsed time {time_keeper.differential():.2f}s. Calculating targets.",
+            verbose,
+        )
+        return df
+
+    with (
+        TemporaryDirectory(dir=get_temp_dir()) as tmpdir,
+        NamedTemporaryFile(
+            dir=tmpdir,
+        ) as input_file,
+    ):
+        for i in recipe:
+            input_file.write(nt_db.get_bytes(f"ntbatch:{i}"))
+        input_file.flush()
+
+        if not extension_found:
+            out_path += ".tsv"
+
+        time_keeper.lap()  # Reset timer
+        out_path = _run_diamond(
+            diamond_db_path,
+            input_file.name,
+            out_path,
+            sensitivity,
+            precise_diamond_threshold,
+            top_amount,
+            num_threads,
+            gfm,
+            verbose,
+        )
+
+    printv(
+        f"Diamond completed successfully. Took: {time_keeper.lap():.2f}s. Elapsed time {time_keeper.differential():.2f}s. Reading file to memory",
+        verbose,
+    )
+
+    if stat(out_path).st_size == 0:
+        printv("Diamond returned zero hits.", verbose, 0)
+        return None
+
+    df = parse_csv(out_path)
+    if df is None:
+        printv("Diamond returned zero hits.", verbose, 0)
+        return None
+
+    return df
+
+
+def _do_top_reference(
+    orthoset_path,
+    input_path,
+    args,
+    gfm,
+    present_genes,
+    target_to_taxon,
+    exclusive_refs,
+    most_common,
+    valid_variants,
+    pool,
+    post_threads,
+    db,
+):
+    """Select + realign top references per gene; return (picked, quick lookup).
+
+    ``picked`` maps gene -> chosen reference taxa; ``quick`` is the flat set of
+    all picked refs used to filter the hits frame.  Also persists
+    ``getall:valid_refs`` to the hits DB.
+    """
+    orthoset_raw_path = path.join(orthoset_path, "raw")
+    orthoset_aln_path = path.join(orthoset_path, "aln")
+    orthoset_trimmed_path = path.join(orthoset_path, "trimmed")
+    orthoset_clean_path = path.join(orthoset_path, "cleaned")
+    orthoset_final_path = path.join(orthoset_path, "final")
+    top_path = top_dir(input_path, args.orthoset)
+
+    if args.regen_top and path.exists(top_path):
+        rmtree(top_path)
+    makedirs(top_path, exist_ok=True)
+
+    gene_target_to_taxa = defaultdict(dict)
+    for target, (gene, taxa, _) in target_to_taxon.items():
+        if "|" in target:
+            target = target.split("|", 1)[1]
+        gene_target_to_taxa[gene][target] = taxa
+
+    ortho_path = orthoset_raw_path
+    suffix = ".fa"
+    for possible_path in [
+        orthoset_final_path,
+        orthoset_clean_path,
+        orthoset_trimmed_path,
+        orthoset_aln_path,
+    ]:
+        if path.exists(possible_path):
+            ortho_path = possible_path
+            suffix = ".aln.fa"
+            break
+
+    arguments = []
+    most_common_lookup = dict(most_common)
+    for gene in present_genes:
+        arguments.append(
+            (
+                exclusive_refs,
+                args.compress,
+                gfm,
+                ortho_path,
+                suffix,
+                most_common_lookup,
+                gene_target_to_taxa[gene],
+                valid_variants[gene],
+                top_path,
+                gene,
+                args.top_ref_min,
+                args.top_ref_max,
+                args.top_ref_limit,
+                args.align_method,
+            )
+        )
+
+    # Delete any existing files that are not in the present genes
+    for item in listdir(top_path):
+        if item.split(".", 1)[0] not in present_genes and ".aln.fa" in item:
+            remove(path.join(top_path, item))
+
+    if post_threads > 1:
+        top_ref_result = pool.starmap(top_reference_realign, arguments)
+    else:
+        top_ref_result = [top_reference_realign(*arg) for arg in arguments]
+
+    top_ref_picked = dict(top_ref_result)
+    quick_top_ref = set()
+    for gene in present_genes:
+        quick_top_ref.update(top_ref_picked[gene])
+    db.put_bytes("getall:valid_refs", json.encode(top_ref_picked))
+
+    return top_ref_picked, quick_top_ref
+
+
+def _write_hits_to_db(
+    output,
+    head_to_seq,
+    db,
+    gfm,
+    precise_hit_threshold,
+    post_threads,
+    pool,
+    args,
+):
+    """Convert+cull hits, attach NT sequences, and write ``gethits:*``.
+
+    Returns ``(present_genes, passes)`` where ``present_genes`` is a list of
+    ``(gene, count)`` pairs and ``passes`` the total hits written.
+    """
+    arguments = []
+    # Convert the Decimal threshold to float once here so convert_and_cull's
+    # hot-loop comparison is float-vs-float (hit.evalue is a pandas float).
+    # Decimal<->float comparisons go through float conversion per element,
+    # which is correct but ~10-100x slower than a native float compare.
+    hit_evalue_cutoff = float(precise_hit_threshold)
+    for gene, hits in output:
+        arguments.append(
+            ConvertArgs(
+                hits,
+                gene,
+                hit_evalue_cutoff,
+                gfm,
+            ),
+        )
+
+    if post_threads > 1:
+        converted = pool.map(convert_and_cull, arguments)
+    else:
+        converted = [convert_and_cull(arg) for arg in arguments]
+
+    passes = 0
+    encoder = json.Encoder()
+    present_genes = []
+    gene_to_hit_count = {}
+    for result in converted:
+        hits, gene = result.hits, result.gene
+
+        if not hits:
+            continue
+
+        out = []
+        for hit in hits:
+            hit.seq = _extract_hit_sequence(
+                hit, head_to_seq, args.map_full_sequence, args.gene_finding_mode
+            )
+            out.append(hit)
+        present_genes.append((gene, len(out)))
+
+        passes += len(out)
+        gene_to_hit_count[gene] = len(out)
+        db.put_bytes(f"gethits:{gene}", encoder.encode(out))
+
+    db.put_bytes("getall:gene_counts", encoder.encode(gene_to_hit_count))
+    return present_genes, passes
+
+
+def _run_internal_filters(output, post_threads, pool, debug):
+    """Run the per-gene internal-overlap filter, mutating ``output`` in place.
+
+    Returns ``(internal_kicks, hit_nodes, log_lines)``.  ``hit_nodes`` is the
+    raw list of all hit node ids (the +/-window is applied lazily later via
+    ``NodeWindow``).
+    """
+    requires_internal = defaultdict(dict)
+    internal_order = []
+    hit_nodes: list[int] = []
+    for gene, hits in output.items():
+        this_counter = Counter([i.node for i in hits]).most_common()
+        hit_nodes.extend(h.node for h in hits)
+
+        if this_counter[0][1] > 1:
+            this_hits = sum(i[1] for i in this_counter if i[1] > 1)
+            this_common = {i[0] for i in this_counter if i[1] > 1}
+            for hit in [i for i in hits if i.node in this_common]:
+                requires_internal[gene].setdefault(hit.node, []).append(hit)
+
+            internal_order.append((gene, this_hits))
+    internal_order.sort(key=lambda x: x[1], reverse=True)
+    if post_threads > 1:
+        internal_results = pool.map(
+            internal_filter,
+            [
+                InternalArgs(
+                    gene,
+                    list(requires_internal[gene].values()),
+                    debug,
+                )
+                for gene, _ in internal_order
+            ],
+        )
+    else:
+        internal_results = [
+            internal_filter(
+                InternalArgs(
+                    gene,
+                    list(requires_internal[gene].values()),
+                    debug,
+                )
+            )
+            for gene, _ in internal_order
+        ]
+
+    internal_kicks = 0
+    log_lines = []
+    for result in internal_results:
+        internal_kicks += result.kick_count
+        if debug:
+            log_lines.extend(result.log)
+
+        output[result.gene] = [
+            i for i in output[result.gene] if i.uid not in result.this_kicks
+        ]
+
+    return internal_kicks, hit_nodes, log_lines
+
+
 def main(args: Namespace) -> bool:
     """Run the main process on the input path.
 
@@ -465,58 +851,24 @@ def main(args: Namespace) -> bool:
         args.verbose,
     )
 
-    df = _try_load_existing_results(out_path, args.verbose)
-
+    df = _run_and_load_diamond(
+        nt_db,
+        recipe,
+        diamond_db_path,
+        out_path,
+        extension_found,
+        sensitivity,
+        precise_diamond_threshold,
+        top_amount,
+        num_threads,
+        gfm,
+        args.verbose,
+        time_keeper,
+    )
     if df is None:
-        with (
-            TemporaryDirectory(dir=get_temp_dir()) as tmpdir,
-            NamedTemporaryFile(
-                dir=tmpdir,
-            ) as input_file,
-        ):
-            for i in recipe:
-                input_file.write(nt_db.get_bytes(f"ntbatch:{i}"))
-            input_file.flush()
-
-            if not extension_found:
-                out_path += ".tsv"
-
-            time_keeper.lap()  # Reset timer
-            out_path = _run_diamond(
-                diamond_db_path,
-                input_file.name,
-                out_path,
-                sensitivity,
-                precise_diamond_threshold,
-                top_amount,
-                num_threads,
-                gfm,
-                args.verbose,
-            )
-
-        printv(
-            f"Diamond completed successfully. Took: {time_keeper.lap():.2f}s. Elapsed time {time_keeper.differential():.2f}s. Reading file to memory",
-            args.verbose,
-        )
-
-        if stat(out_path).st_size == 0:
-            printv("Diamond returned zero hits.", args.verbose, 0)
-            return empty_file(None, nt_db, input_path, move_dir)
-
-        df = parse_csv(out_path)
-
-        if df is None:
-            printv("Diamond returned zero hits.", args.verbose, 0)
-            return empty_file(None, nt_db, input_path, move_dir)
-    else:
-        printv(
-            f"Found existing Diamond output. Elapsed time {time_keeper.differential():.2f}s. Calculating targets.",
-            args.verbose,
-        )
+        return empty_file(None, nt_db, input_path, move_dir)
 
     db = RocksDB(hits_db_path(input_path, args.orthoset))
-    output = defaultdict(list)
-    multi_kicks = 0
 
     global_log = []
     genome_score_filter = 200  # Default value for genome score filter
@@ -556,73 +908,20 @@ def main(args: Namespace) -> bool:
         args.verbose,
     )
 
-    orthoset_raw_path = path.join(orthoset_path, "raw")
-    orthoset_aln_path = path.join(orthoset_path, "aln")
-    orthoset_trimmed_path = path.join(orthoset_path, "trimmed")
-    orthoset_clean_path = path.join(orthoset_path, "cleaned")
-    orthoset_final_path = path.join(orthoset_path, "final")
-    top_path = top_dir(input_path, args.orthoset)
-
-    if args.regen_top and path.exists(top_path):
-        rmtree(top_path)
-    makedirs(top_path, exist_ok=True)
-
-    gene_target_to_taxa = defaultdict(dict)
-    for target, (gene, taxa, _) in target_to_taxon.items():
-        if "|" in target:
-            target = target.split("|", 1)[1]
-        gene_target_to_taxa[gene][target] = taxa
-
-    ortho_path = orthoset_raw_path
-    suffix = ".fa"
-    for possible_path in [
-        orthoset_final_path,
-        orthoset_clean_path,
-        orthoset_trimmed_path,
-        orthoset_aln_path,
-    ]:
-        if path.exists(possible_path):
-            ortho_path = possible_path
-            suffix = ".aln.fa"
-            break
-
-    arguments = []
-    most_common_lookup = dict(most_common)
-    for gene in present_genes:
-        arguments.append(
-            (
-                exclusive_refs,
-                args.compress,
-                gfm,
-                ortho_path,
-                suffix,
-                most_common_lookup,
-                gene_target_to_taxa[gene],
-                valid_variants[gene],
-                top_path,
-                gene,
-                args.top_ref_min,
-                args.top_ref_max,
-                args.top_ref_limit,
-                args.align_method,
-            )
-        )
-
-    # Delete any existing files that are not in the present genes
-    for item in listdir(top_path):
-        if item.split(".", 1)[0] not in present_genes and ".aln.fa" in item:
-            remove(path.join(top_path, item))
-
-    if post_threads > 1:
-        top_ref_result = pool.starmap(top_reference_realign, arguments)
-    else:
-        top_ref_result = [top_reference_realign(*arg) for arg in arguments]
-
-    top_ref_picked = dict(top_ref_result)
-    quick_top_ref = set()
-    for gene in present_genes:
-        quick_top_ref.update(top_ref_picked[gene])
-    db.put_bytes("getall:valid_refs", json.encode(top_ref_picked))
+    top_ref_picked, quick_top_ref = _do_top_reference(
+        orthoset_path,
+        input_path,
+        args,
+        gfm,
+        present_genes,
+        target_to_taxon,
+        exclusive_refs,
+        most_common,
+        valid_variants,
+        pool,
+        post_threads,
+        db,
+    )
 
     printv(
         f"Wrote top refs. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Processing data.",
@@ -637,163 +936,32 @@ def main(args: Namespace) -> bool:
     ]  # Quickly filter out hits that are not in the top refs
     headers = df["header"].unique()
 
-    def _find_header_end_index(
-        df: DataFrame,
-        start_index: int,
-        last_header: str,
-        fallback_end: int,
-    ) -> int:
-        """Find header end index.
-
-        Args:
-        ----
-            df (DataFrame): DataFrame value for df.
-            start_index (int): int value for start index.
-            last_header (str): str value for last header.
-            fallback_end (int): int value for fallback end.
-        Returns:
-        -------
-            int: Computed result for  find header end index.
-        """
-        matches = where(df.iloc[start_index:]["header"].values == last_header)[0]
-        if len(matches) > 0:
-            return int(matches[-1] + start_index)
-
-        # Fallback: find last occurrence at/after start_index, or advance by fallback_end.
-        all_matches = where(df["header"].values == last_header)[0]
-        if len(all_matches) > 0:
-            after = all_matches[all_matches >= start_index]
-            if len(after) > 0:
-                return int(after[-1])
-
-        return min(fallback_end, len(df) - 1)
-
     if len(headers) > 0:
-        per_thread = ceil(len(headers) / post_threads)
-        if per_thread <= MINIMUM_CHUNKSIZE:
-            per_thread = MINIMUM_CHUNKSIZE
-            chunks = ceil(len(headers) / per_thread)
-        else:
-            chunks = post_threads
-
-        arguments = []
-        # Large header sets get a safety multiplier on the estimated chunk end
-        # to absorb uneven distributions; small sets stay tight.
-        overshoot = 1.0 if len(headers) < MINIMUM_HEADERS else OVERSHOOT_AMOUNT
-        estimated_end = ceil((len(df) / chunks) * overshoot)
-
-        indices = []
-        end_index = 0  # Defensive init so the x>1 branch can never see an unbound name
-        for x, i in enumerate(range(0, len(headers), per_thread), 1):
-            start_index = 0 if x == 1 else end_index + 1
-
-            if x != chunks:
-                # Clamp to avoid IndexError if chunks/per_thread ever
-                # desync from the actual loop count in a future refactor.
-                last_header = headers[min(i + per_thread - 1, len(headers) - 1)]
-                end_index = _find_header_end_index(
-                    df,
-                    start_index,
-                    last_header,
-                    start_index + estimated_end - 1,
-                )
-            else:
-                end_index = len(df) - 1
-
-            indices.append((start_index, end_index))
-
-        arguments = (
-            ProcessingArgs(
-                i,
-                df.iloc[index[0] : index[1] + 1],
-                target_to_taxon,
-                top_ref_picked,
-                args.debug,
-            )
-            for i, index in enumerate(indices)
-        )
-
-        if post_threads > 1:
-            encoded_data = pool.map(process_lines, arguments)
-        else:
-            encoded_data = [process_lines(arg) for arg in arguments]
-        del df
-
-        printv(
-            f"Data processed. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Consolidating threads",
+        output, multi_kicks, chunk_log = _process_all_chunks(
+            df,
+            headers,
+            post_threads,
+            target_to_taxon,
+            top_ref_picked,
+            pool,
+            time_keeper,
             args.verbose,
+            args.debug,
         )
-
-        del arguments
-        for this_log, mkicks, this_output in encoded_data:
-            for gene, hits in this_output.items():
-                output[gene].extend(hits)
-            multi_kicks += mkicks
-
-            if args.debug:
-                global_log.extend(this_log)
-
-        del (
-            this_output,
-            mkicks,
-            this_log,
-            encoded_data,
-        )
+        del df
+        if args.debug:
+            global_log.extend(chunk_log)
 
         printv(
             f"Done! Took {time_keeper.lap():.2f}s. Elapsed time {time_keeper.differential():.2f}s. Doing internal filters",
             args.verbose,
         )
 
-        requires_internal = defaultdict(dict)
-        internal_order = []
-        # Collect raw hit node ids; the +/-cluster_max_distance window is
-        # applied lazily via NodeWindow.__contains__ in get_head_to_seq
-        # instead of materialising every integer in the window per hit.
-        hit_nodes: list[int] = []
-        for gene, hits in output.items():
-            this_counter = Counter([i.node for i in hits]).most_common()
-            hit_nodes.extend(h.node for h in hits)
-
-            if this_counter[0][1] > 1:
-                this_hits = sum(i[1] for i in this_counter if i[1] > 1)
-                this_common = {i[0] for i in this_counter if i[1] > 1}
-                for hit in [i for i in hits if i.node in this_common]:
-                    requires_internal[gene].setdefault(hit.node, []).append(hit)
-
-                internal_order.append((gene, this_hits))
-        internal_order.sort(key=lambda x: x[1], reverse=True)
-        if post_threads > 1:
-            internal_results = pool.map(
-                internal_filter,
-                [
-                    InternalArgs(
-                        gene,
-                        list(requires_internal[gene].values()),
-                        args.debug,
-                    )
-                    for gene, _ in internal_order
-                ],
-            )
-        else:
-            internal_results = [
-                internal_filter(
-                    InternalArgs(
-                        gene,
-                        list(requires_internal[gene].values()),
-                        args.debug,
-                    )
-                )
-                for gene, _ in internal_order
-            ]
-
-        internal_kicks = 0
-        for result in internal_results:
-            internal_kicks += result.kick_count
-            if args.debug:
-                global_log.extend(result.log)
-
-            output[result.gene] = [i for i in output[result.gene] if i.uid not in result.this_kicks]
+        internal_kicks, hit_nodes, internal_log = _run_internal_filters(
+            output, post_threads, pool, args.debug
+        )
+        if args.debug:
+            global_log.extend(internal_log)
 
         printv(
             f"Filtering done. Took {time_keeper.lap():.2f}s."
@@ -813,50 +981,16 @@ def main(args: Namespace) -> bool:
             nt_db, recipe, NodeWindow(hit_nodes, args.cluster_max_distance)
         )
 
-        arguments = []
-        # Convert the Decimal threshold to float once here so convert_and_cull's
-        # hot-loop comparison is float-vs-float (hit.evalue is a pandas float).
-        # Decimal<->float comparisons go through float conversion per element,
-        # which is correct but ~10-100x slower than a native float compare.
-        hit_evalue_cutoff = float(precise_hit_threshold)
-        for gene, hits in output:
-            arguments.append(
-                ConvertArgs(
-                    hits,
-                    gene,
-                    hit_evalue_cutoff,
-                    gfm,
-                ),
-            )
-
-        if post_threads > 1:
-            output = pool.map(convert_and_cull, arguments)
-        else:
-            output = [convert_and_cull(arg) for arg in arguments]
-
-        passes = 0
-        encoder = json.Encoder()
-        present_genes = []
-        gene_to_hit_count = {}
-        for result in output:
-            hits, gene = result.hits, result.gene
-
-            if not hits:
-                continue
-
-            out = []
-            for hit in hits:
-                hit.seq = _extract_hit_sequence(
-                    hit, head_to_seq, args.map_full_sequence, args.gene_finding_mode
-                )
-                out.append(hit)
-            present_genes.append((gene, len(out)))
-
-            passes += len(out)
-            gene_to_hit_count[gene] = len(out)
-            db.put_bytes(f"gethits:{gene}", encoder.encode(out))
-
-        db.put_bytes("getall:gene_counts", json_encoder.encode(gene_to_hit_count))
+        present_genes, passes = _write_hits_to_db(
+            output,
+            head_to_seq,
+            db,
+            gfm,
+            precise_hit_threshold,
+            post_threads,
+            pool,
+            args,
+        )
         if post_threads > 1:
             pool.close()
             pool.join()
