@@ -454,6 +454,7 @@ def main(args):
                 break
     if aln_ref_location is None:
         logv("ERROR: Could not find alignment reference", level=0)
+        seq_db.close()  # release the read-only handle
         return False
     nt_tmp = NamedTemporaryFile(
         dir=get_temp_dir(),
@@ -504,6 +505,8 @@ def main(args):
         original_coords = json.decode(
             raw_data, type=dict[str, tuple[str, int, int, int, int]]
         )
+
+    seq_db.close()  # release the read-only handle
 
     for gene, hits, klogs, dkicks, rescued_uids in all_hits:
         if not gene:

@@ -859,6 +859,7 @@ def do_folder(folder: Path, args):
         if rocks_db_path.exists():
             rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
             ref_stats = rocksdb_db.get("getall:valid_refs").split(",")
+            rocksdb_db.close()  # release the read-only handle
 
     if args.second_run:
         aa_input = Path(orthoset_root, "aa_blasted")
