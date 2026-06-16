@@ -23,8 +23,7 @@ from wrap_rocks import RocksDB
 from ..utils.common import hits_db_path, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.split_calc import build_ref_columns, conserved_ref_columns
-from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.core import iter_queue, printv
+from ..utils.core import iter_queue, log_step, logv
 from ..utils.parsers import parse_fasta, write_two_line_fasta
 
 
@@ -350,7 +349,7 @@ class Blosum:
         """Run BLOSUM outlier filtering for one gene file."""
         file_input = args_input
         filename = path.basename(file_input)
-        printv(f"Doing: {filename}", self.verbose, 2)
+        logv(f"Doing: {filename}", level=2)
 
         aa_output = path.join(self.output, "aa", filename.rstrip(".gz"))
         reference_records, candidate_records, ref_check = split_sequences(file_input)
@@ -732,7 +731,6 @@ def do_folder(folder, args, is_genome, gene_source):
     if path.exists(reference_kick_path):
         remove(reference_kick_path)
 
-    time_keeper = TimeKeeper(KeeperMode.DIRECT)
 
     # Build a priority list of (aa, nt) folder pairs to try.
     search_paths = [
@@ -758,7 +756,7 @@ def do_folder(folder, args, is_genome, gene_source):
     rocksdb_db.close()
 
     if aa_input is None:
-        printv(f"WARNING: Can't find aa folder for taxa {folder}. Aborting", args.verbose, 0)
+        logv(f"WARNING: Can't find aa folder for taxa {folder}. Aborting", level=0)
         return True
 
     file_inputs = [
@@ -869,7 +867,7 @@ def do_folder(folder, args, is_genome, gene_source):
                         print(f"[blosum] Failed to parse fasta '{gene_file}': {traceback.format_exc()}")
         _write_filtered_gff(source_gff, output_path, surviving_nodes)
 
-    printv(f"Done! Took {time_keeper.differential():.2f} seconds", args.verbose)
+    log_step("Done!", elapsed=True)
     return True
 
 

@@ -34,9 +34,8 @@ from sapphyre_tools import (
     get_overlap,
 )
 
-from .utils.core import get_temp_dir, printv
+from .utils.core import get_temp_dir, log_step, logv
 from .utils.parsers import parse_fasta, write_fasta
-from .utils.timekeeper import KeeperMode, TimeKeeper
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -937,7 +936,7 @@ def _write_raw_gene(gene, sequences, raw_path, raw_nt_path, verbosity, compress)
     """Write raw AA (and optionally NT) FASTA for a single gene."""
     aa_file = raw_path / f"{gene}.fa"
     if not aa_file.exists():
-        printv(f"Generating: {gene}", verbosity, 2)
+        logv(f"Generating: {gene}", level=2)
         write_fasta(aa_file, [s.seq_with_regen_data() for s in sequences], compress)
     if raw_nt_path:
         nt_file = raw_nt_path / f"{gene}.nt.fa"
@@ -1025,7 +1024,7 @@ def aln_function(
     )
 
     if existing_aln is None:
-        printv(f"Generating: {args.gene}", args.verbosity, 2)
+        logv(f"Generating: {args.gene}", level=2)
         if not raw_fa.exists():
             raise FileNotFoundError(f"Raw file {raw_fa} does not exist")
         if len(raw_seqs) == 1:
@@ -1350,7 +1349,7 @@ def generate_aln(
                 if f.exists():
                     f.unlink()
 
-    printv("Writing Aln to RocksDB", verbosity, 1)
+    logv("Writing Aln to RocksDB")
 
     if not skip_deviation_filter:
         (set_path / "cleaned.log").write_text("".join(clean_log_out))
@@ -1609,7 +1608,6 @@ def _load_file_set(path: str) -> set[str]:
 
 
 def main(args) -> bool:
-    tk = TimeKeeper(KeeperMode.DIRECT)
 
     global SETS_DIR
     SETS_DIR = Path(args.orthoset_dir)
@@ -1618,7 +1616,7 @@ def main(args) -> bool:
 
     set_name = args.set
     if not set_name:
-        printv("Fatal: Missing set name (-s)", verbosity, 0)
+        logv("Fatal: Missing set name (-s)", level=0)
         assume = os.path.basename(args.INPUT).split(".")[0].replace(" ", "_")
         answer = input(
             f"Use input filename as set name? ({assume}) (y/n): "
@@ -1632,28 +1630,25 @@ def main(args) -> bool:
     kick: set[str] = set()
     if args.kick:
         if not os.path.exists(args.kick):
-            printv(f"Warning: Kick file {args.kick} does not exist, ignoring", verbosity, 0)
+            logv(f"Warning: Kick file {args.kick} does not exist, ignoring", level=0)
         else:
             kick = _load_file_set(args.kick)
-            printv(f"Found {len(kick)} taxon to kick.", verbosity)
+            logv(f"Found {len(kick)} taxon to kick.")
 
     # Load non-coding gene list
     nc_genes: set[str] = set()
     if args.non_coding_genes:
         if not os.path.exists(args.non_coding_genes):
-            printv(
-                f"Warning: NC gene file {args.non_coding_genes} does not exist, ignoring",
-                verbosity, 0,
-            )
+            logv(f"Warning: NC gene file {args.non_coding_genes} does not exist, ignoring", level=0)
         else:
             with open(args.non_coding_genes) as fh:
                 nc_genes = set(fh.read().splitlines())
-            printv(f"Found {len(nc_genes)} non-coding genes.", verbosity)
+            logv(f"Found {len(nc_genes)} non-coding genes.")
 
     input_file = args.INPUT
     print(input_file)
     if not input_file or not os.path.exists(input_file):
-        printv("Fatal: Input file not defined or does not exist (-i)", verbosity, 0)
+        logv("Fatal: Input file not defined or does not exist (-i)", level=0)
         return False
 
     align_method = args.align_method
@@ -1692,12 +1687,12 @@ def main(args) -> bool:
     inputs = _resolve_inputs(input_file, nt_input)
 
     for inp_file, inp_nt in inputs:
-        printv(f"Reading files from {inp_file}", verbosity)
+        logv(f"Reading files from {inp_file}")
 
         ext = inp_file.rsplit(".", 1)[-1]
 
         if ext == "fa" and os.path.isfile(inp_file):
-            printv("Input Detected: Single fasta", verbosity)
+            logv("Input Detected: Single fasta")
             subset, exc = generate_subset(
                 [inp_file], kick, args.skip_multi_headers, gfm
             )
@@ -1705,7 +1700,7 @@ def main(args) -> bool:
             this_set.absorb(subset)
 
         elif ext in SQLITE_EXTENSIONS:
-            printv("Input Detected: Legacy SQL database", verbosity)
+            logv("Input Detected: Legacy SQL database")
             db_path = Path(inp_file)
             if not db_path.exists():
                 db_path = SETS_DIR / inp_file
@@ -1730,7 +1725,7 @@ def main(args) -> bool:
                 )
 
         else:
-            printv("Input Detected: Folder containing Fasta", verbosity)
+            logv("Input Detected: Folder containing Fasta")
             file_paths = [
                 os.path.join(inp_file, f)
                 for f in os.listdir(inp_file)
@@ -1748,32 +1743,29 @@ def main(args) -> bool:
                 for i in range(0, len(file_paths), per_thread)
             ]
 
-            printv(
-                f"Generating {processes} subsets of ~{per_thread} files each",
-                verbosity,
-            )
+            logv(f"Generating {processes} subsets of ~{per_thread} files each")
             if processes == 1:
                 subsets = [generate_subset(*c) for c in chunks]
             else:
                 with Pool(processes) as pool:
                     subsets = pool.starmap(generate_subset, chunks)
 
-            printv("Merging subsets", verbosity)
+            logv("Merging subsets")
             for subset, exc in subsets:
                 exclusive_refs.update(exc)
                 this_set.absorb(subset)
 
-    printv("Got input!", verbosity)
+    logv("Got input!")
 
     taxon_set = this_set.get_taxon_present()
     raw_path = set_path / "raw"
     raw_nt_path = (set_path / "raw_nt") if this_set.has_nt else None
 
-    printv("Generating raw", verbosity)
+    logv("Generating raw")
     generate_raw(this_set, overwrite, processes, verbosity, raw_path, raw_nt_path, args.compress)
 
     if do_align or do_cull:
-        printv("Generating aln", verbosity)
+        logv("Generating aln")
         this_set = generate_aln(
             this_set, align_method, align_threads, overwrite, processes,
             verbosity, set_path, raw_path, do_cull, do_internal, cull_internal,
@@ -1784,18 +1776,18 @@ def main(args) -> bool:
 
     target_to_taxon = None
     if do_diamond:
-        printv("Making Diamond DB", verbosity)
+        logv("Making Diamond DB")
         target_to_taxon = make_diamonddb(this_set, processes)
 
     if do_count:
-        printv("Generating taxon stats", verbosity)
+        logv("Generating taxon stats")
         counts = this_set.get_gene_taxon_count()
         with open(set_path / "taxon_stats.csv", "w") as fp:
             fp.write("taxon,count\n")
             for taxon, cnt in counts.most_common():
                 fp.write(f"{taxon},{cnt}\n")
 
-    printv("Writing core sequences to RocksDB", verbosity, 1)
+    logv("Writing core sequences to RocksDB")
     rocksdb = wrap_rocks.RocksDB(str(set_path / "rocksdb"))
     encoder = json.Encoder()
 
@@ -1810,5 +1802,5 @@ def main(args) -> bool:
         rocksdb.put_bytes(f"getcore:{gene}", encoder.encode(data))
     rocksdb.close()  # flushes then releases the handle
 
-    printv(f"Done! Took {tk.differential():.2f}s", verbosity, 1)
+    log_step("Done!", elapsed=True)
     return True

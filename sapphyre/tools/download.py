@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from ..utils.core import printv
+from ..utils.core import logv
 
 _DOWNLOAD_BUFFER = 1 << 20  # 1 MiB
 
@@ -45,8 +45,8 @@ def download_parallel_srr(arguments):
         None: None.
     """
     command, srr_acession, path_to_download, verbose = arguments
-    printv(f"Attempting to download: {srr_acession}", verbose)
-    printv(f"Download {srr_acession} to {path_to_download}...", verbose)
+    logv(f"Attempting to download: {srr_acession}")
+    logv(f"Download {srr_acession} to {path_to_download}...")
 
     with Popen(
         f"{command} {srr_acession} -O {path_to_download}",
@@ -73,11 +73,11 @@ def download_parallel_wgs(arguments):
         None: None.
     """
     download_link, prefix, path_to_download, verbose = arguments
-    printv(f"Attempting to download: {prefix}", verbose)
+    logv(f"Attempting to download: {prefix}")
 
     file_name = download_link.split("/")[-1]
 
-    printv(f"Download {file_name} to {path_to_download}...", verbose)
+    logv(f"Download {file_name} to {path_to_download}...")
     path = os.path.join(path_to_download, file_name)
 
     with _HTTP.get(download_link, timeout=(30, None), stream=True) as resp:

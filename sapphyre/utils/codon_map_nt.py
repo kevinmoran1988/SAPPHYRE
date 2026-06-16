@@ -1,7 +1,7 @@
 import traceback
 from os import path
 
-from .core import printv
+from .core import logv
 from .parsers import parse_fasta, write_fasta
 from sapphyre_tools import find_index_pair
 
@@ -39,10 +39,10 @@ def _resolve_fasta_path(
 
     alt_path = file_path[:-3] if file_path.endswith(".gz") else f"{file_path}.gz"
     if path.exists(alt_path):
-        printv(f"{label} file resolved to: {alt_path}", verbose, 3)
+        logv(f"{label} file resolved to: {alt_path}", level=3)
         return alt_path
 
-    printv(f"ERROR CAUGHT in {gene}: {label} file does not exist", verbose, 0)
+    logv(f"ERROR CAUGHT in {gene}: {label} file does not exist", level=0)
     return None
 
 
@@ -111,29 +111,21 @@ def _read_and_convert_fasta_files(
     aa_final = aa_refs + aa_candidates if nt_has_refs else aa_candidates
 
     if len(nt_records) > len(aa_final):
-        printv(
-            (
+        logv((
                 f"ERROR CAUGHT in {gene}: There are more headers in NUC sequence FASTA "
                 f"({len(nt_records)}) file than in PEP sequence FASTA file "
                 f"({len(aa_final)})"
-            ),
-            verbose,
-            0,
-        )
+            ), level=0)
         return None, []
 
     result: Pn2CodonInput = {}
     for header, aa_seq in aa_final:
         if header not in nt_records:
-            printv(
-                (
+            logv((
                     f"ERROR CAUGHT in {gene}: There is a single header in PEP sequence "
                     f"FASTA file that does not exist in NUC sequence FASTA file"
-                ),
-                verbose,
-                0,
-            )
-            printv(f"SEQUENCE MISSING: {header!r}", verbose, 0)
+                ), level=0)
+            logv(f"SEQUENCE MISSING: {header!r}", level=0)
             return None, []
 
         nt_header, nt_seq = nt_records[header]
@@ -154,7 +146,7 @@ def align_nt(
 
     # Strip all extensions (e.g. "gene.aa.fa" -> "gene") for user-facing logs.
     gene = path.basename(aa_file).split(".")[0]
-    printv(f"Doing: {gene}", verbose, 2)
+    logv(f"Doing: {gene}", level=2)
 
     aa_file = _resolve_fasta_path(aa_file, "AA", gene, verbose)
     if aa_file is None:
@@ -167,13 +159,13 @@ def align_nt(
     try:
         seqs, order = _read_and_convert_fasta_files(gene, aa_file, nt_file, verbose)
     except FileNotFoundError as exc:
-        printv(f"ERROR CAUGHT in {gene}: file not found: {exc}\n{traceback.format_exc()}", verbose, 0)
+        logv(f"ERROR CAUGHT in {gene}: file not found: {exc}\n{traceback.format_exc()}", level=0)
         return False
 
     if seqs is None:
         return False
 
-    printv(f"{gene}: AA/NT pairs={len(seqs)} order={len(order)}", verbose, 3)
+    logv(f"{gene}: AA/NT pairs={len(seqs)} order={len(order)}", level=3)
 
     # Basename stem of the output file, passed to pn2codon as its `_file_steem`
     # argument. pn2codon currently ignores the value but still requires it.
@@ -188,7 +180,7 @@ def align_nt(
         )
     except ValueError as exc:
         # pn2codon now raises ValueError with a formatted error block.
-        printv(f"ERROR in {gene}: {exc}\n{traceback.format_exc()}", verbose, 0)
+        logv(f"ERROR in {gene}: {exc}\n{traceback.format_exc()}", level=0)
         return False
 
     records = _parse_aligned_result(aligned_result)
@@ -218,7 +210,7 @@ def align_nt_from_records(
     """
     if not gene:
         gene = path.basename(out_file).split(".")[0]
-    printv(f"Doing: {gene}", verbose, 2)
+    logv(f"Doing: {gene}", level=2)
 
     nt_map: dict[str, NTRecord] = {h: (h, s) for h, s in nt_records}
     nt_has_refs = any(h.endswith(".") for h in nt_map)
@@ -240,32 +232,26 @@ def align_nt_from_records(
     aa_final = aa_refs + aa_cands if nt_has_refs else aa_cands
 
     if len(nt_map) > len(aa_final):
-        printv(
-            (
+        logv((
                 f"ERROR CAUGHT in {gene}: There are more headers in NUC sequence FASTA "
                 f"({len(nt_map)}) file than in PEP sequence FASTA file "
                 f"({len(aa_final)})"
-            ),
-            verbose, 0,
-        )
+            ), level=0)
         return False
 
     seqs: Pn2CodonInput = {}
     for header, aa_seq in aa_final:
         if header not in nt_map:
-            printv(
-                (
+            logv((
                     f"ERROR CAUGHT in {gene}: There is a single header in PEP sequence "
                     f"FASTA file that does not exist in NUC sequence FASTA file"
-                ),
-                verbose, 0,
-            )
-            printv(f"SEQUENCE MISSING: {header!r}", verbose, 0)
+                ), level=0)
+            logv(f"SEQUENCE MISSING: {header!r}", level=0)
             return False
         nt_header, nt_seq = nt_map[header]
         seqs[header] = ((header, aa_seq), (len(seqs), nt_header, nt_seq))
 
-    printv(f"{gene}: AA/NT pairs={len(seqs)} order={len(aa_order)}", verbose, 3)
+    logv(f"{gene}: AA/NT pairs={len(seqs)} order={len(aa_order)}", level=3)
 
     outfile_stem = path.basename(out_file).split(".")[0]
     try:
@@ -275,7 +261,7 @@ def align_nt_from_records(
             outfile_stem, gene, gene, specified_dna_table, seqs,
         )
     except ValueError as exc:
-        printv(f"ERROR in {gene}: {exc}\n{traceback.format_exc()}", verbose, 0)
+        logv(f"ERROR in {gene}: {exc}\n{traceback.format_exc()}", level=0)
         return False
 
     records = _parse_aligned_result(aligned_result)

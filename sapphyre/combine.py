@@ -9,9 +9,8 @@ from multiprocessing.pool import Pool
 from pathlib import Path
 import re
 
-from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import printv
+from .utils.core import log_step, logv
 from .utils.common import is_genome_by_flag, latest_iteration_with_data, run_root
 
 _GENE_NAME_RE = re.compile(r"^iteration\d+_(.+?)_group\d+$")
@@ -67,12 +66,8 @@ def _resolve_taxa_root(taxa, orthoset, requested_iteration, verbose):
     ``N``, else the highest iteration with data).
     """
     if not orthoset:
-        printv(
-            f"WARNING: {taxa.name} has no --orthoset to resolve its output "
-            f"path. Skipping.",
-            verbose,
-            0,
-        )
+        logv(f"WARNING: {taxa.name} has no --orthoset to resolve its output "
+            f"path. Skipping.", level=0)
         return None
     if not is_genome_by_flag(str(taxa)):
         return Path(run_root(str(taxa), orthoset))
@@ -83,21 +78,13 @@ def _resolve_taxa_root(taxa, orthoset, requested_iteration, verbose):
         # never tries to merge from a still-incomplete iteration.
         iteration_n = latest_iteration_with_data(str(taxa), orthoset)
     if iteration_n <= 0:
-        printv(
-            f"WARNING: No iteration<N> folders found under "
-            f"{taxa.name}/{orthoset}/. Skipping.",
-            verbose,
-            0,
-        )
+        logv(f"WARNING: No iteration<N> folders found under "
+            f"{taxa.name}/{orthoset}/. Skipping.", level=0)
         return None
     iteration_root = Path(taxa, orthoset, f"iteration{iteration_n}")
     if not iteration_root.is_dir():
-        printv(
-            f"WARNING: Requested iteration {iteration_n} not found at "
-            f"{iteration_root}. Skipping.",
-            verbose,
-            0,
-        )
+        logv(f"WARNING: Requested iteration {iteration_n} not found at "
+            f"{iteration_root}. Skipping.", level=0)
         return None
     return iteration_root
 
@@ -166,7 +153,6 @@ def main(args):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    main_keeper = TimeKeeper(KeeperMode.DIRECT)
     inputs = [Path(i) for i in args.INPUT]
 
     blacklist = set()
@@ -192,22 +178,18 @@ def main(args):
 
     # Collect all paths to process
     for item in inputs:
-        printv(f"Merging directory: {item}", args.verbose, 0)
+        logv(f"Merging directory: {item}", level=0)
         for taxa in item.iterdir():
             taxa_name_trimmed = taxa.name.lower().replace(".fa", "")
             if taxa_name_trimmed in blacklist:
-                printv(f"Skipping {taxa.name} due to blacklist.", args.verbose, 0)
+                logv(f"Skipping {taxa.name} due to blacklist.", level=0)
                 continue
             elif taxa_name_trimmed.startswith(("gca_", "gcf_")):
                 trimmed_id = "_".join(
                     taxa_name_trimmed.split("_")[:2]
                 )  # Extract ID before the second '_'
                 if trimmed_id in blacklist:
-                    printv(
-                        f"Skipping {taxa.name} due to blacklist (matched ID: {trimmed_id}).",
-                        args.verbose,
-                        0,
-                    )
+                    logv(f"Skipping {taxa.name} due to blacklist (matched ID: {trimmed_id}).", level=0)
                     continue
             if not taxa.is_dir():
                 continue
@@ -232,11 +214,7 @@ def main(args):
                 for gff_path in sorted(Path(taxa_root, "merge").glob("*.gff")):
                     gff_entries.append((taxa.name, gff_path))
             if not aa_path.exists() or not nt_path.exists():
-                printv(
-                    f"WARNING: Either {aa_path} or {nt_path} doesn't exist. Skipping.",
-                    args.verbose,
-                    0,
-                )
+                logv(f"WARNING: Either {aa_path} or {nt_path} doesn't exist. Skipping.", level=0)
                 continue
             all_aa_paths.extend(aa_path.iterdir())
             all_nt_paths.extend(nt_path.iterdir())
@@ -340,11 +318,7 @@ def main(args):
         for taxa_name, gff_path in gff_entries:
             taxa_stem = taxa_name[:-3] if taxa_name.endswith(".fa") else taxa_name
             shutil.copy2(gff_path, gff_out_path / f"{taxa_stem}.gff")
-        printv(
-            f"Copied {len(gff_entries)} GFF file(s) to: {gff_out_path}",
-            args.verbose,
-            0,
-        )
+        logv(f"Copied {len(gff_entries)} GFF file(s) to: {gff_out_path}", level=0)
 
     # Combined cluster CSV (genome mode only). One header at top, taxa column prepended.
     if cluster_csv_entries:
@@ -362,15 +336,7 @@ def main(args):
                         if not line.strip():
                             continue
                         out_fp.write(f"{taxa_name},{line}\n")
-        printv(
-            f"Wrote combined cluster CSV: {combined_csv_path}",
-            args.verbose,
-            0,
-        )
+        logv(f"Wrote combined cluster CSV: {combined_csv_path}", level=0)
 
-    printv(
-        f"Finished took {main_keeper.differential():.2f}s overall.",
-        args.verbose,
-        0,
-    )
+    log_step("Finished", "overall.", elapsed=True, level=0)
     return True

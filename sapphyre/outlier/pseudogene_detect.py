@@ -18,7 +18,7 @@ import gzip
 import os
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
-from ..utils.core import printv
+from ..utils.core import logv
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -405,14 +405,14 @@ def run(
         True on success.
     """
     if not os.path.isfile(gff_path) or not os.path.isfile(csv_path):
-        printv("Pseudogene detect: missing GFF or CSV, skipping.", verbose)
+        logv("Pseudogene detect: missing GFF or CSV, skipping.")
         return True
 
     gff_nodes = parse_gff_nodes(gff_path)
-    printv(f"  {len(gff_nodes)} exon nodes from GFF.", verbose)
+    logv(f"  {len(gff_nodes)} exon nodes from GFF.")
 
     clusters = parse_clusters(csv_path)
-    printv(f"  {len(clusters)} clusters from CSV.", verbose)
+    logv(f"  {len(clusters)} clusters from CSV.")
 
     # Load MSA data per family.
     csv_families = {cinfo.family for cinfo in clusters.values()}
@@ -516,13 +516,10 @@ def run(
     with_del = sum(1 for r in results if r.deletions > 0)
     with_intron = sum(1 for r in results if r.intron_violations > 0)
 
-    printv(
-        f"Pseudogene detect: {len(results)} clusters analyzed, "
+    logv(f"Pseudogene detect: {len(results)} clusters analyzed, "
         f"{tagged_count} tagged pseudogenic "
         f"(stops={with_stops}, deletions={with_del}, "
         f"intron_violations={with_intron}, truncated={len(truncated_cids)}). "
-        f"Wrote {output_path}",
-        verbose,
-    )
+        f"Wrote {output_path}")
 
     return True

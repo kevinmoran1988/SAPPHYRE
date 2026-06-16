@@ -15,9 +15,8 @@ from sapphyre_tools import (
     is_same_kmer,
     constrained_distance,
 )
-from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import printv
+from ..utils.core import log_step, logv
 from ..utils.common import run_root
 
 
@@ -1043,7 +1042,6 @@ def main(args, sub_dir):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    timer = TimeKeeper(KeeperMode.DIRECT)
 
     folder = args.INPUT
     orthoset_root = Path(run_root(folder, args.orthoset))
@@ -1059,7 +1057,7 @@ def main(args, sub_dir):
         aa_input = input_folder.joinpath("aa")
         nt_input = input_folder.joinpath("nt")
 
-    printv(f"Processing: {folder}", args.verbose)
+    logv(f"Processing: {folder}")
 
     output_folder = Path(orthoset_root, "outlier", "resolve")
 
@@ -1106,10 +1104,7 @@ def main(args, sub_dir):
         if len(log) > 1:
             log_final.extend(log)
 
-    printv(
-        f"{folder}: {ambig_count} ambiguous loci found. Kicked {total_kicks} sequences total. {len(total_unresolved)} unresolved ambiguous",
-        args.verbose,
-    )
+    logv(f"{folder}: {ambig_count} ambiguous loci found. Kicked {total_kicks} sequences total. {len(total_unresolved)} unresolved ambiguous")
 
     if args.debug:
         resolve_log_dir = Path(orthoset_root, "logs")
@@ -1121,7 +1116,7 @@ def main(args, sub_dir):
             for line in total_unresolved:
                 log_file.write(line + "\n")
 
-    printv(f"Done! Took {timer.differential():.2f} seconds", args.verbose)
+    log_step("Done!", elapsed=True)
 
     return True
 

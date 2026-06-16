@@ -21,8 +21,7 @@ from .utils.common import get_orthoset, run_root
 from wrap_rocks import RocksDB
 
 from .utils.split_calc import build_ref_columns, conserved_ref_columns
-from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils.core import iter_queue, printv
+from .utils.core import iter_queue, log_step, logv
 from .utils.parsers import parse_fasta, write_fasta
 
 FASTA_EXTENSIONS = {"fa", "gz", "fq", "fastq", "fasta"}
@@ -654,13 +653,13 @@ class Flexcull:
         gene_path = path.join(self.aa_input, aa_file)
         this_gene = aa_file.split(".")[0]
 
-        printv(f"Doing: {this_gene}", self.verbosity, 2)
+        logv(f"Doing: {this_gene}", level=2)
         references, candidates = parse_fasta_file(gene_path)
 
         culled_references = []
 
         if not references:
-            printv(f"No references for {this_gene} after cull", self.verbosity, 1)
+            logv(f"No references for {this_gene} after cull")
             return [], 0, culled_references
 
         (
@@ -801,8 +800,7 @@ class Flexcull:
 def main(args, is_genome):
     """Run the flexcull entry point."""
     folder = args.INPUT
-    folder_time = TimeKeeper(KeeperMode.DIRECT)
-    printv(f"Processing: {folder}", args.verbose, 0)
+    logv(f"Processing: {folder}", level=0)
 
     orthoset_path = get_orthoset(args.orthoset_input, args.orthoset, folder)
     orthoset_root = run_root(folder, args.orthoset)
@@ -819,7 +817,7 @@ def main(args, is_genome):
 
     output_path = path.join(orthoset_root, args.output)
     if not path.exists(aa_path) or not path.exists(nt_path):
-        printv(f"WARNING: Can't find aa ({aa_path}) and nt ({nt_path}) folders. Abort", args.verbose)
+        logv(f"WARNING: Can't find aa ({aa_path}) and nt ({nt_path}) folders. Abort")
         return
 
     folder_check(output_path)
@@ -876,7 +874,7 @@ def main(args, is_genome):
         codon_log_global.insert(0, "Header,Index\n")
         _write_lines(path.join(output_path, "Codon_culls.csv"), codon_log_global)
 
-    printv(f"Done! Took {folder_time.differential():.2f}s.", args.verbose)
+    log_step("Done!", elapsed=True)
     return True
 
 

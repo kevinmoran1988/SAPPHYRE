@@ -13,8 +13,7 @@ from . import (
     recover,
 )
 from ..utils.common import is_genome_by_flag, run_root
-from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.core import printv
+from ..utils.core import log_step, logv
 
 
 def main(argsobj):
@@ -27,15 +26,12 @@ def main(argsobj):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    timer = TimeKeeper(KeeperMode.DIRECT)
     debug = 0 if argsobj.debug is None else argsobj.debug
     if debug > 1:
-        printv("Debug Mode Enabled, Skipping final resolve.", argsobj.verbose, 0)
+        logv("Debug Mode Enabled, Skipping final resolve.", level=0)
     for folder in argsobj.INPUT:
         if not os.path.exists(folder):
-            printv(
-                "ERROR: All folders passed as argument must exists.", argsobj.verbose, 0
-            )
+            logv("ERROR: All folders passed as argument must exists.", level=0)
             return
 
         this_args = vars(argsobj)
@@ -49,10 +45,7 @@ def main(argsobj):
 
         if argsobj.solo:
             script_name = argsobj.solo.lower()
-            printv(
-                f"Processing: {folder}\nRunning {argsobj.solo} in isolation.",
-                argsobj.verbose,
-            )
+            logv(f"Processing: {folder}\nRunning {argsobj.solo} in isolation.")
             default_path = {
                 "blosum": (
                     (
@@ -81,7 +74,7 @@ def main(argsobj):
                 script(this_args, from_folder)
 
         else:
-            printv(f"Processing: {folder}", argsobj.verbose)
+            logv(f"Processing: {folder}")
             orthoset_root = run_root(folder, argsobj.orthoset)
             rmtree(os.path.join(orthoset_root, "outlier"), ignore_errors=True)
             if argsobj.gene_finding_mode in {"exonfinder", "map"}:
@@ -97,7 +90,7 @@ def main(argsobj):
                 not argsobj.skip_blosum
                 and argsobj.gene_finding_mode not in {"exonfinder", "multi"}
             ):
-                printv("Blosum62 Outlier Removal.", argsobj.verbose)
+                logv("Blosum62 Outlier Removal.")
                 blosum_passed = blosum.main(this_args, is_genome, from_folder)
                 if not blosum_passed:
                     print()
@@ -109,7 +102,7 @@ def main(argsobj):
                 continue
 
             if argsobj.gene_finding_mode == "map":
-                printv("Filtering Using Hmmsearch Scores.", argsobj.verbose)
+                logv("Filtering Using Hmmsearch Scores.")
                 if not hmmfilter.main(this_args, from_folder):
                     print()
                     print(argsobj.formathelp())
@@ -118,7 +111,7 @@ def main(argsobj):
                 continue
 
             elif is_genome:
-                printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
+                logv("Detecting and Resolving Ambiguous Regions.")
                 resolve_passed = genome_resolve.main(this_args, from_folder)
                 if not resolve_passed:
                     print()
@@ -126,7 +119,7 @@ def main(argsobj):
                     return
                 from_folder = "resolve"
 
-                printv("Recovering Missing Exons (ExonFinder).", argsobj.verbose)
+                logv("Recovering Missing Exons (ExonFinder).")
                 if not exonfinder.main(this_args, from_folder):
                     print()
                     print(argsobj.formathelp())
@@ -134,33 +127,33 @@ def main(argsobj):
                 from_folder = "exonfinder"
 
                 if argsobj.gene_finding_mode not in {"exonfinder", "multi"}:
-                    printv("Filtering Clusters.", argsobj.verbose)
+                    logv("Filtering Clusters.")
                     if not cluster_consensus.main(this_args, from_folder):
                         print()
                         print(argsobj.formathelp())
                         return
                     from_folder = "clusters"
             else:
-                printv("Detecting and Resolving Ambiguous Regions.", argsobj.verbose)
+                logv("Detecting and Resolving Ambiguous Regions.")
                 resolve_passed = reads_resolve.main(this_args, from_folder)
                 if not resolve_passed:
                     print()
                     print(argsobj.formathelp())
                 from_folder = "resolve"
 
-                printv("Removing Gross Consensus Disagreements.", argsobj.verbose)
+                logv("Removing Gross Consensus Disagreements.")
                 if not internal.main(this_args, from_folder):
                     print()
                     print(argsobj.formathelp())
                 from_folder = "internal"
 
-                printv("Recovering lost reads.", argsobj.verbose)
+                logv("Recovering lost reads.")
                 if not recover.main(this_args, from_folder):
                     print()
                     print(argsobj.formathelp())
                 from_folder = "recovered"
 
-    printv(f"Took {timer.differential():.2f} seconds overall.", argsobj.verbose)
+    log_step(None, "overall.", elapsed=True)
 
     return True
 

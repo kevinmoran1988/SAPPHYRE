@@ -16,7 +16,7 @@ from numpy import float32, float64, int32, int8, uint32, where
 from isal import igzip as isal_gzip
 
 from .common import top_dir
-from .core import get_temp_dir, printv
+from .core import get_temp_dir, logv
 from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 
 
@@ -812,10 +812,7 @@ def _try_load_existing_results(out_path: str, verbose: int) -> DataFrame | None:
     try:
         return parse_csv(out_path)
     except EOFError as e:
-        printv(
-            "Failed to read CSV due to EOFError. Diamond will now regenerate.",
-            verbose, 0,
-        )
+        logv("Failed to read CSV due to EOFError. Diamond will now regenerate.", level=0)
         if verbose > 1:
             print(e)
         return None

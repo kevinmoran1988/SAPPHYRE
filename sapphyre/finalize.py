@@ -19,9 +19,8 @@ import requests
 from bs4 import BeautifulSoup
 
 from .utils.common import run_root, to_percent
-from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import printv
+from .utils.core import log_step, logv
 
 STOPCODON = "*"
 AA_REPLACE = "X"
@@ -770,7 +769,7 @@ def clean_gene(gene_config: GeneConfig):
     -------
         Any: Tuple containing computed output values.
     """
-    printv(f"Doing: {gene_config.gene}", gene_config.verbose, 2)
+    logv(f"Doing: {gene_config.gene}", level=2)
     try:
         if gene_config.keep_references:
             aa_content = parse_fasta(str(gene_config.aa_file))
@@ -1165,7 +1164,6 @@ def process_folder(args, input_path):
     -------
         Any: Computed result for process folder.
     """
-    tk = TimeKeeper(KeeperMode.DIRECT)
     taxa_folder = Path(input_path)
     basename = os.path.basename(taxa_folder)
     no_suffix = basename.split(".")[0]
@@ -1203,7 +1201,7 @@ def process_folder(args, input_path):
         print(f"WARNING: No aa/nt folder pair found for {basename}")
         return
 
-    printv("Grabbing necessary files and directories", args.verbose)
+    logv("Grabbing necessary files and directories")
     processed_folder = orthoset_root.joinpath("Processed")
     rmtree(processed_folder, ignore_errors=True)
     processed_folder.mkdir(exist_ok=True)
@@ -1261,11 +1259,7 @@ def process_folder(args, input_path):
         generate_names = True
 
     if generate_names or warn_blank:
-        printv(
-            "No/Blank Names.csv file found. Will continue and use ID for name. Edit names.csv to provide alternate names.",
-            args.verbose,
-            0,
-        )
+        logv("No/Blank Names.csv file found. Will continue and use ID for name. Edit names.csv to provide alternate names.", level=0)
 
     id_generation = None
     if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
@@ -1346,7 +1340,7 @@ def process_folder(args, input_path):
         to_scrape = list(to_scrape)
         scrape = {}
         if args.scrape:
-            printv("Attempting to scrape names.csv", args.verbose)
+            logv("Attempting to scrape names.csv")
 
             per_thread = ceil(len(to_scrape) / args.processes)
             scrape_args = [
@@ -1740,7 +1734,7 @@ def process_folder(args, input_path):
         ) as fp:
             fp.write("\n".join(out))
 
-    printv(f"Done! Took {tk.lap():.2f}s", 1)
+    log_step("Done!", lap=True)
 
 
 def main(args):
@@ -1753,14 +1747,13 @@ def main(args):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    global_time = TimeKeeper(KeeperMode.DIRECT)
     if not all(os.path.exists(i) for i in args.INPUT):
-        printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
+        logv("ERROR: All folders passed as argument must exists.", level=0)
         return False
     for input_path in args.INPUT:
         process_folder(args, input_path)
     if len(args.INPUT) > 1 or not args.verbose:
-        printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)
+        log_step("", "overall.", elapsed=True, level=0)
     return True
 
 

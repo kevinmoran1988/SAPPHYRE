@@ -1,4 +1,4 @@
-from .core import printv
+from .core import logv
 from isal import igzip
 from collections import defaultdict
 from os import path, remove
@@ -164,8 +164,8 @@ def get_diamondhits(
     """
     present_genes = rocks_hits_db.get("getall:presentgenes")
     if not present_genes:
-        printv("ERROR: No genes found in hits database", 0)
-        printv("Please make sure Diamond completed successfully", 0)
+        logv("ERROR: No genes found in hits database")
+        logv("Please make sure Diamond completed successfully")
         return None, None
     genes_to_process = present_genes.split(",")
 
@@ -173,10 +173,7 @@ def get_diamondhits(
     for gene in genes_to_process:
         gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")
         if not gene_result:
-            printv(
-                f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue",
-                0,
-            )
+            logv(f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue")
             continue
         gene_based_results.append((gene, gene_result))
 

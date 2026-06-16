@@ -37,7 +37,7 @@ import traceback
 from collections import defaultdict
 from typing import Dict, List, Optional, Set, Tuple
 
-from ..utils.core import printv
+from ..utils.core import logv
 from .pseudogene_detect import parse_gff_nodes
 
 
@@ -99,7 +99,7 @@ def run(
 
     if not os.path.isfile(gff_path) or not os.path.isfile(csv_path):
         msg = "MXM label: missing GFF or CSV, skipping."
-        printv(msg, verbose)
+        logv(msg)
         log_lines.append(msg)
         _flush_log(log_lines, log_path, csv_path)
         return True
@@ -109,7 +109,7 @@ def run(
     except Exception as e:
         log_lines.append(f"GFF parse FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
-        printv(f"MXM label: GFF parse failed ({e}); skipping.", verbose)
+        logv(f"MXM label: GFF parse failed ({e}); skipping.")
         return True
 
     try:
@@ -120,7 +120,7 @@ def run(
     except Exception as e:
         log_lines.append(f"CSV read FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
-        printv(f"MXM label: CSV read failed ({e}); skipping.", verbose)
+        logv(f"MXM label: CSV read failed ({e}); skipping.")
         return True
 
     # Group rows by (gene, base cluster index).
@@ -195,7 +195,7 @@ def run(
     except Exception as e:
         log_lines.append(f"row processing FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
-        printv(f"MXM label: row processing failed ({e}); see debug log.", verbose)
+        logv(f"MXM label: row processing failed ({e}); see debug log.")
         return False
 
     try:
@@ -206,7 +206,7 @@ def run(
     except Exception as e:
         log_lines.append(f"CSV write FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
-        printv(f"MXM label: CSV write failed ({e}); see debug log.", verbose)
+        logv(f"MXM label: CSV write failed ({e}); see debug log.")
         return False
 
     summary = (
@@ -214,7 +214,7 @@ def run(
         f"{relabeled} relabeled MXE -> MXM."
     )
     log_lines.append(summary)
-    printv(summary, verbose)
+    logv(summary)
     _flush_log(log_lines, log_path, csv_path)
     return True
 

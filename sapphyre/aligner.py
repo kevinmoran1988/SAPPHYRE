@@ -9,10 +9,9 @@ from tempfile import NamedTemporaryFile
 
 from pyfamsa import Aligner as FamsaEngine, Sequence as FamsaSequence
 
-from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.common import get_orthoset, has_non_refrence_entry, run_root
 from xxhash import xxh3_64
-from .utils.core import get_temp_dir, printv
+from .utils.core import get_temp_dir, log_step, logv
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.codon_map_nt import align_nt as codon_map_align_nt
 from sapphyre_tools import (
@@ -308,11 +307,7 @@ class Aligner:
                     if is_low_complexity_nt(seq):
                         lc_kicked.add(header)
                 if lc_kicked:
-                    printv(
-                        f"{gene}: removed {len(lc_kicked)} low-complexity sequence(s)",
-                        self.verbose,
-                        2,
-                    )
+                    logv(f"{gene}: removed {len(lc_kicked)} low-complexity sequence(s)", level=2)
                     final_records = [
                         (h, s) for h, s in final_records if h not in lc_kicked
                     ]
@@ -502,11 +497,7 @@ class Aligner:
                 if header not in adjusted_nt_by_header
             ]
             if missing_nt_headers:
-                printv(
-                    f"ERROR CAUGHT in {gene}: {len(missing_nt_headers)} AA header(s) are missing from the NT handoff after filtering",
-                    self.verbose,
-                    0,
-                )
+                logv(f"ERROR CAUGHT in {gene}: {len(missing_nt_headers)} AA header(s) are missing from the NT handoff after filtering", level=0)
                 return False, {}, {}
 
             adjusted_nt = [
@@ -706,7 +697,6 @@ class Aligner:
 # ---------------------------------------------------------------------------
 
 def main(args, is_genome, is_second_run):
-    tk = TimeKeeper(KeeperMode.DIRECT)
     overwrite = args.overwrite or is_genome
     input_folder = args.INPUT
 
@@ -731,7 +721,7 @@ def main(args, is_genome, is_second_run):
         orthoset_root = run_root(input_folder, chosen_orthoset)
     base = path.basename(input_folder)
 
-    printv(f"Processing: {base}", args.verbose, 0)
+    logv(f"Processing: {base}", level=0)
 
     orthoset_ref_sources = [
         ("final", "{}.aln.fa"),
@@ -808,11 +798,7 @@ def main(args, is_genome, is_second_run):
         )
 
     if available_processes > 1:
-        printv(
-            f"Aligning on {available_processes} cores.",
-            args.verbose,
-            2,
-        )
+        logv(f"Aligning on {available_processes} cores.", level=2)
         jobs_to_run = [gene for gene in genes if not _skip_existing(gene)]
         ran_genes = list(jobs_to_run)
 
@@ -883,8 +869,5 @@ def main(args, is_genome, is_second_run):
                         if len(filtered) < len(records):
                             write_fasta(actual_path, filtered, args.compress)
 
-    printv(
-        f"Done! Took {tk.differential():.2f}s.",
-        args.verbose,
-    )
+    log_step("Done!", elapsed=True)
     return success

@@ -18,8 +18,7 @@ from ..utils.common import (
     sequences_db_path,
 )
 from wrap_rocks import RocksDB
-from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.core import printv, get_temp_dir
+from ..utils.core import log_step, logv, get_temp_dir, reset_lap
 from ..utils.diamond_utils import (
     ConvertArgs,
     ConvertReturn,
@@ -238,7 +237,7 @@ def count_taxa(df, gfm, genome_score_filter, evalue_thresh, verbose=0):
 
     # Average length abs(qend - qstart)
     average_length = (df["qend"] - df["qstart"]).abs().mean()
-    printv(f"Average length: {average_length}", verbose, 1)
+    logv(f"Average length: {average_length}")
 
     # Apply score filters
     if gfm != "normal":
@@ -249,7 +248,7 @@ def count_taxa(df, gfm, genome_score_filter, evalue_thresh, verbose=0):
     else:
         filtered_df = df[df["score"] > genome_score_filter]
 
-    printv(f"Hits after filter: {len(filtered_df)}", verbose, 1)
+    logv(f"Hits after filter: {len(filtered_df)}")
 
     # 2. Drop duplicates to keep only unique (header, ref_taxa) pairs
     unique_pairs = filtered_df[["header", "ref_taxa"]].drop_duplicates()
@@ -304,7 +303,6 @@ def _process_all_chunks(
     target_to_taxon,
     top_ref_picked,
     pool,
-    time_keeper,
     verbose,
     debug,
 ):
@@ -361,10 +359,7 @@ def _process_all_chunks(
     else:
         encoded_data = [process_lines(arg) for arg in arguments]
 
-    printv(
-        f"Data processed. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Consolidating threads",
-        verbose,
-    )
+    log_step("Data processed.", "Consolidating threads", lap=True, elapsed=True)
 
     output = defaultdict(list)
     multi_kicks = 0
@@ -391,7 +386,6 @@ def _run_and_load_diamond(
     num_threads,
     gfm,
     verbose,
-    time_keeper,
 ):
     """Load an existing Diamond TSV or run Diamond, returning the hits frame.
 
@@ -400,10 +394,7 @@ def _run_and_load_diamond(
     """
     df = _try_load_existing_results(out_path, verbose)
     if df is not None:
-        printv(
-            f"Found existing Diamond output. Elapsed time {time_keeper.differential():.2f}s. Calculating targets.",
-            verbose,
-        )
+        log_step("Found existing Diamond output.", "Calculating targets.", elapsed=True)
         return df
 
     with (
@@ -419,7 +410,7 @@ def _run_and_load_diamond(
         if not extension_found:
             out_path += ".tsv"
 
-        time_keeper.lap()  # Reset timer
+        reset_lap()  # Reset timer
         out_path = _run_diamond(
             diamond_db_path,
             input_file.name,
@@ -432,18 +423,15 @@ def _run_and_load_diamond(
             verbose,
         )
 
-    printv(
-        f"Diamond completed successfully. Took: {time_keeper.lap():.2f}s. Elapsed time {time_keeper.differential():.2f}s. Reading file to memory",
-        verbose,
-    )
+    log_step("Diamond completed successfully.", "Reading file to memory", lap=True, elapsed=True)
 
     if stat(out_path).st_size == 0:
-        printv("Diamond returned zero hits.", verbose, 0)
+        logv("Diamond returned zero hits.", level=0)
         return None
 
     df = parse_csv(out_path)
     if df is None:
-        printv("Diamond returned zero hits.", verbose, 0)
+        logv("Diamond returned zero hits.", level=0)
         return None
 
     return df
@@ -536,7 +524,6 @@ def main(args: Namespace) -> bool:
 
     json_encoder = json.Encoder()
 
-    time_keeper = TimeKeeper(KeeperMode.DIRECT)
     orthoset = args.orthoset
     orthosets_dir = args.orthoset_input
 
@@ -546,8 +533,8 @@ def main(args: Namespace) -> bool:
     top_amount = args.top
 
     taxa = path.basename(input_path)
-    printv(f"Processing: {taxa}", args.verbose, 0)
-    printv("Grabbing necessary directories.", args.verbose)
+    logv(f"Processing: {taxa}", level=0)
+    logv("Grabbing necessary directories.")
     num_threads = args.processes
     post_threads = args.processes if args.processes < THREAD_CAP else THREAD_CAP
     pool = None
@@ -594,11 +581,7 @@ def main(args: Namespace) -> bool:
     nt_db_path = sequences_db_path(input_path)
 
     if not path.exists(nt_db_path):
-        printv(
-            "Could not find NT database. Either your dataset is corrupt or Prepare has failed to run.",
-            args.verbose,
-            0,
-        )
+        logv("Could not find NT database. Either your dataset is corrupt or Prepare has failed to run.", level=0)
         raise FileNotFoundError(nt_db_path)
 
     # Per-orthoset output root and directories
@@ -609,10 +592,7 @@ def main(args: Namespace) -> bool:
         rmtree(diamond_path)
     makedirs(diamond_path, exist_ok=True)
 
-    printv(
-        f"Done! Took: {time_keeper.lap():.2f}s. Grabbing reference data from Orthoset DB",
-        args.verbose,
-    )
+    log_step("Done!", "Grabbing reference data from Orthoset DB", lap=True)
     orthoset_db = RocksDB(orthoset_db_path, read_only=True)
 
     target_to_taxon_raw = orthoset_db.get_bytes("getall:targetreference")
@@ -634,10 +614,7 @@ def main(args: Namespace) -> bool:
 
     orthoset_db.close()
 
-    printv(
-        f"Got reference data. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Grabbing NT sequences",
-        args.verbose,
-    )
+    log_step("Got reference data.", "Grabbing NT sequences", lap=True, elapsed=True)
 
     # NT DB is created in prepare and never written to from here on, so open
     # read-only — this drops the RocksDB exclusive lock so other tools (and
@@ -672,10 +649,7 @@ def main(args: Namespace) -> bool:
             extension_found = True
             break
 
-    printv(
-        f"Got NT sequences. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Running Diamond",
-        args.verbose,
-    )
+    log_step("Got NT sequences.", "Running Diamond", lap=True, elapsed=True)
 
     df = _run_and_load_diamond(
         nt_db,
@@ -689,7 +663,6 @@ def main(args: Namespace) -> bool:
         num_threads,
         gfm,
         args.verbose,
-        time_keeper,
     )
     if df is None:
         return empty_file(None, nt_db, input_path, move_dir)
@@ -711,11 +684,11 @@ def main(args: Namespace) -> bool:
     df = df.merge(target_taxon_df, left_on="target", right_index=True, how="left")
 
     # Total Hits
-    printv(f"Total hits: {len(df)}", args.verbose, 1)
+    logv(f"Total hits: {len(df)}")
     # Average score
-    printv(f"Average score: {df['score'].mean()}", args.verbose, 1)
+    logv(f"Average score: {df['score'].mean()}")
     # Average evalue
-    printv(f"Average evalue: {df['evalue'].mean()}", args.verbose, 1)
+    logv(f"Average evalue: {df['evalue'].mean()}")
     most_common = count_taxa(
         df, gfm, genome_score_filter, precise_hit_threshold, args.verbose
     )
@@ -729,10 +702,7 @@ def main(args: Namespace) -> bool:
     present_genes = {target_to_taxon[target][0] for target in df["target"].unique()}
     valid_variants = get_valid_variants(df, gfm, target_to_taxon, present_genes)
 
-    printv(
-        f"Got Targets. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Writing top reference alignment.",
-        args.verbose,
-    )
+    log_step("Got Targets.", "Writing top reference alignment.", lap=True, elapsed=True)
 
     top_ref_picked, quick_top_ref = _do_top_reference(
         args,
@@ -747,10 +717,7 @@ def main(args: Namespace) -> bool:
     )
     db.put_bytes("getall:valid_refs", json.encode(top_ref_picked))
 
-    printv(
-        f"Wrote top refs. Took: {time_keeper.lap():.2f}s. Elapsed: {time_keeper.differential():.2f}s. Processing data.",
-        args.verbose,
-    )
+    log_step("Wrote top refs.", "Processing data.", lap=True, elapsed=True)
     if not gfm == "multi":
         df = df[df["evalue"] <= precise_hit_threshold]
     else:
@@ -768,7 +735,6 @@ def main(args: Namespace) -> bool:
             target_to_taxon,
             top_ref_picked,
             pool,
-            time_keeper,
             args.verbose,
             args.debug,
         )
@@ -776,10 +742,7 @@ def main(args: Namespace) -> bool:
         if args.debug:
             global_log.extend(chunk_log)
 
-        printv(
-            f"Done! Took {time_keeper.lap():.2f}s. Elapsed time {time_keeper.differential():.2f}s. Doing internal filters",
-            args.verbose,
-        )
+        log_step("Done!", "Doing internal filters", lap=True, elapsed=True)
 
         internal_kicks, node_list, internal_log = _run_internal_filters(
             output, pool, args.debug
@@ -787,11 +750,7 @@ def main(args: Namespace) -> bool:
         if args.debug:
             global_log.extend(internal_log)
 
-        printv(
-            f"Filtering done. Took {time_keeper.lap():.2f}s."
-            + f" Elapsed time {time_keeper.differential():.2f}s. Writing to DB",
-            args.verbose,
-        )
+        log_step("Filtering done.", "Writing to DB", lap=True, elapsed=True)
 
         output = output.items()
 
@@ -824,18 +783,9 @@ def main(args: Namespace) -> bool:
             makedirs(log_dir, exist_ok=True)
             with open(path.join(log_dir, "diamond.log"), "w") as fp:
                 fp.write("\n".join(global_log))
-        printv(
-            f"{multi_kicks} multi kicks",
-            args.verbose,
-        )
-        printv(
-            f"{internal_kicks} internal kicks",
-            args.verbose,
-        )
-        printv(
-            f"Wrote {passes} results after {multi_kicks+internal_kicks} kicks.",
-            args.verbose,
-        )
+        logv(f"{multi_kicks} multi kicks")
+        logv(f"{internal_kicks} internal kicks")
+        logv(f"Wrote {passes} results after {multi_kicks+internal_kicks} kicks.")
 
         present_genes.sort(key=lambda x: x[1], reverse=True)
         present_genes = [i[0] for i in present_genes]
@@ -849,7 +799,7 @@ def main(args: Namespace) -> bool:
         del head_to_seq
 
     else:
-        printv("No hits in output.", args.verbose, 0)
+        logv("No hits in output.", level=0)
         db.put("getall:presentgenes", "")
         # Move folder to dud
         return empty_file(db, nt_db, input_path, move_dir)
@@ -858,6 +808,6 @@ def main(args: Namespace) -> bool:
     # nt_db opened read_only above; nothing to flush.
     nt_db.close()
 
-    printv(f"Done! Took {time_keeper.differential():.2f}s overall.", args.verbose)
+    log_step("Done!", "overall.", elapsed=True)
 
     return True

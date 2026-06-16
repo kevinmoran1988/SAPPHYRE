@@ -10,10 +10,9 @@ from os import listdir, makedirs, path
 from msgspec import Struct
 from sapphyre_tools import find_index_pair
 
-from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.cluster_consensus_report import render_cluster_analysis_report
-from ..utils.core import printv
+from ..utils.core import log_step, logv
 from ..utils.common import run_root
 
 
@@ -157,7 +156,7 @@ def do_gene(
     gene_clusters,
 ):
     """Run paralog filtering for a single gene using pre-computed clusters."""
-    printv(f"Processing {gene}", verbose, 2)
+    logv(f"Processing {gene}", level=2)
     events = []
 
     # Parse FASTA files once and reuse
@@ -477,9 +476,8 @@ def do_folder(args, folder, from_folder):
 
 def main(args, from_folder):
     """Run the cluster consensus entry point."""
-    global_time = TimeKeeper(KeeperMode.DIRECT)
     success = do_folder(args, args.INPUT, from_folder)
-    printv(f"Done! Took {global_time.differential():.2f} seconds", args.verbose, 0)
+    log_step("Done!", elapsed=True, level=0)
     return success
 
 

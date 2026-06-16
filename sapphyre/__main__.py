@@ -19,7 +19,7 @@ import sys
 from wrap_rocks import RocksDB
 
 from . import rocky
-from .utils.core import printv
+from .utils.core import logv, start_log, configure_logging, close_log_file
 from .utils.common import (
     get_orthoset,
     is_genome_by_flag,
@@ -190,7 +190,7 @@ def iterate_args_per_input(args):
     base = {k: v for k, v in vars(args).items() if k not in _ITERATE_ARG_EXCLUDE}
     for path in args.INPUT:
         if not os.path.exists(path):
-            printv(f"Path does not exist: {path}, skipping.\n", args.verbose, 0)
+            logv(f"Path does not exist: {path}, skipping.\n", level=0)
             continue
 
         dbis_genome = _is_genome_in_nt_db(path)
@@ -2449,6 +2449,17 @@ def main():
         help="Debug level. Repeat for increased debug.",
     )
     parser.add_argument(
+        "--log",
+        action="store_true",
+        help="Write logv output to run.log under the taxa's <orthoset>/logs/ dir.",
+    )
+    parser.add_argument(
+        "--log-file",
+        type=str,
+        default=None,
+        help="Write logv output to this file (overrides --log).",
+    )
+    parser.add_argument(
         "-p",
         "--processes",
         type=int,
@@ -2554,7 +2565,12 @@ def main():
     else:
         os.environ.pop("SAPPHYRE_ALT_SPLICE_CLUSTER", None)
     _log_cli_history(args)
+    # Set session verbosity for logv, and the file sink for explicit --log-file
+    # (bare --log resolves per-taxa inside the stage runners, e.g. auto).
+    start_log(args.verbose)
+    configure_logging(args)
     args.func(args)
+    close_log_file()
 
 
 if __name__ == "__main__":

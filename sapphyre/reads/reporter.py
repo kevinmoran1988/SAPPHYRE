@@ -10,8 +10,7 @@ from xxhash import xxh3_64
 from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
 from ..utils.diamond_utils import ReporterHit
-from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.core import iter_queue, printv
+from ..utils.core import iter_queue, log_step, logv, reset_lap
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
 from ..utils.common import hits_db_path, run_root, sequences_db_path
@@ -51,8 +50,8 @@ def get_hmmresults(
     """
     present_genes = rocks_hits_db.get("getall:presentgenes")
     if not present_genes:
-        printv("ERROR: No genes found in hits database", verbose, 0)
-        printv("Please make sure Hmmsearch completed successfully", verbose, 0)
+        logv("ERROR: No genes found in hits database", level=0)
+        logv("Please make sure Hmmsearch completed successfully", level=0)
         return None
     genes_to_process = present_genes.split(",")
 
@@ -70,10 +69,7 @@ def get_hmmresults(
         else:
             gene_result = rocks_hits_db.get_bytes(f"gethmmhits:{gene}")
         if not gene_result:
-            printv(
-                f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue",
-                0,
-            )
+            logv(f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue")
             continue
         gene_based_results.append((gene, gene_result))
 
@@ -286,8 +282,8 @@ class Reporter:
         -------
             Any: Tuple containing computed output values.
         """
-        t_gene_start = TimeKeeper(KeeperMode.DIRECT)
-        printv(f"Doing output for: {gene}", self.verbose, 2)
+        reset_lap()
+        logv(f"Doing output for: {gene}", level=2)
 
         # Unpack the hits
         if self.gene_finding_mode in {"mapreads", "mapmulti"}:
@@ -357,11 +353,7 @@ class Reporter:
                 this_nt_path = path.join(self.nt_out_path, gene + ".nt.fa")
                 write_fasta(this_nt_path, nt_output, self.compress)
 
-            printv(
-                f"{gene} took {t_gene_start.differential():.2f}s. Had {len(aa_output)} sequences",
-                self.verbose,
-                2,
-            )
+            log_step(f"{gene}", f"Had {len(aa_output)} sequences", lap=True, level=2)
 
         return (
             gene,
@@ -415,8 +407,7 @@ def main(args: Namespace):
         hits_db_path(taxa_path, args.orthoset),
     )
 
-    printv(f"Processing: {taxa_id}", args.verbose, 0)
-    time_keeper = TimeKeeper(KeeperMode.DIRECT)
+    logv(f"Processing: {taxa_id}", level=0)
 
     num_threads = args.processes
 
@@ -450,10 +441,7 @@ def main(args: Namespace):
     makedirs(aa_out_path, exist_ok=True)
     makedirs(nt_out_path, exist_ok=True)
 
-    printv(
-        f"Initialized databases. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Grabbing reciprocal Hmmer hits.",
-        args.verbose,
-    )
+    log_step("Initialized databases.", "Grabbing reciprocal Hmmer hits.", lap=True, elapsed=True)
 
     top_refs = get_toprefs(rocky.get_rock("rocks_hits_db"), args.verbose)
 
@@ -465,10 +453,7 @@ def main(args: Namespace):
         args.gene_finding_mode in map_modes or args.gene_finding_mode == "mapreads",
     )
 
-    printv(
-        f"Got hits. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Grabbing reference data.",
-        args.verbose,
-    )
+    log_step("Got hits.", "Grabbing reference data.", lap=True, elapsed=True)
 
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
     gene_dupes = get_prepare_dupes(rocky.get_rock("rocks_hits_db"))
@@ -479,10 +464,7 @@ def main(args: Namespace):
     if args.debug:
         makedirs(debug_path, exist_ok=True)
 
-    printv(
-        f"Got reference data. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing sequences.",
-        args.verbose,
-    )
+    log_step("Got reference data.", "Writing sequences.", lap=True, elapsed=True)
 
     arguments: list[OutputArgs | None] = []
 
@@ -547,10 +529,7 @@ def main(args: Namespace):
     else:
         recovered = [reporter.report_hits(*i) for i in arguments]
 
-    printv(
-        f"Done! Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing coord data.",
-        args.verbose,
-    )
+    log_step("Done!", "Writing coord data.", lap=True, elapsed=True)
 
     final_count = 0
     this_gene_based_scores = {}
@@ -599,10 +578,7 @@ def main(args: Namespace):
     rocky.get_rock("rocks_hits_db").put_bytes(key, data)
 
     rocky.get_rock("rocks_hits_db").flush()
-    printv(
-        f"Done! Took {time_keeper.differential():.2f}s overall. Found {final_count} sequences.",
-        args.verbose,
-    )
+    log_step("Done!", f"Found {final_count} sequences.", elapsed=True)
 
     rocky.close_pointer("rocks_nt_db")
     rocky.close_pointer("rocks_hits_db")

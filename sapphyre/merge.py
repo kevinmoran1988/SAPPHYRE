@@ -19,9 +19,8 @@ from numpy import int32
 from sapphyre_tools import find_index_pair, get_overlap
 from wrap_rocks import RocksDB
 
-from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import printv, get_temp_dir
+from .utils.core import log_step, logv, get_temp_dir
 from .utils.common import hits_db_path, run_root
 
 DNA_CODONS = {
@@ -784,7 +783,7 @@ def do_gene(
         None: None.
     """
     already_calculated_splits = {}
-    printv(f"Doing: {gene}", verbosity, 2)
+    logv(f"Doing: {gene}", level=2)
 
     aa_out_path, aa_data, aa_order_feed = do_protein(
         "aa",
@@ -838,9 +837,8 @@ def do_folder(folder: Path, args):
     -------
         None: None.
     """
-    folder_time = TimeKeeper(KeeperMode.DIRECT)
 
-    printv(f"Processing: {path.basename(folder)}", args.verbose, 0)
+    logv(f"Processing: {path.basename(folder)}", level=0)
 
     # Reconcile (args.second_run=True) feeds us a flat combined output
     # whose aa/, nt/, align/ live directly under the input folder, with
@@ -884,7 +882,7 @@ def do_folder(folder: Path, args):
 
         if not input_path or not path.exists(input_path):
             print(input_path)
-            printv(f"WARNING: Can't find folder for taxa, {folder}", args.verbose, 0)
+            logv(f"WARNING: Can't find folder for taxa, {folder}", level=0)
             return
 
         aa_input = Path(input_path, "aa")
@@ -942,7 +940,7 @@ def do_folder(folder: Path, args):
                 args.compress,
                 args.min_count,
             )
-    printv(f"Done! Took {folder_time.differential():.2f}s", args.verbose)
+    log_step("Done!", elapsed=True)
 
     if path.exists(dupe_tmp_file):
         remove(dupe_tmp_file)
@@ -958,14 +956,13 @@ def main(args):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    global_time = TimeKeeper(KeeperMode.DIRECT)
     if not all(path.exists(i) for i in args.INPUT):
-        printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
+        logv("ERROR: All folders passed as argument must exists.", level=0)
         return False
     for folder in args.INPUT:
         do_folder(Path(folder), args)
     if len(args.INPUT) > 1 or not args.verbose:
-        printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)
+        log_step("", "overall.", elapsed=True, level=0)
     return True
 
 

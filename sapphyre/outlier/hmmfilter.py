@@ -17,9 +17,8 @@ from sapphyre_tools import (
 from wrap_rocks import RocksDB
 
 from ..utils.common import hits_db_path, run_root, to_percent
-from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import printv
+from ..utils.core import log_step, logv
 
 
 class HmmfilterArgs(Struct):
@@ -284,7 +283,7 @@ def process_batch(
     for input_gene in batch_args.genes:
         gene = input_gene.split(".")[0]
         kicked_headers = set()
-        printv(f"Doing: {gene}", args.verbose, 2)
+        logv(f"Doing: {gene}", level=2)
 
         nt_out = path.join(batch_args.nt_out_path, input_gene)
         aa_out = path.join(batch_args.aa_out_path, input_gene.replace(".nt.", ".aa."))
@@ -454,7 +453,6 @@ def do_folder(args: HmmfilterArgs, input_path: str):
     -------
         bool: True if the folder was processed successfully, False otherwise
     """
-    time_keeper = TimeKeeper(KeeperMode.DIRECT)
 
     orthoset_root = run_root(input_path, args.orthoset)
     hmmfilter_path = path.join(orthoset_root, "outlier", "hmmfilter")
@@ -559,7 +557,7 @@ def do_folder(args: HmmfilterArgs, input_path: str):
             fp.write("Header,Score,Start,End,Reason,Header,Frame,Score,Start,End\n")
             fp.write("\n".join(overlap_log))
 
-    printv(f"Done! Took {time_keeper.differential():.2f} seconds", args.verbose, 1)
+    log_step("Done!", elapsed=True)
 
     return True
 

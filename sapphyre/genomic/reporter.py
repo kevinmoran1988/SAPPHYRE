@@ -24,8 +24,7 @@ from ..utils.directional_cluster import determine_direction, node_to_ids
 from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
 from ..utils.diamond_utils import ReporterHit
-from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.core import printv
+from ..utils.core import log_step, logv, reset_lap
 from ..utils.reporter_utils import *
 from ..utils.parsers import write_fasta
 from openpyxl.utils.cell import (
@@ -270,8 +269,8 @@ def get_hmmresults(
     """
     present_genes = rocks_hits_db.get("getall:presentgenes")
     if not present_genes:
-        printv("ERROR: No genes found in hits database", verbose, 0)
-        printv("Please make sure Hmmsearch completed successfully", verbose, 0)
+        logv("ERROR: No genes found in hits database", level=0)
+        logv("Please make sure Hmmsearch completed successfully", level=0)
         return None
     genes_to_process = present_genes.split(",")
 
@@ -289,10 +288,7 @@ def get_hmmresults(
         else:
             gene_result = rocks_hits_db.get_bytes(f"gethmmhits:{gene}")
         if not gene_result:
-            printv(
-                f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue",
-                0,
-            )
+            logv(f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue")
             continue
         gene_based_results.append((gene, gene_result))
 
@@ -1848,8 +1844,8 @@ def detect_repeat_nucleotides(
     repeats_removed = []
     for hit in hits:
         if hit.chomp_start is None:
-            printv(f"ERROR: Coordinates for {hit.header} are not found", verbose, 0)
-            printv(f"Please make sure hmmsearch ran successfully.", verbose, 0)
+            logv(f"ERROR: Coordinates for {hit.header} are not found", level=0)
+            logv(f"Please make sure hmmsearch ran successfully.", level=0)
             exit(1)
         if debug:
             before = hit.seq
@@ -2192,8 +2188,8 @@ class Reporter:
         Returns:
             tuple: (gene, before_merge_count, hits, merge_log, repeats_removed, change_log)
         """
-        t_gene_start = TimeKeeper(KeeperMode.DIRECT)
-        printv(f"Preparing hits for: {gene}", self.verbose, 2)
+        reset_lap()
+        logv(f"Preparing hits for: {gene}", level=2)
         change_log = []
 
         # Unpack the hits
@@ -2268,11 +2264,7 @@ class Reporter:
         for hit in this_hits:
             hit.coords = [(hit.chomp_start, hit.chomp_end)]
 
-        printv(
-            f"{gene} took {t_gene_start.differential():.2f}s. Had {len(this_hits)} sequences after initial merge",
-            self.verbose,
-            2,
-        )
+        log_step(f"{gene}", f"Had {len(this_hits)} sequences after initial merge", lap=True, level=2)
 
         return (
             gene,
@@ -2318,8 +2310,7 @@ def main(args: Namespace):
         read_only=True,
     )
 
-    printv(f"Processing: {taxa_id}", args.verbose, 0)
-    time_keeper = TimeKeeper(KeeperMode.DIRECT)
+    logv(f"Processing: {taxa_id}", level=0)
 
     num_threads = args.processes
 
@@ -2344,10 +2335,7 @@ def main(args: Namespace):
     makedirs(aa_out_path, exist_ok=True)
     makedirs(nt_out_path, exist_ok=True)
 
-    printv(
-        f"Initialized databases. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Grabbing reciprocal Hmmer hits.",
-        args.verbose,
-    )
+    log_step("Initialized databases.", "Grabbing reciprocal Hmmer hits.", lap=True, elapsed=True)
 
     top_refs = get_toprefs(rocky.get_rock("rocks_hits_db"), args.verbose)
 
@@ -2361,10 +2349,7 @@ def main(args: Namespace):
     if transcripts_mapped_to:
         transcripts_mapped_to.sort(key=lambda item: item[0])
 
-    printv(
-        f"Got hits. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Grabbing reference data.",
-        args.verbose,
-    )
+    log_step("Got hits.", "Grabbing reference data.", lap=True, elapsed=True)
 
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
 
@@ -2379,10 +2364,7 @@ def main(args: Namespace):
     log_dir = path.join(orthoset_root, "logs")
     makedirs(log_dir, exist_ok=True)
 
-    printv(
-        f"Got reference data. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing sequences.",
-        args.verbose,
-    )
+    log_step("Got reference data.", "Writing sequences.", lap=True, elapsed=True)
 
     arguments = []
 
@@ -2441,10 +2423,7 @@ def main(args: Namespace):
 
     prepared.sort(key=lambda item: item[0])
 
-    printv(
-        f"Done preparing hits. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Reclustering hits.",
-        args.verbose,
-    )
+    log_step("Done preparing hits.", "Reclustering hits.", lap=True, elapsed=True)
 
     gene_to_hits = defaultdict(list)
     global_change_log = []
@@ -2499,10 +2478,7 @@ def main(args: Namespace):
                 path.join(log_dir, "cluster_summary.tsv"),
             )
 
-        printv(
-            f"Recluster gene reassignment done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Per-gene merge.",
-            args.verbose,
-        )
+        log_step("Recluster gene reassignment done.", "Per-gene merge.", lap=True, elapsed=True)
 
         gene_to_hits = defaultdict(list)
         for hit in all_hits:
@@ -2532,10 +2508,7 @@ def main(args: Namespace):
         for gene in sorted(gene_to_hits.keys()):
             all_hits.extend(gene_to_hits[gene])
 
-        printv(
-            f"Per-gene merge done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Filtering multi-gene overlaps.",
-            args.verbose,
-        )
+        log_step("Per-gene merge done.", "Filtering multi-gene overlaps.", lap=True, elapsed=True)
     # Filter multi-gene overlaps on the same parent/strand/node.
     # Bulk per-hit dumps and the in-filter trace gate behind verbose debug;
     # they double the log size with detail rarely needed for casual runs.
@@ -2555,10 +2528,7 @@ def main(args: Namespace):
     if args.debug >= 2:
         dump_hits_tsv(all_hits, path.join(log_dir, "hits_post_multi_overlap.csv"))
 
-    printv(
-        f"Multi-gene overlap filter done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Joining stop-split hits.",
-        args.verbose,
-    )
+    log_step("Multi-gene overlap filter done.", "Joining stop-split hits.", lap=True, elapsed=True)
 
     # Fuse same-gene, same-frame fragments split apart by bathsearch's
     # stop-codon boundaries, bridging gaps < STOP_JOIN_MAX_GAP with the true
@@ -2581,10 +2551,7 @@ def main(args: Namespace):
             global_change_log, "ALL", "stop_join", before, len(all_hits)
         )
 
-    printv(
-        f"Stop-split join done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Finalizing nodes and headers.",
-        args.verbose,
-    )
+    log_step("Stop-split join done.", "Finalizing nodes and headers.", lap=True, elapsed=True)
 
     before_nodes = {id(hit): hit.node for hit in all_hits}
     make_nodes_globally_unique(all_hits, taxa_id)
@@ -2622,10 +2589,7 @@ def main(args: Namespace):
     for hits in gene_to_hits.values():
         hits.sort(key=global_genomic_position_sort_key)
 
-    printv(
-        f"Reclustering done. Elapsed time {time_keeper.differential():.2f}s. Took {time_keeper.lap():.2f}s. Writing coord data.",
-        args.verbose,
-    )
+    log_step("Reclustering done.", "Writing coord data.", lap=True, elapsed=True)
 
     final_count = 0
     parent_gff_output = defaultdict(list)
@@ -2919,10 +2883,7 @@ def main(args: Namespace):
         with open(path.join(orthoset_root, "original_parents.txt"), "w") as fp:
             fp.write("\n".join(original_parents))
 
-    printv(
-        f"Done! Took {time_keeper.differential():.2f}s overall. Found {final_count} sequences. Coords took {time_keeper.lap():.2f}s.",
-        args.verbose,
-    )
+    log_step("Done!", f"Found {final_count} sequences.", lap=True, elapsed=True)
 
     rocky.close_pointer("rocks_nt_db")
     rocky.close_pointer("rocks_hits_db")

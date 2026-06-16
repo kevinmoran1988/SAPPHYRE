@@ -1,4 +1,139 @@
-from os import path
+from os import environ, makedirs, path
+from time import time
+
+
+# ---------------------------------------------------------------------------
+# Logging: verbosity-gated console output + optional file sink + inline timing
+# ---------------------------------------------------------------------------
+# ``logv(msg)`` logs a single message; ``log_step(a, b, lap=, elapsed=)`` logs a
+# pipeline step with inline timing.  ``start_log`` sets the session verbosity and
+# (re)starts the timer ``log_step`` reads for its lap/elapsed values.
+# ``set_log_file`` opens a file sink both mirror every message to.  All state is
+# process-global (set in the main process); the file sink stays main-only.
+# Verbosity is mirrored to the SAPPHYRE_VERBOSITY env var so spawned
+# multiprocessing workers (which re-import this module with fresh globals)
+# inherit it and gate their own logv() output correctly -- no per-worker
+# start_log() needed.  The file sink stays main-process only on purpose: a
+# shared handle across processes would interleave/corrupt the log.
+_VERBOSITY_ENV = "SAPPHYRE_VERBOSITY"
+
+
+def _read_env_verbosity():
+    try:
+        return int(environ.get(_VERBOSITY_ENV, "0"))
+    except ValueError:
+        return 0
+
+
+_LOG_FH = None
+_LOG_VERBOSITY = _read_env_verbosity()
+_LOG_START = None
+_LOG_LAST_LAP = None
+
+
+def set_log_file(log_path):
+    """Route ``logv`` output to ``log_path`` (append mode); falsy disables it.
+
+    Parent directories are created as needed; any previously-open sink is
+    closed first.
+    """
+    global _LOG_FH
+    close_log_file()
+    if log_path:
+        parent = path.dirname(log_path)
+        if parent:
+            makedirs(parent, exist_ok=True)
+        _LOG_FH = open(log_path, "a")
+
+
+def close_log_file():
+    """Close the active ``logv`` log sink, if any."""
+    global _LOG_FH
+    if _LOG_FH is not None:
+        _LOG_FH.close()
+        _LOG_FH = None
+
+
+def configure_logging(args, log_dir=None):
+    """Configure the ``logv`` file sink from ``--log`` / ``--log-file``.
+
+    ``--log-file PATH`` writes to that path (and takes precedence); bare
+    ``--log`` writes ``run.log`` under ``log_dir`` when one is supplied;
+    neither flag disables file logging.
+    """
+    log_file = getattr(args, "log_file", None)
+    if log_file:
+        set_log_file(log_file)
+    elif getattr(args, "log", False) and log_dir is not None:
+        set_log_file(path.join(log_dir, "run.log"))
+
+
+def start_log(verbosity=0):
+    """Set the session verbosity and (re)start the log timer.
+
+    Call once at the top of a run/stage; ``logv`` reads the verbosity to gate
+    console output and the timer for its lap/elapsed values.  The verbosity is
+    also exported to ``SAPPHYRE_VERBOSITY`` so multiprocessing workers spawned
+    afterwards inherit it.
+    """
+    global _LOG_VERBOSITY, _LOG_START, _LOG_LAST_LAP
+    _LOG_VERBOSITY = verbosity
+    environ[_VERBOSITY_ENV] = str(verbosity)
+    _LOG_START = _LOG_LAST_LAP = time()
+
+
+def _emit(line, level):
+    """Print ``line`` when the session verbosity allows, and mirror it to the
+    log file when a sink is active."""
+    if _LOG_VERBOSITY >= level:
+        print(line)
+    if _LOG_FH is not None:
+        _LOG_FH.write(line + "\n")
+        _LOG_FH.flush()
+
+
+def reset_lap():
+    """Reset the lap checkpoint without logging, so the next ``log_step`` with
+    ``lap=True`` measures from here (replaces a bare ``timer.lap()`` reset)."""
+    global _LOG_LAST_LAP
+    _LOG_LAST_LAP = time()
+
+
+def logv(msg, level=1):
+    """Log a single message.
+
+    Printed to stdout when the session verbosity (set by ``start_log``) is
+    >= ``level``; always written to the log file when a sink is active.
+    """
+    _emit(msg, level)
+
+
+def log_step(a=None, b=None, *, lap=False, elapsed=False, level=1):
+    """Log a pipeline step with inline timing.
+
+    Renders ``"<a> [Took <lap>s.] [Elapsed <total>s.] [<b>]"`` -- e.g.
+    ``log_step("Reclustering done.", "Writing coord data.", lap=True, elapsed=True)``
+    -> ``"Reclustering done. Took 1.23s. Elapsed 45.67s. Writing coord data."``
+    ``b`` (the next step) may be omitted.
+
+    ``lap`` is the time since the previous ``lap=True`` call (or ``start_log``);
+    ``elapsed`` is the time since ``start_log``.  Gated/sunk like ``logv``.
+    """
+    global _LOG_LAST_LAP
+    parts = []
+    if a:
+        parts.append(a)
+    now = time()
+    if lap:
+        base = _LOG_LAST_LAP if _LOG_LAST_LAP is not None else now
+        parts.append(f"Took {now - base:.2f}s.")
+        _LOG_LAST_LAP = now
+    if elapsed:
+        base = _LOG_START if _LOG_START is not None else now
+        parts.append(f"Elapsed {now - base:.2f}s.")
+    if b:
+        parts.append(b)
+    _emit(" ".join(parts), level)
 
 
 def iter_queue(queue):
@@ -14,23 +149,6 @@ def iter_queue(queue):
     while not queue.empty():
         result = queue.get()
         yield result
-
-
-def printv(msg, verbosity, reqverb=1) -> None:
-    """Print a message when the verbosity threshold is met.
-
-    Args:
-    ----
-        msg (Any): Value for msg.
-        verbosity (Any): Verbosity level.
-        reqverb (Any): Value for reqverb.
-    Returns:
-    -------
-        None: None.
-    """
-    if verbosity >= reqverb:
-        print(msg)
-    # Future logging functionality can be added here
 
 
 def get_temp_dir():

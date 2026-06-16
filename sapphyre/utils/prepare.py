@@ -8,6 +8,7 @@ from multiprocessing.pool import Pool
 from pathlib import Path
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from time import time
 
 import sapphyre_tools
 import wrap_rocks
@@ -15,9 +16,8 @@ from msgspec import json
 from needletail import NeedletailError
 from tqdm import tqdm
 
-from .core import get_temp_dir, printv
+from .core import get_temp_dir, log_step, logv, reset_lap
 from .parsers import parse_fasta
-from .timekeeper import KeeperMode, TimeKeeper
 
 SEQUENCE_TEMPLATE = ">{}\n{}\n"
 BATCH_SIZE = 500_000
@@ -154,11 +154,7 @@ class GenomicProcessor:
                 for _ in parse_fasta(fa_file_path, True):
                     pass
             except NeedletailError as e:
-                printv(
-                    f"Failed to parse {fa_file_path} with error:\n\t{e}\n",
-                    self.verbose,
-                    0,
-                )
+                logv(f"Failed to parse {fa_file_path} with error:\n\t{e}\n", level=0)
                 return False
 
         for_loop = parse_fasta(fa_file_path, True)
@@ -272,7 +268,7 @@ def process_as_reads(
         TemporaryDirectory(dir=get_temp_dir()) as temp_dir,
         NamedTemporaryFile(dir=temp_dir) as temp_file,
     ):
-        printv("Running fast dedupe on sequences...", verbose)
+        logv("Running fast dedupe on sequences...")
         sapphyre_tools.fast_dedupe(list(map(str, components)), temp_file.name, True, 1)
         source = temp_file.name
 
@@ -360,9 +356,10 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     SEQUENCES_FOLDER_NAME = "sequences"
     NT_DB_NAME = "nt"
 
-    time_keeper = TimeKeeper(KeeperMode.DIRECT)
+    job_start = time()
+    reset_lap()
 
-    printv(f"Preparing: {job.formatted_taxa_out}", job.verbose)
+    logv(f"Preparing: {job.formatted_taxa_out}")
 
     taxa_destination_directory = job.secondary_directory / job.formatted_taxa_out
     sequences_folder = taxa_destination_directory / SEQUENCES_FOLDER_NAME
@@ -371,17 +368,13 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
 
     if sequences_folder.exists():
         if not job.force_overwrite:
-            printv(
-                f"Sequences DB already exists at {sequences_folder}. "
-                "Skipping prepare. Use -ovw to force a rebuild.",
-                job.verbose,
-                0,
-            )
+            logv(f"Sequences DB already exists at {sequences_folder}. "
+                "Skipping prepare. Use -ovw to force a rebuild.", level=0)
             return
-        printv("Clearing old database", job.verbose)
+        logv("Clearing old database")
         rmtree(sequences_folder)
 
-    printv("Creating sequences database", job.verbose)
+    logv("Creating sequences database")
     sequences_folder.mkdir(parents=True, exist_ok=True)
     taxa_destination_directory.mkdir(parents=True, exist_ok=True)
 
@@ -393,10 +386,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
 
     duplicates = Counter()
 
-    printv(
-        f"Got rocksdb database. Took {time_keeper.lap():.2f}s. Detecting input type",
-        job.verbose,
-    )
+    log_step("Got rocksdb database.", "Detecting input type", lap=True)
 
     recipe: list[str] = []
     recipe_index = Counter1()
@@ -432,18 +422,11 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
                     if this_is_genome:
                         break
                 except NeedletailError as e:
-                    printv(
-                        f"Failed to parse {file} with error:\n\t{e}\n",
-                        job.verbose,
-                        0,
-                    )
+                    logv(f"Failed to parse {file} with error:\n\t{e}\n", level=0)
 
     type_here = "Genomic" if this_is_genome else "Reads"
 
-    printv(
-        f"{type_here} input found. Took {time_keeper.lap():.2f}s. Processing sequences.",
-        job.verbose,
-    )
+    log_step(f"{type_here} input found.", "Processing sequences.", lap=True)
 
     dupes = 0
     if this_is_genome:
@@ -520,11 +503,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             job.verbose,
         )
 
-    printv(
-        f"Done! Elapsed time {time_keeper.differential():.2f}s. "
-        f"Took {time_keeper.lap():.2f}s. Inserting sequences into database.",
-        job.verbose,
-    )
+    log_step("Done!", "Inserting sequences into database.", lap=True)
 
     if prepared_file:
         prepared_file.close()
@@ -533,16 +512,9 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     if this_is_genome:
         with open(genomic_flag, "w") as f:
             f.write('{"is_genome": true}')
-        printv(
-            f"Inserted {final} sequences. Took {time_keeper.lap():.2f}s.",
-            job.verbose,
-        )
+        log_step(f"Inserted {final} sequences.", lap=True)
     else:
-        printv(
-            f"Inserted {final} sequences. Found {dupes} duplicates. "
-            f"Took {time_keeper.lap():.2f}s.",
-            job.verbose,
-        )
+        log_step(f"Inserted {final} sequences. Found {dupes} duplicates.", lap=True)
 
     # Store the original positions
     if original_coords:
@@ -556,10 +528,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     # Store the count of dupes in the database
     nt_db.put_bytes("getall:dupes", json.encode(duplicates))
     nt_db.close()  # flushes then releases the handle
-    printv(
-        f"Done! {job.formatted_taxa_out} took {time_keeper.differential():.2f}s overall.",
-        job.verbose,
-    )
+    logv(f"Done! {job.formatted_taxa_out} took {time() - job_start:.2f}s overall.")
 
 
 def _prepare_taxa_job(job: PrepareTaxaJob) -> None:
@@ -572,7 +541,7 @@ def main(args):
     input_path = Path(args.INPUT)
 
     if not input_path.exists():
-        printv("ERROR: An existing directory must be provided.", args.verbose, 0)
+        logv("ERROR: An existing directory must be provided.", level=0)
         return False
 
     minimum_sequence_length = args.minimum_sequence_length
@@ -581,10 +550,8 @@ def main(args):
     secondary_directory = Path.cwd() / core_directory
 
     # Create necessary directories
-    printv("Creating directories", args.verbose)
+    logv("Creating directories")
     secondary_directory.mkdir(parents=True, exist_ok=True)
-
-    global_time_keeper = TimeKeeper(KeeperMode.DIRECT)
 
     globbed = sorted(input_path.glob("*"))
     taxa_runs = group_taxa_in_glob(globbed)
@@ -592,7 +559,7 @@ def main(args):
     jobs: list[PrepareTaxaJob] = []
     for formatted_taxa_out, components in taxa_runs.items():
         if not components:
-            printv(f"Skipping {formatted_taxa_out} due to empty files.", args.verbose)
+            logv(f"Skipping {formatted_taxa_out} due to empty files.")
             continue
         jobs.append(
             PrepareTaxaJob(
@@ -615,21 +582,14 @@ def main(args):
 
     if args.processes > 1 and len(jobs) > 1:
         pool_size = min(args.processes, len(jobs))
-        printv(
-            f"Preparing {len(jobs)} taxa in parallel using {pool_size} processes.",
-            args.verbose,
-        )
+        logv(f"Preparing {len(jobs)} taxa in parallel using {pool_size} processes.")
         with Pool(pool_size) as pool:
             pool.map(_prepare_taxa_job, jobs)
     else:
         for job in jobs:
             _prepare_taxa_job(job)
 
-    printv(
-        f"Finished! Took {global_time_keeper.differential():.2f}s overall.",
-        args.verbose,
-        0,
-    )
+    log_step("Finished!", "overall.", elapsed=True, level=0)
 
     return True
 

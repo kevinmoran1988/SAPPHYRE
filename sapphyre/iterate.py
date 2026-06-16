@@ -12,7 +12,7 @@ import shutil
 from tempfile import NamedTemporaryFile
 from isal import igzip
 
-from .utils.core import printv
+from .utils.core import log_step, logv
 from .utils.common import (
     current_iteration_index,
     is_genome_by_flag,
@@ -20,7 +20,6 @@ from .utils.common import (
     run_root,
 )
 from .utils.parsers import parse_fasta
-from .utils.timekeeper import KeeperMode, TimeKeeper
 from . import makeref
 
 
@@ -140,7 +139,7 @@ def iterate(folder, args):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    printv(f"Processing: {folder}", args.verbose, 0)
+    logv(f"Processing: {folder}", level=0)
     is_genome = is_genome_by_flag(folder)
     # Extract and score existing.  Pipeline output for the just-finished
     # cycle lives under ``orthoset_root`` (= iteration<N>/ for genomes,
@@ -181,13 +180,9 @@ def iterate(folder, args):
     diamond_cluster_path = os.path.join(output_folder, "diamond_cluster.csv")
 
     if not os.path.exists(merge_cluster_expected):
-        printv(
-            f"WARNING: Can't find merge cluster was looking at {merge_cluster_expected}",
-            args.verbose,
-            0,
-        )
+        logv(f"WARNING: Can't find merge cluster was looking at {merge_cluster_expected}", level=0)
 
-    printv("Extracting Clusters...", args.verbose, 1)
+    logv("Extracting Clusters...")
 
     with open(merge_cluster_expected) as csv:
         clusters = defaultdict(dict)
@@ -221,7 +216,7 @@ def iterate(folder, args):
         if ".fa" in file:
             merge_gene_paths[file.split(".")[0]] = os.path.join(merge_path, file)
     
-    printv("Generating HMM Scores...", args.verbose, 1)
+    logv("Generating HMM Scores...")
     genes_processed = 0
     genes_skipped_no_merge = 0
     genes_skipped_no_seqs = 0
@@ -237,7 +232,7 @@ def iterate(folder, args):
             expected_merge_gene = merge_gene_paths.get(gene_name)
             if expected_merge_gene is None or not os.path.exists(expected_merge_gene):
                 genes_skipped_no_merge += 1
-                printv(f"Skipping {gene}, unable to find merged alignment.", args.verbose, 1)
+                logv(f"Skipping {gene}, unable to find merged alignment.")
                 continue
 
             this_seqs = {}
@@ -259,7 +254,7 @@ def iterate(folder, args):
 
                 rank = cluster_sets.get(this_nodes, "UNKNOWN_CLUSTER")
                 if rank == "UNKNOWN_CLUSTER":
-                    printv(f"DEBUG: {gene} node key '{this_nodes}' not found in cluster_sets. Available keys: {list(cluster_sets.keys())[:5]}", args.verbose, 3)
+                    logv(f"DEBUG: {gene} node key '{this_nodes}' not found in cluster_sets. Available keys: {list(cluster_sets.keys())[:5]}", level=3)
                 if rank in ("subpar", "UNKNOWN_CLUSTER"):
                     continue
 
@@ -268,11 +263,11 @@ def iterate(folder, args):
 
             if not this_seqs:
                 genes_skipped_no_seqs += 1
-                printv(f"DEBUG: {gene} had no qualifying sequences after cluster filtering.", args.verbose, 1)
+                logv(f"DEBUG: {gene} had no qualifying sequences after cluster filtering.")
                 continue
 
             genes_processed += 1
-            printv(f"DEBUG: {gene} has {len(this_seqs)} candidate sequences.", args.verbose, 2)
+            logv(f"DEBUG: {gene} has {len(this_seqs)} candidate sequences.", level=2)
 
             top_path = os.path.join(orthoset_root, "top", gene.replace(".aa", ".aln"))
             if not os.path.exists(top_path):
@@ -330,7 +325,7 @@ def iterate(folder, args):
                             if dom_score > scores[id][-1]:
                                 scores[id] = evalue, full_score, dom_score
 
-            printv(f"DEBUG: {gene} hmmsearch returned {len(scores)} hits from {len(this_seqs)} queries.", args.verbose, 2)
+            logv(f"DEBUG: {gene} hmmsearch returned {len(scores)} hits from {len(this_seqs)} queries.", level=2)
             if scores:
                 genes_with_hmm_hits += 1
 
@@ -368,20 +363,17 @@ def iterate(folder, args):
 
             total_seqs_passed_hmm += seqs_passed
             if seqs_passed == 0:
-                printv(f"DEBUG: {gene} - all {len(this_seqs)} sequences filtered out by HMM scoring.", args.verbose, 1)
+                logv(f"DEBUG: {gene} - all {len(this_seqs)} sequences filtered out by HMM scoring.")
 
-        printv(
-            f"DEBUG: HMM summary - {genes_processed} genes processed, "
+        logv(f"DEBUG: HMM summary - {genes_processed} genes processed, "
             f"{genes_skipped_no_merge} skipped (no merge), "
             f"{genes_skipped_no_seqs} skipped (no seqs), "
             f"{genes_with_hmm_hits} had HMM hits, "
             f"{total_seqs_passed_hmm} total sequences passed filtering, "
-            f"{len(out)} sequences for diamond clustering.",
-            args.verbose, 0,
-        )
+            f"{len(out)} sequences for diamond clustering.", level=0)
 
         if not out:
-            printv("WARNING: No sequences passed HMM filtering. Nothing to iterate.", args.verbose, 0)
+            logv("WARNING: No sequences passed HMM filtering. Nothing to iterate.", level=0)
             return False
 
         subprocess.run(
@@ -460,7 +452,7 @@ def iterate(folder, args):
                         gene_fp.write(f">{header}\n{seq}\n")
                         seq_groups[group_name].append((header, seq, rank))
 
-    printv("Grabbing existing orthoset", args.verbose, 1)
+    logv("Grabbing existing orthoset")
 
     # ``this_index`` = iteration number whose pipeline run will *consume*
     # the spec we are about to build (one past the iteration that just
@@ -491,15 +483,11 @@ def iterate(folder, args):
         just_ran = max_consumed if max_consumed > 0 else 1
         this_index = just_ran + 1
 
-    printv(f"Creating iteration {this_index} spec", args.verbose, 1)
+    logv(f"Creating iteration {this_index} spec")
     orthoset_raw_path = os.path.join("orthosets", args.orthoset, "raw")
 
     if not os.path.exists(orthoset_raw_path):
-        printv(
-            f"WARNING: Orthoset input not found looked at: {orthoset_raw_path}",
-            args.verbose,
-            0,
-        )
+        logv(f"WARNING: Orthoset input not found looked at: {orthoset_raw_path}", level=0)
 
     new_orthoset_input = os.path.join(output_folder, "new")
 
@@ -507,7 +495,7 @@ def iterate(folder, args):
         rmtree(new_orthoset_input)
     os.makedirs(new_orthoset_input, exist_ok=True)
 
-    printv("Creating new genes...", args.verbose, 1)
+    logv("Creating new genes...")
 
     for gene in os.listdir(orthoset_raw_path):
         gene_path = os.path.join(orthoset_raw_path, gene)
@@ -539,12 +527,8 @@ def iterate(folder, args):
             pub_og_id_value = base_gene
 
             if new_file is None:
-                printv(
-                    f"WARNING: no base file found for {base_gene} (tried .fa/.faa and .gz), "
-                    f"falling back to separate aux file",
-                    args.verbose,
-                    0,
-                )
+                logv(f"WARNING: no base file found for {base_gene} (tried .fa/.faa and .gz), "
+                    f"falling back to separate aux file", level=0)
                 small_group = False
 
         if not small_group:
@@ -643,7 +627,7 @@ def iterate(folder, args):
                         continue
                     fp.write(f">{h}\n{s}\n")
 
-    printv(f"Moving current run to iteration{this_index}", args.verbose, 1)
+    logv(f"Moving current run to iteration{this_index}")
 
     # Run orthoset
     current_orthoset = args.orthoset
@@ -740,18 +724,17 @@ def main(args):
     -------
         Any: Status/result produced by the main workflow.
     """
-    global_time = TimeKeeper(KeeperMode.DIRECT)
     if not all(os.path.exists(i) for i in args.INPUT):
-        printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
+        logv("ERROR: All folders passed as argument must exists.", level=0)
         return False
     if args.max_refs_per_gene < 1:
-        printv("ERROR: max_refs_per_gene must be at least 1.", args.verbose, 0)
+        logv("ERROR: max_refs_per_gene must be at least 1.", level=0)
         return False
     if args.candidates_per_seed_ref < 0:
-        printv("ERROR: candidates_per_seed_ref must be 0 (disabled) or a positive integer.", args.verbose, 0)
+        logv("ERROR: candidates_per_seed_ref must be 0 (disabled) or a positive integer.", level=0)
         return False
 
     results = [iterate(folder, args) for folder in args.INPUT]
 
-    printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)
+    log_step("", "overall.", elapsed=True, level=0)
     return all(results)

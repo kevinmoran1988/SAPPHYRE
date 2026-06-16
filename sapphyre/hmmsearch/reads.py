@@ -26,10 +26,9 @@ from ..utils.common import (
     run_root,
     top_dir,
 )
-from ..utils.core import printv, get_temp_dir, iter_queue
+from ..utils.core import logv, get_temp_dir, iter_queue, log_step, reset_lap
 from ..utils.hmmsearch_utils import *
 from ..reads.diamond import ReporterHit as Hit
-from ..utils.timekeeper import TimeKeeper, KeeperMode
 
 
 def get_overlap_amount(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
@@ -259,7 +258,7 @@ class Hmmsearch:
             Any: (gene, output, hmm_log, diamond_kicks).
         """
         diamond_hits = json.decode(raw_hits, type=list[Hit])
-        printv(f"Processing: {gene}", self.verbose, 2)
+        logv(f"Processing: {gene}", level=2)
         this_tbl_output = path.join(self.hmm_output_folder, f"{gene}.bathtbl")
 
         # Group diamond hits by node so we can pick one canonical forward
@@ -579,22 +578,18 @@ def main(args):
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
     input_folder = args.INPUT
-    printv(f"Processing {input_folder}", args.verbose, 1)
+    logv(f"Processing {input_folder}")
 
     orthoset_root = run_root(input_folder, args.orthoset)
     hits_db_loc = hits_db_path(input_folder, args.orthoset)
 
     if not path.exists(hits_db_loc):
-        printv(
-            "Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.",
-            args.verbose,
-            0,
-        )
+        logv("Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.", level=0)
         raise FileNotFoundError(hits_db_loc)
 
     hits_db = RocksDB(hits_db_loc)
 
-    tk = TimeKeeper(KeeperMode.DIRECT)
+    reset_lap()
     diamond_genes, transcripts_mapped_to = get_diamondhits(hits_db)
 
     if diamond_genes is None:
@@ -618,7 +613,7 @@ def main(args):
                 aln_ref_location = path.join(orthoset_path, ortho_path)
                 break
     if aln_ref_location is None:
-        printv("ERROR: Could not find alignment reference", args.verbose, 0)
+        logv("ERROR: Could not find alignment reference", level=0)
         return False
     hmmsearch_wrapper = Hmmsearch(
         map_full_sequence,
@@ -632,7 +627,7 @@ def main(args):
         args.table,
     )
 
-    printv("Running bathsearch", args.verbose, 1)
+    logv("Running bathsearch")
     all_hits = []
     if args.processes <= 1:
         for gene, transcripts in transcripts_mapped_to:
@@ -658,14 +653,14 @@ def main(args):
 
         all_hits = iter_queue(results_queue)
 
-    printv("Running miniscule score filter", args.verbose, 1)
+    logv("Running miniscule score filter")
 
     klog = ["Gene,Node,Frame"]
     kick_log = ["Gene,Node,Frame"]
     multi_causing_log = ["Gene,Node,Frame,Evalue,Master Gene"]
     header_based_results = defaultdict(list)
     gene_based_results = {gene: [] for gene in diamond_genes}
-    printv("Processing results", args.verbose, 1)
+    logv("Processing results")
 
     for gene, hits, klogs, dkicks in all_hits:
         if not gene:
@@ -712,9 +707,9 @@ def main(args):
             hit for hit in gene_based_results[gene] if hit.uid not in global_kicked_uids
         ]
 
-    printv(f"Kicked {mkicks} hits due to multi-filter.", args.verbose, 1)
+    logv(f"Kicked {mkicks} hits due to multi-filter.")
 
-    printv("Writing results to db", args.verbose, 1)
+    logv("Writing results to db")
     encoder = json.Encoder()
     for gene, hits in gene_based_results.items():
         hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
@@ -734,5 +729,5 @@ def main(args):
         with open(path.join(hmm_log_dir, "hmmsearch_zero_multis.log"), "w") as f:
             f.write("\n".join(multi_causing_log))
 
-    printv(f"Done with {input_folder}. Took {tk.lap():.2f}s", args.verbose, 1)
+    log_step(f"Done with {input_folder}.", lap=True)
     return True

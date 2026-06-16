@@ -11,9 +11,8 @@ from sapphyre_tools import (
     find_index_pair,
 )
 from ..utils.common import run_root, to_percent
-from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import printv
+from ..utils.core import log_step, logv
 
 ALLOWED_EXTENSIONS = (".fa", ".fas", ".fasta", ".fa", ".gz", ".fq", ".fastq")
 
@@ -321,7 +320,6 @@ def main(args, from_folder):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    timer = TimeKeeper(KeeperMode.DIRECT)
     consensus_threshold = to_percent(args.internal_consensus_threshold, "internal_consensus_threshold")
     distance_threshold = to_percent(args.internal_distance_threshold, "internal_distance_threshold")
     consensus_threshold_nt = to_percent(args.internal_consensus_threshold_nt, "internal_consensus_threshold_nt")
@@ -373,7 +371,7 @@ def main(args, from_folder):
     else:
         with Pool(args.processes) as pool:
             pool.starmap(run_internal, arguments, chunksize=1)
-    printv(f"Done! Took {timer.differential():.2f}s", args.verbose)
+    log_step("Done!", elapsed=True)
     return True
 
 

@@ -32,9 +32,8 @@ import msgspec.json as mjson
 from sapphyre_tools import exon_dp
 
 from ...utils.common import is_genome_by_flag, run_root
-from ...utils.core import get_temp_dir, printv
+from ...utils.core import get_temp_dir, logv, log_step, reset_lap
 from ...utils.parsers import parse_fasta
-from ...utils.timekeeper import KeeperMode, TimeKeeper
 from .. import mxm_label, pseudogene_detect
 from .core import (
     GeneJob,
@@ -903,14 +902,14 @@ def write_cassette_audit_log(
 # ---------------------------------------------------------------------------
 
 def do_folder(folder: str, args, sub_dir: str) -> bool:
-    tk = TimeKeeper(KeeperMode.DIRECT)
+    reset_lap()
 
     is_genome = is_genome_by_flag(folder)
     if not is_genome:
-        printv(f"Skipping {folder}: not a genome assembly.", args.verbose)
+        logv(f"Skipping {folder}: not a genome assembly.")
         return True
 
-    printv(f"ExonFinder processing: {folder}", args.verbose)
+    logv(f"ExonFinder processing: {folder}")
 
     # Resolve input paths
     orthoset_root = Path(run_root(folder, args.orthoset))
@@ -944,7 +943,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     clusters_by_gene = _parse_resolve_clusters(cluster_csv_path)
 
     # Call Rust via pyo3 — reads RocksDB, GFF, clusters, FASTAs directly
-    printv("Running exon_dp...", args.verbose)
+    logv("Running exon_dp...")
     start = perf_counter()
     rust_output = exon_dp(str(orthoset_root), sub_dir, str(folder))
     print(f"Rust took {perf_counter()-start:.2f}s")
@@ -1470,13 +1469,10 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     if path.exists(tmpdir):
         rmtree(tmpdir, ignore_errors=True)
 
-    printv(
-        f"ExonFinder: {total_gaps} gaps examined, "
+    log_step(f"ExonFinder: {total_gaps} gaps examined, "
         f"{gap_survived}/{gap_total_hits} internal candidates recovered, "
         f"{flank_survived}/{flank_total_hits} flanking candidates recovered, "
-        f"{genome_count} scaffolds cached. Took {tk.differential():.2f}s",
-        args.verbose,
-    )
+        f"{genome_count} scaffolds cached.", lap=True)
 
     return True
 

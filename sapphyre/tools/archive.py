@@ -4,8 +4,7 @@ import traceback
 from multiprocessing.pool import Pool
 from shutil import rmtree
 
-from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.core import printv
+from ..utils.core import log_step, logv
 
 
 def archive_worker(folder_to_archive, verbosity, keep_original) -> None:
@@ -21,7 +20,7 @@ def archive_worker(folder_to_archive, verbosity, keep_original) -> None:
         None: None.
     """
     if os.path.isdir(folder_to_archive) or os.path.isfile(folder_to_archive):
-        printv(f"Archiving {folder_to_archive}", verbosity, 1)
+        logv(f"Archiving {folder_to_archive}")
         tar_path = str(folder_to_archive) + ".tar.gz"
         try:
             with tarfile.open(tar_path, "w:gz") as tf:
@@ -29,7 +28,7 @@ def archive_worker(folder_to_archive, verbosity, keep_original) -> None:
                     str(folder_to_archive), arcname=os.path.split(folder_to_archive)[-1]
                 )
         except Exception:
-            printv(f"Failed to archive {folder_to_archive}, retrying", verbosity, 0)
+            logv(f"Failed to archive {folder_to_archive}, retrying", level=0)
             traceback.print_exc()
             if os.path.exists(tar_path):
                 os.remove(tar_path)
@@ -58,7 +57,7 @@ def unarchive_worker(file_to_unarchive, verbosity, keep_original) -> None:
         None: None.
     """
     if os.path.exists(file_to_unarchive):
-        printv(f"Unarchiving {file_to_unarchive}", verbosity, 1)
+        logv(f"Unarchiving {file_to_unarchive}")
         with tarfile.open(file_to_unarchive) as tf:
             tf.extractall(os.path.split(file_to_unarchive)[0])
 
@@ -178,9 +177,8 @@ def main(args):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    global_time = TimeKeeper(KeeperMode.DIRECT)
     if not all(os.path.exists(i) for i in args.INPUT):
-        printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
+        logv("ERROR: All folders passed as argument must exists.", level=0)
         return False
 
     arguments = []
@@ -188,9 +186,9 @@ def main(args):
         arguments.extend(process_folder(args, input_path))
     command = unarchive_worker if args.unarchive else archive_worker
     if args.unarchive:
-        printv(f"Found {len(arguments)} directories to unarchive", args.verbose, 0)
+        logv(f"Found {len(arguments)} directories to unarchive", level=0)
     else:
-        printv(f"Found {len(arguments)} directories to archive", args.verbose, 0)
+        logv(f"Found {len(arguments)} directories to archive", level=0)
     if args.processes <= 1:
         for arg in arguments:
             command(*arg)
@@ -198,7 +196,7 @@ def main(args):
         with Pool(args.processes) as pool:
             pool.starmap(command, arguments)
 
-    printv(f"Done! Took {global_time.differential():.2f}s overall.", args.verbose, 0)
+    log_step("Done!", "overall.", elapsed=True, level=0)
     return True
 
 

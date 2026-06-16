@@ -15,7 +15,7 @@ from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
 from msgspec import json
 from sapphyre_tools import bio_revcomp
-from ..utils.core import printv, get_temp_dir
+from ..utils.core import logv, get_temp_dir, log_step, reset_lap
 from ..utils.common import (
     get_node_to_seq,
     get_orthoset,
@@ -26,7 +26,6 @@ from ..utils.common import (
 )
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
-from ..utils.timekeeper import TimeKeeper, KeeperMode
 
 
 def _build_all_nodes_nt(out_path, seq_source):
@@ -193,7 +192,7 @@ class Hmmsearch:
     def search(self, gene, raw_hits):
         """Run bathsearch for one gene against ALL nodes (raw NT)."""
         diamond_hits = json.decode(raw_hits, type=list[Hit])
-        printv(f"Processing: {gene}", self.verbose, 2)
+        logv(f"Processing: {gene}", level=2)
         this_tbl_output = path.join(self.hmm_output_folder, f"{gene}.bathtbl")
 
         # Register diamond hits as parents so their gene/query attribution
@@ -352,7 +351,7 @@ class Hmmsearch:
                                     break
 
                     if has_neighbour:
-                        printv(f"Rescued {hit.node}", self.verbose, 2)
+                        logv(f"Rescued {hit.node}", level=2)
 
                         if hit.frame < 0:
                             new_start = hit.qend
@@ -413,21 +412,17 @@ def main(args):
     """Entry point for HMM-based hit refinement and clustering."""
     input_folder = args.INPUT
 
-    printv(f"Processing {input_folder}", args.verbose, 1)
+    logv(f"Processing {input_folder}")
     orthoset_root = run_root(input_folder, args.orthoset)
     hits_db_loc = hits_db_path(input_folder, args.orthoset)
 
     if not path.exists(hits_db_loc):
-        printv(
-            "Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.",
-            args.verbose,
-            0,
-        )
+        logv("Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.", level=0)
         raise FileNotFoundError(hits_db_loc)
 
     hits_db = RocksDB(hits_db_loc)
 
-    tk = TimeKeeper(KeeperMode.DIRECT)
+    reset_lap()
     diamond_genes, transcripts_mapped_to = get_diamondhits(hits_db)
 
     if diamond_genes is None:
@@ -458,7 +453,7 @@ def main(args):
                 aln_ref_location = path.join(orthoset_path, ortho_path)
                 break
     if aln_ref_location is None:
-        printv("ERROR: Could not find alignment reference", args.verbose, 0)
+        logv("ERROR: Could not find alignment reference", level=0)
         return False
     nt_tmp = NamedTemporaryFile(
         dir=get_temp_dir(),
@@ -486,7 +481,7 @@ def main(args):
             codon_table=args.table,
         )
 
-        printv("Running bathsearch", args.verbose, 1)
+        logv("Running bathsearch")
         all_hits = []
         if args.processes <= 1:
             for gene, transcripts in transcripts_mapped_to:
@@ -501,7 +496,7 @@ def main(args):
     kick_log = ["Gene,Node,Frame,Info"]
     gene_based_results = {gene: [] for gene in diamond_genes}
     all_rescued_uids = set()
-    printv("Assigning genomic coords to hits", args.verbose, 1)
+    logv("Assigning genomic coords to hits")
     original_coords = {}
     raw_data = seq_db.get("getall:original_coords")
 
@@ -535,7 +530,7 @@ def main(args):
         klog.extend(klogs)
         kick_log.extend(dkicks)
 
-    printv("Writing results to db", args.verbose, 1)
+    logv("Writing results to db")
     encoder = json.Encoder()
     for gene, hits in gene_based_results.items():
         hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
@@ -563,5 +558,5 @@ def main(args):
         with open(path.join(log_dir, "hmmsearch_hits.csv"), "w") as f:
             f.write("\n".join(csv_lines))
 
-    printv(f"Done with {input_folder}. Took {tk.lap():.2f}s", args.verbose, 1)
+    log_step(f"Done with {input_folder}.", lap=True)
     return True

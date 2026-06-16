@@ -2,7 +2,7 @@ from collections import namedtuple
 import re
 from sapphyre_tools import translate
 from msgspec import json
-from .core import printv
+from .core import logv
 from .common import trim_to_codon
 from wrap_rocks import RocksDB
 
@@ -19,11 +19,7 @@ def translate_cdna(cdna_seq, translate_table, verbose=1):
     """
     trimmed = trim_to_codon(cdna_seq)
     if len(trimmed) != len(cdna_seq):
-        printv(
-            "WARNING: NT sequence length is not divisible by 3; trimming trailing bases",
-            verbose,
-            0,
-        )
+        logv("WARNING: NT sequence length is not divisible by 3; trimming trailing bases", level=0)
     return translate(trimmed, translate_table)
 
 

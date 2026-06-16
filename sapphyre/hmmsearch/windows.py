@@ -16,7 +16,7 @@ from os import devnull, makedirs, path, remove
 from multiprocessing.pool import ThreadPool
 from msgspec import json
 from sapphyre_tools import bio_revcomp
-from ..utils.core import printv, get_temp_dir
+from ..utils.core import logv, get_temp_dir, log_step, reset_lap
 import wrap_rocks
 from ..utils.common import (
     get_node_to_seq,
@@ -28,7 +28,6 @@ from ..utils.common import (
 )
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
-from ..utils.timekeeper import TimeKeeper, KeeperMode
 
 
 
@@ -288,7 +287,7 @@ class Hmmsearch:
         per-gene NT input file; bathsearch handles strand and frame internally.
         """
         diamond_hits = json.decode(raw_hits, type=list[Hit])
-        printv(f"Processing: {gene}", self.verbose, 2)
+        logv(f"Processing: {gene}", level=2)
         this_tbl_output = path.join(self.hmm_output_folder, f"{gene}.bathtbl")
 
         parents = {}
@@ -551,7 +550,7 @@ class Hmmsearch:
                             has_neighbour = True
 
                     if has_neighbour:
-                        printv(f"Rescued {hit.node}", self.verbose, 2)
+                        logv(f"Rescued {hit.node}", level=2)
 
                         seq = nt_seq_cache.get(str(hit.node))
                         if seq is None:
@@ -623,29 +622,25 @@ def main(args):
     """
     input_folder = args.INPUT
 
-    printv(f"Processing {input_folder}", args.verbose, 1)
+    logv(f"Processing {input_folder}")
     orthoset_root = run_root(input_folder, args.orthoset)
     hits_db_loc = hits_db_path(input_folder, args.orthoset)
 
     if not path.exists(hits_db_loc):
-        printv(
-            "Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.",
-            args.verbose,
-            0,
-        )
+        logv("Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.", level=0)
         raise FileNotFoundError(hits_db_loc)
 
     hits_db = wrap_rocks.RocksDB(hits_db_loc)
     nt_db_path = sequences_db_path(input_folder)
     nt_db = wrap_rocks.RocksDB(nt_db_path, read_only=True)
 
-    tk = TimeKeeper(KeeperMode.DIRECT)
+    reset_lap()
     diamond_genes, transcripts_mapped_to = get_diamondhits(hits_db)
 
     if diamond_genes is None:
         return False
 
-    printv(f"Found {len(diamond_genes)} genes with diamond hits", args.verbose)
+    logv(f"Found {len(diamond_genes)} genes with diamond hits")
 
     transcripts_mapped_to.reverse()
 
@@ -691,7 +686,7 @@ def main(args):
                 aln_ref_location = path.join(orthoset_path, ortho_path)
                 break
     if aln_ref_location is None:
-        printv("ERROR: Could not find alignment reference", args.verbose, 0)
+        logv("ERROR: Could not find alignment reference", level=0)
         return False
 
     hmmsearch_wrapper = Hmmsearch(
@@ -713,7 +708,7 @@ def main(args):
         seq_source,
     )
 
-    printv("Running bathsearch", args.verbose, 1)
+    logv("Running bathsearch")
     all_hits = []
     if args.processes <= 1:
         for gene, transcripts in transcripts_mapped_to:
@@ -727,7 +722,7 @@ def main(args):
     kick_log = ["Gene,Node,Frame,Info"]
     gene_based_results = {gene: [] for gene in diamond_genes}
     all_rescued_uids = set()
-    printv("Assigning genomic coords to hits", args.verbose, 1)
+    logv("Assigning genomic coords to hits")
 
     for gene, hits, klogs, dkicks, rescued_uids in all_hits:
         if not gene:
@@ -755,9 +750,9 @@ def main(args):
         kick_log.extend(dkicks)
 
     total_hmm_hits = sum(len(hits) for hits in gene_based_results.values())
-    printv(f"Wrote {total_hmm_hits} hmmsearch hits across {len(diamond_genes)} genes", args.verbose)
+    logv(f"Wrote {total_hmm_hits} hmmsearch hits across {len(diamond_genes)} genes")
 
-    printv("Writing results to db", args.verbose, 1)
+    logv("Writing results to db")
     encoder = json.Encoder()
     hits_db.batch_put_bytes({
         f"gethmmhits:{gene}".encode(): encoder.encode(hits)
@@ -789,5 +784,5 @@ def main(args):
             f.write("\n".join(csv_lines))
 
     hits_db.close()
-    printv(f"Done with {input_folder}. Took {tk.lap():.2f}s", args.verbose, 1)
+    log_step(f"Done with {input_folder}.", lap=True)
     return True

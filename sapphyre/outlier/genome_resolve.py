@@ -24,9 +24,8 @@ from ..utils.directional_cluster import (
 )
 
 from ..utils.common import run_root, to_percent
-from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import printv
+from ..utils.core import log_step, logv
 from ..utils.split_calc import build_ref_columns, calculate_split, conserved_ref_columns, is_cassette_pair
 
 # ---- Debug logging for genome_resolve ----
@@ -598,7 +597,6 @@ def log_resolved_consensus(
 
 def main(args, sub_dir):
     """Run the genome resolve entry point."""
-    timer = TimeKeeper(KeeperMode.DIRECT)
 
     resolve_consensus = to_percent(args.resolve_consensus, "resolve_consensus")
     resolve_region_overlap = to_percent(args.resolve_region_overlap, "resolve_region_overlap")
@@ -808,12 +806,9 @@ def main(args, sub_dir):
                 fp.write("\n".join(lines))
                 fp.write("\n\n")
 
-    printv(
-        f"{input_folder}: {loci_containing_bad_regions} ambiguous loci found. "
+    logv(f"{input_folder}: {loci_containing_bad_regions} ambiguous loci found. "
         f"{len(kicked_coverage)} genes kicked due to low coverage. "
-        f"Kicked {kicked_sequences} sequences total.",
-        args.verbose,
-    )
+        f"Kicked {kicked_sequences} sequences total.")
 
     if args.debug:
         makedirs(log_dir, exist_ok=True)
@@ -834,9 +829,9 @@ def main(args, sub_dir):
             f.write("\n".join(no_ambig))
             f.write("\n\n")
 
-    printv(f"Done! Took {timer.differential():.2f} seconds", args.verbose)
+    log_step("Done!", elapsed=True)
     if not genes:
-        printv("WARNING: No genes in output.", args.verbose, 0)
+        logv("WARNING: No genes in output.", level=0)
         return True, True
     return True
 

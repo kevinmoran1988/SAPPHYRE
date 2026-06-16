@@ -15,8 +15,7 @@ from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
 from .utils.common import is_genome_by_flag, run_root
 
-from .utils.timekeeper import KeeperMode, TimeKeeper
-from .utils.core import iter_queue, printv
+from .utils.core import iter_queue, log_step, logv
 from .utils.parsers import parse_fasta, write_fasta
 
 IUPAC_COMBINATIONS = {
@@ -599,7 +598,7 @@ def do_folder(input_folder, args):
                 break
 
         if p_path is None:
-            printv("ERROR: Outlier folder not found.", args.verbose, 0)
+            logv("ERROR: Outlier folder not found.", level=0)
             return False
 
         aa_gene_input = path.join(p_path, "aa")
@@ -894,13 +893,12 @@ def do_folder(input_folder, args):
 
 def main(args):
     """Entry point for consensus merge."""
-    global_time = TimeKeeper(KeeperMode.DIRECT)
     if not all(path.exists(i) for i in args.INPUT):
-        printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
+        logv("ERROR: All folders passed as argument must exists.", level=0)
         return False
     for folder in args.INPUT:
         do_folder(folder, args)
-    printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)
+    log_step("", "overall.", elapsed=True, level=0)
     return True
 
 

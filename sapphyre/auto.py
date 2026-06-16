@@ -5,7 +5,8 @@ import shutil
 from glob import glob
 import gc
 
-from .utils.common import get_orthoset, set_iteration_target_cap
+from .utils.common import get_orthoset, run_root, set_iteration_target_cap
+from .utils.core import configure_logging
 
 from . import rocky
 from .__main__ import (
@@ -20,7 +21,7 @@ from .__main__ import (
     hmmsearch_args,
     iterate_args,
 )
-from .utils.timekeeper import KeeperMode, TimeKeeper
+from time import time
 from . import iterate
 
 
@@ -238,7 +239,7 @@ def main(args):
         )
         return False
 
-    time = TimeKeeper(KeeperMode.DIRECT)
+    start_time = time()
 
     iteration_count = 1
     iteration_rounds = 0
@@ -346,6 +347,15 @@ def main(args):
 
                 if input_path in failed_inputs:
                     continue
+
+                # Route this taxa's logv output to its own log when --log is on.
+                if getattr(args, "log", False) or getattr(args, "log_file", None):
+                    configure_logging(
+                        args,
+                        log_dir=os.path.join(
+                            run_root(input_path, args.orthoset), "logs"
+                        ),
+                    )
 
                 if args.solo:
                     this_args.INPUT = [input_path]
@@ -479,8 +489,8 @@ def main(args):
                                 if iteration_remaining.get(input_path, 0) > 0:
                                     iteration_remaining[input_path] -= 1
 
-    time = time.differential()
-    print(f"Took {time:.2f}s overall.")
+    elapsed = time() - start_time
+    print(f"Took {elapsed:.2f}s overall.")
 
     if failed_inputs:
         print(f"\n{len(failed_inputs)} dataset(s) failed and were excluded:")

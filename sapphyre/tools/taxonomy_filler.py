@@ -6,7 +6,7 @@ import openpyxl
 import requests
 from bs4 import BeautifulSoup
 from multiprocessing.pool import ThreadPool as Pool
-from ..utils.core import printv
+from ..utils.core import logv
 import os
 
 
@@ -45,15 +45,11 @@ def get_target_col(row, column_name, verbose, is_xlsx=False):
             break
 
     if target_col is None:
-        printv(
-            f"Could not find organism column, tried [{', '.join(column_names)}]",
-            verbose,
-            1,
-        )
+        logv(f"Could not find organism column, tried [{', '.join(column_names)}]")
         exit(1)
 
     else:
-        printv(f"Found target column: {target_col}", verbose, 1)
+        logv(f"Found target column: {target_col}")
 
     return target_col
 
@@ -74,7 +70,7 @@ def do_scrape(query, verbose):
     )
 
     req = requests.get(url)
-    printv(req.url, verbose, 2)
+    logv(req.url, level=2)
     soup = BeautifulSoup(req.content, "html.parser")
 
     worked = True
@@ -114,7 +110,7 @@ def scrape(organisms, verbose):
     -------
         Any: Computed result for scrape.
     """
-    printv(f"Thread started: Scraping {len(organisms)}", verbose)
+    logv(f"Thread started: Scraping {len(organisms)}")
     this_values = {}
     for organism in organisms:
         try:
@@ -252,12 +248,9 @@ def main(args):
     all_fails = set(to_scrape) - set(final_dict.keys())
     if all_fails:
         if not output_fails:
-            printv(
-                f"Failed to scrape {len(all_fails)} organisms, use -of to output them",
-                verbose,
-            )
+            logv(f"Failed to scrape {len(all_fails)} organisms, use -of to output them")
         else:
-            printv(f"Wrote {len(all_fails)} failed organisms", verbose)
+            logv(f"Wrote {len(all_fails)} failed organisms")
             with open(output_fails, "w") as f:
                 for fail in all_fails:
                     f.write(fail + "\n")
@@ -308,6 +301,6 @@ def main(args):
                     sheet.cell(row=i + 2, column=j + 1, value=val)
         wb.save(out)
 
-    printv("Done. Took {:.2f} seconds".format(time.time() - start), verbose)
+    logv("Done. Took {:.2f} seconds".format(time.time() - start))
 
     return True

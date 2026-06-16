@@ -8,8 +8,7 @@ from sapphyre_tools import (
     get_overlap,
     is_same_kmer,
 )
-from ..utils.timekeeper import KeeperMode, TimeKeeper
-from ..utils.core import printv
+from ..utils.core import log_step, logv
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.common import run_root
 
@@ -112,7 +111,7 @@ def do_gene(
     -------
         Any: Computed result for do gene.
     """
-    printv(f"Processing: {gene}", verbose, 2)
+    logv(f"Processing: {gene}", level=2)
 
     min_overlap = 12  # Minimum overlap between read and consensus data
 
@@ -231,7 +230,6 @@ def main(args, sub_dir):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    timer = TimeKeeper(KeeperMode.DIRECT)
 
     folder = args.INPUT
     orthoset_root = Path(run_root(folder, args.orthoset))
@@ -239,18 +237,14 @@ def main(args, sub_dir):
     blosum_nt_folder = Path(outlier_folder, "blosum", "nt")
     trimmed_folder = Path(orthoset_root, "trimmed")
     if not trimmed_folder.exists():
-        printv(
-            f"ERROR: trimmed folder not found at {trimmed_folder} — "
-            "did the trim stage run? Skipping recover.",
-            args.verbose,
-            0,
-        )
+        logv(f"ERROR: trimmed folder not found at {trimmed_folder} — "
+            "did the trim stage run? Skipping recover.", level=0)
         return False
     input_folder = Path(outlier_folder, sub_dir)
     if not input_folder.exists():
         input_folder = Path(orthoset_root, sub_dir)
 
-    printv(f"Processing: {folder}", args.verbose)
+    logv(f"Processing: {folder}")
 
     output_folder = Path(orthoset_root, "outlier", "recovered")
 
@@ -288,7 +282,7 @@ def main(args, sub_dir):
         for arg in arguments:
             results.append(do_gene(*arg))
 
-    printv(f"Recovered {sum(len(i) for i in results)} sequences.", args.verbose)
+    logv(f"Recovered {sum(len(i) for i in results)} sequences.")
 
     if args.debug:
         recover_log_dir = Path(orthoset_root, "logs")
@@ -299,7 +293,7 @@ def main(args, sub_dir):
                     if header:
                         f.write(header + "\n")
 
-    printv(f"Done! Took {timer.differential():.2f} seconds", args.verbose)
+    log_step("Done!", elapsed=True)
 
     return True
 

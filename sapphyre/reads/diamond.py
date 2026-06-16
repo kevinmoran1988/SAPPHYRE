@@ -22,7 +22,7 @@ from ..utils.common import (
     run_root,
     sequences_db_path,
 )
-from ..utils.core import get_temp_dir, printv
+from ..utils.core import get_temp_dir, log_step, logv, reset_lap
 from ..utils.diamond_utils import (
     DIAMOND_EXTENSIONS,
     Hit,
@@ -46,7 +46,6 @@ from ..utils.diamond_utils import (
     multi_filter,
     parse_csv,
 )
-from ..utils.timekeeper import KeeperMode, TimeKeeper
 
 # ---------------------------------------------------------------------------
 # Processing helpers
@@ -251,7 +250,6 @@ def main(args: Namespace) -> bool:
     gfm = args.gene_finding_mode
     json_encoder = json.Encoder()
 
-    time_keeper = TimeKeeper(KeeperMode.DIRECT)
     orthoset = args.orthoset
     orthosets_dir = args.orthoset_input
     orthoset_path = get_orthoset(orthosets_dir, orthoset, input_path)
@@ -260,8 +258,8 @@ def main(args: Namespace) -> bool:
     top_amount = args.top
     taxa = path.basename(input_path)
 
-    printv(f"Processing: {taxa}", args.verbose, 0)
-    printv("Grabbing necessary directories.", args.verbose)
+    logv(f"Processing: {taxa}", level=0)
+    logv("Grabbing necessary directories.")
 
     num_threads = args.processes
     post_threads = min(args.processes, THREAD_CAP)
@@ -278,11 +276,8 @@ def main(args: Namespace) -> bool:
 
     nt_db_path = sequences_db_path(input_path)
     if not path.exists(nt_db_path):
-        printv(
-            "Could not find NT database. Either your dataset is corrupt "
-            "or Prepare has failed to run.",
-            args.verbose, 0,
-        )
+        logv("Could not find NT database. Either your dataset is corrupt "
+            "or Prepare has failed to run.", level=0)
         raise FileNotFoundError(nt_db_path)
 
     # Per-orthoset output root and directories
@@ -293,10 +288,7 @@ def main(args: Namespace) -> bool:
         rmtree(diamond_path)
     makedirs(diamond_path, exist_ok=True)
 
-    printv(
-        f"Done! Took: {time_keeper.lap():.2f}s. Grabbing reference data from Orthoset DB",
-        args.verbose,
-    )
+    log_step("Done!", "Grabbing reference data from Orthoset DB", lap=True)
 
     # ---- Load orthoset reference data ----
     orthoset_db = RocksDB(orthoset_db_path, read_only=True)
@@ -313,11 +305,7 @@ def main(args: Namespace) -> bool:
     )
     orthoset_db.close()
 
-    printv(
-        f"Got reference data. Took: {time_keeper.lap():.2f}s. "
-        f"Elapsed: {time_keeper.differential():.2f}s. Grabbing NT sequences",
-        args.verbose,
-    )
+    log_step("Got reference data.", "Grabbing NT sequences", lap=True, elapsed=True)
 
     # ---- Load NT DB and thresholds ----
     # NT DB is created in prepare and never written to from here on, so open
@@ -353,11 +341,7 @@ def main(args: Namespace) -> bool:
             extension_found = True
             break
 
-    printv(
-        f"Got NT sequences. Took: {time_keeper.lap():.2f}s. "
-        f"Elapsed: {time_keeper.differential():.2f}s. Running Diamond",
-        args.verbose,
-    )
+    log_step("Got NT sequences.", "Running Diamond", lap=True, elapsed=True)
 
     df = _try_load_existing_results(out_path, args.verbose)
 
@@ -365,17 +349,13 @@ def main(args: Namespace) -> bool:
         out_path, df = _run_and_load_diamond(
             nt_db, recipe, diamond_db_path, out_path, extension_found,
             sensitivity, precise_diamond_threshold, top_amount,
-            num_threads, gfm, args.verbose, time_keeper,
+            num_threads, gfm, args.verbose,
             input_path, move_dir,
         )
         if df is None:
             return False
     else:
-        printv(
-            f"Found existing Diamond output. "
-            f"Elapsed time {time_keeper.differential():.2f}s. Calculating targets.",
-            args.verbose,
-        )
+        log_step("Found existing Diamond output.", "Calculating targets.", elapsed=True)
 
     # ---- Taxon counting and variant filtering ----
     db = RocksDB(hits_db_path(input_path, orthoset))
@@ -392,7 +372,7 @@ def main(args: Namespace) -> bool:
     )
     df = df.merge(target_taxon_df, left_on="target", right_index=True, how="left")
 
-    printv(f"Total hits: {len(df)}", args.verbose)
+    logv(f"Total hits: {len(df)}")
     most_common = count_taxa(df)
 
     with open(path.join(orthoset_root, "diamond_top_ref.csv"), "w") as fp:
@@ -403,11 +383,7 @@ def main(args: Namespace) -> bool:
     present_genes = {target_to_taxon[t][0] for t in df["target"].unique()}
     valid_variants = get_valid_variants(df, gfm, target_to_taxon, present_genes)
 
-    printv(
-        f"Got Targets. Took: {time_keeper.lap():.2f}s. "
-        f"Elapsed: {time_keeper.differential():.2f}s. Writing top reference alignment.",
-        args.verbose,
-    )
+    log_step("Got Targets.", "Writing top reference alignment.", lap=True, elapsed=True)
 
     # ---- Top reference realignment ----
     top_ref_picked, quick_top_ref = _do_top_reference(
@@ -416,11 +392,7 @@ def main(args: Namespace) -> bool:
     )
     db.put_bytes("getall:valid_refs", json.encode(top_ref_picked))
 
-    printv(
-        f"Wrote top refs. Took: {time_keeper.lap():.2f}s. "
-        f"Elapsed: {time_keeper.differential():.2f}s. Processing data.",
-        args.verbose,
-    )
+    log_step("Wrote top refs.", "Processing data.", lap=True, elapsed=True)
 
     # ---- Evalue + ref_taxa filter ----
     if gfm != "multi":
@@ -434,15 +406,11 @@ def main(args: Namespace) -> bool:
     if len(headers) > 0:
         output, multi_kicks, global_log = _process_all_chunks(
             df, headers, post_threads, pool, target_to_taxon,
-            top_ref_picked, args, time_keeper,
+            top_ref_picked, args,
         )
 
         # ---- Internal filters ----
-        printv(
-            f"Done! Took {time_keeper.lap():.2f}s. "
-            f"Elapsed time {time_keeper.differential():.2f}s. Doing internal filters",
-            args.verbose,
-        )
+        log_step("Done!", "Doing internal filters", lap=True, elapsed=True)
 
         internal_kicks, node_list, internal_log = _run_internal_filters(
             output, pool, args.debug,
@@ -451,11 +419,7 @@ def main(args: Namespace) -> bool:
             global_log.extend(internal_log)
         nodes_present = set(node_list)
 
-        printv(
-            f"Filtering done. Took {time_keeper.lap():.2f}s. "
-            f"Elapsed time {time_keeper.differential():.2f}s. Writing to DB",
-            args.verbose,
-        )
+        log_step("Filtering done.", "Writing to DB", lap=True, elapsed=True)
 
         output_items = list(output.items())
 
@@ -488,12 +452,9 @@ def main(args: Namespace) -> bool:
             with open(path.join(orthoset_root, "multi.log"), "w") as fp:
                 fp.write("\n".join(global_log))
 
-        printv(f"{multi_kicks} multi kicks", args.verbose)
-        printv(f"{internal_kicks} internal kicks", args.verbose)
-        printv(
-            f"Wrote {passes} results after {multi_kicks + internal_kicks} kicks.",
-            args.verbose,
-        )
+        logv(f"{multi_kicks} multi kicks")
+        logv(f"{internal_kicks} internal kicks")
+        logv(f"Wrote {passes} results after {multi_kicks + internal_kicks} kicks.")
 
         # ---- Gene dupes ----
         gene_dupe_count: dict[str, dict] = defaultdict(dict)
@@ -517,7 +478,7 @@ def main(args: Namespace) -> bool:
             json_encoder.encode(gene_dupe_count),
         )
     else:
-        printv("No hits in output.", args.verbose, 0)
+        logv("No hits in output.", level=0)
         db.put("getall:presentgenes", "")
         return empty_file(db, nt_db, input_path, move_dir)
 
@@ -525,7 +486,7 @@ def main(args: Namespace) -> bool:
     # nt_db opened read_only above; nothing to flush.
     nt_db.close()
 
-    printv(f"Done! Took {time_keeper.differential():.2f}s overall.", args.verbose)
+    log_step("Done!", "overall.", elapsed=True)
     return True
 
 
@@ -572,7 +533,7 @@ def _handle_missing_orthoset(
 def _run_and_load_diamond(
     nt_db, recipe, diamond_db_path, out_path, extension_found,
     sensitivity, precise_diamond_threshold, top_amount,
-    num_threads, gfm, verbose, time_keeper,
+    num_threads, gfm, verbose,
     input_path, move_dir,
 ) -> tuple[str, DataFrame | None]:
     """Invoke Diamond and load its output. Returns (out_path, df_or_None)."""
@@ -587,26 +548,22 @@ def _run_and_load_diamond(
         if not extension_found:
             out_path += ".tsv"
 
-        time_keeper.lap()
+        reset_lap()
         out_path = _run_diamond(
             diamond_db_path, input_file.name, out_path,
             sensitivity, precise_diamond_threshold, top_amount,
             num_threads, gfm, verbose,
         )
 
-    printv(
-        f"Diamond completed successfully. Took: {time_keeper.lap():.2f}s. "
-        f"Elapsed time {time_keeper.differential():.2f}s. Reading file to memory",
-        verbose,
-    )
+    log_step("Diamond completed successfully.", "Reading file to memory", lap=True, elapsed=True)
 
     if stat(out_path).st_size == 0:
-        printv("Diamond returned zero hits.", verbose, 0)
+        logv("Diamond returned zero hits.", level=0)
         return out_path, None
 
     df = parse_csv(out_path)
     if df is None:
-        printv("Diamond returned zero hits.", verbose, 0)
+        logv("Diamond returned zero hits.", level=0)
         empty_file(None, nt_db, input_path, move_dir)
         return out_path, None
 
@@ -615,7 +572,7 @@ def _run_and_load_diamond(
 
 def _process_all_chunks(
     df, headers, post_threads, pool,
-    target_to_taxon, top_ref_picked, args, time_keeper,
+    target_to_taxon, top_ref_picked, args,
 ) -> tuple[dict[str, list[Hit]], int, list[str]]:
     """Chunk the DataFrame, run process_lines, merge results."""
     per_thread = ceil(len(headers) / post_threads)
@@ -643,11 +600,7 @@ def _process_all_chunks(
 
     del df
 
-    printv(
-        f"Data processed. Took: {time_keeper.lap():.2f}s. "
-        f"Elapsed: {time_keeper.differential():.2f}s. Consolidating threads",
-        args.verbose,
-    )
+    log_step("Data processed.", "Consolidating threads", lap=True, elapsed=True)
 
     output: dict[str, list[Hit]] = defaultdict(list)
     multi_kicks = 0
