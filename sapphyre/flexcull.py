@@ -816,8 +816,8 @@ def main(args, is_genome):
 
     output_path = path.join(orthoset_root, args.output)
     if not path.exists(aa_path) or not path.exists(nt_path):
-        logv(f"WARNING: Can't find aa ({aa_path}) and nt ({nt_path}) folders. Abort")
-        return
+        logerr(f"Align output (aa/nt) not found at {aa_path} / {nt_path}. Please make sure Align has run for this taxa.")
+        return False
 
     folder_check(output_path)
     file_inputs = _sorted_gene_inputs(aa_path)

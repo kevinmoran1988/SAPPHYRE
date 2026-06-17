@@ -18,7 +18,7 @@ from ..utils.common import (
     sequences_db_path,
 )
 from wrap_rocks import RocksDB
-from ..utils.core import log_step, logv, get_temp_dir, reset_lap
+from ..utils.core import log_step, logv, logerr, get_temp_dir, reset_lap
 from ..utils.diamond_utils import (
     ConvertArgs,
     ConvertReturn,
@@ -580,9 +580,12 @@ def main(args: Namespace) -> bool:
 
     nt_db_path = sequences_db_path(input_path)
 
+    if not path.exists(orthoset_db_path):
+        logerr(f"Orthoset database not found at {orthoset_db_path}. Please make sure Makeref has built this orthoset (with --diamond).")
+        return False
     if not path.exists(nt_db_path):
-        logv("Could not find NT database. Either your dataset is corrupt or Prepare has failed to run.", level=0)
-        raise FileNotFoundError(nt_db_path)
+        logerr(f"Sequence database not found at {nt_db_path}. Please make sure Prepare has run for this taxa.")
+        return False
 
     # Per-orthoset output root and directories
     orthoset_root = run_root(input_path, args.orthoset)

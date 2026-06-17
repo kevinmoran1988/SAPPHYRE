@@ -20,6 +20,7 @@ from bs4 import BeautifulSoup
 from .utils.common import run_root, to_percent
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import log_step, logerr, logv
+from .utils.web import fetch_url
 
 STOPCODON = "*"
 AA_REPLACE = "X"
@@ -1008,7 +1009,9 @@ def scrape_taxa(taxas):
     result = {}
     for taxa in taxas:
         try:
-            req = requests.get(f"https://www.ncbi.nlm.nih.gov/datasets/genome/{taxa}")
+            req = fetch_url(f"https://www.ncbi.nlm.nih.gov/datasets/genome/{taxa}")
+            if req is None:
+                continue
             soup = BeautifulSoup(req.content, "html.parser")
             title = soup.title.text
 
@@ -1024,7 +1027,9 @@ def scrape_taxa(taxas):
             continue
 
         try:
-            req = requests.get(f"https://www.ncbi.nlm.nih.gov/sra/{taxa}[accn]")
+            req = fetch_url(f"https://www.ncbi.nlm.nih.gov/sra/{taxa}[accn]")
+            if req is None:
+                continue
             soup = BeautifulSoup(req.content, "html.parser")
             for anchor in soup.find("div", {"id": "maincontent"}).find_all("a"):
                 if anchor.get("href", "").startswith("/Taxonomy/Browser/wwwtax.cgi?"):
@@ -1195,7 +1200,7 @@ def process_folder(args, input_path):
             break
 
     if aa_folder is None:
-        print(f"WARNING: No aa/nt folder pair found for {basename}")
+        logerr(f"No aa/nt folder pair found for {basename} under {[str(b) for b in search_bases]}. Please make sure Merge (or a prior stage) has run for this taxa.")
         return
 
     logv("Grabbing necessary files and directories")

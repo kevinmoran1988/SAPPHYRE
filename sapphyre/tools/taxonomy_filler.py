@@ -6,6 +6,7 @@ import requests
 from bs4 import BeautifulSoup
 from multiprocessing.pool import ThreadPool as Pool
 from ..utils.core import logerr, logv
+from ..utils.web import fetch_url
 import os
 
 
@@ -68,7 +69,9 @@ def do_scrape(query, verbose):
         query
     )
 
-    req = requests.get(url)
+    req = fetch_url(url)
+    if req is None:
+        return {}, False
     logv(req.url, level=2)
     soup = BeautifulSoup(req.content, "html.parser")
 

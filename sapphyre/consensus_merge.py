@@ -597,13 +597,17 @@ def do_folder(input_folder, args):
                 break
 
         if p_path is None:
-            logv("ERROR: Outlier folder not found.", level=0)
+            logerr(f"Outlier output not found under {path.join(orthoset_root, 'outlier')}. Please make sure Outlier has run for this taxa.")
             return False
 
         aa_gene_input = path.join(p_path, "aa")
         nt_gene_input = path.join(p_path, "nt")
 
     is_genome = is_genome_by_flag(input_folder)
+
+    if not path.exists(aa_gene_input) or not path.exists(nt_gene_input):
+        logerr(f"Merge input (aa/nt) not found at {aa_gene_input}. Please make sure the previous stage has run for this taxa.")
+        return False
 
     aa_gene_output = path.join(orthoset_root, "merge", "aa")
     nt_gene_output = path.join(orthoset_root, "merge", "nt")

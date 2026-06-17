@@ -16,7 +16,7 @@ from os import devnull, makedirs, path, remove
 from multiprocessing.pool import ThreadPool
 from msgspec import json
 from sapphyre_tools import bio_revcomp
-from ..utils.core import logv, get_temp_dir, log_step, reset_lap
+from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 import wrap_rocks
 from ..utils.common import (
     get_node_to_seq,
@@ -627,8 +627,8 @@ def main(args):
     hits_db_loc = hits_db_path(input_folder, args.orthoset)
 
     if not path.exists(hits_db_loc):
-        logv("Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.", level=0)
-        raise FileNotFoundError(hits_db_loc)
+        logerr(f"Hits database not found at {hits_db_loc}. Please make sure Diamond has run for this taxa.")
+        return False
 
     hits_db = wrap_rocks.RocksDB(hits_db_loc)
     nt_db_path = sequences_db_path(input_folder)

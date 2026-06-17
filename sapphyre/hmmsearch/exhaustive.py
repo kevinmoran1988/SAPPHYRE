@@ -15,7 +15,7 @@ from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
 from msgspec import json
 from sapphyre_tools import bio_revcomp
-from ..utils.core import logv, get_temp_dir, log_step, reset_lap
+from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 from ..utils.common import (
     get_node_to_seq,
     get_orthoset,
@@ -417,8 +417,8 @@ def main(args):
     hits_db_loc = hits_db_path(input_folder, args.orthoset)
 
     if not path.exists(hits_db_loc):
-        logv("Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.", level=0)
-        raise FileNotFoundError(hits_db_loc)
+        logerr(f"Hits database not found at {hits_db_loc}. Please make sure Diamond has run for this taxa.")
+        return False
 
     hits_db = RocksDB(hits_db_loc)
 
@@ -442,7 +442,7 @@ def main(args):
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):
         rmtree(hmm_output_folder, ignore_errors=True)
     if not path.exists(hmm_output_folder):
-        system(f"mkdir {hmm_output_folder}")
+        makedirs(hmm_output_folder, exist_ok=True)
 
     aln_ref_location = top_dir(input_folder, args.orthoset)
     if not path.exists(aln_ref_location):

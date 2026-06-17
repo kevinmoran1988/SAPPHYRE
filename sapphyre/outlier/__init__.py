@@ -13,7 +13,7 @@ from . import (
     recover,
 )
 from ..utils.common import is_genome_by_flag, run_root
-from ..utils.core import log_step, logv
+from ..utils.core import log_step, logv, logerr
 
 
 def main(argsobj):
@@ -76,7 +76,6 @@ def main(argsobj):
         else:
             logv(f"Processing: {folder}")
             orthoset_root = run_root(folder, argsobj.orthoset)
-            rmtree(os.path.join(orthoset_root, "outlier"), ignore_errors=True)
             if argsobj.gene_finding_mode in {"exonfinder", "map"}:
                 from_folder = "coverage/pass"
                 if not os.path.exists(os.path.join(orthoset_root, from_folder)):
@@ -85,6 +84,11 @@ def main(argsobj):
                 from_folder = "align"
             else:
                 from_folder = "trimmed"
+
+            if not os.path.exists(os.path.join(orthoset_root, from_folder)):
+                logerr(f"Input folder not found at {os.path.join(orthoset_root, from_folder)}. Please make sure the previous stage (Align/Flexcull) has run for this taxa.")
+                return False
+            rmtree(os.path.join(orthoset_root, "outlier"), ignore_errors=True)
 
             if argsobj.force_blosum or (
                 not argsobj.skip_blosum

@@ -26,7 +26,7 @@ from ..utils.common import (
     run_root,
     top_dir,
 )
-from ..utils.core import logv, get_temp_dir, iter_queue, log_step, reset_lap
+from ..utils.core import logv, logerr, get_temp_dir, iter_queue, log_step, reset_lap
 from ..utils.hmmsearch_utils import *
 from ..reads.diamond import ReporterHit as Hit
 
@@ -584,8 +584,8 @@ def main(args):
     hits_db_loc = hits_db_path(input_folder, args.orthoset)
 
     if not path.exists(hits_db_loc):
-        logv("Could not find hits database. Either your dataset is corrupt or Diamond has failed to run.", level=0)
-        raise FileNotFoundError(hits_db_loc)
+        logerr(f"Hits database not found at {hits_db_loc}. Please make sure Diamond has run for this taxa.")
+        return False
 
     hits_db = RocksDB(hits_db_loc)
 
@@ -602,7 +602,7 @@ def main(args):
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):
         rmtree(hmm_output_folder, ignore_errors=True)
     if not path.exists(hmm_output_folder):
-        system(f"mkdir {hmm_output_folder}")
+        makedirs(hmm_output_folder, exist_ok=True)
 
     aln_ref_location = top_dir(input_folder, args.orthoset)
     if not path.exists(aln_ref_location):

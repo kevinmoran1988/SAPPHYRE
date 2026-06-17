@@ -24,7 +24,7 @@ from ..utils.directional_cluster import determine_direction, node_to_ids
 from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
 from ..utils.diamond_utils import ReporterHit
-from ..utils.core import log_step, logv, reset_lap
+from ..utils.core import log_step, logv, logerr, reset_lap
 from ..utils.reporter_utils import *
 from ..utils.parsers import write_fasta
 from openpyxl.utils.cell import (
@@ -2298,15 +2298,25 @@ def main(args: Namespace):
     taxa_id = clean_taxa(path.basename(taxa_path))
 
     orthoset_root = run_root(taxa_path, args.orthoset)
+
+    _seq_db = sequences_db_path(taxa_path)
+    _hits_db = hits_db_path(taxa_path, args.orthoset)
+    if not path.exists(_seq_db):
+        logerr(f"Sequence database not found at {_seq_db}. Please make sure Prepare has run for this taxa.")
+        return False
+    if not path.exists(_hits_db):
+        logerr(f"Hits database not found at {_hits_db}. Please make sure Diamond and Hmmsearch have run for this taxa.")
+        return False
+
     rocky.create_pointer(
         "rocks_nt_db",
-        sequences_db_path(taxa_path),
+        _seq_db,
         read_only=True,
     )
 
     rocky.create_pointer(
         "rocks_hits_db",
-        hits_db_path(taxa_path, args.orthoset),
+        _hits_db,
         read_only=True,
     )
 

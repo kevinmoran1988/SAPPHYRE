@@ -742,11 +742,17 @@ def main(args, is_genome, is_second_run):
                 break
 
     if reference_input is None:
-        msg = "No reference alignment source found."
-        raise FileNotFoundError(msg)
+        logerr(f"No reference alignment source found under {orthoset_root}/top or the orthoset. Please make sure Makeref and Reporter have run for this taxa.")
+        return False
 
     aa_path = path.join(orthoset_root, "aa", "{}.aa.fa")
     nt_path = path.join(orthoset_root, "nt", "{}.nt.fa")
+
+    aa_input_dir = path.join(orthoset_root, "aa")
+    nt_input_dir = path.join(orthoset_root, "nt")
+    if not path.exists(aa_input_dir) or not path.exists(nt_input_dir):
+        logerr(f"Reporter output (aa/nt) not found at {aa_input_dir}. Please make sure Reporter has run for this taxa.")
+        return False
 
     align_path = path.join(orthoset_root, "align")
     if overwrite:

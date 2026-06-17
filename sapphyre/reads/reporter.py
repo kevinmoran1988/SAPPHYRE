@@ -10,7 +10,7 @@ from xxhash import xxh3_64
 from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
 from ..utils.diamond_utils import ReporterHit
-from ..utils.core import iter_queue, log_step, logv, reset_lap
+from ..utils.core import iter_queue, log_step, logv, logerr, reset_lap
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
 from ..utils.common import hits_db_path, run_root, sequences_db_path
@@ -393,18 +393,28 @@ def main(args: Namespace):
     taxa_path = args.INPUT
     taxa_id = clean_taxa(path.basename(taxa_path))
     orthoset_root = run_root(taxa_path, args.orthoset)
+
+    _seq_db = sequences_db_path(taxa_path)
+    _hits_db = hits_db_path(taxa_path, args.orthoset)
+    if not path.exists(_seq_db):
+        logerr(f"Sequence database not found at {_seq_db}. Please make sure Prepare has run for this taxa.")
+        return False
+    if not path.exists(_hits_db):
+        logerr(f"Hits database not found at {_hits_db}. Please make sure Diamond and Hmmsearch have run for this taxa.")
+        return False
+
     # rocks_nt_db is read-only here (created in prepare, only .get() in this
     # module). Mirrors genomic/reporter.py and drops the exclusive lock so
     # parallel jobs against the same taxa don't block on it.
     rocky.create_pointer(
         "rocks_nt_db",
-        sequences_db_path(taxa_path),
+        _seq_db,
         read_only=True,
     )
 
     rocky.create_pointer(
         "rocks_hits_db",
-        hits_db_path(taxa_path, args.orthoset),
+        _hits_db,
     )
 
     logv(f"Processing: {taxa_id}", level=0)
