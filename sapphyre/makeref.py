@@ -34,7 +34,7 @@ from sapphyre_tools import (
     get_overlap,
 )
 
-from .utils.core import get_temp_dir, log_step, logv
+from .utils.core import get_temp_dir, log_step, logerr, logv
 from .utils.parsers import parse_fasta, write_fasta
 
 # ---------------------------------------------------------------------------
@@ -295,30 +295,33 @@ class SequenceSet:
 
 def _run_aligner(method: str, input_path, output_path, threads: int = 1):
     """Run an external aligner via subprocess (with error checking)."""
-    if method == "clustal":
-        result = subprocess.run(
-            [
-                "clustalo", "-i", str(input_path), "-o", str(output_path),
-                f"--threads={threads}", "--force",
-            ],
-            check=True,
-        )
-        if result.returncode != 0:
-            print(f"Warning: Alignment tool failed with code {result.returncode} for {input_path}")
-    elif method == "mafft":
-        with open(output_path, "w") as out_fh:
-            result = subprocess.run(
+    try:
+        if method == "clustal":
+            subprocess.run(
                 [
-                    "mafft", "--quiet", "--anysymbol", "--legacygappenalty",
-                    "--thread", str(threads), str(input_path),
+                    "clustalo", "-i", str(input_path), "-o", str(output_path),
+                    f"--threads={threads}", "--force",
                 ],
-                stdout=out_fh,
                 check=True,
             )
-            if result.returncode != 0:
-                print(f"Warning: Alignment tool failed with code {result.returncode} for {input_path}")
-    else:
-        raise ValueError(f"Unknown align method: {method}")
+        elif method == "mafft":
+            with open(output_path, "w") as out_fh:
+                subprocess.run(
+                    [
+                        "mafft", "--quiet", "--anysymbol", "--legacygappenalty",
+                        "--thread", str(threads), str(input_path),
+                    ],
+                    stdout=out_fh,
+                    check=True,
+                )
+        else:
+            raise ValueError(f"Unknown align method: {method}")
+    except FileNotFoundError:
+        logerr(f"Alignment tool for method '{method}' not found. Is it installed and on your PATH?")
+        raise
+    except subprocess.CalledProcessError:
+        logerr(f"Alignment tool ({method}) failed for {input_path}.")
+        raise
 
 
 # ---------------------------------------------------------------------------

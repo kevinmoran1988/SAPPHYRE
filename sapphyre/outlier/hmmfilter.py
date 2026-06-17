@@ -15,7 +15,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from ..utils.common import decode_db, hits_db_path, require_db_value, run_root, to_percent
+from ..utils.common import decode_db, hits_db_path, pool_safe, require_db_value, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import log_step, logerr, logv
 
@@ -255,6 +255,7 @@ def average_match(seq_a, gap_high, consensus_set, start, end):
     return match / total
 
 
+@pool_safe
 def process_batch(
     batch_args: BatchArgs,
 ):

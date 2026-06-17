@@ -14,7 +14,7 @@ from sapphyre_tools import bio_revcomp, get_overlap
 from numpy import float32, float64, int32, int8, uint32, where
 from isal import igzip as isal_gzip
 
-from .common import top_dir
+from .common import pool_safe, top_dir
 from .core import get_temp_dir, logerr, logv
 from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 
@@ -446,6 +446,7 @@ def multi_filter(this_args: MultiArgs) -> tuple[list, int, list]:
     return MultiReturn(len(this_args.hits) - passes, log, kicks)
 
 
+@pool_safe
 def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
     """Filters out overlapping hits who map to the same gene.
 

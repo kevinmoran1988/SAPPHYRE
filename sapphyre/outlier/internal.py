@@ -9,7 +9,7 @@ from sapphyre_tools import (
     consensus_distance,
     find_index_pair,
 )
-from ..utils.common import run_root, to_percent
+from ..utils.common import pool_safe, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import log_step, logerr, logv
 
@@ -201,6 +201,7 @@ def do_internal(
     return candidates, failing, references, failing_dict, consensus
 
 
+@pool_safe
 def run_internal(
     gene: str,
     nt_input: str,

@@ -1,4 +1,5 @@
 import os
+from functools import wraps
 from msgspec import json, DecodeError, ValidationError
 
 from .core import logerr
@@ -277,6 +278,28 @@ def decode_db(raw, type_, key, producer):
     except (DecodeError, ValidationError, ValueError):
         logerr(f"Database key '{key}' is corrupt or unreadable. Try regenerating it by re-running {producer}.")
         return None
+
+
+def pool_safe(fn):
+    """Add gene/item context to a failing multiprocessing worker, then re-raise.
+
+    Wraps ``fn`` so any unhandled exception is logged with the worker name and
+    its first argument (the gene/item) plus the traceback, then **re-raised** so
+    the failure propagates out of ``pool.map``/``starmap`` and stops the stage.
+    The exception is NOT swallowed: a failed item must fail the run, never
+    silently drop output.
+    """
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except Exception:
+            label = repr(args[0]) if args else ""
+            if len(label) > 80:
+                label = label[:77] + "..."
+            logerr(f"Worker {fn.__name__} failed for {label}")
+            raise
+    return wrapper
 
 
 def get_node_to_seq(hits_db, nt_db):

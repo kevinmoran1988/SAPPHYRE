@@ -17,7 +17,7 @@ from sapphyre_tools import (
 )
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import log_step, logv
-from ..utils.common import run_root
+from ..utils.common import pool_safe, run_root
 
 
 class NODE(Struct):
@@ -608,6 +608,7 @@ def get_score(
     return with_identity
 
 
+@pool_safe
 def do_gene(
     gene,
     aa_input,

@@ -10,7 +10,7 @@ from sapphyre_tools import (
 )
 from ..utils.core import log_step, logv
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.common import run_root
+from ..utils.common import pool_safe, run_root
 
 
 def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
@@ -83,6 +83,7 @@ def find_non_depth_regions(sequence, buffer=10):
     return merged_regions
 
 
+@pool_safe
 def do_gene(
     gene,
     blosum_nt_folder,

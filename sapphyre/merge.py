@@ -20,7 +20,7 @@ from wrap_rocks import RocksDB
 
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import log_step, logv, get_temp_dir, logerr
-from .utils.common import hits_db_path, require_db_value, run_root
+from .utils.common import hits_db_path, pool_safe, require_db_value, run_root
 
 DNA_CODONS = {
     "GCT": "A",
@@ -743,6 +743,7 @@ def do_protein(
     return output_path, gene_out, aa_order_feed
 
 
+@pool_safe
 def do_gene(
     gene,
     output_dir: Path,
