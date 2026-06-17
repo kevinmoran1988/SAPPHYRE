@@ -1,3 +1,5 @@
+import sys
+from datetime import datetime
 from os import environ, makedirs, path
 from time import time
 from traceback import format_exc
@@ -31,13 +33,22 @@ _LOG_FH = None
 _LOG_VERBOSITY = _read_env_verbosity()
 _LOG_START = None
 _LOG_LAST_LAP = None
+_LOG_BANNERED = set()  # abspaths already given a run header this process
+
+
+def _run_header():
+    """Return the ``========== <cmdline> <timestamp>`` run-delimiter line."""
+    cmdline = " ".join([path.basename(sys.argv[0])] + sys.argv[1:])
+    return f"========== {cmdline} {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
 
 
 def set_log_file(log_path):
     """Route ``logv`` output to ``log_path`` (append mode); falsy disables it.
 
     Parent directories are created as needed; any previously-open sink is
-    closed first.
+    closed first.  The first time a given path is opened in this process a
+    ``========== <cmdline> <timestamp>`` run header is written, so each run is
+    delimited in the appended log even though the sink reopens once per stage.
     """
     global _LOG_FH
     close_log_file()
@@ -45,7 +56,13 @@ def set_log_file(log_path):
         parent = path.dirname(log_path)
         if parent:
             makedirs(parent, exist_ok=True)
+        existed = path.exists(log_path) and path.getsize(log_path) > 0
         _LOG_FH = open(log_path, "a")
+        key = path.abspath(log_path)
+        if key not in _LOG_BANNERED:
+            _LOG_BANNERED.add(key)
+            _LOG_FH.write(("\n" if existed else "") + _run_header() + "\n")
+            _LOG_FH.flush()
 
 
 def close_log_file():

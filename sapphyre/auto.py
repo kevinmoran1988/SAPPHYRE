@@ -6,7 +6,7 @@ from glob import glob
 import gc
 import traceback
 
-from .utils.common import get_orthoset, run_root, set_iteration_target_cap
+from .utils.common import get_orthoset, orthoset_dir, set_iteration_target_cap
 from .utils.core import configure_logging, logerr, logv
 
 from . import rocky
@@ -190,6 +190,34 @@ def get_current_iteration(input_path, orthoset, in_folder=None):
     return current
 
 
+def _resolve_log_dir(input_path, orthoset):
+    """Return the ``<taxa>/<orthoset>/logs`` dir for a bare ``--log`` run.
+
+    ``input_path`` may already be a taxa dir (one with a ``sequences/`` child,
+    e.g. reads) or a container of per-genome taxa dirs (genome assemblies nest
+    as ``<dataset>/<assembly>.fa/``).  A container holding exactly one taxa
+    resolves to that taxa so the log lands in the genome's own folder; a
+    container with no or multiple taxa falls back to ``<input>/logs``.
+    """
+    def _is_taxa_dir(directory):
+        return os.path.isdir(os.path.join(directory, "sequences"))
+
+    taxa = input_path
+    if not _is_taxa_dir(input_path):
+        try:
+            children = [
+                os.path.join(input_path, entry)
+                for entry in sorted(os.listdir(input_path))
+                if _is_taxa_dir(os.path.join(input_path, entry))
+            ]
+        except OSError:
+            children = []
+        if len(children) != 1:
+            return os.path.join(input_path, "logs")
+        taxa = children[0]
+    return os.path.join(orthoset_dir(taxa, orthoset), "logs")
+
+
 def main(args):
     """Run the auto entry point.
 
@@ -362,9 +390,7 @@ def main(args):
                 if getattr(args, "log", False) or getattr(args, "log_file", None):
                     configure_logging(
                         args,
-                        log_dir=os.path.join(
-                            run_root(input_path, args.orthoset), "logs"
-                        ),
+                        log_dir=_resolve_log_dir(input_path, args.orthoset),
                     )
 
                 if args.solo:
