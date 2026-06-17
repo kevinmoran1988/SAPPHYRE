@@ -301,7 +301,7 @@ def main(args):
 
         scripts_to_run = scripts[scripts.index(start_script.lower()) :]
 
-        for script in scripts_to_run:
+        for script_idx, script in enumerate(scripts_to_run):
             if gfm == "map" and (script == "merge" or script == "flexcull"):
                 continue
             elif gfm == "prokka" and (script == "outlier" or script == "flexcull"):
@@ -325,7 +325,6 @@ def main(args):
 
             # (arg_attr, target_key, value_is_true_literal)
             _arg_overrides = [
-                ("overwrite", "overwrite", True),
                 ("purge", "purge", True),
                 ("required_coverage_percent", "required_coverage_percent", None),
                 ("merge_log", "cluster_log_output", None),
@@ -341,6 +340,15 @@ def main(args):
                 _val = _args_dict.get(_arg_attr)
                 if _val and _target_key in this_args:
                     this_args[_target_key] = True if _literal is True else _val
+
+            if "overwrite" in this_args:
+                if args.never_overwrite:
+                    this_args["overwrite"] = False
+                else:
+                    is_start_stage = script_idx == 0
+                    this_args["overwrite"] = (
+                        args.overwrite if is_start_stage else True
+                    )
 
             this_args = argparse.Namespace(**this_args)
             for input_path in list(this_args.INPUT):
