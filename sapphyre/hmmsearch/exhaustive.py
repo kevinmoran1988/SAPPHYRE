@@ -435,6 +435,8 @@ def main(args):
     )
     map_full_sequence = args.map_full_seq
     seq_source = get_node_to_seq(hits_db, seq_db)
+    if seq_source is None:
+        return False
 
     hmm_output_folder = path.join(orthoset_root, "hmmsearch")
 

@@ -15,7 +15,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from ..utils.common import hits_db_path, run_root, to_percent
+from ..utils.common import decode_db, hits_db_path, require_db_value, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import log_step, logerr, logv
 
@@ -467,9 +467,9 @@ def do_folder(args: HmmfilterArgs, input_path: str):
     has_dupes = not args.no_dupes
     if path.exists(hits_path):
         hits_db = RocksDB(hits_path, read_only=True)
-        gene_scores = json.decode(
-            hits_db.get("getall:hmm_gene_scores"), type=dict[str, dict[str, float]]
-        )
+        raw_scores = require_db_value(hits_db, "getall:hmm_gene_scores", "Reporter")
+        if raw_scores is not None:
+            gene_scores = decode_db(raw_scores, dict[str, dict[str, float]], "getall:hmm_gene_scores", "Reporter") or {}
         hits_db.close()
 
     if args.from_folder == "align":

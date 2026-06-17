@@ -649,6 +649,8 @@ def main(args):
     # Preload the filtered sequence map by re-reading nt_db and filtering
     # against the header list persisted by Diamond.
     seq_source = get_node_to_seq(hits_db, nt_db)
+    if seq_source is None:
+        return False
 
     # Load original_coords first — needed for scaffold index and coordinate assignment
     original_coords = {}

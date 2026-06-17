@@ -1,5 +1,7 @@
 import os
-from msgspec import json
+from msgspec import json, DecodeError, ValidationError
+
+from .core import logerr
 
 
 SEQUENCES_FOLDER_NAME = "sequences"
@@ -249,6 +251,34 @@ def has_non_refrence_entry(
     return False
 
 
+def require_db_bytes(db, key, producer):
+    """Return ``db.get_bytes(key)``; log and return None when the key is absent.
+
+    A missing key means ``producer`` did not finish writing this database.
+    """
+    val = db.get_bytes(key)
+    if val is None:
+        logerr(f"Database key '{key}' is missing. Please make sure {producer} has run for this taxa.")
+    return val
+
+
+def require_db_value(db, key, producer):
+    """Return ``db.get(key)``; log and return None when the key is absent."""
+    val = db.get(key)
+    if val is None:
+        logerr(f"Database key '{key}' is missing. Please make sure {producer} has run for this taxa.")
+    return val
+
+
+def decode_db(raw, type_, key, producer):
+    """Decode a DB blob; log and return None when it is corrupt/unreadable."""
+    try:
+        return json.decode(raw, type=type_)
+    except (DecodeError, ValidationError, ValueError):
+        logerr(f"Database key '{key}' is corrupt or unreadable. Try regenerating it by re-running {producer}.")
+        return None
+
+
 def get_node_to_seq(hits_db, nt_db):
     """Get a dictionary of headers to sequences for the filtered nodes.
 
@@ -266,10 +296,14 @@ def get_node_to_seq(hits_db, nt_db):
     """
     from .diamond_utils import get_head_to_seq
 
-    headers = json.decode(
-        hits_db.get_bytes("getall:filtered_headers"), type=set[int]
-    )
-    recipe = nt_db.get("getall:batches").split(",")
+    raw_headers = require_db_bytes(hits_db, "getall:filtered_headers", "Diamond")
+    recipe_raw = require_db_value(nt_db, "getall:batches", "Prepare")
+    if raw_headers is None or recipe_raw is None:
+        return None
+    headers = decode_db(raw_headers, set[int], "getall:filtered_headers", "Diamond")
+    if headers is None:
+        return None
+    recipe = recipe_raw.split(",")
     return get_head_to_seq(nt_db, recipe, headers)
 
 

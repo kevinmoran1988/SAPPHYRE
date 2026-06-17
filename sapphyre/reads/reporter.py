@@ -13,7 +13,7 @@ from ..utils.diamond_utils import ReporterHit
 from ..utils.core import iter_queue, log_step, logv, logerr, reset_lap
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
-from ..utils.common import hits_db_path, run_root, sequences_db_path
+from ..utils.common import decode_db, hits_db_path, require_db_value, run_root, sequences_db_path
 
 # Extend hit with new functions
 class Hit(HmmHit):  # , frozen=True):
@@ -373,10 +373,10 @@ def get_prepare_dupes(rocks_hits_db: RocksDB) -> dict[str, dict[str, int]]:
     -------
         dict[str, dict[str, int]]: Computed result for get prepare dupes.
     """
-    prepare_dupe_counts = json.decode(
-        rocks_hits_db.get("getall:gene_dupes"), type=dict[str, dict[int, int]]
-    )
-    return prepare_dupe_counts
+    raw_dupes = require_db_value(rocks_hits_db, "getall:gene_dupes", "Diamond")
+    if raw_dupes is None:
+        return None
+    return decode_db(raw_dupes, dict[str, dict[int, int]], "getall:gene_dupes", "Diamond")
 
 
 def main(args: Namespace):
@@ -467,6 +467,10 @@ def main(args: Namespace):
 
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
     gene_dupes = get_prepare_dupes(rocky.get_rock("rocks_hits_db"))
+    if gene_dupes is None:
+        rocky.close_pointer("rocks_nt_db")
+        rocky.close_pointer("rocks_hits_db")
+        return False
 
     debug_path = path.join(orthoset_root, "pairwise_debug")
     if path.exists(debug_path):

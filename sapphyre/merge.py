@@ -20,7 +20,7 @@ from wrap_rocks import RocksDB
 
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import log_step, logv, get_temp_dir, logerr
-from .utils.common import hits_db_path, run_root
+from .utils.common import hits_db_path, require_db_value, run_root
 
 DNA_CODONS = {
     "GCT": "A",
@@ -857,7 +857,8 @@ def do_folder(folder: Path, args):
         rocks_db_path = Path(hits_db_path(str(folder), args.orthoset))
         if rocks_db_path.exists():
             rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
-            ref_stats = rocksdb_db.get("getall:valid_refs").split(",")
+            raw_refs = require_db_value(rocksdb_db, "getall:valid_refs", "Diamond")
+            ref_stats = raw_refs.split(",") if raw_refs is not None else []
             rocksdb_db.close()  # release the read-only handle
 
     if args.second_run:

@@ -19,7 +19,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from ..utils.common import hits_db_path, run_root, to_percent
+from ..utils.common import hits_db_path, require_db_value, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.split_calc import build_ref_columns, conserved_ref_columns
 from ..utils.core import iter_queue, log_step, logerr, logv
@@ -751,7 +751,11 @@ def do_folder(folder, args, is_genome, gene_source):
     if not rocks_db_path.exists():
         raise FileNotFoundError(f"cannot find hits database for {folder}/{args.orthoset}")
     rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
-    top_refs = set(rocksdb_db.get("getall:valid_refs").split(",")[:1])
+    raw_refs = require_db_value(rocksdb_db, "getall:valid_refs", "Diamond")
+    if raw_refs is None:
+        rocksdb_db.close()
+        return False
+    top_refs = set(raw_refs.split(",")[:1])
     rocksdb_db.close()
 
     if aa_input is None:

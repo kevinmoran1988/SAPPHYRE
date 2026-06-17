@@ -804,7 +804,7 @@ def main(args, is_genome):
     orthoset_path = get_orthoset(args.orthoset_input, args.orthoset, folder)
     orthoset_root = run_root(folder, args.orthoset)
     orthoset_db = RocksDB(path.join(orthoset_path, "rocksdb"), read_only=True)
-    orthoset_non_coding_genes = orthoset_db.get("get:nc_genes")
+    orthoset_non_coding_genes = orthoset_db.get("getall:nc_genes")
     non_coding_gene = set(orthoset_non_coding_genes.split(",")) if orthoset_non_coding_genes else set()
 
     if args.gene_finding_mode in {"map", "mapmulti"}:
