@@ -2107,7 +2107,10 @@ def subcmd_auto(subparsers):
         help="Input dataset type",
     )
     par.add_argument(
-        "-ovw", "--overwrite", action="store_true", help="Overwrite existing files."
+        "-ovw", "--overwrite", action="store_true", help="Enables overwrite for the first script. All subsequent scripts will always overwrite"
+    )
+    par.add_argument(
+        "-novw", "--never_overwrite", action="store_true", help="Never overwrite existing outputs in any stage; reuse or skip existing files. Overrides the default where downstream stages always overwrite."
     )
     par.add_argument(
         "-s",
