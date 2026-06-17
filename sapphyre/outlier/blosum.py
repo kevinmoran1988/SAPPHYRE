@@ -84,10 +84,10 @@ def split_sequences(gene_path: str) -> tuple:
             if end_of_references:
                 candidates.append(Record(header, sequence, start, end))
     except ValueError as e:
-        logerr(f"Error in {gene_path}, sequence {header}:\n{e}")
+        logerr(f"Error in {gene_path}, sequence {header}")
         return references, candidates, ref_check
     except TypeError as e:
-        logerr(f"Wrong IO type in {gene_path}:\n{e}")
+        logerr(f"Wrong IO type in {gene_path}")
         return references, candidates, ref_check
     return references, candidates, ref_check
 

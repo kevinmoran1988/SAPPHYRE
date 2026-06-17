@@ -335,7 +335,7 @@ class ConsensusMerge:
                         Node(header, fields[3], seq, count, *find_index_pair(seq, "-"))
                     )
         except (ValueError, OSError) as e:
-            logerr(f"Error parsing AA FASTA for {raw_gene} ({aa_gene_path}): {e}")
+            logerr(f"Error parsing AA FASTA for {raw_gene} ({aa_gene_path})")
             return raw_gene, [], [], [], set()
 
         nt_out = []
@@ -361,7 +361,7 @@ class ConsensusMerge:
                         Node(header, fields[3], seq, count, *find_index_pair(seq, "-"))
                     )
         except (ValueError, OSError) as e:
-            logerr(f"Error parsing NT FASTA for {raw_gene} ({nt_gene_path}): {e}")
+            logerr(f"Error parsing NT FASTA for {raw_gene} ({nt_gene_path})")
             return raw_gene, [], [], [], set()
 
         this_cluster_csv = []

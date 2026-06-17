@@ -164,7 +164,7 @@ def parse_fasta_file(
             if end_of_references is True:
                 candidates.append((header, sequence))
     except ValueError as e:
-        logerr(f"Fatal error in {path.basename(gene_path)}: {e}")
+        logerr(f"Fatal error in {path.basename(gene_path)}")
 
     return references, candidates
 

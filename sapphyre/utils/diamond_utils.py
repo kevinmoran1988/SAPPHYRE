@@ -215,7 +215,7 @@ def top_reference_realign(
     try:
         source = list(parse_fasta(gene_path, True))
     except Exception as e:
-        logerr(f"Warning: Failed to parse fasta for {gene}: {e}")
+        logerr(f"Warning: Failed to parse fasta for {gene}")
         return gene, []
     top_chosen = []
     ref_to_seq = defaultdict(list)
@@ -619,7 +619,7 @@ def empty_file(db, nt_db, input_folder, move_dir):
         try:
             shutil.move(input_folder, to)
         except OSError as e:
-            logerr(f"Warning: Failed to move {input_folder} to {to}: {e}")
+            logerr(f"Warning: Failed to move {input_folder} to {to}")
 
     return True
 

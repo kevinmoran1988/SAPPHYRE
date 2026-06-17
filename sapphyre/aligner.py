@@ -164,7 +164,7 @@ def _pool_align_gene(gene):
     try:
         return _pool_aligner.align(gene)
     except Exception as e:
-        logerr(f"Error aligning {gene}: {e}")
+        logerr(f"Error aligning {gene}")
         return False
 
 

@@ -138,9 +138,8 @@ def logerr(msg=""):
     parts = []
     if msg:
         parts.append(str(msg))
-    tb = format_exc()
-    if not tb.startswith("NoneType"):
-        parts.append(tb.rstrip("\n"))
+    if sys.exc_info()[0] is not None:
+        parts.append(format_exc().rstrip("\n"))
     line = "\n".join(parts)
     print(line)
     if _LOG_FH is not None:

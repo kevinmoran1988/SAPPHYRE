@@ -34,7 +34,7 @@ def delete_all_files(path: str) -> None:
         try:
             os.remove(fasta)
         except OSError as e:
-            logerr(f"Warning: Failed to remove {fasta}: {e}")
+            logerr(f"Warning: Failed to remove {fasta}")
 
 
 def _rewrite_candidate_header(header):

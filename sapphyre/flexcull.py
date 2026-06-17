@@ -112,7 +112,7 @@ def parse_fasta_file(fasta_path):
             candidates.append((header, sequence))
             end_of_references = True
     except (ValueError, OSError) as e:
-        logerr(f"Error parsing FASTA {fasta_path}: {e}")
+        logerr(f"Error parsing FASTA {fasta_path}")
         return [], []
 
     return references, candidates

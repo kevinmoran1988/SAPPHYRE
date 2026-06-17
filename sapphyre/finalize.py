@@ -785,7 +785,7 @@ def clean_gene(gene_config: GeneConfig):
                 if not pair[0].endswith(".")
             ]
     except (ValueError, OSError) as e:
-        logerr(f"Error parsing FASTA for gene {gene_config.gene}: {e}")
+        logerr(f"Error parsing FASTA for gene {gene_config.gene}")
         return None
 
     if gene_config.stopcodon:
