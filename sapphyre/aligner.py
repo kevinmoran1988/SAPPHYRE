@@ -1,4 +1,3 @@
-import traceback
 from collections import defaultdict
 from multiprocessing import Pool
 from os import listdir, makedirs, path, unlink
@@ -11,7 +10,7 @@ from pyfamsa import Aligner as FamsaEngine, Sequence as FamsaSequence
 
 from .utils.common import get_orthoset, has_non_refrence_entry, run_root
 from xxhash import xxh3_64
-from .utils.core import get_temp_dir, log_step, logv
+from .utils.core import get_temp_dir, log_step, logerr, logv
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.codon_map_nt import align_nt as codon_map_align_nt
 from sapphyre_tools import (
@@ -165,7 +164,7 @@ def _pool_align_gene(gene):
     try:
         return _pool_aligner.align(gene)
     except Exception as e:
-        print(f"Error aligning {gene}: {e}\n{traceback.format_exc()}")
+        logerr(f"Error aligning {gene}: {e}")
         return False
 
 

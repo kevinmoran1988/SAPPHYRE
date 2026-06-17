@@ -1,7 +1,6 @@
 import csv
 import json
 import os
-import traceback
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from math import ceil
@@ -20,7 +19,7 @@ from bs4 import BeautifulSoup
 
 from .utils.common import run_root, to_percent
 from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import log_step, logv
+from .utils.core import log_step, logerr, logv
 
 STOPCODON = "*"
 AA_REPLACE = "X"
@@ -786,7 +785,7 @@ def clean_gene(gene_config: GeneConfig):
                 if not pair[0].endswith(".")
             ]
     except (ValueError, OSError) as e:
-        print(f"Error parsing FASTA for gene {gene_config.gene}: {e}\n{traceback.format_exc()}")
+        logerr(f"Error parsing FASTA for gene {gene_config.gene}: {e}")
         return None
 
     if gene_config.stopcodon:
@@ -1018,8 +1017,7 @@ def scrape_taxa(taxas):
 
             result[taxa] = title.split(" genome")[0]
         except Exception:
-            print(f"Warning: failed to scrape genome page for {taxa}")
-            traceback.print_exc()
+            logerr(f"Warning: failed to scrape genome page for {taxa}")
             continue
 
         if taxa in result:
@@ -1033,8 +1031,7 @@ def scrape_taxa(taxas):
                     result[taxa] = anchor.contents[0]
                     break
         except Exception:
-            print(f"Warning: failed to scrape SRA page for {taxa}")
-            traceback.print_exc()
+            logerr(f"Warning: failed to scrape SRA page for {taxa}")
             continue
 
     return json.dumps(result)

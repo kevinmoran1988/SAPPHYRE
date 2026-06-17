@@ -1,12 +1,11 @@
 import csv
 from math import ceil
 import time
-import traceback
 import openpyxl
 import requests
 from bs4 import BeautifulSoup
 from multiprocessing.pool import ThreadPool as Pool
-from ..utils.core import logv
+from ..utils.core import logerr, logv
 import os
 
 
@@ -121,8 +120,7 @@ def scrape(organisms, verbose):
 
             this_values[organism] = this_out
         except Exception:
-            print(f"Warning: failed to scrape organism {organism}")
-            traceback.print_exc()
+            logerr(f"Warning: failed to scrape organism {organism}")
             continue
 
     return this_values

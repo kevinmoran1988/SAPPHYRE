@@ -5,7 +5,6 @@ PyLint 9.61/10
 
 from __future__ import annotations
 
-import traceback
 from collections import Counter, defaultdict
 from multiprocessing.pool import Pool
 from os import makedirs, path, remove
@@ -20,7 +19,7 @@ from sapphyre_tools import find_index_pair, get_overlap
 from wrap_rocks import RocksDB
 
 from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import log_step, logv, get_temp_dir
+from .utils.core import log_step, logv, get_temp_dir, logerr
 from .utils.common import hits_db_path, run_root
 
 DNA_CODONS = {
@@ -165,7 +164,7 @@ def parse_fasta_file(
             if end_of_references is True:
                 candidates.append((header, sequence))
     except ValueError as e:
-        print(f"Fatal error in {path.basename(gene_path)}: {e}\n{traceback.format_exc()}")
+        logerr(f"Fatal error in {path.basename(gene_path)}: {e}")
 
     return references, candidates
 

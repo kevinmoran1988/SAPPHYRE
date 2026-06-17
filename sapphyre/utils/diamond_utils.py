@@ -5,7 +5,6 @@ from itertools import combinations
 from os import listdir, makedirs, path, remove, sep, stat, system
 import shutil
 import subprocess
-import traceback
 from tempfile import NamedTemporaryFile
 
 from msgspec import Struct
@@ -16,7 +15,7 @@ from numpy import float32, float64, int32, int8, uint32, where
 from isal import igzip as isal_gzip
 
 from .common import top_dir
-from .core import get_temp_dir, logv
+from .core import get_temp_dir, logerr, logv
 from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 
 
@@ -216,8 +215,7 @@ def top_reference_realign(
     try:
         source = list(parse_fasta(gene_path, True))
     except Exception as e:
-        print(f"Warning: Failed to parse fasta for {gene}: {e}")
-        traceback.print_exc()
+        logerr(f"Warning: Failed to parse fasta for {gene}: {e}")
         return gene, []
     top_chosen = []
     ref_to_seq = defaultdict(list)
@@ -621,8 +619,7 @@ def empty_file(db, nt_db, input_folder, move_dir):
         try:
             shutil.move(input_folder, to)
         except OSError as e:
-            print(f"Warning: Failed to move {input_folder} to {to}: {e}")
-            traceback.print_exc()
+            logerr(f"Warning: Failed to move {input_folder} to {to}: {e}")
 
     return True
 

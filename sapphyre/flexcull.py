@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import os
-import traceback
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import makedirs, path
@@ -21,7 +20,7 @@ from .utils.common import get_orthoset, run_root
 from wrap_rocks import RocksDB
 
 from .utils.split_calc import build_ref_columns, conserved_ref_columns
-from .utils.core import iter_queue, log_step, logv
+from .utils.core import iter_queue, log_step, logerr, logv
 from .utils.parsers import parse_fasta, write_fasta
 
 FASTA_EXTENSIONS = {"fa", "gz", "fq", "fastq", "fasta"}
@@ -113,7 +112,7 @@ def parse_fasta_file(fasta_path):
             candidates.append((header, sequence))
             end_of_references = True
     except (ValueError, OSError) as e:
-        print(f"Error parsing FASTA {fasta_path}: {e}\n{traceback.format_exc()}")
+        logerr(f"Error parsing FASTA {fasta_path}: {e}")
         return [], []
 
     return references, candidates

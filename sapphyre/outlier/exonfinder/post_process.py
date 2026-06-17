@@ -21,7 +21,6 @@ The pool-initialisation globals (``pool_gff_nodes``, ``pool_tmpdir``,
 """
 from __future__ import annotations
 
-import traceback
 from os import path
 from shutil import copy
 from time import time as wall_now
@@ -31,6 +30,7 @@ from sapphyre_tools import exonfinder_process_gene
 
 from ...utils.codon_map_nt import align_nt_from_records as codon_map_align_nt_in_memory
 from ...utils.parsers import write_fasta
+from ...utils.core import logerr
 from .core import (
     CassetteRel,
     FlankAnchor,
@@ -225,7 +225,7 @@ def post_process_gene(job: GeneJob) -> GeneResult:
             else:
                 natives_aa.append((header, _ungap(seq)))
     except (ValueError, OSError):
-        print(f"[exonfinder] Failed to parse fasta '{src_aa}': {traceback.format_exc()}")
+        logerr(f"[exonfinder] Failed to parse fasta '{src_aa}'")
         return _empty()
 
     # NT seqs (ungapped) for cull + final-NT pipeline.
@@ -235,7 +235,7 @@ def post_process_gene(job: GeneJob) -> GeneResult:
             for header, seq in parse_fasta_str(src_nt):
                 nt_seqs[header] = _ungap(seq)
         except (ValueError, OSError):
-            print(f"[exonfinder] Failed to parse NT fasta '{src_nt}': {traceback.format_exc()}")
+            logerr(f"[exonfinder] Failed to parse NT fasta '{src_nt}'")
 
     # Pre-register temp gap-tag GFF entries.  Pipeline.py registers flank
     # temp tags before dispatch; we add the gap ones here so the Rust call's
@@ -310,7 +310,7 @@ def post_process_gene(job: GeneJob) -> GeneResult:
             job.log_dir,
         )
     except Exception:
-        print(f"[exonfinder] Rust process_gene failed for {gene_key}: {traceback.format_exc()}")
+        logerr(f"[exonfinder] Rust process_gene failed for {gene_key}")
         return _empty()
     t_call_end = wall_now()
 

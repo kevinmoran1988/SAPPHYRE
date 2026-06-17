@@ -1,7 +1,6 @@
-import traceback
 from os import path
 
-from .core import logv
+from .core import logerr, logv
 from .parsers import parse_fasta, write_fasta
 from sapphyre_tools import find_index_pair
 
@@ -159,7 +158,7 @@ def align_nt(
     try:
         seqs, order = _read_and_convert_fasta_files(gene, aa_file, nt_file, verbose)
     except FileNotFoundError as exc:
-        logv(f"ERROR CAUGHT in {gene}: file not found: {exc}\n{traceback.format_exc()}", level=0)
+        logerr(f"ERROR CAUGHT in {gene}: file not found: {exc}")
         return False
 
     if seqs is None:
@@ -180,7 +179,7 @@ def align_nt(
         )
     except ValueError as exc:
         # pn2codon now raises ValueError with a formatted error block.
-        logv(f"ERROR in {gene}: {exc}\n{traceback.format_exc()}", level=0)
+        logerr(f"ERROR in {gene}: {exc}")
         return False
 
     records = _parse_aligned_result(aligned_result)
@@ -261,7 +260,7 @@ def align_nt_from_records(
             outfile_stem, gene, gene, specified_dna_table, seqs,
         )
     except ValueError as exc:
-        logv(f"ERROR in {gene}: {exc}\n{traceback.format_exc()}", level=0)
+        logerr(f"ERROR in {gene}: {exc}")
         return False
 
     records = _parse_aligned_result(aligned_result)

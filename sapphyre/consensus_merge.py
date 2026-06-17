@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import traceback
 from collections import Counter, defaultdict
 from csv import reader as csv_reader
 from itertools import combinations
@@ -15,7 +14,7 @@ from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
 from .utils.common import is_genome_by_flag, run_root
 
-from .utils.core import iter_queue, log_step, logv
+from .utils.core import iter_queue, log_step, logerr, logv
 from .utils.parsers import parse_fasta, write_fasta
 
 IUPAC_COMBINATIONS = {
@@ -336,7 +335,7 @@ class ConsensusMerge:
                         Node(header, fields[3], seq, count, *find_index_pair(seq, "-"))
                     )
         except (ValueError, OSError) as e:
-            print(f"Error parsing AA FASTA for {raw_gene} ({aa_gene_path}): {e}\n{traceback.format_exc()}")
+            logerr(f"Error parsing AA FASTA for {raw_gene} ({aa_gene_path}): {e}")
             return raw_gene, [], [], [], set()
 
         nt_out = []
@@ -362,7 +361,7 @@ class ConsensusMerge:
                         Node(header, fields[3], seq, count, *find_index_pair(seq, "-"))
                     )
         except (ValueError, OSError) as e:
-            print(f"Error parsing NT FASTA for {raw_gene} ({nt_gene_path}): {e}\n{traceback.format_exc()}")
+            logerr(f"Error parsing NT FASTA for {raw_gene} ({nt_gene_path}): {e}")
             return raw_gene, [], [], [], set()
 
         this_cluster_csv = []

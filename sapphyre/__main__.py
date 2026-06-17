@@ -2137,6 +2137,11 @@ def subcmd_auto(subparsers):
         action="store_true",
         help="Force blosum outlier removal to run regardless of gene finding mode.",
     )
+    par.add_argument(
+        "--log-errors",
+        action="store_true",
+        help="In the end-of-run failure summary, print the full traceback for each failed input instead of a one-line reason.",
+    )
     par.set_defaults(func=auto, formathelp=par.format_help, needs_orthoset=True)
 
 

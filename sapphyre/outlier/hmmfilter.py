@@ -1,4 +1,3 @@
-import traceback
 from collections import defaultdict
 from itertools import combinations
 from math import ceil
@@ -18,7 +17,7 @@ from wrap_rocks import RocksDB
 
 from ..utils.common import hits_db_path, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import log_step, logv
+from ..utils.core import log_step, logerr, logv
 
 
 class HmmfilterArgs(Struct):
@@ -294,7 +293,7 @@ def process_batch(
         try:
             aa_sequences = list(parse_fasta(aa_in))
         except (ValueError, OSError):
-            print(f"[hmmfilter] Failed to parse fasta for gene '{input_gene}': {traceback.format_exc()}")
+            logerr(f"[hmmfilter] Failed to parse fasta for gene '{input_gene}'")
             continue
 
         aa_output = []
@@ -317,7 +316,7 @@ def process_batch(
             try:
                 base = header.split("|")[3]
             except IndexError:
-                print(f"[hmmfilter] Could not parse header '{header}' in gene '{input_gene}': {traceback.format_exc()}")
+                logerr(f"[hmmfilter] Could not parse header '{header}' in gene '{input_gene}'")
                 continue
             score_key = "_".join(base.split("_")[0:2])
             nodes.append(

@@ -1,10 +1,9 @@
 import os
 import tarfile
-import traceback
 from multiprocessing.pool import Pool
 from shutil import rmtree
 
-from ..utils.core import log_step, logv
+from ..utils.core import log_step, logerr, logv
 
 
 def archive_worker(folder_to_archive, verbosity, keep_original) -> None:
@@ -28,8 +27,7 @@ def archive_worker(folder_to_archive, verbosity, keep_original) -> None:
                     str(folder_to_archive), arcname=os.path.split(folder_to_archive)[-1]
                 )
         except Exception:
-            logv(f"Failed to archive {folder_to_archive}, retrying", level=0)
-            traceback.print_exc()
+            logerr(f"Failed to archive {folder_to_archive}, retrying")
             if os.path.exists(tar_path):
                 os.remove(tar_path)
             with tarfile.open(tar_path, "w:gz") as tf:

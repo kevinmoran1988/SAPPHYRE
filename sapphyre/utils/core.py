@@ -1,12 +1,14 @@
 from os import environ, makedirs, path
 from time import time
+from traceback import format_exc
 
 
 # ---------------------------------------------------------------------------
 # Logging: verbosity-gated console output + optional file sink + inline timing
 # ---------------------------------------------------------------------------
 # ``logv(msg)`` logs a single message; ``log_step(a, b, lap=, elapsed=)`` logs a
-# pipeline step with inline timing.  ``start_log`` sets the session verbosity and
+# pipeline step with inline timing; ``logerr(msg)`` logs an error plus the active
+# traceback, ungated by verbosity.  ``start_log`` sets the session verbosity and
 # (re)starts the timer ``log_step`` reads for its lap/elapsed values.
 # ``set_log_file`` opens a file sink both mirror every message to.  All state is
 # process-global (set in the main process); the file sink stays main-only.
@@ -106,6 +108,27 @@ def logv(msg, level=1):
     >= ``level``; always written to the log file when a sink is active.
     """
     _emit(msg, level)
+
+
+def logerr(msg=""):
+    """Log an error to the console and log file, ungated by verbosity.
+
+    Unlike ``logv``, this always prints (the session verbosity is ignored) and
+    always mirrors to the log file when a sink is active.  When called while an
+    exception is being handled (inside an ``except`` block) the full traceback
+    is appended automatically, so call sites pass only a short context message.
+    """
+    parts = []
+    if msg:
+        parts.append(str(msg))
+    tb = format_exc()
+    if not tb.startswith("NoneType"):
+        parts.append(tb.rstrip("\n"))
+    line = "\n".join(parts)
+    print(line)
+    if _LOG_FH is not None:
+        _LOG_FH.write(line + "\n")
+        _LOG_FH.flush()
 
 
 def log_step(a=None, b=None, *, lap=False, elapsed=False, level=1):

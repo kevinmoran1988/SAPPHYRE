@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import traceback
 from collections import defaultdict
 from math import ceil
 from multiprocessing.pool import Pool
@@ -10,7 +9,7 @@ from pathlib import Path
 import re
 
 from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import log_step, logv
+from .utils.core import log_step, logerr, logv
 from .utils.common import is_genome_by_flag, latest_iteration_with_data, run_root
 
 _GENE_NAME_RE = re.compile(r"^iteration\d+_(.+?)_group\d+$")
@@ -35,8 +34,7 @@ def delete_all_files(path: str) -> None:
         try:
             os.remove(fasta)
         except OSError as e:
-            print(f"Warning: Failed to remove {fasta}: {e}")
-            traceback.print_exc()
+            logerr(f"Warning: Failed to remove {fasta}: {e}")
 
 
 def _rewrite_candidate_header(header):

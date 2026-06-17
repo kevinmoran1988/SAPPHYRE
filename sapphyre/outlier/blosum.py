@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import traceback
 from collections import defaultdict
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
@@ -23,7 +22,7 @@ from wrap_rocks import RocksDB
 from ..utils.common import hits_db_path, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.split_calc import build_ref_columns, conserved_ref_columns
-from ..utils.core import iter_queue, log_step, logv
+from ..utils.core import iter_queue, log_step, logerr, logv
 from ..utils.parsers import parse_fasta, write_two_line_fasta
 
 
@@ -85,10 +84,10 @@ def split_sequences(gene_path: str) -> tuple:
             if end_of_references:
                 candidates.append(Record(header, sequence, start, end))
     except ValueError as e:
-        print(f"Error in {gene_path}, sequence {header}:\n{e}\n{traceback.format_exc()}")
+        logerr(f"Error in {gene_path}, sequence {header}:\n{e}")
         return references, candidates, ref_check
     except TypeError as e:
-        print(f"Wrong IO type in {gene_path}:\n{e}\n{traceback.format_exc()}")
+        logerr(f"Wrong IO type in {gene_path}:\n{e}")
         return references, candidates, ref_check
     return references, candidates, ref_check
 
@@ -672,7 +671,7 @@ class Blosum:
                     lines.append(">" + header)
                     lines.append(sequence)
             except (ValueError, OSError):
-                print(f"[blosum] Failed to parse NT fasta '{nt_input_path}' for gene '{filename}': {traceback.format_exc()}")
+                logerr(f"[blosum] Failed to parse NT fasta '{nt_input_path}' for gene '{filename}'")
                 return logs, cluster_out, rescue_log
 
             non_empty_lines = remove_excluded_sequences(lines, to_be_excluded)
@@ -864,7 +863,7 @@ def do_folder(folder, args, is_genome, gene_source):
                             if not header.endswith("."):
                                 surviving_nodes.add(header.split("|")[3])
                     except (ValueError, OSError):
-                        print(f"[blosum] Failed to parse fasta '{gene_file}': {traceback.format_exc()}")
+                        logerr(f"[blosum] Failed to parse fasta '{gene_file}'")
         _write_filtered_gff(source_gff, output_path, surviving_nodes)
 
     log_step("Done!", elapsed=True)

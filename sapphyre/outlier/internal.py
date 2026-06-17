@@ -1,4 +1,3 @@
-import traceback
 from multiprocessing.pool import Pool
 from os import path
 from pathlib import Path
@@ -12,7 +11,7 @@ from sapphyre_tools import (
 )
 from ..utils.common import run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import log_step, logv
+from ..utils.core import log_step, logerr, logv
 
 ALLOWED_EXTENSIONS = (".fa", ".fas", ".fasta", ".fa", ".gz", ".fq", ".fastq")
 
@@ -109,13 +108,13 @@ def get_data_path(gene: Path) -> list:
             try:
                 return [Record(header, seq) for header, seq in parse_fasta(excise_path)]
             except (ValueError, OSError):
-                print(f"[internal] Failed to parse fasta '{excise_path}' for gene '{gene}': {traceback.format_exc()}")
+                logerr(f"[internal] Failed to parse fasta '{excise_path}' for gene '{gene}'")
                 return []
 
     try:
         return [Record(header, seq) for header, seq in parse_fasta(str(gene))]
     except (ValueError, OSError):
-        print(f"[internal] Failed to parse fasta for gene '{gene}': {traceback.format_exc()}")
+        logerr(f"[internal] Failed to parse fasta for gene '{gene}'")
         return []
 
 

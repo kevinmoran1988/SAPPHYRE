@@ -1,4 +1,3 @@
-import traceback
 import time
 from collections import defaultdict
 from itertools import combinations
@@ -25,7 +24,7 @@ from ..utils.directional_cluster import (
 
 from ..utils.common import run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import log_step, logv
+from ..utils.core import log_step, logerr, logv
 from ..utils.split_calc import build_ref_columns, calculate_split, conserved_ref_columns, is_cassette_pair
 
 # ---- Debug logging for genome_resolve ----
@@ -193,7 +192,7 @@ def log_resolved_consensus(
     try:
         raw_aa = list(parse_fasta(str(aa_in)))
     except (ValueError, OSError):
-        print(f"[genome_resolve] Failed to parse AA fasta for gene '{gene}': {traceback.format_exc()}")
+        logerr(f"[genome_resolve] Failed to parse AA fasta for gene '{gene}'")
         return ([], False, gene, False, None, 0, [], {}, set(), take_cluster_debug_log())
 
     ref_lens = []
@@ -208,7 +207,7 @@ def log_resolved_consensus(
         try:
             frame = int(header.split("|")[4])
         except (ValueError, IndexError):
-            print(f"[genome_resolve] Could not parse frame from header '{header}' in gene '{gene}': {traceback.format_exc()}")
+            logerr(f"[genome_resolve] Could not parse frame from header '{header}' in gene '{gene}'")
             continue
         aa_nodes.append(NODE(
             header, frame,
@@ -226,7 +225,7 @@ def log_resolved_consensus(
             for header, seq in parse_fasta(str(nt_in))
         }
     except (ValueError, OSError):
-        print(f"[genome_resolve] Failed to parse NT fasta for gene '{gene}': {traceback.format_exc()}")
+        logerr(f"[genome_resolve] Failed to parse NT fasta for gene '{gene}'")
         return ([], False, gene, False, None, 0, [], {}, set(), take_cluster_debug_log())
     for node in aa_nodes:
         node.nt_sequence = raw_sequences[node.header]

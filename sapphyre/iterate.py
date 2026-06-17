@@ -6,13 +6,12 @@ import os
 import argparse
 import re
 import subprocess
-import traceback
 from shutil import rmtree
 import shutil
 from tempfile import NamedTemporaryFile
 from isal import igzip
 
-from .utils.core import log_step, logv
+from .utils.core import log_step, logerr, logv
 from .utils.common import (
     current_iteration_index,
     is_genome_by_flag,
@@ -502,8 +501,7 @@ def iterate(folder, args):
         try:
             shutil.copy(gene_path, os.path.join(new_orthoset_input, gene))
         except OSError as e:
-            print(f"Warning: Failed to copy {gene}: {e}")
-            traceback.print_exc()
+            logerr(f"Warning: Failed to copy {gene}: {e}")
 
     SMALL_GROUP_THRESHOLD = 10
 
@@ -697,8 +695,7 @@ def iterate(folder, args):
         try:
             shutil.move(iterate_src, iterate_dst)
         except OSError as e:
-            print(f"Warning: Failed to move {iterate_src} -> {iterate_dst}: {e}")
-            traceback.print_exc()
+            logerr(f"Warning: Failed to move {iterate_src} -> {iterate_dst}: {e}")
 
     for item in os.listdir(orthoset_root):
         if item.startswith("iteration"):
@@ -708,8 +705,7 @@ def iterate(folder, args):
         try:
             shutil.move(src, dst)
         except OSError as e:
-            print(f"Warning: Failed to move {src} -> {dst}: {e}")
-            traceback.print_exc()
+            logerr(f"Warning: Failed to move {src} -> {dst}: {e}")
 
     return True
 
