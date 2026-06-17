@@ -515,4 +515,7 @@ def main(args):
                     _tb = failure_tracebacks.get(_p)
                     if _tb:
                         _fh.write(_tb if _tb.endswith("\n") else _tb + "\n")
-\n")
+        except OSError as _e:
+            print(f"Warning: could not write {_failure_log}: {_e}")
+
+    return True
