@@ -15,6 +15,7 @@ from ..utils.common import (
     get_orthoset,
     hits_db_path,
     run_root,
+    run_tool,
     sequences_db_path,
 )
 from wrap_rocks import RocksDB
@@ -558,7 +559,7 @@ def main(args: Namespace) -> bool:
                 == "y"
             ):
                 print("Attempting to generate DB")
-                subprocess.run(
+                run_tool(
                     [
                         "python3",
                         "-m",
@@ -571,7 +572,7 @@ def main(args: Namespace) -> bool:
                         orthoset,
                         "-all",
                     ],
-                    check=True,
+                    "Orthoset regeneration (Makeref)",
                 )
                 gen = True
         if not gen:

@@ -23,6 +23,7 @@ from ..utils.common import (
     get_orthoset,
     hits_db_path,
     run_root,
+    run_tool,
     sequences_db_path,
     top_dir,
 )
@@ -429,39 +430,15 @@ class Hmmsearch:
                     # Workaround: build with HMMER3's hmmbuild then bathconvert
                     # to BATH's .bhmm format. Codon table is applied at convert.
                     hbuild = ["hmmbuild", "--amino", "-n", gene, hmm_path, aln_file]
-                    try:
-                        subprocess.run(
-                            hbuild,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.PIPE,
-                            check=True,
-                        )
-                    except subprocess.CalledProcessError as e:
-                        stderr_txt = (e.stderr or b"").decode(errors="replace").strip()
-                        raise RuntimeError(
-                            f"hmmbuild failed with code {e.returncode} for {gene}\n"
-                            f"command: {' '.join(hbuild)}\n"
-                            f"stderr:\n{stderr_txt}"
-                        ) from e
+                    run_tool(hbuild, "hmmbuild", context=f"for {gene}",
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
                     bconvert = ["bathconvert"]
                     if self.table and self.table != 1:
                         bconvert += ["--ct", str(self.table)]
                     bconvert += [bhmm_path, hmm_path]
-                    try:
-                        subprocess.run(
-                            bconvert,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.PIPE,
-                            check=True,
-                        )
-                    except subprocess.CalledProcessError as e:
-                        stderr_txt = (e.stderr or b"").decode(errors="replace").strip()
-                        raise RuntimeError(
-                            f"bathconvert failed with code {e.returncode} for {gene}\n"
-                            f"command: {' '.join(bconvert)}\n"
-                            f"stderr:\n{stderr_txt}"
-                        ) from e
+                    run_tool(bconvert, "bathconvert", context=f"for {gene}",
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
                     main_out = devnull
                     if self.debug > 2:
@@ -477,20 +454,8 @@ class Hmmsearch:
                         bhmm_path,
                         nt_in_path,
                     ]
-                    try:
-                        subprocess.run(
-                            bsearch,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.PIPE,
-                            check=True,
-                        )
-                    except subprocess.CalledProcessError as e:
-                        stderr_txt = (e.stderr or b"").decode(errors="replace").strip()
-                        raise RuntimeError(
-                            f"bathsearch failed with code {e.returncode} for {gene}\n"
-                            f"command: {' '.join(bsearch)}\n"
-                            f"stderr:\n{stderr_txt}"
-                        ) from e
+                    run_tool(bsearch, "bathsearch", context=f"for {gene}",
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 finally:
                     if path.exists(bhmm_path):
                         remove(bhmm_path)

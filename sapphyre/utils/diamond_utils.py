@@ -2,7 +2,7 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from decimal import Decimal
 from itertools import combinations
-from os import listdir, makedirs, path, remove, sep, stat, system
+from os import listdir, makedirs, path, remove, sep, stat
 import shutil
 import subprocess
 from tempfile import NamedTemporaryFile
@@ -14,7 +14,7 @@ from sapphyre_tools import bio_revcomp
 from numpy import float32, float64, int32, int8, uint32, where
 from isal import igzip as isal_gzip
 
-from .common import get_overlap_amount, get_score_difference, pool_safe, top_dir
+from .common import get_overlap_amount, get_score_difference, pool_safe, run_tool, top_dir
 from .core import get_temp_dir, logerr, logv
 from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 
@@ -316,7 +316,7 @@ def top_reference_realign(
                 align_cmd = f"mafft --thread 2 --quiet --anysymbol '{tmp_prealign.name}' > '{tmp_result.name}'"
 
             if align_cmd:
-                system(align_cmd)
+                run_tool(align_cmd, shell=True)
 
             recs = list(parse_fasta(tmp_result.name, True))
 
@@ -722,7 +722,7 @@ def _run_diamond(
         "-p", str(num_threads),
     ]
 
-    subprocess.run(cmd, check=True)
+    run_tool(cmd, "Diamond")
 
     # Diamond --compress 1 may append .gz
     if not path.exists(out_path) and path.exists(out_path + ".gz"):

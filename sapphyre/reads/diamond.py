@@ -20,6 +20,7 @@ from ..utils.common import (
     get_orthoset,
     hits_db_path,
     run_root,
+    run_tool,
     sequences_db_path,
 )
 from ..utils.core import get_temp_dir, log_step, logv, logerr, reset_lap
@@ -511,14 +512,14 @@ def _handle_missing_orthoset(
         )
         if input(prompt).lower() == "y":
             print("Attempting to generate DB")
-            subprocess.run(
+            run_tool(
                 [
                     "python3", "-m", "sapphyre",
                     "-p", str(num_threads),
                     "Makeref", f"{orthoset}.sqlite",
                     "-s", orthoset, "-all",
                 ],
-                check=True,
+                "Orthoset regeneration (Makeref)",
             )
             generated = True
 

@@ -3,7 +3,7 @@ import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from subprocess import PIPE, Popen
+from subprocess import PIPE
 
 import openpyxl
 import requests
@@ -12,6 +12,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from ..utils.core import logv
+from ..utils.common import run_tool
 
 _DOWNLOAD_BUFFER = 1 << 20  # 1 MiB
 
@@ -48,18 +49,19 @@ def download_parallel_srr(arguments):
     logv(f"Attempting to download: {srr_acession}")
     logv(f"Download {srr_acession} to {path_to_download}...")
 
-    with Popen(
+    result = run_tool(
         f"{command} {srr_acession} -O {path_to_download}",
+        context=f"for {srr_acession}",
         shell=True,
         stdout=PIPE,
-    ) as p:
-        try:
-            print(p.stdout.read().decode())
-        except UnicodeDecodeError:
-            print(
-                f"Unicode decoding error reading output for {srr_acession}. Skipping.",
-            )
-            return
+    )
+    try:
+        print(result.stdout.decode())
+    except UnicodeDecodeError:
+        print(
+            f"Unicode decoding error reading output for {srr_acession}. Skipping.",
+        )
+        return
 
 
 def download_parallel_wgs(arguments):

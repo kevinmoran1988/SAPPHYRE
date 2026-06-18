@@ -17,6 +17,7 @@ from .utils.common import (
     is_genome_by_flag,
     iteration_dir,
     run_root,
+    run_tool,
 )
 from .utils.parsers import parse_fasta
 from . import makeref
@@ -283,9 +284,8 @@ def iterate(folder, args):
                     NamedTemporaryFile() as temp_hmm,
                     NamedTemporaryFile() as temp_to_hmm,
                 ):
-                    subprocess.run(
+                    run_tool(
                         ["hmmbuild", temp_hmm.name, top_path],
-                        check=True,
                         stdout=subprocess.DEVNULL,
                     )
 
@@ -293,7 +293,7 @@ def iterate(folder, args):
                         for id, (_, _, seq) in this_seqs.items():
                             seq_fp.write(f">{id}\n{seq}\n")
 
-                    subprocess.run(
+                    run_tool(
                         [
                             "hmmsearch",
                             "--nobias",
@@ -304,7 +304,6 @@ def iterate(folder, args):
                             temp_hmm.name,
                             temp_to_hmm.name,
                         ],
-                        check=True,
                         stdout=subprocess.DEVNULL,
                     )
 
@@ -375,7 +374,7 @@ def iterate(folder, args):
             logv("WARNING: No sequences passed HMM filtering. Nothing to iterate.", level=0)
             return False
 
-        subprocess.run(
+        run_tool(
             [
                 "diamond",
                 "makedb",
@@ -384,9 +383,8 @@ def iterate(folder, args):
                 "-d",
                 temp_db_path.name,
             ],
-            check=True,
         )
-        subprocess.run(
+        run_tool(
             [
                 "diamond",
                 "cluster",
@@ -401,7 +399,6 @@ def iterate(folder, args):
                 "--threads",
                 str(args.processes),
             ],
-            check=True,
         )
 
         clusters = defaultdict(lambda: defaultdict(list))

@@ -5,7 +5,7 @@ import subprocess
 from tempfile import NamedTemporaryFile
 from sapphyre_tools import translate
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.common import trim_to_codon
+from ..utils.common import run_tool, trim_to_codon
 from xxhash import xxh3_64
 from multiprocessing import Pool
 from pyfamsa import Aligner, Sequence
@@ -103,7 +103,7 @@ def worker(
 
             write_fasta(raw_fa_file.name, out_sequences + sequences)
             if align_method == "clustal":
-                subprocess.run(
+                run_tool(
                     [
                         "clustalo",
                         "-i",
@@ -113,10 +113,9 @@ def worker(
                         "--threads=1",
                         "--force",
                     ],
-                    check=True,
                 )
             elif align_method == "mafft":
-                subprocess.run(
+                run_tool(
                     [
                         "mafft",
                         "--thread",
@@ -127,7 +126,6 @@ def worker(
                         raw_fa_file.name,
                     ],
                     stdout=aln_file,
-                    check=True,
                 )
             aligned_sequences = [
                 (short_to_full[header[:128]], sequence)
@@ -194,7 +192,7 @@ def worker(
             short_to_full[header[:128]] = header
         write_fasta(raw_fa_file.name, out_sequences)
         if align_method == "clustal":
-            subprocess.run(
+            run_tool(
                 [
                     "clustalo",
                     "-i",
@@ -204,13 +202,11 @@ def worker(
                     "--threads=1",
                     "--force",
                 ],
-                check=True,
             )
         else:
-            subprocess.run(
+            run_tool(
                 ["mafft", "--thread", "1", "--quiet", "--anysymbol", raw_fa_file.name],
                 stdout=aln_file,
-                check=True,
             )
         out = []
         for header, sequence in parse_fasta(aln_file.name, True):

@@ -7,6 +7,7 @@ import subprocess
 from tempfile import NamedTemporaryFile
 from openpyxl import load_workbook
 from ..utils.parsers import parse_fasta, write_fasta
+from ..utils.common import run_tool
 
 
 def _load_whitelist(whitelist_file):
@@ -280,7 +281,7 @@ def filter_gene(
                 "-out",
                 db_path,
             ]
-            subprocess.run(makeblastdb_command, check=True, stdout=subprocess.DEVNULL)
+            run_tool(makeblastdb_command, stdout=subprocess.DEVNULL)
 
             blastp_command = [
                 "blastn",
@@ -297,7 +298,7 @@ def filter_gene(
                 "-num_threads",
                 "1",
             ]
-            subprocess.run(blastp_command, check=True, stdout=subprocess.DEVNULL)
+            run_tool(blastp_command, stdout=subprocess.DEVNULL)
 
         # Parse BLAST results
         with open(blast_path, "r") as infile:
@@ -606,7 +607,7 @@ def filter_gene_global(
                 "-out",
                 db_path,
             ]
-            subprocess.run(makeblastdb_command, check=True, stdout=subprocess.DEVNULL)
+            run_tool(makeblastdb_command, stdout=subprocess.DEVNULL)
 
             blastp_command = [
                 "blastn",
@@ -623,7 +624,7 @@ def filter_gene_global(
                 "-num_threads",
                 "1",
             ]
-            subprocess.run(blastp_command, check=True, stdout=subprocess.DEVNULL)
+            run_tool(blastp_command, stdout=subprocess.DEVNULL)
 
         with open(blast_path, "r") as infile:
             for line in infile:

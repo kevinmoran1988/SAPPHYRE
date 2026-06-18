@@ -1,4 +1,5 @@
 import os
+import subprocess
 from functools import wraps
 from msgspec import json, DecodeError, ValidationError
 
@@ -346,6 +347,36 @@ def get_score_difference(score_a: float, score_b: float) -> float:
 
     # Return the decimal difference between the largest score and the smallest score.
     return max(score_a, score_b) / min(score_a, score_b)
+
+
+def run_tool(cmd, tool=None, *, context="", **kwargs):
+    """Run an external tool via ``subprocess.run(check=True)`` with a clear error.
+
+    On a missing binary (``FileNotFoundError``) or non-zero exit
+    (``CalledProcessError``), log a message naming the tool (defaulting to the
+    command's first element), the optional ``context`` (e.g. ``"for OG123"``)
+    and any captured stderr, then re-raise -- so a missing/failing dependency
+    stops the run with context instead of a bare traceback.  Pass
+    ``stderr=subprocess.PIPE`` to have the tool's stderr included in the message.
+    """
+    if tool is None:
+        tool = cmd.split()[0] if isinstance(cmd, str) else str(cmd[0])
+    cmd_str = cmd if isinstance(cmd, str) else " ".join(map(str, cmd))
+    ctx = f" {context}" if context else ""
+    try:
+        return subprocess.run(cmd, check=True, **kwargs)
+    except FileNotFoundError:
+        logerr(f"'{tool}' not found{ctx}. Is it installed and on your PATH?\ncommand: {cmd_str}")
+        raise
+    except subprocess.CalledProcessError as e:
+        stderr = e.stderr
+        if isinstance(stderr, (bytes, bytearray)):
+            stderr = stderr.decode(errors="replace")
+        msg = f"'{tool}' failed (exit {e.returncode}){ctx}.\ncommand: {cmd_str}"
+        if stderr and stderr.strip():
+            msg += f"\nstderr:\n{stderr.strip()}"
+        logerr(msg)
+        raise
 
 
 def get_node_to_seq(hits_db, nt_db):
