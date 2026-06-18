@@ -3,6 +3,7 @@ from functools import wraps
 from msgspec import json, DecodeError, ValidationError
 
 from .core import logerr
+from sapphyre_tools import get_overlap
 
 
 SEQUENCES_FOLDER_NAME = "sequences"
@@ -96,8 +97,6 @@ def latest_iteration_with_data(taxa_dir, orthoset):
         if _iteration_has_pipeline_data(iter_dir):
             max_n = max(max_n, int(suffix))
     return max_n
-
-
 
 
 _iteration_target_cap = None
@@ -300,6 +299,53 @@ def pool_safe(fn):
             logerr(f"Worker {fn.__name__} failed for {label}")
             raise
     return wrapper
+
+
+def get_overlap_amount(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
+    """Get the overlap between two ranges.
+
+    Args:
+    ----
+        a_start (int): The starting position of range A.
+        a_end (int): The ending position of range A.
+        b_start (int): The starting position of range B.
+        b_end (int): The ending position of range B.
+
+    Returns:
+    -------
+        int: The amount of overlap between the two ranges.
+    """
+    overlap_coords = get_overlap(
+        a_start,
+        a_end,
+        b_start,
+        b_end,
+        1,
+    )
+    if overlap_coords is None:
+        return 0
+
+    return overlap_coords[1] - overlap_coords[0]
+
+
+def get_score_difference(score_a: float, score_b: float) -> float:
+    """Get the decimal difference between two scores.
+
+    Args:
+    ----
+        score_a (float): The first score.
+        score_b (float): The second score.
+
+    Returns:
+    -------
+        float: The decimal difference between the two scores.
+    """
+    # If either score is zero return zero.
+    if score_a == 0.0 or score_b == 0.0:
+        return 0.0
+
+    # Return the decimal difference between the largest score and the smallest score.
+    return max(score_a, score_b) / min(score_a, score_b)
 
 
 def get_node_to_seq(hits_db, nt_db):

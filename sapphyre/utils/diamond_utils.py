@@ -10,11 +10,11 @@ from tempfile import NamedTemporaryFile
 from msgspec import Struct
 from pandas import DataFrame, read_csv
 from pyfamsa import Aligner, Sequence
-from sapphyre_tools import bio_revcomp, get_overlap
+from sapphyre_tools import bio_revcomp
 from numpy import float32, float64, int32, int8, uint32, where
 from isal import igzip as isal_gzip
 
-from .common import pool_safe, top_dir
+from .common import get_overlap_amount, get_score_difference, pool_safe, top_dir
 from .core import get_temp_dir, logerr, logv
 from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 
@@ -323,53 +323,6 @@ def top_reference_realign(
     write_fasta(out_path, recs, compress)
 
     return gene, top_chosen
-
-
-def get_overlap_amount(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
-    """Get the overlap between two ranges.
-
-    Args:
-    ----
-        a_start (int): The starting position of range A.
-        a_end (int): The ending position of range A.
-        b_start (int): The starting position of range B.
-        b_end (int): The ending position of range B.
-
-    Returns:
-    -------
-        int: The amount of overlap between the two ranges.
-    """
-    overlap_coords = get_overlap(
-        a_start,
-        a_end,
-        b_start,
-        b_end,
-        1,
-    )
-    if overlap_coords is None:
-        return 0
-
-    return overlap_coords[1] - overlap_coords[0]
-
-
-def get_score_difference(score_a: float, score_b: float) -> float:
-    """Get the decimal difference between two scores.
-
-    Args:
-    ----
-        score_a (float): The first score.
-        score_b (float): The second score.
-
-    Returns:
-    -------
-        float: The decimal difference between the two scores.
-    """
-    # If either score is zero return zero.
-    if score_a == 0.0 or score_b == 0.0:
-        return 0.0
-
-    # Return the decimal difference between the largest score and the smallest score.
-    return max(score_a, score_b) / min(score_a, score_b)
 
 
 def multi_filter(this_args: MultiArgs) -> tuple[list, int, list]:

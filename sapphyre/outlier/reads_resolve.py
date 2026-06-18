@@ -17,7 +17,7 @@ from sapphyre_tools import (
 )
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import log_step, logv
-from ..utils.common import pool_safe, run_root
+from ..utils.common import get_score_difference, pool_safe, run_root
 
 
 class NODE(Struct):
@@ -117,7 +117,6 @@ class NODE(Struct):
             Any: Computed result for get children.
         """
         return [self.header.split("|")[3]] + [i.split("|")[3] for i in self.children]
-
 
 
 def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
@@ -529,27 +528,6 @@ def get_regions(
     else:
         rstart, rend = find_index_pair(consensus_seq, "X")
         return consensus_seq[rstart:rend].find("X") != -1
-
-
-
-def get_score_difference(score_a: float, score_b: float) -> float:
-    """Get the decimal difference between two scores.
-
-    Args:
-    ----
-        score_a (float): The first score.
-        score_b (float): The second score.
-
-    Returns:
-    -------
-        float: The decimal difference between the two scores.
-    """
-    # If either score is zero return zero.
-    if score_a == 0.0 or score_b == 0.0:
-        return 0.0
-
-    # Return the decimal difference between the largest score and the smallest score.
-    return max(score_a, score_b) / min(score_a, score_b)
 
 
 def get_score(

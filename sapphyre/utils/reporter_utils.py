@@ -7,6 +7,53 @@ from .common import trim_to_codon
 from wrap_rocks import RocksDB
 
 
+def get_hmmresults(
+    rocks_hits_db: RocksDB,
+    list_of_wanted_genes: list,
+    blacklist: set,
+    verbose,
+    is_map_or_mapreads,
+) -> list[tuple[str, bytes]]:
+    """Returns a dictionary of gene to corresponding hits.
+
+    Args:
+    ----
+        rocks_hits_db (RocksDB): RocksDB instance
+        list_of_wanted_genes (set): Set of genes to filter by
+        blacklist (set): Set of genes to exclude
+        verbose (int): Verbosity level
+        is_map_or_mapreads (bool): Whether the hits are from map or mapreads mode
+    Returns:
+        list[tuple[str, bytes]]: list of (gene, encoded-hits) pairs
+    """
+    present_genes = rocks_hits_db.get("getall:presentgenes")
+    if not present_genes:
+        logv("ERROR: No genes found in hits database", level=0)
+        logv("Please make sure Hmmsearch completed successfully", level=0)
+        return None
+    genes_to_process = present_genes.split(",")
+
+    if list_of_wanted_genes:
+        genes_to_process = [
+            gene for gene in genes_to_process if gene in list_of_wanted_genes
+        ]
+    if blacklist:
+        genes_to_process = [gene for gene in genes_to_process if gene not in blacklist]
+
+    gene_based_results = []
+    for gene in genes_to_process:
+        if is_map_or_mapreads:
+            gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")
+        else:
+            gene_result = rocks_hits_db.get_bytes(f"gethmmhits:{gene}")
+        if not gene_result:
+            logv(f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue")
+            continue
+        gene_based_results.append((gene, gene_result))
+
+    return gene_based_results
+
+
 def translate_cdna(cdna_seq, translate_table, verbose=1):
     """Translates Nucleotide sequence to Amino Acid sequence.
 

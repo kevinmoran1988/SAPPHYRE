@@ -20,7 +20,7 @@ from os import devnull, makedirs, path, remove, system
 from multiprocessing import Manager, Pool
 from wrap_rocks import RocksDB
 from msgspec import json
-from sapphyre_tools import bio_revcomp, get_overlap
+from sapphyre_tools import bio_revcomp
 from ..utils.common import (
     hits_db_path,
     run_root,
@@ -28,34 +28,8 @@ from ..utils.common import (
 )
 from ..utils.core import logv, logerr, get_temp_dir, iter_queue, log_step, reset_lap
 from ..utils.hmmsearch_utils import *
+from ..utils.common import get_overlap_amount, get_score_difference
 from ..reads.diamond import ReporterHit as Hit
-
-
-def get_overlap_amount(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
-    """Get the overlap between two ranges.
-
-    Args:
-    ----
-        a_start (int): The starting position of range A.
-        a_end (int): The ending position of range A.
-        b_start (int): The starting position of range B.
-        b_end (int): The ending position of range B.
-
-    Returns:
-    -------
-        int: The amount of overlap between the two ranges.
-    """
-    overlap_coords = get_overlap(
-        a_start,
-        a_end,
-        b_start,
-        b_end,
-        1,
-    )
-    if overlap_coords is None:
-        return 0
-
-    return overlap_coords[1] - overlap_coords[0]
 
 
 def _canonical_node_seq(hits_for_node):
@@ -446,7 +420,6 @@ class Hmmsearch:
             h.uid = f"{gene}:{i}"
 
         return gene, output, hmm_log, diamond_kicks
-
 
 
 def reads_miniscule_multi_filter(hits, debug, genes_present):
