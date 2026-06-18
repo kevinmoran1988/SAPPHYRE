@@ -180,7 +180,8 @@ def iterate(folder, args):
     diamond_cluster_path = os.path.join(output_folder, "diamond_cluster.csv")
 
     if not os.path.exists(merge_cluster_expected):
-        logv(f"WARNING: Can't find merge cluster was looking at {merge_cluster_expected}", level=0)
+        logerr(f"Merge cluster CSV not found at {merge_cluster_expected}. Please make sure Merge ran for this iteration.")
+        return False
 
     logv("Extracting Clusters...")
 
@@ -212,6 +213,9 @@ def iterate(folder, args):
     
     merge_gene_paths = {}
     merge_path = os.path.join(orthoset_root, "merge", "aa")
+    if not os.path.exists(merge_path):
+        logerr(f"Merge AA output not found at {merge_path}. Please make sure Merge ran for this iteration.")
+        return False
     for file in os.listdir(merge_path):
         if ".fa" in file:
             merge_gene_paths[file.split(".")[0]] = os.path.join(merge_path, file)
@@ -483,7 +487,8 @@ def iterate(folder, args):
     orthoset_raw_path = os.path.join("orthosets", args.orthoset, "raw")
 
     if not os.path.exists(orthoset_raw_path):
-        logv(f"WARNING: Orthoset input not found looked at: {orthoset_raw_path}", level=0)
+        logerr(f"Orthoset raw input not found at {orthoset_raw_path}. Please make sure the '{args.orthoset}' orthoset exists (run Makeref).")
+        return False
 
     new_orthoset_input = os.path.join(output_folder, "new")
 

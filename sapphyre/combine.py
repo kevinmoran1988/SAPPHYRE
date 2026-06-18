@@ -155,8 +155,16 @@ def main(args):
     """
     inputs = [Path(i) for i in args.INPUT]
 
+    missing = [str(p) for p in inputs if not p.exists()]
+    if missing:
+        logerr(f"Combine input folder(s) not found: {', '.join(missing)}. Please check the paths passed to Combine.")
+        return False
+
     blacklist = set()
     if args.blacklist:
+        if not os.path.exists(args.blacklist):
+            logerr(f"Blacklist file not found at {args.blacklist}. Please check the --blacklist path.")
+            return False
         with open(args.blacklist) as f:
             for line in f:
                 blacklist.add(line.strip().lower().replace(".fa", ""))
@@ -218,6 +226,10 @@ def main(args):
                 continue
             all_aa_paths.extend(aa_path.iterdir())
             all_nt_paths.extend(nt_path.iterdir())
+
+    if not all_aa_paths and not all_nt_paths:
+        logerr("No taxa produced merge/blosum output under the given input(s); nothing to combine. Please make sure the pipeline (through Merge) ran for these taxa.")
+        return False
 
     # Process all AA and NT paths (avoid a pool when processes <= 1)
     if args.processes <= 1:
