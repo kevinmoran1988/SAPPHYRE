@@ -12,7 +12,7 @@ from shutil import rmtree
 
 from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
-from .utils.common import is_genome_by_flag, pool_safe, run_root
+from .utils.common import is_genome_by_flag, log_worker_errors, run_root
 
 from .utils.core import iter_queue, log_step, logerr, logv
 from .utils.parsers import parse_fasta, write_fasta
@@ -299,7 +299,7 @@ class ConsensusMerge:
         self.jobs_queue = None
         self.results_queue = None
 
-    @pool_safe
+    @log_worker_errors
     def do_threaded(self, index):
         """Worker loop: pull jobs from queue until sentinel."""
         while True:

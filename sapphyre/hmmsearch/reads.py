@@ -23,7 +23,7 @@ from msgspec import json
 from sapphyre_tools import bio_revcomp
 from ..utils.common import (
     hits_db_path,
-    pool_safe,
+    log_worker_errors,
     run_root,
     run_tool,
     top_dir,
@@ -195,7 +195,7 @@ class Hmmsearch:
         self.job_queue = None
         self.results_queue = None
 
-    @pool_safe
+    @log_worker_errors
     def search_jobs(self, index):
         """Consume queued jobs and emit per-gene search results.
 
@@ -389,7 +389,7 @@ class Hmmsearch:
         return gene, output, hmm_log, diamond_kicks
 
 
-@pool_safe
+@log_worker_errors
 def reads_miniscule_multi_filter(hits, debug, genes_present):
     """Kick weak multi-gene read hits that overlap the master hit.
 

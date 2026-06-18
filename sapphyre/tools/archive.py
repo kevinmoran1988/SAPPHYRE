@@ -4,10 +4,10 @@ from multiprocessing.pool import Pool
 from shutil import rmtree
 
 from ..utils.core import log_step, logerr, logv
-from ..utils.common import pool_safe
+from ..utils.common import log_worker_errors
 
 
-@pool_safe
+@log_worker_errors
 def archive_worker(folder_to_archive, verbosity, keep_original) -> None:
     """Archive worker.
 
@@ -44,7 +44,7 @@ def archive_worker(folder_to_archive, verbosity, keep_original) -> None:
                 os.remove(folder_to_archive)
 
 
-@pool_safe
+@log_worker_errors
 def unarchive_worker(file_to_unarchive, verbosity, keep_original) -> None:
     """Extract one archive file and optionally delete the archive.
 

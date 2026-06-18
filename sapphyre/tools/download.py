@@ -12,7 +12,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from ..utils.core import logv
-from ..utils.common import pool_safe, run_tool
+from ..utils.common import log_worker_errors, run_tool
 
 _DOWNLOAD_BUFFER = 1 << 20  # 1 MiB
 
@@ -89,7 +89,7 @@ def download_parallel_wgs(arguments):
             shutil.copyfileobj(resp.raw, fp, length=_DOWNLOAD_BUFFER)
 
 
-@pool_safe
+@log_worker_errors
 def search_and_download(arguments):
     """Look up an accession page and download matching run files.
 

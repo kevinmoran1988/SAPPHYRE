@@ -19,7 +19,7 @@ from wrap_rocks import RocksDB
 from ..utils.common import (
     get_orthoset,
     hits_db_path,
-    pool_safe,
+    log_worker_errors,
     run_root,
     run_tool,
     sequences_db_path,
@@ -62,7 +62,7 @@ def count_taxa(df: DataFrame) -> list[tuple[str, int]]:
     return Counter(counts.to_dict()).most_common()
 
 
-@pool_safe
+@log_worker_errors
 def process_lines(pargs: ProcessingArgs) -> tuple[str, int, dict[str, list[Hit]]]:
     """Process a chunk of Diamond TSV rows grouped by header.
 

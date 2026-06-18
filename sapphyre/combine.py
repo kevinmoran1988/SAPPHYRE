@@ -10,7 +10,7 @@ import re
 
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import log_step, logerr, logv
-from .utils.common import is_genome_by_flag, latest_iteration_with_data, pool_safe, run_root
+from .utils.common import is_genome_by_flag, latest_iteration_with_data, log_worker_errors, run_root
 
 _GENE_NAME_RE = re.compile(r"^iteration\d+_(.+?)_group\d+$")
 
@@ -87,7 +87,7 @@ def _resolve_taxa_root(taxa, orthoset, requested_iteration, verbose):
     return iteration_root
 
 
-@pool_safe
+@log_worker_errors
 def parse_gene(path):
     """Parse gene.
 
@@ -124,7 +124,7 @@ def parse_gene(path):
     return path, (this_out, taxon_to_target, this_refs)
 
 
-@pool_safe
+@log_worker_errors
 def write_gene(path, gene_sequences, extension, compress):
     """Write gene.
 

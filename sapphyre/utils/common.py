@@ -280,7 +280,7 @@ def decode_db(raw, type_, key, producer):
         return None
 
 
-def pool_safe(fn):
+def log_worker_errors(fn):
     """Add gene/item context to a failing multiprocessing worker, then re-raise.
 
     Wraps ``fn`` so any unhandled exception is logged with the worker name and

@@ -17,7 +17,7 @@ from openpyxl.styles import PatternFill
 import requests
 from bs4 import BeautifulSoup
 
-from .utils.common import pool_safe, run_root, to_percent
+from .utils.common import log_worker_errors, run_root, to_percent
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import log_step, logerr, logv
 from .utils.web import fetch_url
@@ -759,7 +759,7 @@ def kick_ambigs(aa_content, nt_content, kick_ambiguities):
     return aa_out, nt_out, log
 
 
-@pool_safe
+@log_worker_errors
 def clean_gene(gene_config: GeneConfig):
     """Clean gene.
 
@@ -997,7 +997,7 @@ def taxon_present(aa_content: list) -> dict:
     return taxonc_present, gene_taxon_to_taxa, taxa_present
 
 
-@pool_safe
+@log_worker_errors
 def scrape_taxa(taxas):
     """Fetch taxa-to-organism mappings from NCBI pages.
 

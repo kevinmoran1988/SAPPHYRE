@@ -5,7 +5,7 @@ import subprocess
 from tempfile import NamedTemporaryFile
 from sapphyre_tools import translate
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.common import pool_safe, run_tool, trim_to_codon
+from ..utils.common import log_worker_errors, run_tool, trim_to_codon
 from xxhash import xxh3_64
 from multiprocessing import Pool
 from pyfamsa import Aligner, Sequence
@@ -31,7 +31,7 @@ def dedupe(sequences):
     return out_sequences
 
 
-@pool_safe
+@log_worker_errors
 def worker(
     fasta_file,
     out_path,

@@ -20,7 +20,7 @@ from ..utils.common import (
     get_node_to_seq,
     get_orthoset,
     hits_db_path,
-    pool_safe,
+    log_worker_errors,
     run_root,
     run_tool,
     sequences_db_path,
@@ -191,7 +191,7 @@ class Hmmsearch:
         end = time()
         return index, (end - start)
 
-    @pool_safe
+    @log_worker_errors
     def search(self, gene, raw_hits):
         """Run bathsearch for one gene against ALL nodes (raw NT)."""
         diamond_hits = json.decode(raw_hits, type=list[Hit])

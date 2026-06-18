@@ -7,7 +7,7 @@ import subprocess
 from tempfile import NamedTemporaryFile
 from openpyxl import load_workbook
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.common import pool_safe, run_tool
+from ..utils.common import log_worker_errors, run_tool
 
 
 def _load_whitelist(whitelist_file):
@@ -206,7 +206,7 @@ def _write_similarity_results(outfile, log_format, filtered_results, csv_writer=
         outfile.write(_format_filtered_result_txt(filtered_result))
 
 
-@pool_safe
+@log_worker_errors
 def filter_gene(
     gene_file,
     blast_db_path,
@@ -543,7 +543,7 @@ def main(args):
     return True
 
 
-@pool_safe
+@log_worker_errors
 def filter_gene_global(
     gene_file, input_folders, blast_db_path, full_data, whitelist, compress
 ):

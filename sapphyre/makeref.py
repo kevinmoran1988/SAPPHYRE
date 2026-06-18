@@ -35,7 +35,7 @@ from sapphyre_tools import (
 )
 
 from .utils.core import get_temp_dir, log_step, logerr, logv
-from .utils.common import pool_safe, run_tool
+from .utils.common import log_worker_errors, run_tool
 from .utils.parsers import parse_fasta, write_fasta
 
 # ---------------------------------------------------------------------------
@@ -927,7 +927,7 @@ def check_halves(
 # ---------------------------------------------------------------------------
 
 
-@pool_safe
+@log_worker_errors
 def _write_raw_gene(gene, sequences, raw_path, raw_nt_path, verbosity, compress):
     """Write raw AA (and optionally NT) FASTA for a single gene."""
     aa_file = raw_path / f"{gene}.fa"
@@ -993,7 +993,7 @@ def _apply_nt_culling(seq: Sequence, cull_result: dict, internal_result: dict):
         )
 
 
-@pool_safe
+@log_worker_errors
 def aln_function(
     args: AlnArgs,
     sequences: list[Sequence],
@@ -1226,7 +1226,7 @@ def aln_function(
     return args.gene, final_output, duped_headers, log, violation_log, splice_log
 
 
-@pool_safe
+@log_worker_errors
 def _mine_aln(subset, genes, aligned_sequence_dict, dupes_in_genes):
     """Assign aligned sequences to a subset, kicking duplicates."""
     for gene in genes:
@@ -1396,7 +1396,7 @@ def _is_fasta_file(filename: str) -> bool:
     return any(lower.endswith(ext) for ext in FASTA_SUFFIXES)
 
 
-@pool_safe
+@log_worker_errors
 def generate_subset(
     file_paths: list[str],
     taxon_to_kick: set[str],

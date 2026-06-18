@@ -14,7 +14,7 @@ from sapphyre_tools import bio_revcomp
 from numpy import float32, float64, int32, int8, uint32, where
 from isal import igzip as isal_gzip
 
-from .common import get_overlap_amount, get_score_difference, pool_safe, run_tool, top_dir
+from .common import get_overlap_amount, get_score_difference, log_worker_errors, run_tool, top_dir
 from .core import get_temp_dir, logerr, logv
 from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 
@@ -165,7 +165,7 @@ def get_valid_variants(df, gfm, target_to_taxon, present_genes):
     return valid_variants
 
 
-@pool_safe
+@log_worker_errors
 def top_reference_realign(
     exclusive_refs,
     compress,
@@ -400,7 +400,7 @@ def multi_filter(this_args: MultiArgs) -> tuple[list, int, list]:
     return MultiReturn(len(this_args.hits) - passes, log, kicks)
 
 
-@pool_safe
+@log_worker_errors
 def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
     """Filters out overlapping hits who map to the same gene.
 

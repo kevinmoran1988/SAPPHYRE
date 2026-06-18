@@ -31,7 +31,7 @@ from sapphyre_tools import exonfinder_process_gene
 from ...utils.codon_map_nt import align_nt_from_records as codon_map_align_nt_in_memory
 from ...utils.parsers import write_fasta
 from ...utils.core import logerr
-from ...utils.common import pool_safe
+from ...utils.common import log_worker_errors
 from .core import (
     CassetteRel,
     FlankAnchor,
@@ -173,7 +173,7 @@ def _dict_to_recovery(d: dict) -> Recovery:
 # Per-gene worker entry point
 # ---------------------------------------------------------------------------
 
-@pool_safe
+@log_worker_errors
 def post_process_gene(job: GeneJob) -> GeneResult:
     gff_nodes = pool_gff_nodes
     tmpdir = pool_tmpdir

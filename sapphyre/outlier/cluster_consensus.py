@@ -13,7 +13,7 @@ from sapphyre_tools import find_index_pair
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.cluster_consensus_report import render_cluster_analysis_report
 from ..utils.core import log_step, logv
-from ..utils.common import pool_safe, run_root
+from ..utils.common import log_worker_errors, run_root
 
 
 class ClusterObj(Struct):
@@ -149,7 +149,7 @@ def _write_surviving_clusters_csv(source_csv, output_csv, surviving_by_gene):
                 fp_out.write(line if line.endswith("\n") else line + "\n")
 
 
-@pool_safe
+@log_worker_errors
 def do_gene(
     gene, aa_gene_input_path, nt_gene_input_path,
     aa_gene_output_path, nt_gene_output_path,
