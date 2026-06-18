@@ -17,6 +17,7 @@ from needletail import NeedletailError
 from tqdm import tqdm
 
 from .core import get_temp_dir, log_step, logv, reset_lap
+from .common import pool_safe
 from .parsers import parse_fasta
 
 SEQUENCE_TEMPLATE = ">{}\n{}\n"
@@ -531,6 +532,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     logv(f"Done! {job.formatted_taxa_out} took {time() - job_start:.2f}s overall.")
 
 
+@pool_safe
 def _prepare_taxa_job(job: PrepareTaxaJob) -> None:
     """Wrapper for multiprocessing dispatch."""
     map_taxa_runs(job)

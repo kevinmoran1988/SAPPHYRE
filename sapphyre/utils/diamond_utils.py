@@ -165,6 +165,7 @@ def get_valid_variants(df, gfm, target_to_taxon, present_genes):
     return valid_variants
 
 
+@pool_safe
 def top_reference_realign(
     exclusive_refs,
     compress,

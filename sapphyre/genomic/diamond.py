@@ -14,6 +14,7 @@ from pandas import DataFrame
 from ..utils.common import (
     get_orthoset,
     hits_db_path,
+    pool_safe,
     run_root,
     run_tool,
     sequences_db_path,
@@ -48,6 +49,7 @@ from ..utils.diamond_utils import (
 )
 
 
+@pool_safe
 def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]]:
     """Process a subset of lines from the Diamond tsv result.
 
@@ -265,6 +267,7 @@ def count_taxa(df, gfm, genome_score_filter, evalue_thresh, verbose=0):
     return most_common
 
 
+@pool_safe
 def convert_and_cull(this_args: ConvertArgs) -> ConvertReturn:
     """Converts a list of the larger Hit class to a smaller ReporterHit class and
     applies an evalue filter to the hits.

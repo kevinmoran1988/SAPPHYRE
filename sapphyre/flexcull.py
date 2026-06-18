@@ -16,7 +16,7 @@ from sapphyre_tools import (
     join_triplets_with_exclusions,
     join_with_exclusions,
 )
-from .utils.common import get_orthoset, run_root
+from .utils.common import get_orthoset, pool_safe, run_root
 from wrap_rocks import RocksDB
 
 from .utils.split_calc import build_ref_columns, conserved_ref_columns
@@ -637,6 +637,7 @@ class Flexcull:
         self.jobs_queue = None
         self.results_queue = None
 
+    @pool_safe
     def do_threaded(self, index):
         """Pull genes from the jobs queue and process them."""
         while True:

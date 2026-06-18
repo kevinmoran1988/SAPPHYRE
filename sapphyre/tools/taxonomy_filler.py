@@ -6,6 +6,7 @@ import requests
 from bs4 import BeautifulSoup
 from multiprocessing.pool import ThreadPool as Pool
 from ..utils.core import logerr, logv
+from ..utils.common import pool_safe
 from ..utils.web import fetch_url
 import os
 
@@ -101,6 +102,7 @@ def do_scrape(query, verbose):
     return this_out, worked
 
 
+@pool_safe
 def scrape(organisms, verbose):
     """Scrape taxonomy metadata for a chunk of organisms.
 

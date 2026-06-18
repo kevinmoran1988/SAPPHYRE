@@ -19,7 +19,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from ..utils.common import hits_db_path, require_db_value, run_root, to_percent
+from ..utils.common import hits_db_path, pool_safe, require_db_value, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.split_calc import build_ref_columns, conserved_ref_columns
 from ..utils.core import iter_queue, log_step, logerr, logv
@@ -336,6 +336,7 @@ class Blosum:
         self.jobs_queue = None
         self.results_queue = None
 
+    @pool_safe
     def process_threaded(self, _):
         """Pull genes from the jobs queue and process them."""
         while True:

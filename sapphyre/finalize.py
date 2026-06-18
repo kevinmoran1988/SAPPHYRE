@@ -997,6 +997,7 @@ def taxon_present(aa_content: list) -> dict:
     return taxonc_present, gene_taxon_to_taxa, taxa_present
 
 
+@pool_safe
 def scrape_taxa(taxas):
     """Fetch taxa-to-organism mappings from NCBI pages.
 

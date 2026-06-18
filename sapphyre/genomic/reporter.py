@@ -15,6 +15,7 @@ from msgspec import field, json
 from ..utils.common import (
     has_non_refrence_entry,
     hits_db_path,
+    pool_safe,
     run_root,
     sequences_db_path,
 )
@@ -2114,6 +2115,7 @@ class Reporter:
         self.jobs_queue = None
         self.results_queue = None
 
+    @pool_safe
     def prepare_hits_threads(self, index):
         """Queue worker to process per-gene hit batches.
 

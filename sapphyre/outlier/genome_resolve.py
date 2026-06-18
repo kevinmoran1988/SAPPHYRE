@@ -22,7 +22,7 @@ from ..utils.directional_cluster import (
     take_cluster_debug_log,
 )
 
-from ..utils.common import run_root, to_percent
+from ..utils.common import pool_safe, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import log_step, logerr, logv
 from ..utils.split_calc import build_ref_columns, calculate_split, conserved_ref_columns, is_cassette_pair
@@ -153,6 +153,7 @@ def _is_cassette_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
     )
 
 
+@pool_safe
 def log_resolved_consensus(
     gene, input_path, output_path, compress,
     resolve_region_overlap, resolve_consensus,

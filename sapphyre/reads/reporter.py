@@ -13,7 +13,7 @@ from ..utils.diamond_utils import ReporterHit
 from ..utils.core import iter_queue, log_step, logv, logerr, reset_lap
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
-from ..utils.common import decode_db, hits_db_path, require_db_value, run_root, sequences_db_path
+from ..utils.common import decode_db, hits_db_path, pool_safe, require_db_value, run_root, sequences_db_path
 
 # Extend hit with new functions
 class Hit(HmmHit):  # , frozen=True):
@@ -199,6 +199,7 @@ class Reporter:
         self.jobs_queue = None
         self.results_queue = None
 
+    @pool_safe
     def report_hits_threads(self, index):
         """Report hits threads.
 
