@@ -258,6 +258,8 @@ class Reporter:
             rocky.get_rock("rocks_orthoset_db"),
             self.verbose,
         )
+        if core_sequences is None:
+            raise ValueError(f"Missing or corrupt reference sequences for gene {gene!r}")
 
         this_aa_path = path.join(self.aa_out_path, gene + ".aa.fa")
         header_template = "{}|{}|{}|{}|{}"
@@ -410,6 +412,10 @@ def main(args: Namespace):
     log_step("Initialized databases.", "Grabbing reciprocal Hmmer hits.", lap=True, elapsed=True)
 
     top_refs = get_toprefs(rocky.get_rock("rocks_hits_db"), args.verbose)
+    if top_refs is None:
+        rocky.close_pointer("rocks_nt_db")
+        rocky.close_pointer("rocks_hits_db")
+        return False
 
     transcripts_mapped_to = get_hmmresults(
         rocky.get_rock("rocks_hits_db"),
@@ -422,6 +428,10 @@ def main(args: Namespace):
     log_step("Got hits.", "Grabbing reference data.", lap=True, elapsed=True)
 
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
+    if target_taxon is None:
+        rocky.close_pointer("rocks_nt_db")
+        rocky.close_pointer("rocks_hits_db")
+        return False
     gene_dupes = get_prepare_dupes(rocky.get_rock("rocks_hits_db"))
     if gene_dupes is None:
         rocky.close_pointer("rocks_nt_db")

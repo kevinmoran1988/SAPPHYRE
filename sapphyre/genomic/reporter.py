@@ -2306,6 +2306,10 @@ def main(args: Namespace):
     log_step("Initialized databases.", "Grabbing reciprocal Hmmer hits.", lap=True, elapsed=True)
 
     top_refs = get_toprefs(rocky.get_rock("rocks_hits_db"), args.verbose)
+    if top_refs is None:
+        rocky.close_pointer("rocks_nt_db")
+        rocky.close_pointer("rocks_hits_db")
+        return False
 
     transcripts_mapped_to = get_hmmresults(
         rocky.get_rock("rocks_hits_db"),
@@ -2320,6 +2324,10 @@ def main(args: Namespace):
     log_step("Got hits.", "Grabbing reference data.", lap=True, elapsed=True)
 
     target_taxon = get_gene_variants(rocky.get_rock("rocks_hits_db"), args.verbose)
+    if target_taxon is None:
+        rocky.close_pointer("rocks_nt_db")
+        rocky.close_pointer("rocks_hits_db")
+        return False
 
     parent_lens = _load_parent_lens(rocky.get_rock("rocks_nt_db"))
 
@@ -2614,6 +2622,9 @@ def main(args: Namespace):
             merged_target_taxon.update(target_taxon.get(raw_gene, []))
             raw_refs = top_refs.get(raw_gene, [])
             merged_top_refs.extend(raw_refs[:per_group_cap])
+
+        if core_sequences is None:
+            raise ValueError(f"Missing or corrupt reference sequences for gene {gene!r}")
 
         gff_merge_result = [
             (hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame)

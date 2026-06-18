@@ -272,7 +272,10 @@ def require_db_value(db, key, producer):
 
 
 def decode_db(raw, type_, key, producer):
-    """Decode a DB blob; log and return None when it is corrupt/unreadable."""
+    """Decode a DB blob; log and return None when it is missing or corrupt/unreadable."""
+    if raw is None:
+        logerr(f"Database key '{key}' is missing. Please make sure {producer} has run for this taxa.")
+        return None
     try:
         return json.decode(raw, type=type_)
     except (DecodeError, ValidationError, ValueError):

@@ -1,9 +1,8 @@
 from collections import namedtuple
 import re
 from sapphyre_tools import translate
-from msgspec import json
 from .core import logv
-from .common import trim_to_codon
+from .common import decode_db, trim_to_codon
 from wrap_rocks import RocksDB
 
 
@@ -99,7 +98,7 @@ def check_minimum_bp(hits, minimum_bp):
     return [hit for hit in hits if len(hit.seq) >= minimum_bp]
 
 
-def get_gene_variants(rocks_hits_db: RocksDB, verbose) -> dict[str, list[str]]:
+def get_gene_variants(rocks_hits_db: RocksDB, verbose) -> dict[str, list[str]] | None:
     """Fetches target variants from hits database.
 
     Args:
@@ -110,16 +109,15 @@ def get_gene_variants(rocks_hits_db: RocksDB, verbose) -> dict[str, list[str]]:
     -------
         dict[str, list[str]]: Computed result for get gene variants.
     """
-    variants_data = rocks_hits_db.get("getall:target_variants")
-    if variants_data is None:
-        raise ValueError(
-            "No target variants found in hits database. "
-            "Please make sure diamond completed successfully."
-        )
-    return json.decode(variants_data, type=dict[str, list[str]])
+    return decode_db(
+        rocks_hits_db.get("getall:target_variants"),
+        dict[str, list[str]],
+        "getall:target_variants",
+        "Diamond",
+    )
 
 
-def get_toprefs(rocks_hits_db: RocksDB, verbose) -> dict[str, list]:
+def get_toprefs(rocks_hits_db: RocksDB, verbose) -> dict[str, list] | None:
     """Fetches valid reference taxa from the per-orthoset hits database.
 
     Args:
@@ -130,18 +128,17 @@ def get_toprefs(rocks_hits_db: RocksDB, verbose) -> dict[str, list]:
     -------
         list[str]: Computed result for get toprefs.
     """
-    ref_data = rocks_hits_db.get("getall:valid_refs")
-    if ref_data is None:
-        raise ValueError(
-            "No valid references found in hits database. "
-            "Please make sure diamond completed successfully."
-        )
-    return json.decode(ref_data, type=dict[str, list])
+    return decode_db(
+        rocks_hits_db.get("getall:valid_refs"),
+        dict[str, list],
+        "getall:valid_refs",
+        "Diamond",
+    )
 
 
 def get_core_sequences(
     gene: str, orthoset_db: RocksDB, verbose
-) -> list[tuple[str, str, str]]:
+) -> list[tuple[str, str, str]] | None:
     """Gets core reference AA sequences for a gene from the orthoset database.
 
     Args:
@@ -153,13 +150,14 @@ def get_core_sequences(
     -------
         list[tuple[str, str, str]]: Computed result for get core sequences.
     """
-    core_data = orthoset_db.get(f"getcore:{gene}")
-    if core_data is None:
-        raise ValueError(
-            f"No reference sequences found for {gene}. "
-            "Please make sure the orthoset database is correct."
-        )
-    core_seqs = json.decode(core_data, type=dict[str, list[tuple[str, str, str]]])
+    core_seqs = decode_db(
+        orthoset_db.get(f"getcore:{gene}"),
+        dict[str, list[tuple[str, str, str]]],
+        f"getcore:{gene}",
+        "Makeref",
+    )
+    if core_seqs is None:
+        return None
     return core_seqs["aa"]
 
 
