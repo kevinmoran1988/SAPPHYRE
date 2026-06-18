@@ -17,6 +17,7 @@ from msgspec import json
 from sapphyre_tools import bio_revcomp
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 from ..utils.common import (
+    decode_db,
     get_node_to_seq,
     get_orthoset,
     hits_db_path,
@@ -194,7 +195,9 @@ class Hmmsearch:
     @log_worker_errors
     def search(self, gene, raw_hits):
         """Run bathsearch for one gene against ALL nodes (raw NT)."""
-        diamond_hits = json.decode(raw_hits, type=list[Hit])
+        diamond_hits = decode_db(raw_hits, list[Hit], f"gethits:{gene}", "Diamond")
+        if diamond_hits is None:
+            raise ValueError(f"Corrupt hit data for gene {gene!r}")
         logv(f"Processing: {gene}", level=2)
         this_tbl_output = path.join(self.hmm_output_folder, f"{gene}.bathtbl")
 
@@ -471,9 +474,10 @@ def main(args):
     raw_data = seq_db.get("getall:original_coords")
 
     if raw_data:
-        original_coords = json.decode(
-            raw_data, type=dict[str, tuple[str, int, int, int, int]]
-        )
+        original_coords = decode_db(
+            raw_data, dict[str, tuple[str, int, int, int, int]],
+            "getall:original_coords", "Prepare",
+        ) or {}
 
     seq_db.close()  # release the read-only handle
 

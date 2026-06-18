@@ -13,6 +13,7 @@ from shutil import rmtree
 
 from msgspec import field, json
 from ..utils.common import (
+    decode_db,
     has_non_refrence_entry,
     hits_db_path,
     log_worker_errors,
@@ -2149,9 +2150,11 @@ class Reporter:
 
         # Unpack the hits
         if self.gene_finding_mode in {"mapreads", "mapmulti"}:
-            this_hits = json.decode(list_of_hits, type=list[MapHit])
+            this_hits = decode_db(list_of_hits, list[MapHit], f"gethits:{gene}", "Diamond")
         else:
-            this_hits = json.decode(list_of_hits, type=list[Hit])
+            this_hits = decode_db(list_of_hits, list[Hit], f"gethmmhits:{gene}", "Hmmsearch")
+        if this_hits is None:
+            raise ValueError(f"Corrupt hit data for gene {gene!r}")
 
         for hit in this_hits:
             hit.seq = hit.seq.upper()
@@ -2570,13 +2573,20 @@ def main(args: Namespace):
     raw_tags = rocky.get_rock("rocks_nt_db").get("getall:input_tags")
 
     if raw_data:
-        original_coords = json.decode(
-            raw_data, type=dict[str, tuple[str, int, int, int, int]]
-        )
+        original_coords = decode_db(
+            raw_data, dict[str, tuple[str, int, int, int, int]],
+            "getall:original_coords", "Prepare",
+        ) or {}
     if raw_tags:
-        input_tags = json.decode(raw_tags, type=dict[str, tuple[bool, bool, bool]])
+        input_tags = decode_db(
+            raw_tags, dict[str, tuple[bool, bool, bool]],
+            "getall:input_tags", "Prepare",
+        ) or {}
     if raw_n_data:
-        n_data = json.decode(raw_n_data, type=dict[str, tuple[int, int]])
+        n_data = decode_db(
+            raw_n_data, dict[str, tuple[int, int]],
+            "getall:n_coords", "Prepare",
+        ) or {}
 
     aa_output = defaultdict(list)
     nt_output = defaultdict(list)

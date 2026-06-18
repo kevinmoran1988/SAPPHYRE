@@ -22,6 +22,7 @@ from wrap_rocks import RocksDB
 from msgspec import json
 from sapphyre_tools import bio_revcomp
 from ..utils.common import (
+    decode_db,
     hits_db_path,
     log_worker_errors,
     run_root,
@@ -234,7 +235,9 @@ class Hmmsearch:
         -------
             Any: (gene, output, hmm_log, diamond_kicks).
         """
-        diamond_hits = json.decode(raw_hits, type=list[Hit])
+        diamond_hits = decode_db(raw_hits, list[Hit], f"gethits:{gene}", "Diamond")
+        if diamond_hits is None:
+            raise ValueError(f"Corrupt hit data for gene {gene!r}")
         logv(f"Processing: {gene}", level=2)
         this_tbl_output = path.join(self.hmm_output_folder, f"{gene}.bathtbl")
 

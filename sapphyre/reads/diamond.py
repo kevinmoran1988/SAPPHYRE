@@ -17,9 +17,11 @@ from pandas import DataFrame
 from wrap_rocks import RocksDB
 
 from ..utils.common import (
+    decode_db,
     get_orthoset,
     hits_db_path,
     log_worker_errors,
+    require_db_bytes,
     run_root,
     run_tool,
     sequences_db_path,
@@ -302,9 +304,13 @@ def main(args: Namespace) -> bool:
         )
         return False
 
-    target_to_taxon: dict[str, list] = json.decode(
-        target_to_taxon_raw, type=dict[str, list[str | int]],
+    target_to_taxon: dict[str, list] = decode_db(
+        target_to_taxon_raw, dict[str, list[str | int]],
+        "getall:targetreference", "Makeref --diamond",
     )
+    if target_to_taxon is None:
+        orthoset_db.close()
+        return False
     orthoset_db.close()
 
     log_step("Got reference data.", "Grabbing NT sequences", lap=True, elapsed=True)
@@ -329,9 +335,14 @@ def main(args: Namespace) -> bool:
             "Did Prepare successfully finish?"
         )
     recipe = recipe.split(",")
-    dupe_counts = json.decode(
-        nt_db.get_bytes("getall:dupes"), type=dict[int, int],
-    )
+    dupes_raw = require_db_bytes(nt_db, "getall:dupes", "Prepare")
+    if dupes_raw is None:
+        nt_db.close()
+        return False
+    dupe_counts = decode_db(dupes_raw, dict[int, int], "getall:dupes", "Prepare")
+    if dupe_counts is None:
+        nt_db.close()
+        return False
 
     # ---- Locate or run Diamond ----
     out_path = path.join(diamond_path, sensitivity)

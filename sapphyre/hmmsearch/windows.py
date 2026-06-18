@@ -19,6 +19,7 @@ from sapphyre_tools import bio_revcomp
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 import wrap_rocks
 from ..utils.common import (
+    decode_db,
     get_node_to_seq,
     get_orthoset,
     hits_db_path,
@@ -289,7 +290,9 @@ class Hmmsearch:
         translated FASTA. Each candidate node contributes one record to the
         per-gene NT input file; bathsearch handles strand and frame internally.
         """
-        diamond_hits = json.decode(raw_hits, type=list[Hit])
+        diamond_hits = decode_db(raw_hits, list[Hit], f"gethits:{gene}", "Diamond")
+        if diamond_hits is None:
+            raise ValueError(f"Corrupt hit data for gene {gene!r}")
         logv(f"Processing: {gene}", level=2)
         this_tbl_output = path.join(self.hmm_output_folder, f"{gene}.bathtbl")
 
@@ -623,9 +626,10 @@ def main(args):
     original_coords = {}
     raw_data = nt_db.get("getall:original_coords")
     if raw_data:
-        original_coords = json.decode(
-            raw_data, type=dict[str, tuple[str, int, int, int, int]]
-        )
+        original_coords = decode_db(
+            raw_data, dict[str, tuple[str, int, int, int, int]],
+            "getall:original_coords", "Prepare",
+        ) or {}
     nt_db.close()
 
     # Build scaffold index: scaffold_id -> sorted list of (start_bp, node_id)

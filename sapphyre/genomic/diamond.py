@@ -12,6 +12,7 @@ from msgspec import json
 from pandas import DataFrame
 
 from ..utils.common import (
+    decode_db,
     get_orthoset,
     hits_db_path,
     log_worker_errors,
@@ -614,10 +615,15 @@ def main(args: Namespace) -> bool:
     if exclusive_refs_raw:
         exclusive_refs = set(exclusive_refs_raw.decode().split(","))
 
-    target_to_taxon = json.decode(
+    target_to_taxon = decode_db(
         target_to_taxon_raw,
-        type=dict[str, list[str | int]],
+        dict[str, list[str | int]],
+        "getall:targetreference",
+        "Makeref --diamond",
     )
+    if target_to_taxon is None:
+        orthoset_db.close()
+        return False
 
     orthoset_db.close()
 

@@ -241,9 +241,11 @@ class Reporter:
 
         # Unpack the hits
         if self.gene_finding_mode in {"mapreads", "mapmulti"}:
-            this_hits = json.decode(list_of_hits, type=list[MapHit])
+            this_hits = decode_db(list_of_hits, list[MapHit], f"gethits:{gene}", "Diamond")
         else:
-            this_hits = json.decode(list_of_hits, type=list[Hit])
+            this_hits = decode_db(list_of_hits, list[Hit], f"gethmmhits:{gene}", "Hmmsearch")
+        if this_hits is None:
+            raise ValueError(f"Corrupt hit data for gene {gene!r}")
 
         for hit in this_hits:
             hit.seq = hit.seq.upper()
@@ -509,9 +511,10 @@ def main(args: Namespace):
         raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
 
         if raw_data:
-            original_coords = json.decode(
-                raw_data, type=dict[str, tuple[str, int, int, int, int]]
-            )
+            original_coords = decode_db(
+                raw_data, dict[str, tuple[str, int, int, int, int]],
+                "getall:original_coords", "Prepare",
+            ) or {}
 
     for gene, amount, scores, nodes in recovered:
         out_data = defaultdict(list)
