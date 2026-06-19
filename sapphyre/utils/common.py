@@ -41,6 +41,25 @@ def _extract_gff_name(attrs):
     return attrs[name_start:name_end] if name_end != -1 else attrs[name_start:].strip()
 
 
+def _write_filtered_gff(source_gff, output_dir, surviving_nodes):
+    """Write a filtered copy of ``source_gff`` keeping only the surviving nodes.
+
+    Accepts ``str`` or ``Path`` for both ``source_gff`` and ``output_dir``.
+    """
+    gff_out = os.path.join(str(output_dir), os.path.basename(str(source_gff)))
+    with open(source_gff) as fp_in, open(gff_out, "w") as fp_out:
+        for line in fp_in:
+            if line.startswith("#"):
+                fp_out.write(line)
+                continue
+            fields = line.split("\t")
+            if len(fields) < 9:
+                continue
+            name = _extract_gff_name(fields[8])
+            if name and name in surviving_nodes:
+                fp_out.write(line)
+
+
 def _ungapped_len(seq: str, start: int, end: int) -> int:
     """Count non-gap characters in seq[start:end]."""
     return sum(1 for c in seq[start:end] if c != "-")

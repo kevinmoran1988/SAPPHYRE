@@ -15,7 +15,7 @@ from sapphyre_tools import find_index_pair, get_overlap
 from .utils.common import is_genome_by_flag, log_worker_errors, run_root
 
 from .utils.core import iter_queue, log_step, logerr, logv
-from .utils.parsers import parse_fasta, write_fasta
+from .utils.parsers import make_nt_name, parse_fasta, write_fasta
 
 IUPAC_COMBINATIONS = {
     "A": "A", "C": "C", "G": "G", "T": "T",
@@ -64,9 +64,6 @@ def build_weighted_columns(nodes, start=0, end=None):
     return counts_by_col, totals
 
 
-def make_nt(aa_gene):
-    """Convert an AA gene filename to its NT counterpart."""
-    return aa_gene.replace(".aa.", ".nt.")
 
 
 def expand_region(original, expansion):
@@ -729,7 +726,7 @@ def do_folder(input_folder, args):
         results_queue = manager.Queue()
         for aa_gene in listdir(aa_gene_input):
             gene_name = aa_gene.split(".")[0]
-            jobs_queue.put((aa_gene, make_nt(aa_gene), gff_consecutive_genes.get(gene_name, {})))
+            jobs_queue.put((aa_gene, make_nt_name(aa_gene), gff_consecutive_genes.get(gene_name, {})))
         for _ in range(args.processes):
             jobs_queue.put(None)
         consensus_merge.jobs_queue = jobs_queue
@@ -741,7 +738,7 @@ def do_folder(input_folder, args):
         for aa_gene in listdir(aa_gene_input):
             gene_name = aa_gene.split(".")[0]
             logs.append(consensus_merge.do_gene(
-                aa_gene, make_nt(aa_gene), gff_consecutive_genes.get(gene_name, {}),
+                aa_gene, make_nt_name(aa_gene), gff_consecutive_genes.get(gene_name, {}),
             ))
 
     taxa = path.basename(input_folder)

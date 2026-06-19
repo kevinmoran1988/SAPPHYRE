@@ -13,7 +13,7 @@ from sapphyre_tools import find_index_pair
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.cluster_consensus_report import render_cluster_analysis_report
 from ..utils.core import log_step, logv
-from ..utils.common import _extract_gff_name, log_worker_errors, run_root
+from ..utils.common import _write_filtered_gff, log_worker_errors, run_root
 
 
 class ClusterObj(Struct):
@@ -370,22 +370,6 @@ def _find_source_gff(folder):
             return base[0]
 
     return None
-
-
-def _write_filtered_gff(source_gff, output_dir, surviving_nodes):
-    """Write a filtered copy of source_gff keeping only surviving nodes."""
-    gff_out = path.join(output_dir, path.basename(source_gff))
-    with open(source_gff) as fp_in, open(gff_out, "w") as fp_out:
-        for line in fp_in:
-            if line.startswith("#"):
-                fp_out.write(line)
-                continue
-            fields = line.split("\t")
-            if len(fields) < 9:
-                continue
-            name = _extract_gff_name(fields[8])
-            if name and name in surviving_nodes:
-                fp_out.write(line)
 
 
 def do_folder(args, folder, from_folder):

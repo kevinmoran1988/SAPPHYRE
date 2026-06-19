@@ -3,6 +3,11 @@ from isal import igzip as isal_gzip
 from needletail import parse_fastx_file
 
 
+def make_nt_name(x):
+    """Convert an AA gene filename/path to its NT counterpart (``.aa.`` -> ``.nt.``)."""
+    return str(x).replace(".aa.", ".nt.")
+
+
 def parse_fasta(
     path: str,
     has_interleave=False,

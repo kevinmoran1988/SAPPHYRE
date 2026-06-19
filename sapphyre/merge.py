@@ -18,7 +18,7 @@ from numpy import int32
 from sapphyre_tools import find_index_pair, get_overlap
 from wrap_rocks import RocksDB
 
-from .utils.parsers import parse_fasta, write_fasta
+from .utils.parsers import make_nt_name, parse_fasta, write_fasta
 from .utils.core import log_step, logv, get_temp_dir, logerr
 from .utils.common import hits_db_path, log_worker_errors, require_db_value, run_root
 
@@ -89,19 +89,6 @@ DNA_CODONS = {
     "TGA": "*",
     "---": "---",
 }
-
-
-def make_nt_name(x):
-    """Build NT name.
-
-    Args:
-    ----
-        x (Any): Index/value used in make_nt_name.
-    Returns:
-    -------
-        Any: Computed result for make nt name.
-    """
-    return str(x).replace(".aa.", ".nt.")
 
 
 def _is_coord_span(token: str) -> bool:

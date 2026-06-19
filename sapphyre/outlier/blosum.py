@@ -19,7 +19,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from ..utils.common import _extract_gff_name, hits_db_path, log_worker_errors, require_db_value, run_root, to_percent
+from ..utils.common import _write_filtered_gff, hits_db_path, log_worker_errors, require_db_value, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.split_calc import build_ref_columns, conserved_ref_columns
 from ..utils.core import iter_queue, log_step, logerr, logv
@@ -695,22 +695,6 @@ def _find_source_gff(coords_dir):
         if "column_cull" in gff.name:
             return gff
     return gff_candidates[0] if gff_candidates else None
-
-
-def _write_filtered_gff(source_gff, output_path, surviving_nodes):
-    """Write a filtered copy of source_gff keeping only surviving nodes."""
-    gff_out = Path(output_path, source_gff.name)
-    with open(source_gff) as fp_in, open(gff_out, "w") as fp_out:
-        for line in fp_in:
-            if line.startswith("#"):
-                fp_out.write(line)
-                continue
-            fields = line.split("\t")
-            if len(fields) < 9:
-                continue
-            name = _extract_gff_name(fields[8])
-            if name and name in surviving_nodes:
-                fp_out.write(line)
 
 
 def do_folder(folder, args, is_genome, gene_source):

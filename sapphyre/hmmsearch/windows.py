@@ -15,7 +15,6 @@ from tempfile import NamedTemporaryFile
 from os import devnull, makedirs, path, remove
 from multiprocessing.pool import ThreadPool
 from msgspec import json
-from sapphyre_tools import bio_revcomp
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 import wrap_rocks
 from ..utils.common import (
@@ -97,34 +96,10 @@ def add_new_result(
     in_cluster_full = target_node in cluster_full
 
     for ali_from, ali_to, score, hmm_start, hmm_end, evalue in results:
-        if ali_from > ali_to:
-            strand_sign = -1
-            fwd_lo = ali_to - 1
-            fwd_hi = ali_from
-            if fwd_lo < 0 or fwd_hi > chomp_len or fwd_lo >= fwd_hi:
-                continue
-            sequence = bio_revcomp(raw[fwd_lo:fwd_hi])
-            # Reporter's reverse chomp math (chomp_len - q + offset) bakes in
-            # a shift that the OLD hmmsearch pipeline compensated for; without
-            # it, BATH GFFs land 4 nt low on both endpoints. Subtract 2 from
-            # the raw revcomp coords to push reporter's chomp_X up by 2 each.
-            qstart = chomp_len - ali_from - 2
-            qend = chomp_len - ali_to - 1
-        else:
-            strand_sign = 1
-            fwd_lo = ali_from - 1
-            fwd_hi = ali_to
-            if fwd_lo < 0 or fwd_hi > chomp_len or fwd_lo >= fwd_hi:
-                continue
-            sequence = raw[fwd_lo:fwd_hi]
-            # OLD hmmsearch baked a +frame offset into qstart for forward
-            # hits; reporter relies on that to land on the right NT. BATH
-            # gives 0-based clean coords, so add 1 on both endpoints.
-            qstart = ali_from
-            qend = ali_to + 1
-
-        if not sequence:
+        decoded = decode_bath_alignment(ali_from, ali_to, raw, chomp_len)
+        if decoded is None:
             continue
+        strand_sign, sequence, qstart, qend = decoded
 
         key = (target_node, strand_sign)
 
@@ -164,12 +139,7 @@ def add_new_result(
                 log_this = False
 
         if map_full_sequence:
-            full_seq = raw if strand_sign > 0 else bio_revcomp(raw)
-            if len(full_seq) % 3 != 0:
-                full_seq += "N" * (3 - len(full_seq) % 3)
-            sequence = full_seq
-            qstart = 0
-            qend = len(full_seq)
+            sequence, qstart, qend = full_sequence_override(raw, strand_sign)
 
         passed_ids.add(attributed_node)
         parents_done.add(key)
@@ -697,30 +667,7 @@ def main(args):
     all_rescued_uids = set()
     logv("Assigning genomic coords to hits")
 
-    for gene, hits, klogs, dkicks, rescued_uids in all_hits:
-        if not gene:
-            continue
-
-        all_rescued_uids.update(rescued_uids)
-
-        for hit in hits:
-            parent, chomp_start, chomp_end, _, chomp_len = original_coords.get(
-                str(hit.node), (None, None, None, None, None)
-            )
-            hit.parent = parent
-            hit.raw_node = hit.node
-            if hit.frame < 0:
-                hit.strand = "-"
-                hit.chomp_start = (chomp_len - hit.qend) + chomp_start
-                hit.chomp_end = (chomp_len - hit.qstart) + chomp_start - 1
-            else:
-                hit.strand = "+"
-                hit.chomp_start = hit.qstart + chomp_start
-                hit.chomp_end = hit.qend + chomp_start - 1
-            gene_based_results[gene].append(hit)
-
-        klog.extend(klogs)
-        kick_log.extend(dkicks)
+    assign_genomic_coords(all_hits, original_coords, gene_based_results, klog, kick_log, all_rescued_uids)
 
     total_hmm_hits = sum(len(hits) for hits in gene_based_results.values())
     logv(f"Wrote {total_hmm_hits} hmmsearch hits across {len(diamond_genes)} genes")
@@ -735,26 +682,7 @@ def main(args):
     hits_db.flush()
 
     if args.debug:
-        log_dir = path.join(orthoset_root, "logs")
-        makedirs(log_dir, exist_ok=True)
-        if len(klog) > 1:
-            with open(path.join(log_dir, "hmmsearch.log"), "w") as f:
-                f.write("\n".join(klog))
-        if len(kick_log) > 1:
-            with open(path.join(log_dir, "hmmsearch_kick.log"), "w") as f:
-                f.write("\n".join(kick_log))
-
-        csv_lines = ["Gene,Node,Frame,Score,Evalue,Qstart,Qend,HmmStart,HmmEnd,Scaffold,GenomicStart,GenomicEnd,Strand,Source"]
-        for gene, hits in gene_based_results.items():
-            for hit in hits:
-                source = "rescued" if hit.uid in all_rescued_uids else "hmm"
-                csv_lines.append(
-                    f"{hit.gene},{hit.node},{hit.frame},{hit.score},{hit.evalue},"
-                    f"{hit.qstart},{hit.qend},{hit.hmm_start},{hit.hmm_end},"
-                    f"{hit.parent},{hit.chomp_start},{hit.chomp_end},{hit.strand},{source}"
-                )
-        with open(path.join(log_dir, "hmmsearch_hits.csv"), "w") as f:
-            f.write("\n".join(csv_lines))
+        write_hmm_debug_logs(orthoset_root, gene_based_results, klog, kick_log, all_rescued_uids)
 
     hits_db.close()
     log_step(f"Done with {input_folder}.", lap=True)

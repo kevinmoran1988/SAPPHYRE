@@ -125,12 +125,7 @@ def add_new_result(
             out_query = str(target_node)
 
         if map_full_sequence:
-            full_seq = raw if strand_sign > 0 else bio_revcomp(raw)
-            if len(full_seq) % 3 != 0:
-                full_seq += "N" * (3 - len(full_seq) % 3)
-            sequence = full_seq
-            qstart = 0
-            qend = len(full_seq)
+            sequence, qstart, qend = full_sequence_override(raw, strand_sign)
         else:
             qstart = fwd_lo
             qend = fwd_hi
