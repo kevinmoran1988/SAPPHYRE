@@ -35,7 +35,7 @@ from sapphyre_tools import (
 )
 
 from .utils.core import get_temp_dir, log_step, logerr, logv
-from .utils.common import log_worker_errors, run_tool
+from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_tool
 from .utils.parsers import parse_fasta, write_fasta
 
 # ---------------------------------------------------------------------------
@@ -57,9 +57,7 @@ MIN_AA = 15
 DEFAULT_ALLOWED_ADJACENCY = 3
 DEFAULT_MAXIMUM_OVERLAP = 0.5
 
-# Isoform handling defaults
-ISOFORM_IDENTITY_THRESHOLD = 0.95
-ISOFORM_CONTAINMENT_FRACTION = 0.80
+# Isoform handling defaults (ISOFORM_* live in utils/common, shared with finalize)
 MULTICOPY_OVERLAP_THRESHOLD = 0.80  # min reciprocal overlap to consider copies "same region"
 
 SQLITE_EXTENSIONS = {"sql", "sqlite", "sqlite3", "db", "db3", "s3db", "sl3"}
@@ -617,29 +615,6 @@ def severe_violation(
 # ---------------------------------------------------------------------------
 # Splice / overlap merging (isoform-aware)
 # ---------------------------------------------------------------------------
-
-
-def _ungapped_len(seq: str, start: int, end: int) -> int:
-    """Count non-gap characters in seq[start:end]."""
-    return sum(1 for c in seq[start:end] if c != "-")
-
-
-def _overlap_identity(seq_a: str, seq_b: str, start: int, end: int) -> float:
-    """Fraction of identical non-gap residues in the overlap window.
-
-    Positions where both sequences have a residue (not '-') are compared.
-    Returns 1.0 if there are no comparable positions.
-    """
-    match = 0
-    total = 0
-    for i in range(start, end):
-        a, b = seq_a[i], seq_b[i]
-        if a == "-" or b == "-":
-            continue
-        total += 1
-        if a == b:
-            match += 1
-    return match / total if total else 1.0
 
 
 def _is_contained(

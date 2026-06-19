@@ -13,7 +13,7 @@ from sapphyre_tools import find_index_pair
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.cluster_consensus_report import render_cluster_analysis_report
 from ..utils.core import log_step, logv
-from ..utils.common import log_worker_errors, run_root
+from ..utils.common import _extract_gff_name, log_worker_errors, run_root
 
 
 class ClusterObj(Struct):
@@ -370,16 +370,6 @@ def _find_source_gff(folder):
             return base[0]
 
     return None
-
-
-def _extract_gff_name(attrs):
-    """Extract the Name value from a GFF attributes string."""
-    name_start = attrs.find("Name=")
-    if name_start == -1:
-        return None
-    name_start += 5
-    name_end = attrs.find(";", name_start)
-    return attrs[name_start:name_end] if name_end != -1 else attrs[name_start:].strip()
 
 
 def _write_filtered_gff(source_gff, output_dir, surviving_nodes):

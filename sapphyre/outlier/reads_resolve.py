@@ -9,7 +9,6 @@ from msgspec import Struct
 from sapphyre_tools import (
     convert_consensus,
     dumb_consensus,
-    dumb_consensus_dupe,
     find_index_pair,
     get_overlap,
     is_same_kmer,
@@ -17,7 +16,7 @@ from sapphyre_tools import (
 )
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import log_step, logv
-from ..utils.common import get_score_difference, log_worker_errors, run_root
+from ..utils.common import get_score_difference, log_worker_errors, make_duped_consensus, run_root
 
 
 class NODE(Struct):
@@ -117,25 +116,6 @@ class NODE(Struct):
             Any: Computed result for get children.
         """
         return [self.header.split("|")[3]] + [i.split("|")[3] for i in self.children]
-
-
-def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
-    """Build duped consensus.
-
-    Args:
-    ----
-        raw_sequences (list): list value for raw sequences.
-        threshold (float): Threshold used for threshold.
-    Returns:
-    -------
-        str: Computed result for make duped consensus.
-    """
-    bundled_seqs = [
-        (seq, int(header.split("|")[5]))
-        for header, seq in raw_sequences
-        if header[-1] != "."
-    ]
-    return dumb_consensus_dupe(bundled_seqs, threshold, 0)
 
 
 def extend_contigs_with_flanks(contigs, flanking_reads, log_output=None, debug=0):

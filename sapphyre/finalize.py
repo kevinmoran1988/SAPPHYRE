@@ -17,7 +17,7 @@ from openpyxl.styles import PatternFill
 import requests
 from bs4 import BeautifulSoup
 
-from .utils.common import log_worker_errors, run_root, to_percent
+from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_root, to_percent
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import log_step, logerr, logv
 from .utils.web import fetch_url
@@ -225,27 +225,6 @@ def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, renamed_to_orig
 
 
 # --- Isoform picker --------------------------------------------------------
-
-ISOFORM_IDENTITY_THRESHOLD = 0.95
-ISOFORM_CONTAINMENT_FRACTION = 0.80
-
-
-def _ungapped_len(seq, start, end):
-    return sum(1 for c in seq[start:end] if c != "-")
-
-
-def _overlap_identity(seq_a, seq_b, start, end):
-    match = 0
-    total = 0
-    for i in range(start, end):
-        a, b = seq_a[i], seq_b[i]
-        if a == "-" or b == "-":
-            continue
-        total += 1
-        if a == b:
-            match += 1
-    return match / total if total else 1.0
-
 
 def _contained_fraction(short_start, short_end, long_start, long_end):
     if short_end <= short_start:

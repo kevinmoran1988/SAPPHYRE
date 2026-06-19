@@ -3,33 +3,13 @@ from os import listdir, makedirs, path
 from pathlib import Path
 from sapphyre_tools import (
     convert_consensus,
-    dumb_consensus_dupe,
     find_index_pair,
     get_overlap,
     is_same_kmer,
 )
 from ..utils.core import log_step, logv
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.common import log_worker_errors, run_root
-
-
-def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
-    """Build duped consensus.
-
-    Args:
-    ----
-        raw_sequences (list): list value for raw sequences.
-        threshold (float): Threshold used for threshold.
-    Returns:
-    -------
-        str: Computed result for make duped consensus.
-    """
-    bundled_seqs = [
-        (seq, int(header.split("|")[5]))
-        for header, seq in raw_sequences
-        if header[-1] != "."
-    ]
-    return dumb_consensus_dupe(bundled_seqs, threshold, 0)
+from ..utils.common import log_worker_errors, make_duped_consensus, run_root
 
 
 def find_non_depth_regions(sequence, buffer=10):

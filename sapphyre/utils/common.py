@@ -4,13 +4,64 @@ from functools import wraps
 from msgspec import json, DecodeError, ValidationError
 
 from .core import logerr
-from sapphyre_tools import get_overlap
+from sapphyre_tools import dumb_consensus_dupe, get_overlap
 
 
 SEQUENCES_FOLDER_NAME = "sequences"
 SEQUENCES_DB_SUBPATH = os.path.join(SEQUENCES_FOLDER_NAME, "nt")
 GENOMIC_FLAG_SUBPATH = os.path.join(SEQUENCES_FOLDER_NAME, "genomic.json")
 HITS_DB_SUBPATH = os.path.join("rocksdb", "hits")
+
+# Isoform handling defaults (shared by the makeref + finalize isoform pickers)
+ISOFORM_IDENTITY_THRESHOLD = 0.95
+ISOFORM_CONTAINMENT_FRACTION = 0.80
+
+
+def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
+    """Build a consensus from duped candidate sequences.
+
+    Bundles each non-reference sequence with its dupe count (header field 5)
+    and feeds them to ``dumb_consensus_dupe``.
+    """
+    bundled_seqs = [
+        (seq, int(header.split("|")[5]))
+        for header, seq in raw_sequences
+        if header[-1] != "."
+    ]
+    return dumb_consensus_dupe(bundled_seqs, threshold, 0)
+
+
+def _extract_gff_name(attrs):
+    """Extract the Name value from a GFF attributes string."""
+    name_start = attrs.find("Name=")
+    if name_start == -1:
+        return None
+    name_start += 5
+    name_end = attrs.find(";", name_start)
+    return attrs[name_start:name_end] if name_end != -1 else attrs[name_start:].strip()
+
+
+def _ungapped_len(seq: str, start: int, end: int) -> int:
+    """Count non-gap characters in seq[start:end]."""
+    return sum(1 for c in seq[start:end] if c != "-")
+
+
+def _overlap_identity(seq_a: str, seq_b: str, start: int, end: int) -> float:
+    """Fraction of identical non-gap residues in the overlap window.
+
+    Positions where both sequences have a residue (not '-') are compared.
+    Returns 1.0 if there are no comparable positions.
+    """
+    match = 0
+    total = 0
+    for i in range(start, end):
+        a, b = seq_a[i], seq_b[i]
+        if a == "-" or b == "-":
+            continue
+        total += 1
+        if a == b:
+            match += 1
+    return match / total if total else 1.0
 
 
 def sequences_db_path(taxa_dir):

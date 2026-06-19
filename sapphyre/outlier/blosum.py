@@ -19,7 +19,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
-from ..utils.common import hits_db_path, log_worker_errors, require_db_value, run_root, to_percent
+from ..utils.common import _extract_gff_name, hits_db_path, log_worker_errors, require_db_value, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.split_calc import build_ref_columns, conserved_ref_columns
 from ..utils.core import iter_queue, log_step, logerr, logv
@@ -695,16 +695,6 @@ def _find_source_gff(coords_dir):
         if "column_cull" in gff.name:
             return gff
     return gff_candidates[0] if gff_candidates else None
-
-
-def _extract_gff_name(attrs):
-    """Extract the Name value from a GFF attributes string."""
-    name_start = attrs.find("Name=")
-    if name_start == -1:
-        return None
-    name_start += 5
-    name_end = attrs.find(";", name_start)
-    return attrs[name_start:name_end] if name_end != -1 else attrs[name_start:].strip()
 
 
 def _write_filtered_gff(source_gff, output_path, surviving_nodes):
