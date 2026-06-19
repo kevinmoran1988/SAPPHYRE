@@ -21,7 +21,7 @@ from wrap_rocks import RocksDB
 
 from .utils.split_calc import build_ref_columns, conserved_ref_columns
 from .utils.core import iter_queue, log_step, logerr, logv
-from .utils.parsers import parse_fasta, write_fasta
+from .utils.parsers import parse_fasta_file, write_fasta
 
 FASTA_EXTENSIONS = {"fa", "gz", "fq", "fastq", "fasta"}
 
@@ -93,29 +93,6 @@ def folder_check(output_target_path):
         p = path.join(output_target_path, sub)
         rmtree(p, ignore_errors=True)
         makedirs(p, exist_ok=True)
-
-
-def parse_fasta_file(fasta_path):
-    """Split a fasta file into (references, candidates) tuples."""
-    references = []
-    candidates = []
-    end_of_references = False
-
-    try:
-        for header, sequence in parse_fasta(fasta_path):
-            if end_of_references:
-                candidates.append((header, sequence))
-                continue
-            if header[-1] == ".":
-                references.append((header, sequence))
-                continue
-            candidates.append((header, sequence))
-            end_of_references = True
-    except (ValueError, OSError) as e:
-        logerr(f"Error parsing FASTA {fasta_path}")
-        return [], []
-
-    return references, candidates
 
 
 def trim_around(

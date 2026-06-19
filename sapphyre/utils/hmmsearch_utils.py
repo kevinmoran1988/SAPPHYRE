@@ -1,7 +1,11 @@
+import subprocess
+from tempfile import NamedTemporaryFile
+
 from .core import logv
+from .common import run_tool
 from isal import igzip
 from collections import defaultdict
-from os import makedirs, path, remove
+from os import devnull, makedirs, path, remove
 from wrap_rocks import RocksDB
 from msgspec import Struct
 from sapphyre_tools import bio_revcomp
@@ -133,6 +137,53 @@ def write_hmm_debug_logs(orthoset_root, gene_based_results, klog, kick_log, all_
             )
     with open(path.join(log_dir, "hmmsearch_hits.csv"), "w") as f:
         f.write("\n".join(csv_lines))
+
+
+def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output_folder, temp_dir):
+    """Build a per-gene HMM and run BATH bathsearch against ``nt_input_path``.
+
+    Writes hits to ``tbl_output``. bathbuild v2.0.0-rc1 misreads a single-MSA
+    aligned FASTA as multi-MSA, so we build with HMMER3 ``hmmbuild`` then
+    ``bathconvert`` to BATH's ``.bhmm`` (codon table applied at convert). Cleans
+    up its temp ``.bhmm``/``.hmm`` files.
+    """
+    with NamedTemporaryFile(dir=temp_dir, suffix=".bhmm", delete=False) as bhmm_temp_file:
+        bhmm_path = bhmm_temp_file.name
+    with NamedTemporaryFile(dir=temp_dir, suffix=".hmm", delete=False) as hmm_temp_file:
+        hmm_path = hmm_temp_file.name
+    try:
+        hbuild = ["hmmbuild", "--amino", "-n", gene, hmm_path, aln_file]
+        run_tool(hbuild, "hmmbuild", context=f"for {gene}",
+                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+        bconvert = ["bathconvert"]
+        if table and table != 1:
+            bconvert += ["--ct", str(table)]
+        bconvert += [bhmm_path, hmm_path]
+        run_tool(bconvert, "bathconvert", context=f"for {gene}",
+                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+        main_out = devnull
+        if debug > 2:
+            main_out = path.join(hmm_output_folder, f"{gene}.bathout")
+        bsearch = [
+            "bathsearch",
+            "--cpu",
+            "1",
+            "--tblout",
+            tbl_output,
+            "-o",
+            main_out,
+            bhmm_path,
+            nt_input_path,
+        ]
+        run_tool(bsearch, "bathsearch", context=f"for {gene}",
+                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    finally:
+        if path.exists(bhmm_path):
+            remove(bhmm_path)
+        if path.exists(hmm_path):
+            remove(hmm_path)
 
 
 def get_bath_results(tbl_output):

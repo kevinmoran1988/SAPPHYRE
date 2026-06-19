@@ -382,17 +382,8 @@ def main(args: Namespace):
     map_modes = {"map", "mapmulti"}
 
     # Grab gene list file if present
-    if args.whitelist:
-        with open(args.whitelist) as fp:
-            list_of_wanted_genes = set(fp.read().split("\n"))
-    else:
-        list_of_wanted_genes = set()
-
-    if args.blacklist:
-        with open(args.blacklist) as fp:
-            blacklist = set(fp.read().split("\n"))
-    else:
-        blacklist = set()
+    list_of_wanted_genes = read_gene_set(args.whitelist)
+    blacklist = read_gene_set(args.blacklist)
 
     aa_out = "aa"
     nt_out = "nt"

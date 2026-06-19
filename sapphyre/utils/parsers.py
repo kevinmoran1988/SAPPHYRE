@@ -2,10 +2,38 @@ from collections.abc import Generator
 from isal import igzip as isal_gzip
 from needletail import parse_fastx_file
 
+from .core import logerr
+
 
 def make_nt_name(x):
     """Convert an AA gene filename/path to its NT counterpart (``.aa.`` -> ``.nt.``)."""
     return str(x).replace(".aa.", ".nt.")
+
+
+def parse_fasta_file(fasta_path):
+    """Split a fasta file into ``(references, candidates)`` lists.
+
+    Leading headers ending in ``.`` are references; everything from the first
+    non-reference header on is a candidate. Re-raises on a parse error after
+    logging which file failed.
+    """
+    references = []
+    candidates = []
+    end_of_references = False
+    try:
+        for header, sequence in parse_fasta(fasta_path):
+            if end_of_references:
+                candidates.append((header, sequence))
+                continue
+            if header[-1] == ".":
+                references.append((header, sequence))
+                continue
+            candidates.append((header, sequence))
+            end_of_references = True
+    except (ValueError, OSError):
+        logerr(f"Error parsing FASTA {fasta_path}")
+        raise
+    return references, candidates
 
 
 def parse_fasta(

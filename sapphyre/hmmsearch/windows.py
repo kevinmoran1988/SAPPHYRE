@@ -8,11 +8,10 @@ the prior hmmbuild + hmmsearch pipeline.
 from bisect import bisect_left, bisect_right
 from time import time
 import math
-import subprocess
 from collections import defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
-from os import devnull, makedirs, path, remove
+from os import makedirs, path, remove
 from multiprocessing.pool import ThreadPool
 from msgspec import json
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
@@ -24,7 +23,6 @@ from ..utils.common import (
     hits_db_path,
     log_worker_errors,
     run_root,
-    run_tool,
     sequences_db_path,
     top_dir,
 )
@@ -391,51 +389,8 @@ class Hmmsearch:
                 if not wrote_any:
                     return gene, [], [], [], set()
 
-                with NamedTemporaryFile(
-                    dir=self.temp_dir, suffix=".bhmm", delete=False
-                ) as bhmm_temp_file:
-                    bhmm_path = bhmm_temp_file.name
-                with NamedTemporaryFile(
-                    dir=self.temp_dir, suffix=".hmm", delete=False
-                ) as hmm_temp_file:
-                    hmm_path = hmm_temp_file.name
-                try:
-                    # bathbuild v2.0.0-rc1 has a parser regression on
-                    # aligned-FASTA input (misreads single MSA as multi-MSA).
-                    # Workaround: build with HMMER3's hmmbuild then bathconvert
-                    # to BATH's .bhmm format. Codon table is applied at convert.
-                    hbuild = ["hmmbuild", "--amino", "-n", gene, hmm_path, aln_file]
-                    run_tool(hbuild, "hmmbuild", context=f"for {gene}",
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-
-                    bconvert = ["bathconvert"]
-                    if self.table and self.table != 1:
-                        bconvert += ["--ct", str(self.table)]
-                    bconvert += [bhmm_path, hmm_path]
-                    run_tool(bconvert, "bathconvert", context=f"for {gene}",
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-
-                    main_out = devnull
-                    if self.debug > 2:
-                        main_out = path.join(self.hmm_output_folder, f"{gene}.bathout")
-                    bsearch = [
-                        "bathsearch",
-                        "--cpu",
-                        "1",
-                        "--tblout",
-                        this_tbl_output,
-                        "-o",
-                        main_out,
-                        bhmm_path,
-                        nt_in_path,
-                    ]
-                    run_tool(bsearch, "bathsearch", context=f"for {gene}",
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-                finally:
-                    if path.exists(bhmm_path):
-                        remove(bhmm_path)
-                    if path.exists(hmm_path):
-                        remove(hmm_path)
+                run_bath(gene, aln_file, nt_in_path, this_tbl_output, self.table,
+                         self.debug, self.hmm_output_folder, self.temp_dir)
             finally:
                 if not keep_input and path.exists(nt_in_path):
                     remove(nt_in_path)

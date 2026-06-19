@@ -7,10 +7,9 @@ BATH replaces the prior hmmbuild + hmmsearch pipeline.
 from bisect import bisect_left
 from time import time
 import math
-import subprocess
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
-from os import devnull, makedirs, path, remove, system
+from os import makedirs, path, remove
 from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
 from msgspec import json
@@ -22,7 +21,6 @@ from ..utils.common import (
     hits_db_path,
     log_worker_errors,
     run_root,
-    run_tool,
     sequences_db_path,
     top_dir,
 )
@@ -132,7 +130,7 @@ class Hmmsearch:
         cluster_max_distance,
         force,
         nt_fasta_path=None,
-        codon_table=1,
+        table=1,
     ):
         self.source_seqs = source_seqs
         self.map_full_sequence = map_full_sequence
@@ -147,7 +145,7 @@ class Hmmsearch:
         self.job_queue = None
         self.results_queue = None
         self.nt_fasta_path = nt_fasta_path
-        self.codon_table = codon_table
+        self.table = table
 
     def search_jobs(self, index):
         """Worker loop for multiprocessing to consume jobs and emit results."""
@@ -199,43 +197,8 @@ class Hmmsearch:
             queries = get_bath_results(this_tbl_output)
 
         if queries is None:
-            with NamedTemporaryFile(dir=get_temp_dir(), suffix=".bhmm", delete=False) as bhmm_temp_file:
-                bhmm_path = bhmm_temp_file.name
-            with NamedTemporaryFile(dir=get_temp_dir(), suffix=".hmm", delete=False) as hmm_temp_file:
-                hmm_path = hmm_temp_file.name
-            try:
-                hbuild = ["hmmbuild", "--amino", "-n", gene, hmm_path, aln_file]
-                run_tool(hbuild, "hmmbuild", context=f"for {gene}",
-                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-
-                bconvert = ["bathconvert"]
-                if self.codon_table and self.codon_table != 1:
-                    bconvert += ["--ct", str(self.codon_table)]
-                bconvert += [bhmm_path, hmm_path]
-                run_tool(bconvert, "bathconvert", context=f"for {gene}",
-                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-
-                main_out = devnull
-                if self.debug > 2:
-                    main_out = path.join(self.hmm_output_folder, f"{gene}.bathout")
-                bsearch = [
-                    "bathsearch",
-                    "--cpu",
-                    "1",
-                    "--tblout",
-                    this_tbl_output,
-                    "-o",
-                    main_out,
-                    bhmm_path,
-                    self.nt_fasta_path,
-                ]
-                run_tool(bsearch, "bathsearch", context=f"for {gene}",
-                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            finally:
-                if path.exists(bhmm_path):
-                    remove(bhmm_path)
-                if path.exists(hmm_path):
-                    remove(hmm_path)
+            run_bath(gene, aln_file, self.nt_fasta_path, this_tbl_output, self.table,
+                     self.debug, self.hmm_output_folder, get_temp_dir())
 
         if self.debug > 2:
             return "", [], [], [], set()
@@ -421,7 +384,7 @@ def main(args):
             args.cluster_max_distance,
             args.force_rescue,
             nt_fasta_path=nt_tmp_path,
-            codon_table=args.table,
+            table=args.table,
         )
 
         logv("Running bathsearch")

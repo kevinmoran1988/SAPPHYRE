@@ -18,8 +18,8 @@ from numpy import int32
 from sapphyre_tools import find_index_pair, get_overlap
 from wrap_rocks import RocksDB
 
-from .utils.parsers import make_nt_name, parse_fasta, write_fasta
-from .utils.core import log_step, logv, get_temp_dir, logerr
+from .utils.parsers import make_nt_name, parse_fasta_file, write_fasta
+from .utils.core import log_step, logv, get_temp_dir
 from .utils.common import hits_db_path, log_worker_errors, require_db_value, run_root
 
 DNA_CODONS = {
@@ -122,38 +122,6 @@ def make_seq_dict(sequences: list) -> dict:
         for cursor in range(sequence.start, sequence.end):
             cursor_dict[cursor].append(sequence.header)
     return seq_dict, cursor_dict
-
-
-def parse_fasta_file(
-    gene_path: str,
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """Returns references from raw fasta text input.
-
-    Args:
-    ----
-        gene_path (str): Path to gene.
-    Returns:
-    -------
-        tuple[list[tuple[str, str]], list[tuple[str, str]]]: Tuple containing computed output values.
-    """
-    references: list[tuple[str, str]] = []
-    candidates: list[tuple[str, str]] = []
-    end_of_references = False
-    try:
-        for header, sequence in parse_fasta(gene_path):
-            if end_of_references is False:
-                # the reference header identifier is present in the header
-                if header[-1] == ".":
-                    references.append((header, sequence))
-                else:
-                    end_of_references = True
-
-            if end_of_references is True:
-                candidates.append((header, sequence))
-    except ValueError as e:
-        logerr(f"Fatal error in {path.basename(gene_path)}")
-
-    return references, candidates
 
 
 def expand_region(original: tuple, expansion: tuple) -> tuple:

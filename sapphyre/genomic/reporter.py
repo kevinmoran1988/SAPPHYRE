@@ -561,21 +561,6 @@ def node_sort_key(node) -> tuple[int, str]:
         return (0, str(node))
 
 
-def read_gene_set(file_path: str | None) -> set[str]:
-    """Load a newline-delimited gene set file.
-
-    Args:
-    ----
-        file_path (str | None): File path to load.
-    Returns:
-        set[str]: Parsed gene names.
-    """
-    if not file_path:
-        return set()
-    with open(file_path) as fp:
-        return {line for line in fp.read().splitlines() if line}
-
-
 def should_emit_gene(gene: str, whitelist: set[str], blacklist: set[str]) -> bool:
     """Return True if a gene passes whitelist/blacklist rules.
 

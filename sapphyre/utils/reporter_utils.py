@@ -53,6 +53,14 @@ def get_hmmresults(
     return gene_based_results
 
 
+def read_gene_set(file_path):
+    """Load a newline-delimited gene set file (empty lines skipped)."""
+    if not file_path:
+        return set()
+    with open(file_path) as fp:
+        return {line for line in fp.read().splitlines() if line}
+
+
 def translate_cdna(cdna_seq, translate_table, verbose=1):
     """Translates Nucleotide sequence to Amino Acid sequence.
 
