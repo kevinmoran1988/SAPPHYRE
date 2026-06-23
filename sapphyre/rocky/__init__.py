@@ -30,6 +30,17 @@ def close_pointer(key):
         db.close()
 
 
+def close_all_pointers():
+    """Close every open RocksDB pointer and clear the registry.
+
+    Use after a crash so no global handle (and its lock) leaks into the next
+    taxa, where ``create_pointer`` would otherwise silently reuse it.
+    """
+    global rockdb_pointers
+    for key in list(rockdb_pointers):
+        close_pointer(key)
+
+
 def get_rock(key):
     """Return rock.
 

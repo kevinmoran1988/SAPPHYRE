@@ -536,6 +536,11 @@ def main(args):
                     logerr(f"Error: {script} crashed for {input_path}")
                     failed_inputs.setdefault(input_path, (script, _reason))
                     failure_tracebacks.setdefault(input_path, traceback.format_exc())
+                    # A crashed stage may have left global RocksDB pointers open.
+                    # create_pointer is a no-op when the key already exists, so a
+                    # leaked pointer would make the NEXT taxa silently reuse this
+                    # taxa's databases (wrong-taxa output). Close them defensively.
+                    rocky.close_all_pointers()
                     gc.collect()
                     continue
 
