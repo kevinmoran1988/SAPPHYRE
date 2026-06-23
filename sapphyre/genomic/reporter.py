@@ -2134,7 +2134,7 @@ class Reporter:
         change_log = []
 
         # Unpack the hits
-        if self.gene_finding_mode in {"mapreads", "mapmulti"}:
+        if self.gene_finding_mode in {"map", "mapmulti", "mapreads"}:
             this_hits = decode_db(list_of_hits, list[MapHit], f"gethits:{gene}", "Diamond")
         else:
             this_hits = decode_db(list_of_hits, list[Hit], f"gethmmhits:{gene}", "Hmmsearch")
