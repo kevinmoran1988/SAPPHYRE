@@ -350,6 +350,33 @@ class PrepareTaxaJob:
     processes: int
     input_type: str
     force_overwrite: bool
+    first_iteration: bool = True
+    never_overwrite: bool = False
+
+
+def _detect_is_genome(job: PrepareTaxaJob) -> bool:
+    """Return whether this taxa's input is genomic (vs reads)."""
+    if job.input_type == "genomic":
+        return True
+    if job.input_type != "detect":
+        return False
+    # SHORT CIRCUIT 1: multiple files => reads
+    if len(job.components) >= 2:
+        return False
+    # SHORT CIRCUIT 2: single FASTQ file => reads
+    if len(job.components) == 1 and looks_like_fastq(job.components[0]):
+        return False
+    # FALLBACK: full sequence-length scan
+    if not job.map_mode:
+        GENOMIC_SIZE_THRESHOLD = 50000
+        for file in job.components:
+            try:
+                for _, seq in parse_fasta(file, True):
+                    if len(seq) > GENOMIC_SIZE_THRESHOLD:
+                        return True
+            except NeedletailError as e:
+                logv(f"Failed to parse {file} with error:\n\t{e}\n", level=0)
+    return False
 
 
 def map_taxa_runs(job: PrepareTaxaJob) -> None:
@@ -367,10 +394,21 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     genomic_flag = sequences_folder / "genomic.json"
     nt_db_path = sequences_folder / NT_DB_NAME
 
+    # Detect genome vs reads up front: it drives the overwrite decision below
+    # (reads always rebuild; genomes only on the first iteration).
+    this_is_genome = _detect_is_genome(job)
+
     if sequences_folder.exists():
-        if not job.force_overwrite:
+        if job.force_overwrite:
+            rebuild = True            # -ovw forces a rebuild
+        elif job.never_overwrite:
+            rebuild = False           # --never-overwrite forces reuse
+        else:
+            # reads always rebuild; genomes only on the first iteration
+            rebuild = (not this_is_genome) or job.first_iteration
+        if not rebuild:
             logv(f"Sequences DB already exists at {sequences_folder}. "
-                "Skipping prepare. Use -ovw to force a rebuild.", level=0)
+                "Reusing existing database. Use -ovw to force a rebuild.", level=0)
             return
         logv("Clearing old database")
         rmtree(sequences_folder)
@@ -395,35 +433,6 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     original_coords: dict = {}
     n_coords: dict = {}
     input_tags: dict = {}
-
-    this_is_genome = False
-
-    if job.input_type == "genomic":
-        this_is_genome = True
-
-    elif job.input_type == "detect":
-        # SHORT CIRCUIT 1: multiple files => reads
-        if len(job.components) >= 2:
-            this_is_genome = False
-
-        # SHORT CIRCUIT 2: single FASTQ file => reads
-        elif len(job.components) == 1 and looks_like_fastq(job.components[0]):
-            this_is_genome = False
-
-        # FALLBACK: full sequence-length scan
-        elif not job.map_mode:
-            GENOMIC_SIZE_THRESHOLD = 50000
-
-            for file in job.components:
-                try:
-                    for _, seq in parse_fasta(file, True):
-                        if len(seq) > GENOMIC_SIZE_THRESHOLD:
-                            this_is_genome = True
-                            break
-                    if this_is_genome:
-                        break
-                except NeedletailError as e:
-                    logv(f"Failed to parse {file} with error:\n\t{e}\n", level=0)
 
     type_here = "Genomic" if this_is_genome else "Reads"
 
@@ -579,6 +588,8 @@ def main(args):
                 processes=args.processes,
                 input_type=args.input_type,
                 force_overwrite=args.overwrite,
+                first_iteration=getattr(args, "first_iteration", True),
+                never_overwrite=getattr(args, "never_overwrite", False),
             )
         )
 

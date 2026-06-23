@@ -378,6 +378,12 @@ def main(args):
                         args.overwrite if is_start_stage else True
                     )
 
+            if script == "prepare":
+                # prepare rebuilds the shared sequences DB on the first
+                # iteration only for genomes; reads always rebuild (flags win).
+                this_args["first_iteration"] = iteration_i == 0
+                this_args["never_overwrite"] = args.never_overwrite
+
             this_args = argparse.Namespace(**this_args)
             for input_path in list(this_args.INPUT):
                 if not os.path.isdir(input_path) or not os.path.exists(input_path):
