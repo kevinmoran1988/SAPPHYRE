@@ -304,7 +304,7 @@ def log_resolved_consensus(
 
         sequences = [node.nt_sequence for node in aa_subset]
         if not sequences:
-            break
+            continue
 
         consensus_seq = dumb_consensus(sequences, resolve_consensus, 0)
         consensus_seq = convert_consensus(sequences, consensus_seq)
