@@ -770,6 +770,8 @@ def _compute_hit_frame(hit: Hit, parent_lens: dict[str, int]) -> None:
         offset = hit.chomp_start - 1
     else:
         sign = -1
+        if hit.parent not in parent_lens:
+            logerr(f"Scaffold '{hit.parent}' missing from scaffold_index. Please make sure Prepare ran for this genome.")
         offset = parent_lens[hit.parent] - hit.chomp_end
     hit.frame = sign * ((offset % 3) + 1)
 
