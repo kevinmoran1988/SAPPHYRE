@@ -358,22 +358,26 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
 
 
 def _is_cassette_of_any(rec, cluster_members, median_ref_length=None,
-                         in_established_group=False):
+                         established_recs=None):
     """Return True if rec is a cassette of any member in cluster_members."""
+    # Relax gates only vs members already in a group (per-partner).
+    established_recs = established_recs or frozenset()
     return any(
         _is_cassette_pair(rec, m, median_ref_length, cluster_members,
-                          in_established_group=in_established_group)
+                          in_established_group=id(m) in established_recs)
         for m in cluster_members
     )
 
 
 def _cassette_partners(rec, cluster_members, median_ref_length=None,
-                        in_established_group=False):
+                        established_recs=None):
     """Return the subset of cluster_members that cassette-pair with rec."""
+    # Relax gates only vs members already in a group (per-partner).
+    established_recs = established_recs or frozenset()
     return [
         m for m in cluster_members
         if _is_cassette_pair(rec, m, median_ref_length, cluster_members,
-                             in_established_group=in_established_group)
+                             in_established_group=id(m) in established_recs)
     ]
 
 
@@ -1832,14 +1836,16 @@ def cluster_ids(
             # mostly extends past the partner's range).
             if role == "cassette":
                 cluster_members = [m.rec for m in members_meta[:-1]]
-                in_established_group = any(
-                    m.cassette_group is not None
-                    and m.rec.seq_data_coords & rec.seq_data_coords
-                    for m in members_meta[:-1]
-                )
+                # Relax gates only vs actual group members; a bare overlapping
+                # neighbor (e.g. the constitutive exon abutting the block) must
+                # still face the strict edge/span test.
+                established_recs = {
+                    id(m.rec) for m in members_meta[:-1]
+                    if m.cassette_group is not None
+                }
                 partners = _cassette_partners(
                     rec, cluster_members, median_ref_length,
-                    in_established_group=in_established_group,
+                    established_recs=established_recs,
                 )
                 if partners:
                     _assign_cassette_group(new_member, partners, members_meta)
@@ -2026,11 +2032,17 @@ def cluster_ids(
                 and m.rec.seq_data_coords & rec.seq_data_coords
                 for m in members_meta
             )
+            # Scalar flag above still gates the Path B size check below; the
+            # cassette geometry itself relaxes only vs actual group members.
+            established_recs = {
+                id(m.rec) for m in members_meta
+                if m.cassette_group is not None
+            }
             cassette_geom = (
                 overlaps
                 and _is_cassette_of_any(
                     rec, cluster_members, median_ref_length,
-                    in_established_group=in_established_group)
+                    established_recs=established_recs)
             )
             if cassette_geom and gate_passed:
                 _dbg("  => CASSETTE accept %s (direction=%s, at_frontier=%s)",
