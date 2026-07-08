@@ -310,21 +310,14 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
     msa_hi = min(rec_a.end, rec_b.end)
     if msa_hi <= msa_lo:
         return False
+    shares_edge = (
+        abs(rec_a.start - rec_b.start) <= _CONTAINMENT_EDGE_TOL
+        or abs(rec_a.end - rec_b.end) <= _CONTAINMENT_EDGE_TOL
+    )
     if not in_established_group:
         larger_span = max(rec_a.end - rec_a.start, rec_b.end - rec_b.start)
         if larger_span > 0 and (msa_hi - msa_lo) / larger_span < _MIN_PAIR_SPAN_OVERLAP:
             return False
-        # Mutually-exclusive alternatives share a splice site, so their MSA
-        # spans are co-terminal at one edge (same start OR same end within
-        # tolerance).  A pair sharing NEITHER edge is a shingled forward-
-        # tiling seam -- each record has exclusive territory on opposite
-        # sides of the overlap (e.g. 71533_1 [464-521] vs the forward
-        # continuation 71533_2&&71533&&71534 [498-537]) -- which belongs on
-        # the extending Path C, not a cassette.
-        shares_edge = (
-            abs(rec_a.start - rec_b.start) <= _CONTAINMENT_EDGE_TOL
-            or abs(rec_a.end - rec_b.end) <= _CONTAINMENT_EDGE_TOL
-        )
         if not shares_edge:
             return False
 
@@ -339,6 +332,10 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
             return False
     if len(a_in & b_in) / smaller_in < _MIN_CASSETTE_OVERLAP:
         return False
+
+    if in_established_group and not shares_edge:
+        if len(a_in & b_in) / len(rec_a.seq_data_coords) < _MIN_CASSETTE_OVERLAP:
+            return False
 
     pair_min = min(rec_a.min_data_col, rec_b.min_data_col)
     if not (bool(cluster_members) and any(
