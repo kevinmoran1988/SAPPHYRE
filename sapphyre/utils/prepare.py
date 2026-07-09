@@ -1,4 +1,3 @@
-import gzip
 import re
 from collections import Counter
 from collections.abc import Generator
@@ -9,6 +8,7 @@ from pathlib import Path
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import time
+from isal import igzip as isal_gzip
 
 import sapphyre_tools
 import wrap_rocks
@@ -317,7 +317,7 @@ def process_as_reads(
 def looks_like_fastq(path: Path) -> bool:
     """Minimal FASTQ signature check."""
     try:
-        opener = gzip.open if path.suffix == ".gz" else open
+        opener = isal_gzip.open if path.suffix == ".gz" else open
         with opener(path, "rt") as fh:
             l1 = fh.readline()
             _l2 = fh.readline()
