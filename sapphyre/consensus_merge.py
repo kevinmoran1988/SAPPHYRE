@@ -14,6 +14,7 @@ from shutil import rmtree
 from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
 from .utils.common import is_genome_by_flag, run_root
+from .utils.checkpoint import ensure_available, seal
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.core import iter_queue, printv
@@ -581,6 +582,7 @@ def do_folder(input_folder, args):
     orthoset_root = run_root(input_folder, args.orthoset)
     iter_num = path.basename(orthoset_root).removeprefix("iteration")
 
+    consumed_outlier = None
     if args.gene_finding_mode == "prokka":
         aa_gene_input = path.join(orthoset_root, "coverage", "pass", "aa")
         nt_gene_input = path.join(orthoset_root, "coverage", "pass", "nt")
@@ -602,6 +604,8 @@ def do_folder(input_folder, args):
             printv("ERROR: Outlier folder not found.", args.verbose, 0)
             return False
 
+        ensure_available(p_path)
+        consumed_outlier = p_path
         aa_gene_input = path.join(p_path, "aa")
         nt_gene_input = path.join(p_path, "nt")
 
@@ -890,6 +894,9 @@ def do_folder(input_folder, args):
                 log_distances.sort(key=lambda x: x[1], reverse=True)
                 for log_line, _ in log_distances:
                     f.write(log_line)
+
+    if consumed_outlier is not None:
+        seal(consumed_outlier, getattr(args, "archive_checkpoints", True))
 
 
 def main(args):

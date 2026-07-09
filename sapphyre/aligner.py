@@ -11,6 +11,7 @@ from pyfamsa import Aligner as FamsaEngine, Sequence as FamsaSequence
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.common import get_orthoset, has_non_refrence_entry, run_root
+from .utils.checkpoint import clear_seal, ensure_available, seal
 from xxhash import xxh3_64
 from .utils.core import get_temp_dir, printv
 from .utils.parsers import parse_fasta, write_fasta
@@ -756,12 +757,20 @@ def main(args, is_genome, is_second_run):
         msg = "No reference alignment source found."
         raise FileNotFoundError(msg)
 
-    aa_path = path.join(orthoset_root, "aa", "{}.aa.fa")
-    nt_path = path.join(orthoset_root, "nt", "{}.nt.fa")
+    if is_second_run:
+        input_seq_root = orthoset_root
+    else:
+        input_seq_root = path.join(orthoset_root, "reporter")
+    ensure_available(input_seq_root)
+
+    aa_path = path.join(input_seq_root, "aa", "{}.aa.fa")
+    nt_path = path.join(input_seq_root, "nt", "{}.nt.fa")
 
     align_path = path.join(orthoset_root, "align")
+    ensure_available(align_path)
     if overwrite:
         rmtree(align_path, ignore_errors=True)
+        clear_seal(align_path)
 
     aa_result_path = path.join(orthoset_root, "align", "aa", "{}.aa.fa")
     nt_result_path = path.join(orthoset_root, "align", "nt", "{}.nt.fa")
@@ -796,7 +805,7 @@ def main(args, is_genome, is_second_run):
 
     genes = [
         gene.split(".")[0]
-        for gene in listdir(path.join(orthoset_root, "aa"))
+        for gene in listdir(path.join(input_seq_root, "aa"))
         if gene.rsplit(".", 1)[-1] in {"fa", "gz", "fq", "fastq", "fasta"}
     ]
     ran_genes = []
@@ -882,6 +891,9 @@ def main(args, is_genome, is_second_run):
                         ]
                         if len(filtered) < len(records):
                             write_fasta(actual_path, filtered, args.compress)
+
+    if success and not is_second_run:
+        seal(input_seq_root, getattr(args, "archive_checkpoints", True))
 
     printv(
         f"Done! Took {tk.differential():.2f}s.",

@@ -2415,6 +2415,14 @@ def main():
         help="Output fasta files as compressed files using gzip. {DEFAULT: True}",
     )
     parser.add_argument(
+        "--no-archive-checkpoints",
+        dest="archive_checkpoints",
+        action="store_false",
+        default=True,
+        help="Disable store-only tarring of completed intermediate output folders "
+        "(aa/nt checkpoints) once a downstream stage consumes them. {DEFAULT: archiving on}",
+    )
+    parser.add_argument(
         "-gfm",
         "--gene_finding_mode",
         type=str,

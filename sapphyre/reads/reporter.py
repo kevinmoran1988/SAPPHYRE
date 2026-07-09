@@ -15,6 +15,7 @@ from ..utils.core import iter_queue, printv
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
 from ..utils.common import hits_db_path, run_root, sequences_db_path
+from ..utils.checkpoint import clear_seal, seal_flat
 
 # Extend hit with new functions
 class Hit(HmmHit):  # , frozen=True):
@@ -435,11 +436,11 @@ def main(args: Namespace):
     else:
         blacklist = set()
 
-    aa_out = "aa"
-    nt_out = "nt"
+    reporter_root = path.join(orthoset_root, "reporter")
+    aa_out_path = path.join(reporter_root, "aa")
+    nt_out_path = path.join(reporter_root, "nt")
 
-    aa_out_path = path.join(orthoset_root, aa_out)
-    nt_out_path = path.join(orthoset_root, nt_out)
+    clear_seal(reporter_root)
 
     if not args.keep_output:
         if path.exists(aa_out_path):
@@ -606,6 +607,8 @@ def main(args: Namespace):
 
     rocky.close_pointer("rocks_nt_db")
     rocky.close_pointer("rocks_hits_db")
+
+    seal_flat(path.join(orthoset_root, "hmmsearch"), getattr(args, "archive_checkpoints", True))
 
     return True
 

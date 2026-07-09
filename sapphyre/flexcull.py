@@ -18,6 +18,7 @@ from sapphyre_tools import (
     join_with_exclusions,
 )
 from .utils.common import get_orthoset, run_root
+from .utils.checkpoint import clear_seal, ensure_available, seal
 from wrap_rocks import RocksDB
 
 from .utils.split_calc import build_ref_columns, conserved_ref_columns
@@ -811,11 +812,15 @@ def main(args, is_genome):
     non_coding_gene = set(orthoset_non_coding_genes.split(",")) if orthoset_non_coding_genes else set()
 
     if args.gene_finding_mode in {"map", "mapmulti"}:
-        aa_path = path.join(orthoset_root, "coverage", "pass", "aa")
-        nt_path = path.join(orthoset_root, "coverage", "pass", "nt")
+        input_seq_root = path.join(orthoset_root, "coverage", "pass")
+        seal_input = False
     else:
-        aa_path = path.join(orthoset_root, "align", "aa")
-        nt_path = path.join(orthoset_root, "align", "nt")
+        input_seq_root = path.join(orthoset_root, "align")
+        seal_input = True
+    aa_path = path.join(input_seq_root, "aa")
+    nt_path = path.join(input_seq_root, "nt")
+
+    ensure_available(input_seq_root)
 
     output_path = path.join(orthoset_root, args.output)
     if not path.exists(aa_path) or not path.exists(nt_path):
@@ -823,6 +828,7 @@ def main(args, is_genome):
         return
 
     folder_check(output_path)
+    clear_seal(output_path)
     file_inputs = _sorted_gene_inputs(aa_path)
 
     blosum_mode_lower_threshold = _blosum_mode_threshold(args.blosum_strictness)
@@ -875,6 +881,9 @@ def main(args, is_genome):
 
         codon_log_global.insert(0, "Header,Index\n")
         _write_lines(path.join(output_path, "Codon_culls.csv"), codon_log_global)
+
+    if seal_input:
+        seal(input_seq_root, getattr(args, "archive_checkpoints", True))
 
     printv(f"Done! Took {folder_time.differential():.2f}s.", args.verbose)
     return True

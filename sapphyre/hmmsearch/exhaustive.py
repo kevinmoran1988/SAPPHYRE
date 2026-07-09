@@ -27,6 +27,7 @@ from ..utils.common import (
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
+from ..utils.checkpoint import ensure_flat_available
 
 
 def _build_all_nodes_nt(out_path, seq_source):
@@ -446,6 +447,8 @@ def main(args):
     # Reset HMM outputs when forcing overwrite or deep debug output.
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):
         rmtree(hmm_output_folder, ignore_errors=True)
+    else:
+        ensure_flat_available(hmm_output_folder)
     if not path.exists(hmm_output_folder):
         system(f"mkdir {hmm_output_folder}")
 

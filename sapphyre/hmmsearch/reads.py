@@ -30,6 +30,7 @@ from ..utils.core import printv, get_temp_dir, iter_queue
 from ..utils.hmmsearch_utils import *
 from ..reads.diamond import ReporterHit as Hit
 from ..utils.timekeeper import TimeKeeper, KeeperMode
+from ..utils.checkpoint import ensure_flat_available
 
 
 def get_overlap_amount(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
@@ -606,6 +607,8 @@ def main(args):
 
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):
         rmtree(hmm_output_folder, ignore_errors=True)
+    else:
+        ensure_flat_available(hmm_output_folder)
     if not path.exists(hmm_output_folder):
         system(f"mkdir {hmm_output_folder}")
 
