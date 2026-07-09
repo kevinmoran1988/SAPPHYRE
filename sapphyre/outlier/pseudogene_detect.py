@@ -14,9 +14,10 @@ Detection features:
 from __future__ import annotations
 
 import csv
-import gzip
 import os
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
+
+from isal import igzip as isal_gzip
 
 from ..utils.core import printv
 
@@ -93,7 +94,7 @@ class PseudoResult(NamedTuple):
 
 def _open_maybe_gz(filepath):
     if filepath.endswith(".gz"):
-        return gzip.open(filepath, "rt")
+        return isal_gzip.open(filepath, "rt")
     return open(filepath, "r")
 
 
