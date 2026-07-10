@@ -22,6 +22,7 @@ from .utils.common import run_root, to_percent
 from .utils.timekeeper import KeeperMode, TimeKeeper
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import printv
+from .utils.reporter_utils import clean_taxa
 
 STOPCODON = "*"
 AA_REPLACE = "X"
@@ -71,6 +72,8 @@ class GeneConfig:
     root_taxa: str
     id_for_rename: dict
     is_gfm: bool
+    coverage_exon_counts: dict
+    coverage_min_exons: int
 
 
 
@@ -363,10 +366,78 @@ def pick_best_isoforms(aa_content, nt_content):
     return aa_out, nt_out, dropped
 
 
+# Coverage a maximally-complex cluster can be eased down to. Fixed floor -- a
+# sequence never passes the coverage kick below this no matter how many exons.
+_CLUSTER_COVERAGE_FLOOR = 0.5
+
+# Exon count at which the eased coverage requirement reaches the floor. Baked in
+# (not a CLI arg); the gate, --mincurve, is the exposed dial.
+_CLUSTER_EXONS_FOR_FLOOR = 15
+
+
+def _cluster_required_coverage(exon_count, base_coverage, min_exons, exons_for_floor):
+    """Coverage a sequence must reach, eased down by its cluster's exon complexity.
+
+    At or below ``min_exons`` exons the full ``base_coverage`` (--coverage) applies.
+    Above that gate the requirement eases toward the 0.5 floor on a concave
+    (saturating) curve, reaching it at ``exons_for_floor`` exons -- so relief comes
+    on fast past the gate and flattens near the floor (15 vs 17 exons land at
+    essentially the same bar). No-op when ``base_coverage`` is already at/below the
+    floor, so a low --coverage is never silently raised.
+    """
+    floor = _CLUSTER_COVERAGE_FLOOR
+    if (
+        base_coverage <= floor
+        or exons_for_floor <= min_exons
+        or exon_count <= min_exons
+    ):
+        return base_coverage
+    frac = min(1.0, (exon_count - min_exons) / (exons_for_floor - min_exons))
+    return floor + (base_coverage - floor) * ((1.0 - frac) ** 2)
+
+
+def _load_cluster_exon_counts(search_bases):
+    """Map ``gene -> {(taxa_id, cluster_index): exon_count}`` from combine's CSV.
+
+    Reads the ``*_combined_cluster.csv`` sitting in one of ``search_bases`` (the
+    reconcile output). ``taxa_id`` is ``clean_taxa(csv taxa)`` to match a header's
+    field-2, and ``exon_count`` is the number of ``; ``-separated node groups.
+    Returns an empty dict when no CSV is present (non-genome runs).
+    """
+    source = None
+    for base in search_bases:
+        matches = sorted(Path(base).glob("*_combined_cluster.csv"))
+        if matches:
+            source = matches[0]
+            break
+    if source is None:
+        return {}
+
+    counts = defaultdict(dict)
+    with open(source, newline="") as fp:
+        reader = csv.reader(fp)
+        try:
+            next(reader)
+        except StopIteration:
+            return {}
+        for row in reader:
+            if len(row) < 8:
+                continue
+            taxa_id = clean_taxa(row[0])
+            gene = row[1].split(".")[0]
+            cluster_index = row[2]
+            exon_count = len([n for n in row[7].split("; ") if n.strip()])
+            counts[gene][(taxa_id, cluster_index)] = exon_count
+    return counts
+
+
 def coverage_kick_masked(
     candidates: list[tuple[str, str]],
     required_coverage: float,
     min_col_occupancy: float = 0.10,
+    exon_counts: dict = None,
+    min_exons: int = 5,
+    exons_for_floor: int = _CLUSTER_EXONS_FOR_FLOOR,
 ) -> tuple[list[tuple[str, str]], list[str], list[int]]:
     """
     Coverage computed only over columns whose occupancy >= min_col_occupancy.
@@ -418,7 +489,25 @@ def coverage_kick_masked(
                 data += 1
         cov = data / len(keep_cols)
 
-        if cov < required_coverage:
+        # Exon-aware bar: complex clusters (many exons) get an eased coverage
+        # requirement down to the floor; simple ones pay the full --coverage.
+        req = required_coverage
+        if exon_counts:
+            parts = header.split("|")
+            if len(parts) > 3:
+                base, iso = _parse_clus_node(parts[3])
+                if base is not None:
+                    cluster_index = base if iso is None else f"{base}_{iso}"
+                    exon_count = exon_counts.get((parts[2], cluster_index))
+                    if exon_count is None and iso is not None:
+                        # Isoform with no row of its own inherits its base cluster.
+                        exon_count = exon_counts.get((parts[2], base))
+                    if exon_count is not None:
+                        req = _cluster_required_coverage(
+                            exon_count, required_coverage, min_exons, exons_for_floor
+                        )
+
+        if cov < req:
             kicks.append(header)
         else:
             passed.append((header, sequence))
@@ -830,6 +919,8 @@ def clean_gene(gene_config: GeneConfig):
             aa_content,
             gene_config.coverage,
             min_col_occupancy=0.10,
+            exon_counts=gene_config.coverage_exon_counts,
+            min_exons=gene_config.coverage_min_exons,
         )
         passed_headers = {h for h, _ in aa_content if not h.endswith(".")}
         nt_content = [
@@ -1154,6 +1245,56 @@ def makent(gene, aa_path):
     return name
 
 
+def _propagate_cluster_csv(search_bases, processed_folder, surviving_clusters, rename, verbose):
+    """Propagate combine's ``*_combined_cluster.csv`` into the Processed folder.
+
+    Rows whose cluster's sequence was kicked by finalize are dropped; a row is
+    kept only if ``(clean_taxa(taxa), gene, cluster_index)`` is in
+    ``surviving_clusters`` (built from the sequences finalize actually wrote).
+    When ``rename`` is set, a ``final_name`` column carrying the renamed sequence
+    name is appended. Genome-mode only in practice: the CSV only exists then.
+
+    Args:
+    ----
+        search_bases (list): Bases (orthoset root, input folder) to find the CSV in.
+        processed_folder (Path): The run's ``Processed`` output folder.
+        surviving_clusters (dict): ``(taxa_id, gene, cluster_index) -> final_name``.
+        rename (bool): Whether ``--rename`` is active (controls the extra column).
+        verbose (int): Verbosity.
+    """
+    source = None
+    for base in search_bases:
+        matches = sorted(Path(base).glob("*_combined_cluster.csv"))
+        if matches:
+            source = matches[0]
+            break
+    if source is None:
+        return
+
+    kept = []
+    with open(source, newline="") as in_fp:
+        reader = csv.reader(in_fp)
+        try:
+            header = next(reader)
+        except StopIteration:
+            return
+        for row in reader:
+            if len(row) < 3:
+                continue
+            key = (clean_taxa(row[0]), row[1].split(".")[0], row[2])
+            final_name = surviving_clusters.get(key)
+            if final_name is None:
+                continue
+            kept.append(row + ([final_name] if rename else []))
+
+    dest = Path(processed_folder).joinpath(source.name)
+    with open(dest, "w", newline="") as out_fp:
+        writer = csv.writer(out_fp)
+        writer.writerow(header + (["final_name"] if rename else []))
+        writer.writerows(kept)
+    printv(f"Wrote filtered cluster CSV: {dest}", verbose, 0)
+
+
 def process_folder(args, input_path):
     """Process folder.
 
@@ -1291,6 +1432,10 @@ def process_folder(args, input_path):
                     _copy_for_cluster[copy_key] = id_counter[id]
                 id_generation[gene][header] = _copy_for_cluster[copy_key], isoform_id
 
+    # Per-gene exon counts (from combine's cluster CSV) drive the exon-aware
+    # easing of the --coverage kick. Empty for non-genome runs -> flat coverage.
+    cluster_exon_counts = _load_cluster_exon_counts(search_bases)
+
     arguments = []
     for aa_file in aa_folder.glob("*.fa*"):
         gene = gene_name_from_fasta_filename(aa_file.name)
@@ -1322,6 +1467,8 @@ def process_folder(args, input_path):
             root_taxa=args.root,
             id_for_rename=(id_generation[gene] if id_generation is not None else None),
             is_gfm=(args.gene_finding_mode == "multi"),
+            coverage_exon_counts=cluster_exon_counts.get(gene.split(".")[0]),
+            coverage_min_exons=getattr(args, "mincurve", 5),
         )
 
         arguments.append((this_config,))
@@ -1411,6 +1558,9 @@ def process_folder(args, input_path):
     gene_recovered_base = defaultdict(dict)  # non-isoform counts only
     gene_cluster_with_codons = Counter()
     taxons_present = set()
+    # (taxa_id, gene, cluster_index) -> final (renamed) sequence name, for every
+    # sequence finalize actually writes; used to filter combine's cluster CSV.
+    surviving_clusters = {}
 
     ambig_global = []
 
@@ -1461,9 +1611,20 @@ def process_folder(args, input_path):
             write_fasta(nt_path, nt_write, args.compress)
 
         for header, seq in aa_content:
-            taxon = header.split("|")[1]
+            _parts = header.split("|")
+            taxon = _parts[1]
             taxon = renamed_to_original.get(taxon, taxon)
             taxons_present.add(taxon)
+
+            # Record the cluster this surviving sequence belongs to. The header is
+            # gene|ref|taxa|clus_N[_M]; join key mirrors the cluster CSV's
+            # (clean_taxa(taxa), gene, cluster_index). _parts[1] holds the final
+            # renamed name (rename overwrote the ref field) for the extra column.
+            if len(_parts) > 3:
+                _base, _iso = _parse_clus_node(_parts[3])
+                if _base is not None:
+                    _cluster_index = _base if _iso is None else f"{_base}_{_iso}"
+                    surviving_clusters[(_parts[2], gene.split(".")[0], _cluster_index)] = _parts[1]
 
             gene_recovered[gene][taxon] = gene_recovered[gene].get(taxon, 0) + 1
             if not _header_is_isoform(header):
@@ -1739,6 +1900,10 @@ def process_folder(args, input_path):
             processed_folder.joinpath(f"TaxaPresent_{basename}.csv"), "w"
         ) as fp:
             fp.write("\n".join(out))
+
+    _propagate_cluster_csv(
+        search_bases, processed_folder, surviving_clusters, args.rename, args.verbose
+    )
 
     printv(f"Done! Took {tk.lap():.2f}s", 1)
 
