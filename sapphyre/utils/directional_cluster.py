@@ -991,6 +991,66 @@ def _coalesce_split_fragments(grp):
     return [units_by_root[r] for r in order]
 
 
+def _unit_gpos_span(unit):
+    """(min, max) genomic_start over a variant unit's records."""
+    gs = [r.genomic_start for r in unit if r.genomic_start is not None]
+    return (min(gs), max(gs)) if gs else (0, 0)
+
+
+def _group_msa_key(grp_units):
+    """Mean first-data-column of a group's units, for 5'->3' ordering."""
+    cols = [min(r.seq_data_coords) for u in grp_units for r in u
+            if r.seq_data_coords]
+    return sum(cols) / len(cols) if cols else 0
+
+
+def _monotone_partners(focal_gi, focal_unit, expand_groups, base_units):
+    """Pick one unit per other group so the isoform is a monotone gpos path.
+
+    A transcript splices 5'->3': as MSA columns advance, gpos must advance.
+    Holding the other groups at their base rep can therefore emit an
+    impossible isoform when a segmental duplication puts a second copy of a
+    cassette downstream of the base copy of a later cassette. Keep each
+    base rep when it is already compatible (so a gene with gpos-disjoint,
+    MSA-ordered groups is untouched) and otherwise re-pick the nearest
+    compatible unit.
+    """
+    n = len(expand_groups)
+    order = sorted(range(n), key=lambda g: _group_msa_key(expand_groups[g][0]))
+    pos = order.index(focal_gi)
+    chosen = {focal_gi: focal_unit}
+
+    prev_hi = _unit_gpos_span(focal_unit)[1]
+    for g in order[pos + 1:]:
+        base = base_units[g]
+        if base is not None and _unit_gpos_span(base)[0] > prev_hi:
+            pick = base
+        else:
+            later = [u for u in expand_groups[g][0]
+                     if _unit_gpos_span(u)[0] > prev_hi]
+            pick = (min(later, key=lambda u: _unit_gpos_span(u)[0])
+                    if later else base)
+        chosen[g] = pick
+        if pick is not None:
+            prev_hi = max(prev_hi, _unit_gpos_span(pick)[1])
+
+    next_lo = _unit_gpos_span(focal_unit)[0]
+    for g in reversed(order[:pos]):
+        base = base_units[g]
+        if base is not None and _unit_gpos_span(base)[1] < next_lo:
+            pick = base
+        else:
+            earlier = [u for u in expand_groups[g][0]
+                       if _unit_gpos_span(u)[1] < next_lo]
+            pick = (max(earlier, key=lambda u: _unit_gpos_span(u)[1])
+                    if earlier else base)
+        chosen[g] = pick
+        if pick is not None:
+            next_lo = min(next_lo, _unit_gpos_span(pick)[0])
+
+    return chosen
+
+
 def _detect_paralog_lanes(expand_groups, _legacy=False):
     """Return paralog lanes if cassette groups form linked transcript paths.
 
@@ -1485,14 +1545,19 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
     for gi, (grp_units, label) in enumerate(expand_groups_for_substitution):
         if base_units[gi] is None:
             continue
-        other_unit_names = []
-        for j in range(len(expand_groups_for_substitution)):
-            if j == gi or base_units[j] is None:
-                continue
-            other_unit_names.extend(_unit_names(base_units[j]))
         for unit in grp_units:
             if unit is base_units[gi]:
                 continue  # already emitted as base
+            # Partners re-picked per focal so the row stays a monotone gpos
+            # path; identical to the old fixed base reps unless a duplication
+            # makes them incompatible.
+            partners = _monotone_partners(
+                gi, unit, expand_groups_for_substitution, base_units)
+            other_unit_names = []
+            for j in range(len(expand_groups_for_substitution)):
+                if j == gi or partners.get(j) is None:
+                    continue
+                other_unit_names.extend(_unit_names(partners[j]))
             focal_names = _unit_names(unit)
             combined_focal = set(other_unit_names) | set(focal_names)
             iso_nodes = sorted(
