@@ -179,6 +179,11 @@ def _no_wall(s, cand_gpos, cand_parent, strand_walls):
     return not _has_wall_between(strand_walls, cand_gpos, s.genomic_start)
 
 
+# Splice-junction slop tolerated when deciding whether a scaffold is an
+# acceptor exon (columns the candidate lacks) rather than a re-coverer.
+_ACCEPTOR_SEAM_TOL = 5
+
+
 def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                      donors, info, ref_coords, median_ref_length,
                      max_id_distance, cand_parents, wall_positions=None,
@@ -211,7 +216,14 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
 
         dist = get_min_distance(cand_ids, ci.ids)
         if dist > max_id_distance:
-            continue
+            # A complete-gene donor is the shared tail of a tandem
+            # alternative array. Intervening siblings inflate the node-ID
+            # gap, so the cutoff hides it from the far members. Parent,
+            # strand, direction, monotonicity and the contiguity guard
+            # still bound it.
+            if not (ci.is_module and ci.scaffolds and not _is_body_array(
+                    ci, median_ref_length, large_thresh)):
+                continue
 
         if not (cand_parents & {m.parent for m in ci.members}):
             continue
@@ -313,13 +325,15 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                 continue
 
         same_strand = [s for s in ci.scaffolds if s.strand == module_strand]
+        # An acceptor supplies columns the candidate lacks. A scaffold that
+        # re-covers the candidate's own territory is not an acceptor even if
+        # it juts past the terminus; only junction slop is tolerated.
         scaff_mems = [
             s for s in same_strand
-            if len(s.seq_data_coords & cand_coords)
-                / max(1, len(s.seq_data_coords)) < 0.50
+            if len(s.seq_data_coords & cand_coords) <= _ACCEPTOR_SEAM_TOL
         ]
         if not scaff_mems:
-            _log("    donor[%d] SKIP no non-overlapping scaffolds", di)
+            _log("    donor[%d] SKIP no acceptor exons", di)
             continue
 
         # Paralog: most scaffolds get filtered, only a tail/head escapes.
@@ -449,6 +463,10 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                 for cj, cjinfo in enumerate(info):
                     if cj == di or cj == cand_cluster_idx or cjinfo is None:
                         continue
+                    # Acceptor exons of another donor are blockers regardless of
+                    # size: reaching past a nearer tail to a farther one is what
+                    # the ID cutoff used to prevent.
+                    cj_acceptors = {id(s) for s in cjinfo.scaffolds}
                     for r in cjinfo.members:
                         if (r.genomic_start is None
                                 or r.parent != cand_rec.parent
@@ -456,7 +474,8 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                             continue
                         if not (g_lo < r.genomic_start < g_hi):
                             continue
-                        if len(r.seq_data_coords) < large_thresh:
+                        if (len(r.seq_data_coords) < large_thresh
+                                and id(r) not in cj_acceptors):
                             continue
                         ov = len(r.seq_data_coords & scaff_coords)
                         denom = max(1, min(len(r.seq_data_coords),
