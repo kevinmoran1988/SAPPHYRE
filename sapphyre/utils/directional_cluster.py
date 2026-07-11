@@ -816,12 +816,21 @@ def _paralog_check(rec, m_coords, len_r, max_candidate_overlap):
     return min(ov_vs_rec, ov_vs_member) >= max_candidate_overlap
 
 
-def _has_paralog_overlap(rec, members_meta, max_candidate_overlap):
+def _has_paralog_overlap(rec, members_meta, max_candidate_overlap,
+                         exclude_rec=None):
     """rec mutually overlaps any member as a paralog; cassette members windowed."""
     len_r = len(rec.seq_data_coords)
     rescued_by_window = None
+    # A seed-only cluster has no walk behind it, so heavy overlap with the seed
+    # is paralog evidence, not a frontier seam. Tandem copies separate here.
+    if len(members_meta) < 2:
+        exclude_rec = None
     for member in members_meta:
         m_rec = member.rec
+        # Frontier seam is not paralog evidence; a real copy re-covers
+        # members the cluster already walked past.
+        if m_rec is exclude_rec:
+            continue
         full_coords = m_rec.seq_data_coords
         window = _cassette_rep_window(member, members_meta)
         if window is None:
@@ -2069,7 +2078,9 @@ def cluster_ids(
                          len(rec.seq_data_coords) / max(1, len(current_rec.seq_data_coords)),
                          fragment_ratio)
                     continue
-                if _has_paralog_overlap(rec, members_meta, max_candidate_overlap):
+                if _has_paralog_overlap(rec, members_meta,
+                                        max_candidate_overlap,
+                                        exclude_rec=current_rec):
                     _dbg("  => PATH C reject %s as paralog", rec_name)
                     if _is_mxe_speedbump(
                             rec, cluster_members, cluster_coords,
@@ -2169,29 +2180,14 @@ def cluster_ids(
                                  "(tol=%d)",
                                  overhang_left, overhang_right,
                                  _CONTAINMENT_EDGE_TOL)
-                        # Stray-fragment lookahead: peek at next same-
-                        # strand record.  If it would PATH-A-extend the
-                        # current cluster, the candidate is a stray;
-                        # suppress and continue rather than breaking.
-                        next_rec = (
-                            strand_ids[idx + 1]
-                            if idx + 1 < len(strand_ids) else None
-                        )
-                        if (next_rec is not None
-                                and next_rec.parent == current_rec.parent):
-                            next_extends_cluster, _, _, _ = classify_candidate(
-                                next_rec, cluster_members, cluster_coords,
-                                current_rec, current_direction, max_gap,
-                                max_candidate_overlap, min_new_fraction,
-                                min_new_coverage, median_ref_length,
-                            )
-                            if next_extends_cluster:
-                                _dbg("  => SPEEDBUMP %s (Path B, "
-                                     "no-edge-contact stray: next %s "
-                                     "extends cluster)",
-                                     rec_name, _bare(next_rec.node))
-                                continue
-                        # Fall through to break_and_seed.
+                        if ctn_dir == "forward":
+                            # rec's data cols are a subset of a member's and it
+                            # shares no splice edge: redundant fragment, drop it.
+                            # Breaking here strands the cluster and kills any
+                            # cassette array that follows.
+                            continue
+                        # Reverse containment (rec holds a member): fall through
+                        # to the shared stray lookahead below.
                     else:
                         # Upstream-context check: require a cluster member
                         # whose data ends strictly before the candidate's
@@ -2244,6 +2240,33 @@ def cluster_ids(
                                      _bare(container_rec.node),
                                      new_member.cassette_group)
                             continue
+                # Stray lookahead for every Path B exit: an overhanging rec
+                # yields no containment, so ctn-gating made this unreachable.
+                # Sub-gene sized only: a full paralogous copy re-covers every
+                # column, so has_new goes false and it lands here looking like a
+                # stray. Skipping it would delete a whole gene.
+                sub_gene = (
+                    median_ref_length is None
+                    or len(rec.seq_data_coords)
+                    < median_ref_length * _SUB_GENE_FRACTION
+                )
+                next_rec = (
+                    strand_ids[idx + 1]
+                    if idx + 1 < len(strand_ids) else None
+                )
+                if (sub_gene and next_rec is not None
+                        and next_rec.parent == current_rec.parent):
+                    next_extends_cluster, _, _, _ = classify_candidate(
+                        next_rec, cluster_members, cluster_coords,
+                        current_rec, current_direction, max_gap,
+                        max_candidate_overlap, min_new_fraction,
+                        min_new_coverage, median_ref_length,
+                    )
+                    if next_extends_cluster:
+                        _dbg("  => SPEEDBUMP %s (Path B stray: next %s "
+                             "extends cluster)",
+                             rec_name, _bare(next_rec.node))
+                        continue
                 if direction is None:
                     _dbg("  => PATH B reject %s -- direction-incompatible "
                          "with frontier (monotonicity)", rec_name)
