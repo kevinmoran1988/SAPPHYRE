@@ -922,13 +922,6 @@ def outlier_args(par):
         help="Minimum overlap percent for sequences and ambigous regions",
     )
     resolve_args.add_argument(
-        "-emd",
-        "--resolve_maximum_depth",
-        default=100000,
-        type=int,
-        help="Maximum depth for resolve assembly",
-    )
-    resolve_args.add_argument(
         "-ud",
         "--use_dupes",
         action="store_true",

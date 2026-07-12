@@ -158,7 +158,7 @@ def _is_module_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
 def log_resolved_consensus(
     gene, input_path, output_path, compress,
     resolve_region_overlap, resolve_consensus,
-    resolve_maximum_depth, resolve_minimum_ambig,
+    resolve_minimum_ambig,
     node_to_gff_data, debug=False, log_dir=None,
 ):
     """Resolve ambiguous regions using consensus over cluster members."""
@@ -330,9 +330,6 @@ def log_resolved_consensus(
                 overlap_percent = overlap_amount / ((node.end - node.start) * 3)
                 if overlap_percent >= resolve_region_overlap:
                     sequences_in_region.append(aa_subset[i])
-
-        if len(sequences_in_region) > resolve_maximum_depth:
-            continue
 
         log_output.append(
             f">{gene}_ambig_{region_start}:{region_end}\n{consensus_seq}"
@@ -668,7 +665,7 @@ def main(args, sub_dir):
         (
             gene, input_folder, output_folder, compress,
             resolve_region_overlap, resolve_consensus,
-            args.resolve_maximum_depth, args.resolve_minimum_ambig,
+            args.resolve_minimum_ambig,
             node_to_gff_data, _debug, log_dir,
         )
         for gene in genes
