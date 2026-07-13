@@ -35,7 +35,7 @@ from ...utils.common import is_genome_by_flag, run_root
 from ...utils.core import get_temp_dir, printv
 from ...utils.parsers import parse_fasta
 from ...utils.timekeeper import KeeperMode, TimeKeeper
-from .. import mxm_label, pseudogene_detect
+from .. import mxm_label
 from .core import (
     GeneJob,
     GeneState,
@@ -1449,23 +1449,21 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     t_gff_end = perf_counter()
     print(f"  GFF update: {t_gff_end - t_gff_start:.2f}s")
 
-    t_pseudo_start = perf_counter()
+    t_label_start = perf_counter()
     if out_gff_path and path.exists(out_gff_path) and path.exists(csv_out):
-        pseudogene_detect.run(
-            gff_path=out_gff_path,
-            csv_path=csv_out,
-            aa_dir=out_aa_path,
-            output_path=path.join(output_folder, "pseudogene_results.csv"),
-            verbose=args.verbose,
-        )
+        # Pseudogene detection is disabled pre-publication (half-baked). The
+        # pseudogene_detect module is retained but not invoked: no
+        # pseudogene_results.csv is written and the pseudogenic flag is left
+        # empty, so consensus_merge treats every cluster as a gene with no
+        # disablement flags (both are handled as absent downstream).
         mxm_label.run(
             gff_path=out_gff_path,
             csv_path=csv_out,
             aa_dir=out_aa_path,
             verbose=args.verbose,
         )
-    t_pseudo_end = perf_counter()
-    print(f"  Pseudogene detection: {t_pseudo_end - t_pseudo_start:.2f}s")
+    t_label_end = perf_counter()
+    print(f"  Architecture labelling: {t_label_end - t_label_start:.2f}s")
 
     if path.exists(tmpdir):
         rmtree(tmpdir, ignore_errors=True)
