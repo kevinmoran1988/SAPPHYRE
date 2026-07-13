@@ -27,7 +27,7 @@ from ..utils.common import run_root, to_percent
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import printv
-from ..utils.split_calc import build_ref_columns, calculate_split, conserved_ref_columns, is_cassette_pair
+from ..utils.split_calc import build_ref_columns, calculate_split, conserved_ref_columns, is_module_pair
 
 # ---- Debug logging for genome_resolve ----
 _log_file = None
@@ -138,8 +138,8 @@ def count_trimmed_codons(raw_seq, final_seq):
     return left_trim, right_trim
 
 
-def _is_cassette_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
-    """Thin wrapper around the shared ``is_cassette_pair`` util."""
+def _is_module_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
+    """Thin wrapper around the shared ``is_module_pair`` util."""
     name_a = node_a.header.split("|")[3]
     name_b = node_b.header.split("|")[3]
     gff_a = node_to_gff_data.get(name_a)
@@ -148,7 +148,7 @@ def _is_cassette_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
         return False
     parent_a, gpos_a, _strand_a = gff_a
     parent_b, gpos_b, _strand_b = gff_b
-    return is_cassette_pair(
+    return is_module_pair(
         node_a.sequence, node_b.sequence,
         parent_a, gpos_a, parent_b, gpos_b,
         min_size_ratio=min_size_ratio,
@@ -263,21 +263,21 @@ def log_resolved_consensus(
         _node_by_cluster_name[node.header.split("|")[3]] = node
 
 
-    # Build set of non-representative cassette members so the resolve
-    # loop only processes shared exons + one rep per cassette group.
+    # Build set of non-representative module members so the resolve
+    # loop only processes shared exons + one rep per module slot.
     # The rep's trim window is propagated to other members afterward
-    # (see cassette trim propagation below).  Without this exclusion,
-    # all N cassette variants end up in aa_subset and the shared exon
+    # (see module trim propagation below).  Without this exclusion,
+    # all N module variants end up in aa_subset and the shared exon
     # gets resolved against each one individually, stripping columns
-    # until the cassette members are destroyed.
+    # until the module members are destroyed.
     #
-    # Group ordering is gpos-driven (see _build_cassette_groups in
+    # Slot ordering is gpos-driven (see _build_module_slots in
     # directional_cluster), so element [0] is the representative.
-    _cassette_non_reps = set()  # full NODE_... names to exclude
+    _module_non_reps = set()  # full NODE_... names to exclude
     for cr in cluster_results:
-        for group_node_names in cr.cassette_groups:
-            for nn in group_node_names[1:]:
-                _cassette_non_reps.add(nn)
+        for slot_node_names in cr.module_slots:
+            for nn in slot_node_names[1:]:
+                _module_non_reps.add(nn)
 
     # Single pass over all clusters.  Genome mode does not need
     # iterative resolution: each pairwise overlap has a deterministic
@@ -287,7 +287,7 @@ def log_resolved_consensus(
     _t_resolve_start = time.perf_counter()
 
     for cluster_i, cluster_set in enumerate(cluster_sets):
-        # Exclude non-representative cassette members; only the
+        # Exclude non-representative module members; only the
         # rep participates in resolve pairwise comparisons.
         # Sort cluster_set before iteration: it's a Python set, whose
         # iteration order is hash-randomized per process.  The resulting
@@ -300,7 +300,7 @@ def log_resolved_consensus(
             for name in sorted(cluster_set)
             if name in _node_by_cluster_name
             and _node_by_cluster_name[name].header not in kicked_headers
-            and name not in _cassette_non_reps
+            and name not in _module_non_reps
         ]
 
         sequences = [node.nt_sequence for node in aa_subset]
@@ -357,9 +357,9 @@ def log_resolved_consensus(
             if is_same_kmer(kmer, prev_kmer):
                 continue
 
-            # Skip cassette exon pairs; their ambiguity is real isoform variation
-            if _is_cassette_pair(prev_node, node, node_to_gff_data):
-                _dbg("[%s] cassette_pair SKIP: %s vs %s", gene, prev_name, node_name)
+            # Skip module exon pairs; their ambiguity is real isoform variation
+            if _is_module_pair(prev_node, node, node_to_gff_data):
+                _dbg("[%s] module_pair SKIP: %s vs %s", gene, prev_name, node_name)
                 continue
 
             # Diagnostic data feeds _dbg only; skip the O(L) builds when
@@ -389,7 +389,7 @@ def log_resolved_consensus(
                         ov = len(coords_a & coords_b)
                         smaller = min(len(coords_a), len(coords_b))
                         ov_ratio = ov / smaller if smaller > 0 else 0
-                        _dbg("  cassette_pair FAILED: parent=%s/%s gdist=%d size_ratio=%.3f "
+                        _dbg("  module_pair FAILED: parent=%s/%s gdist=%d size_ratio=%.3f "
                              "ov/smaller=%.3f (need size>=0.8 and ov>=0.8)",
                              gff_prev[0], gff_node[0],
                              abs(gff_prev[1] - gff_node[1]),
@@ -452,12 +452,12 @@ def log_resolved_consensus(
     _dbg("[%s] resolve: %.4fs (single pass, %d clusters)",
          gene, _t_resolve_total, len(cluster_sets))
 
-    # ---- Cassette trim propagation ----
+    # ---- Module trim propagation ----
     # The resolve loop only processes nodes in cluster_sets (post-eviction).
-    # Evicted cassette members pass through untrimmed. Propagate the
-    # representative's trim window to all cassette group members.
-    has_cassettes = any(cr.cassette_groups for cr in cluster_results)
-    if has_cassettes:
+    # Evicted module members pass through untrimmed. Propagate the
+    # representative's trim window to all module slot members.
+    has_modules = any(cr.module_slots for cr in cluster_results)
+    if has_modules:
         node_lookup = {
             node.header.split("|")[3]: node
             for node in aa_nodes
@@ -465,19 +465,19 @@ def log_resolved_consensus(
         }
 
         for cr in cluster_results:
-            for group_node_names in cr.cassette_groups:
-                if not group_node_names:
+            for slot_node_names in cr.module_slots:
+                if not slot_node_names:
                     continue
-                rep_name = group_node_names[0]
+                rep_name = slot_node_names[0]
                 rep_node = node_lookup.get(rep_name)
-                other_nodes = group_node_names[1:]
+                other_nodes = slot_node_names[1:]
 
                 if rep_node is None or not other_nodes:
                     continue
 
                 rep_start = rep_node.start
                 rep_end = rep_node.end
-                _dbg("[%s] cassette_trim: rep=%s window=%d-%d, propagating to %d members",
+                _dbg("[%s] module_trim: rep=%s window=%d-%d, propagating to %d members",
                      gene, rep_node.header.split("|")[3],
                      rep_start, rep_end, len(other_nodes))
 
@@ -496,7 +496,7 @@ def log_resolved_consensus(
                     if not trim_positions:
                         continue
 
-                    _dbg("  cassette_trim %s: trimming %d cols outside [%d,%d)",
+                    _dbg("  module_trim %s: trimming %d cols outside [%d,%d)",
                          other_name, len(trim_positions), rep_start, rep_end)
 
                     other_node.sequence = del_cols(other_node.sequence, trim_positions)
@@ -506,10 +506,10 @@ def log_resolved_consensus(
 
                     remaining = len(other_node.sequence) - other_node.sequence.count("-")
                     if remaining < 10:
-                        _dbg("  KICKED %s: only %d AA remaining after cassette trim",
+                        _dbg("  KICKED %s: only %d AA remaining after module trim",
                              other_name, remaining)
                         kicked_headers.add(other_node.header)
-    # ---- end cassette trim propagation ----
+    # ---- end module trim propagation ----
 
     # Remove kicked nodes from cluster CSV data
     if kicked_headers:

@@ -346,7 +346,7 @@ class ConsensusMerge:
         move_log = []
         cluster_coords = []
         merged_aa_nodes = set()
-        cassette_positions = []
+        module_positions = []
         try:
             for header, seq in parse_fasta(nt_gene_path):
                 if header.endswith("."):
@@ -369,7 +369,7 @@ class ConsensusMerge:
             return raw_gene, [], [], [], set(), []
 
         this_cluster_csv = []
-        cassette_node_ids = set()
+        module_node_ids = set()
         use_cluster_iter = self.is_gfm or self.is_genome
         if not use_cluster_iter:
             final_clusters = [(None, None)]
@@ -398,7 +398,7 @@ class ConsensusMerge:
                 if len(isos) < 2:
                     continue
                 shared = set.intersection(*(set(s) for s in isos.values()))
-                cassette_node_ids |= set().union(*isos.values()) - shared
+                module_node_ids |= set().union(*isos.values()) - shared
 
             if not final_clusters:
                 return raw_gene, [], cluster_coords, this_cluster_csv, set(), []
@@ -509,10 +509,10 @@ class ConsensusMerge:
 
                 aa_out.append((new_header, cand_seq))
                 for node in group:
-                    if node.node in cassette_node_ids:
+                    if node.node in module_node_ids:
                         r_start = node.start - cand_seq[:node.start].count("-")
                         r_end = node.end - cand_seq[:node.end].count("-")
-                        cassette_positions.append((cluster_index, node.node, r_start + 1, r_end))
+                        module_positions.append((cluster_index, node.node, r_start + 1, r_end))
                 for n in group:
                     merged_aa_nodes.add(n.node.strip())
                 if self.debug > 1:
@@ -587,7 +587,7 @@ class ConsensusMerge:
             write_fasta(path.join(self.nt_gene_output, nt_gene), nt_out, self.compress)
             write_fasta(path.join(self.aa_gene_output, aa_gene), aa_out, self.compress)
 
-        return raw_gene, move_log, cluster_coords, this_cluster_csv, merged_aa_nodes, cassette_positions
+        return raw_gene, move_log, cluster_coords, this_cluster_csv, merged_aa_nodes, module_positions
 
 
 def do_folder(input_folder, args):
@@ -767,12 +767,12 @@ def do_folder(input_folder, args):
     this_cluster_csv = []
     log_output = []
     gene_to_merged_aa_nodes = defaultdict(set)
-    cassette_by_row = defaultdict(list)
+    module_by_row = defaultdict(list)
 
-    for gene, log, clusters, cluster_csv, merged_aa_nodes, cassette_positions in logs:
+    for gene, log, clusters, cluster_csv, merged_aa_nodes, module_positions in logs:
         gene_to_cluster_coords[gene].extend(clusters)
-        for ci, c_node, c_start, c_end in cassette_positions:
-            cassette_by_row[(gene, ci)].append(f"{c_node}:{c_start}-{c_end}")
+        for ci, c_node, c_start, c_end in module_positions:
+            module_by_row[(gene, ci)].append(f"{c_node}:{c_start}-{c_end}")
         if merged_aa_nodes:
             gene_to_merged_aa_nodes[gene].update(merged_aa_nodes)
         if cluster_csv:
@@ -815,7 +815,7 @@ def do_folder(input_folder, args):
         with open(csv_log_output, "w") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,disablement_flags,isoform_type,Asymmetric,cassette_aa_positions\n"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,disablement_flags,isoform_type,Asymmetric,module_aa_positions\n"
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
@@ -829,7 +829,7 @@ def do_folder(input_folder, args):
                 nodes = [n.strip() for n in as_fields[6].split("; ") if n.strip()]
                 gene = as_fields[0].split(".")[0]
                 cluster_index = as_fields[1]
-                cassette_field = "; ".join(cassette_by_row.get((gene, cluster_index), []))
+                module_field = "; ".join(module_by_row.get((gene, cluster_index), []))
                 cluster_name = f"{gene}_clus_{cluster_index}"
 
                 isoform_type = as_fields[8].strip() if len(as_fields) > 8 else ""
@@ -852,7 +852,7 @@ def do_folder(input_folder, args):
                         this_parent = this_parent or gff_parent
                         lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                         highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
-                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{cassette_field}\n")
+                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{module_field}\n")
                     continue
 
                 lowest_start = highest_end = None
@@ -871,7 +871,7 @@ def do_folder(input_folder, args):
                     lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                     highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
 
-                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{cassette_field}\n")
+                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{module_field}\n")
 
     # Emit unclustered nodes as pseudogenic_exon fragments
     if gff_data and resolve_clusters:

@@ -27,15 +27,15 @@ two axes against the cluster being built:
 The four (extends, overlaps) combinations route to:
 
   Path A (extends, low overlap)   - clean extension; accept
-  Path B (overlaps, no extension) - cassette / paralog / speedbump
+  Path B (overlaps, no extension) - module / paralog / pseudogenic fragment
   Path C (extends, overlaps)      - extension with seam; fragment-guard
                                     + pairwise paralog check
-  Path D (neither)                - virtual-module partner / speedbump
+  Path D (neither)                - virtual-module partner / pseudogenic fragment
                                     / break
 
 Output: ``ClusterResult`` objects whose ``ClusterMember`` entries carry
-the role they entered with ("extending" / "cassette") and a
-``cassette_group`` ID populated during the main loop.
+the role they entered with ("extending" / "module") and a
+``module_slot`` ID populated during the main loop.
 """
 
 import os
@@ -82,7 +82,7 @@ def take_cluster_debug_log():
 
 
 # ---- Constants -----------------------------------------------------------
-_MIN_CASSETTE_OVERLAP = 0.80
+_MIN_MODULE_OVERLAP = 0.80
 _MIN_INTRON_BP = 15
 _SUB_GENE_FRACTION = 0.40
 _FRAGMENT_SUBSET_THRESHOLD = 0.80
@@ -94,7 +94,7 @@ _MIN_LOOKAHEAD_EXTENSION = 10   # MSA cols past frontier required to count as
 _MIN_PAIR_SPAN_OVERLAP = 0.40   # overlap / larger_span floor (rejects small fragment of big record)
 _MIN_TRIMMED_DATA_COLS = 10     # min trimmed data cols per side post-intersection
 _CONTAINMENT_EDGE_TOL = 5       # cols of tolerance for "touches container edge"
-_CASSETTE_PSEUDOGENE_RATIO = 0.75  # cassette member < this * group max -> flag as fragment pseudogene
+_MODULE_PSEUDOGENE_RATIO = 0.75  # module member < this * slot max -> flag as fragment pseudogene
 _REP_MIN_LEN_GAIN = 10          # min non-constitutive col gain for a longer
                                 # variant to override the reading-order rep
 
@@ -136,23 +136,23 @@ class ClusterRec:
 
 @dataclass
 class ClusterMember:
-    """A record accepted into a cluster, tagged by role and cassette group.
+    """A record accepted into a cluster, tagged by role and module slot.
 
-    role: "extending" (Path A or C) or "cassette" (Path B).
-    cassette_group: int ID shared with cassette partners, or None.
+    role: "extending" (Path A or C) or "module" (Path B).
+    module_slot: int ID shared with module partners, or None.
     """
     rec: ClusterRec
     role: str
-    cassette_group: Optional[int] = None
+    module_slot: Optional[int] = None
 
 
 @dataclass
 class IsoformRow:
     """One CSV row describing a cluster (or one of its isoform variants).
 
-    Base row uses ``isoform_suffix=None``; expanded MXE / N-/C-terminal
+    Base row uses ``isoform_suffix=None``; expanded IMX / N-/C-terminal
     isoforms use sequential integer suffixes. ``label`` carries the
-    isoform type ("" / "MXE" / "N-terminal" / "C-terminal").
+    isoform type ("" / "IMX" / "N-terminal" / "C-terminal").
     """
     gene: str
     cluster_index: int
@@ -183,13 +183,13 @@ class ClusterResult:
     """A finalized cluster.
 
     ``members`` are the ClusterMember objects (after subset-fragment
-    eviction).  ``cassette_groups`` lists each group as bare node names
+    eviction).  ``module_slots`` lists each slot as bare node names
     in reading order.  ``isoform_rows`` are the emitted CSV rows.
     """
     members: list
     id_range: tuple
     coverage: float
-    cassette_groups: list = field(default_factory=list)
+    module_slots: list = field(default_factory=list)
     isoform_rows: list = field(default_factory=list)
 
     @property
@@ -268,15 +268,15 @@ def _bare(node_or_header) -> str:
     return node_or_header.removeprefix("NODE_")
 
 
-# ---- Cassette detection --------------------------------------------------
+# ---- Module detection --------------------------------------------------
 
-def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
+def _is_module_pair(rec_a, rec_b, median_ref_length=None,
                       cluster_members=None,
-                      in_established_group=False):
-    """Cassette-pair geometry plus upstream cluster member context.
+                      in_established_slot=False):
+    """Module-pair geometry plus upstream cluster member context.
 
-    ``in_established_group`` relaxes size-driven gates when the
-    candidate would join a cassette group that already exists.
+    ``in_established_slot`` relaxes size-driven gates when the
+    candidate would join a module slot that already exists.
     """
     if rec_a.genomic_start is None or rec_b.genomic_start is None:
         return False
@@ -299,9 +299,9 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
 
     # Forward containment (rec_a's data ⊆ rec_b's data) is admitted
     # only when the candidate edge-touches the container at one MSA
-    # boundary -- truncated-alignment cassette signature.  No edge
+    # boundary -- truncated-alignment module signature.  No edge
     # contact defers to Path B containment branch.
-    if not in_established_group:
+    if not in_established_slot:
         if (rec_a.seq_data_coords <= rec_b.seq_data_coords
                 and not _edge_touches(rec_a, rec_b)):
             return False
@@ -314,7 +314,7 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
         abs(rec_a.start - rec_b.start) <= _CONTAINMENT_EDGE_TOL
         or abs(rec_a.end - rec_b.end) <= _CONTAINMENT_EDGE_TOL
     )
-    if not in_established_group:
+    if not in_established_slot:
         larger_span = max(rec_a.end - rec_a.start, rec_b.end - rec_b.start)
         if larger_span > 0 and (msa_hi - msa_lo) / larger_span < _MIN_PAIR_SPAN_OVERLAP:
             return False
@@ -327,14 +327,14 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
         return False
 
     smaller_in = min(len(a_in), len(b_in))
-    if not in_established_group:
+    if not in_established_slot:
         if smaller_in / max(len(a_in), len(b_in)) < 0.50:
             return False
-    if len(a_in & b_in) / smaller_in < _MIN_CASSETTE_OVERLAP:
+    if len(a_in & b_in) / smaller_in < _MIN_MODULE_OVERLAP:
         return False
 
-    if in_established_group and not shares_edge:
-        if len(a_in & b_in) / len(rec_a.seq_data_coords) < _MIN_CASSETTE_OVERLAP:
+    if in_established_slot and not shares_edge:
+        if len(a_in & b_in) / len(rec_a.seq_data_coords) < _MIN_MODULE_OVERLAP:
             return False
 
     pair_min = min(rec_a.min_data_col, rec_b.min_data_col)
@@ -347,34 +347,34 @@ def _is_cassette_pair(rec_a, rec_b, median_ref_length=None,
 
     full_ratio = min(len_a, len_b) / max(len_a, len_b)
     if full_ratio < 0.50:
-        _dbg("    => RESCUED cassette pair %s vs %s "
+        _dbg("    => RESCUED module pair %s vs %s "
              "(size_ratio %.2f -> %.2f)",
              _bare(rec_a.node), _bare(rec_b.node),
              full_ratio, smaller_in / max(len(a_in), len(b_in)))
     return True
 
 
-def _is_cassette_of_any(rec, cluster_members, median_ref_length=None,
+def _is_module_of_any(rec, cluster_members, median_ref_length=None,
                          established_recs=None):
-    """Return True if rec is a cassette of any member in cluster_members."""
-    # Relax gates only vs members already in a group (per-partner).
+    """Return True if rec is a module of any member in cluster_members."""
+    # Relax gates only vs members already in a slot (per-partner).
     established_recs = established_recs or frozenset()
     return any(
-        _is_cassette_pair(rec, m, median_ref_length, cluster_members,
-                          in_established_group=id(m) in established_recs)
+        _is_module_pair(rec, m, median_ref_length, cluster_members,
+                          in_established_slot=id(m) in established_recs)
         for m in cluster_members
     )
 
 
-def _cassette_partners(rec, cluster_members, median_ref_length=None,
+def _module_partners(rec, cluster_members, median_ref_length=None,
                         established_recs=None):
-    """Return the subset of cluster_members that cassette-pair with rec."""
-    # Relax gates only vs members already in a group (per-partner).
+    """Return the subset of cluster_members that module-pair with rec."""
+    # Relax gates only vs members already in a slot (per-partner).
     established_recs = established_recs or frozenset()
     return [
         m for m in cluster_members
-        if _is_cassette_pair(rec, m, median_ref_length, cluster_members,
-                             in_established_group=id(m) in established_recs)
+        if _is_module_pair(rec, m, median_ref_length, cluster_members,
+                             in_established_slot=id(m) in established_recs)
     ]
 
 
@@ -391,45 +391,45 @@ def _col_extent(recs):
     return lo, hi
 
 
-def _classify_cassette_groups(cassette_groups, shared_recs):
-    """Classify cassette groups as terminal (N/C) or internal.
+def _classify_module_slots(module_slots, shared_recs):
+    """Classify module slots as terminal (N/C) or internal.
 
     Terminal if no constitutive (shared) exon has data columns beyond
-    the group's MSA range (N-terminal: nothing before group's earliest
+    the slot's MSA range (N-terminal: nothing before slot's earliest
     col; C-terminal: nothing after its latest). Returns
-    ``(terminal_groups [(group, label)], internal_groups [groups])``.
+    ``(terminal_slots [(slot, label)], internal_slots [slots])``.
     """
     if not shared_recs:
-        return [], list(cassette_groups)
+        return [], list(module_slots)
 
     shared_min, shared_max = _col_extent(shared_recs)
     if shared_min is None:
-        return [], list(cassette_groups)
+        return [], list(module_slots)
 
     terminal = []
     internal = []
-    for grp in cassette_groups:
-        grp_min, grp_max = _col_extent(grp)
-        if grp_min is None:
-            internal.append(grp)
+    for slot in module_slots:
+        slot_min, slot_max = _col_extent(slot)
+        if slot_min is None:
+            internal.append(slot)
             continue
 
-        is_n_terminal = grp_min <= shared_min
-        is_c_terminal = grp_max >= shared_max
+        is_n_terminal = slot_min <= shared_min
+        is_c_terminal = slot_max >= shared_max
         if is_n_terminal or is_c_terminal:
             label = "N-terminal" if is_n_terminal else "C-terminal"
-            terminal.append((grp, label))
+            terminal.append((slot, label))
         else:
-            internal.append(grp)
+            internal.append(slot)
 
     return terminal, internal
 
 
-# ---- Speedbump detection -------------------------------------------------
+# ---- Pseudogenic fragment detection -------------------------------------------------
 
-def _is_mxe_speedbump(rec, current_cluster, cluster_coords, median_ref_length,
+def _is_pseudogenic_fragment(rec, current_cluster, cluster_coords, median_ref_length,
                       current_direction):
-    """Return True if rec is a small pseudogenic MXE remnant to step over.
+    """Return True if rec is a small pseudogenic IMX remnant to step over.
 
     Sub-gene sized, contributes (almost) no new MSA columns, fails
     direction check vs every member, sits at distinct gpos on same
@@ -530,7 +530,7 @@ def _is_virtual_module_partner(rec, cluster_members):
     return False
 
 
-# ---- Frontier monotonicity (cassette short-circuit guard) --------------
+# ---- Frontier monotonicity (module short-circuit guard) --------------
 
 def _at_frontier_position(rec, frontier_rec):
     """rec's MSA range fits inside frontier's (gpos -> MSA monotonicity)."""
@@ -538,7 +538,7 @@ def _at_frontier_position(rec, frontier_rec):
 
 
 def _chain_step_ok(peek, prev):
-    """Same-gene forward step: MSA-forward, or cassette-overlap >= 50%."""
+    """Same-gene forward step: MSA-forward, or module-overlap >= 50%."""
     if peek.end > prev.end:
         return True
     overlap_start = max(peek.start, prev.start)
@@ -590,7 +590,7 @@ def classify_candidate(
     """Compute (extends, overlaps, direction, metrics) for a candidate.
 
     extends: directional adjacency to ``frontier_rec`` AND meaningful
-      new MSA content (cassettes report False here).
+      new MSA content (modules report False here).
     overlaps: max(cand-side, cluster-side) ratio >= ``max_candidate_overlap``.
     direction: inferred against frontier (None if no adjacency).
     Virtual-module promotion: genomic overlap with a member promotes to Path A.
@@ -750,7 +750,7 @@ def _find_containment(rec, members_meta):
     direction = "forward" (rec data ⊆ member data) or "reverse" (member ⊆ rec).
     ratio = smaller_data_count / larger_data_count.
     Prefers an edge-touching container if any exists (Dscam-array case
-    where multiple cassette siblings could each contain the candidate;
+    where multiple module siblings could each contain the candidate;
     the one whose MSA edge aligns is the right partner).  Falls back to
     the first match otherwise.  None if no member has a containment
     relationship with rec.
@@ -787,12 +787,12 @@ def _find_containment(rec, members_meta):
     return fallback
 
 
-def _cassette_rep_window(member, members_meta):
-    """Rep window [start, end) for member's cassette group, else None."""
-    gid = member.cassette_group
+def _module_rep_window(member, members_meta):
+    """Rep window [start, end) for member's module slot, else None."""
+    gid = member.module_slot
     if gid is None:
         return None
-    siblings = [m.rec for m in members_meta if m.cassette_group == gid]
+    siblings = [m.rec for m in members_meta if m.module_slot == gid]
     if len(siblings) < 2:
         return None
     is_minus = any(r.strand == "-" for r in siblings)
@@ -818,7 +818,7 @@ def _paralog_check(rec, m_coords, len_r, max_candidate_overlap):
 
 def _has_paralog_overlap(rec, members_meta, max_candidate_overlap,
                          exclude_rec=None):
-    """rec mutually overlaps any member as a paralog; cassette members windowed."""
+    """rec mutually overlaps any member as a paralog; module members windowed."""
     len_r = len(rec.seq_data_coords)
     rescued_by_window = None
     # A seed-only cluster has no walk behind it, so heavy overlap with the seed
@@ -832,7 +832,7 @@ def _has_paralog_overlap(rec, members_meta, max_candidate_overlap,
         if m_rec is exclude_rec:
             continue
         full_coords = m_rec.seq_data_coords
-        window = _cassette_rep_window(member, members_meta)
+        window = _module_rep_window(member, members_meta)
         if window is None:
             if _paralog_check(rec, full_coords, len_r, max_candidate_overlap):
                 return True
@@ -856,60 +856,60 @@ def _has_paralog_overlap(rec, members_meta, max_candidate_overlap,
     return False
 
 
-# ---- Cassette group bookkeeping during the loop ------------------------
+# ---- Module slot bookkeeping during the loop ------------------------
 
-def _assign_cassette_group(new_member, partner_members, members_meta):
-    """Assign or merge a cassette group ID for new_member and its partners.
+def _assign_module_slot(new_member, partner_members, members_meta):
+    """Assign or merge a module slot ID for new_member and its partners.
 
     ``members_meta`` is the list of ClusterMember objects parallel to
     the cluster's accepted records; partners are looked up by identity
-    of their underlying ``rec``. Returns the assigned group ID.
+    of their underlying ``rec``. Returns the assigned slot ID.
     """
     partner_ids = {id(m.rec): m for m in members_meta}
     partner_metas = [partner_ids[id(p)] for p in partner_members
                      if id(p) in partner_ids]
 
-    existing = {m.cassette_group for m in partner_metas
-                if m.cassette_group is not None}
+    existing = {m.module_slot for m in partner_metas
+                if m.module_slot is not None}
 
     if not existing:
-        used = {m.cassette_group for m in members_meta
-                if m.cassette_group is not None}
+        used = {m.module_slot for m in members_meta
+                if m.module_slot is not None}
         new_id = 0
         while new_id in used:
             new_id += 1
         for m in partner_metas:
-            m.cassette_group = new_id
-        new_member.cassette_group = new_id
+            m.module_slot = new_id
+        new_member.module_slot = new_id
         return new_id
 
     target = min(existing)
     for m in members_meta:
-        if m.cassette_group is not None and m.cassette_group in existing:
-            m.cassette_group = target
+        if m.module_slot is not None and m.module_slot in existing:
+            m.module_slot = target
     for m in partner_metas:
-        if m.cassette_group is None:
-            m.cassette_group = target
-    new_member.cassette_group = target
+        if m.module_slot is None:
+            m.module_slot = target
+    new_member.module_slot = target
     return target
 
 
-def _build_cassette_groups(members_meta):
-    """Group members_meta entries by ``cassette_group`` ID.
+def _build_module_slots(members_meta):
+    """Slot members_meta entries by ``module_slot`` ID.
 
     Returns a list of lists of ClusterRec objects, each sorted by
     genomic_start in reading order (ascending plus, descending minus).
-    Singleton groups (no surviving partner) are dropped.
+    Singleton slots (no surviving partner) are dropped.
     """
-    by_group = defaultdict(list)
+    by_slot = defaultdict(list)
     for m in members_meta:
-        if m.cassette_group is None:
+        if m.module_slot is None:
             continue
-        by_group[m.cassette_group].append(m.rec)
+        by_slot[m.module_slot].append(m.rec)
 
-    groups = []
-    for gid in sorted(by_group):
-        recs = by_group[gid]
+    slots = []
+    for gid in sorted(by_slot):
+        recs = by_slot[gid]
         if len(recs) < 2:
             continue
         is_minus = any(r.strand == "-" for r in recs)
@@ -918,22 +918,22 @@ def _build_cassette_groups(members_meta):
             key=lambda r: r.genomic_start if r.genomic_start is not None else 0,
             reverse=is_minus,
         )
-        groups.append(recs_sorted)
-    return groups
+        slots.append(recs_sorted)
+    return slots
 
 
-def _coalesce_split_fragments(grp):
-    """Coalesce intron-split fragments within a cassette group.
+def _coalesce_split_fragments(slot):
+    """Coalesce intron-split fragments within a module slot.
 
     Returns a list of variant-units, where each unit is a list of recs
     that together form one biological variant.
 
-    A cassette group is sorted by genomic_start in the gene's reading
+    A module slot is sorted by genomic_start in the gene's reading
     order (ascending on plus strand, descending on minus).  Two members
     at consecutive sorted positions are tiling fragments of one
-    ancestral exon when their data sets are disjoint: cassette-pair
-    geometry requires competing alt-cassettes to share their splice-
-    slot columns, so disjoint data within a group rules out the
+    ancestral exon when their data sets are disjoint: module-pair
+    geometry requires competing alt-modules to share their splice-
+    slot columns, so disjoint data within a slot rules out the
     competing-variant interpretation -- the pieces don't share columns
     because the intron sits between them, and they're genomically
     adjacent because no other variant comes between two pieces of one
@@ -946,9 +946,9 @@ def _coalesce_split_fragments(grp):
     it -- adjacent disjointness alone would chain a competing alternative
     (which overlaps a non-adjacent unit member) into a tiling unit.
     """
-    n = len(grp)
+    n = len(slot)
     if n < 2:
-        return [[r] for r in grp]
+        return [[r] for r in slot]
 
     parent = list(range(n))
     comp = {i: [i] for i in range(n)}  # root -> member indices
@@ -966,8 +966,8 @@ def _coalesce_split_fragments(grp):
             comp[rb].extend(comp.pop(ra))
 
     for i in range(n - 1):
-        a = grp[i]
-        b = grp[i + 1]
+        a = slot[i]
+        b = slot[i + 1]
         if not a.seq_data_coords or not b.seq_data_coords:
             continue
         if a.parent != b.parent or a.strand != b.strand:
@@ -975,19 +975,19 @@ def _coalesce_split_fragments(grp):
         if len(a.seq_data_coords & b.seq_data_coords) > _CONTAINMENT_EDGE_TOL:
             continue
         # b must be disjoint from every member already chained with a.
-        if any(len(grp[k].seq_data_coords & b.seq_data_coords) > _CONTAINMENT_EDGE_TOL
+        if any(len(slot[k].seq_data_coords & b.seq_data_coords) > _CONTAINMENT_EDGE_TOL
                for k in comp[find(i)]):
             continue
         union(i, i + 1)
 
     units_by_root = defaultdict(list)
     for i in range(n):
-        units_by_root[find(i)].append(grp[i])
-    # Order each unit's members by their sorted-group position; order
+        units_by_root[find(i)].append(slot[i])
+    # Order each unit's members by their sorted-slot position; order
     # units by the earliest position they contain (preserves the
-    # original gpos-sorted reading order of the group).
+    # original gpos-sorted reading order of the slot).
     order = sorted(units_by_root.keys(),
-                   key=lambda r: min(grp.index(m) for m in units_by_root[r]))
+                   key=lambda r: min(slot.index(m) for m in units_by_root[r]))
     return [units_by_root[r] for r in order]
 
 
@@ -997,26 +997,26 @@ def _unit_gpos_span(unit):
     return (min(gs), max(gs)) if gs else (0, 0)
 
 
-def _group_msa_key(grp_units):
-    """Mean first-data-column of a group's units, for 5'->3' ordering."""
-    cols = [min(r.seq_data_coords) for u in grp_units for r in u
+def _slot_msa_key(slot_units):
+    """Mean first-data-column of a slot's units, for 5'->3' ordering."""
+    cols = [min(r.seq_data_coords) for u in slot_units for r in u
             if r.seq_data_coords]
     return sum(cols) / len(cols) if cols else 0
 
 
-def _monotone_partners(focal_gi, focal_unit, expand_groups, base_units):
-    """Pick one unit per other group so the isoform is a monotone gpos path.
+def _monotone_partners(focal_gi, focal_unit, expand_slots, base_units):
+    """Pick one unit per other slot so the isoform is a monotone gpos path.
 
     A transcript splices 5'->3': as MSA columns advance, gpos must advance.
-    Holding the other groups at their base rep can therefore emit an
+    Holding the other slots at their base rep can therefore emit an
     impossible isoform when a segmental duplication puts a second copy of a
-    cassette downstream of the base copy of a later cassette. Keep each
+    module downstream of the base copy of a later module. Keep each
     base rep when it is already compatible (so a gene with gpos-disjoint,
-    MSA-ordered groups is untouched) and otherwise re-pick the nearest
+    MSA-ordered slots is untouched) and otherwise re-pick the nearest
     compatible unit.
     """
-    n = len(expand_groups)
-    order = sorted(range(n), key=lambda g: _group_msa_key(expand_groups[g][0]))
+    n = len(expand_slots)
+    order = sorted(range(n), key=lambda g: _slot_msa_key(expand_slots[g][0]))
     pos = order.index(focal_gi)
     chosen = {focal_gi: focal_unit}
 
@@ -1026,7 +1026,7 @@ def _monotone_partners(focal_gi, focal_unit, expand_groups, base_units):
         if base is not None and _unit_gpos_span(base)[0] > prev_hi:
             pick = base
         else:
-            later = [u for u in expand_groups[g][0]
+            later = [u for u in expand_slots[g][0]
                      if _unit_gpos_span(u)[0] > prev_hi]
             pick = (min(later, key=lambda u: _unit_gpos_span(u)[0])
                     if later else base)
@@ -1040,7 +1040,7 @@ def _monotone_partners(focal_gi, focal_unit, expand_groups, base_units):
         if base is not None and _unit_gpos_span(base)[1] < next_lo:
             pick = base
         else:
-            earlier = [u for u in expand_groups[g][0]
+            earlier = [u for u in expand_slots[g][0]
                        if _unit_gpos_span(u)[1] < next_lo]
             pick = (max(earlier, key=lambda u: _unit_gpos_span(u)[1])
                     if earlier else base)
@@ -1051,19 +1051,19 @@ def _monotone_partners(focal_gi, focal_unit, expand_groups, base_units):
     return chosen
 
 
-def _detect_paralog_lanes(expand_groups, _legacy=False):
-    """Return paralog lanes if cassette groups form linked transcript paths.
+def _detect_paralog_lanes(expand_slots, _legacy=False):
+    """Return paralog lanes if module slots form linked transcript paths.
 
-    Two cassette groups are "linked" when each chromosomal paralog
-    contributes one variant to each group.  An isoform must then pick
-    every cassette-position variant from a single paralog -- you can't
-    mix paralog 3's variant at group 0 with paralog 4's at group 1
+    Two module slots are "linked" when each chromosomal paralog
+    contributes one variant to each slot.  An isoform must then pick
+    every module-position variant from a single paralog -- you can't
+    mix paralog 3's variant at slot 0 with paralog 4's at slot 1
     (the spliceosome can't jump chromosomal copies mid-transcript).
 
     Lane detection:
-    - All groups must have the same number of variant-units.
-    - Sort each group's units by min gpos and pair by sort index across
-      groups (i-th unit of every group forms lane i).
+    - All slots must have the same number of variant-units.
+    - Sort each slot's units by min gpos and pair by sort index across
+      slots (i-th unit of every slot forms lane i).
     - Each lane's gpos range = (min gpos, max gpos) over its members.
     - Lanes must be MUTUALLY DISJOINT in gpos.  Disjoint ranges =
       separate chromosomal copies; overlapping ranges = alt-splice
@@ -1073,14 +1073,14 @@ def _detect_paralog_lanes(expand_groups, _legacy=False):
     lane) -- or ``None`` if the linkage preconditions don't hold,
     leaving the caller in per-variant emission mode.
     """
-    if not expand_groups:
+    if not expand_slots:
         return None
-    # Lanes link variants *across* groups; a single group is plain
+    # Lanes link variants *across* slots; a single slot is plain
     # alt-splice, not lanes. ``_legacy`` skips the guard to reproduce the
     # old pick for change logging.
-    if not _legacy and len(expand_groups) < 2:
+    if not _legacy and len(expand_slots) < 2:
         return None
-    sizes = [len(grp_units) for grp_units, _ in expand_groups]
+    sizes = [len(slot_units) for slot_units, _ in expand_slots]
     if len(set(sizes)) > 1 or sizes[0] < 2:
         return None
     n_lanes = sizes[0]
@@ -1093,13 +1093,13 @@ def _detect_paralog_lanes(expand_groups, _legacy=False):
         gs = [r.genomic_start for r in unit if r.genomic_start is not None]
         return max(gs) if gs else 0
 
-    sorted_groups = [
-        sorted(grp_units, key=_unit_gpos_min)
-        for grp_units, _ in expand_groups
+    sorted_slots = [
+        sorted(slot_units, key=_unit_gpos_min)
+        for slot_units, _ in expand_slots
     ]
 
     lanes = [
-        [sorted_groups[g][i] for g in range(len(expand_groups))]
+        [sorted_slots[g][i] for g in range(len(expand_slots))]
         for i in range(n_lanes)
     ]
 
@@ -1119,8 +1119,8 @@ def _detect_paralog_lanes(expand_groups, _legacy=False):
     return [lanes[i] for i in order]
 
 
-def _flag_cassette_pseudogenes(cassette_groups):
-    """Bare names of cassette members < ratio * group max seq_data_coords.
+def _flag_module_pseudogenes(module_slots):
+    """Bare names of module members < ratio * slot max seq_data_coords.
 
     Intron-split fragments of one variant (detected by
     ``_coalesce_split_fragments``) are pooled before the comparison, so
@@ -1128,17 +1128,17 @@ def _flag_cassette_pseudogenes(cassette_groups):
     isn't flagged as pseudogenic for being individually small.
     """
     flagged = set()
-    for grp in cassette_groups:
-        if len(grp) < 2:
+    for slot in module_slots:
+        if len(slot) < 2:
             continue
-        units = _coalesce_split_fragments(grp)
+        units = _coalesce_split_fragments(slot)
         unit_sizes = [
             sum(len(r.seq_data_coords) for r in u) for u in units
         ]
         max_size = max(unit_sizes)
         if max_size == 0:
             continue
-        threshold = max_size * _CASSETTE_PSEUDOGENE_RATIO
+        threshold = max_size * _MODULE_PSEUDOGENE_RATIO
         for unit, total in zip(units, unit_sizes):
             if total < threshold:
                 flagged.update(_bare(r.node) for r in unit)
@@ -1153,7 +1153,7 @@ def _evict_subset_fragments(members_meta, median_ref_length):
     Pseudogenic echoes (e.g., from local duplications) can enter as the
     seed before a larger module arrives; the pairwise gate's fragment
     guard protects them from rejection, so they need post-hoc removal.
-    Members in the same cassette group are protected.
+    Members in the same module slot are protected.
 
     Sorted+bucketed sweep replaces the previous K^2 over the full list:
     eviction is one-way (smaller-than-larger), so sorting by ascending
@@ -1196,9 +1196,9 @@ def _evict_subset_fragments(members_meta, median_ref_length):
                     continue
                 if abs(rec_a.genomic_start - rec_b.genomic_start) < _MIN_INTRON_BP:
                     continue
-                if (mem_a.cassette_group is not None
-                        and mem_b.cassette_group == mem_a.cassette_group):
-                    _dbg("  SKIP eviction of %s vs %s -- same cassette group",
+                if (mem_a.module_slot is not None
+                        and mem_b.module_slot == mem_a.module_slot):
+                    _dbg("  SKIP eviction of %s vs %s -- same module slot",
                          _bare(rec_a.node), _bare(rec_b.node))
                     continue
                 shared = len(rec_a.seq_data_coords & rec_b.seq_data_coords)
@@ -1221,8 +1221,8 @@ def _evict_subset_fragments(members_meta, median_ref_length):
 
 def _filter_monotonic_shared(focal_recs, shared_recs, strand):
     """Drop shared recs whose gpos breaks genomic<->MSA monotonicity
-    against the isoform's focal (cassette) members. A constitutive member
-    that is genomically out of order for a given variant's cassette choice
+    against the isoform's focal (module) members. A constitutive member
+    that is genomically out of order for a given variant's module choice
     belongs to a different isoform (its own copy is recovered downstream)."""
     usable_focal = [
         r for r in focal_recs
@@ -1253,31 +1253,31 @@ def _filter_monotonic_shared(focal_recs, shared_recs, strand):
     return kept
 
 
-def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
+def _build_isoform_rows(gene, cluster_index, members_meta, module_slots,
                          cluster_coverage, ambiguous_positions,
-                         ambiguous_fraction, cassette_pseudogenes=None):
+                         ambiguous_fraction, module_pseudogenes=None):
     """Build (IsoformRow list, rep-node set) for one cluster.
 
-    No cassette groups: emit one base row with every member.  Otherwise
-    pick a base representative per cassette group (the legacy reading-order
+    No module slots: emit one base row with every member.  Otherwise
+    pick a base representative per module slot (the legacy reading-order
     pick unless another variant is longer by >= _REP_MIN_LEN_GAIN non-
     constitutive columns), then emit:
-      - one base row (suffix=None) = shared + every group's base rep,
+      - one base row (suffix=None) = shared + every slot's base rep,
       - one row per non-base variant = shared + base reps of all OTHER
-        groups + that variant.
+        slots + that variant.
     Each non-base row substitutes exactly ONE position relative to the
-    base; placeholders don't jitter group-by-group based on the focal's
+    base; placeholders don't jitter slot-by-slot based on the focal's
     gpos.  Identical iso_nodes sets dedupe via ``emitted``.
 
-    The returned rep-node set is the chosen rep per group; the caller
-    leads each cassette group with it so the genome_resolve trim window
+    The returned rep-node set is the chosen rep per slot; the caller
+    leads each module slot with it so the genome_resolve trim window
     matches the CSV representative.
     """
     all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
-    cassette_pseudogenes = cassette_pseudogenes or set()
+    module_pseudogenes = module_pseudogenes or set()
 
-    if not cassette_groups:
-        # No cassette groups -> no trim reps to sync.
+    if not module_slots:
+        # No module slots -> no trim reps to sync.
         return [IsoformRow(
             gene=gene,
             cluster_index=cluster_index,
@@ -1291,30 +1291,30 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             label="",
         )], set()
 
-    # Single-survivor groups (< 2 non-pseudogenic members) don't expand to
-    # MXE: only one valid alternative, no real mutually-exclusive pair. The
+    # Single-survivor slots (< 2 non-pseudogenic members) don't expand to
+    # IMX: only one valid alternative, no real mutually-exclusive pair. The
     # valid survivor becomes constitutive; the pseudogenic gets a tagged
-    # row of its own (label="" so isoform_type is blank, not MXE).
-    expanded_groups = []
-    dissolved_groups = []
-    for grp in cassette_groups:
+    # row of its own (label="" so isoform_type is blank, not IMX).
+    expanded_slots = []
+    dissolved_slots = []
+    for slot in module_slots:
         valid_count = sum(
-            1 for r in grp if _bare(r.node) not in cassette_pseudogenes
+            1 for r in slot if _bare(r.node) not in module_pseudogenes
         )
         if valid_count >= 2:
-            expanded_groups.append(grp)
+            expanded_slots.append(slot)
         else:
-            dissolved_groups.append(grp)
+            dissolved_slots.append(slot)
 
-    expanded_cassette_names = {
-        _bare(rec.node) for grp in expanded_groups for rec in grp
+    expanded_module_names = {
+        _bare(rec.node) for slot in expanded_slots for rec in slot
     }
     dissolved_pseudo_names = {
         _bare(rec.node)
-        for grp in dissolved_groups for rec in grp
-        if _bare(rec.node) in cassette_pseudogenes
+        for slot in dissolved_slots for rec in slot
+        if _bare(rec.node) in module_pseudogenes
     }
-    excluded_from_shared = expanded_cassette_names | dissolved_pseudo_names
+    excluded_from_shared = expanded_module_names | dissolved_pseudo_names
 
     shared_names = [
         n for n in all_node_names if n not in excluded_from_shared
@@ -1335,20 +1335,20 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         kept = _filter_monotonic_shared(focal_recs, shared_recs, _strand)
         return {_bare(r.node) for r in kept}
 
-    terminal_groups, internal_groups = _classify_cassette_groups(
-        expanded_groups, shared_recs,
+    terminal_slots, internal_slots = _classify_module_slots(
+        expanded_slots, shared_recs,
     )
 
     # Each entry: (variant_units, label).  A variant-unit is one or more
     # recs that together form one biological variant.  Mutually-exclusive
-    # alt-cassettes are single-rec units; intron-split fragments of one
-    # ancestral exon coalesce into a multi-rec unit so the cassette is
+    # alt-modules are single-rec units; intron-split fragments of one
+    # ancestral exon coalesce into a multi-rec unit so the module is
     # treated as one variant for placeholder/row purposes.
-    expand_groups = []
-    for grp, label in terminal_groups:
-        expand_groups.append((_coalesce_split_fragments(grp), label))
-    for grp in internal_groups:
-        expand_groups.append((_coalesce_split_fragments(grp), "MXE"))
+    expand_slots = []
+    for slot, label in terminal_slots:
+        expand_slots.append((_coalesce_split_fragments(slot), label))
+    for slot in internal_slots:
+        expand_slots.append((_coalesce_split_fragments(slot), "IMX"))
 
     def _unit_names(unit):
         return [_bare(r.node) for r in unit]
@@ -1357,10 +1357,10 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         # A unit is fully pseudogenic only if every rec in it is flagged
         # (pooled-size flagging means split fragments stand or fall as
         # one).  We check 'all' for symmetry with that pooling.
-        return all(_bare(r.node) in cassette_pseudogenes for r in unit)
+        return all(_bare(r.node) in module_pseudogenes for r in unit)
 
-    # Paralog-lane detection: if every cassette group has the same
-    # number of variant-units and the units pair up across groups into
+    # Paralog-lane detection: if every module slot has the same
+    # number of variant-units and the units pair up across slots into
     # gpos-disjoint lanes, the cluster contains multiple chromosomal
     # paralogs and isoforms must pick all positions from one lane.
     # Otherwise fall through to per-variant emission (alt-splice mode).
@@ -1378,38 +1378,38 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
         return len(cols - _shared_cols)
 
     def _legacy_base_units(detected_lanes):
-        """Old per-group pick: first lane if lanes, else earliest non-
-        pseudogenic in reading order. One entry per group."""
+        """Old per-slot pick: first lane if lanes, else earliest non-
+        pseudogenic in reading order. One entry per slot."""
         if detected_lanes is not None:
             return list(detected_lanes[0])
         bu = []
-        for grp_units, _label in expand_groups:
-            if not grp_units:
+        for slot_units, _label in expand_slots:
+            if not slot_units:
                 bu.append(None)
                 continue
-            valid = [u for u in grp_units if not _unit_is_pseudogenic(u)]
-            pool = valid if valid else grp_units
+            valid = [u for u in slot_units if not _unit_is_pseudogenic(u)]
+            pool = valid if valid else slot_units
             bu.append(pool[0])
         return bu
 
     # Keep the old pick unless another variant is longer by >=
     # _REP_MIN_LEN_GAIN, so the full-length exon displaces a short copy
     # but near-equal variants don't swap. Genuine lanes are left intact.
-    lanes = _detect_paralog_lanes(expand_groups)
-    legacy_lanes = _detect_paralog_lanes(expand_groups, _legacy=True)
+    lanes = _detect_paralog_lanes(expand_slots)
+    legacy_lanes = _detect_paralog_lanes(expand_slots, _legacy=True)
     legacy_base = _legacy_base_units(legacy_lanes)
 
     if lanes is not None:
         base_units = list(lanes[0])
     else:
         base_units = []
-        for g, (grp_units, _label) in enumerate(expand_groups):
+        for g, (slot_units, _label) in enumerate(expand_slots):
             anchor = legacy_base[g] if g < len(legacy_base) else None
-            if not grp_units:
+            if not slot_units:
                 base_units.append(anchor)
                 continue
-            valid = [u for u in grp_units if not _unit_is_pseudogenic(u)]
-            pool = valid if valid else grp_units
+            valid = [u for u in slot_units if not _unit_is_pseudogenic(u)]
+            pool = valid if valid else slot_units
             base_anchor = anchor if anchor is not None else pool[0]
             cand = max(pool, key=_unit_aligned_len)
             if (_unit_aligned_len(cand) - _unit_aligned_len(base_anchor)
@@ -1418,20 +1418,20 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             else:
                 base_units.append(base_anchor)
 
-    # Rep node per group (longest non-constitutive rec of the chosen unit;
-    # dissolved groups -> their survivor). Drives the genome_resolve trim
+    # Rep node per slot (longest non-constitutive rec of the chosen unit;
+    # dissolved slots -> their survivor). Drives the genome_resolve trim
     # window, kept in sync with the CSV base pick above.
     def _rec_extent(r):
         return len(set(r.seq_data_coords) - _shared_cols)
-    group_reps = set()
+    slot_reps = set()
     for u in base_units:
         if u:
-            group_reps.add(max(u, key=_rec_extent).node)
-    for grp in dissolved_groups:
-        survivors = [r for r in grp
-                     if _bare(r.node) not in cassette_pseudogenes]
+            slot_reps.add(max(u, key=_rec_extent).node)
+    for slot in dissolved_slots:
+        survivors = [r for r in slot
+                     if _bare(r.node) not in module_pseudogenes]
         if survivors:
-            group_reps.add(max(survivors, key=_rec_extent).node)
+            slot_reps.add(max(survivors, key=_rec_extent).node)
 
     # Grep "REP-CHANGE" for affected taxa to reprocess (anchor guarantees
     # new == legacy except where a longer exon won).
@@ -1468,9 +1468,9 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
 
     # Emit base row first: focal = base_units[0], placeholders = base_units[1..].
     # This guarantees suffix=None goes to the canonical "earliest
-    # non-pseudogenic of each group" combination regardless of where
+    # non-pseudogenic of each slot" combination regardless of where
     # pseudogenic variants happen to fall in iteration order.
-    if expand_groups and base_units and base_units[0] is not None:
+    if expand_slots and base_units and base_units[0] is not None:
         iso_nodes = sorted(
             _shared_for(base_unit_names) | set(base_unit_names))
         row_key = tuple(iso_nodes)
@@ -1485,11 +1485,11 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             ambiguous_fraction=ambiguous_fraction,
             nodes=iso_nodes,
             pseudo_tag="",
-            label=expand_groups[0][1],
+            label=expand_slots[0][1],
         ))
         iso_counter = 1
-    elif dissolved_groups and shared_names:
-        # Dissolved-only: every group collapsed to a single survivor. Emit
+    elif dissolved_slots and shared_names:
+        # Dissolved-only: every slot collapsed to a single survivor. Emit
         # shared_names as constitutive base row (survivors in, pseudos out).
         iso_nodes = sorted(shared_names)
         emitted.add(tuple(iso_nodes))
@@ -1513,7 +1513,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
     # substitutes ALL of the lane's units simultaneously -- you can't
     # mix paralog variants across positions.
     #
-    # Per-variant mode: one row per non-base variant per group, each
+    # Per-variant mode: one row per non-base variant per slot, each
     # row substituting one position relative to the base.
     if lanes is not None:
         for lane in lanes[1:]:
@@ -1535,26 +1535,26 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                 ambiguous_fraction=ambiguous_fraction,
                 nodes=iso_nodes,
                 pseudo_tag="",
-                label=expand_groups[0][1] if expand_groups else "",
+                label=expand_slots[0][1] if expand_slots else "",
             ))
             iso_counter += 1
-        expand_groups_for_substitution = []
+        expand_slots_for_substitution = []
     else:
-        expand_groups_for_substitution = expand_groups
+        expand_slots_for_substitution = expand_slots
 
-    for gi, (grp_units, label) in enumerate(expand_groups_for_substitution):
+    for gi, (slot_units, label) in enumerate(expand_slots_for_substitution):
         if base_units[gi] is None:
             continue
-        for unit in grp_units:
+        for unit in slot_units:
             if unit is base_units[gi]:
                 continue  # already emitted as base
             # Partners re-picked per focal so the row stays a monotone gpos
             # path; identical to the old fixed base reps unless a duplication
             # makes them incompatible.
             partners = _monotone_partners(
-                gi, unit, expand_groups_for_substitution, base_units)
+                gi, unit, expand_slots_for_substitution, base_units)
             other_unit_names = []
-            for j in range(len(expand_groups_for_substitution)):
+            for j in range(len(expand_slots_for_substitution)):
                 if j == gi or partners.get(j) is None:
                     continue
                 other_unit_names.extend(_unit_names(partners[j]))
@@ -1584,25 +1584,25 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
     # Fragment-row default focals = base unit names (flat).
     default_focal_names = base_unit_names
 
-    for grp in dissolved_groups:
-        # Tag the fragment by where its group sits, using the same
-        # classifier the expanded groups use (internal -> MXE). The
+    for slot in dissolved_slots:
+        # Tag the fragment by where its slot sits, using the same
+        # classifier the expanded slots use (internal -> IMX). The
         # pseudogenic nature is carried by the pseudogenic column, not by
         # blanking the type -- an emitted isoform must always have a tag.
-        _terminal, _ = _classify_cassette_groups([grp], shared_recs)
-        grp_label = _terminal[0][1] if _terminal else "MXE"
+        _terminal, _ = _classify_module_slots([slot], shared_recs)
+        slot_label = _terminal[0][1] if _terminal else "IMX"
 
-        # Survivor names are members of this dissolved group that aren't
-        # flagged pseudogenic; the pseudogenic in this group SUBSTITUTES
+        # Survivor names are members of this dissolved slot that aren't
+        # flagged pseudogenic; the pseudogenic in this slot SUBSTITUTES
         # for the survivor in the fragment row, so we exclude the
         # survivor (which is in shared_names by default-focal logic) from
         # the row's nodes -- otherwise the row would have both.
         survivor_names = {
-            _bare(r.node) for r in grp
-            if _bare(r.node) not in cassette_pseudogenes
+            _bare(r.node) for r in slot
+            if _bare(r.node) not in module_pseudogenes
         }
-        for rec in grp:
-            if _bare(rec.node) not in cassette_pseudogenes:
+        for rec in slot:
+            if _bare(rec.node) not in module_pseudogenes:
                 continue
             iso_node_set = set(shared_names) - survivor_names
             iso_node_set.update(default_focal_names)
@@ -1622,7 +1622,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                 ambiguous_fraction=ambiguous_fraction,
                 nodes=iso_nodes,
                 pseudo_tag="",
-                label=grp_label,
+                label=slot_label,
             ))
             iso_counter += 1
 
@@ -1638,7 +1638,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
             nodes=all_node_names,
             pseudo_tag="",
             label="",
-        )], group_reps
+        )], slot_reps
 
     # Base row (suffix=None) is the anchor others diff against, not an
     # alternative; label it BASE rather than letting it inherit a slot
@@ -1649,7 +1649,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, cassette_groups,
                 row.label = "BASE"
                 break
 
-    return rows, group_reps
+    return rows, slot_reps
 
 
 def _compute_ambiguity(members_meta, cluster_data_cols):
@@ -1680,7 +1680,7 @@ def finalize_cluster(
     """Finalize the current cluster: evict fragments, score, emit rows.
 
     ``members_meta`` is the ClusterMember list accumulated by the main
-    loop, with cassette annotations populated. Returns next cluster_index.
+    loop, with module annotations populated. Returns next cluster_index.
     """
     all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
     _dbg("finalize_cluster(index=%d, members=%d): %s",
@@ -1727,43 +1727,43 @@ def finalize_cluster(
         id_min = min(current_indices)
         id_max = max(current_indices)
 
-        cassette_groups = _build_cassette_groups(members_meta)
+        module_slots = _build_module_slots(members_meta)
 
-        cassette_pseudogenes = _flag_cassette_pseudogenes(cassette_groups)
-        if cassette_pseudogenes:
-            _dbg("  cassette pseudogenes (< %.2f * group max): %s",
-                 _CASSETTE_PSEUDOGENE_RATIO,
-                 "; ".join(sorted(cassette_pseudogenes)))
+        module_pseudogenes = _flag_module_pseudogenes(module_slots)
+        if module_pseudogenes:
+            _dbg("  module pseudogenes (< %.2f * slot max): %s",
+                 _MODULE_PSEUDOGENE_RATIO,
+                 "; ".join(sorted(module_pseudogenes)))
 
-        if cassette_groups:
-            _dbg("  cassette groups: %d", len(cassette_groups))
-            for gi, grp in enumerate(cassette_groups):
-                _dbg("    group %d: %s", gi,
-                     "; ".join(_bare(r.node) for r in grp))
+        if module_slots:
+            _dbg("  module slots: %d", len(module_slots))
+            for gi, slot in enumerate(module_slots):
+                _dbg("    slot %d: %s", gi,
+                     "; ".join(_bare(r.node) for r in slot))
 
-        isoform_rows, group_reps = _build_isoform_rows(
-            gene, cluster_index, members_meta, cassette_groups,
+        isoform_rows, slot_reps = _build_isoform_rows(
+            gene, cluster_index, members_meta, module_slots,
             cluster_coverage, ambiguous_positions, ambiguous_fraction,
-            cassette_pseudogenes=cassette_pseudogenes,
+            module_pseudogenes=module_pseudogenes,
         )
-        # Cassette groups carry full ``NODE_...`` names so consumers can
+        # Module slots carry full ``NODE_...`` names so consumers can
         # match against ``ClusterResult.node_set`` directly.  Bare names
-        # are used only in IsoformRow CSV serialization. Lead each group
+        # are used only in IsoformRow CSV serialization. Lead each slot
         # with its chosen rep so the genome_resolve trim window matches the
         # CSV representative.
-        cassette_group_names = []
-        for grp in cassette_groups:
-            names = [r.node for r in grp]
-            lead = next((n for n in names if n in group_reps), None)
+        module_slot_names = []
+        for slot in module_slots:
+            names = [r.node for r in slot]
+            lead = next((n for n in names if n in slot_reps), None)
             if lead is not None and names and names[0] != lead:
                 names = [lead] + [n for n in names if n != lead]
-            cassette_group_names.append(names)
+            module_slot_names.append(names)
 
         cluster_results.append(ClusterResult(
             members=members_meta,
             id_range=(id_min, id_max),
             coverage=cluster_coverage,
-            cassette_groups=cassette_group_names,
+            module_slots=module_slot_names,
             isoform_rows=isoform_rows,
         ))
         return cluster_index + 1
@@ -1794,7 +1794,7 @@ def finalize_cluster(
             members=members_meta,
             id_range=(id_min, id_max),
             coverage=cluster_coverage,
-            cassette_groups=[],
+            module_slots=[],
             isoform_rows=isoform_rows,
         ))
         return cluster_index + 1
@@ -1883,7 +1883,7 @@ def cluster_ids(
             new_member = ClusterMember(rec, role)
             # Snapshot pre-accept state so a later rewind can undo this
             # accept cleanly.  We snapshot every "extending" accept;
-            # cassette accepts (role=='cassette') still snapshot since
+            # module accepts (role=='module') still snapshot since
             # they also move the frontier.
             accept_snapshots.append({
                 "rec": rec,
@@ -1898,36 +1898,36 @@ def cluster_ids(
             members_meta.append(new_member)
             current_indices.update(rec.ids)
             cluster_coords.update(rec.seq_data_coords)
-            # Cassette annotation only fires for cassette-role accepts
-            # (cassette short-circuit, Path B containment).  PATH A / C
+            # Module annotation only fires for module-role accepts
+            # (module short-circuit, Path B containment).  PATH A / C
             # are clean / seam-overlap extensions by routing definition,
-            # so post-hoc cassette geometry on those accepts produces
+            # so post-hoc module geometry on those accepts produces
             # spurious groupings (the in-slot intersection passes for
             # seam-overlapping siblings even when the candidate's data
             # mostly extends past the partner's range).
-            if role == "cassette":
+            if role == "module":
                 cluster_members = [m.rec for m in members_meta[:-1]]
-                # Relax gates only vs actual group members; a bare overlapping
+                # Relax gates only vs actual slot members; a bare overlapping
                 # neighbor (e.g. the constitutive exon abutting the block) must
                 # still face the strict edge/span test.
                 established_recs = {
                     id(m.rec) for m in members_meta[:-1]
-                    if m.cassette_group is not None
+                    if m.module_slot is not None
                 }
-                partners = _cassette_partners(
+                partners = _module_partners(
                     rec, cluster_members, median_ref_length,
                     established_recs=established_recs,
                 )
                 if partners:
-                    _assign_cassette_group(new_member, partners, members_meta)
-                    _dbg("    cassette annotation for %s with partners %s "
-                         "-> group %s",
+                    _assign_module_slot(new_member, partners, members_meta)
+                    _dbg("    module annotation for %s with partners %s "
+                         "-> slot %s",
                          _bare(rec.node),
                          "; ".join(_bare(p.node) for p in partners),
-                         new_member.cassette_group)
+                         new_member.module_slot)
             if direction is not None and direction != "bi":
                 current_direction = direction
-            # Path A/C members are "extending"; only Path B sets role="cassette".
+            # Path A/C members are "extending"; only Path B sets role="module".
             # Either way, the iteration frontier moves forward.
             last_rec = rec
 
@@ -1999,7 +1999,7 @@ def cluster_ids(
                 # Only commit the rewind if `rec` now passes as a clean
                 # PATH A extension (no overlap, has direction, has
                 # new content) AND it actually precedes the dropped rec
-                # in reading order. Other routings (Path B/C cassette)
+                # in reading order. Other routings (Path B/C module)
                 # require more state; conservative -- if rec doesn't
                 # fit as PATH A, don't commit.
                 if (r_extends and not r_overlaps
@@ -2092,40 +2092,40 @@ def cluster_ids(
                      metrics["new_fraction"], metrics["new_coverage"],
                      metrics["has_new_content"], metrics["virtual_module"])
 
-            # ---- Cassette short-circuit ----
+            # ---- Module short-circuit ----
             # Frontier-monotonicity gate: direction inferred OR contained
             # in frontier. When the gate fails, lookahead distinguishes
             # alt-splice continuation from paralog start.
             at_frontier = _at_frontier_position(rec, current_rec)
             gate_passed = direction is not None or at_frontier
-            in_established_group = any(
-                m.cassette_group is not None
+            in_established_slot = any(
+                m.module_slot is not None
                 and m.rec.seq_data_coords & rec.seq_data_coords
                 for m in members_meta
             )
             # Scalar flag above still gates the Path B size check below; the
-            # cassette geometry itself relaxes only vs actual group members.
+            # module geometry itself relaxes only vs actual slot members.
             established_recs = {
                 id(m.rec) for m in members_meta
-                if m.cassette_group is not None
+                if m.module_slot is not None
             }
-            cassette_geom = (
+            module_geom = (
                 overlaps
-                and _is_cassette_of_any(
+                and _is_module_of_any(
                     rec, cluster_members, median_ref_length,
                     established_recs=established_recs)
             )
-            if cassette_geom and gate_passed:
-                _dbg("  => CASSETTE accept %s (direction=%s, at_frontier=%s)",
+            if module_geom and gate_passed:
+                _dbg("  => MODULE accept %s (direction=%s, at_frontier=%s)",
                      rec_name, direction, at_frontier)
-                accept(rec, role="cassette", direction=current_direction)
+                accept(rec, role="module", direction=current_direction)
                 continue
-            if cassette_geom and _lookahead_extends_walk(
+            if module_geom and _lookahead_extends_walk(
                     rec, idx, strand_ids, current_rec, max_id_distance):
-                _dbg("  => CASSETTE accept %s "
+                _dbg("  => MODULE accept %s "
                      "(lookahead-extends-walk past frontier.end=%d)",
                      rec_name, current_rec.end)
-                accept(rec, role="cassette", direction=current_direction)
+                accept(rec, role="module", direction=current_direction)
                 continue
 
             # ---- Route ----
@@ -2147,10 +2147,10 @@ def cluster_ids(
                                         max_candidate_overlap,
                                         exclude_rec=current_rec):
                     _dbg("  => PATH C reject %s as paralog", rec_name)
-                    if _is_mxe_speedbump(
+                    if _is_pseudogenic_fragment(
                             rec, cluster_members, cluster_coords,
                             median_ref_length, current_direction):
-                        _dbg("  => SPEEDBUMP %s (Path C paralog) -- skip",
+                        _dbg("  => PSEUDOGENIC-FRAGMENT %s (Path C paralog) -- skip",
                              rec_name)
                         continue
                     break_and_seed(rec)
@@ -2160,12 +2160,12 @@ def cluster_ids(
                 continue
 
             if not extends and overlaps:
-                # Path B: cassettes already accepted above. Containment
+                # Path B: modules already accepted above. Containment
                 # check with positional aspect: a contained record must
-                # touch one of the container's MSA edges (real alt-cassette
+                # touch one of the container's MSA edges (real alt-module
                 # has a shared splice site) AND clear the size threshold.
                 # Internal-only or low-ratio = drop; edge-touching with
-                # upstream-evidence = cassette.
+                # upstream-evidence = module.
                 #
                 # Frontier-monotonicity gate applies here too. Containment
                 # matches against ANY member, so a record nested behind a
@@ -2249,7 +2249,7 @@ def cluster_ids(
                             # rec's data cols are a subset of a member's and it
                             # shares no splice edge: redundant fragment, drop it.
                             # Breaking here strands the cluster and kills any
-                            # cassette array that follows.
+                            # module array that follows.
                             continue
                         # Reverse containment (rec holds a member): fall through
                         # to the shared stray lookahead below.
@@ -2258,12 +2258,12 @@ def cluster_ids(
                         # whose data ends strictly before the candidate's
                         # data begins -- a member that sits entirely
                         # before the candidate in MSA, providing real
-                        # N-term scaffolding.  The older "min < pair_min"
+                        # N-term anchoring.  The older "min < pair_min"
                         # form fired on any member with a lower min, even
                         # one that overlapped the candidate's region;
                         # that admitted second-gene starts (paralog 3's
                         # N-term joining paralog 1's cluster) as fake
-                        # cassettes of the cluster's own N-term records.
+                        # modules of the cluster's own N-term records.
                         rec_min = rec.min_data_col
                         has_upstream = any(
                             m.rec is not container_rec
@@ -2282,28 +2282,28 @@ def cluster_ids(
                         #         union_ratio = union_size / rec_len
                         #         if union_ratio > effective_ratio:
                         #             effective_ratio = union_ratio
-                        if effective_ratio < 0.50 and not in_established_group:
+                        if effective_ratio < 0.50 and not in_established_slot:
                             _dbg("  => PATH B reject %s vs %s -- size "
                                  "mismatch (ratio=%.3f < 0.50)",
                                  rec_name, _bare(container_rec.node),
                                  effective_ratio)
                             # Fall through to break_and_seed.
                         elif has_upstream:
-                            _dbg("  => PATH B cassette accept %s vs %s "
+                            _dbg("  => PATH B module accept %s vs %s "
                                  "(%s containment, ratio=%.3f, edge-touching)",
                                  rec_name, _bare(container_rec.node),
                                  ctn_dir, ratio)
-                            accept(rec, role="cassette",
+                            accept(rec, role="module",
                                    direction=current_direction)
                             new_member = members_meta[-1]
-                            if new_member.cassette_group is None:
-                                _assign_cassette_group(
+                            if new_member.module_slot is None:
+                                _assign_module_slot(
                                     new_member, [container_rec], members_meta)
-                                _dbg("    cassette annotation for %s with "
-                                     "partners %s -> group %s",
+                                _dbg("    module annotation for %s with "
+                                     "partners %s -> slot %s",
                                      _bare(rec.node),
                                      _bare(container_rec.node),
-                                     new_member.cassette_group)
+                                     new_member.module_slot)
                             continue
                 # Stray lookahead for every Path B exit: an overhanging rec
                 # yields no containment, so ctn-gating made this unreachable.
@@ -2328,7 +2328,7 @@ def cluster_ids(
                         min_new_coverage, median_ref_length,
                     )
                     if next_extends_cluster:
-                        _dbg("  => SPEEDBUMP %s (Path B stray: next %s "
+                        _dbg("  => PSEUDOGENIC-FRAGMENT %s (Path B stray: next %s "
                              "extends cluster)",
                              rec_name, _bare(next_rec.node))
                         continue
@@ -2336,22 +2336,22 @@ def cluster_ids(
                     _dbg("  => PATH B reject %s -- direction-incompatible "
                          "with frontier (monotonicity)", rec_name)
                 else:
-                    _dbg("  => PATH B reject %s -- not a cassette", rec_name)
+                    _dbg("  => PATH B reject %s -- not a module", rec_name)
                 break_and_seed(rec)
                 continue
 
             # Path D: neither extends nor overlaps.
-            if _is_mxe_speedbump(
+            if _is_pseudogenic_fragment(
                     rec, cluster_members, cluster_coords,
                     median_ref_length, current_direction):
-                _dbg("  => SPEEDBUMP %s (Path D) -- skip", rec_name)
+                _dbg("  => PSEUDOGENIC-FRAGMENT %s (Path D) -- skip", rec_name)
                 continue
 
             # Lookahead-1 stray-fragment detection. Before Path D
             # breaks, peek at the next same-strand same-parent record.
             # If next would Path-A/C extend the *current cluster* but
             # NOT extend rec (treated as singleton), rec is a stray
-            # between the cluster and its continuation -- speedbump it.
+            # between the cluster and its continuation -- pseudogenic fragment it.
             # Same-parent gating is required because classify_candidate
             # is purely MSA-based.
             next_rec = (
@@ -2371,7 +2371,7 @@ def cluster_ids(
                     min_new_fraction, min_new_coverage, median_ref_length,
                 )
                 if next_extends_cluster and not next_extends_rec:
-                    _dbg("  => SPEEDBUMP %s (Path D, stray-fragment "
+                    _dbg("  => PSEUDOGENIC-FRAGMENT %s (Path D, stray-fragment "
                          "lookahead: next %s extends cluster but not rec)",
                          rec_name, _bare(next_rec.node))
                     continue

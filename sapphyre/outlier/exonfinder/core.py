@@ -115,16 +115,16 @@ class GapAnchor(NamedTuple):
     node_b: str
 
 
-class MxeAnchor(NamedTuple):
+class ImxAnchor(NamedTuple):
     slot_node: str
     base_cluster_key: str
     left_flank: str
     right_flank: str
 
 
-class CassetteRel(NamedTuple):
+class ModuleRel(NamedTuple):
     partner_tag: str
-    cassette_type: str
+    module_type: str
     slot_cols: frozenset
 
 
@@ -147,8 +147,8 @@ class Recovery:
     gene_key: str
     flank_anchor: Optional[FlankAnchor] = None
     gap_anchor: Optional[GapAnchor] = None
-    mxe_anchor: Optional[MxeAnchor] = None
-    cassette: Optional[CassetteRel] = None
+    imx_anchor: Optional[ImxAnchor] = None
+    module: Optional[ModuleRel] = None
     final_tag: Optional[str] = None
     iso_applies: List[IsoApply] = field(default_factory=list)
 
@@ -163,7 +163,7 @@ class SlotKind:
     OUT_OF_SCAN_SCOPE = "out_of_scan_scope"
     AUTHORITATIVE_FILL = "authoritative_fill"
     PARTIAL = "partial"
-    CASSETTE_PARTNER = "cassette_partner"
+    MODULE_PARTNER = "module_partner"
 
 
 class SlotState(NamedTuple):
@@ -353,20 +353,20 @@ class GeneState:
     recoveries: List[Recovery] = field(default_factory=list)
     kicked_nodes: Set[str] = field(default_factory=set)
     node_occupancy: Dict[str, Set[int]] = field(default_factory=dict)
-    cassette_rep_tags: Set[str] = field(default_factory=set)
+    module_rep_tags: Set[str] = field(default_factory=set)
 
 
-    def finalize_cassettes(self) -> None:
-        self.cassette_rep_tags.clear()
-        for members in self.cassette_groups_by_cluster().values():
+    def finalize_modules(self) -> None:
+        self.module_rep_tags.clear()
+        for members in self.module_slots_by_cluster().values():
             if len(members) >= 2:
                 rep = members[0]
-                self.cassette_rep_tags.add(rep.current_tag)
+                self.module_rep_tags.add(rep.current_tag)
 
-    def _is_cassette_alt(self, r: Recovery) -> bool:
-        if r.cassette is None:
+    def _is_module_alt(self, r: Recovery) -> bool:
+        if r.module is None:
             return False
-        return (r.current_tag) not in self.cassette_rep_tags
+        return (r.current_tag) not in self.module_rep_tags
 
     def by_cluster(self, cluster_key: str) -> List[Recovery]:
         return [r for r in self.recoveries if r.cluster_key == cluster_key]
@@ -376,8 +376,8 @@ class GeneState:
             r for r in self.recoveries
             if r.kind == "GAP"
             and r.cluster_key == base_key
-            and not self._is_cassette_alt(r)
-            and r.mxe_anchor is None
+            and not self._is_module_alt(r)
+            and r.imx_anchor is None
         ]
 
     def gap_insertions_for_cluster(
@@ -387,9 +387,9 @@ class GeneState:
             (r.current_tag, r.gap_anchor.node_a, r.gap_anchor.node_b)
             for r in self.recoveries
             if r.kind == "GAP"
-            and r.mxe_anchor is None
+            and r.imx_anchor is None
             and r.cluster_key == cluster_key
-            and not self._is_cassette_alt(r)
+            and not self._is_module_alt(r)
         ]
 
     def flank_insertions(self) -> List[Tuple[str, str, bool, str]]:
@@ -402,50 +402,50 @@ class GeneState:
             )
             for r in self.recoveries
             if r.kind == "FLANK"
-            and r.mxe_anchor is None
-            and not self._is_cassette_alt(r)
+            and r.imx_anchor is None
+            and not self._is_module_alt(r)
         ]
 
-    def mxe_replacements(self) -> List[Tuple[str, str, str]]:
+    def imx_replacements(self) -> List[Tuple[str, str, str]]:
         return [
-            (r.current_tag, r.mxe_anchor.slot_node, r.cluster_key)
+            (r.current_tag, r.imx_anchor.slot_node, r.cluster_key)
             for r in self.recoveries
-            if r.mxe_anchor is not None
+            if r.imx_anchor is not None
         ]
 
-    def cassette_alternatives(self, cluster_key: str) -> List[Recovery]:
-        members = self.cassette_groups_by_cluster().get(cluster_key, [])
+    def module_alternatives(self, cluster_key: str) -> List[Recovery]:
+        members = self.module_slots_by_cluster().get(cluster_key, [])
         return members[1:] if len(members) >= 2 else []
 
-    def cassette_rep_for(self, cluster_key: str) -> Optional[Recovery]:
-        members = self.cassette_groups_by_cluster().get(cluster_key, [])
+    def module_rep_for(self, cluster_key: str) -> Optional[Recovery]:
+        members = self.module_slots_by_cluster().get(cluster_key, [])
         return members[0] if len(members) >= 2 else None
 
-    def cassette_recoveries(self) -> List[Recovery]:
-        return [r for r in self.recoveries if r.cassette is not None]
+    def module_recoveries(self) -> List[Recovery]:
+        return [r for r in self.recoveries if r.module is not None]
 
-    def cassette_groups_by_cluster(self) -> Dict[str, List[Recovery]]:
-        """Cassette recoveries grouped by their full cluster_key (with any
-        _N isoform suffix preserved).  Cassette pairs are formed inside a
+    def module_slots_by_cluster(self) -> Dict[str, List[Recovery]]:
+        """Module recoveries grouped by their full cluster_key (with any
+        _N isoform suffix preserved).  Module pairs are formed inside a
         single per-cluster dedup pass, so members never span clusters;
         keying by full cluster_key is the natural index.
 
         Sort picks the *rep* (members[0]) as the member genomically closest
-        to its cassette anchor:
+        to its module anchor:
 
-        * FLANK cassettes share a single ``adj_node``. The flank that sits
+        * FLANK modules share a single ``adj_node``. The flank that sits
           immediately adjacent to ``adj_node`` in the protein-reading
           direction is the rep; the more distant alternative becomes
           ``_N``. The XOR ``is_leading != (strand == '-')`` encodes
           "MSA direction, reversed on '-' strand" and equals True iff
           the closer-to-adj_node member has the *higher* bp.
-        * GAP/MXE cassettes have two flanking anchors so "closer" is
+        * GAP/IMX modules have two flanking anchors so "closer" is
           ill-defined; keep the legacy genomic-first-in-protein-reading
           convention.
         """
         groups: Dict[str, List[Recovery]] = defaultdict(list)
         for r in self.recoveries:
-            if r.cassette is not None:
+            if r.module is not None:
                 groups[r.cluster_key].append(r)
         for members in groups.values():
             if len(members) >= 2:
@@ -464,7 +464,7 @@ class GeneState:
     ) -> List[Tuple[str, str, Optional[str]]]:
         out: List[Tuple[str, str, Optional[str]]] = []
         for r in self.recoveries:
-            if r.kind != "GAP" or self._is_cassette_alt(r) or r.mxe_anchor is not None:
+            if r.kind != "GAP" or self._is_module_alt(r) or r.imx_anchor is not None:
                 continue
             for ia in r.iso_applies:
                 if ia.iso_key == iso_key:
@@ -490,8 +490,8 @@ __all__ = [
     "ScoreInfo",
     "FlankAnchor",
     "GapAnchor",
-    "MxeAnchor",
-    "CassetteRel",
+    "ImxAnchor",
+    "ModuleRel",
     "IsoApply",
     "Recovery",
     "SlotKind",

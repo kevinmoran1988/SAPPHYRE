@@ -1,7 +1,7 @@
 """Recovery cluster utilities: resolve_clusters.csv parsing, per-gene metric
 context, ambiguity recompute, and slot occupancy.
 
-The pairwise dedup and the final per-cluster overlap/cassette split that
+The pairwise dedup and the final per-cluster overlap/module split that
 used to live here are now handled in ``sapphyre_tools`` (the Rust
 ``exonfinder_process_gene`` worker); only the data layer in ``.core`` is
 shared.

@@ -1,6 +1,6 @@
-"""MXE -> MXM relabeling for SAPPHYRE.
+"""IMX -> MXM relabeling for SAPPHYRE.
 
-Re-labels ``isoform_type == "MXE"`` rows in the exonfinder cluster CSV as
+Re-labels ``isoform_type == "IMX"`` rows in the exonfinder cluster CSV as
 ``MXM`` when the row's variant against its sibling rows is a multi-exon path.
 
 Detection (per row):
@@ -16,10 +16,10 @@ Detection (per row):
   4. Find the longest run of consecutive *unique* (non-constitutive) nodes
      in that walk.
   5. Run length >= 2 -> ``MXM`` (the row's variant is a multi-exon module).
-     Run length <= 1 -> stays ``MXE`` (single-exon variant at a slot).
+     Run length <= 1 -> stays ``IMX`` (single-exon variant at a slot).
 
 The "disjoint paths" property surfaces as a >= 2 run because real
-cassette alternatives at one MXE slot occupy a single position in the
+module alternatives at one IMX slot occupy a single position in the
 walk; multi-exon module alternatives occupy 2+ adjacent positions.
 
 Runs after ``pseudogene_detect.run()`` so any future Asymmetric work can
@@ -79,7 +79,7 @@ def run(
     verbose: int = 1,
     log_path: Optional[str] = None,
 ) -> bool:
-    """Re-label MXE rows as MXM where the row's variant is a multi-exon path.
+    """Re-label IMX rows as MXM where the row's variant is a multi-exon path.
 
     Args:
         gff_path: Path to exonfinder_coords.gff.
@@ -140,17 +140,17 @@ def run(
         constit = set.intersection(*node_sets) if node_sets else set()
         constitutive[key] = constit
 
-    # Process each MXE row.
+    # Process each IMX row.
     relabeled = 0
-    mxe_seen = 0
+    imx_seen = 0
 
     try:
         for row in all_rows:
             label = (row.get("isoform_type") or "").strip()
-            if label != "MXE":
+            if label != "IMX":
                 continue
 
-            mxe_seen += 1
+            imx_seen += 1
             gene = row["gene"]
             idx = row["cluster_index"]
             base = _base_cluster(idx)
@@ -189,9 +189,9 @@ def run(
             if run_len >= 2:
                 row["isoform_type"] = "MXM"
                 relabeled += 1
-                log_lines.append(f"  RELABEL MXE -> MXM (max_unique_run={run_len})")
+                log_lines.append(f"  RELABEL IMX -> MXM (max_unique_run={run_len})")
             else:
-                log_lines.append(f"  KEEP MXE (max_unique_run={run_len})")
+                log_lines.append(f"  KEEP IMX (max_unique_run={run_len})")
     except Exception as e:
         log_lines.append(f"row processing FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
@@ -210,8 +210,8 @@ def run(
         return False
 
     summary = (
-        f"MXM label: {len(all_rows)} rows, {mxe_seen} MXE candidates, "
-        f"{relabeled} relabeled MXE -> MXM."
+        f"MXM label: {len(all_rows)} rows, {imx_seen} IMX candidates, "
+        f"{relabeled} relabeled IMX -> MXM."
     )
     log_lines.append(summary)
     printv(summary, verbose)

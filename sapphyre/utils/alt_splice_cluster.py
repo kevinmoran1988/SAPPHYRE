@@ -2,17 +2,17 @@
 
 Pass 1 (``directional_cluster._cluster_ids_pass1``) returns
 ``ClusterResult`` objects with members tagged by role
-("extending" / "cassette") and cassette-group annotations populated
+("extending" / "module") and module-slot annotations populated
 during the loop.
 
 Pass 2 reads the roles directly:
 
   - The module is the largest "extending" member if its column count
     reaches ``large_thresh``, else nothing.
-  - Scaffolds are the remaining "extending" members whose overlap
+  - Anchor exons are the remaining "extending" members whose overlap
     against the largest is below 0.70.
-  - Cassette members ("role=='cassette'") are excluded from
-    module/scaffold consideration; they are alternatives, not tiling.
+  - Module members ("role=='module'") are excluded from
+    module/anchor exon consideration; they are alternatives, not tiling.
 
 Genomically-overlapping complementary-MSA hits are recognised in Pass 1
 (virtual-module promotion in ``classify_candidate``), so this module no
@@ -45,13 +45,13 @@ _alt_splice_debug = False
 _alt_splice_log_dir = None
 _alt_splice_stage = ""
 
-# Per-cluster info computed once and reused by donor/candidate logic.
+# Per-cluster info computed once and reused by host/candidate logic.
 # ``strand_coords`` maps strand -> union of member data columns on that
-# strand, precomputed so the donor N-anchor filter doesn't rebuild it
+# strand, precomputed so the host N-anchor filter doesn't rebuild it
 # per candidate.
 ClusterInfo = namedtuple(
     "ClusterInfo",
-    "members ids largest scaffolds is_module strand_coords coverage")
+    "members ids largest anchor_exons is_module strand_coords coverage")
 
 
 # ---------------------------------------------------------------------------
@@ -73,7 +73,7 @@ def _seed_iso_counts(isoforms):
 
 def _make_synthetic_rec(members, largest):
     """Collapse *members* into one synthetic ClusterRec with union coords
-    and the scaffold-side gpos (min on minus strand, max on plus)."""
+    and the anchor exon-side gpos (min on minus strand, max on plus)."""
     union_coords = set().union(*(m.seq_data_coords for m in members))
     strand = largest.strand
     gpos_members = [m for m in members if m.genomic_start is not None]
@@ -136,18 +136,18 @@ def _log(fmt, *args):
 # Pass 2 helpers
 # ---------------------------------------------------------------------------
 
-def _check_monotonicity(cand_rec, scaff_mems, module_strand):
-    """Return scaff_mems with gpos/MSA monotonicity consistent with strand."""
-    if not scaff_mems or cand_rec.genomic_start is None:
-        return list(scaff_mems)
+def _check_monotonicity(cand_rec, anchor_mems, module_strand):
+    """Return anchor_mems with gpos/MSA monotonicity consistent with strand."""
+    if not anchor_mems or cand_rec.genomic_start is None:
+        return list(anchor_mems)
     if not cand_rec.seq_data_coords:
-        return list(scaff_mems)
+        return list(anchor_mems)
 
     m_median = _median_col(cand_rec.seq_data_coords)
     sign = -1 if module_strand == "-" else 1
 
     kept = []
-    for s in scaff_mems:
+    for s in anchor_mems:
         if s.genomic_start is None or not s.seq_data_coords:
             kept.append(s)
             continue
@@ -173,32 +173,32 @@ def _check_monotonicity(cand_rec, scaff_mems, module_strand):
 
 
 def _no_wall(s, cand_gpos, cand_parent, strand_walls):
-    """Return True if no wall intervenes between candidate and scaffold."""
+    """Return True if no wall intervenes between candidate and anchor exon."""
     if s.genomic_start is None or s.parent != cand_parent:
         return True
     return not _has_wall_between(strand_walls, cand_gpos, s.genomic_start)
 
 
-# Splice-junction slop tolerated when deciding whether a scaffold is an
+# Splice-junction slop tolerated when deciding whether a anchor exon is an
 # acceptor exon (columns the candidate lacks) rather than a re-coverer.
-_ACCEPTOR_SEAM_TOL = 5
+_ANCHOR_SEAM_TOL = 5
 
 
-def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
-                     donors, info, ref_coords, median_ref_length,
+def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
+                     hosts, info, ref_coords, median_ref_length,
                      max_id_distance, cand_parents, wall_positions=None,
                      is_kicked=False, cand_cluster_idx=None,
                      cand_multiexon=False, apply_mono_gate=True):
-    """Find the closest same-strand donor for a candidate. Returns
-    (best_donor, best_scaff_nodes, best_scaff_members, best_cov) or
+    """Find the closest same-strand host for a candidate. Returns
+    (best_host, best_anchor_nodes, best_anchor_members, best_cov) or
     (None, None, None, 0.0). is_kicked restricts to nearest eligible
-    donor only. cand_cluster_idx is the candidate's own cluster index
+    host only. cand_cluster_idx is the candidate's own cluster index
     (excluded from the contiguity guard). cand_multiexon enables the
     C-terminal alternative path (multi-exon modules only)."""
     best_dist = float("inf")
-    best_donor = None
-    best_scaff_nodes = None
-    best_scaff_members = None
+    best_host = None
+    best_anchor_nodes = None
+    best_anchor_members = None
     best_cov = 0.0
     best_c_anchored = False
     nearest_eligible_dist = float("inf") if is_kicked else None
@@ -208,20 +208,20 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
     # Body-size threshold for the contiguity guard (matches _pass2).
     large_thresh = median_ref_length * 0.40
 
-    for di in donors:
+    for di in hosts:
         ci = info[di]
 
-        if not any(s.strand == module_strand for s in ci.scaffolds):
+        if not any(s.strand == module_strand for s in ci.anchor_exons):
             continue
 
         dist = get_min_distance(cand_ids, ci.ids)
         if dist > max_id_distance:
-            # A complete-gene donor is the shared tail of a tandem
+            # A complete-gene host is the shared tail of a tandem
             # alternative array. Intervening siblings inflate the node-ID
             # gap, so the cutoff hides it from the far members. Parent,
             # strand, direction, monotonicity and the contiguity guard
             # still bound it.
-            if not (ci.is_module and ci.scaffolds and not _is_body_array(
+            if not (ci.is_module and ci.anchor_exons and not _is_body_array(
                     ci, median_ref_length, large_thresh)):
                 continue
 
@@ -229,32 +229,32 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             continue
 
         # MSA-overlap (same-locus) is tested against the full span;
-        # N-anchoring is tested against the scaffold exons the candidate
+        # N-anchoring is tested against the anchor exon exons the candidate
         # would take (below), so a body member overlapping the candidate
         # can't widen the span and mask it as an internal alt.
         c_anchored = False
-        donor_strand_coords = ci.strand_coords.get(module_strand, set())
-        if donor_strand_coords and cand_coords:
-            d_lo = min(donor_strand_coords)
-            d_hi = max(donor_strand_coords)
+        host_strand_coords = ci.strand_coords.get(module_strand, set())
+        if host_strand_coords and cand_coords:
+            d_lo = min(host_strand_coords)
+            d_hi = max(host_strand_coords)
             cand_lo_v = min(cand_coords)
             cand_hi = max(cand_coords)
             msa_gap = max(d_lo - cand_hi, cand_lo_v - d_hi, 0)
             if msa_gap > 0:
-                _log("    donor[%d] SKIP MSA-disjoint "
-                     "(cand MSA %d-%d, donor MSA %d-%d, gap=%d)",
+                _log("    host[%d] SKIP MSA-disjoint "
+                     "(cand MSA %d-%d, host MSA %d-%d, gap=%d)",
                      di, cand_lo_v, cand_hi, d_lo, d_hi, msa_gap)
                 continue
-            # Internal-bracketing monotonicity: if donor exons flank the
+            # Internal-bracketing monotonicity: if host exons flank the
             # candidate's MSA band on both sides, its gpos must lie between
             # the nearest flanks' gpos. Catches a paralogous fragment that
             # aligns into an internal band but sits elsewhere on the contig
-            # (the per-scaffold filter below would just drop a flank).
+            # (the per-anchor exon filter below would just drop a flank).
             # Terminal candidates have one flank only and are exempt.
             if apply_mono_gate and cand_gpos is not None:
                 n_flank_g = c_flank_g = None
                 n_best = c_best = None
-                for s in ci.scaffolds:
+                for s in ci.anchor_exons:
                     if (s.strand != module_strand
                             or s.genomic_start is None
                             or not s.seq_data_coords):
@@ -271,45 +271,45 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                     lo_g = min(n_flank_g, c_flank_g)
                     hi_g = max(n_flank_g, c_flank_g)
                     if not (lo_g < cand_gpos < hi_g):
-                        _log("    donor[%d] SKIP internal monotonicity "
+                        _log("    host[%d] SKIP internal monotonicity "
                              "(cand gpos %d outside flank bracket %d-%d, "
                              "MSA %d-%d)",
                              di, cand_gpos, lo_g, hi_g, cand_lo_v, cand_hi)
                         continue
-            # Anchoring span = scaffolds the cand would take (<50%
+            # Anchoring span = anchor_exons the cand would take (<50%
             # overlap, monotonicity-consistent). Monotonicity drops a
             # genomically out-of-order exon so it can't widen the span.
             # Fall back to full span if none (dropped downstream anyway).
-            anchor_scaffs = [
-                s for s in ci.scaffolds
+            anchor_exons = [
+                s for s in ci.anchor_exons
                 if s.strand == module_strand
                 and len(s.seq_data_coords & cand_coords)
                     / max(1, len(s.seq_data_coords)) < 0.50
             ]
-            anchor_scaffs = _check_monotonicity(
-                cand_rec, anchor_scaffs, module_strand)
+            anchor_exons = _check_monotonicity(
+                cand_rec, anchor_exons, module_strand)
             anchor_coords = set().union(
-                *(s.seq_data_coords for s in anchor_scaffs)
-            ) if anchor_scaffs else donor_strand_coords
+                *(s.seq_data_coords for s in anchor_exons)
+            ) if anchor_exons else host_strand_coords
             a_lo = min(anchor_coords)
             a_hi = max(anchor_coords)
             a_span = a_hi - a_lo
             if a_span > 0:
                 n_ok = (cand_lo_v - a_lo) <= 0.05 * a_span
                 # C-terminal alternative: a multi-exon module replacing the
-                # donor's C-terminal exons. It reaches the donor's full
-                # C-terminus, appends past >=2 N-terminal scaffolds (no
+                # host's C-terminal exons. It reaches the host's full
+                # C-terminus, appends past >=2 N-terminal anchor_exons (no
                 # overlap), and must be genomically downstream of them
                 # (checked below). Single-exon C-term alts are handled in
                 # directional.
                 d_span = d_hi - d_lo
-                c_ok = (cand_multiexon and len(anchor_scaffs) >= 2
+                c_ok = (cand_multiexon and len(anchor_exons) >= 2
                         and d_span > 0
                         and cand_lo_v >= a_hi
                         and (d_hi - cand_hi) <= 0.05 * d_span)
                 if not (n_ok or c_ok):
-                    _log("    donor[%d] SKIP not anchored "
-                         "(cand %d-%d, scaffolds %d-%d)",
+                    _log("    host[%d] SKIP not anchored "
+                         "(cand %d-%d, anchor_exons %d-%d)",
                          di, cand_lo_v, cand_hi, a_lo, a_hi)
                     continue
                 c_anchored = c_ok and not n_ok
@@ -320,58 +320,58 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
             ov = len(cand_coords & ci.largest.seq_data_coords)
             denom = min(len(cand_coords), len(ci.largest.seq_data_coords))
             if ov / max(1, denom) < 0.50:
-                _log("    donor[%d] SKIP module_overlap=%.3f < 0.50",
+                _log("    host[%d] SKIP module_overlap=%.3f < 0.50",
                      di, ov / max(1, denom))
                 continue
 
-        same_strand = [s for s in ci.scaffolds if s.strand == module_strand]
-        # An acceptor supplies columns the candidate lacks. A scaffold that
+        same_strand = [s for s in ci.anchor_exons if s.strand == module_strand]
+        # An acceptor supplies columns the candidate lacks. A anchor exon that
         # re-covers the candidate's own territory is not an acceptor even if
         # it juts past the terminus; only junction slop is tolerated.
-        scaff_mems = [
+        anchor_mems = [
             s for s in same_strand
-            if len(s.seq_data_coords & cand_coords) <= _ACCEPTOR_SEAM_TOL
+            if len(s.seq_data_coords & cand_coords) <= _ANCHOR_SEAM_TOL
         ]
-        if not scaff_mems:
-            _log("    donor[%d] SKIP no acceptor exons", di)
+        if not anchor_mems:
+            _log("    host[%d] SKIP no acceptor exons", di)
             continue
 
-        # Paralog: most scaffolds get filtered, only a tail/head escapes.
-        if len(scaff_mems) / len(ci.scaffolds) < 0.20:
-            _log("    donor[%d] SKIP paralog signature "
-                 "(only %d/%d scaffolds non-overlapping)",
-                 di, len(scaff_mems), len(ci.scaffolds))
+        # Paralog: most anchor_exons get filtered, only a tail/head escapes.
+        if len(anchor_mems) / len(ci.anchor_exons) < 0.20:
+            _log("    host[%d] SKIP paralog signature "
+                 "(only %d/%d anchor_exons non-overlapping)",
+                 di, len(anchor_mems), len(ci.anchor_exons))
             continue
 
         if wall_positions and cand_gpos is not None:
             strand_walls = wall_positions.get(
                 cand_rec.parent, {}).get(module_strand, [])
             if strand_walls:
-                scaff_mems = [
-                    s for s in scaff_mems
+                anchor_mems = [
+                    s for s in anchor_mems
                     if _no_wall(s, cand_gpos, cand_rec.parent,
                                 strand_walls)]
-                if not scaff_mems:
-                    _log("    donor[%d] SKIP wall enforcement", di)
+                if not anchor_mems:
+                    _log("    host[%d] SKIP wall enforcement", di)
                     continue
 
-        pre_mono = len(scaff_mems)
-        scaff_mems = _check_monotonicity(cand_rec, scaff_mems, module_strand)
-        if not scaff_mems:
-            _log("    donor[%d] SKIP monotonicity (%d -> 0)", di, pre_mono)
+        pre_mono = len(anchor_mems)
+        anchor_mems = _check_monotonicity(cand_rec, anchor_mems, module_strand)
+        if not anchor_mems:
+            _log("    host[%d] SKIP monotonicity (%d -> 0)", di, pre_mono)
             continue
 
         cand_min_col = min(cand_coords)
         cand_max_col = max(cand_coords)
         progr_failed = False
-        for s in scaff_mems:
+        for s in anchor_mems:
             if not s.seq_data_coords or s.genomic_start is None:
                 continue
             if module_strand == "-":
                 downstream = s.genomic_start < cand_gpos
             else:
                 downstream = s.genomic_start > cand_gpos
-            # Short-circuit on cached extents: most scaffolds either fall
+            # Short-circuit on cached extents: most anchor_exons either fall
             # fully inside or fully outside the candidate's column window,
             # so a min/max compare answers without iterating.
             s_min = s.min_data_col
@@ -394,7 +394,7 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                     violating = sum(1 for c in s.seq_data_coords
                                     if c >= cand_min_col)
             if violating / s_total >= 0.50:
-                _log("    donor[%d] SKIP scaffold %s failed progression "
+                _log("    host[%d] SKIP anchor exon %s failed progression "
                      "(%.1f%% violating)",
                      di, s.node,
                      100 * violating / s_total)
@@ -403,70 +403,70 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
         if progr_failed:
             continue
 
-        scaff_coords = set().union(*(s.seq_data_coords for s in scaff_mems))
+        anchor_coords = set().union(*(s.seq_data_coords for s in anchor_mems))
 
         if cand_gpos is not None:
-            scaff_gpos = [s.genomic_start for s in scaff_mems
+            anchor_gpos = [s.genomic_start for s in anchor_mems
                           if s.genomic_start is not None]
-            if scaff_gpos:
-                avg_scaff_gpos = sum(scaff_gpos) / len(scaff_gpos)
-                # N-anchored: scaffolds lie C-terminal of cand (minus =>
-                # lower gpos). C-anchored: scaffolds lie N-terminal, so the
+            if anchor_gpos:
+                avg_anchor_gpos = sum(anchor_gpos) / len(anchor_gpos)
+                # N-anchored: anchor_exons lie C-terminal of cand (minus =>
+                # lower gpos). C-anchored: anchor_exons lie N-terminal, so the
                 # expected gpos side flips.
                 if not c_anchored:
-                    bad = (avg_scaff_gpos > cand_gpos if module_strand == "-"
-                           else avg_scaff_gpos < cand_gpos)
+                    bad = (avg_anchor_gpos > cand_gpos if module_strand == "-"
+                           else avg_anchor_gpos < cand_gpos)
                 else:
-                    bad = (avg_scaff_gpos < cand_gpos if module_strand == "-"
-                           else avg_scaff_gpos > cand_gpos)
+                    bad = (avg_anchor_gpos < cand_gpos if module_strand == "-"
+                           else avg_anchor_gpos > cand_gpos)
                 if bad:
-                    _log("    donor[%d] SKIP genomic direction "
-                         "(%s strand, c_anchored=%s, avg_scaff=%.0f, "
+                    _log("    host[%d] SKIP genomic direction "
+                         "(%s strand, c_anchored=%s, avg_anchor=%.0f, "
                          "cand=%.0f)",
-                         di, module_strand, c_anchored, avg_scaff_gpos,
+                         di, module_strand, c_anchored, avg_anchor_gpos,
                          cand_gpos)
                     continue
 
-        ms_ov = len(cand_coords & scaff_coords)
-        if ms_ov / max(1, min(len(cand_coords), len(scaff_coords))) >= 0.50:
-            _log("    donor[%d] SKIP module/scaffold overlap=%.3f >= 0.50",
-                 di, ms_ov / max(1, min(len(cand_coords), len(scaff_coords))))
+        ms_ov = len(cand_coords & anchor_coords)
+        if ms_ov / max(1, min(len(cand_coords), len(anchor_coords))) >= 0.50:
+            _log("    host[%d] SKIP module/anchor exon overlap=%.3f >= 0.50",
+                 di, ms_ov / max(1, min(len(cand_coords), len(anchor_coords))))
             continue
 
         combined_cov = (
-            len((cand_coords | scaff_coords) & ref_coords)
+            len((cand_coords | anchor_coords) & ref_coords)
             / median_ref_length)
         if combined_cov <= cand_cov:
-            _log("    donor[%d] SKIP no coverage improvement "
+            _log("    host[%d] SKIP no coverage improvement "
                  "(combined=%.3f <= cand=%.3f)", di, combined_cov, cand_cov)
             continue
-        # Merged coverage must be >= 70% of the donor's original.
+        # Merged coverage must be >= 70% of the host's original.
         if combined_cov < ci.coverage * 0.70:
-            _log("    donor[%d] SKIP substitute weaker than donor "
-                 "(combined=%.3f < donor=%.3f * 0.70)",
+            _log("    host[%d] SKIP substitute weaker than host "
+                 "(combined=%.3f < host=%.3f * 0.70)",
                  di, combined_cov, ci.coverage)
             continue
 
         # Contiguity guard: reject if the candidate would span a complete
-        # copy of this gene to reach the donor. Monotonicity checks order,
+        # copy of this gene to reach the host. Monotonicity checks order,
         # not contiguity. Blocker = another cluster's body-sized member
-        # (>= large_thresh) sitting in the cand<->scaffold gpos gap whose
-        # columns overlap the donor body (scaff_coords) >= 50%. The
-        # body-overlap test exempts 5' alt exons / MXE partners.
-        if cand_gpos is not None and scaff_coords:
-            scaff_gpos_vals = [s.genomic_start for s in scaff_mems
+        # (>= large_thresh) sitting in the cand<->anchor exon gpos gap whose
+        # columns overlap the host body (anchor_coords) >= 50%. The
+        # body-overlap test exempts 5' alt exons / IMX partners.
+        if cand_gpos is not None and anchor_coords:
+            anchor_gpos_vals = [s.genomic_start for s in anchor_mems
                                if s.genomic_start is not None]
-            if scaff_gpos_vals:
-                g_lo = min(cand_gpos, *scaff_gpos_vals)
-                g_hi = max(cand_gpos, *scaff_gpos_vals)
+            if anchor_gpos_vals:
+                g_lo = min(cand_gpos, *anchor_gpos_vals)
+                g_hi = max(cand_gpos, *anchor_gpos_vals)
                 crossed = None
                 for cj, cjinfo in enumerate(info):
                     if cj == di or cj == cand_cluster_idx or cjinfo is None:
                         continue
-                    # Acceptor exons of another donor are blockers regardless of
+                    # Acceptor exons of another host are blockers regardless of
                     # size: reaching past a nearer tail to a farther one is what
                     # the ID cutoff used to prevent.
-                    cj_acceptors = {id(s) for s in cjinfo.scaffolds}
+                    cj_acceptors = {id(s) for s in cjinfo.anchor_exons}
                     for r in cjinfo.members:
                         if (r.genomic_start is None
                                 or r.parent != cand_rec.parent
@@ -477,39 +477,39 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
                         if (len(r.seq_data_coords) < large_thresh
                                 and id(r) not in cj_acceptors):
                             continue
-                        ov = len(r.seq_data_coords & scaff_coords)
+                        ov = len(r.seq_data_coords & anchor_coords)
                         denom = max(1, min(len(r.seq_data_coords),
-                                           len(scaff_coords)))
+                                           len(anchor_coords)))
                         if ov / denom >= 0.50:
                             crossed = (cj, r.node, r.genomic_start)
                             break
                     if crossed is not None:
                         break
                 if crossed is not None:
-                    _log("    donor[%d] SKIP crosses intervening complete "
+                    _log("    host[%d] SKIP crosses intervening complete "
                          "module cluster[%d] body %s (gpos %d in gap %d-%d)",
                          di, crossed[0], crossed[1], crossed[2], g_lo, g_hi)
                     continue
 
-        _log("    donor[%d] ACCEPT dist=%d cov=%.3f %s scaffolds=%s",
+        _log("    host[%d] ACCEPT dist=%d cov=%.3f %s anchor_exons=%s",
              di, dist, combined_cov,
              "C-anchored" if c_anchored else "N-anchored",
-             "; ".join(s.node for s in scaff_mems))
+             "; ".join(s.node for s in anchor_mems))
 
         if dist < best_dist:
             best_dist = dist
-            best_donor = di
-            best_scaff_nodes = {s.node for s in scaff_mems}
-            best_scaff_members = scaff_mems
+            best_host = di
+            best_anchor_nodes = {s.node for s in anchor_mems}
+            best_anchor_members = anchor_mems
             best_cov = combined_cov
             best_c_anchored = c_anchored
 
     if (nearest_eligible_dist is not None
-            and best_donor is not None
+            and best_host is not None
             and best_dist > nearest_eligible_dist):
         return None, None, None, 0.0, False
 
-    return (best_donor, best_scaff_nodes, best_scaff_members, best_cov,
+    return (best_host, best_anchor_nodes, best_anchor_members, best_cov,
             best_c_anchored)
 
 
@@ -517,13 +517,13 @@ def _find_best_donor(cand_rec, cand_ids, cand_cov, module_strand,
 # Pass 2 - cluster info & candidate construction (role-filter only)
 # ---------------------------------------------------------------------------
 
-# Minimum MSA-col gap between a "scaffold" and the body for the scaffold
+# Minimum MSA-col gap between a "anchor exon" and the body for the anchor exon
 # to count as a real constitutive (N-/C-term) exon rather than a body-
 # fragment that's just a split-alignment continuation of the body.  Below
-# this threshold the scaffold's MSA range is effectively continuous with
+# this threshold the anchor exon's MSA range is effectively continuous with
 # the body's range -- the cluster is structurally one block alignment
 # split into multiple records, not body + distinct constitutive exons.
-_MIN_SCAFFOLD_MSA_GAP = 15
+_MIN_ANCHOR_MSA_GAP = 15
 
 
 def _msa_range_gap(rec_a, rec_b):
@@ -534,7 +534,7 @@ def _msa_range_gap(rec_a, rec_b):
     aren't a clean adjacent split, they share MSA territory.
 
     Body-fragment detection only fires for span-disjoint pairs with
-    a small gap; span-overlapping members are real scaffolds (their
+    a small gap; span-overlapping members are real anchor_exons (their
     alignments cover overlapping MSA, even if data_cols are mostly
     distinct).
     """
@@ -547,7 +547,7 @@ def _msa_range_gap(rec_a, rec_b):
 
 def _build_cluster_info(cluster_results, large_thresh):
     """Project each ClusterResult onto a ClusterInfo. Module = largest
-    extending member with cols >= large_thresh. Scaffolds = other
+    extending member with cols >= large_thresh. Anchor exons = other
     extending members with <70% overlap with largest, excluding
     body-fragment continuations (MSA-adjacent body-class pieces)."""
     info = []
@@ -569,14 +569,14 @@ def _build_cluster_info(cluster_results, large_thresh):
         largest = max(recs, key=lambda r: len(r.seq_data_coords))
         is_module = len(largest.seq_data_coords) >= large_thresh
 
-        scaffolds = []
+        anchor_exons = []
         body_fragments = []
         if len(recs) > 1:
             for r in recs:
                 if r is largest and is_module:
                     continue
                 if r is largest:
-                    scaffolds.append(r)
+                    anchor_exons.append(r)
                     continue
                 ov = len(r.seq_data_coords & largest.seq_data_coords)
                 if ov / max(1, len(r.seq_data_coords)) >= 0.70:
@@ -584,33 +584,33 @@ def _build_cluster_info(cluster_results, large_thresh):
                 if is_module:
                     gap = _msa_range_gap(r, largest)
                     # Body-class sized + MSA-adjacent = body-fragment.
-                    is_close = gap is not None and gap < _MIN_SCAFFOLD_MSA_GAP
+                    is_close = gap is not None and gap < _MIN_ANCHOR_MSA_GAP
                     is_body_sized = (len(r.seq_data_coords)
                                      >= len(largest.seq_data_coords) * 0.25)
                     if is_close and is_body_sized:
                         body_fragments.append(r)
                         continue
-                    # Scaffolds must end past the body's end.
+                    # Anchor exons must end past the body's end.
                     if r.end <= largest.end:
                         body_fragments.append(r)
                         continue
-                scaffolds.append(r)
+                anchor_exons.append(r)
 
-            if not is_module and not scaffolds:
-                scaffolds = list(recs)
+            if not is_module and not anchor_exons:
+                anchor_exons = list(recs)
 
         ci_idx = len(info)
         member_names = "; ".join(sorted(r.node for r in recs))
-        scaff_names = "; ".join(sorted(s.node for s in scaffolds))
+        anchor_names = "; ".join(sorted(s.node for s in anchor_exons))
         frag_names = "; ".join(sorted(f.node for f in body_fragments))
         _log("cluster[%d] members=%d (%s) is_module=%s "
-                "scaffolds=%d (%s) body_fragments=%d (%s)",
+                "anchor_exons=%d (%s) body_fragments=%d (%s)",
                 ci_idx, len(recs), member_names, is_module,
-                len(scaffolds), scaff_names or "none",
+                len(anchor_exons), anchor_names or "none",
                 len(body_fragments), frag_names or "none")
 
         info.append(ClusterInfo(recs, all_ids,
-                                largest, scaffolds, is_module,
+                                largest, anchor_exons, is_module,
                                 strand_coords, cr.coverage))
     return info
 
@@ -627,7 +627,7 @@ def _is_body_array(ci, median_ref_length, large_thresh):
 
 
 def _build_candidate(source, ci, rec, ids, cov, parents,
-                     exclude_donor, original_nodes=None,
+                     exclude_host, original_nodes=None,
                      is_tiling=False):
     """Build a candidate dict with a consistent key set."""
     cand = {
@@ -637,7 +637,7 @@ def _build_candidate(source, ci, rec, ids, cov, parents,
         "ids": ids,
         "cov": cov,
         "parents": parents,
-        "exclude_donor": exclude_donor,
+        "exclude_host": exclude_host,
     }
     if original_nodes is not None:
         cand["original_nodes"] = original_nodes
@@ -657,7 +657,7 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
         c = info[ci]
         parents = {m.parent for m in c.members}
 
-        if c.is_module and not c.scaffolds:
+        if c.is_module and not c.anchor_exons:
             if len(c.members) > 1:
                 # Module piece + body-fragment continuations; synthesize.
                 synth = _make_synthetic_rec(c.members, c.largest)
@@ -678,7 +678,7 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
                      len(c.largest.seq_data_coords), cr.coverage)
 
         elif _is_body_array(c, median_ref_length, large_thresh):
-            # Body-array: module+scaffolds shape but incomplete coverage.
+            # Body-array: module+anchor_exons shape but incomplete coverage.
             synth = _make_synthetic_rec(c.members, c.largest)
             candidates.append(_build_candidate(
                 "cluster", ci, synth, c.ids, cr.coverage,
@@ -703,8 +703,8 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
                  len(synth.seq_data_coords), cr.coverage)
 
         else:
-            if c.is_module and c.scaffolds:
-                _log("  SKIP cluster[%d] module+scaffolds (complete gene)", ci)
+            if c.is_module and c.anchor_exons:
+                _log("  SKIP cluster[%d] module+anchor_exons (complete gene)", ci)
             elif not c.is_module and len(c.members) == 1:
                 _log("  SKIP cluster[%d] singleton sub-module (%s, %d cols)",
                      ci, c.largest.node,
@@ -732,9 +732,9 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
 def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
            median_ref_length, max_id_distance, gene,
            wall_positions=None):
-    """Find alt-splice modules and pair them with donor scaffolds.
-    Returns (alt_results, alt_isoforms, merged_indices, merged_to_donor,
-    merged_scaffolds)."""
+    """Find alt-splice modules and pair them with host anchor_exons.
+    Returns (alt_results, alt_isoforms, merged_indices, merged_to_host,
+    merged_anchor_exons)."""
     large_thresh = median_ref_length * 0.40
     _log("[%s] large_thresh=%.1f (median_ref=%.1f)", gene, large_thresh,
          median_ref_length)
@@ -742,26 +742,26 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
     alt_results = []
     alt_isoforms = []
     merged_indices = set()
-    merged_to_donor = {}
-    merged_scaffolds = {}
+    merged_to_host = {}
+    merged_anchor_exons = {}
 
     info = _build_cluster_info(cluster_results, large_thresh)
 
-    # Donor eligibility: has scaffolds AND (>=3 members OR cov >= 0.50).
-    donors = [ci for ci in range(len(cluster_results))
+    # Host eligibility: has anchor_exons AND (>=3 members OR cov >= 0.50).
+    hosts = [ci for ci in range(len(cluster_results))
               if info[ci] is not None
-              and info[ci].scaffolds
+              and info[ci].anchor_exons
               and (len(info[ci].members) >= 3
                    or cluster_results[ci].coverage >= 0.50)]
 
-    _log("[%s] PASS2 donors=%d", gene, len(donors))
+    _log("[%s] PASS2 hosts=%d", gene, len(hosts))
 
     candidates = _build_candidates(
         cluster_results, info, p1_kicks, node_to_rec,
         ref_coords, median_ref_length, large_thresh)
 
     # Seed iso counters from Pass 1 so Pass 2 suffixes don't collide.
-    donor_iso_count = _seed_iso_counts(
+    host_iso_count = _seed_iso_counts(
         iso for cr in cluster_results for iso in cr.isoform_rows)
 
     for cand in candidates:
@@ -775,11 +775,11 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
              rec.strand, len(rec.seq_data_coords), cand["cov"],
              rec.genomic_start)
 
-        eligible_donors = [di for di in donors
-                           if di != cand["exclude_donor"]]
+        eligible_hosts = [di for di in hosts
+                           if di != cand["exclude_host"]]
 
-        # Tiling cands restrict to nearest body donor (cov >= 0.50) to
-        # avoid sibling-lock with tandem cassettes.
+        # Tiling cands restrict to nearest body host (cov >= 0.50) to
+        # avoid sibling-lock with tandem modules.
         if cand.get("is_tiling"):
             cand_ids_set = cand["ids"]
             cand_strand = rec.strand
@@ -805,21 +805,21 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 if d < nearest_dist:
                     nearest_dist = d
                     nearest_ci = ci_other
-            if nearest_ci is not None and nearest_ci in eligible_donors:
-                eligible_donors = [nearest_ci]
-                _log("    tiling: nearest_ci=%d is donor, restricting",
+            if nearest_ci is not None and nearest_ci in eligible_hosts:
+                eligible_hosts = [nearest_ci]
+                _log("    tiling: nearest_ci=%d is host, restricting",
                      nearest_ci)
             else:
-                _log("    tiling: nearest_ci=%s not a donor -> SKIP",
+                _log("    tiling: nearest_ci=%s not a host -> SKIP",
                      nearest_ci)
                 continue
 
-        _log("    eligible_donors=%d", len(eligible_donors))
-        (best_donor, best_scaff_nodes, best_scaff_members, best_cov,
+        _log("    eligible_hosts=%d", len(eligible_hosts))
+        (best_host, best_anchor_nodes, best_anchor_members, best_cov,
          best_c_anchored) = (
-            _find_best_donor(
+            _find_best_host(
                 rec, cand["ids"], cand["cov"], rec.strand,
-                eligible_donors, info, ref_coords, median_ref_length,
+                eligible_hosts, info, ref_coords, median_ref_length,
                 max_id_distance, cand["parents"],
                 wall_positions=wall_positions,
                 is_kicked=(cand["source"] == "kicked"),
@@ -832,9 +832,9 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
         # when it alone changed the outcome (the only reason this candidate
         # is kicked / re-homed). Grep "MONO-KICK" for taxa to reprocess.
         if _dbg_fh is not None:
-            nogate_donor = _find_best_donor(
+            nogate_host = _find_best_host(
                 rec, cand["ids"], cand["cov"], rec.strand,
-                eligible_donors, info, ref_coords, median_ref_length,
+                eligible_hosts, info, ref_coords, median_ref_length,
                 max_id_distance, cand["parents"],
                 wall_positions=wall_positions,
                 is_kicked=(cand["source"] == "kicked"),
@@ -842,21 +842,21 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 cand_multiexon=len(cand.get("original_nodes") or ()) >= 2,
                 apply_mono_gate=False,
             )[0]
-            if nogate_donor != best_donor:
-                if best_donor is None:
+            if nogate_host != best_host:
+                if best_host is None:
                     _log("    MONO-KICK %s -- gate alone kicks it "
-                         "(would attach to donor[%s])", rec.node, nogate_donor)
+                         "(would attach to host[%s])", rec.node, nogate_host)
                 else:
                     _log("    MONO-KICK %s -- gate re-homes it "
-                         "(donor[%s] -> donor[%s])",
-                         rec.node, nogate_donor, best_donor)
+                         "(host[%s] -> host[%s])",
+                         rec.node, nogate_host, best_host)
 
-        if best_donor is None:
+        if best_host is None:
             _log("    -> NO DONOR FOUND")
             continue
 
         cand_nodes = cand.get("original_nodes", {rec.node})
-        new_nodes = cand_nodes | best_scaff_nodes
+        new_nodes = cand_nodes | best_anchor_nodes
         new_ids = set()
         cand_members = []
         for n in cand_nodes:
@@ -864,19 +864,19 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
             if nr is not None:
                 new_ids.update(nr.ids)
                 cand_members.append(ClusterMember(nr, "extending"))
-        for s in best_scaff_members:
+        for s in best_anchor_members:
             new_ids.update(s.ids)
             cand_members.append(ClusterMember(s, "extending"))
 
-        iso_num = donor_iso_count.get(best_donor, 0) + 1
-        donor_iso_count[best_donor] = iso_num
+        iso_num = host_iso_count.get(best_host, 0) + 1
+        host_iso_count[best_host] = iso_num
 
         sorted_node_names = sorted(_bare(n) for n in new_nodes)
         iso_row = IsoformRow(
             gene=gene,
-            cluster_index=best_donor,
+            cluster_index=best_host,
             isoform_suffix=iso_num,
-            count=len(cand_nodes) + len(best_scaff_members),
+            count=len(cand_nodes) + len(best_anchor_members),
             coverage=best_cov,
             ambiguous_positions=0,
             ambiguous_fraction=0.0,
@@ -890,14 +890,14 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
             members=cand_members,
             id_range=(min(new_ids), max(new_ids)),
             coverage=best_cov,
-            cassette_groups=[],
+            module_slots=[],
             isoform_rows=[iso_row],
         ))
 
         if cand["source"] == "cluster":
             merged_indices.add(cand["cluster_idx"])
-            merged_to_donor[cand["cluster_idx"]] = best_donor
-            merged_scaffolds[cand["cluster_idx"]] = best_scaff_nodes
+            merged_to_host[cand["cluster_idx"]] = best_host
+            merged_anchor_exons[cand["cluster_idx"]] = best_anchor_nodes
 
         if "original_nodes" in cand:
             label = "+".join(sorted(cand["original_nodes"]))
@@ -905,30 +905,30 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
             label = rec.node
             if cand["source"] == "kicked":
                 label += " (kicked)"
-        _log("[%s] ALT_SPLICE %s + scaffolds "
+        _log("[%s] ALT_SPLICE %s + anchor_exons "
              "from cluster[%d] cov=%.3f iso=%d_%d",
-             gene, label, best_donor, best_cov, best_donor, iso_num)
+             gene, label, best_host, best_cov, best_host, iso_num)
 
     return (alt_results, alt_isoforms, merged_indices,
-            merged_to_donor, merged_scaffolds)
+            merged_to_host, merged_anchor_exons)
 
 
 # ---------------------------------------------------------------------------
 # Isoform-row post-processing (replaces former CSV string surgery)
 # ---------------------------------------------------------------------------
 
-def _reparent_kept_isoforms(p1_isoforms, merged_to_donor, merged_scaffolds,
+def _reparent_kept_isoforms(p1_isoforms, merged_to_host, merged_anchor_exons,
                             alt_nodesets, node_to_rec, ref_coords,
-                            median_ref_length, donor_iso_count, gene):
-    """Re-parent a consumed cluster's isoforms onto the donor.
+                            median_ref_length, host_iso_count, gene):
+    """Re-parent a consumed cluster's isoforms onto the host.
 
-    Each isoform (base + cassette children) is recombined with the donor's
-    scaffolds (the constitutive head) under a fresh suffix, so cassette
+    Each isoform (base + module children) is recombined with the host's
+    anchor_exons (the constitutive head) under a fresh suffix, so module
     alternatives survive as full isoforms (e.g. 91429_1+91426&&91427 keeps
     91433_1/91433). The single variant whose node-set matches a PASS2 alt
-    for that donor is the backbone PASS2 already emitted -- skip it so it
+    for that host is the backbone PASS2 already emitted -- skip it so it
     isn't duplicated. Non-consumed isoforms pass through unchanged."""
-    if not merged_to_donor:
+    if not merged_to_host:
         return list(p1_isoforms)
 
     def _resolve(name):
@@ -941,26 +941,26 @@ def _reparent_kept_isoforms(p1_isoforms, merged_to_donor, merged_scaffolds,
 
     kept = []
     for iso in p1_isoforms:
-        if iso.cluster_index not in merged_to_donor:
+        if iso.cluster_index not in merged_to_host:
             kept.append(iso)
             continue
         old_base = iso.cluster_index
-        new_base = merged_to_donor[old_base]
-        new_scaff = merged_scaffolds.get(old_base, set())
-        bare_nodes = {_bare(n) for n in iso.nodes} | {_bare(n) for n in new_scaff}
-        # The backbone variant PASS2 already emitted for this donor.
+        new_base = merged_to_host[old_base]
+        new_anchor = merged_anchor_exons.get(old_base, set())
+        bare_nodes = {_bare(n) for n in iso.nodes} | {_bare(n) for n in new_anchor}
+        # The backbone variant PASS2 already emitted for this host.
         if frozenset(bare_nodes) in alt_nodesets.get(new_base, ()):
             continue
         all_coords = set()
-        for nd in list(iso.nodes) + list(new_scaff):
+        for nd in list(iso.nodes) + list(new_anchor):
             r = _resolve(nd)
             if r is not None:
                 all_coords.update(r.seq_data_coords)
         combined_cov = (len(all_coords & ref_coords) / median_ref_length
                         if median_ref_length else iso.coverage)
-        n_iso = donor_iso_count.get(new_base, 0) + 1
-        donor_iso_count[new_base] = n_iso
-        _log("    CASSETTE-RECOVER %s donor=%s nodes=%s",
+        n_iso = host_iso_count.get(new_base, 0) + 1
+        host_iso_count[new_base] = n_iso
+        _log("    MODULE-RECOVER %s host=%s nodes=%s",
              gene, new_base, ";".join(sorted(bare_nodes)))
         kept.append(IsoformRow(
             gene=gene,
@@ -977,37 +977,37 @@ def _reparent_kept_isoforms(p1_isoforms, merged_to_donor, merged_scaffolds,
     return kept
 
 
-def _reparent_alt_isoforms(alt_isoforms, merged_to_donor, merged_scaffolds,
+def _reparent_alt_isoforms(alt_isoforms, merged_to_host, merged_anchor_exons,
                             node_to_rec, ref_coords, median_ref_length,
-                            donor_iso_count, gene):
-    """Re-parent alt isoforms whose donor cluster was itself consumed.
+                            host_iso_count, gene):
+    """Re-parent alt isoforms whose host cluster was itself consumed.
 
     When an alt-splice row was emitted with ``cluster_index`` equal to a
-    donor that was later consumed by another alt-splice merge, the row
-    needs to be re-parented to the new donor and recombined with the
-    new donor's scaffolds.  Rebuilds the IsoformRow with combined node
-    set, refreshed coverage, and a fresh suffix under the new donor.
+    host that was later consumed by another alt-splice merge, the row
+    needs to be re-parented to the new host and recombined with the
+    new host's anchor_exons.  Rebuilds the IsoformRow with combined node
+    set, refreshed coverage, and a fresh suffix under the new host.
     """
-    if not merged_to_donor:
+    if not merged_to_host:
         return list(alt_isoforms)
 
     fixed = []
     for iso in alt_isoforms:
-        if iso.cluster_index not in merged_to_donor:
+        if iso.cluster_index not in merged_to_host:
             fixed.append(iso)
             continue
 
         old_base = iso.cluster_index
-        new_base = merged_to_donor[old_base]
-        new_scaff = merged_scaffolds.get(old_base, set())
+        new_base = merged_to_host[old_base]
+        new_anchor = merged_anchor_exons.get(old_base, set())
 
-        if not new_scaff:
+        if not new_anchor:
             fixed.append(iso)
             continue
 
         # node_to_rec key format depends on whether the source headers
         # carried a ``NODE_`` prefix.  iso.nodes are always bare;
-        # new_scaff carries the original ClusterRec.node format
+        # new_anchor carries the original ClusterRec.node format
         # (prefixed or not, matching node_to_rec's keys).  Resolve
         # each name through node_to_rec by trying both forms so we
         # tolerate either convention.
@@ -1020,14 +1020,14 @@ def _reparent_alt_isoforms(alt_isoforms, merged_to_donor, merged_scaffolds,
             return node_to_rec.get(f"NODE_{name}")
 
         # Union of bare node names for the new IsoformRow.
-        bare_nodes = {_bare(n) for n in iso.nodes} | {_bare(n) for n in new_scaff}
+        bare_nodes = {_bare(n) for n in iso.nodes} | {_bare(n) for n in new_anchor}
 
         all_coords = set()
         for nd in iso.nodes:
             r = _resolve(nd)
             if r is not None:
                 all_coords.update(r.seq_data_coords)
-        for nd in new_scaff:
+        for nd in new_anchor:
             r = _resolve(nd)
             if r is not None:
                 all_coords.update(r.seq_data_coords)
@@ -1036,8 +1036,8 @@ def _reparent_alt_isoforms(alt_isoforms, merged_to_donor, merged_scaffolds,
             if median_ref_length else 0.0
         )
 
-        n_iso = donor_iso_count.get(new_base, 0) + 1
-        donor_iso_count[new_base] = n_iso
+        n_iso = host_iso_count.get(new_base, 0) + 1
+        host_iso_count[new_base] = n_iso
 
         fixed.append(IsoformRow(
             gene=gene,
@@ -1135,7 +1135,7 @@ def cluster_ids(
     node_to_rec = {r.node: r for r in ids}
 
     (alt_results, alt_isoforms, merged_indices,
-     merged_to_donor, merged_scaffolds) = _pass2(
+     merged_to_host, merged_anchor_exons) = _pass2(
         p1_results, p1_kicks, node_to_rec, ref_coords_set,
         median_ref_length, max_id_distance, gene,
         wall_positions=kwargs.get("wall_positions"))
@@ -1156,11 +1156,11 @@ def cluster_ids(
         p1_isoforms.extend(cr.isoform_rows)
 
     # Seed suffix counts from rows that keep their cluster (non-merged P1)
-    # plus the PASS2 alts, so re-parented cassette variants get collision-
-    # free suffixes. Index the alts' node-sets per donor so the re-parent
+    # plus the PASS2 alts, so re-parented module variants get collision-
+    # free suffixes. Index the alts' node-sets per host so the re-parent
     # can skip the backbone variant PASS2 already emitted.
-    donor_iso_count = _seed_iso_counts(
-        [iso for iso in p1_isoforms if iso.cluster_index not in merged_to_donor]
+    host_iso_count = _seed_iso_counts(
+        [iso for iso in p1_isoforms if iso.cluster_index not in merged_to_host]
         + alt_isoforms)
     alt_nodesets = defaultdict(set)
     for alt in alt_isoforms:
@@ -1168,15 +1168,15 @@ def cluster_ids(
             frozenset(_bare(n) for n in alt.nodes))
 
     kept_isoforms = _reparent_kept_isoforms(
-        p1_isoforms, merged_to_donor, merged_scaffolds, alt_nodesets,
-        node_to_rec, ref_coords_set, median_ref_length, donor_iso_count, gene)
+        p1_isoforms, merged_to_host, merged_anchor_exons, alt_nodesets,
+        node_to_rec, ref_coords_set, median_ref_length, host_iso_count, gene)
 
-    # If alt-splice donor itself was consumed, the alt rows need
-    # re-parenting and recombining with the new donor's scaffolds.
+    # If alt-splice host itself was consumed, the alt rows need
+    # re-parenting and recombining with the new host's anchor_exons.
     final_alt_isoforms = _reparent_alt_isoforms(
-        alt_isoforms, merged_to_donor, merged_scaffolds,
+        alt_isoforms, merged_to_host, merged_anchor_exons,
         node_to_rec, ref_coords_set, median_ref_length,
-        donor_iso_count, gene,
+        host_iso_count, gene,
     )
 
     all_isoforms = kept_isoforms + final_alt_isoforms

@@ -12,7 +12,7 @@ Five-module layout:
     that dispatches to the Rust ``exonfinder_process_gene`` and re-wraps its
     results, plus the worker-pool globals.
   * :mod:`.pipeline` -- the ``do_folder`` orchestrator and the
-    per-folder output writers (cluster CSV, exonfinder GFF, cassette
+    per-folder output writers (cluster CSV, exonfinder GFF, module
     audit log).
 
 Public surface kept at the package level for backwards compatibility
@@ -20,7 +20,7 @@ with existing callers (notably :mod:`sapphyre.outlier.__init__`, which
 only needs ``main``).
 """
 from .core import (
-    CassetteRel,
+    ModuleRel,
     FlankAnchor,
     GapAnchor,
     GeneJob,
@@ -28,7 +28,7 @@ from .core import (
     IsoApply,
     IsoState,
     Locus,
-    MxeAnchor,
+    ImxAnchor,
     Recovery,
     ScoreInfo,
     SlotKind,
@@ -39,7 +39,7 @@ from .pipeline import do_folder, main
 __all__ = [
     "main",
     "do_folder",
-    "CassetteRel",
+    "ModuleRel",
     "FlankAnchor",
     "GapAnchor",
     "GeneJob",
@@ -47,7 +47,7 @@ __all__ = [
     "IsoApply",
     "IsoState",
     "Locus",
-    "MxeAnchor",
+    "ImxAnchor",
     "Recovery",
     "ScoreInfo",
     "SlotKind",
