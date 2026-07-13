@@ -13,7 +13,7 @@ from shutil import rmtree
 
 from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
-from .utils.common import is_genome_by_flag, run_root
+from .utils.common import is_genome_by_flag, run_root, expand_input_taxa
 from .utils.checkpoint import ensure_available, seal
 
 from .utils.timekeeper import KeeperMode, TimeKeeper
@@ -922,10 +922,11 @@ def do_folder(input_folder, args):
 def main(args):
     """Entry point for consensus merge."""
     global_time = TimeKeeper(KeeperMode.DIRECT)
-    if not all(path.exists(i) for i in args.INPUT):
+    inputs = expand_input_taxa(args.INPUT)
+    if not all(path.exists(i) for i in inputs):
         printv("ERROR: All folders passed as argument must exists.", args.verbose, 0)
         return False
-    for folder in args.INPUT:
+    for folder in inputs:
         do_folder(folder, args)
     printv(f"Took {global_time.differential():.2f}s overall.", args.verbose, 0)
     return True

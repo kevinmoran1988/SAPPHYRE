@@ -12,7 +12,7 @@ from . import (
     reads_resolve,
     recover,
 )
-from ..utils.common import is_genome_by_flag, run_root
+from ..utils.common import is_genome_by_flag, run_root, expand_input_taxa
 from ..utils.checkpoint import ensure_available, seal
 from ..utils.timekeeper import KeeperMode, TimeKeeper
 from ..utils.core import printv
@@ -38,7 +38,7 @@ def main(argsobj):
     debug = 0 if argsobj.debug is None else argsobj.debug
     if debug > 1:
         printv("Debug Mode Enabled, Skipping final resolve.", argsobj.verbose, 0)
-    for folder in argsobj.INPUT:
+    for folder in expand_input_taxa(argsobj.INPUT):
         if not os.path.exists(folder):
             printv(
                 "ERROR: All folders passed as argument must exists.", argsobj.verbose, 0

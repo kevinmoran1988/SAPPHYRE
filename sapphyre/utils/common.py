@@ -1,4 +1,5 @@
 import os
+from glob import glob
 from msgspec import json
 
 
@@ -6,6 +7,70 @@ SEQUENCES_FOLDER_NAME = "sequences"
 SEQUENCES_DB_SUBPATH = os.path.join(SEQUENCES_FOLDER_NAME, "nt")
 GENOMIC_FLAG_SUBPATH = os.path.join(SEQUENCES_FOLDER_NAME, "genomic.json")
 HITS_DB_SUBPATH = os.path.join("rocksdb", "hits")
+
+
+def is_taxon_path(path):
+    """True when ``path`` is a single taxon rather than a parent of taxa.
+
+    A taxon is either a prepared taxon folder (carries the ``sequences/``
+    marker ``prepare`` writes) or a ``*.fa`` entry (the raw/processed naming
+    convention).  Any other directory is treated as a parent that may contain
+    taxa.
+    """
+    return (
+        isinstance(path, str)
+        and (
+            path.endswith(".fa")
+            or os.path.isdir(os.path.join(path, SEQUENCES_FOLDER_NAME))
+        )
+    )
+
+
+def expand_input_taxa(inputs):
+    """Normalise INPUT into concrete taxa paths.
+
+    Accepts taxa directly (a ``sequences/``-marked folder or a ``*.fa`` entry)
+    or a parent directory containing ``*.fa`` / ``sequences/``-marked taxa; a
+    parent is expanded to its taxa children.  This lets the standalone
+    subcommands accept a parent folder the same way ``auto`` does, and lets
+    ``auto`` accept an already-globbed ``*.fa`` list.  Order is preserved,
+    duplicates removed, and paths with no taxa-shaped children pass through
+    unchanged so downstream "does not exist" / empty-input handling still runs.
+    """
+    if isinstance(inputs, str):
+        inputs = [inputs]
+    out = []
+    seen = set()
+
+    def _add(p):
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+
+    for path in inputs:
+        # A raw file, a *.fa taxon, or a prepared taxon folder: use directly.
+        if is_taxon_path(path) or not (isinstance(path, str) and os.path.isdir(path)):
+            _add(path)
+            continue
+        # A parent directory: expand to its taxa (*.fa entries and/or
+        # sequences/-marked children).
+        children = []
+        try:
+            entries = sorted(os.listdir(path))
+        except OSError:
+            entries = []
+        for entry in entries:
+            child = os.path.join(path, entry)
+            if entry.endswith(".fa") or os.path.isdir(
+                os.path.join(child, SEQUENCES_FOLDER_NAME)
+            ):
+                children.append(child)
+        if children:
+            for child in children:
+                _add(child)
+        else:
+            _add(path)  # nothing taxa-shaped inside -- leave as-is
+    return out
 
 
 def sequences_db_path(taxa_dir):

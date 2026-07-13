@@ -24,6 +24,8 @@ from .utils.common import (
     get_orthoset,
     is_genome_by_flag,
     sequences_db_path,
+    is_taxon_path,
+    expand_input_taxa,
 )
 
 _ITERATE_ARG_EXCLUDE = {"func", "formathelp", "INPUT", "is_genome"}
@@ -188,7 +190,7 @@ def iterate_args_per_input(args):
         Generator: Generator of processed results.
     """
     base = {k: v for k, v in vars(args).items() if k not in _ITERATE_ARG_EXCLUDE}
-    for path in args.INPUT:
+    for path in expand_input_taxa(args.INPUT):
         if not os.path.exists(path):
             printv(f"Path does not exist: {path}, skipping.\n", args.verbose, 0)
             continue
