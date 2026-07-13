@@ -916,7 +916,7 @@ def do_folder(input_folder, args):
                     f.write(log_line)
 
     if consumed_outlier is not None:
-        seal(consumed_outlier, getattr(args, "archive_checkpoints", True))
+        seal(consumed_outlier, args.archive_checkpoints)
 
 
 def main(args):

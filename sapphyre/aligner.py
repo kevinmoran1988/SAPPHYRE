@@ -893,7 +893,7 @@ def main(args, is_genome, is_second_run):
                             write_fasta(actual_path, filtered, args.compress)
 
     if success and not is_second_run:
-        seal(input_seq_root, getattr(args, "archive_checkpoints", True))
+        seal(input_seq_root, args.archive_checkpoints)
 
     printv(
         f"Done! Took {tk.differential():.2f}s.",

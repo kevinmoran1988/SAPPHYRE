@@ -883,7 +883,7 @@ def main(args, is_genome):
         _write_lines(path.join(output_path, "Codon_culls.csv"), codon_log_global)
 
     if seal_input:
-        seal(input_seq_root, getattr(args, "archive_checkpoints", True))
+        seal(input_seq_root, args.archive_checkpoints)
 
     printv(f"Done! Took {folder_time.differential():.2f}s.", args.verbose)
     return True

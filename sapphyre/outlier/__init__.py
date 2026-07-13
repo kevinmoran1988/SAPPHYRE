@@ -92,7 +92,7 @@ def main(argsobj):
             orthoset_root = run_root(folder, argsobj.orthoset)
             rmtree(os.path.join(orthoset_root, "outlier"), ignore_errors=True)
 
-            archive_enabled = getattr(argsobj, "archive_checkpoints", True)
+            archive_enabled = argsobj.archive_checkpoints
 
             def _folder_path(name):
                 if name in _PRE_INPUT_FOLDERS:

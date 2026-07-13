@@ -2928,7 +2928,7 @@ def main(args: Namespace):
     rocky.close_pointer("rocks_nt_db")
     rocky.close_pointer("rocks_hits_db")
 
-    seal_flat(path.join(orthoset_root, "hmmsearch"), getattr(args, "archive_checkpoints", True))
+    seal_flat(path.join(orthoset_root, "hmmsearch"), args.archive_checkpoints)
 
     return True
 

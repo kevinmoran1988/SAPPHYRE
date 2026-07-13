@@ -134,7 +134,7 @@ def is_sealed(folder):
     )
 
 
-def seal(folder, enabled=True):
+def seal(folder, enabled=False):
     """Pack ``folder``'s aa/nt subfolders into store-only in-folder tars.
 
     Each present ``aa``/``nt`` subfolder becomes ``<folder>/<sub>.tar`` and the
@@ -145,8 +145,9 @@ def seal(folder, enabled=True):
     Args:
     ----
         folder (Any): Path to the stage output folder to seal.
-        enabled (Any): When falsy, this is a no-op (the ``--no-archive-checkpoints``
-            opt-out). Extraction via :func:`ensure_available` is not gated by this.
+        enabled (Any): When falsy, this is a no-op. Archiving is off by default;
+            pass ``--archive-checkpoints`` to opt in. Extraction via
+            :func:`ensure_available` is not gated by this.
     Returns:
     -------
         None: None.
@@ -173,8 +174,9 @@ def seal(folder, enabled=True):
 def ensure_available(folder):
     """Extract a sealed ``folder``'s aa/nt tars back to loose subfolders if needed.
 
-    Always active (independent of the ``--no-archive-checkpoints`` opt-out) so
-    folders sealed by an earlier run stay readable. No-op for a subdir that has
+    Always active (independent of whether sealing was enabled via
+    ``--archive-checkpoints``) so folders sealed by an earlier run stay readable.
+    No-op for a subdir that has
     no tar or whose loose folder is already present. The tars are left in place;
     the consumer stage overwrites them when it re-seals, or clears them via
     :func:`clear_seal` when it regenerates.
@@ -246,7 +248,7 @@ def is_flat_sealed(folder):
     return all(entry == _FLAT_TAR_NAME for entry in os.listdir(folder))
 
 
-def seal_flat(folder, enabled=True):
+def seal_flat(folder, enabled=False):
     """Pack every entry in a flat folder into a store-only in-folder tar.
 
     All entries except the checkpoint tar are added to ``<folder>/.checkpoint.tar``
