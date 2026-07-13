@@ -887,32 +887,11 @@ def outlier_args(par):
         help="Consensus threshold for assembly and resolve. {DEFAULT: 0.75}",
     )
     resolve_args.add_argument(
-        "-ead",
-        "--resolve-allowed-distance",
-        type=int,
-        default=0,
-        help="BP deviation allowed for sequences (Genome only). {DEFAULT: 0}",
-    )
-    resolve_args.add_argument(
         "-ema",
         "--resolve-minimum-ambig",
         type=int,
         default=7,
         help="Min ambiguous characters for region assembly. {DEFAULT: 7}",
-    )
-    resolve_args.add_argument(
-        "-eom",
-        "--resolve_overlap_merge",
-        default=0.25,
-        type=float,
-        help="Minimum overlap percent for merging non-ambig sequences into ambig sequences",
-    )
-    resolve_args.add_argument(
-        "-eoa",
-        "--resolve_overlap_ambig",
-        default=0.025,
-        type=float,
-        help="Minimum overlap percent for merging ambigous sequences together",
     )
     resolve_args.add_argument(
         "-ero",
