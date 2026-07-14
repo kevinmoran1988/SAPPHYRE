@@ -31,7 +31,6 @@ from ..utils.core import logv, logerr, get_temp_dir, iter_queue, log_step, reset
 from ..utils.hmmsearch_utils import *
 from ..utils.common import get_overlap_amount, get_score_difference
 from ..reads.diamond import ReporterHit as Hit
-from ..utils.timekeeper import TimeKeeper, KeeperMode
 from ..utils.checkpoint import ensure_flat_available
 
 

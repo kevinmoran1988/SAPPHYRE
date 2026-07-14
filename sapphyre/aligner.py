@@ -755,8 +755,8 @@ def main(args, is_genome, is_second_run):
     aa_path = path.join(input_seq_root, "aa", "{}.aa.fa")
     nt_path = path.join(input_seq_root, "nt", "{}.nt.fa")
 
-    aa_input_dir = path.join(orthoset_root, "aa")
-    nt_input_dir = path.join(orthoset_root, "nt")
+    aa_input_dir = path.join(input_seq_root, "aa")
+    nt_input_dir = path.join(input_seq_root, "nt")
     if not path.exists(aa_input_dir) or not path.exists(nt_input_dir):
         logerr(f"Reporter output (aa/nt) not found at {aa_input_dir}. Please make sure Reporter has run for this taxa.")
         return False

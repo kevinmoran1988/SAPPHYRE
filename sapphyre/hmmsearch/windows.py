@@ -28,7 +28,6 @@ from ..utils.common import (
 )
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
-from ..utils.timekeeper import TimeKeeper, KeeperMode
 from ..utils.checkpoint import ensure_flat_available
 
 
