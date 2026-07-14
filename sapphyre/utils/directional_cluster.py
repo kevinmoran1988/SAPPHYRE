@@ -46,6 +46,7 @@ import bisect
 from typing import Dict, List, Optional, Set, Tuple
 
 from sapphyre_tools import get_overlap
+from .split_calc import calculate_split
 
 
 # ---- Debug logging for clustering -----------------------------------------
@@ -270,9 +271,46 @@ def _bare(node_or_header) -> str:
 
 # ---- Module detection --------------------------------------------------
 
+def _effective_edges(rec, cluster_members, ref_columns, exclude=None):
+    """Edges of rec after resolve would trim its overlap with adjacent
+    constitutive exons. A shared splice edge is often masked by an
+    unresolved overlap with the upstream exon; trimming against the
+    tightest non-co-alternative neighbour via the resolve split reveals
+    it. Co-alternatives (heavy mutual overlap) are excluded so slot
+    siblings never trim each other. Returns (eff_start, eff_end)."""
+    rs, re = rec.start, rec.end
+    rcoords = rec.seq_data_coords
+    if not rcoords or ref_columns is None:
+        return rs, re
+
+    def _coalt(m):
+        ov = len(m.seq_data_coords & rcoords)
+        sm = min(len(m.seq_data_coords), len(rcoords))
+        return sm > 0 and ov / sm >= _MIN_MODULE_OVERLAP
+
+    cands = [m for m in cluster_members
+             if m is not rec and m is not exclude
+             and m.seq_data_coords and not _coalt(m)]
+    # tightest upstream predecessor (ends nearest rec.start)
+    ups = [m for m in cands if m.start < rs and m.end > rs]
+    eff_s = rs
+    if ups:
+        u = min(ups, key=lambda m: m.end)
+        eff_s = calculate_split(u.seq, rec.seq, max(u.start, rs),
+                                min(u.end, re), ref_columns)
+    # tightest downstream successor (starts nearest rec.end)
+    dns = [m for m in cands if m.end > re and m.start < re]
+    eff_e = re
+    if dns:
+        d = max(dns, key=lambda m: m.start)
+        eff_e = calculate_split(rec.seq, d.seq, max(rs, d.start),
+                                min(re, d.end), ref_columns)
+    return eff_s, eff_e
+
+
 def _is_module_pair(rec_a, rec_b, median_ref_length=None,
                       cluster_members=None,
-                      in_established_slot=False):
+                      in_established_slot=False, ref_columns=None):
     """Module-pair geometry plus upstream cluster member context.
 
     ``in_established_slot`` relaxes size-driven gates when the
@@ -314,6 +352,18 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
         abs(rec_a.start - rec_b.start) <= _CONTAINMENT_EDGE_TOL
         or abs(rec_a.end - rec_b.end) <= _CONTAINMENT_EDGE_TOL
     )
+    if not shares_edge and ref_columns is not None and cluster_members:
+        # Raw edges miss a shared acceptor masked by an unresolved
+        # overlap with the upstream exon; re-test on resolve-effective
+        # edges. The >=0.80 data-overlap gate below still applies.
+        ea_s, ea_e = _effective_edges(rec_a, cluster_members, ref_columns,
+                                      exclude=rec_b)
+        eb_s, eb_e = _effective_edges(rec_b, cluster_members, ref_columns,
+                                      exclude=rec_a)
+        shares_edge = (
+            abs(ea_s - eb_s) <= _CONTAINMENT_EDGE_TOL
+            or abs(ea_e - eb_e) <= _CONTAINMENT_EDGE_TOL
+        )
     if not in_established_slot:
         larger_span = max(rec_a.end - rec_a.start, rec_b.end - rec_b.start)
         if larger_span > 0 and (msa_hi - msa_lo) / larger_span < _MIN_PAIR_SPAN_OVERLAP:
@@ -355,27 +405,60 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
 
 
 def _is_module_of_any(rec, cluster_members, median_ref_length=None,
-                         established_recs=None):
+                         established_recs=None, ref_columns=None):
     """Return True if rec is a module of any member in cluster_members."""
     # Relax gates only vs members already in a slot (per-partner).
     established_recs = established_recs or frozenset()
     return any(
         _is_module_pair(rec, m, median_ref_length, cluster_members,
-                          in_established_slot=id(m) in established_recs)
+                          in_established_slot=id(m) in established_recs,
+                          ref_columns=ref_columns)
         for m in cluster_members
     )
 
 
 def _module_partners(rec, cluster_members, median_ref_length=None,
-                        established_recs=None):
+                        established_recs=None, ref_columns=None):
     """Return the subset of cluster_members that module-pair with rec."""
     # Relax gates only vs members already in a slot (per-partner).
     established_recs = established_recs or frozenset()
     return [
         m for m in cluster_members
         if _is_module_pair(rec, m, median_ref_length, cluster_members,
-                             in_established_slot=id(m) in established_recs)
+                             in_established_slot=id(m) in established_recs,
+                             ref_columns=ref_columns)
     ]
+
+
+def _log_decisive_rescue(rec, cluster_members, median_ref_length,
+                         established_recs, ref_columns):
+    """Log EFFECTIVE-EDGE-RESCUE once, only when rec is a module because
+    of the effective-edge rescue: a module with ref_columns but not
+    without. A record already sharing a raw edge with some slot member
+    is not decisive and is not logged."""
+    if ref_columns is None:
+        return
+    established_recs = established_recs or frozenset()
+    # Not decisive if rec already module-pairs with someone on raw edges.
+    if _is_module_of_any(rec, cluster_members, median_ref_length,
+                         established_recs=established_recs, ref_columns=None):
+        return
+    for m in cluster_members:
+        est = id(m) in established_recs
+        if not _is_module_pair(rec, m, median_ref_length, cluster_members,
+                               in_established_slot=est, ref_columns=ref_columns):
+            continue
+        if _is_module_pair(rec, m, median_ref_length, cluster_members,
+                           in_established_slot=est, ref_columns=None):
+            continue  # this partner matched on raw edges, not the rescue
+        ea_s, ea_e = _effective_edges(rec, cluster_members, ref_columns, exclude=m)
+        eb_s, eb_e = _effective_edges(m, cluster_members, ref_columns, exclude=rec)
+        _dbg("    EFFECTIVE-EDGE-RESCUE %s vs %s "
+             "(raw [%d,%d]/[%d,%d] -> eff [%d,%d]/[%d,%d])",
+             _bare(rec.node), _bare(m.node),
+             rec.start, rec.end, m.start, m.end,
+             ea_s, ea_e, eb_s, eb_e)
+        return
 
 
 def _col_extent(recs):
@@ -1822,6 +1905,7 @@ def cluster_ids(
     min_new_coverage=0.03,
     fragment_ratio=0.90,
     wall_positions=None,
+    ref_columns=None,
 ):
     """Cluster ids by directional + overlap rules using classify-then-route.
 
@@ -1917,6 +2001,7 @@ def cluster_ids(
                 partners = _module_partners(
                     rec, cluster_members, median_ref_length,
                     established_recs=established_recs,
+                    ref_columns=ref_columns,
                 )
                 if partners:
                     _assign_module_slot(new_member, partners, members_meta)
@@ -2113,11 +2198,14 @@ def cluster_ids(
                 overlaps
                 and _is_module_of_any(
                     rec, cluster_members, median_ref_length,
-                    established_recs=established_recs)
+                    established_recs=established_recs,
+                    ref_columns=ref_columns)
             )
             if module_geom and gate_passed:
                 _dbg("  => MODULE accept %s (direction=%s, at_frontier=%s)",
                      rec_name, direction, at_frontier)
+                _log_decisive_rescue(rec, cluster_members, median_ref_length,
+                                     established_recs, ref_columns)
                 accept(rec, role="module", direction=current_direction)
                 continue
             if module_geom and _lookahead_extends_walk(
@@ -2125,6 +2213,8 @@ def cluster_ids(
                 _dbg("  => MODULE accept %s "
                      "(lookahead-extends-walk past frontier.end=%d)",
                      rec_name, current_rec.end)
+                _log_decisive_rescue(rec, cluster_members, median_ref_length,
+                                     established_recs, ref_columns)
                 accept(rec, role="module", direction=current_direction)
                 continue
 
@@ -2445,7 +2535,7 @@ def compute_wall_positions(cluster_recs, node_to_gff_data):
 
 def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
                  median_ref_len, alignment_len, max_id_distance=200,
-                 output_csv=False):
+                 output_csv=False, ref_columns=None):
     """Build ClusterRecs, compute walls, and run cluster_ids for one gene.
 
     Returns the same ``(cluster_results, kicks, csv_data)`` tuple as
@@ -2472,6 +2562,7 @@ def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
         gene, ids, max_id_distance, max_gap_size,
         ref_coords, median_ref_len,
         output_csv=output_csv, wall_positions=wall_positions,
+        ref_columns=ref_columns,
     )
 
 

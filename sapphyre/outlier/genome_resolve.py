@@ -242,6 +242,7 @@ def log_resolved_consensus(
     cluster_results, _, cluster_csv_data = cluster_gene(
         gene.removesuffix(".gz"), candidates, node_to_gff_data, reference_cluster_data,
         median(ref_lens), alignment_len, output_csv=True,
+        ref_columns=ref_consensus,
     )
     _dt_cluster_gene = time.perf_counter() - _t_cluster_gene
     cluster_sets = [cr.node_set for cr in cluster_results]
