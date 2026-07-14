@@ -12,8 +12,15 @@ from . import (
     reads_resolve,
     recover,
 )
-from ..utils.common import is_genome_by_flag, run_root
+from ..utils.common import is_genome_by_flag, run_root, expand_input_taxa
+from ..utils.checkpoint import ensure_available, seal
 from ..utils.core import log_step, logv, logerr
+
+_PRE_INPUT_FOLDERS = {"trimmed", "align", "coverage/pass"}
+_ARCHIVABLE_FOLDERS = {
+    "trimmed", "align", "blosum", "hmmfilter", "resolve",
+    "internal", "recovered", "exonfinder", "clusters",
+}
 
 
 def main(argsobj):
@@ -29,7 +36,7 @@ def main(argsobj):
     debug = 0 if argsobj.debug is None else argsobj.debug
     if debug > 1:
         logv("Debug Mode Enabled, Skipping final resolve.", level=0)
-    for folder in argsobj.INPUT:
+    for folder in expand_input_taxa(argsobj.INPUT):
         if not os.path.exists(folder):
             logv("ERROR: All folders passed as argument must exists.", level=0)
             return
@@ -76,6 +83,25 @@ def main(argsobj):
         else:
             logv(f"Processing: {folder}")
             orthoset_root = run_root(folder, argsobj.orthoset)
+            rmtree(os.path.join(orthoset_root, "outlier"), ignore_errors=True)
+
+            archive_enabled = argsobj.archive_checkpoints
+
+            def _folder_path(name):
+                if name in _PRE_INPUT_FOLDERS:
+                    return os.path.join(orthoset_root, *name.split("/"))
+                return os.path.join(orthoset_root, "outlier", name)
+
+            consumed_folders = []
+
+            def _mark_consumed(name):
+                if name in _ARCHIVABLE_FOLDERS and name not in consumed_folders:
+                    consumed_folders.append(name)
+
+            def _seal_consumed_folders():
+                for name in consumed_folders:
+                    seal(_folder_path(name), archive_enabled)
+
             if argsobj.gene_finding_mode in {"exonfinder", "map"}:
                 from_folder = "coverage/pass"
                 if not os.path.exists(os.path.join(orthoset_root, from_folder)):
@@ -85,10 +111,10 @@ def main(argsobj):
             else:
                 from_folder = "trimmed"
 
+            ensure_available(_folder_path(from_folder))
             if not os.path.exists(os.path.join(orthoset_root, from_folder)):
                 logerr(f"Input folder not found at {os.path.join(orthoset_root, from_folder)}. Please make sure the previous stage (Align/Flexcull) has run for this taxa.")
                 return False
-            rmtree(os.path.join(orthoset_root, "outlier"), ignore_errors=True)
 
             if argsobj.force_blosum or (
                 not argsobj.skip_blosum
@@ -100,9 +126,11 @@ def main(argsobj):
                     print()
                     print(argsobj.formathelp())
                     return
+                _mark_consumed(from_folder)
                 from_folder = "blosum"
 
             if argsobj.gene_finding_mode in {"mapreads", "mapmulti"}:
+                _seal_consumed_folders()
                 continue
 
             if argsobj.gene_finding_mode == "map":
@@ -111,7 +139,9 @@ def main(argsobj):
                     print()
                     print(argsobj.formathelp())
                     return
+                _mark_consumed(from_folder)
                 from_folder = "hmmfilter"
+                _seal_consumed_folders()
                 continue
 
             elif is_genome:
@@ -121,6 +151,7 @@ def main(argsobj):
                     print()
                     print(argsobj.formathelp())
                     return
+                _mark_consumed(from_folder)
                 from_folder = "resolve"
 
                 logv("Recovering Missing Exons (ExonFinder).")
@@ -128,6 +159,7 @@ def main(argsobj):
                     print()
                     print(argsobj.formathelp())
                     return
+                _mark_consumed(from_folder)
                 from_folder = "exonfinder"
 
                 if argsobj.gene_finding_mode not in {"exonfinder", "multi"}:
@@ -136,6 +168,7 @@ def main(argsobj):
                         print()
                         print(argsobj.formathelp())
                         return
+                    _mark_consumed(from_folder)
                     from_folder = "clusters"
             else:
                 logv("Detecting and Resolving Ambiguous Regions.")
@@ -143,19 +176,24 @@ def main(argsobj):
                 if not resolve_passed:
                     print()
                     print(argsobj.formathelp())
+                _mark_consumed(from_folder)
                 from_folder = "resolve"
 
                 logv("Removing Gross Consensus Disagreements.")
                 if not internal.main(this_args, from_folder):
                     print()
                     print(argsobj.formathelp())
+                _mark_consumed(from_folder)
                 from_folder = "internal"
 
                 logv("Recovering lost reads.")
                 if not recover.main(this_args, from_folder):
                     print()
                     print(argsobj.formathelp())
+                _mark_consumed(from_folder)
                 from_folder = "recovered"
+
+            _seal_consumed_folders()
 
     log_step(None, "overall.", elapsed=True)
 

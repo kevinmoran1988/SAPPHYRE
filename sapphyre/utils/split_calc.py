@@ -124,32 +124,32 @@ def calculate_split(
     return highest_scoring_pos
 
 
-# Defaults for cassette detection, matching genome_resolve / directional_cluster
-# (see sapphyre/utils/directional_cluster.py _MIN_CASSETTE_OVERLAP / _MIN_INTRON_BP).
-_CASSETTE_MIN_SIZE_RATIO = 0.75
-_CASSETTE_MIN_INTRON_BP = 15
-_CASSETTE_MIN_OVERLAP = 0.80
+# Defaults for module detection, matching genome_resolve / directional_cluster
+# (see sapphyre/utils/directional_cluster.py _MIN_MODULE_OVERLAP / _MIN_INTRON_BP).
+_MODULE_MIN_SIZE_RATIO = 0.75
+_MODULE_MIN_INTRON_BP = 15
+_MODULE_MIN_OVERLAP = 0.80
 
 
-def is_cassette_pair(
+def is_module_pair(
     seq_a: str,
     seq_b: str,
     parent_a: str,
     gpos_a: int,
     parent_b: str,
     gpos_b: int,
-    min_size_ratio: float = _CASSETTE_MIN_SIZE_RATIO,
-    min_intron_bp: int = _CASSETTE_MIN_INTRON_BP,
-    min_cassette_overlap: float = _CASSETTE_MIN_OVERLAP,
+    min_size_ratio: float = _MODULE_MIN_SIZE_RATIO,
+    min_intron_bp: int = _MODULE_MIN_INTRON_BP,
+    min_module_overlap: float = _MODULE_MIN_OVERLAP,
 ) -> bool:
-    """Return True if two MSA-aligned sequences look like cassette exons.
+    """Return True if two MSA-aligned sequences look like module exons.
 
-    Mirrors ``genome_resolve._is_cassette_pair``:
+    Mirrors ``genome_resolve._is_module_pair``:
 
-    * same parent scaffold / contig
+    * same parent contig
     * genomic distance >= ``min_intron_bp`` (one intron apart)
     * comparable data content (size ratio >= ``min_size_ratio``)
-    * reciprocal MSA-data-column overlap >= ``min_cassette_overlap`` (of
+    * reciprocal MSA-data-column overlap >= ``min_module_overlap`` (of
       the smaller member)
     """
     if parent_a != parent_b:
@@ -176,25 +176,25 @@ def is_cassette_pair(
         return False
 
     overlap = len(coords_a & coords_b)
-    return (overlap / smaller) >= min_cassette_overlap
+    return (overlap / smaller) >= min_module_overlap
 
 
-def detect_cassette_groups(
+def detect_module_slots(
     members: List[str],
     records_map: Dict[str, str],
     header_to_gff: Callable[[str], Optional[Tuple[str, int, str]]],
-    min_size_ratio: float = _CASSETTE_MIN_SIZE_RATIO,
-    min_intron_bp: int = _CASSETTE_MIN_INTRON_BP,
-    min_cassette_overlap: float = _CASSETTE_MIN_OVERLAP,
+    min_size_ratio: float = _MODULE_MIN_SIZE_RATIO,
+    min_intron_bp: int = _MODULE_MIN_INTRON_BP,
+    min_module_overlap: float = _MODULE_MIN_OVERLAP,
 ) -> List[List[str]]:
-    """Pairwise-detect cassette pairs and union-find them into groups.
+    """Pairwise-detect module pairs and union-find them into slots.
 
     Inputs:
         members: candidate headers to consider (one cluster's worth).
         records_map: header -> MSA-aligned sequence.
         header_to_gff: header -> (parent, gpos, strand) or None.
 
-    Returns: list of groups (size >= 2).  Each group is sorted by
+    Returns: list of slots (size >= 2).  Each slot is sorted by
     genomic start, reversed on minus strand, so the first member is the
     genomic-first representative -- same rule genome_resolve uses to
     pick its rep.
@@ -226,30 +226,30 @@ def detect_cassette_groups(
             if gj is None or seq_j is None:
                 continue
             parent_j, gpos_j, _strand_j = gj
-            if is_cassette_pair(
+            if is_module_pair(
                 seq_i, seq_j,
                 parent_i, gpos_i,
                 parent_j, gpos_j,
-                min_size_ratio, min_intron_bp, min_cassette_overlap,
+                min_size_ratio, min_intron_bp, min_module_overlap,
             ):
                 union(hi, hj)
 
-    groups_dict: Dict[str, List[str]] = defaultdict(list)
+    slots_dict: Dict[str, List[str]] = defaultdict(list)
     for h in members:
-        groups_dict[find(h)].append(h)
+        slots_dict[find(h)].append(h)
 
     result: List[List[str]] = []
-    for group in groups_dict.values():
-        if len(group) < 2:
+    for slot in slots_dict.values():
+        if len(slot) < 2:
             continue
         is_minus = any(
             (header_to_gff(h) or ("", 0, "+"))[2] == "-"
-            for h in group
+            for h in slot
         )
-        group_sorted = sorted(
-            group,
+        slot_sorted = sorted(
+            slot,
             key=lambda h: (header_to_gff(h) or ("", 0, "+"))[1],
             reverse=is_minus,
         )
-        result.append(group_sorted)
+        result.append(slot_sorted)
     return result

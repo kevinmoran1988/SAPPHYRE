@@ -4,11 +4,11 @@ Owns the high-level flow:
   * Resolve paths, run the Rust exon-DP, insert gap and flank candidates
     as temp recoveries, fan out to the worker pool, fold the per-gene
     results back together.
-  * Emit the cluster CSV (with iso-gap propagation, MXE-replacement /
-    cassette-alt rows, recomputed coverage / ambiguity metrics).
+  * Emit the cluster CSV (with iso-gap propagation, IMX-replacement /
+    module-alt rows, recomputed coverage / ambiguity metrics).
   * Merge worker GFF lines into the resolve GFF (apply native split
     trims, drop kicked nodes, sort, write).
-  * Write the cassette / MXE / supersession / iso-gap audit log.
+  * Write the module / IMX / supersession / iso-gap audit log.
   * Hand off to pseudogene detection.
 
 Per-gene number-crunching lives in :mod:`.post_process`; foundational
@@ -34,13 +34,13 @@ from sapphyre_tools import exon_dp
 from ...utils.common import is_genome_by_flag, run_root
 from ...utils.core import get_temp_dir, logv, log_step, reset_lap
 from ...utils.parsers import parse_fasta
-from .. import mxm_label, pseudogene_detect
+from .. import mxm_label
 from .core import (
     GeneJob,
     GeneState,
     IsoApply,
     IsoState,
-    MxeAnchor,
+    ImxAnchor,
     Recovery,
     SlotKind,
     _DROP_LINE,
@@ -277,7 +277,7 @@ def _route_paralog_flanks(
             continue
 
         to_standalone: List[Recovery] = []
-        to_mxe: List[Tuple[Recovery, str]] = []
+        to_imx: List[Tuple[Recovery, str]] = []
         for fr in flanks:
             ck = fr.cluster_key
             if not ck:
@@ -306,9 +306,9 @@ def _route_paralog_flanks(
 
             if len(shadowed) == 1 and len(natives) >= 2:
                 slot_tok, cov = shadowed[0]
-                to_mxe.append((fr, slot_tok))
+                to_imx.append((fr, slot_tok))
                 audit.append(
-                    f"MXE_CONVERT_FLANK {fr.current_tag} "
+                    f"IMX_CONVERT_FLANK {fr.current_tag} "
                     f"gene={gene_file} cluster={ck} slot={slot_tok} "
                     f"coverage={cov:.3f}"
                 )
@@ -321,25 +321,25 @@ def _route_paralog_flanks(
                     f"shadowed={len(shadowed)}/{len(natives)} ({covs})"
                 )
 
-        if not to_standalone and not to_mxe:
+        if not to_standalone and not to_imx:
             continue
 
         partner_tmps: Set[str] = set()
         for fr in to_standalone:
-            if fr.cassette is not None and fr.cassette.partner_tag:
-                partner_tmps.add(fr.cassette.partner_tag)
-        for fr, _slot in to_mxe:
-            if fr.cassette is not None and fr.cassette.partner_tag:
-                partner_tmps.add(fr.cassette.partner_tag)
+            if fr.module is not None and fr.module.partner_tag:
+                partner_tmps.add(fr.module.partner_tag)
+        for fr, _slot in to_imx:
+            if fr.module is not None and fr.module.partner_tag:
+                partner_tmps.add(fr.module.partner_tag)
 
-        for fr, slot_tok in to_mxe:
-            fr.mxe_anchor = MxeAnchor(
+        for fr, slot_tok in to_imx:
+            fr.imx_anchor = ImxAnchor(
                 slot_node=slot_tok,
                 base_cluster_key=fr.cluster_key,
                 left_flank="",
                 right_flank="",
             )
-            fr.cassette = None
+            fr.module = None
 
         if to_standalone:
             standalone_tmps = {fr.tag for fr in to_standalone}
@@ -351,9 +351,9 @@ def _route_paralog_flanks(
         if partner_tmps:
             for r in gs.recoveries:
                 if r.tag in partner_tmps:
-                    r.cassette = None
+                    r.module = None
 
-        gs.finalize_cassettes()
+        gs.finalize_modules()
 
     return standalone_by_gene, audit
 
@@ -367,11 +367,11 @@ def write_clusters_csv(
     standalone_flanks: Optional[Dict[str, List[Recovery]]] = None,
 ) -> Set[Tuple[str, str]]:
     """Write the exonfinder cluster CSV. Returns the set of (gene_file,
-    cluster_key) pairs that emitted cassette-alt isoform rows; used by the
-    audit log to flag cassette groups whose alts never made it out."""
-    cassette_emitted_clusters: Set[Tuple[str, str]] = set()
+    cluster_key) pairs that emitted module-alt isoform rows; used by the
+    audit log to flag module slots whose alts never made it out."""
+    module_emitted_clusters: Set[Tuple[str, str]] = set()
     if not path.exists(cluster_csv_path):
-        return cassette_emitted_clusters
+        return module_emitted_clusters
 
     with open(cluster_csv_path) as fp:
         csv_lines = fp.readlines()
@@ -405,7 +405,7 @@ def write_clusters_csv(
         out_fields[5] = f"{ambig_frac}"
         fp_.write(",".join(out_fields) + "\n")
 
-    mxe_iso_counters: Dict[Tuple[str, str], int] = {}
+    imx_iso_counters: Dict[Tuple[str, str], int] = {}
     max_base_idx_per_gene: Dict[str, int] = {}
     for line in csv_lines[1:]:
         stripped = line.rstrip("\n")
@@ -422,8 +422,8 @@ def write_clusters_csv(
         except ValueError:
             suffix = 1
         key = (gf, bk)
-        if key not in mxe_iso_counters or suffix > mxe_iso_counters[key]:
-            mxe_iso_counters[key] = suffix
+        if key not in imx_iso_counters or suffix > imx_iso_counters[key]:
+            imx_iso_counters[key] = suffix
         try:
             base_int = int(bk)
         except ValueError:
@@ -496,12 +496,12 @@ def write_clusters_csv(
             if not insertions:
                 insertions = None
 
-            rep = gs.cassette_rep_for(c_key) if gs is not None else None
-            alts = gs.cassette_alternatives(c_key) if rep is not None else []
-            has_cassette = rep is not None and bool(alts)
-            cassette_type = (
-                (alts[0].cassette.cassette_type if alts[0].cassette else "MXE")
-                if has_cassette else None
+            rep = gs.module_rep_for(c_key) if gs is not None else None
+            alts = gs.module_alternatives(c_key) if rep is not None else []
+            has_module = rep is not None and bool(alts)
+            module_type = (
+                (alts[0].module.module_type if alts[0].module else "IMX")
+                if has_module else None
             )
 
             gene_kicks = gs.kicked_nodes if gs is not None else set()
@@ -511,15 +511,15 @@ def write_clusters_csv(
                 {t.strip() for t in fields[6].split("; ") if t.strip()}
                 if gs is not None and "_" not in c_key else set()
             )
-            has_mxe_for_cluster = bool(_input_token_set) and any(
+            has_imx_for_cluster = bool(_input_token_set) and any(
                 slot_node in _input_token_set
                 for _t, slot_node, _c in (
-                    gs.mxe_replacements() if gs is not None else []
+                    gs.imx_replacements() if gs is not None else []
                 )
             )
 
-            if (not insertions and not m_ins and not has_cassette
-                    and not has_mxe_for_cluster):
+            if (not insertions and not m_ins and not has_module
+                    and not has_imx_for_cluster):
                 if gene_kicks or gene_subs:
                     node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
                     new_tokens = [gene_subs.get(t, t) for t in node_tokens if t not in gene_kicks]
@@ -560,24 +560,24 @@ def write_clusters_csv(
 
             fields[6] = "; ".join(node_tokens)
             fields[2] = str(len(node_tokens))
-            # MXE replacements emit an alt against this row only when the
+            # IMX replacements emit an alt against this row only when the
             # row is a base (no _N) and a replacement's slot is present.
             # Mirror _emit_iso's gating so the base-label test matches what
             # actually emits below.
-            has_mxe_alt = (
+            has_imx_alt = (
                 gs is not None
                 and "_" not in c_key
                 and any(
                     slot_node in node_tokens
-                    for _t, slot_node, _c in gs.mxe_replacements()
+                    for _t, slot_node, _c in gs.imx_replacements()
                 )
             )
             # The rep / base row is the anchor others diff against, not an
             # alternative; label it BASE whenever alternatives exist (a
-            # cassette pair here, or an MXE replacement targeting this row).
+            # module pair here, or an IMX replacement targeting this row).
             # The alt rows are labeled by _emit_iso. Preserve any
             # pre-existing resolve label.
-            if has_cassette or has_mxe_alt:
+            if has_module or has_imx_alt:
                 while len(fields) < 9:
                     fields.append("")
                 if not fields[8]:
@@ -587,53 +587,53 @@ def write_clusters_csv(
             if gs is None:
                 continue
 
-            # Cassette alts / MXE replacements: substitute one slot token,
+            # Module alts / IMX replacements: substitute one slot token,
             # advance the iso suffix counter, write the row. base_c_key
-            # keeps sibling numbering aligned with mxe_iso_counters.
+            # keeps sibling numbering aligned with imx_iso_counters.
             base_c_key = c_key.rsplit("_", 1)[0] if "_" in c_key else c_key
             counter_key = (gene_file, base_c_key)
 
-            def _emit_iso(repl_tag: str, slot_token: str, cassette_type: str,
+            def _emit_iso(repl_tag: str, slot_token: str, module_type: str,
                           _nt=node_tokens, _ck=counter_key,
                           _fields=fields, _bk=base_c_key) -> None:
                 if slot_token not in _nt:
                     return
                 iso_tokens = [repl_tag if t == slot_token else t for t in _nt]
-                idx = mxe_iso_counters.get(_ck, 1)
-                mxe_iso_counters[_ck] = idx + 1
+                idx = imx_iso_counters.get(_ck, 1)
+                imx_iso_counters[_ck] = idx + 1
                 out_fields = list(_fields)
                 out_fields[1] = f"{_bk}_{idx}"
                 out_fields[6] = "; ".join(iso_tokens)
                 out_fields[2] = str(len(iso_tokens))
                 while len(out_fields) < 9:
                     out_fields.append("")
-                out_fields[8] = cassette_type
+                out_fields[8] = module_type
                 _emit_row(out_fields, fp)
 
-            # Cassette alts: lookup by full c_key (cassette pairs are
+            # Module alts: lookup by full c_key (module pairs are
             # single-cluster, keyed under the cluster they were detected
             # in -- including any _N suffix).  Both base and iso rows can
-            # carry their own cassette group; whichever c_key matches the
-            # index is the row that emits. rep / alts / cassette_type
-            # were resolved alongside has_cassette above.
-            if has_cassette:
+            # carry their own module slot; whichever c_key matches the
+            # index is the row that emits. rep / alts / module_type
+            # were resolved alongside has_module above.
+            if has_module:
                 rep_tag = rep.current_tag
                 for alt in alts:
-                    _emit_iso(alt.current_tag, rep_tag, cassette_type)
-                cassette_emitted_clusters.add((gene_file, c_key))
+                    _emit_iso(alt.current_tag, rep_tag, module_type)
+                module_emitted_clusters.add((gene_file, c_key))
 
-            # MXE replacements are gene-keyed (no per-cluster index);
+            # IMX replacements are gene-keyed (no per-cluster index);
             # gating on base rows prevents per-iso duplication.
             if "_" not in c_key:
-                for repl_tag, slot_node, _repl_cluster in gs.mxe_replacements():
-                    _emit_iso(repl_tag, slot_node, "MXE")
+                for repl_tag, slot_node, _repl_cluster in gs.imx_replacements():
+                    _emit_iso(repl_tag, slot_node, "IMX")
 
         if last_emitted_gene is not None:
             _flush_standalone(last_emitted_gene, fp)
         for orphan_gene in list(pending_standalone.keys()):
             _flush_standalone(orphan_gene, fp)
 
-    return cassette_emitted_clusters
+    return module_emitted_clusters
 
 
 # ---------------------------------------------------------------------------
@@ -767,26 +767,26 @@ def rewrite_recovery_gff_spans(
 
 
 # ---------------------------------------------------------------------------
-# Cassette audit log
+# Module audit log
 # ---------------------------------------------------------------------------
 
-def write_cassette_audit_log(
+def write_module_audit_log(
     log_dir: str,
     gene_states: Dict[str, GeneState],
     all_rejections: List[str],
     iso_gap_log: List[str],
     superseded_audit_lines: List[str],
-    cassette_emitted_clusters: Set[Tuple[str, str]],
+    module_emitted_clusters: Set[Tuple[str, str]],
     paralog_flank_audit_lines: Optional[List[str]] = None,
 ) -> None:
-    cassette_recs_all: List[Tuple[str, Recovery]] = [
+    module_recs_all: List[Tuple[str, Recovery]] = [
         (gk, r) for gk, _gs in gene_states.items()
-        for r in _gs.cassette_recoveries()
+        for r in _gs.module_recoveries()
     ]
-    cassette_entries = [r for r in all_rejections if r.startswith("CASSETTE_DETECTED")]
+    module_entries = [r for r in all_rejections if r.startswith("MODULE_DETECTED")]
     group_summary_entries = [r for r in all_rejections if r.startswith("GROUP_SUMMARY")]
 
-    if not (cassette_recs_all or cassette_entries or group_summary_entries
+    if not (module_recs_all or module_entries or group_summary_entries
             or iso_gap_log or superseded_audit_lines
             or paralog_flank_audit_lines):
         return
@@ -805,15 +805,15 @@ def write_cassette_audit_log(
 
     audit_lines: List[str] = []
     orphan_count = paired_count = 0
-    for gene_key, rec in cassette_recs_all:
+    for gene_key, rec in module_recs_all:
         base_kind = "FLANK" if rec.kind == "FLANK" else "GAP"
-        partner_tmp = rec.cassette.partner_tag
+        partner_tmp = rec.module.partner_tag
         final_tag = rec.current_tag
-        ctype = rec.cassette.cassette_type
+        ctype = rec.module.module_type
 
         if not partner_tmp:
             audit_lines.append(
-                f"CASSETTE_ORPHAN {final_tag} kind={base_kind} type={ctype} "
+                f"MODULE_ORPHAN {final_tag} kind={base_kind} type={ctype} "
                 f"reason=no_partner_tmp gene={gene_key} cluster={rec.cluster_key}"
             )
             audit_lines.append(f"  {final_tag}: region={_audit_region(rec)} {_audit_stats(rec)}")
@@ -822,21 +822,21 @@ def write_cassette_audit_log(
         partner_rec = per_gene_tmp_to_rec.get(gene_key, {}).get(partner_tmp)
         if partner_rec is None or partner_rec.final_tag is None:
             audit_lines.append(
-                f"CASSETTE_ORPHAN {final_tag} kind={base_kind} type={ctype} "
+                f"MODULE_ORPHAN {final_tag} kind={base_kind} type={ctype} "
                 f"reason=partner_dropped partner_tmp={partner_tmp} "
                 f"gene={gene_key} cluster={rec.cluster_key}"
             )
             audit_lines.append(f"  {final_tag}: region={_audit_region(rec)} {_audit_stats(rec)}")
             orphan_count += 1
             continue
-        if partner_rec.cassette is None:
+        if partner_rec.module is None:
             raise RuntimeError(
-                f"cassette partner {partner_rec.final_tag} of {final_tag} "
-                f"survived but has no cassette field; bidirectional "
-                f"cassette metadata propagation broken"
+                f"module partner {partner_rec.final_tag} of {final_tag} "
+                f"survived but has no module field; bidirectional "
+                f"module metadata propagation broken"
             )
         audit_lines.append(
-            f"CASSETTE_PAIRED {final_tag} <-> {partner_rec.final_tag} "
+            f"MODULE_PAIRED {final_tag} <-> {partner_rec.final_tag} "
             f"kind={base_kind} type={ctype} cluster={rec.cluster_key}"
         )
         audit_lines.append(f"  {final_tag}: region={_audit_region(rec)} {_audit_stats(rec)}")
@@ -848,22 +848,22 @@ def write_cassette_audit_log(
 
     emission_orphans: List[str] = []
     for gk, gs in gene_states.items():
-        for cluster_key, members in gs.cassette_groups_by_cluster().items():
+        for cluster_key, members in gs.module_slots_by_cluster().items():
             if len(members) < 2:
                 continue
-            if (gk, cluster_key) in cassette_emitted_clusters:
+            if (gk, cluster_key) in module_emitted_clusters:
                 continue
             rep = members[0]
             alt_tags = [m.current_tag for m in members[1:]]
             emission_orphans.append(
-                f"CASSETTE_EMISSION_ORPHAN gene={gk} cluster={cluster_key} "
+                f"MODULE_EMISSION_ORPHAN gene={gk} cluster={cluster_key} "
                 f"rep={rep.current_tag} "
                 f"orphaned_alts=[{','.join(alt_tags)}] "
                 f"reason=csv_writer_did_not_consume_cluster_key"
             )
 
-    with open(path.join(log_dir, "exonfinder_cassette_audit.log"), "w") as f:
-        f.write("# ExonFinder cassette/MXE audit\n\n")
+    with open(path.join(log_dir, "exonfinder_module_audit.log"), "w") as f:
+        f.write("# ExonFinder module/IMX audit\n\n")
         if audit_lines:
             f.write(f"=== SURVIVAL AUDIT ({paired_count} paired, {orphan_count} orphan) ===\n\n")
             f.write("\n".join(audit_lines))
@@ -876,9 +876,9 @@ def write_cassette_audit_log(
             f.write("=== GROUP SUMMARIES ===\n\n")
             f.write("\n".join(group_summary_entries))
             f.write("\n\n")
-        if cassette_entries:
-            f.write("=== CASSETTE DETECTIONS ===\n\n")
-            f.write("\n".join(cassette_entries))
+        if module_entries:
+            f.write("=== MODULE DETECTIONS ===\n\n")
+            f.write("\n".join(module_entries))
             f.write("\n\n")
         if superseded_audit_lines:
             f.write(f"=== NATIVE SUPERSESSIONS ({len(superseded_audit_lines)}) ===\n\n")
@@ -1029,7 +1029,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             gap_total_hits += 1
 
             if _debug_level:
-                row_type = "mxe" if cand.get("mxe_slot_node") else "gap"
+                row_type = "imx" if cand.get("imx_slot_node") else "gap"
                 search_window_rows.append({
                     "type": row_type,
                     "gene": gene_key,
@@ -1310,7 +1310,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 r for r in _gs.recoveries
                 if (r.current_tag) not in split_kicked_final_tags
             ]
-            _gs.finalize_cassettes()
+            _gs.finalize_modules()
 
     if kicked_headers:
         kicked_gff_nodes = {_tag_from_header(h) for h in kicked_headers}
@@ -1388,7 +1388,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     actual_rejections = [
         r for r in all_rejections
-        if not r.startswith(("CASSETTE_DETECTED", "GROUP_SUMMARY", "DEBUG"))
+        if not r.startswith(("MODULE_DETECTED", "GROUP_SUMMARY", "DEBUG"))
     ]
 
     if actual_rejections:
@@ -1407,7 +1407,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         _write_search_window_csv(log_dir, search_window_rows, results)
 
     for _gs in gene_states.values():
-        _gs.finalize_cassettes()
+        _gs.finalize_modules()
 
     standalone_flanks, paralog_audit_lines = _route_paralog_flanks(
         gene_states, clusters_by_gene, out_aa_path,
@@ -1417,7 +1417,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     iso_gap_log = propagate_iso_gaps(cluster_csv_path, gene_states)
 
     csv_out = path.join(output_folder, "exonfinder_clusters.csv")
-    cassette_emitted_clusters = write_clusters_csv(
+    module_emitted_clusters = write_clusters_csv(
         cluster_csv_path, csv_out, gene_states, supersession_map, out_aa_path,
         standalone_flanks=standalone_flanks,
     )
@@ -1426,9 +1426,9 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
 
     if _debug_level:
-        write_cassette_audit_log(
+        write_module_audit_log(
             log_dir, gene_states, all_rejections, iso_gap_log,
-            superseded_audit_lines, cassette_emitted_clusters,
+            superseded_audit_lines, module_emitted_clusters,
             paralog_flank_audit_lines=paralog_audit_lines,
         )
 
@@ -1448,23 +1448,21 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     t_gff_end = perf_counter()
     print(f"  GFF update: {t_gff_end - t_gff_start:.2f}s")
 
-    t_pseudo_start = perf_counter()
+    t_label_start = perf_counter()
     if out_gff_path and path.exists(out_gff_path) and path.exists(csv_out):
-        pseudogene_detect.run(
-            gff_path=out_gff_path,
-            csv_path=csv_out,
-            aa_dir=out_aa_path,
-            output_path=path.join(output_folder, "pseudogene_results.csv"),
-            verbose=args.verbose,
-        )
+        # Pseudogene detection is disabled pre-publication (half-baked). The
+        # pseudogene_detect module is retained but not invoked: no
+        # pseudogene_results.csv is written and the pseudogenic flag is left
+        # empty, so consensus_merge treats every cluster as a gene with no
+        # disablement flags (both are handled as absent downstream).
         mxm_label.run(
             gff_path=out_gff_path,
             csv_path=csv_out,
             aa_dir=out_aa_path,
             verbose=args.verbose,
         )
-    t_pseudo_end = perf_counter()
-    print(f"  Pseudogene detection: {t_pseudo_end - t_pseudo_start:.2f}s")
+    t_label_end = perf_counter()
+    print(f"  Architecture labelling: {t_label_end - t_label_start:.2f}s")
 
     if path.exists(tmpdir):
         rmtree(tmpdir, ignore_errors=True)
@@ -1489,7 +1487,7 @@ def _write_search_window_csv(
             survivor_tags.add(rec.tag)
         for rec in r.surviving_gaps:
             survivor_tags.add(rec.tag)
-    # Aggregate per window, pooling across reading frames. Gap/MXE windows
+    # Aggregate per window, pooling across reading frames. Gap/IMX windows
     # key on (type, gene, scaffold, strand, node_a, node_b, window_start,
     # window_end); flank windows key on (type, gene, scaffold, strand,
     # node_a, hit_start, hit_end).
@@ -1555,5 +1553,5 @@ __all__ = [
     "write_clusters_csv",
     "write_exonfinder_gff",
     "rewrite_recovery_gff_spans",
-    "write_cassette_audit_log",
+    "write_module_audit_log",
 ]

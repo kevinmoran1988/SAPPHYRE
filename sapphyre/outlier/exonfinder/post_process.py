@@ -1,7 +1,7 @@
 """Thin shim around the Rust ``exonfinder_process_gene`` PyO3 entry point.
 
 The per-gene worker that used to live here -- hmm_align, column cull, PSSM
-scoring, dedup, cross-cluster genomic dedup, MXE late kick, native
+scoring, dedup, cross-cluster genomic dedup, IMX late kick, native
 supersession, tag assignment and the final per-cluster split -- is now a
 single Rust call so the heavy inner loops never bounce back to Python.
 
@@ -33,13 +33,13 @@ from ...utils.parsers import write_fasta
 from ...utils.core import logerr
 from ...utils.common import log_worker_errors
 from .core import (
-    CassetteRel,
+    ModuleRel,
     FlankAnchor,
     GapAnchor,
     GeneJob,
     GeneResult,
     Locus,
-    MxeAnchor,
+    ImxAnchor,
     Recovery,
     ScoreInfo,
     _load_payload,
@@ -103,7 +103,7 @@ def _flatten_gap(entry) -> dict:
         "gap_end": int(d.get("gap_end", 0)),
         "node_a_name": d.get("node_a_name", ""),
         "node_b_name": d.get("node_b_name", ""),
-        "mxe_slot_node": d.get("mxe_slot_node", ""),
+        "imx_slot_node": d.get("imx_slot_node", ""),
         "cluster_key": d.get("cluster_key", ""),
     }
 
@@ -117,8 +117,8 @@ def _dict_to_recovery(d: dict) -> Recovery:
     sc = d["score"]
     fa = d.get("flank_anchor")
     ga = d.get("gap_anchor")
-    mx = d.get("mxe_anchor")
-    cs = d.get("cassette")
+    mx = d.get("imx_anchor")
+    cs = d.get("module")
     return Recovery(
         tag=d["tag"],
         header=d["header"],
@@ -149,18 +149,18 @@ def _dict_to_recovery(d: dict) -> Recovery:
         gap_anchor=(
             GapAnchor(node_a=ga["node_a"], node_b=ga["node_b"]) if ga else None
         ),
-        mxe_anchor=(
-            MxeAnchor(
+        imx_anchor=(
+            ImxAnchor(
                 slot_node=mx["slot_node"],
                 base_cluster_key=mx["base_cluster_key"],
                 left_flank=mx["left_flank"],
                 right_flank=mx["right_flank"],
             ) if mx else None
         ),
-        cassette=(
-            CassetteRel(
+        module=(
+            ModuleRel(
                 partner_tag=cs["partner_tag"],
-                cassette_type=cs["cassette_type"],
+                module_type=cs["module_type"],
                 slot_cols=frozenset(cs["slot_cols"]),
             ) if cs else None
         ),
@@ -266,8 +266,8 @@ def post_process_gene(job: GeneJob) -> GeneResult:
             needed_tokens.add(gi["node_a_name"])
         if gi["node_b_name"]:
             needed_tokens.add(gi["node_b_name"])
-        if gi["mxe_slot_node"]:
-            needed_tokens.add(gi["mxe_slot_node"])
+        if gi["imx_slot_node"]:
+            needed_tokens.add(gi["imx_slot_node"])
 
     gff_nodes_for_rust = {}
     for _tag in needed_tokens:

@@ -6,7 +6,7 @@ from glob import glob
 import gc
 import traceback
 
-from .utils.common import get_orthoset, orthoset_dir, set_iteration_target_cap
+from .utils.common import get_orthoset, orthoset_dir, set_iteration_target_cap, is_taxon_path
 from .utils.core import configure_logging, logerr, logv
 
 from . import rocky
@@ -403,6 +403,12 @@ def main(args):
                     this_args.INPUT = [input_path]
                 elif script == "prepare":
                     this_args.INPUT = input_path
+                elif is_taxon_path(input_path):
+                    # Already a taxon -- e.g. a ``*.fa`` glob was passed, or
+                    # auto was pointed straight at a taxon folder.  Use it as-is
+                    # rather than globbing ``*.fa`` inside it (which would find
+                    # nothing / descend wrongly).
+                    this_args.INPUT = [input_path]
                 else:
                     this_args.INPUT = sorted(
                         glob(

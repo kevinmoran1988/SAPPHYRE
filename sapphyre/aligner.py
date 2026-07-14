@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 from pyfamsa import Aligner as FamsaEngine, Sequence as FamsaSequence
 
 from .utils.common import get_orthoset, has_non_refrence_entry, run_root
+from .utils.checkpoint import clear_seal, ensure_available, seal
 from xxhash import xxh3_64
 from .utils.core import get_temp_dir, log_step, logerr, logv
 from .utils.parsers import parse_fasta, write_fasta
@@ -745,8 +746,14 @@ def main(args, is_genome, is_second_run):
         logerr(f"No reference alignment source found under {orthoset_root}/top or the orthoset. Please make sure Makeref and Reporter have run for this taxa.")
         return False
 
-    aa_path = path.join(orthoset_root, "aa", "{}.aa.fa")
-    nt_path = path.join(orthoset_root, "nt", "{}.nt.fa")
+    if is_second_run:
+        input_seq_root = orthoset_root
+    else:
+        input_seq_root = path.join(orthoset_root, "reporter")
+    ensure_available(input_seq_root)
+
+    aa_path = path.join(input_seq_root, "aa", "{}.aa.fa")
+    nt_path = path.join(input_seq_root, "nt", "{}.nt.fa")
 
     aa_input_dir = path.join(orthoset_root, "aa")
     nt_input_dir = path.join(orthoset_root, "nt")
@@ -755,8 +762,10 @@ def main(args, is_genome, is_second_run):
         return False
 
     align_path = path.join(orthoset_root, "align")
+    ensure_available(align_path)
     if overwrite:
         rmtree(align_path, ignore_errors=True)
+        clear_seal(align_path)
 
     aa_result_path = path.join(orthoset_root, "align", "aa", "{}.aa.fa")
     nt_result_path = path.join(orthoset_root, "align", "nt", "{}.nt.fa")
@@ -791,7 +800,7 @@ def main(args, is_genome, is_second_run):
 
     genes = [
         gene.split(".")[0]
-        for gene in listdir(path.join(orthoset_root, "aa"))
+        for gene in listdir(path.join(input_seq_root, "aa"))
         if gene.rsplit(".", 1)[-1] in {"fa", "gz", "fq", "fastq", "fasta"}
     ]
     ran_genes = []
@@ -873,6 +882,9 @@ def main(args, is_genome, is_second_run):
                         ]
                         if len(filtered) < len(records):
                             write_fasta(actual_path, filtered, args.compress)
+
+    if success and not is_second_run:
+        seal(input_seq_root, args.archive_checkpoints)
 
     log_step("Done!", elapsed=True)
     return success

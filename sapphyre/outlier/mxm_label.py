@@ -1,7 +1,11 @@
-"""MXE -> MXM relabeling for SAPPHYRE.
+"""Multi-exon module flagging for SAPPHYRE.
 
-Re-labels ``isoform_type == "MXE"`` rows in the exonfinder cluster CSV as
-``MXM`` when the row's variant against its sibling rows is a multi-exon path.
+Adds a ``multi_exon`` column to the exonfinder cluster CSV.  For each MXA row
+(``isoform_type`` in {IMX, NMX, CMX}) whose alternative module spans two or
+more consecutive exons, the column is set to ``Multi``; single-exon MXA rows
+and every non-MXA row are left blank.  The architecture tag (``isoform_type``)
+is NOT modified -- module cardinality is an attribute of the module, not a
+separate architecture type.
 
 Detection (per row):
 
@@ -14,20 +18,16 @@ Detection (per row):
      from the GFF; this reflects alignment order since the alignment is
      sorted by genomic start).
   4. Find the longest run of consecutive *unique* (non-constitutive) nodes
-     in that walk.
-  5. Run length >= 2 -> ``MXM`` (the row's variant is a multi-exon module).
-     Run length <= 1 -> stays ``MXE`` (single-exon variant at a slot).
+     in that walk -- the module's exon cardinality.
+  5. Run length >= 2 -> ``multi_exon = "Multi"`` (multi-exon module).
+     Run length <= 1 -> blank (single-exon module at the slot).
 
-The "disjoint paths" property surfaces as a >= 2 run because real
-cassette alternatives at one MXE slot occupy a single position in the
-walk; multi-exon module alternatives occupy 2+ adjacent positions.
-
-Runs after ``pseudogene_detect.run()`` so any future Asymmetric work can
-exempt pseudogene-flagged rows without re-shuffling the call site.
+A single-exon MXA alternative occupies one position in the walk; a multi-exon
+module occupies 2+ adjacent positions.
 
 Writes a debug log adjacent to the CSV (``mxm_label_debug.log``) recording
-per-row decisions: constitutive set size, walk order, unique-run lengths,
-and the final label.
+per-row decisions: constitutive set size, walk order, unique-run lengths, and
+whether the row was flagged.
 """
 from __future__ import annotations
 
@@ -39,6 +39,12 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from ..utils.core import logv
 from .pseudogene_detect import parse_gff_nodes
+
+
+# Architecture tags whose alternative modules are cardinality-assessed.
+_MXA_TYPES = ("IMX", "NMX", "CMX")
+# Cluster-CSV column carrying the multi-exon flag ("Multi" or blank).
+_MULTI_EXON_COLUMN = "multi_exon"
 
 
 def _parse_nodes(field: str) -> List[str]:
@@ -79,11 +85,12 @@ def run(
     verbose: int = 1,
     log_path: Optional[str] = None,
 ) -> bool:
-    """Re-label MXE rows as MXM where the row's variant is a multi-exon path.
+    """Flag multi-exon MXA modules in a ``multi_exon`` column (in-place).
 
     Args:
         gff_path: Path to exonfinder_coords.gff.
-        csv_path: Path to exonfinder_clusters.csv (updated in-place).
+        csv_path: Path to exonfinder_clusters.csv (updated in-place; a
+            ``multi_exon`` column is appended if not already present).
         aa_dir: Unused (kept for call-site symmetry with pseudogene_detect).
         verbose: Verbosity level.
         log_path: Where to write the debug log.  Defaults to
@@ -98,7 +105,7 @@ def run(
     log_lines.append(f"mxm_label.run: gff={gff_path} csv={csv_path}")
 
     if not os.path.isfile(gff_path) or not os.path.isfile(csv_path):
-        msg = "MXM label: missing GFF or CSV, skipping."
+        msg = "Multi-exon label: missing GFF or CSV, skipping."
         logv(msg)
         log_lines.append(msg)
         _flush_log(log_lines, log_path, csv_path)
@@ -109,7 +116,7 @@ def run(
     except Exception as e:
         log_lines.append(f"GFF parse FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
-        logv(f"MXM label: GFF parse failed ({e}); skipping.")
+        logv(f"Multi-exon label: GFF parse failed ({e}); skipping.")
         return True
 
     try:
@@ -120,8 +127,12 @@ def run(
     except Exception as e:
         log_lines.append(f"CSV read FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
-        logv(f"MXM label: CSV read failed ({e}); skipping.")
+        logv(f"Multi-exon label: CSV read failed ({e}); skipping.")
         return True
+
+    # Append the multi_exon column to the schema (idempotent across re-runs).
+    if _MULTI_EXON_COLUMN not in fieldnames:
+        fieldnames.append(_MULTI_EXON_COLUMN)
 
     # Group rows by (gene, base cluster index).
     groups: Dict[Tuple[str, str], List[int]] = defaultdict(list)
@@ -140,17 +151,17 @@ def run(
         constit = set.intersection(*node_sets) if node_sets else set()
         constitutive[key] = constit
 
-    # Process each MXE row.
-    relabeled = 0
-    mxe_seen = 0
+    # Flag each MXA row whose module spans >= 2 consecutive unique nodes.
+    flagged = 0
+    mxa_seen = 0
 
     try:
         for row in all_rows:
             label = (row.get("isoform_type") or "").strip()
-            if label != "MXE":
+            if label not in _MXA_TYPES:
                 continue
 
-            mxe_seen += 1
+            mxa_seen += 1
             gene = row["gene"]
             idx = row["cluster_index"]
             base = _base_cluster(idx)
@@ -159,7 +170,8 @@ def run(
             node_names = _parse_nodes(row.get("nodes_in_cluster", ""))
 
             log_lines.append(
-                f"row gene={gene} cluster={idx} nodes={len(node_names)} "
+                f"row gene={gene} cluster={idx} label={label} "
+                f"nodes={len(node_names)} "
                 f"unique={len([n for n in node_names if n not in constit])}"
             )
 
@@ -187,15 +199,19 @@ def run(
 
             run_len = _max_unique_run(walk_names, constit)
             if run_len >= 2:
-                row["isoform_type"] = "MXM"
-                relabeled += 1
-                log_lines.append(f"  RELABEL MXE -> MXM (max_unique_run={run_len})")
+                row[_MULTI_EXON_COLUMN] = "Multi"
+                flagged += 1
+                log_lines.append(
+                    f"  FLAG multi_exon ({label}, max_unique_run={run_len})"
+                )
             else:
-                log_lines.append(f"  KEEP MXE (max_unique_run={run_len})")
+                log_lines.append(
+                    f"  single-exon ({label}, max_unique_run={run_len})"
+                )
     except Exception as e:
         log_lines.append(f"row processing FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
-        logv(f"MXM label: row processing failed ({e}); see debug log.")
+        logv(f"Multi-exon label: row processing failed ({e}); see debug log.")
         return False
 
     try:
@@ -206,12 +222,12 @@ def run(
     except Exception as e:
         log_lines.append(f"CSV write FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
-        logv(f"MXM label: CSV write failed ({e}); see debug log.")
+        logv(f"Multi-exon label: CSV write failed ({e}); see debug log.")
         return False
 
     summary = (
-        f"MXM label: {len(all_rows)} rows, {mxe_seen} MXE candidates, "
-        f"{relabeled} relabeled MXE -> MXM."
+        f"Multi-exon label: {len(all_rows)} rows, {mxa_seen} MXA candidates, "
+        f"{flagged} flagged multi_exon."
     )
     log_lines.append(summary)
     logv(summary)

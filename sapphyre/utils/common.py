@@ -83,6 +83,70 @@ def _overlap_identity(seq_a: str, seq_b: str, start: int, end: int) -> float:
     return match / total if total else 1.0
 
 
+def is_taxon_path(path):
+    """True when ``path`` is a single taxon rather than a parent of taxa.
+
+    A taxon is either a prepared taxon folder (carries the ``sequences/``
+    marker ``prepare`` writes) or a ``*.fa`` entry (the raw/processed naming
+    convention).  Any other directory is treated as a parent that may contain
+    taxa.
+    """
+    return (
+        isinstance(path, str)
+        and (
+            path.endswith(".fa")
+            or os.path.isdir(os.path.join(path, SEQUENCES_FOLDER_NAME))
+        )
+    )
+
+
+def expand_input_taxa(inputs):
+    """Normalise INPUT into concrete taxa paths.
+
+    Accepts taxa directly (a ``sequences/``-marked folder or a ``*.fa`` entry)
+    or a parent directory containing ``*.fa`` / ``sequences/``-marked taxa; a
+    parent is expanded to its taxa children.  This lets the standalone
+    subcommands accept a parent folder the same way ``auto`` does, and lets
+    ``auto`` accept an already-globbed ``*.fa`` list.  Order is preserved,
+    duplicates removed, and paths with no taxa-shaped children pass through
+    unchanged so downstream "does not exist" / empty-input handling still runs.
+    """
+    if isinstance(inputs, str):
+        inputs = [inputs]
+    out = []
+    seen = set()
+
+    def _add(p):
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+
+    for path in inputs:
+        # A raw file, a *.fa taxon, or a prepared taxon folder: use directly.
+        if is_taxon_path(path) or not (isinstance(path, str) and os.path.isdir(path)):
+            _add(path)
+            continue
+        # A parent directory: expand to its taxa (*.fa entries and/or
+        # sequences/-marked children).
+        children = []
+        try:
+            entries = sorted(os.listdir(path))
+        except OSError:
+            entries = []
+        for entry in entries:
+            child = os.path.join(path, entry)
+            if entry.endswith(".fa") or os.path.isdir(
+                os.path.join(child, SEQUENCES_FOLDER_NAME)
+            ):
+                children.append(child)
+        if children:
+            for child in children:
+                _add(child)
+        else:
+            _add(path)  # nothing taxa-shaped inside -- leave as-is
+    return out
+
+
 def sequences_db_path(taxa_dir):
     """Return the absolute path to the per-taxa sequences RocksDB.
 

@@ -24,6 +24,8 @@ from .utils.common import (
     get_orthoset,
     is_genome_by_flag,
     sequences_db_path,
+    is_taxon_path,
+    expand_input_taxa,
 )
 
 _ITERATE_ARG_EXCLUDE = {"func", "formathelp", "INPUT", "is_genome"}
@@ -188,7 +190,7 @@ def iterate_args_per_input(args):
         Generator: Generator of processed results.
     """
     base = {k: v for k, v in vars(args).items() if k not in _ITERATE_ARG_EXCLUDE}
-    for path in args.INPUT:
+    for path in expand_input_taxa(args.INPUT):
         if not os.path.exists(path):
             logv(f"Path does not exist: {path}, skipping.\n", level=0)
             continue
@@ -887,13 +889,6 @@ def outlier_args(par):
         help="Consensus threshold for assembly and resolve. {DEFAULT: 0.75}",
     )
     resolve_args.add_argument(
-        "-ead",
-        "--resolve-allowed-distance",
-        type=int,
-        default=0,
-        help="BP deviation allowed for sequences (Genome only). {DEFAULT: 0}",
-    )
-    resolve_args.add_argument(
         "-ema",
         "--resolve-min-ambig",
         type=int,
@@ -901,32 +896,11 @@ def outlier_args(par):
         help="Min ambiguous characters for region assembly. {DEFAULT: 7}",
     )
     resolve_args.add_argument(
-        "-eom",
-        "--resolve-overlap-merge",
-        default=0.25,
-        type=float,
-        help="Minimum overlap percent for merging non-ambig sequences into ambig sequences",
-    )
-    resolve_args.add_argument(
-        "-eoa",
-        "--resolve-overlap-ambig",
-        default=0.025,
-        type=float,
-        help="Minimum overlap percent for merging ambigous sequences together",
-    )
-    resolve_args.add_argument(
         "-ero",
         "--resolve-region-overlap",
         default=0.25,
         type=float,
         help="Minimum overlap percent for sequences and ambigous regions",
-    )
-    resolve_args.add_argument(
-        "-emd",
-        "--resolve-max-depth",
-        default=100000,
-        type=int,
-        help="Maximum depth for resolve assembly",
     )
     resolve_args.add_argument(
         "-ud",
@@ -2417,6 +2391,14 @@ def main():
         action="store_false",
         default=True,
         help="Output fasta files as compressed files using gzip. {DEFAULT: True}",
+    )
+    parser.add_argument(
+        "--archive-checkpoints",
+        dest="archive_checkpoints",
+        action="store_true",
+        default=False,
+        help="Enable store-only tarring of completed intermediate output folders "
+        "(aa/nt checkpoints) once a downstream stage consumes them. {DEFAULT: archiving off}",
     )
     parser.add_argument(
         "-gfm",

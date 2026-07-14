@@ -12,7 +12,8 @@ from shutil import rmtree
 
 from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
-from .utils.common import is_genome_by_flag, log_worker_errors, run_root
+from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand_input_taxa
+from .utils.checkpoint import ensure_available, seal
 
 from .utils.core import iter_queue, log_step, logerr, logv
 from .utils.parsers import make_nt_name, parse_fasta, write_fasta
@@ -334,13 +335,14 @@ class ConsensusMerge:
                     )
         except (ValueError, OSError) as e:
             logerr(f"Error parsing AA FASTA for {raw_gene} ({aa_gene_path})")
-            return raw_gene, [], [], [], set()
+            return raw_gene, [], [], [], set(), []
 
         nt_out = []
         candidates = []
         move_log = []
         cluster_coords = []
         merged_aa_nodes = set()
+        module_positions = []
         try:
             for header, seq in parse_fasta(nt_gene_path):
                 if header.endswith("."):
@@ -360,9 +362,10 @@ class ConsensusMerge:
                     )
         except (ValueError, OSError) as e:
             logerr(f"Error parsing NT FASTA for {raw_gene} ({nt_gene_path})")
-            return raw_gene, [], [], [], set()
+            return raw_gene, [], [], [], set(), []
 
         this_cluster_csv = []
+        module_node_ids = set()
         use_cluster_iter = self.is_gfm or self.is_genome
         if not use_cluster_iter:
             final_clusters = [(None, None)]
@@ -384,8 +387,17 @@ class ConsensusMerge:
             for _cluster_index, _coverage, _node_set, _pseudo_tag, raw_line in resolve_entries:
                 this_cluster_csv.append(raw_line)
 
+            iso_sets_by_base = defaultdict(dict)
+            for c_nodes, c_index in final_clusters:
+                iso_sets_by_base[str(c_index).split("_", 1)[0]][c_index] = c_nodes
+            for isos in iso_sets_by_base.values():
+                if len(isos) < 2:
+                    continue
+                shared = set.intersection(*(set(s) for s in isos.values()))
+                module_node_ids |= set().union(*isos.values()) - shared
+
             if not final_clusters:
-                return raw_gene, [], cluster_coords, this_cluster_csv, set()
+                return raw_gene, [], cluster_coords, this_cluster_csv, set(), []
 
         for cluster_set, cluster_index in final_clusters:
             aa_subset = [n for n in aa_candidates if cluster_set is None or n.node in cluster_set]
@@ -492,6 +504,11 @@ class ConsensusMerge:
                     continue
 
                 aa_out.append((new_header, cand_seq))
+                for node in group:
+                    if node.node in module_node_ids:
+                        r_start = node.start - cand_seq[:node.start].count("-")
+                        r_end = node.end - cand_seq[:node.end].count("-")
+                        module_positions.append((cluster_index, node.node, r_start + 1, r_end))
                 for n in group:
                     merged_aa_nodes.add(n.node.strip())
                 if self.debug > 1:
@@ -566,7 +583,7 @@ class ConsensusMerge:
             write_fasta(path.join(self.nt_gene_output, nt_gene), nt_out, self.compress)
             write_fasta(path.join(self.aa_gene_output, aa_gene), aa_out, self.compress)
 
-        return raw_gene, move_log, cluster_coords, this_cluster_csv, merged_aa_nodes
+        return raw_gene, move_log, cluster_coords, this_cluster_csv, merged_aa_nodes, module_positions
 
 
 def do_folder(input_folder, args):
@@ -577,6 +594,7 @@ def do_folder(input_folder, args):
     orthoset_root = run_root(input_folder, args.orthoset)
     iter_num = path.basename(orthoset_root).removeprefix("iteration")
 
+    consumed_outlier = None
     if args.gene_finding_mode == "prokka":
         aa_gene_input = path.join(orthoset_root, "coverage", "pass", "aa")
         nt_gene_input = path.join(orthoset_root, "coverage", "pass", "nt")
@@ -598,6 +616,8 @@ def do_folder(input_folder, args):
             logerr(f"Outlier output not found under {path.join(orthoset_root, 'outlier')}. Please make sure Outlier has run for this taxa.")
             return False
 
+        ensure_available(p_path)
+        consumed_outlier = p_path
         aa_gene_input = path.join(p_path, "aa")
         nt_gene_input = path.join(p_path, "nt")
 
@@ -747,9 +767,12 @@ def do_folder(input_folder, args):
     this_cluster_csv = []
     log_output = []
     gene_to_merged_aa_nodes = defaultdict(set)
+    module_by_row = defaultdict(list)
 
-    for gene, log, clusters, cluster_csv, merged_aa_nodes in logs:
+    for gene, log, clusters, cluster_csv, merged_aa_nodes, module_positions in logs:
         gene_to_cluster_coords[gene].extend(clusters)
+        for ci, c_node, c_start, c_end in module_positions:
+            module_by_row[(gene, ci)].append(f"{c_node}:{c_start}-{c_end}")
         if merged_aa_nodes:
             gene_to_merged_aa_nodes[gene].update(merged_aa_nodes)
         if cluster_csv:
@@ -792,7 +815,7 @@ def do_folder(input_folder, args):
         with open(csv_log_output, "w") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,disablement_flags,isoform_type,Asymmetric\n"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,disablement_flags,isoform_type,Asymmetric,module_aa_positions,multi_exon\n"
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
@@ -806,10 +829,14 @@ def do_folder(input_folder, args):
                 nodes = [n.strip() for n in as_fields[6].split("; ") if n.strip()]
                 gene = as_fields[0].split(".")[0]
                 cluster_index = as_fields[1]
+                module_field = "; ".join(module_by_row.get((gene, cluster_index), []))
                 cluster_name = f"{gene}_clus_{cluster_index}"
 
                 isoform_type = as_fields[8].strip() if len(as_fields) > 8 else ""
                 pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
+                # multi_exon flag appended by mxm_label (exonfinder CSV only);
+                # absent on resolve/excise inputs -> blank.
+                multi_exon = as_fields[9].strip() if len(as_fields) > 9 else ""
                 base_line = ",".join(as_fields[:7])
                 disable_flags = cluster_disablement_flags.get(cluster_name, "")
                 asymmetric = (
@@ -828,7 +855,7 @@ def do_folder(input_folder, args):
                         this_parent = this_parent or gff_parent
                         lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                         highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
-                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric}\n")
+                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{module_field},{multi_exon}\n")
                     continue
 
                 lowest_start = highest_end = None
@@ -847,7 +874,7 @@ def do_folder(input_folder, args):
                     lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                     highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
 
-                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric}\n")
+                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{module_field},{multi_exon}\n")
 
     # Emit unclustered nodes as pseudogenic_exon fragments
     if gff_data and resolve_clusters:
@@ -891,13 +918,17 @@ def do_folder(input_folder, args):
                 for log_line, _ in log_distances:
                     f.write(log_line)
 
+    if consumed_outlier is not None:
+        seal(consumed_outlier, args.archive_checkpoints)
+
 
 def main(args):
     """Entry point for consensus merge."""
-    if not all(path.exists(i) for i in args.INPUT):
+    inputs = expand_input_taxa(args.INPUT)
+    if not all(path.exists(i) for i in inputs):
         logv("ERROR: All folders passed as argument must exists.", level=0)
         return False
-    for folder in args.INPUT:
+    for folder in inputs:
         do_folder(folder, args)
     log_step("", "overall.", elapsed=True, level=0)
     return True

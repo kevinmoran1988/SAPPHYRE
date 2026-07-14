@@ -12,6 +12,7 @@ from isal import igzip as isal_gzip
 
 import sapphyre_tools
 import wrap_rocks
+from isal import igzip as isal_gzip
 from msgspec import json
 from needletail import NeedletailError
 from tqdm import tqdm
@@ -38,6 +39,35 @@ ALLOWED_FILETYPES = ALLOWED_FILETYPES_NORMAL + ALLOWED_FILETYPES_GZ
 _TRUNCATE_TAXA_RE = re.compile(
     r"_(?:\d{1,2}|R\d{1,2}|I\d{1,2}|part\d{1,2}|L00\d{1,2})\.(?:fa|fq)"
 )
+
+# Residues accepted in a stored nucleotide sequence: the four bases, U, N, and
+# the IUPAC ambiguity codes, in either case. Anything else -- most often a "|"
+# leaking in from a malformed input assembly -- would be stored verbatim and
+# later abort bathsearch with an opaque "illegal character" parse error against
+# a temp file. We reject it here at ingestion, where the offending scaffold and
+# offset can be named.
+_VALID_NT_CHARS = "ACGTUNRYSWKMBDHVacgtunryswkmbdhv"
+_STRIP_VALID_NT = str.maketrans("", "", _VALID_NT_CHARS)
+
+
+def check_nt_residues(name, seq):
+    """Raise ValueError if seq holds a character bathsearch rejects as illegal.
+
+    ``name`` identifies the source record (scaffold or read header) so the
+    error points at the offending input rather than a downstream temp file.
+    """
+    illegal = seq.translate(_STRIP_VALID_NT)
+    if not illegal:
+        return
+    pos = seq.index(illegal[0])
+    offending = sorted(set(illegal))
+    preview = seq[max(0, pos - 20) : pos + 21]
+    raise ValueError(
+        f"{name}: nucleotide sequence contains character(s) {offending} that "
+        f"are not valid IUPAC nucleotide codes and would make bathsearch fail. "
+        f"First at offset {pos} of {len(seq)}: ...{preview}... Check the input "
+        f"file for non-sequence data (e.g. a stray '|') on this record."
+    )
 
 
 def chunk_iterator(iterable, chunk_size):
@@ -173,6 +203,7 @@ class GenomicProcessor:
             delimiter = "|" if "|" in raw_header else " "
 
             trimmed_header = raw_header.replace("\t", " ").split(delimiter)[0]
+            check_nt_residues(trimmed_header, parent_seq)
             self.input_tags[trimmed_header] = (
                 this_chromosome,
                 this_mitochondria,
@@ -285,6 +316,7 @@ def process_as_reads(
 
             for header, seq in processed_chunk:
                 this_header, occurrences = header.split("|", 1)
+                check_nt_residues(this_header, seq)
                 this_dupes = int(occurrences) - 1
                 duplicates[this_header] = this_dupes
                 dupes += this_dupes

@@ -31,6 +31,8 @@ from ..utils.core import logv, logerr, get_temp_dir, iter_queue, log_step, reset
 from ..utils.hmmsearch_utils import *
 from ..utils.common import get_overlap_amount, get_score_difference
 from ..reads.diamond import ReporterHit as Hit
+from ..utils.timekeeper import TimeKeeper, KeeperMode
+from ..utils.checkpoint import ensure_flat_available
 
 
 def _canonical_node_seq(hits_for_node):
@@ -495,6 +497,8 @@ def main(args):
 
     if (args.debug > 1 or args.overwrite) and path.exists(hmm_output_folder):
         rmtree(hmm_output_folder, ignore_errors=True)
+    else:
+        ensure_flat_available(hmm_output_folder)
     if not path.exists(hmm_output_folder):
         makedirs(hmm_output_folder, exist_ok=True)
 
