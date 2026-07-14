@@ -815,7 +815,7 @@ def do_folder(input_folder, args):
         with open(csv_log_output, "w") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,disablement_flags,isoform_type,Asymmetric,module_aa_positions\n"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,disablement_flags,isoform_type,Asymmetric,module_aa_positions,multi_exon\n"
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
@@ -834,6 +834,9 @@ def do_folder(input_folder, args):
 
                 isoform_type = as_fields[8].strip() if len(as_fields) > 8 else ""
                 pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
+                # multi_exon flag appended by mxm_label (exonfinder CSV only);
+                # absent on resolve/excise inputs -> blank.
+                multi_exon = as_fields[9].strip() if len(as_fields) > 9 else ""
                 base_line = ",".join(as_fields[:7])
                 disable_flags = cluster_disablement_flags.get(cluster_name, "")
                 asymmetric = (
@@ -852,7 +855,7 @@ def do_folder(input_folder, args):
                         this_parent = this_parent or gff_parent
                         lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                         highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
-                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{module_field}\n")
+                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{module_field},{multi_exon}\n")
                     continue
 
                 lowest_start = highest_end = None
@@ -871,7 +874,7 @@ def do_folder(input_folder, args):
                     lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                     highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
 
-                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{module_field}\n")
+                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{module_field},{multi_exon}\n")
 
     # Emit unclustered nodes as pseudogenic_exon fragments
     if gff_data and resolve_clusters:
