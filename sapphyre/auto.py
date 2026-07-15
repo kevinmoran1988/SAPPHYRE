@@ -268,6 +268,14 @@ def main(args):
         )
         return False
 
+    missing_inputs = [p for p in args.INPUT if not os.path.exists(p)]
+    if missing_inputs:
+        for p in missing_inputs:
+            logerr(f"Input path does not exist: {p}")
+        if len(missing_inputs) == len(args.INPUT):
+            logerr("No valid input found -- nothing to do. Check the input path(s).")
+            return False
+
     start_time = time()
 
     iteration_count = 1
