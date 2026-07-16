@@ -751,7 +751,12 @@ def _load_parent_seqs(nt_db, needed: set[str]) -> dict[str, str]:
 
     out: dict[str, str] = {}
     for batch, entries in by_batch.items():
-        blob = nt_db.get(f"parentbatch:{batch}")
+        # get_bytes keeps the (multi-scaffold, up to chromosome-scale) batch
+        # blob as raw bytes instead of UTF-8-decoding the whole thing into a
+        # Python str -- only the needed scaffold slices are decoded below.
+        # Scaffold sequences are ASCII IUPAC (enforced in prepare), so an
+        # "ascii" decode is exact and fails loud on corruption.
+        blob = nt_db.get_bytes(f"parentbatch:{batch}")
         if not blob:
             continue
         for name, offset, length in entries:
@@ -759,7 +764,7 @@ def _load_parent_seqs(nt_db, needed: set[str]) -> dict[str, str]:
             if len(seq) == length:
                 # Hit seqs are uppercased in prepare_gene_hits; match that so
                 # _calibrate_offset can compare slices exactly.
-                out[name] = seq.upper()
+                out[name] = seq.decode("ascii").upper()
     return out
 
 
@@ -2062,6 +2067,18 @@ def _calibrate_offset(parent_seq: str, hit: Hit, strand: str, search: int = 3):
     return None
 
 
+def _stop_join_group_key(hit: Hit) -> tuple:
+    """Grouping key for stop-split fusion: ``(gene, parent, strand, frame)``.
+
+    Shared by ``join_stop_split_hits`` and the reporter's parent-load planner
+    so the set of parents loaded can never drift from the set the fuser
+    actually slices. A group with fewer than two coordinate-bearing members is
+    never fused (see ``join_stop_split_hits``), so its parent sequence never
+    needs loading.
+    """
+    return (hit.gene, hit.parent, hit.strand, hit.frame)
+
+
 def join_stop_split_hits(
     hits: list[Hit],
     parent_seqs: dict[str, str],
@@ -2093,7 +2110,7 @@ def join_stop_split_hits(
         if hit.chomp_start is None or hit.chomp_end is None:
             untouched.append(hit)
             continue
-        groups[(hit.gene, hit.parent, hit.strand, hit.frame)].append(hit)
+        groups[_stop_join_group_key(hit)].append(hit)
 
     survivors: list[Hit] = []
     dirty: set[int] = set()
@@ -2639,7 +2656,17 @@ def main(args: Namespace):
     # intervening scaffold bases. Runs once gene labels are final (post
     # recluster/multi-overlap) and before node renaming/GFF construction so a
     # fused hit becomes one spanning exon and one aa/nt record.
-    needed_parents = {h.parent for h in all_hits if h.parent is not None}
+    # Only parents with a >=2-hit (gene,parent,strand,frame) group can be fused
+    # by join_stop_split_hits; singleton groups and None-coord hits short-
+    # circuit there without ever slicing parent_seqs. Load exactly those parents
+    # so we don't decompress scaffolds the fuser will never touch. Uses the same
+    # key as the fuser (_stop_join_group_key) so the two can't drift.
+    _join_group_counts: dict[tuple, int] = defaultdict(int)
+    for h in all_hits:
+        if h.chomp_start is None or h.chomp_end is None or h.parent is None:
+            continue
+        _join_group_counts[_stop_join_group_key(h)] += 1
+    needed_parents = {key[1] for key, count in _join_group_counts.items() if count >= 2}
     parent_seqs = _load_parent_seqs(rocky.get_rock("rocks_nt_db"), needed_parents)
     if parent_seqs:
         before = len(all_hits)
