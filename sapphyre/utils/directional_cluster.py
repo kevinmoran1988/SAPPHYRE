@@ -309,9 +309,38 @@ def _effective_edges(rec, cluster_members, ref_columns, exclude=None):
     return eff_s, eff_e
 
 
+def _monotone_with_cluster(cand, partner, cluster_members, module_rec_ids=None):
+    """cand's gpos must stay monotone (genomic<->MSA) against the
+    constitutive members lying entirely before/after it in MSA. Module
+    members are excluded: cassette alternatives in a tandem array are
+    genomically ordered independently of MSA, so comparing against them
+    is invalid. A fragment from a separate genomic copy still fails here,
+    because it is out of order against the constitutive backbone."""
+    if (not cluster_members or cand.genomic_start is None
+            or not cand.seq_data_coords):
+        return True
+    module_rec_ids = module_rec_ids or frozenset()
+    minus = cand.strand == "-"
+    for m in cluster_members:
+        if (m is cand or m is partner or m.genomic_start is None
+                or not m.seq_data_coords or id(m) in module_rec_ids):
+            continue
+        if cand.max_data_col < m.min_data_col:
+            cand_first = True
+        elif m.max_data_col < cand.min_data_col:
+            cand_first = False
+        else:
+            continue
+        gt = cand.genomic_start > m.genomic_start
+        if (gt == cand_first) != minus:
+            return False
+    return True
+
+
 def _is_module_pair(rec_a, rec_b, median_ref_length=None,
                       cluster_members=None,
-                      in_established_slot=False, ref_columns=None):
+                      in_established_slot=False, ref_columns=None,
+                      module_rec_ids=None):
     """Module-pair geometry plus upstream cluster member context.
 
     ``in_established_slot`` relaxes size-driven gates when the
@@ -334,6 +363,13 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
         if median_ref_length is not None else None
     )
     if sub_gene_cap is not None and (len_a >= sub_gene_cap or len_b >= sub_gene_cap):
+        return False
+
+    # An alternative must sit at the slot's genomic locality: monotone
+    # (genomic<->MSA) with the constitutive members. A fragment from a
+    # separate copy aligns onto the columns but is genomically out of order.
+    if (not _monotone_with_cluster(rec_a, rec_b, cluster_members, module_rec_ids)
+            or not _monotone_with_cluster(rec_b, rec_a, cluster_members, module_rec_ids)):
         return False
 
     # Forward containment (rec_a's data ⊆ rec_b's data) is admitted
@@ -413,7 +449,8 @@ def _is_module_of_any(rec, cluster_members, median_ref_length=None,
     return any(
         _is_module_pair(rec, m, median_ref_length, cluster_members,
                           in_established_slot=id(m) in established_recs,
-                          ref_columns=ref_columns)
+                          ref_columns=ref_columns,
+                          module_rec_ids=established_recs)
         for m in cluster_members
     )
 
@@ -427,7 +464,8 @@ def _module_partners(rec, cluster_members, median_ref_length=None,
         m for m in cluster_members
         if _is_module_pair(rec, m, median_ref_length, cluster_members,
                              in_established_slot=id(m) in established_recs,
-                             ref_columns=ref_columns)
+                             ref_columns=ref_columns,
+                             module_rec_ids=established_recs)
     ]
 
 
