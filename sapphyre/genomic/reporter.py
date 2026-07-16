@@ -1003,6 +1003,82 @@ def filter_multi_overlaps(
     return survivors
 
 
+def flanking_consensus_overrides(
+    clusters: list[list[Hit]],
+    near_tie_frac: float = 0.05,
+    flank_k: int = 6,
+) -> dict[int, str]:
+    """Reassign a thin near-tie lone exon to its neighbours' subtype.
+
+    In a tandem paralog array (e.g. clustered protocadherins) one exon can
+    match several references within noise, so a lone exon whose top barely
+    beats the runner-up is unreliable. When such a cluster has under two
+    supporting nodes and the dominant clean call among the nearest flank_k
+    exons on the same parent/strand is one of its near-tie candidates, adopt
+    that call. Clean-margin exons anchor the consensus and are never moved.
+
+    Args:
+    ----
+        clusters (list[list[Hit]]): Clusters after splitting.
+        near_tie_frac (float): Top-vs-runner-up margin, as a fraction of the
+            top score, below which a cluster is a near-tie.
+        flank_k (int): Number of nearest clean clusters polled for consensus.
+    Returns:
+        dict[int, str]: cluster index -> overriding winning_norm.
+    """
+    prelim: list[dict | None] = []
+    for cluster in clusters:
+        if not cluster:
+            prelim.append(None)
+            continue
+        score_by_norm: dict[str, float] = defaultdict(float)
+        best: dict[tuple, Hit] = {}
+        best_tb: dict[tuple, tuple] = {}
+        for hit in cluster:
+            norm = normalize_gene_name(hit.gene)
+            k = (norm, hit.frame, get_primary_node_int(hit))
+            tb = hit_quality_tiebreak_key(hit)
+            if k not in best or tb > best_tb[k]:
+                best[k] = hit
+                best_tb[k] = tb
+        for (norm, _f, _n), h in best.items():
+            score_by_norm[norm] += h.score
+        ordered = sorted(score_by_norm.items(), key=lambda x: -x[1])
+        top_norm, top_score = ordered[0]
+        runner = ordered[1][1] if len(ordered) > 1 else 0.0
+        frac = (top_score - runner) / top_score if top_score else 1.0
+        cands = {nm for nm, sc in score_by_norm.items()
+                 if top_score and (top_score - sc) / top_score < near_tie_frac}
+        count = sum(1 for (nm, _f, _n) in best if nm == top_norm)
+        starts = [h.chomp_start for h in cluster if h.chomp_start is not None]
+        prelim.append({
+            "parent": cluster[0].parent, "strand": cluster[0].strand,
+            "top": top_norm, "frac": frac, "cands": cands, "count": count,
+            "pos": min(starts) if starts else None,
+        })
+
+    # Clean-margin clusters anchor the consensus, indexed by parent/strand.
+    clean_by_ps: dict[tuple, list[tuple[int, int]]] = defaultdict(list)
+    for idx, info in enumerate(prelim):
+        if info and info["pos"] is not None and info["frac"] >= near_tie_frac:
+            clean_by_ps[(info["parent"], info["strand"])].append((info["pos"], idx))
+
+    overrides: dict[int, str] = {}
+    for idx, info in enumerate(prelim):
+        if (not info or info["pos"] is None
+                or info["frac"] >= near_tie_frac or info["count"] >= 2):
+            continue
+        pool = clean_by_ps.get((info["parent"], info["strand"]))
+        if not pool:
+            continue
+        nearest = sorted(pool, key=lambda pi: abs(pi[0] - info["pos"]))[:flank_k]
+        votes = Counter(prelim[i]["top"] for _p, i in nearest)
+        dom, _n = votes.most_common(1)[0]
+        if dom != info["top"] and dom in info["cands"]:
+            overrides[idx] = dom
+    return overrides
+
+
 def cluster_correct_hits(
     hits: list[Hit],
     taxa_id: str,
@@ -1012,6 +1088,10 @@ def cluster_correct_hits(
     cluster_meta_by_id: dict[int, dict] | None = None,
     decision_trace_sink: list[dict] | None = None,
     cluster_summary_sink: list[dict] | None = None,
+    dominant_protect_floor: float = 400.0,
+    dominant_protect_margin_frac: float = 0.10,
+    flanking_near_tie_frac: float = 0.05,
+    flanking_consensus_k: int = 6,
 ) -> list[Hit]:
     """Cluster hits by proximity and reconcile gene labels within clusters.
 
@@ -1026,6 +1106,15 @@ def cluster_correct_hits(
         cluster_meta_by_id (dict[int, dict] | None): Optional cluster metadata output.
         decision_trace_sink (list[dict] | None): Optional per-split decision log.
         cluster_summary_sink (list[dict] | None): Optional per-output-cluster summary.
+        dominant_protect_floor (float): Min score for a hit to be shielded from
+            relabel when it dominates its own genomic footprint.
+        dominant_protect_margin_frac (float): Min lead over the winner, as a
+            fraction of the hit's score, for that shield to apply. A thin lead
+            is treated as a tie and follows the consensus.
+        flanking_near_tie_frac (float): Top-vs-runner-up margin below which a
+            lone cluster defers to its flanking-exon consensus.
+        flanking_consensus_k (int): Nearest clean clusters polled for that
+            consensus.
     Returns:
         list[Hit]: Updated hits.
     """
@@ -1441,6 +1530,14 @@ def cluster_correct_hits(
 
     clusters = split_clusters
 
+    # Flanking-consensus overrides for thin near-tie lone exons (computed on
+    # provisional winners before any relabel).
+    flank_override = flanking_consensus_overrides(
+        clusters,
+        near_tie_frac=flanking_near_tie_frac,
+        flank_k=flanking_consensus_k,
+    )
+
     keep_threshold = Decimal("0.1") ** Decimal(10)
     raw_node_meta = {} if cluster_meta_by_id is not None else None
     for cluster_id, cluster in enumerate(clusters, 1):
@@ -1469,6 +1566,20 @@ def cluster_correct_hits(
             for (norm, _frame, _node) in best_by_norm_frame_node
             if norm == winning_norm
         )
+
+        # A thin lone cluster adopts its flanking-exon consensus instead of its
+        # own noisy top, and is then relabeled despite the low support count.
+        forced_override = False
+        if winning_count < 2:
+            _ov = flank_override.get(cluster_id - 1)
+            if _ov is not None and _ov in score_by_norm and _ov != winning_norm:
+                winning_norm = _ov
+                winning_count = sum(
+                    1
+                    for (norm, _frame, _node) in best_by_norm_frame_node
+                    if norm == winning_norm
+                )
+                forced_override = True
 
         candidates = [
             gene for gene in score_by_gene if normalize_gene_name(gene) == winning_norm
@@ -1519,11 +1630,40 @@ def cluster_correct_hits(
                 for node in _rn(hit):
                     raw_node_meta[(hit.parent, hit.strand, node)] = meta_dict
 
-        if winning_count < 2:
+        if winning_count < 2 and not forced_override:
             continue
 
         def apply_winner(target_hit: Hit) -> None:
             """Relabel target_hit to the cluster's winning gene if appropriate."""
+            # Shield a strong hit that dominates its own genomic footprint by a
+            # clear margin. If it tops the hits it overlaps and leads the winner
+            # there by more than a fraction of its own score, it is a real copy
+            # at its locus, not a cross-hit, so its call stands. A thin lead is a
+            # near-tie and defers to the cluster consensus. The score/gene tests
+            # gate the footprint scan so it runs rarely.
+            if (
+                target_hit.score >= dominant_protect_floor
+                and normalize_gene_name(target_hit.gene) != winning_norm
+                and target_hit.chomp_start is not None
+                and target_hit.chomp_end is not None
+            ):
+                fp_max = 0.0
+                fp_winner = 0.0
+                for other in cluster:
+                    if other.chomp_start is None or other.chomp_end is None:
+                        continue
+                    if (other.chomp_end <= target_hit.chomp_start
+                            or other.chomp_start >= target_hit.chomp_end):
+                        continue
+                    if other.score > fp_max:
+                        fp_max = other.score
+                    if (normalize_gene_name(other.gene) == winning_norm
+                            and other.score > fp_winner):
+                        fp_winner = other.score
+                lead = target_hit.score - fp_winner
+                if (target_hit.score >= fp_max
+                        and lead >= dominant_protect_margin_frac * target_hit.score):
+                    return
             if target_hit.evalue is not None and target_hit.evalue <= keep_threshold:
                 if normalize_gene_name(target_hit.gene) != winning_norm:
                     # Strong-evalue hit for a different gene family.
