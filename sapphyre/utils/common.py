@@ -16,6 +16,15 @@ HITS_DB_SUBPATH = os.path.join("rocksdb", "hits")
 ISOFORM_IDENTITY_THRESHOLD = 0.95
 ISOFORM_CONTAINMENT_FRACTION = 0.80
 
+# Genome parent-scaffold store (prepare write side <-> genome reporter read
+# side). Scaffolds are stored uppercased, one fixed-size chunk per key
+# ("pseq:{sid}:{blk}"), so the reporter can random-access hit-region windows
+# without decompressing/decoding whole chromosomes. The chunk size MUST match
+# on both sides; the format is tagged in the DB under ``get:seq_format``.
+PARENT_CHUNK_SIZE = 65536
+PARENT_SEQ_FORMAT_KEY = "get:seq_format"
+PARENT_SEQ_FORMAT_CHUNKED = "chunk-v1"
+
 
 def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
     """Build a consensus from duped candidate sequences.

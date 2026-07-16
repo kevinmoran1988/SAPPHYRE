@@ -19,6 +19,9 @@ from ..utils.common import (
     log_worker_errors,
     run_root,
     sequences_db_path,
+    PARENT_CHUNK_SIZE,
+    PARENT_SEQ_FORMAT_KEY,
+    PARENT_SEQ_FORMAT_CHUNKED,
 )
 from ..utils.checkpoint import clear_seal, seal_flat
 from wrap_rocks import RocksDB
@@ -720,16 +723,130 @@ def _load_parent_lens(nt_db) -> dict[str, int]:
     return out
 
 
-def _load_parent_seqs(nt_db, needed: set[str]) -> dict[str, str]:
-    """Build a {scaffold_name: forward_sequence} map for the needed scaffolds.
+class SparseParentSeq:
+    """A lazily-materialized, ``str``-like view over one uppercased scaffold.
 
-    Reads the per-scaffold (batch, byte_offset, length) tuples from
-    scaffold_index and slices each scaffold's forward sequence out of the
-    parentbatch:N blobs written by prepare (the only consumer of those
-    blobs). Only batches containing a needed scaffold are loaded.
+    Presents just enough of ``str`` for ``join_stop_split_hits`` /
+    ``_calibrate_offset`` -- ``len()`` and ``[start:stop]`` slicing -- while
+    fetching only the fixed-size ``pseq:{sid}:{blk}`` chunks a requested window
+    actually touches (cached per scaffold). Nothing whole-genome is ever
+    decompressed or decoded. Stored chunk bytes are already uppercase ASCII, so
+    a slice is ``chunk_bytes.decode("ascii")``.
+
+    Fails loud (``KeyError``) if a covering chunk is missing -- a store bug
+    surfaces as an exception, never as a silently-dropped fusion.
+    """
+
+    __slots__ = ("_db", "_sid", "_len", "_cs", "_cache", "_mgb")
+
+    def __init__(self, nt_db, sid: int, length: int, chunk_size: int):
+        self._db = nt_db
+        self._sid = sid
+        self._len = length
+        self._cs = chunk_size
+        self._cache: dict[int, bytes] = {}
+        # Native ordered batched multi-get if the installed wrap_rocks provides
+        # it (>=0.6.7); otherwise fall back to per-chunk get_bytes.
+        self._mgb = getattr(nt_db, "multi_get_bytes", None)
+
+    def __len__(self) -> int:
+        return self._len
+
+    def _load_chunks(self, first: int, last: int) -> None:
+        missing = [b for b in range(first, last + 1) if b not in self._cache]
+        if not missing:
+            return
+        if self._mgb is not None and len(missing) > 1:
+            keys = [f"pseq:{self._sid}:{b}".encode("ascii") for b in missing]
+            for b, val in zip(missing, self._mgb(keys)):
+                if val is None:
+                    raise KeyError(f"pseq:{self._sid}:{b} missing from nt_db")
+                self._cache[b] = val
+        else:
+            for b in missing:
+                val = self._db.get_bytes(f"pseq:{self._sid}:{b}")
+                if val is None:
+                    raise KeyError(f"pseq:{self._sid}:{b} missing from nt_db")
+                self._cache[b] = val
+
+    def __getitem__(self, item) -> str:
+        if not isinstance(item, slice):
+            raise TypeError("SparseParentSeq supports slicing only")
+        start, stop, step = item.indices(self._len)
+        if step != 1:
+            raise ValueError("SparseParentSeq does not support strided slices")
+        if stop <= start:
+            return ""
+        first = start // self._cs
+        last = (stop - 1) // self._cs
+        self._load_chunks(first, last)
+        parts: list[bytes] = []
+        for b in range(first, last + 1):
+            chunk = self._cache[b]
+            base = b * self._cs
+            lo = max(start, base) - base
+            hi = min(stop, base + len(chunk)) - base
+            parts.append(chunk[lo:hi])
+        return b"".join(parts).decode("ascii")
+
+
+def _load_parent_seqs(nt_db, needed: set[str]):
+    """Return ``{scaffold_name: sequence-view}`` for the needed scaffolds.
+
+    Dispatches on the DB's stored sequence format:
+
+    * ``chunk-v1`` (current prepare): lazy ``SparseParentSeq`` views that fetch
+      only the hit-region chunks the fuser touches -- no whole-scaffold decode.
+    * legacy (older prepared DBs, no format flag): slices scaffolds out of the
+      ``parentbatch:N`` blobs and returns full uppercased ``str`` values.
+
+    Both are drop-in for ``join_stop_split_hits`` (``len()`` + ``[a:b]``).
     """
     if nt_db is None or not needed:
         return {}
+    fmt = nt_db.get(PARENT_SEQ_FORMAT_KEY)
+    if fmt == PARENT_SEQ_FORMAT_CHUNKED:
+        return _load_parent_seqs_chunked(nt_db, needed)
+    if fmt is None:
+        # Pre-chunk prepared DB (no format flag): read the parentbatch blobs.
+        return _load_parent_seqs_legacy(nt_db, needed)
+    # A newer format this build doesn't understand -- fail loud rather than
+    # silently returning {} and skipping every stop-split fusion.
+    raise ValueError(
+        f"nt_db has unknown parent sequence format {fmt!r}; "
+        f"this build understands {PARENT_SEQ_FORMAT_CHUNKED!r} or legacy."
+    )
+
+
+def _load_parent_seqs_chunked(nt_db, needed: set[str]) -> dict:
+    """Build lazy per-scaffold views from the chunked ``pseq:*`` store."""
+    raw = nt_db.get("scaffold_index")
+    if not raw:
+        return {}
+    out: dict = {}
+    for row in raw.splitlines():
+        parts = row.split("\t")
+        if len(parts) != 4:
+            continue
+        name = parts[0]
+        if name not in needed:
+            continue
+        try:
+            sid = int(parts[1])
+            length = int(parts[3])
+        except ValueError:
+            continue
+        out[name] = SparseParentSeq(nt_db, sid, length, PARENT_CHUNK_SIZE)
+    return out
+
+
+def _load_parent_seqs_legacy(nt_db, needed: set[str]) -> dict[str, str]:
+    """Legacy loader for pre-chunk DBs: slice scaffolds out of parentbatch:N.
+
+    ``get_bytes`` keeps each (multi-scaffold, up to chromosome-scale) batch blob
+    as raw bytes instead of UTF-8-decoding the whole thing; only the needed
+    scaffold slices are ASCII-decoded and uppercased below.
+    """
     raw = nt_db.get("scaffold_index")
     if not raw:
         return {}
@@ -751,19 +868,12 @@ def _load_parent_seqs(nt_db, needed: set[str]) -> dict[str, str]:
 
     out: dict[str, str] = {}
     for batch, entries in by_batch.items():
-        # get_bytes keeps the (multi-scaffold, up to chromosome-scale) batch
-        # blob as raw bytes instead of UTF-8-decoding the whole thing into a
-        # Python str -- only the needed scaffold slices are decoded below.
-        # Scaffold sequences are ASCII IUPAC (enforced in prepare), so an
-        # "ascii" decode is exact and fails loud on corruption.
         blob = nt_db.get_bytes(f"parentbatch:{batch}")
         if not blob:
             continue
         for name, offset, length in entries:
             seq = blob[offset : offset + length]
             if len(seq) == length:
-                # Hit seqs are uppercased in prepare_gene_hits; match that so
-                # _calibrate_offset can compare slices exactly.
                 out[name] = seq.decode("ascii").upper()
     return out
 

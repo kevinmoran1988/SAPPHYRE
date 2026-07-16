@@ -18,7 +18,12 @@ from needletail import NeedletailError
 from tqdm import tqdm
 
 from .core import get_temp_dir, log_step, logv, reset_lap
-from .common import log_worker_errors
+from .common import (
+    log_worker_errors,
+    PARENT_CHUNK_SIZE,
+    PARENT_SEQ_FORMAT_KEY,
+    PARENT_SEQ_FORMAT_CHUNKED,
+)
 from .parsers import parse_fasta
 
 SEQUENCE_TEMPLATE = ">{}\n{}\n"
@@ -497,37 +502,41 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
         recipe_data = ",".join(recipe)
         nt_db.put("getall:batches", recipe_data)
 
-        # Store parent sequences as batched FASTA blobs for fast bulk loading
-        parent_batch: list[str] = []
-        parent_batch_index = 0
-        PARENT_BATCH_SIZE = 500_000
-        char_count = 0
-        # Build an index: scaffold_name -> (batch_index, byte_offset, seq_length)
-        # so Rust can do targeted reads instead of scanning all batches.
+        # Store each parent scaffold uppercased, split into fixed-size chunks
+        # keyed "pseq:{sid}:{blk}", so the genome reporter can random-access a
+        # hit-region window (a handful of chunks) instead of decompressing and
+        # UTF-8-decoding a whole (up to chromosome-scale) blob. `sid` is the
+        # scaffold's 0-based enumeration index. The scaffold_index stays
+        # 4-column -- name, sid, 0 (unused), bp_length -- so _load_parent_lens
+        # (which reads only column 0 and 3) keeps working unchanged.
         scaffold_index: list[str] = []
-        batch_byte_offset = 0
-        for parent_name, parent_seq in processor.parent_sequences.items():
-            entry = SEQUENCE_TEMPLATE.format(parent_name, parent_seq)
-            entry_header_len = len(parent_name) + 2  # '>' + name + '\n'
-            seq_offset = batch_byte_offset + entry_header_len
-            scaffold_index.append(f"{parent_name}\t{parent_batch_index + 1}\t{seq_offset}\t{len(parent_seq)}")
-            parent_batch.append(entry)
-            batch_byte_offset += len(entry)
-            char_count += len(parent_seq)
-            if char_count >= PARENT_BATCH_SIZE:
-                parent_batch_index += 1
-                nt_db.put(f"parentbatch:{parent_batch_index}", "".join(parent_batch))
-                parent_batch.clear()
-                char_count = 0
-                batch_byte_offset = 0
-        if parent_batch:
-            parent_batch_index += 1
-            nt_db.put(f"parentbatch:{parent_batch_index}", "".join(parent_batch))
-        nt_db.put(
-            "getall:parentbatches",
-            ",".join(str(i) for i in range(1, parent_batch_index + 1)),
-        )
+        # Accumulate chunks and flush them in bounded batches so the re-key
+        # doesn't turn one big blob-put into thousands of tiny per-key puts.
+        pending: dict[bytes, bytes] = {}
+        pending_bytes = 0
+        PARENT_WRITE_FLUSH = 8_000_000  # ~8 MB of chunk bytes per batch write
+        for sid, (parent_name, parent_seq) in enumerate(
+            processor.parent_sequences.items()
+        ):
+            # Sequences are validated ASCII IUPAC upstream (check_nt_residues),
+            # so encode("ascii") is exact and fails loud on corruption.
+            blob = parent_seq.upper().encode("ascii")
+            scaffold_index.append(f"{parent_name}\t{sid}\t0\t{len(blob)}")
+            for blk, start in enumerate(range(0, len(blob), PARENT_CHUNK_SIZE)):
+                chunk = blob[start : start + PARENT_CHUNK_SIZE]
+                pending[f"pseq:{sid}:{blk}".encode("ascii")] = chunk
+                pending_bytes += len(chunk)
+                if pending_bytes >= PARENT_WRITE_FLUSH:
+                    nt_db.batch_put_bytes(pending)
+                    pending = {}
+                    pending_bytes = 0
+        if pending:
+            nt_db.batch_put_bytes(pending)
+        # scaffold_index then the format flag are the commit markers, written
+        # last (after every pseq chunk) so a half-written store never routes
+        # as chunk-v1.
         nt_db.put("scaffold_index", "\n".join(scaffold_index))
+        nt_db.put(PARENT_SEQ_FORMAT_KEY, PARENT_SEQ_FORMAT_CHUNKED)
 
         original_coords = processor.original_coords
         n_coords = processor.n_coords
