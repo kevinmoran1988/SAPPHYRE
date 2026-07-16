@@ -1,7 +1,6 @@
 from argparse import Namespace
 import bisect
 from collections import Counter, defaultdict
-from decimal import Decimal
 from functools import lru_cache
 from itertools import product
 from multiprocessing import Manager
@@ -1139,18 +1138,6 @@ def cluster_correct_hits(
     }
     _rn = lambda h: raw_nodes_cache[id(h)]
 
-    # Map (parent, strand, normalized_gene) -> sorted list of (start, end)
-    # intervals so the evalue guard can check whether the winning gene was
-    # detected in the same genomic region.
-    gene_intervals = defaultdict(list)
-    for hit in hits:
-        if hit.chomp_start is not None and hit.chomp_end is not None:
-            gene_intervals[(hit.parent, hit.strand, normalize_gene_name(hit.gene))].append(
-                (hit.chomp_start, hit.chomp_end)
-            )
-    for key in gene_intervals:
-        gene_intervals[key].sort()
-
     hits_by_node = defaultdict(list)
     raw_node_to_hits = defaultdict(list)
     for hit in hits:
@@ -1538,7 +1525,6 @@ def cluster_correct_hits(
         flank_k=flanking_consensus_k,
     )
 
-    keep_threshold = Decimal("0.1") ** Decimal(10)
     raw_node_meta = {} if cluster_meta_by_id is not None else None
     for cluster_id, cluster in enumerate(clusters, 1):
         if not cluster:
@@ -1664,26 +1650,6 @@ def cluster_correct_hits(
                 if (target_hit.score >= fp_max
                         and lead >= dominant_protect_margin_frac * target_hit.score):
                     return
-            if target_hit.evalue is not None and target_hit.evalue <= keep_threshold:
-                if normalize_gene_name(target_hit.gene) != winning_norm:
-                    # Strong-evalue hit for a different gene family.
-                    # Only relabel if the winning gene was independently
-                    # detected at overlapping coordinates on the same
-                    # parent/strand.
-                    if target_hit.chomp_start is None or target_hit.chomp_end is None:
-                        return
-                    intervals = gene_intervals.get(
-                        (target_hit.parent, target_hit.strand, winning_norm), []
-                    )
-                    coord_match = False
-                    for iv_start, iv_end in intervals:
-                        if iv_start >= target_hit.chomp_end:
-                            break
-                        if iv_end > target_hit.chomp_start:
-                            coord_match = True
-                            break
-                    if not coord_match:
-                        return
             if target_hit.gene != winning_gene:
                 old_gene = target_hit.gene
                 old_query = target_hit.query
