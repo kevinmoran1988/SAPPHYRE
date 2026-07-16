@@ -88,6 +88,7 @@ _MIN_INTRON_BP = 15
 _SUB_GENE_FRACTION = 0.40
 _FRAGMENT_SUBSET_THRESHOLD = 0.80
 _PAIRWISE_FRAGMENT_GUARD = 0.20  # member-overlap floor for paralog check
+_FRONTIER_RECOVER_CAP = 0.80  # above this, frontier overlap is a copy not a seam
 _MIN_LOOKAHEAD_EXTENSION = 10   # MSA cols past frontier required to count as
                                 # a real column-walk extension (filters out
                                 # alignment-edge slop where another gene's
@@ -911,9 +912,13 @@ def _has_paralog_overlap(rec, members_meta, max_candidate_overlap,
     for member in members_meta:
         m_rec = member.rec
         # Frontier seam is not paralog evidence; a real copy re-covers
-        # members the cluster already walked past.
+        # members the cluster already walked past. But a candidate that
+        # re-covers most of the frontier itself is a second full-length
+        # copy, not a seam, so keep the frontier in the scan there.
         if m_rec is exclude_rec:
-            continue
+            fov = len(rec.seq_data_coords & m_rec.seq_data_coords)
+            if fov / max(1, len(m_rec.seq_data_coords)) < _FRONTIER_RECOVER_CAP:
+                continue
         full_coords = m_rec.seq_data_coords
         window = _module_rep_window(member, members_meta)
         if window is None:
