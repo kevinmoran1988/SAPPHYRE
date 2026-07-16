@@ -1,0 +1,657 @@
+"""Module/paralog detection, candidate classification, and slot bookkeeping.
+
+  * Module-pair detection + module-slot classification
+  * Two-axis (extends / overlaps) candidate classification
+  * Module-slot bookkeeping (assign / coalesce / lane detection)
+"""
+
+from collections import defaultdict
+
+from ..split_calc import calculate_split
+from sapphyre_tools import get_overlap
+
+from .core import (
+    _dbg, debug_enabled, _bare, determine_direction,
+    _edge_touches, _is_virtual_module_partner,
+    _MIN_MODULE_OVERLAP, _MIN_INTRON_BP, _SUB_GENE_FRACTION,
+    _CONTAINMENT_EDGE_TOL, _MIN_PAIR_SPAN_OVERLAP, _MIN_TRIMMED_DATA_COLS,
+    _MODULE_PSEUDOGENE_RATIO,
+)
+
+
+# ==========================================================================
+# Module-pair detection & module-slot classification
+# ==========================================================================
+
+def _effective_edges(rec, cluster_members, ref_columns, exclude=None):
+    """Edges of rec after resolve would trim its overlap with adjacent
+    constitutive exons. A shared splice edge is often masked by an
+    unresolved overlap with the upstream exon; trimming against the
+    tightest non-co-alternative neighbour via the resolve split reveals
+    it. Co-alternatives (heavy mutual overlap) are excluded so slot
+    siblings never trim each other. Returns (eff_start, eff_end)."""
+    rs, re = rec.start, rec.end
+    rcoords = rec.seq_data_coords
+    if not rcoords or ref_columns is None:
+        return rs, re
+
+    def _coalt(m):
+        ov = len(m.seq_data_coords & rcoords)
+        sm = min(len(m.seq_data_coords), len(rcoords))
+        return sm > 0 and ov / sm >= _MIN_MODULE_OVERLAP
+
+    cands = [m for m in cluster_members
+             if m is not rec and m is not exclude
+             and m.seq_data_coords and not _coalt(m)]
+    # tightest upstream predecessor (ends nearest rec.start)
+    ups = [m for m in cands if m.start < rs and m.end > rs]
+    eff_s = rs
+    if ups:
+        u = min(ups, key=lambda m: m.end)
+        eff_s = calculate_split(u.seq, rec.seq, max(u.start, rs),
+                                min(u.end, re), ref_columns)
+    # tightest downstream successor (starts nearest rec.end)
+    dns = [m for m in cands if m.end > re and m.start < re]
+    eff_e = re
+    if dns:
+        d = max(dns, key=lambda m: m.start)
+        eff_e = calculate_split(rec.seq, d.seq, max(rs, d.start),
+                                min(re, d.end), ref_columns)
+    return eff_s, eff_e
+
+
+def _monotone_with_cluster(cand, partner, cluster_members, module_rec_ids=None):
+    """cand's gpos must stay monotone (genomic<->MSA) against the
+    constitutive members lying entirely before/after it in MSA. Module
+    members are excluded: cassette alternatives in a tandem array are
+    genomically ordered independently of MSA, so comparing against them
+    is invalid. A fragment from a separate genomic copy still fails here,
+    because it is out of order against the constitutive backbone."""
+    if (not cluster_members or cand.genomic_start is None
+            or not cand.seq_data_coords):
+        return True
+    module_rec_ids = module_rec_ids or frozenset()
+    minus = cand.strand == "-"
+    for m in cluster_members:
+        if (m is cand or m is partner or m.genomic_start is None
+                or not m.seq_data_coords or id(m) in module_rec_ids):
+            continue
+        if cand.max_data_col < m.min_data_col:
+            cand_first = True
+        elif m.max_data_col < cand.min_data_col:
+            cand_first = False
+        else:
+            continue
+        gt = cand.genomic_start > m.genomic_start
+        if (gt == cand_first) != minus:
+            return False
+    return True
+
+
+def _is_module_pair(rec_a, rec_b, median_ref_length=None,
+                      cluster_members=None,
+                      in_established_slot=False, ref_columns=None,
+                      module_rec_ids=None):
+    """Module-pair geometry plus upstream cluster member context.
+
+    ``in_established_slot`` relaxes size-driven gates when the
+    candidate would join a module slot that already exists.
+    """
+    if rec_a.genomic_start is None or rec_b.genomic_start is None:
+        return False
+    if rec_a.parent != rec_b.parent or rec_a.strand != rec_b.strand:
+        return False
+    if abs(rec_a.genomic_start - rec_b.genomic_start) < _MIN_INTRON_BP:
+        return False
+
+    len_a = len(rec_a.seq_data_coords)
+    len_b = len(rec_b.seq_data_coords)
+    if len_a == 0 or len_b == 0:
+        return False
+
+    sub_gene_cap = (
+        median_ref_length * _SUB_GENE_FRACTION
+        if median_ref_length is not None else None
+    )
+    if sub_gene_cap is not None and (len_a >= sub_gene_cap or len_b >= sub_gene_cap):
+        return False
+
+    # An alternative must sit at the slot's genomic locality: monotone
+    # (genomic<->MSA) with the constitutive members. A fragment from a
+    # separate copy aligns onto the columns but is genomically out of order.
+    if (not _monotone_with_cluster(rec_a, rec_b, cluster_members, module_rec_ids)
+            or not _monotone_with_cluster(rec_b, rec_a, cluster_members, module_rec_ids)):
+        return False
+
+    # Forward containment (rec_a's data ⊆ rec_b's data) is admitted
+    # only when the candidate edge-touches the container at one MSA
+    # boundary -- truncated-alignment module signature.  No edge
+    # contact defers to Path B containment branch.
+    if not in_established_slot:
+        if (rec_a.seq_data_coords <= rec_b.seq_data_coords
+                and not _edge_touches(rec_a, rec_b)):
+            return False
+
+    msa_lo = max(rec_a.start, rec_b.start)
+    msa_hi = min(rec_a.end, rec_b.end)
+    if msa_hi <= msa_lo:
+        return False
+    shares_edge = (
+        abs(rec_a.start - rec_b.start) <= _CONTAINMENT_EDGE_TOL
+        or abs(rec_a.end - rec_b.end) <= _CONTAINMENT_EDGE_TOL
+    )
+    if not shares_edge and ref_columns is not None and cluster_members:
+        # Raw edges miss a shared acceptor masked by an unresolved
+        # overlap with the upstream exon; re-test on resolve-effective
+        # edges. The >=0.80 data-overlap gate below still applies.
+        ea_s, ea_e = _effective_edges(rec_a, cluster_members, ref_columns,
+                                      exclude=rec_b)
+        eb_s, eb_e = _effective_edges(rec_b, cluster_members, ref_columns,
+                                      exclude=rec_a)
+        shares_edge = (
+            abs(ea_s - eb_s) <= _CONTAINMENT_EDGE_TOL
+            or abs(ea_e - eb_e) <= _CONTAINMENT_EDGE_TOL
+        )
+    if not in_established_slot:
+        larger_span = max(rec_a.end - rec_a.start, rec_b.end - rec_b.start)
+        if larger_span > 0 and (msa_hi - msa_lo) / larger_span < _MIN_PAIR_SPAN_OVERLAP:
+            return False
+        if not shares_edge:
+            return False
+
+    a_in = {c for c in rec_a.seq_data_coords if msa_lo <= c < msa_hi}
+    b_in = {c for c in rec_b.seq_data_coords if msa_lo <= c < msa_hi}
+    if len(a_in) < _MIN_TRIMMED_DATA_COLS or len(b_in) < _MIN_TRIMMED_DATA_COLS:
+        return False
+
+    smaller_in = min(len(a_in), len(b_in))
+    if not in_established_slot:
+        if smaller_in / max(len(a_in), len(b_in)) < 0.50:
+            return False
+    if len(a_in & b_in) / smaller_in < _MIN_MODULE_OVERLAP:
+        return False
+
+    if in_established_slot and not shares_edge:
+        if len(a_in & b_in) / len(rec_a.seq_data_coords) < _MIN_MODULE_OVERLAP:
+            return False
+
+    pair_min = min(rec_a.min_data_col, rec_b.min_data_col)
+    if not (bool(cluster_members) and any(
+            m is not rec_a and m is not rec_b
+            and m.seq_data_coords
+            and min(m.seq_data_coords) < pair_min
+            for m in cluster_members)):
+        return False
+
+    full_ratio = min(len_a, len_b) / max(len_a, len_b)
+    if full_ratio < 0.50:
+        _dbg("    => RESCUED module pair %s vs %s "
+             "(size_ratio %.2f -> %.2f)",
+             _bare(rec_a.node), _bare(rec_b.node),
+             full_ratio, smaller_in / max(len(a_in), len(b_in)))
+    return True
+
+
+def _is_module_of_any(rec, cluster_members, median_ref_length=None,
+                         established_recs=None, ref_columns=None):
+    """Return True if rec is a module of any member in cluster_members."""
+    # Relax gates only vs members already in a slot (per-partner).
+    established_recs = established_recs or frozenset()
+    return any(
+        _is_module_pair(rec, m, median_ref_length, cluster_members,
+                          in_established_slot=id(m) in established_recs,
+                          ref_columns=ref_columns,
+                          module_rec_ids=established_recs)
+        for m in cluster_members
+    )
+
+
+def _module_partners(rec, cluster_members, median_ref_length=None,
+                        established_recs=None, ref_columns=None):
+    """Return the subset of cluster_members that module-pair with rec."""
+    # Relax gates only vs members already in a slot (per-partner).
+    established_recs = established_recs or frozenset()
+    return [
+        m for m in cluster_members
+        if _is_module_pair(rec, m, median_ref_length, cluster_members,
+                             in_established_slot=id(m) in established_recs,
+                             ref_columns=ref_columns,
+                             module_rec_ids=established_recs)
+    ]
+
+
+def _log_decisive_rescue(rec, cluster_members, median_ref_length,
+                         established_recs, ref_columns):
+    """Log EFFECTIVE-EDGE-RESCUE once, only when rec is a module because
+    of the effective-edge rescue: a module with ref_columns but not
+    without. A record already sharing a raw edge with some slot member
+    is not decisive and is not logged."""
+    if ref_columns is None:
+        return
+    established_recs = established_recs or frozenset()
+    # Not decisive if rec already module-pairs with someone on raw edges.
+    if _is_module_of_any(rec, cluster_members, median_ref_length,
+                         established_recs=established_recs, ref_columns=None):
+        return
+    for m in cluster_members:
+        est = id(m) in established_recs
+        if not _is_module_pair(rec, m, median_ref_length, cluster_members,
+                               in_established_slot=est, ref_columns=ref_columns):
+            continue
+        if _is_module_pair(rec, m, median_ref_length, cluster_members,
+                           in_established_slot=est, ref_columns=None):
+            continue  # this partner matched on raw edges, not the rescue
+        ea_s, ea_e = _effective_edges(rec, cluster_members, ref_columns, exclude=m)
+        eb_s, eb_e = _effective_edges(m, cluster_members, ref_columns, exclude=rec)
+        _dbg("    EFFECTIVE-EDGE-RESCUE %s vs %s "
+             "(raw [%d,%d]/[%d,%d] -> eff [%d,%d]/[%d,%d])",
+             _bare(rec.node), _bare(m.node),
+             rec.start, rec.end, m.start, m.end,
+             ea_s, ea_e, eb_s, eb_e)
+        return
+
+
+def _col_extent(recs):
+    """Return (min_col, max_col) over recs that have data, else (None, None)."""
+    lo = hi = None
+    for rec in recs:
+        if not rec.seq_data_coords:
+            continue
+        if lo is None or rec.min_data_col < lo:
+            lo = rec.min_data_col
+        if hi is None or rec.max_data_col > hi:
+            hi = rec.max_data_col
+    return lo, hi
+
+
+def _classify_module_slots(module_slots, shared_recs):
+    """Classify module slots as terminal (N/C) or internal.
+
+    Terminal if no constitutive (shared) exon has data columns beyond
+    the slot's MSA range (N-terminal: nothing before slot's earliest
+    col; C-terminal: nothing after its latest). Returns
+    ``(terminal_slots [(slot, label)], internal_slots [slots])``.
+    """
+    if not shared_recs:
+        return [], list(module_slots)
+
+    shared_min, shared_max = _col_extent(shared_recs)
+    if shared_min is None:
+        return [], list(module_slots)
+
+    terminal = []
+    internal = []
+    for slot in module_slots:
+        slot_min, slot_max = _col_extent(slot)
+        if slot_min is None:
+            internal.append(slot)
+            continue
+
+        is_n_terminal = slot_min <= shared_min
+        is_c_terminal = slot_max >= shared_max
+        if is_n_terminal or is_c_terminal:
+            label = "N-terminal" if is_n_terminal else "C-terminal"
+            terminal.append((slot, label))
+        else:
+            internal.append(slot)
+
+    return terminal, internal
+
+
+# ==========================================================================
+# Two-axis (extends / overlaps) candidate classification
+# ==========================================================================
+
+def classify_candidate(
+    rec, cluster_members, cluster_coords, frontier_rec, current_direction,
+    max_gap, max_candidate_overlap, min_new_fraction, min_new_coverage,
+    median_ref_length,
+):
+    """Compute (extends, overlaps, direction, metrics) for a candidate.
+
+    extends: directional adjacency to ``frontier_rec`` AND meaningful
+      new MSA content (modules report False here).
+    overlaps: max(cand-side, cluster-side) ratio >= ``max_candidate_overlap``.
+    direction: inferred against frontier (None if no adjacency).
+    Virtual-module promotion: genomic overlap with a member promotes to Path A.
+    """
+    overlap_cols = rec.seq_data_coords & cluster_coords
+    overlap_vs_cand = len(overlap_cols) / max(1, len(rec.seq_data_coords))
+    overlap_vs_cluster = len(overlap_cols) / max(1, len(cluster_coords))
+    candidate_overlap = max(overlap_vs_cand, overlap_vs_cluster)
+    overlaps = candidate_overlap >= max_candidate_overlap
+
+    new_cols = rec.seq_data_coords - cluster_coords
+    new_fraction = len(new_cols) / max(1, len(rec.seq_data_coords))
+    new_coverage = (
+        len(new_cols) / median_ref_length if median_ref_length else 0.0
+    )
+    has_new_content = (
+        new_fraction >= min_new_fraction or new_coverage >= min_new_coverage
+    )
+
+    cluster_overlap = get_overlap(
+        rec.start, rec.end, frontier_rec.start, frontier_rec.end, -(max_gap) + 1,
+    )
+    direction = None
+    if rec.start == frontier_rec.start and rec.end == frontier_rec.end:
+        direction = current_direction
+    elif cluster_overlap:
+        direction = determine_direction(
+            rec.start, rec.end, frontier_rec.start, frontier_rec.end,
+            current_direction,
+        )
+
+    extends = (direction is not None) and has_new_content
+
+    virtual_module_promoted = False
+    if not extends and not overlaps and has_new_content:
+        if _is_virtual_module_partner(rec, cluster_members):
+            direction = current_direction
+            extends = True
+            virtual_module_promoted = True
+
+    metrics = {}
+    if debug_enabled():
+        metrics = {
+            "overlap_cols": len(overlap_cols),
+            "overlap_vs_cand": overlap_vs_cand,
+            "overlap_vs_cluster": overlap_vs_cluster,
+            "candidate_overlap": candidate_overlap,
+            "new_fraction": new_fraction,
+            "new_coverage": new_coverage,
+            "has_new_content": has_new_content,
+            "virtual_module": virtual_module_promoted,
+        }
+    return extends, overlaps, direction, metrics
+
+
+# ==========================================================================
+# Module-slot bookkeeping
+# ==========================================================================
+
+def _assign_module_slot(new_member, partner_members, members_meta):
+    """Assign or merge a module slot ID for new_member and its partners.
+
+    ``members_meta`` is the list of ClusterMember objects parallel to
+    the cluster's accepted records; partners are looked up by identity
+    of their underlying ``rec``. Returns the assigned slot ID.
+    """
+    partner_ids = {id(m.rec): m for m in members_meta}
+    partner_metas = [partner_ids[id(p)] for p in partner_members
+                     if id(p) in partner_ids]
+
+    existing = {m.module_slot for m in partner_metas
+                if m.module_slot is not None}
+
+    if not existing:
+        used = {m.module_slot for m in members_meta
+                if m.module_slot is not None}
+        new_id = 0
+        while new_id in used:
+            new_id += 1
+        for m in partner_metas:
+            m.module_slot = new_id
+        new_member.module_slot = new_id
+        return new_id
+
+    target = min(existing)
+    for m in members_meta:
+        if m.module_slot is not None and m.module_slot in existing:
+            m.module_slot = target
+    for m in partner_metas:
+        if m.module_slot is None:
+            m.module_slot = target
+    new_member.module_slot = target
+    return target
+
+
+def _build_module_slots(members_meta):
+    """Slot members_meta entries by ``module_slot`` ID.
+
+    Returns a list of lists of ClusterRec objects, each sorted by
+    genomic_start in reading order (ascending plus, descending minus).
+    Singleton slots (no surviving partner) are dropped.
+    """
+    by_slot = defaultdict(list)
+    for m in members_meta:
+        if m.module_slot is None:
+            continue
+        by_slot[m.module_slot].append(m.rec)
+
+    slots = []
+    for gid in sorted(by_slot):
+        recs = by_slot[gid]
+        if len(recs) < 2:
+            continue
+        is_minus = any(r.strand == "-" for r in recs)
+        recs_sorted = sorted(
+            recs,
+            key=lambda r: r.genomic_start if r.genomic_start is not None else 0,
+            reverse=is_minus,
+        )
+        slots.append(recs_sorted)
+    return slots
+
+
+def _coalesce_split_fragments(slot):
+    """Coalesce intron-split fragments within a module slot.
+
+    Returns a list of variant-units, where each unit is a list of recs
+    that together form one biological variant.
+
+    A module slot is sorted by genomic_start in the gene's reading
+    order (ascending on plus strand, descending on minus).  Two members
+    at consecutive sorted positions are tiling fragments of one
+    ancestral exon when their data sets are disjoint: module-pair
+    geometry requires competing alt-modules to share their splice-
+    slot columns, so disjoint data within a slot rules out the
+    competing-variant interpretation -- the pieces don't share columns
+    because the intron sits between them, and they're genomically
+    adjacent because no other variant comes between two pieces of one
+    ancestral exon.
+
+    Union-find on the consecutive-and-disjoint relation chains 3+
+    fragments (an exon split by two introns produces three adjacent
+    pieces).  Tiling fragments must be MUTUALLY disjoint, so a fragment
+    only joins a unit when it is disjoint from every member already in
+    it -- adjacent disjointness alone would chain a competing alternative
+    (which overlaps a non-adjacent unit member) into a tiling unit.
+    """
+    n = len(slot)
+    if n < 2:
+        return [[r] for r in slot]
+
+    parent = list(range(n))
+    comp = {i: [i] for i in range(n)}  # root -> member indices
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+            comp[rb].extend(comp.pop(ra))
+
+    for i in range(n - 1):
+        a = slot[i]
+        b = slot[i + 1]
+        if not a.seq_data_coords or not b.seq_data_coords:
+            continue
+        if a.parent != b.parent or a.strand != b.strand:
+            continue
+        if len(a.seq_data_coords & b.seq_data_coords) > _CONTAINMENT_EDGE_TOL:
+            continue
+        # b must be disjoint from every member already chained with a.
+        if any(len(slot[k].seq_data_coords & b.seq_data_coords) > _CONTAINMENT_EDGE_TOL
+               for k in comp[find(i)]):
+            continue
+        union(i, i + 1)
+
+    units_by_root = defaultdict(list)
+    for i in range(n):
+        units_by_root[find(i)].append(slot[i])
+    # Order each unit's members by their sorted-slot position; order
+    # units by the earliest position they contain (preserves the
+    # original gpos-sorted reading order of the slot).
+    order = sorted(units_by_root.keys(),
+                   key=lambda r: min(slot.index(m) for m in units_by_root[r]))
+    return [units_by_root[r] for r in order]
+
+
+def _unit_gpos_span(unit):
+    """(min, max) genomic_start over a variant unit's records."""
+    gs = [r.genomic_start for r in unit if r.genomic_start is not None]
+    return (min(gs), max(gs)) if gs else (0, 0)
+
+
+def _slot_msa_key(slot_units):
+    """Mean first-data-column of a slot's units, for 5'->3' ordering."""
+    cols = [min(r.seq_data_coords) for u in slot_units for r in u
+            if r.seq_data_coords]
+    return sum(cols) / len(cols) if cols else 0
+
+
+def _monotone_partners(focal_gi, focal_unit, expand_slots, base_units):
+    """Pick one unit per other slot so the isoform is a monotone gpos path.
+
+    A transcript splices 5'->3': as MSA columns advance, gpos must advance.
+    Holding the other slots at their base rep can therefore emit an
+    impossible isoform when a segmental duplication puts a second copy of a
+    module downstream of the base copy of a later module. Keep each
+    base rep when it is already compatible (so a gene with gpos-disjoint,
+    MSA-ordered slots is untouched) and otherwise re-pick the nearest
+    compatible unit.
+    """
+    n = len(expand_slots)
+    order = sorted(range(n), key=lambda g: _slot_msa_key(expand_slots[g][0]))
+    pos = order.index(focal_gi)
+    chosen = {focal_gi: focal_unit}
+
+    prev_hi = _unit_gpos_span(focal_unit)[1]
+    for g in order[pos + 1:]:
+        base = base_units[g]
+        if base is not None and _unit_gpos_span(base)[0] > prev_hi:
+            pick = base
+        else:
+            later = [u for u in expand_slots[g][0]
+                     if _unit_gpos_span(u)[0] > prev_hi]
+            pick = (min(later, key=lambda u: _unit_gpos_span(u)[0])
+                    if later else base)
+        chosen[g] = pick
+        if pick is not None:
+            prev_hi = max(prev_hi, _unit_gpos_span(pick)[1])
+
+    next_lo = _unit_gpos_span(focal_unit)[0]
+    for g in reversed(order[:pos]):
+        base = base_units[g]
+        if base is not None and _unit_gpos_span(base)[1] < next_lo:
+            pick = base
+        else:
+            earlier = [u for u in expand_slots[g][0]
+                       if _unit_gpos_span(u)[1] < next_lo]
+            pick = (max(earlier, key=lambda u: _unit_gpos_span(u)[1])
+                    if earlier else base)
+        chosen[g] = pick
+        if pick is not None:
+            next_lo = min(next_lo, _unit_gpos_span(pick)[0])
+
+    return chosen
+
+
+def _detect_paralog_lanes(expand_slots, _legacy=False):
+    """Return paralog lanes if module slots form linked transcript paths.
+
+    Two module slots are "linked" when each chromosomal paralog
+    contributes one variant to each slot.  An isoform must then pick
+    every module-position variant from a single paralog -- you can't
+    mix paralog 3's variant at slot 0 with paralog 4's at slot 1
+    (the spliceosome can't jump chromosomal copies mid-transcript).
+
+    Lane detection:
+    - All slots must have the same number of variant-units.
+    - Sort each slot's units by min gpos and pair by sort index across
+      slots (i-th unit of every slot forms lane i).
+    - Each lane's gpos range = (min gpos, max gpos) over its members.
+    - Lanes must be MUTUALLY DISJOINT in gpos.  Disjoint ranges =
+      separate chromosomal copies; overlapping ranges = alt-splice
+      within one paralog (no linkage).
+
+    Returns lanes sorted by ascending min gpos (earliest first = base
+    lane) -- or ``None`` if the linkage preconditions don't hold,
+    leaving the caller in per-variant emission mode.
+    """
+    if not expand_slots:
+        return None
+    # Lanes link variants *across* slots; a single slot is plain
+    # alt-splice, not lanes. ``_legacy`` skips the guard to reproduce the
+    # old pick for change logging.
+    if not _legacy and len(expand_slots) < 2:
+        return None
+    sizes = [len(slot_units) for slot_units, _ in expand_slots]
+    if len(set(sizes)) > 1 or sizes[0] < 2:
+        return None
+    n_lanes = sizes[0]
+
+    def _unit_gpos_min(unit):
+        gs = [r.genomic_start for r in unit if r.genomic_start is not None]
+        return min(gs) if gs else 0
+
+    def _unit_gpos_max(unit):
+        gs = [r.genomic_start for r in unit if r.genomic_start is not None]
+        return max(gs) if gs else 0
+
+    sorted_slots = [
+        sorted(slot_units, key=_unit_gpos_min)
+        for slot_units, _ in expand_slots
+    ]
+
+    lanes = [
+        [sorted_slots[g][i] for g in range(len(expand_slots))]
+        for i in range(n_lanes)
+    ]
+
+    lane_ranges = []
+    for lane in lanes:
+        gs_min = min(_unit_gpos_min(u) for u in lane)
+        gs_max = max(_unit_gpos_max(u) for u in lane)
+        lane_ranges.append((gs_min, gs_max))
+
+    order = sorted(range(n_lanes), key=lambda i: lane_ranges[i][0])
+    for k in range(len(order) - 1):
+        i = order[k]
+        j = order[k + 1]
+        if lane_ranges[i][1] >= lane_ranges[j][0]:
+            return None  # overlapping -> alt-splice mode
+
+    return [lanes[i] for i in order]
+
+
+def _flag_module_pseudogenes(module_slots):
+    """Bare names of module members < ratio * slot max seq_data_coords.
+
+    Intron-split fragments of one variant (detected by
+    ``_coalesce_split_fragments``) are pooled before the comparison, so
+    a small fragment whose union with its sibling clears the threshold
+    isn't flagged as pseudogenic for being individually small.
+    """
+    flagged = set()
+    for slot in module_slots:
+        if len(slot) < 2:
+            continue
+        units = _coalesce_split_fragments(slot)
+        unit_sizes = [
+            sum(len(r.seq_data_coords) for r in u) for u in units
+        ]
+        max_size = max(unit_sizes)
+        if max_size == 0:
+            continue
+        threshold = max_size * _MODULE_PSEUDOGENE_RATIO
+        for unit, total in zip(units, unit_sizes):
+            if total < threshold:
+                flagged.update(_bare(r.node) for r in unit)
+    return flagged
