@@ -2808,9 +2808,9 @@ def main(args: Namespace):
     input_tags = {}
     n_data = {}
     gff_score_by_key = {}
-    raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
-    raw_n_data = rocky.get_rock("rocks_nt_db").get("getall:n_coords")
-    raw_tags = rocky.get_rock("rocks_nt_db").get("getall:input_tags")
+    raw_data = rocky.get_rock("rocks_nt_db").get_bytes("getall:original_coords")
+    raw_n_data = rocky.get_rock("rocks_nt_db").get_bytes("getall:n_coords")
+    raw_tags = rocky.get_rock("rocks_nt_db").get_bytes("getall:input_tags")
 
     if raw_data:
         original_coords = decode_db(

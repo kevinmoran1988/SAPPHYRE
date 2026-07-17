@@ -395,6 +395,46 @@ def has_non_refrence_entry(
     return False
 
 
+class BoundedBatchWriter:
+    """Accumulate ``put_bytes`` writes and flush them in bounded batches.
+
+    Replaces per-key ``db.put_bytes(k, v)`` loops (one FFI + WAL-logged write
+    each) with batched ``db.batch_put_bytes`` calls, while keeping peak RAM
+    bounded: pairs accumulate only until ~``flush_bytes`` of value bytes, then
+    the batch is written and cleared. Use ``put`` inside the loop and ``flush``
+    once after it (or use as a context manager). ``batch_put_bytes`` writes
+    without the WAL, which is fine for the rebuildable stages that produce these
+    per-gene blobs (the DB is flushed on close).
+    """
+
+    __slots__ = ("_db", "_flush_bytes", "_pending", "_bytes")
+
+    def __init__(self, db, flush_bytes: int = 8_000_000):
+        self._db = db
+        self._flush_bytes = flush_bytes
+        self._pending: dict[bytes, bytes] = {}
+        self._bytes = 0
+
+    def put(self, key: str, value: bytes) -> None:
+        self._pending[key.encode()] = value
+        self._bytes += len(value)
+        if self._bytes >= self._flush_bytes:
+            self.flush()
+
+    def flush(self) -> None:
+        if self._pending:
+            self._db.batch_put_bytes(self._pending)
+            self._pending = {}
+            self._bytes = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.flush()
+        return False
+
+
 def require_db_bytes(db, key, producer):
     """Return ``db.get_bytes(key)``; log and return None when the key is absent.
 

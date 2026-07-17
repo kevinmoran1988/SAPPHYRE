@@ -39,12 +39,19 @@ def get_hmmresults(
     if blacklist:
         genes_to_process = [gene for gene in genes_to_process if gene not in blacklist]
 
+    prefix = "gethits:" if is_map_or_mapreads else "gethmmhits:"
+    # Batch the per-gene reads into a single native MultiGet instead of N
+    # sequential get_bytes calls -- RocksDB batches the block reads and the
+    # per-key FFI overhead is paid once. Falls back to per-key get_bytes on an
+    # older wrap_rocks without multi_get_bytes (<0.6.7).
+    multi_get_bytes = getattr(rocks_hits_db, "multi_get_bytes", None)
+    if multi_get_bytes is not None:
+        results = multi_get_bytes([f"{prefix}{gene}".encode() for gene in genes_to_process])
+    else:
+        results = [rocks_hits_db.get_bytes(f"{prefix}{gene}") for gene in genes_to_process]
+
     gene_based_results = []
-    for gene in genes_to_process:
-        if is_map_or_mapreads:
-            gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")
-        else:
-            gene_result = rocks_hits_db.get_bytes(f"gethmmhits:{gene}")
+    for gene, gene_result in zip(genes_to_process, results):
         if not gene_result:
             logv(f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue")
             continue
@@ -118,7 +125,7 @@ def get_gene_variants(rocks_hits_db: RocksDB, verbose) -> dict[str, list[str]] |
         dict[str, list[str]]: Computed result for get gene variants.
     """
     return decode_db(
-        rocks_hits_db.get("getall:target_variants"),
+        rocks_hits_db.get_bytes("getall:target_variants"),
         dict[str, list[str]],
         "getall:target_variants",
         "Diamond",
@@ -137,7 +144,7 @@ def get_toprefs(rocks_hits_db: RocksDB, verbose) -> dict[str, list] | None:
         list[str]: Computed result for get toprefs.
     """
     return decode_db(
-        rocks_hits_db.get("getall:valid_refs"),
+        rocks_hits_db.get_bytes("getall:valid_refs"),
         dict[str, list],
         "getall:valid_refs",
         "Diamond",
@@ -159,7 +166,7 @@ def get_core_sequences(
         list[tuple[str, str, str]]: Computed result for get core sequences.
     """
     core_seqs = decode_db(
-        orthoset_db.get(f"getcore:{gene}"),
+        orthoset_db.get_bytes(f"getcore:{gene}"),
         dict[str, list[tuple[str, str, str]]],
         f"getcore:{gene}",
         "Makeref",

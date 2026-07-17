@@ -17,6 +17,7 @@ from msgspec import json
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 import wrap_rocks
 from ..utils.common import (
+    BoundedBatchWriter,
     decode_db,
     get_node_to_seq,
     get_orthoset,
@@ -550,7 +551,7 @@ def main(args):
 
     # Load original_coords first — needed for scaffold index and coordinate assignment
     original_coords = {}
-    raw_data = nt_db.get("getall:original_coords")
+    raw_data = nt_db.get_bytes("getall:original_coords")
     if raw_data:
         original_coords = decode_db(
             raw_data, dict[str, tuple[str, int, int, int, int]],
@@ -632,10 +633,10 @@ def main(args):
 
     logv("Writing results to db")
     encoder = json.Encoder()
-    hits_db.batch_put_bytes({
-        f"gethmmhits:{gene}".encode(): encoder.encode(hits)
-        for gene, hits in gene_based_results.items()
-    })
+    writer = BoundedBatchWriter(hits_db)
+    for gene, hits in gene_based_results.items():
+        writer.put(f"gethmmhits:{gene}", encoder.encode(hits))
+    writer.flush()
 
     hits_db.flush()
 

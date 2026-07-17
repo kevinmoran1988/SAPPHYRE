@@ -21,6 +21,7 @@ from wrap_rocks import RocksDB
 from msgspec import json
 from sapphyre_tools import bio_revcomp
 from ..utils.common import (
+    BoundedBatchWriter,
     decode_db,
     hits_db_path,
     log_worker_errors,
@@ -608,8 +609,10 @@ def main(args):
 
     logv("Writing results to db")
     encoder = json.Encoder()
+    writer = BoundedBatchWriter(hits_db)
     for gene, hits in gene_based_results.items():
-        hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
+        writer.put(f"gethmmhits:{gene}", encoder.encode(hits))
+    writer.flush()
 
     hits_db.close()  # flushes then releases the handle
     if args.debug:

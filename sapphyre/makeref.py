@@ -35,7 +35,7 @@ from sapphyre_tools import (
 )
 
 from .utils.core import get_temp_dir, log_step, logerr, logv
-from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_tool
+from .utils.common import BoundedBatchWriter, ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_tool
 from .utils.parsers import parse_fasta, write_fasta
 
 # ---------------------------------------------------------------------------
@@ -1770,8 +1770,10 @@ def main(args) -> bool:
     if target_to_taxon is not None:
         rocksdb.put_bytes("getall:targetreference", encoder.encode(target_to_taxon))
 
+    writer = BoundedBatchWriter(rocksdb)
     for gene, data in this_set.get_core_sequences().items():
-        rocksdb.put_bytes(f"getcore:{gene}", encoder.encode(data))
+        writer.put(f"getcore:{gene}", encoder.encode(data))
+    writer.flush()
     rocksdb.close()  # flushes then releases the handle
 
     log_step("Done!", elapsed=True)

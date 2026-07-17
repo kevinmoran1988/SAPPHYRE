@@ -12,6 +12,7 @@ from msgspec import json
 from pandas import DataFrame
 
 from ..utils.common import (
+    BoundedBatchWriter,
     decode_db,
     get_orthoset,
     hits_db_path,
@@ -482,6 +483,7 @@ def _write_hits_to_db(
     encoder = json.Encoder()
     present_genes = []
     gene_to_hit_count = {}
+    writer = BoundedBatchWriter(db)
     for result in converted:
         hits, gene = result.hits, result.gene
 
@@ -498,7 +500,8 @@ def _write_hits_to_db(
 
         passes += len(out)
         gene_to_hit_count[gene] = len(out)
-        db.put_bytes(f"gethits:{gene}", encoder.encode(out))
+        writer.put(f"gethits:{gene}", encoder.encode(out))
+    writer.flush()
 
     db.put_bytes("getall:gene_counts", encoder.encode(gene_to_hit_count))
     return present_genes, passes

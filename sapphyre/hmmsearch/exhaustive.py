@@ -15,6 +15,7 @@ from wrap_rocks import RocksDB
 from msgspec import json
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 from ..utils.common import (
+    BoundedBatchWriter,
     decode_db,
     get_node_to_seq,
     get_orthoset,
@@ -407,7 +408,7 @@ def main(args):
     all_rescued_uids = set()
     logv("Assigning genomic coords to hits")
     original_coords = {}
-    raw_data = seq_db.get("getall:original_coords")
+    raw_data = seq_db.get_bytes("getall:original_coords")
 
     if raw_data:
         original_coords = decode_db(
@@ -421,8 +422,10 @@ def main(args):
 
     logv("Writing results to db")
     encoder = json.Encoder()
+    writer = BoundedBatchWriter(hits_db)
     for gene, hits in gene_based_results.items():
-        hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
+        writer.put(f"gethmmhits:{gene}", encoder.encode(hits))
+    writer.flush()
 
     hits_db.close()  # flushes then releases the handle
     if args.debug:

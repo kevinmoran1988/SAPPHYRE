@@ -17,6 +17,7 @@ from pandas import DataFrame
 from wrap_rocks import RocksDB
 
 from ..utils.common import (
+    BoundedBatchWriter,
     decode_db,
     get_orthoset,
     hits_db_path,
@@ -645,6 +646,7 @@ def _write_hits_to_db(
     present_genes: list[tuple[str, int]] = []
     gene_to_hit_count: dict[str, int] = {}
 
+    writer = BoundedBatchWriter(db)
     for gene, hits in output_items:
         out = []
         for hit in hits:
@@ -663,7 +665,8 @@ def _write_hits_to_db(
         present_genes.append((gene, len(out)))
         passes += len(out)
         gene_to_hit_count[gene] = len(out)
-        db.put_bytes(f"gethits:{gene}", encoder.encode(out))
+        writer.put(f"gethits:{gene}", encoder.encode(out))
+    writer.flush()
 
     present_genes.sort(key=lambda x: x[1], reverse=True)
     sorted_names = [name for name, _ in present_genes]
