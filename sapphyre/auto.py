@@ -7,7 +7,7 @@ import gc
 import traceback
 
 from .utils.common import get_orthoset, orthoset_dir, set_iteration_target_cap, is_taxon_path
-from .utils.core import configure_logging, logerr, logv
+from .utils.core import configure_logging, logerr, logv, reset_elapsed
 
 from . import rocky
 from .__main__ import (
@@ -351,6 +351,7 @@ def main(args):
             sargs = config.get(script, {})
             if script != "iterate":
                 print(f"\nExecuting: {script.title()}")
+                reset_elapsed()
             this_args = global_args.copy()
             this_args.update(sargs)
             this_args["INPUT"] = list(active_inputs)

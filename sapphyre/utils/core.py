@@ -118,6 +118,18 @@ def reset_lap():
     _LOG_LAST_LAP = time()
 
 
+def reset_elapsed():
+    """Reset the ``Elapsed`` base to now (and the lap checkpoint with it).
+
+    ``auto`` calls this at each stage boundary so a stage's ``Elapsed`` reflects
+    that stage's own runtime instead of the cumulative time since the whole
+    pipeline started -- otherwise a late stage's first log line shows the
+    accumulated total (e.g. "Elapsed 100s") as if that step took that long. The
+    whole-run total is tracked separately by ``auto`` via its own timer."""
+    global _LOG_START, _LOG_LAST_LAP
+    _LOG_START = _LOG_LAST_LAP = time()
+
+
 def logv(msg, level=1):
     """Log a single message.
 
@@ -156,7 +168,9 @@ def log_step(a=None, b=None, *, lap=False, elapsed=False, level=1):
     ``b`` (the next step) may be omitted.
 
     ``lap`` is the time since the previous ``lap=True`` call (or ``start_log``);
-    ``elapsed`` is the time since ``start_log``.  Gated/sunk like ``logv``.
+    ``elapsed`` is the time since ``start_log`` -- rendered as ``Elapsed`` when a
+    ``lap`` ``Took`` sits beside it (a running total), or as ``Took`` on its own
+    (a stage-completion summary reads as a duration).  Gated/sunk like ``logv``.
     """
     global _LOG_LAST_LAP
     parts = []
@@ -169,7 +183,11 @@ def log_step(a=None, b=None, *, lap=False, elapsed=False, level=1):
         _LOG_LAST_LAP = now
     if elapsed:
         base = _LOG_START if _LOG_START is not None else now
-        parts.append(f"Elapsed {now - base:.2f}s.")
+        # With a per-step "Took" alongside it this is the running total, so
+        # label it "Elapsed"; on its own (a stage-completion summary) it reads
+        # as the duration the stage took, so label it "Took".
+        label = "Elapsed" if lap else "Took"
+        parts.append(f"{label} {now - base:.2f}s.")
     if b:
         parts.append(b)
     _emit(" ".join(parts), level)

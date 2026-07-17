@@ -518,9 +518,12 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
         for sid, (parent_name, parent_seq) in enumerate(
             processor.parent_sequences.items()
         ):
+            # Store the scaffold in its ORIGINAL case (softmask preserved),
+            # matching the old parentbatch blobs so the native exon_dp reader
+            # sees identical bytes; the genome reporter uppercases on read.
             # Sequences are validated ASCII IUPAC upstream (check_nt_residues),
             # so encode("ascii") is exact and fails loud on corruption.
-            blob = parent_seq.upper().encode("ascii")
+            blob = parent_seq.encode("ascii")
             scaffold_index.append(f"{parent_name}\t{sid}\t0\t{len(blob)}")
             for blk, start in enumerate(range(0, len(blob), PARENT_CHUNK_SIZE)):
                 chunk = blob[start : start + PARENT_CHUNK_SIZE]
