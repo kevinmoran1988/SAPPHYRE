@@ -18,6 +18,9 @@ from ..utils.common import (
     log_worker_errors,
     run_root,
     sequences_db_path,
+    PARENT_CHUNK_SIZE,
+    PARENT_SEQ_FORMAT_KEY,
+    PARENT_SEQ_FORMAT_CHUNKED,
 )
 from ..utils.checkpoint import clear_seal, seal_flat
 from wrap_rocks import RocksDB
@@ -719,16 +722,123 @@ def _load_parent_lens(nt_db) -> dict[str, int]:
     return out
 
 
-def _load_parent_seqs(nt_db, needed: set[str]) -> dict[str, str]:
-    """Build a {scaffold_name: forward_sequence} map for the needed scaffolds.
+class SparseParentSeq:
+    """A lazily-materialized, ``str``-like view over one uppercased scaffold.
 
-    Reads the per-scaffold (batch, byte_offset, length) tuples from
-    scaffold_index and slices each scaffold's forward sequence out of the
-    parentbatch:N blobs written by prepare (the only consumer of those
-    blobs). Only batches containing a needed scaffold are loaded.
+    Presents just enough of ``str`` for ``join_stop_split_hits`` /
+    ``_calibrate_offset`` -- ``len()`` and ``[start:stop]`` slicing -- while
+    fetching only the fixed-size ``pseq:{sid}:{blk}`` chunks a requested window
+    actually touches (cached per scaffold). Nothing whole-genome is ever
+    decompressed or decoded. Chunks are stored in original case (softmask
+    preserved, for the native exon_dp reader), so a slice uppercases to match
+    the legacy loader: ``chunk_bytes.decode("ascii").upper()``.
+
+    Fails loud (``KeyError``) if a covering chunk is missing -- a store bug
+    surfaces as an exception, never as a silently-dropped fusion.
+    """
+
+    __slots__ = ("_db", "_sid", "_len", "_cs", "_cache")
+
+    def __init__(self, nt_db, sid: int, length: int, chunk_size: int):
+        self._db = nt_db
+        self._sid = sid
+        self._len = length
+        self._cs = chunk_size
+        self._cache: dict[int, bytes] = {}
+
+    def __len__(self) -> int:
+        return self._len
+
+    def _load_chunks(self, first: int, last: int) -> None:
+        # Per-key get_bytes, deliberately NOT multi_get_bytes: benchmarked, the
+        # batched MultiGet is slower (it copies every key in and builds every
+        # result at once, while per-key borrows and streams).
+        for b in range(first, last + 1):
+            if b in self._cache:
+                continue
+            val = self._db.get_bytes(f"pseq:{self._sid}:{b}")
+            if val is None:
+                raise KeyError(f"pseq:{self._sid}:{b} missing from nt_db")
+            self._cache[b] = val
+
+    def __getitem__(self, item) -> str:
+        if not isinstance(item, slice):
+            raise TypeError("SparseParentSeq supports slicing only")
+        start, stop, step = item.indices(self._len)
+        if step != 1:
+            raise ValueError("SparseParentSeq does not support strided slices")
+        if stop <= start:
+            return ""
+        first = start // self._cs
+        last = (stop - 1) // self._cs
+        self._load_chunks(first, last)
+        parts: list[bytes] = []
+        for b in range(first, last + 1):
+            chunk = self._cache[b]
+            base = b * self._cs
+            lo = max(start, base) - base
+            hi = min(stop, base + len(chunk)) - base
+            parts.append(chunk[lo:hi])
+        return b"".join(parts).decode("ascii").upper()
+
+
+def _load_parent_seqs(nt_db, needed: set[str]):
+    """Return ``{scaffold_name: sequence-view}`` for the needed scaffolds.
+
+    Dispatches on the DB's stored sequence format:
+
+    * ``chunk-v1`` (current prepare): lazy ``SparseParentSeq`` views that fetch
+      only the hit-region chunks the fuser touches -- no whole-scaffold decode.
+    * legacy (older prepared DBs, no format flag): slices scaffolds out of the
+      ``parentbatch:N`` blobs and returns full uppercased ``str`` values.
+
+    Both are drop-in for ``join_stop_split_hits`` (``len()`` + ``[a:b]``).
     """
     if nt_db is None or not needed:
         return {}
+    fmt = nt_db.get(PARENT_SEQ_FORMAT_KEY)
+    if fmt == PARENT_SEQ_FORMAT_CHUNKED:
+        return _load_parent_seqs_chunked(nt_db, needed)
+    if fmt is None:
+        # Pre-chunk prepared DB (no format flag): read the parentbatch blobs.
+        return _load_parent_seqs_legacy(nt_db, needed)
+    # A newer format this build doesn't understand -- fail loud rather than
+    # silently returning {} and skipping every stop-split fusion.
+    raise ValueError(
+        f"nt_db has unknown parent sequence format {fmt!r}; "
+        f"this build understands {PARENT_SEQ_FORMAT_CHUNKED!r} or legacy."
+    )
+
+
+def _load_parent_seqs_chunked(nt_db, needed: set[str]) -> dict:
+    """Build lazy per-scaffold views from the chunked ``pseq:*`` store."""
+    raw = nt_db.get("scaffold_index")
+    if not raw:
+        return {}
+    out: dict = {}
+    for row in raw.splitlines():
+        parts = row.split("\t")
+        if len(parts) != 4:
+            continue
+        name = parts[0]
+        if name not in needed:
+            continue
+        try:
+            sid = int(parts[1])
+            length = int(parts[3])
+        except ValueError:
+            continue
+        out[name] = SparseParentSeq(nt_db, sid, length, PARENT_CHUNK_SIZE)
+    return out
+
+
+def _load_parent_seqs_legacy(nt_db, needed: set[str]) -> dict[str, str]:
+    """Legacy loader for pre-chunk DBs: slice scaffolds out of parentbatch:N.
+
+    ``get_bytes`` keeps each (multi-scaffold, up to chromosome-scale) batch blob
+    as raw bytes instead of UTF-8-decoding the whole thing; only the needed
+    scaffold slices are ASCII-decoded and uppercased below.
+    """
     raw = nt_db.get("scaffold_index")
     if not raw:
         return {}
@@ -750,15 +860,13 @@ def _load_parent_seqs(nt_db, needed: set[str]) -> dict[str, str]:
 
     out: dict[str, str] = {}
     for batch, entries in by_batch.items():
-        blob = nt_db.get(f"parentbatch:{batch}")
+        blob = nt_db.get_bytes(f"parentbatch:{batch}")
         if not blob:
             continue
         for name, offset, length in entries:
             seq = blob[offset : offset + length]
             if len(seq) == length:
-                # Hit seqs are uppercased in prepare_gene_hits; match that so
-                # _calibrate_offset can compare slices exactly.
-                out[name] = seq.upper()
+                out[name] = seq.decode("ascii").upper()
     return out
 
 
@@ -2028,6 +2136,18 @@ def _calibrate_offset(parent_seq: str, hit: Hit, strand: str, search: int = 3):
     return None
 
 
+def _stop_join_group_key(hit: Hit) -> tuple:
+    """Grouping key for stop-split fusion: ``(gene, parent, strand, frame)``.
+
+    Shared by ``join_stop_split_hits`` and the reporter's parent-load planner
+    so the set of parents loaded can never drift from the set the fuser
+    actually slices. A group with fewer than two coordinate-bearing members is
+    never fused (see ``join_stop_split_hits``), so its parent sequence never
+    needs loading.
+    """
+    return (hit.gene, hit.parent, hit.strand, hit.frame)
+
+
 def join_stop_split_hits(
     hits: list[Hit],
     parent_seqs: dict[str, str],
@@ -2059,7 +2179,7 @@ def join_stop_split_hits(
         if hit.chomp_start is None or hit.chomp_end is None:
             untouched.append(hit)
             continue
-        groups[(hit.gene, hit.parent, hit.strand, hit.frame)].append(hit)
+        groups[_stop_join_group_key(hit)].append(hit)
 
     survivors: list[Hit] = []
     dirty: set[int] = set()
@@ -2605,7 +2725,17 @@ def main(args: Namespace):
     # intervening scaffold bases. Runs once gene labels are final (post
     # recluster/multi-overlap) and before node renaming/GFF construction so a
     # fused hit becomes one spanning exon and one aa/nt record.
-    needed_parents = {h.parent for h in all_hits if h.parent is not None}
+    # Only parents with a >=2-hit (gene,parent,strand,frame) group can be fused
+    # by join_stop_split_hits; singleton groups and None-coord hits short-
+    # circuit there without ever slicing parent_seqs. Load exactly those parents
+    # so we don't decompress scaffolds the fuser will never touch. Uses the same
+    # key as the fuser (_stop_join_group_key) so the two can't drift.
+    _join_group_counts: dict[tuple, int] = defaultdict(int)
+    for h in all_hits:
+        if h.chomp_start is None or h.chomp_end is None or h.parent is None:
+            continue
+        _join_group_counts[_stop_join_group_key(h)] += 1
+    needed_parents = {key[1] for key, count in _join_group_counts.items() if count >= 2}
     parent_seqs = _load_parent_seqs(rocky.get_rock("rocks_nt_db"), needed_parents)
     if parent_seqs:
         before = len(all_hits)
@@ -2670,9 +2800,9 @@ def main(args: Namespace):
     input_tags = {}
     n_data = {}
     gff_score_by_key = {}
-    raw_data = rocky.get_rock("rocks_nt_db").get("getall:original_coords")
-    raw_n_data = rocky.get_rock("rocks_nt_db").get("getall:n_coords")
-    raw_tags = rocky.get_rock("rocks_nt_db").get("getall:input_tags")
+    raw_data = rocky.get_rock("rocks_nt_db").get_bytes("getall:original_coords")
+    raw_n_data = rocky.get_rock("rocks_nt_db").get_bytes("getall:n_coords")
+    raw_tags = rocky.get_rock("rocks_nt_db").get_bytes("getall:input_tags")
 
     if raw_data:
         original_coords = decode_db(

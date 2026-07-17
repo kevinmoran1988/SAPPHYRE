@@ -16,6 +16,28 @@ HITS_DB_SUBPATH = os.path.join("rocksdb", "hits")
 ISOFORM_IDENTITY_THRESHOLD = 0.95
 ISOFORM_CONTAINMENT_FRACTION = 0.80
 
+# Genome parent-scaffold store (prepare write side <-> genome reporter read
+# side). Scaffolds are stored uppercased, one fixed-size chunk per key
+# ("pseq:{sid}:{blk}"), so the reporter can random-access hit-region windows
+# without decompressing/decoding whole chromosomes. The chunk size MUST match
+# on both sides; the format is tagged in the DB under ``get:seq_format``.
+PARENT_CHUNK_SIZE = 65536
+PARENT_SEQ_FORMAT_KEY = "get:seq_format"
+PARENT_SEQ_FORMAT_CHUNKED = "chunk-v1"
+
+# RocksDB compression codecs, per DB (override with --nt-compression /
+# --hits-compression). Benchmarked on DNA-like chunks (393MB raw):
+#   zstd   3.05x smaller,  write 1.78s  read 0.70s   <- best compression
+#   lz4    1.75x smaller,  write 0.95s  read 0.38s   <- ~1.9x faster, +74% disk
+#   snappy 2.13x smaller,  write 1.07s  read 0.92s   (dominated by lz4)
+#   none   1.00x,          write 0.50s  read 0.18s
+# The nt DB holds the genome and dominates storage -> favour compression.
+# The hits DB is small next to it -> favour speed; the extra disk is negligible.
+# Codecs are recorded per SST block, so changing these only affects newly
+# written data; existing DBs stay readable.
+NT_COMPRESSION_DEFAULT = "zstd"
+HITS_COMPRESSION_DEFAULT = "lz4"
+
 
 def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
     """Build a consensus from duped candidate sequences.

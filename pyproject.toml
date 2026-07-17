@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sapphyre"                       # from setup.py
-version = "0.9.11"                      # from setup.py
+version = "0.9.12"                      # from setup.py
 description = "An assembly-less solution for processing high-throughput sequencing reads for phylogenetics"
 readme = "README.md"
 requires-python = ">=3.9"               # matches classifiers (3.9–3.12)
@@ -60,9 +60,9 @@ dependencies = [
   "pyarrow>=17.0.0",
   "pyfamsa>=0.5.3",
   "requests>=2.32.3",
-  "sapphyre_tools>=0.11.11",
+  "sapphyre_tools>=0.11.12",
   "tqdm>=4.66.2",
-  "wrap_rocks>=0.6.6",
+  "wrap_rocks>=0.6.8",
   "xxhash>=3.4.1",
   "isal>=1.7.0",
 ]

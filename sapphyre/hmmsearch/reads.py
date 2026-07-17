@@ -21,6 +21,7 @@ from wrap_rocks import RocksDB
 from msgspec import json
 from sapphyre_tools import bio_revcomp
 from ..utils.common import (
+    HITS_COMPRESSION_DEFAULT,
     decode_db,
     hits_db_path,
     log_worker_errors,
@@ -482,7 +483,13 @@ def main(args):
         logerr(f"Hits database not found at {hits_db_loc}. Please make sure Diamond has run for this taxa.")
         return False
 
-    hits_db = RocksDB(hits_db_loc)
+    hits_db = RocksDB(
+        hits_db_loc,
+        compression=getattr(args, "hits_compression", HITS_COMPRESSION_DEFAULT),
+    )
+    # Hmmsearch rewrites these hits every run, so skip the WAL (~3x faster
+    # writes); close() still flushes the memtable to SST.
+    hits_db.disable_wal()
 
     reset_lap()
     diamond_genes, transcripts_mapped_to = get_diamondhits(hits_db)

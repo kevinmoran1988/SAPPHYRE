@@ -15,6 +15,7 @@ from wrap_rocks import RocksDB
 from msgspec import json
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 from ..utils.common import (
+    HITS_COMPRESSION_DEFAULT,
     decode_db,
     get_node_to_seq,
     get_orthoset,
@@ -324,7 +325,13 @@ def main(args):
         logerr(f"Hits database not found at {hits_db_loc}. Please make sure Diamond has run for this taxa.")
         return False
 
-    hits_db = RocksDB(hits_db_loc)
+    hits_db = RocksDB(
+        hits_db_loc,
+        compression=getattr(args, "hits_compression", HITS_COMPRESSION_DEFAULT),
+    )
+    # Hmmsearch rewrites these hits every run, so skip the WAL (~3x faster
+    # writes); close() still flushes the memtable to SST.
+    hits_db.disable_wal()
 
     reset_lap()
     diamond_genes, transcripts_mapped_to = get_diamondhits(hits_db)
@@ -407,7 +414,7 @@ def main(args):
     all_rescued_uids = set()
     logv("Assigning genomic coords to hits")
     original_coords = {}
-    raw_data = seq_db.get("getall:original_coords")
+    raw_data = seq_db.get_bytes("getall:original_coords")
 
     if raw_data:
         original_coords = decode_db(

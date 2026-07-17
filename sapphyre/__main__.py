@@ -26,6 +26,8 @@ from .utils.common import (
     sequences_db_path,
     is_taxon_path,
     expand_input_taxa,
+    NT_COMPRESSION_DEFAULT,
+    HITS_COMPRESSION_DEFAULT,
 )
 
 _ITERATE_ARG_EXCLUDE = {"func", "formathelp", "INPUT", "is_genome"}
@@ -2454,6 +2456,25 @@ def main():
         type=int,
         default=1,
         help="Number of threads used to call processes. {DEFAULT: 1}",
+    )
+    parser.add_argument(
+        "--nt-compression",
+        type=str,
+        choices=("zstd", "lz4", "snappy", "none"),
+        default=NT_COMPRESSION_DEFAULT,
+        help="RocksDB codec for the sequences (nt) DB. This DB holds the genome "
+        "and dominates storage, so it defaults to the best-compressing codec. "
+        "lz4 is ~1.9x faster to read/write but ~74%% larger on disk. "
+        "{DEFAULT: %(default)s}",
+    )
+    parser.add_argument(
+        "--hits-compression",
+        type=str,
+        choices=("zstd", "lz4", "snappy", "none"),
+        default=HITS_COMPRESSION_DEFAULT,
+        help="RocksDB codec for the hits DB. This DB is small relative to the "
+        "genome, so it defaults to the faster codec (~1.9x faster read/write) "
+        "and pays little extra disk for it. {DEFAULT: %(default)s}",
     )
     parser.add_argument(
         "-oi",

@@ -17,6 +17,7 @@ from msgspec import json
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 import wrap_rocks
 from ..utils.common import (
+    HITS_COMPRESSION_DEFAULT,
     decode_db,
     get_node_to_seq,
     get_orthoset,
@@ -526,7 +527,13 @@ def main(args):
         logerr(f"Hits database not found at {hits_db_loc}. Please make sure Diamond has run for this taxa.")
         return False
 
-    hits_db = wrap_rocks.RocksDB(hits_db_loc)
+    hits_db = wrap_rocks.RocksDB(
+        hits_db_loc,
+        compression=getattr(args, "hits_compression", HITS_COMPRESSION_DEFAULT),
+    )
+    # Hmmsearch rewrites these hits every run, so skip the WAL (~3x faster
+    # writes); flush()/close() still persist the memtable to SST.
+    hits_db.disable_wal()
     nt_db_path = sequences_db_path(input_folder)
     nt_db = wrap_rocks.RocksDB(nt_db_path, read_only=True)
 
@@ -550,7 +557,7 @@ def main(args):
 
     # Load original_coords first — needed for scaffold index and coordinate assignment
     original_coords = {}
-    raw_data = nt_db.get("getall:original_coords")
+    raw_data = nt_db.get_bytes("getall:original_coords")
     if raw_data:
         original_coords = decode_db(
             raw_data, dict[str, tuple[str, int, int, int, int]],
@@ -632,10 +639,8 @@ def main(args):
 
     logv("Writing results to db")
     encoder = json.Encoder()
-    hits_db.batch_put_bytes({
-        f"gethmmhits:{gene}".encode(): encoder.encode(hits)
-        for gene, hits in gene_based_results.items()
-    })
+    for gene, hits in gene_based_results.items():
+        hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
 
     hits_db.flush()
 

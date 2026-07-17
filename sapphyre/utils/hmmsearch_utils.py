@@ -280,6 +280,9 @@ def get_diamondhits(
         return None, None
     genes_to_process = present_genes.split(",")
 
+    # Per-key get_bytes, deliberately NOT multi_get_bytes: benchmarked, the
+    # batched MultiGet is 1.4-2.2x SLOWER here (it copies every key in and
+    # builds every result PyBytes at once, while per-key borrows and streams).
     gene_based_results = []
     for gene in genes_to_process:
         gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")

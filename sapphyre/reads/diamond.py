@@ -17,6 +17,7 @@ from pandas import DataFrame
 from wrap_rocks import RocksDB
 
 from ..utils.common import (
+    HITS_COMPRESSION_DEFAULT,
     decode_db,
     get_orthoset,
     hits_db_path,
@@ -371,7 +372,13 @@ def main(args: Namespace) -> bool:
         log_step("Found existing Diamond output.", "Calculating targets.", elapsed=True)
 
     # ---- Taxon counting and variant filtering ----
-    db = RocksDB(hits_db_path(input_path, orthoset))
+    db = RocksDB(
+        hits_db_path(input_path, orthoset),
+        compression=getattr(args, "hits_compression", HITS_COMPRESSION_DEFAULT),
+    )
+    # Diamond rewrites these hits every run, so skip the WAL (~3x faster
+    # writes); close() still flushes the memtable to SST.
+    db.disable_wal()
     output: dict[str, list[Hit]] = defaultdict(list)
     multi_kicks = 0
     global_log: list[str] = []

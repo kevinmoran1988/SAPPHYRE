@@ -39,12 +39,14 @@ def get_hmmresults(
     if blacklist:
         genes_to_process = [gene for gene in genes_to_process if gene not in blacklist]
 
+    prefix = "gethits:" if is_map_or_mapreads else "gethmmhits:"
+    # Per-key get_bytes, deliberately NOT multi_get_bytes: benchmarked, the
+    # batched MultiGet is 1.4-2.2x SLOWER here because it copies every key in
+    # and builds every result PyBytes at once, while per-key borrows and
+    # streams.
     gene_based_results = []
     for gene in genes_to_process:
-        if is_map_or_mapreads:
-            gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")
-        else:
-            gene_result = rocks_hits_db.get_bytes(f"gethmmhits:{gene}")
+        gene_result = rocks_hits_db.get_bytes(f"{prefix}{gene}")
         if not gene_result:
             logv(f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue")
             continue
@@ -118,7 +120,7 @@ def get_gene_variants(rocks_hits_db: RocksDB, verbose) -> dict[str, list[str]] |
         dict[str, list[str]]: Computed result for get gene variants.
     """
     return decode_db(
-        rocks_hits_db.get("getall:target_variants"),
+        rocks_hits_db.get_bytes("getall:target_variants"),
         dict[str, list[str]],
         "getall:target_variants",
         "Diamond",
@@ -137,7 +139,7 @@ def get_toprefs(rocks_hits_db: RocksDB, verbose) -> dict[str, list] | None:
         list[str]: Computed result for get toprefs.
     """
     return decode_db(
-        rocks_hits_db.get("getall:valid_refs"),
+        rocks_hits_db.get_bytes("getall:valid_refs"),
         dict[str, list],
         "getall:valid_refs",
         "Diamond",
@@ -159,7 +161,7 @@ def get_core_sequences(
         list[tuple[str, str, str]]: Computed result for get core sequences.
     """
     core_seqs = decode_db(
-        orthoset_db.get(f"getcore:{gene}"),
+        orthoset_db.get_bytes(f"getcore:{gene}"),
         dict[str, list[tuple[str, str, str]]],
         f"getcore:{gene}",
         "Makeref",
