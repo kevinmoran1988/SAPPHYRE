@@ -408,13 +408,14 @@ class BoundedBatchWriter:
 
     ``flush_bytes`` trades peak RAM against the per-flush overhead (each flush
     copies the pending dict into a Rust batch, takes the memtable write lock,
-    and writes it). It defaults large (256 MB) so a typical stage flushes only
-    a handful of times; the whole batch is transient and freed after each flush.
+    and writes it). It defaults large (~1.25 GB = 1280 MB) so a typical stage
+    flushes only once or twice; the whole batch is transient and freed after
+    each flush.
     """
 
     __slots__ = ("_db", "_flush_bytes", "_pending", "_bytes")
 
-    def __init__(self, db, flush_bytes: int = 256_000_000):
+    def __init__(self, db, flush_bytes: int = 1_280_000_000):
         self._db = db
         self._flush_bytes = flush_bytes
         self._pending: dict[bytes, bytes] = {}
