@@ -12,7 +12,7 @@ from msgspec import json
 from pandas import DataFrame
 
 from ..utils.common import (
-    BoundedBatchWriter,
+    HITS_COMPRESSION_DEFAULT,
     decode_db,
     get_orthoset,
     hits_db_path,
@@ -483,7 +483,6 @@ def _write_hits_to_db(
     encoder = json.Encoder()
     present_genes = []
     gene_to_hit_count = {}
-    writer = BoundedBatchWriter(db)
     for result in converted:
         hits, gene = result.hits, result.gene
 
@@ -500,8 +499,7 @@ def _write_hits_to_db(
 
         passes += len(out)
         gene_to_hit_count[gene] = len(out)
-        writer.put(f"gethits:{gene}", encoder.encode(out))
-    writer.flush()
+        db.put_bytes(f"gethits:{gene}", encoder.encode(out))
 
     db.put_bytes("getall:gene_counts", encoder.encode(gene_to_hit_count))
     return present_genes, passes
@@ -683,7 +681,13 @@ def main(args: Namespace) -> bool:
     if df is None:
         return empty_file(None, nt_db, input_path, move_dir)
 
-    db = RocksDB(hits_db_path(input_path, args.orthoset))
+    db = RocksDB(
+        hits_db_path(input_path, args.orthoset),
+        compression=getattr(args, "hits_compression", HITS_COMPRESSION_DEFAULT),
+    )
+    # Diamond rewrites these hits every run, so skip the WAL (~3x faster
+    # writes); close() still flushes the memtable to SST.
+    db.disable_wal()
 
     global_log = []
     genome_score_filter = 200  # Default value for genome score filter

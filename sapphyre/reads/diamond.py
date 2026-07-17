@@ -17,7 +17,7 @@ from pandas import DataFrame
 from wrap_rocks import RocksDB
 
 from ..utils.common import (
-    BoundedBatchWriter,
+    HITS_COMPRESSION_DEFAULT,
     decode_db,
     get_orthoset,
     hits_db_path,
@@ -372,7 +372,13 @@ def main(args: Namespace) -> bool:
         log_step("Found existing Diamond output.", "Calculating targets.", elapsed=True)
 
     # ---- Taxon counting and variant filtering ----
-    db = RocksDB(hits_db_path(input_path, orthoset))
+    db = RocksDB(
+        hits_db_path(input_path, orthoset),
+        compression=getattr(args, "hits_compression", HITS_COMPRESSION_DEFAULT),
+    )
+    # Diamond rewrites these hits every run, so skip the WAL (~3x faster
+    # writes); close() still flushes the memtable to SST.
+    db.disable_wal()
     output: dict[str, list[Hit]] = defaultdict(list)
     multi_kicks = 0
     global_log: list[str] = []
@@ -646,7 +652,6 @@ def _write_hits_to_db(
     present_genes: list[tuple[str, int]] = []
     gene_to_hit_count: dict[str, int] = {}
 
-    writer = BoundedBatchWriter(db)
     for gene, hits in output_items:
         out = []
         for hit in hits:
@@ -665,8 +670,7 @@ def _write_hits_to_db(
         present_genes.append((gene, len(out)))
         passes += len(out)
         gene_to_hit_count[gene] = len(out)
-        writer.put(f"gethits:{gene}", encoder.encode(out))
-    writer.flush()
+        db.put_bytes(f"gethits:{gene}", encoder.encode(out))
 
     present_genes.sort(key=lambda x: x[1], reverse=True)
     sorted_names = [name for name, _ in present_genes]

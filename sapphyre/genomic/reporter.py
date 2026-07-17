@@ -737,7 +737,7 @@ class SparseParentSeq:
     surfaces as an exception, never as a silently-dropped fusion.
     """
 
-    __slots__ = ("_db", "_sid", "_len", "_cs", "_cache", "_mgb")
+    __slots__ = ("_db", "_sid", "_len", "_cs", "_cache")
 
     def __init__(self, nt_db, sid: int, length: int, chunk_size: int):
         self._db = nt_db
@@ -745,29 +745,21 @@ class SparseParentSeq:
         self._len = length
         self._cs = chunk_size
         self._cache: dict[int, bytes] = {}
-        # Native ordered batched multi-get if the installed wrap_rocks provides
-        # it (>=0.6.7); otherwise fall back to per-chunk get_bytes.
-        self._mgb = getattr(nt_db, "multi_get_bytes", None)
 
     def __len__(self) -> int:
         return self._len
 
     def _load_chunks(self, first: int, last: int) -> None:
-        missing = [b for b in range(first, last + 1) if b not in self._cache]
-        if not missing:
-            return
-        if self._mgb is not None and len(missing) > 1:
-            keys = [f"pseq:{self._sid}:{b}".encode("ascii") for b in missing]
-            for b, val in zip(missing, self._mgb(keys)):
-                if val is None:
-                    raise KeyError(f"pseq:{self._sid}:{b} missing from nt_db")
-                self._cache[b] = val
-        else:
-            for b in missing:
-                val = self._db.get_bytes(f"pseq:{self._sid}:{b}")
-                if val is None:
-                    raise KeyError(f"pseq:{self._sid}:{b} missing from nt_db")
-                self._cache[b] = val
+        # Per-key get_bytes, deliberately NOT multi_get_bytes: benchmarked, the
+        # batched MultiGet is slower (it copies every key in and builds every
+        # result at once, while per-key borrows and streams).
+        for b in range(first, last + 1):
+            if b in self._cache:
+                continue
+            val = self._db.get_bytes(f"pseq:{self._sid}:{b}")
+            if val is None:
+                raise KeyError(f"pseq:{self._sid}:{b} missing from nt_db")
+            self._cache[b] = val
 
     def __getitem__(self, item) -> str:
         if not isinstance(item, slice):

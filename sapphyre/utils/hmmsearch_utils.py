@@ -280,18 +280,12 @@ def get_diamondhits(
         return None, None
     genes_to_process = present_genes.split(",")
 
-    # Batch the per-gene reads into one native MultiGet instead of N sequential
-    # get_bytes calls -- RocksDB batches the block reads and per-key FFI is paid
-    # once. Falls back to per-key get_bytes on wrap_rocks <0.6.7. No extra RAM:
-    # the caller already holds every blob in gene_based_results.
-    multi_get_bytes = getattr(rocks_hits_db, "multi_get_bytes", None)
-    if multi_get_bytes is not None:
-        results = multi_get_bytes([f"gethits:{gene}".encode() for gene in genes_to_process])
-    else:
-        results = [rocks_hits_db.get_bytes(f"gethits:{gene}") for gene in genes_to_process]
-
+    # Per-key get_bytes, deliberately NOT multi_get_bytes: benchmarked, the
+    # batched MultiGet is 1.4-2.2x SLOWER here (it copies every key in and
+    # builds every result PyBytes at once, while per-key borrows and streams).
     gene_based_results = []
-    for gene, gene_result in zip(genes_to_process, results):
+    for gene in genes_to_process:
+        gene_result = rocks_hits_db.get_bytes(f"gethits:{gene}")
         if not gene_result:
             logv(f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue")
             continue

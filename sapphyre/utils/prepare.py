@@ -20,6 +20,7 @@ from tqdm import tqdm
 from .core import get_temp_dir, log_step, logv, reset_lap
 from .common import (
     log_worker_errors,
+    NT_COMPRESSION_DEFAULT,
     PARENT_CHUNK_SIZE,
     PARENT_SEQ_FORMAT_KEY,
     PARENT_SEQ_FORMAT_CHUNKED,
@@ -389,6 +390,7 @@ class PrepareTaxaJob:
     force_overwrite: bool
     first_iteration: bool = True
     never_overwrite: bool = False
+    nt_compression: str = NT_COMPRESSION_DEFAULT
 
 
 def _detect_is_genome(job: PrepareTaxaJob) -> bool:
@@ -454,7 +456,11 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     sequences_folder.mkdir(parents=True, exist_ok=True)
     taxa_destination_directory.mkdir(parents=True, exist_ok=True)
 
-    nt_db = wrap_rocks.RocksDB(str(nt_db_path))
+    nt_db = wrap_rocks.RocksDB(str(nt_db_path), compression=job.nt_compression)
+    # Prepare rebuilds this DB from scratch on every run, so the WAL buys
+    # nothing: skipping it makes the per-key writes ~3x faster. close() still
+    # flushes the memtable to SST, so a completed run is durable.
+    nt_db.disable_wal()
     prepared_file_destination = taxa_destination_directory / job.formatted_taxa_out
     prepared_file = None
     if job.keep_prepared:
@@ -512,9 +518,6 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
         scaffold_index: list[str] = []
         # Accumulate chunks and flush them in bounded batches so the re-key
         # doesn't turn one big blob-put into thousands of tiny per-key puts.
-        pending: dict[bytes, bytes] = {}
-        pending_bytes = 0
-        PARENT_WRITE_FLUSH = 8_000_000  # ~8 MB of chunk bytes per batch write
         for sid, (parent_name, parent_seq) in enumerate(
             processor.parent_sequences.items()
         ):
@@ -526,15 +529,9 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             blob = parent_seq.encode("ascii")
             scaffold_index.append(f"{parent_name}\t{sid}\t0\t{len(blob)}")
             for blk, start in enumerate(range(0, len(blob), PARENT_CHUNK_SIZE)):
-                chunk = blob[start : start + PARENT_CHUNK_SIZE]
-                pending[f"pseq:{sid}:{blk}".encode("ascii")] = chunk
-                pending_bytes += len(chunk)
-                if pending_bytes >= PARENT_WRITE_FLUSH:
-                    nt_db.batch_put_bytes(pending)
-                    pending = {}
-                    pending_bytes = 0
-        if pending:
-            nt_db.batch_put_bytes(pending)
+                nt_db.put_bytes(
+                    f"pseq:{sid}:{blk}", blob[start : start + PARENT_CHUNK_SIZE]
+                )
         # scaffold_index then the format flag are the commit markers, written
         # last (after every pseq chunk) so a half-written store never routes
         # as chunk-v1.
@@ -634,6 +631,7 @@ def main(args):
                 force_overwrite=args.overwrite,
                 first_iteration=getattr(args, "first_iteration", True),
                 never_overwrite=getattr(args, "never_overwrite", False),
+                nt_compression=getattr(args, "nt_compression", NT_COMPRESSION_DEFAULT),
             )
         )
 

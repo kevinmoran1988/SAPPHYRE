@@ -25,6 +25,19 @@ PARENT_CHUNK_SIZE = 65536
 PARENT_SEQ_FORMAT_KEY = "get:seq_format"
 PARENT_SEQ_FORMAT_CHUNKED = "chunk-v1"
 
+# RocksDB compression codecs, per DB (override with --nt-compression /
+# --hits-compression). Benchmarked on DNA-like chunks (393MB raw):
+#   zstd   3.05x smaller,  write 1.78s  read 0.70s   <- best compression
+#   lz4    1.75x smaller,  write 0.95s  read 0.38s   <- ~1.9x faster, +74% disk
+#   snappy 2.13x smaller,  write 1.07s  read 0.92s   (dominated by lz4)
+#   none   1.00x,          write 0.50s  read 0.18s
+# The nt DB holds the genome and dominates storage -> favour compression.
+# The hits DB is small next to it -> favour speed; the extra disk is negligible.
+# Codecs are recorded per SST block, so changing these only affects newly
+# written data; existing DBs stay readable.
+NT_COMPRESSION_DEFAULT = "zstd"
+HITS_COMPRESSION_DEFAULT = "lz4"
+
 
 def make_duped_consensus(raw_sequences: list, threshold: float) -> str:
     """Build a consensus from duped candidate sequences.
@@ -393,52 +406,6 @@ def has_non_refrence_entry(
             return True
 
     return False
-
-
-class BoundedBatchWriter:
-    """Accumulate ``put_bytes`` writes and flush them in bounded batches.
-
-    Replaces per-key ``db.put_bytes(k, v)`` loops (one FFI + WAL-logged write
-    each) with batched ``db.batch_put_bytes`` calls, while keeping peak RAM
-    bounded: pairs accumulate only until ~``flush_bytes`` of value bytes, then
-    the batch is written and cleared. Use ``put`` inside the loop and ``flush``
-    once after it (or use as a context manager). ``batch_put_bytes`` writes
-    without the WAL, which is fine for the rebuildable stages that produce these
-    per-gene blobs (the DB is flushed on close).
-
-    ``flush_bytes`` trades peak RAM against the per-flush overhead (each flush
-    copies the pending dict into a Rust batch, takes the memtable write lock,
-    and writes it). It defaults large (~1.25 GB = 1280 MB) so a typical stage
-    flushes only once or twice; the whole batch is transient and freed after
-    each flush.
-    """
-
-    __slots__ = ("_db", "_flush_bytes", "_pending", "_bytes")
-
-    def __init__(self, db, flush_bytes: int = 1_280_000_000):
-        self._db = db
-        self._flush_bytes = flush_bytes
-        self._pending: dict[bytes, bytes] = {}
-        self._bytes = 0
-
-    def put(self, key: str, value: bytes) -> None:
-        self._pending[key.encode()] = value
-        self._bytes += len(value)
-        if self._bytes >= self._flush_bytes:
-            self.flush()
-
-    def flush(self) -> None:
-        if self._pending:
-            self._db.batch_put_bytes(self._pending)
-            self._pending = {}
-            self._bytes = 0
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.flush()
-        return False
 
 
 def require_db_bytes(db, key, producer):

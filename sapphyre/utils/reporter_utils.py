@@ -40,18 +40,13 @@ def get_hmmresults(
         genes_to_process = [gene for gene in genes_to_process if gene not in blacklist]
 
     prefix = "gethits:" if is_map_or_mapreads else "gethmmhits:"
-    # Batch the per-gene reads into a single native MultiGet instead of N
-    # sequential get_bytes calls -- RocksDB batches the block reads and the
-    # per-key FFI overhead is paid once. Falls back to per-key get_bytes on an
-    # older wrap_rocks without multi_get_bytes (<0.6.7).
-    multi_get_bytes = getattr(rocks_hits_db, "multi_get_bytes", None)
-    if multi_get_bytes is not None:
-        results = multi_get_bytes([f"{prefix}{gene}".encode() for gene in genes_to_process])
-    else:
-        results = [rocks_hits_db.get_bytes(f"{prefix}{gene}") for gene in genes_to_process]
-
+    # Per-key get_bytes, deliberately NOT multi_get_bytes: benchmarked, the
+    # batched MultiGet is 1.4-2.2x SLOWER here because it copies every key in
+    # and builds every result PyBytes at once, while per-key borrows and
+    # streams.
     gene_based_results = []
-    for gene, gene_result in zip(genes_to_process, results):
+    for gene in genes_to_process:
+        gene_result = rocks_hits_db.get_bytes(f"{prefix}{gene}")
         if not gene_result:
             logv(f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue")
             continue
