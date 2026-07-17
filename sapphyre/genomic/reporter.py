@@ -730,8 +730,9 @@ class SparseParentSeq:
     ``_calibrate_offset`` -- ``len()`` and ``[start:stop]`` slicing -- while
     fetching only the fixed-size ``pseq:{sid}:{blk}`` chunks a requested window
     actually touches (cached per scaffold). Nothing whole-genome is ever
-    decompressed or decoded. Stored chunk bytes are already uppercase ASCII, so
-    a slice is ``chunk_bytes.decode("ascii")``.
+    decompressed or decoded. Chunks are stored in original case (softmask
+    preserved, for the native exon_dp reader), so a slice uppercases to match
+    the legacy loader: ``chunk_bytes.decode("ascii").upper()``.
 
     Fails loud (``KeyError``) if a covering chunk is missing -- a store bug
     surfaces as an exception, never as a silently-dropped fusion.
@@ -787,7 +788,7 @@ class SparseParentSeq:
             lo = max(start, base) - base
             hi = min(stop, base + len(chunk)) - base
             parts.append(chunk[lo:hi])
-        return b"".join(parts).decode("ascii")
+        return b"".join(parts).decode("ascii").upper()
 
 
 def _load_parent_seqs(nt_db, needed: set[str]):
