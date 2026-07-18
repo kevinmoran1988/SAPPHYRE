@@ -460,7 +460,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     # for this write-once, rebuilt-each-run load: it skips the L0->L1 zstd
     # re-compression that is pure write amplification here. Benchmarked ~9-11%
     # faster genomic prepare, byte-identical output, no read-side penalty
-    # (close() still flushes the memtable to SST). Requires wrap_rocks>=0.6.9.
+    # (close() still flushes the memtable to SST). Requires wrap_rocks>=0.6.10.
     nt_db = wrap_rocks.RocksDB(
         str(nt_db_path), compression=job.nt_compression, bulk_load=True
     )
