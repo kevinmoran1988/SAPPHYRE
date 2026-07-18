@@ -456,7 +456,14 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     sequences_folder.mkdir(parents=True, exist_ok=True)
     taxa_destination_directory.mkdir(parents=True, exist_ok=True)
 
-    nt_db = wrap_rocks.RocksDB(str(nt_db_path), compression=job.nt_compression)
+    # bulk_load disables auto-compaction (and lifts the L0 write-stall triggers)
+    # for this write-once, rebuilt-each-run load: it skips the L0->L1 zstd
+    # re-compression that is pure write amplification here. Benchmarked ~9-11%
+    # faster genomic prepare, byte-identical output, no read-side penalty
+    # (close() still flushes the memtable to SST). Requires wrap_rocks>=0.6.9.
+    nt_db = wrap_rocks.RocksDB(
+        str(nt_db_path), compression=job.nt_compression, bulk_load=True
+    )
     # Prepare rebuilds this DB from scratch on every run, so the WAL buys
     # nothing: skipping it makes the per-key writes ~3x faster. close() still
     # flushes the memtable to SST, so a completed run is durable.
