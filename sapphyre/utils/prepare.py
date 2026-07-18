@@ -185,21 +185,21 @@ class GenomicProcessor:
         """Process a single genomic FASTA file into chomped, indexed batches."""
         CHOMP_LEN = 1494
 
-        if not self.map_mode:
-            try:
-                # Validate the file is parseable before doing real work.
-                for _ in parse_fasta(fa_file_path, True):
-                    pass
-            except NeedletailError as e:
-                logv(f"Failed to parse {fa_file_path} with error:\n\t{e}\n", level=0)
-                return False
+        # Parse the file exactly once. Materializing here (instead of a separate
+        # validate-only pass followed by a second real parse) still fails before
+        # any DB write: list() consumes the whole file, so a malformed record
+        # raises NeedletailError up front, before the write loop below. Non-map
+        # runs downgrade that to a skip+log; map runs let it propagate, matching
+        # the previous behaviour.
+        try:
+            records = list(parse_fasta(fa_file_path, True))
+        except NeedletailError as e:
+            if self.map_mode:
+                raise
+            logv(f"Failed to parse {fa_file_path} with error:\n\t{e}\n", level=0)
+            return False
 
-        for_loop = parse_fasta(fa_file_path, True)
-
-        if self.verbose > 1:
-            for_loop = tqdm(for_loop)
-        else:
-            for_loop = list(for_loop)
+        for_loop = tqdm(records) if self.verbose > 1 else records
 
         for raw_header, parent_seq in for_loop:
             this_chromosome = "chromosome:" in raw_header
