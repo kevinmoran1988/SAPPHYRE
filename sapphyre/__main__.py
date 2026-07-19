@@ -197,10 +197,13 @@ def iterate_args_per_input(args):
             logv(f"Path does not exist: {path}, skipping.\n", level=0)
             continue
 
-        dbis_genome = _is_genome_in_nt_db(path)
         is_genome = is_genome_by_flag(path)
 
-        if dbis_genome and not is_genome:
+        # Only probe the nt_db when the flag is unset: _is_genome_in_nt_db does a
+        # full read-only open of the (multi-GB) nt_db every call, and its result
+        # is used solely to backfill the flag. When the flag is already set the
+        # open was pure overhead, repeated once per stage dispatch.
+        if not is_genome and _is_genome_in_nt_db(path):
             _write_genome_flag(path)
 
         yield argparse.Namespace(
