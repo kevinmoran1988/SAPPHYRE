@@ -30,6 +30,17 @@ from ..utils.split_calc import build_ref_columns, calculate_split, conserved_ref
 # ---- Debug logging for genome_resolve ----
 _log_file = None
 
+# Genome-wide GFF map, shared with resolve workers via the Pool initializer
+# instead of being pickled into every per-gene task tuple. It can hold 1e5-1e6
+# entries; starmap would otherwise re-serialise the whole map once per gene.
+_RESOLVE_GFF_DATA = None
+
+
+def _resolve_pool_init(node_to_gff_data):
+    """Pool initializer: publish the shared GFF map to each worker once."""
+    global _RESOLVE_GFF_DATA
+    _RESOLVE_GFF_DATA = node_to_gff_data
+
 
 def _dbg(msg, *args):
     if _log_file is not None:
@@ -158,10 +169,13 @@ def log_resolved_consensus(
     gene, input_path, output_path, compress,
     resolve_region_overlap, resolve_consensus,
     resolve_minimum_ambig,
-    node_to_gff_data, debug=False, log_dir=None,
+    debug=False, log_dir=None,
 ):
     """Resolve ambiguous regions using consensus over cluster members."""
     global _log_file
+    # Shared genome-wide GFF map, published once via the Pool initializer
+    # (or set directly on the serial path) rather than pickled per task.
+    node_to_gff_data = _RESOLVE_GFF_DATA
     if debug and _log_file is None:
         if log_dir is None:
             log_dir = os.getcwd()
@@ -665,13 +679,21 @@ def main(args, sub_dir):
             gene, input_folder, output_folder, compress,
             resolve_region_overlap, resolve_consensus,
             args.resolve_min_ambig,
-            node_to_gff_data, _debug, log_dir,
+            _debug, log_dir,
         )
         for gene in genes
     ]
 
+    # Publish the shared GFF map once: the serial path reads this global, and
+    # each pool worker gets its own copy via the initializer (one pickle per
+    # worker instead of one per gene).
+    _resolve_pool_init(node_to_gff_data)
     if args.processes > 1:
-        with Pool(args.processes) as pool:
+        with Pool(
+            args.processes,
+            initializer=_resolve_pool_init,
+            initargs=(node_to_gff_data,),
+        ) as pool:
             results = pool.starmap(log_resolved_consensus, arguments)
     else:
         results = [log_resolved_consensus(*arg) for arg in arguments]
