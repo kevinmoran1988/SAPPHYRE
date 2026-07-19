@@ -2,6 +2,7 @@ from argparse import Namespace
 import bisect
 from collections import Counter, defaultdict
 from functools import lru_cache
+import heapq
 from itertools import product
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
@@ -417,7 +418,9 @@ def merge_hits(
                         hit_a.chomp_start = min(hit_a.chomp_start, hit_b.chomp_start)
                         hit_a.chomp_end = max(hit_a.chomp_end, hit_b.chomp_end)
                         _compute_hit_frame(hit_a, parent_lens)
-                        _build_hit_header(hit_a, taxa_id)
+                        # hit_a.header is rebuilt once after the merge loop (S7);
+                        # nothing reads it mid-loop, so rebuilding the full
+                        # header on every merge step was O(k^2 log k) wasted work.
 
                         hits[j] = None
                         merge_occured = True
@@ -436,6 +439,12 @@ def merge_hits(
                 ]
 
     hits = [i for i in hits if i is not None]
+    # S7: rebuild the merged header once per surviving hit, now that each has its
+    # final children/coords. _build_hit_header no-ops when the header is unchanged
+    # (never-merged hits keep the header canonicalize() already gave them).
+    for hit in hits:
+        if hit.children:
+            _build_hit_header(hit, taxa_id)
     log = ["Merges for: " + hits[0].gene] + [
         get_merge_header(hit) for hit in hits if hit.children
     ]
@@ -1178,7 +1187,9 @@ def flanking_consensus_overrides(
         pool = clean_by_ps.get((info["parent"], info["strand"]))
         if not pool:
             continue
-        nearest = sorted(pool, key=lambda pi: abs(pi[0] - info["pos"]))[:flank_k]
+        nearest = heapq.nsmallest(
+            flank_k, pool, key=lambda pi: abs(pi[0] - info["pos"])
+        )
         votes = Counter(prelim[i]["top"] for _p, i in nearest)
         dom, _n = votes.most_common(1)[0]
         if dom != info["top"] and dom in info["cands"]:
