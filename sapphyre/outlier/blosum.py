@@ -154,6 +154,27 @@ def compare_means(
 
     passing = []
     failing = []
+
+    # S5: has_minimum_data previously re-scanned each reference's whole slice for
+    # every index_pair (O(pairs x refs x len)). The aligned reference columns and
+    # rejected_indices are fixed for the gene, so precompute per-column prefix
+    # sums once and reduce the per-(ref, index_pair) data check to O(1). Counts
+    # are integer-identical to the original scan (all refs share the aligned len).
+    _aln_len = len(references[0].raw) if references else 0
+    _kept_prefix = [0] * (_aln_len + 1)          # non-rejected columns in [0, k)
+    for _j in range(_aln_len):
+        _kept_prefix[_j + 1] = _kept_prefix[_j] + (0 if _j in rejected_indices else 1)
+    _ref_nz_prefix = []                          # per-ref: non-gap, non-rejected in [0, k)
+    for _ref in references:
+        _raw = _ref.raw
+        _pnz = [0] * (_aln_len + 1)
+        _acc = 0
+        for _j in range(_aln_len):
+            if _j not in rejected_indices and _raw[_j] != "-":
+                _acc += 1
+            _pnz[_j + 1] = _acc
+        _ref_nz_prefix.append(_pnz)
+
     for index_pair, candidates_at_index in candidates_dict.items():
         if dist_dir_path:
             dist_log_path = Path(dist_dir_path, f"{index_pair[0]}-{index_pair[1]}.csv")
@@ -184,10 +205,15 @@ def compare_means(
                 failing.append(candidate)
             continue
 
-        # Filter refs by minimum data requirement
+        # Filter refs by minimum data requirement (O(1) per ref via prefix sums;
+        # equivalent to has_minimum_data(ref.sequence, rejected_indices,
+        # ref_gap_percent, index_pair[0])). _kept is ref-independent for this pair.
+        _lo = index_pair[0] if index_pair[0] <= _aln_len else _aln_len
+        _hi = index_pair[1] if index_pair[1] <= _aln_len else _aln_len
+        _kept = _kept_prefix[_hi] - _kept_prefix[_lo]
         ref_alignments = [
-            ref for ref in references
-            if has_minimum_data(ref.sequence, rejected_indices, ref_gap_percent, index_pair[0])
+            ref for ref, _pnz in zip(references, _ref_nz_prefix)
+            if _kept > 0 and (_pnz[_hi] - _pnz[_lo]) / _kept >= ref_gap_percent
         ]
         if dist_log:
             dist_log.write(f"index, header, {','.join(ref.id for ref in ref_alignments)}\n")
