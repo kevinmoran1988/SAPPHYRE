@@ -550,7 +550,9 @@ def main(args: Namespace):
     data = json.encode(this_gene_based_scores)
     rocky.get_rock("rocks_hits_db").put_bytes(key, data)
 
-    rocky.get_rock("rocks_hits_db").flush()
+    # No flush() here: close_pointer() below flushes the memtable to SST, and
+    # flush() additionally runs an unbounded wait_for_compact drain for no
+    # durability benefit (single-key write).
     log_step("Done!", f"Found {final_count} sequences.", elapsed=True)
 
     rocky.close_pointer("rocks_nt_db")

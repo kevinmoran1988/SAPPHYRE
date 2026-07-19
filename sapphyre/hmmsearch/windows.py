@@ -642,8 +642,9 @@ def main(args):
     for gene, hits in gene_based_results.items():
         hits_db.put_bytes(f"gethmmhits:{gene}", encoder.encode(hits))
 
-    hits_db.flush()
-
+    # No flush() here: close() below flushes the memtable to SST, and flush()
+    # additionally runs an unbounded wait_for_compact drain for no durability
+    # benefit. Compaction never changes key->value, so results are unaffected.
     if args.debug:
         write_hmm_debug_logs(orthoset_root, gene_based_results, klog, kick_log, all_rescued_uids)
 
