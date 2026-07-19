@@ -42,6 +42,7 @@ from ..utils.diamond_utils import (
     _do_top_reference,
     _extract_hit_sequence,
     _find_header_end_index,
+    f64_le_threshold,
     _run_diamond,
     _run_internal_filters,
     _try_load_existing_results,
@@ -328,6 +329,10 @@ def main(args: Namespace) -> bool:
 
     precise_hit_threshold = Decimal("0.1") ** Decimal(hit_evalue_threshold)
     precise_diamond_threshold = Decimal("0.1") ** Decimal(args.diamond_evalue)
+    # Float equivalents for the vectorised DataFrame filters (float64-vs-Decimal
+    # forces a per-element object-dtype loop); reproduces `col <= <Decimal>` exactly.
+    hit_threshold_f = f64_le_threshold(precise_hit_threshold)
+    diamond_threshold_f = f64_le_threshold(precise_diamond_threshold)
 
     recipe = nt_db.get("getall:batches")
     if not recipe:
@@ -416,9 +421,9 @@ def main(args: Namespace) -> bool:
 
     # ---- Evalue + ref_taxa filter ----
     if gfm != "multi":
-        df = df[df["evalue"] <= precise_hit_threshold]
+        df = df[df["evalue"] <= hit_threshold_f]
     else:
-        df = df[df["evalue"] <= precise_diamond_threshold]
+        df = df[df["evalue"] <= diamond_threshold_f]
     df = df[df["ref_taxa"].isin(quick_top_ref)]
 
     headers = df["header"].unique()

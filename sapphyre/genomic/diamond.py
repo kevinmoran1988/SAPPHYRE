@@ -44,7 +44,8 @@ from ..utils.diamond_utils import (
     _run_internal_filters,
     _try_load_existing_results,
     empty_file,
-    get_head_to_seq,
+    f64_le_threshold,
+    get_hit_seqs_and_headers,
     get_valid_variants,
     multi_filter,
     parse_csv,
@@ -645,6 +646,11 @@ def main(args: Namespace) -> bool:
     precise_diamond_threshold = Decimal("0.1") ** Decimal(
         args.diamond_evalue,
     )
+    # Float equivalents for the vectorised DataFrame filters below. Comparing a
+    # float64 column against a Decimal forces a per-element object-dtype loop;
+    # f64_le_threshold reproduces `col <= <Decimal>` bit-for-bit as float<=float.
+    hit_threshold_f = f64_le_threshold(precise_hit_threshold)
+    diamond_threshold_f = f64_le_threshold(precise_diamond_threshold)
 
     recipe = nt_db.get("getall:batches")
     if recipe:
@@ -710,7 +716,7 @@ def main(args: Namespace) -> bool:
     # Average evalue
     logv(f"Average evalue: {df['evalue'].mean()}")
     most_common = count_taxa(
-        df, gfm, genome_score_filter, precise_hit_threshold, args.verbose
+        df, gfm, genome_score_filter, hit_threshold_f, args.verbose
     )
 
     with open(path.join(orthoset_root, "diamond_top_ref.csv"), "w") as fp:
@@ -739,9 +745,9 @@ def main(args: Namespace) -> bool:
 
     log_step("Wrote top refs.", "Processing data.", lap=True, elapsed=True)
     if not gfm == "multi":
-        df = df[df["evalue"] <= precise_hit_threshold]
+        df = df[df["evalue"] <= hit_threshold_f]
     else:
-        df = df[df["evalue"] <= precise_diamond_threshold]
+        df = df[df["evalue"] <= diamond_threshold_f]
     df = df[
         df["ref_taxa"].isin(quick_top_ref)
     ]  # Quickly filter out hits that are not in the top refs
@@ -780,8 +786,13 @@ def main(args: Namespace) -> bool:
         )
         del valid_variants
 
-        head_to_seq = get_head_to_seq(
-            nt_db, recipe, NodeWindow(node_list, args.cluster_max_distance)
+        # filtered_headers keeps the full +/-window membership set (the reporter
+        # re-reads those headers' sequences), but head_to_seq now materialises
+        # sequence bytes for the hit nodes only -- the sole thing _write_hits_to_db
+        # reads -- instead of the ~200x-larger window neighbourhood.
+        hit_nodes = set(node_list)
+        head_to_seq, filtered_headers = get_hit_seqs_and_headers(
+            nt_db, recipe, NodeWindow(node_list, args.cluster_max_distance), hit_nodes
         )
 
         present_genes, passes = _write_hits_to_db(
@@ -813,7 +824,7 @@ def main(args: Namespace) -> bool:
 
         db.put_bytes(
             "getall:filtered_headers",
-            json_encoder.encode(list(head_to_seq.keys())),
+            json_encoder.encode(filtered_headers),
         )
 
         del head_to_seq

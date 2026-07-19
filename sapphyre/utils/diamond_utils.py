@@ -2,6 +2,7 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from decimal import Decimal
 from itertools import combinations
+import math
 from os import listdir, makedirs, path, remove, sep, stat
 import shutil
 import subprocess
@@ -500,6 +501,64 @@ class NodeWindow:
         if idx > 0 and header - nodes[idx - 1] <= window:
             return True
         return False
+
+
+def f64_le_threshold(d):
+    """Largest float ``t`` with ``(a <= t) == (a <= d)`` for every float ``a``.
+
+    A pandas ``float64`` column compared against a ``Decimal`` scalar is
+    evaluated element-by-element in object dtype (~1000x slower than a
+    float-vs-float vectorised compare).  Casting the Decimal to float is not
+    safe on its own: ``float(Decimal('1e-5')) > Decimal('1e-5')``, so the
+    nearest double would wrongly KEEP a row the Decimal comparison rejects.
+    Step down one ULP when the nearest double overshoots, giving a plain float
+    that reproduces ``col <= d`` bit-for-bit.
+    """
+    t = float(d)
+    return math.nextafter(t, -math.inf) if Decimal(t) > d else t
+
+
+def get_hit_seqs_and_headers(nt_db, recipe, nodes_present, hit_nodes):
+    """One pass over the nt batches for the genomic Diamond stage.
+
+    Returns ``(head_to_seq, present_headers)``:
+      * ``present_headers`` -- every header within the window (``nodes_present``).
+        ``getall:filtered_headers`` must stay equal to this set because the
+        reporter re-reads those exact headers' sequences via ``get_node_to_seq``.
+      * ``head_to_seq`` -- sequence bytes for ONLY the hit nodes (``hit_nodes``),
+        whose sole consumer is ``_extract_hit_sequence(head_to_seq[hit.node])``.
+
+    Splitting the two avoids materialising sequence bytes for the up-to-2D window
+    neighbours of every hit (previously stored via ``get_head_to_seq`` and then
+    freed unread -- ~95% of the allocated sequence bytes on a large genome).
+    """
+    head_to_seq = {}
+    present_headers = []
+    for i in recipe:
+        lines = nt_db.get_bytes(f"ntbatch:{i}")
+
+        start = 0
+        while start < len(lines):
+            end = lines.find(b"\n", start)
+            if end == -1:
+                break
+
+            header = int(lines[start + 1 : end])  # Skipping the '>'
+
+            start = end + 1  # Move to the sequence line
+
+            end = lines.find(b"\n", start)
+            if end == -1:
+                break
+
+            if header in nodes_present:
+                present_headers.append(header)
+                if header in hit_nodes:
+                    head_to_seq[header] = lines[start:end]
+
+            start = end + 1  # Move to the next header
+
+    return head_to_seq, present_headers
 
 
 def get_head_to_seq(nt_db, recipe, nodes_present):
