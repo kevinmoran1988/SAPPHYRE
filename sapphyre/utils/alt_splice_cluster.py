@@ -143,7 +143,7 @@ def _check_monotonicity(cand_rec, anchor_mems, module_strand):
     if not cand_rec.seq_data_coords:
         return list(anchor_mems)
 
-    m_median = _median_col(cand_rec.seq_data_coords)
+    m_median = cand_rec.median_data_col
     sign = -1 if module_strand == "-" else 1
 
     kept = []
@@ -163,7 +163,7 @@ def _check_monotonicity(cand_rec, anchor_mems, module_strand):
                 kept.append(s)
             continue
 
-        col_delta = _median_col(s.seq_data_coords) - m_median
+        col_delta = s.median_data_col - m_median
         if (sign * gpos_delta) * col_delta < 0:
             continue
 

@@ -177,6 +177,19 @@ class ClusterRec:
         """Largest data column index, or None if no data cols."""
         return max(self.seq_data_coords) if self.seq_data_coords else None
 
+    @cached_property
+    def median_data_col(self):
+        """Median data column index, or None if no data cols.
+
+        Cached because _find_best_host queries the same host record's median
+        once per candidate; seq_data_coords is treated as immutable (min/max
+        above already assume this).
+        """
+        if not self.seq_data_coords:
+            return None
+        s = sorted(self.seq_data_coords)
+        return s[len(s) // 2]
+
     def get_first_id(self):
         """Return the smallest integer node ID."""
         return min(self.ids)
