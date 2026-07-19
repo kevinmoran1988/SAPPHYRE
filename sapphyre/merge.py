@@ -202,19 +202,16 @@ def calculate_split(
     base_score = 0
     highest_scoring_pos = overlap_start
 
+    # comparison_sequences[i] is a Counter; Counter[missing] == 0, so the
+    # explicit membership tests are unnecessary (adding 0 is a no-op).
     for i in range(overlap_start, overlap_end):
-        character = sequence_a[i]
-        if character in comparison_sequences[i]:
-            base_score += comparison_sequences[i].count(character)
+        base_score += comparison_sequences[i][sequence_a[i]]
     highest_score = base_score
 
     for i in range(overlap_start, overlap_end):
-        character_a = sequence_a[i]
-        character_b = sequence_b[i]
-        if character_a in comparison_sequences[i]:
-            base_score -= comparison_sequences[i].count(character_a)
-        if character_b in comparison_sequences[i]:
-            base_score += comparison_sequences[i].count(character_b)
+        col = comparison_sequences[i]
+        base_score -= col[sequence_a[i]]
+        base_score += col[sequence_b[i]]
         if base_score >= highest_score:
             highest_score = base_score
             highest_scoring_pos = i
@@ -383,13 +380,15 @@ def do_protein(
 
     gene_out = []
 
-    # Grab all the reference sequences
-    comparison_sequences = defaultdict(list)
+    # Grab all the reference sequences. Per-column Counters so calculate_split
+    # can look up a character's frequency in O(1) instead of a list `in` +
+    # `.count()` scan (O(n_refs)) per position.
+    comparison_sequences = defaultdict(Counter)
     for header, sequence in references:
         gene_out.append((header, sequence))
         if protein == "aa":
             for i, let in enumerate(sequence):
-                comparison_sequences[i].append(let)
+                comparison_sequences[i][let] += 1
 
     # Grab all the candidate sequences and sort into taxa id based groups
     taxa_groups = {}
