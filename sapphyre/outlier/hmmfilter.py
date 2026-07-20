@@ -33,6 +33,7 @@ class HmmfilterArgs(Struct):
     score_diff_internal: float
     matching_consensus_percent: float
     no_dupes: bool
+    orthoset: str
 
 
 class BatchArgs(Struct):
@@ -585,6 +586,7 @@ def main(args, from_folder):
         score_diff_internal=args.score_diff_internal,
         matching_consensus_percent=matching_consensus_percent,
         no_dupes=args.no_dupes,
+        orthoset=args.orthoset,
     )
     return do_folder(this_args, args.INPUT)
 
