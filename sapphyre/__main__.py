@@ -43,7 +43,10 @@ def _log_cli_history(args):
     taxa folder directly or a parent containing multiple taxa subfolders
     (detected via the ``sequences/`` marker ``prepare`` writes).  Parent
     inputs without taxa-shaped children yet (first ``prepare`` run on a
-    folder of raw FASTAs) fall back to ``<input>/logs/``.
+    folder of raw FASTAs) log beside the dataset ``prepare`` is about to
+    create (``<--out>/<input name>/logs/``).  We never write into the
+    input tree; if that destination can't be resolved (subcommand has no
+    ``--out``) the entry is skipped instead.
 
     Honours ``--iterate N`` by clamping the iteration index so the log
     lands in the same iteration the pipeline will write to, even when a
@@ -80,6 +83,20 @@ def _log_cli_history(args):
                 pass
         return os.path.join(taxa, "logs")
 
+    def _fallback_log_dir(inp):
+        """Log dir for an input that has no taxa-shaped children yet.
+
+        This is the first ``prepare`` on a folder of raw FASTAs. Point at the
+        dataset prepare is about to build (``<--out>/<input name>``, matching
+        prepare's own ``Path(args.out) / input_path.parts[-1]``) rather than
+        writing a log into the user's input tree. ``--out`` only exists on the
+        prepare subcommand; anywhere else we skip the entry entirely.
+        """
+        out = getattr(args, "out", None)
+        if not out:
+            return None
+        return os.path.join(str(out), os.path.basename(os.path.normpath(inp)), "logs")
+
     targets = []  # (path, is_taxa)
     for inp in inputs:
         if not isinstance(inp, str) or not os.path.isdir(inp):
@@ -103,7 +120,9 @@ def _log_cli_history(args):
             targets.append((inp, False))
 
     for target, is_taxa in targets:
-        log_dir = _log_dir_for_taxa(target) if is_taxa else os.path.join(target, "logs")
+        log_dir = _log_dir_for_taxa(target) if is_taxa else _fallback_log_dir(target)
+        if log_dir is None:
+            continue
         try:
             os.makedirs(log_dir, exist_ok=True)
             with open(os.path.join(log_dir, "cli_history.log"), "a") as fh:
