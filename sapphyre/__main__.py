@@ -446,7 +446,7 @@ def diamond_args(par):
         "-tmax",
         "--top-ref-max",
         type=int,
-        default=5,
+        default=10,
         help="Maximum number of reference taxa retained per gene, taking the most-common taxa first. {DEFAULT: 5}",
     )
     par.add_argument(
