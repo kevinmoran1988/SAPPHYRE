@@ -1387,6 +1387,7 @@ def process_folder(args, input_path):
 
     id_generation = None
     if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
+        logv("Generating copy IDs for isoforms.", level=0)
         id_generation = defaultdict(dict)
         id_counter = defaultdict(int)
         # (taxa_id, gene, cluster_base) -> copy number, so isoforms of the
@@ -1411,6 +1412,7 @@ def process_folder(args, input_path):
 
     # Per-gene exon counts (from combine's cluster CSV) drive the exon-aware
     # easing of the --coverage kick. Empty for non-genome runs -> flat coverage.
+    logv("Loading cluster exon counts for coverage kick", level=1)
     cluster_exon_counts = _load_cluster_exon_counts(search_bases)
 
     arguments = []
@@ -1450,6 +1452,7 @@ def process_folder(args, input_path):
 
         arguments.append((this_config,))
 
+    logv(f"Processing {len(arguments)} genes with {args.processes} processes", level=1)
     if args.processes > 1:
         with Pool(args.processes) as pool:
             to_write = pool.starmap(clean_gene, arguments, chunksize=1)
@@ -1507,8 +1510,11 @@ def process_folder(args, input_path):
     taxon_to_taxa = {}
 
     positions = None
+    keep_offsets = None
     if args.position != {1, 2, 3}:
         positions = [i for i in range(3) if str(i + 1) not in set(str(args.position))]
+        # Complement of `positions`, ascending: the within-codon offsets kept.
+        keep_offsets = [i for i in range(3) if i not in positions]
 
     # --- column classification counters (per run) ---
     total_lax = 0
@@ -1720,11 +1726,15 @@ def process_folder(args, input_path):
 
             for i, (header, sequence) in enumerate(nt_content):
                 if positions:
-                    sequence = list(sequence)
-                    for ai in range(0, len(sequence), 3):
-                        for ti in positions:
-                            sequence[ai + ti] = ""
-                    sequence = "".join(sequence)
+                    # Emit the kept codon offsets directly instead of expanding
+                    # the sequence into a per-character list, blanking entries
+                    # and re-joining (that materialised one list element per
+                    # base for every sequence).
+                    sequence = "".join(
+                        sequence[ai + t]
+                        for ai in range(0, len(sequence), 3)
+                        for t in keep_offsets
+                    )
 
                 if i == 0:
                     this_gene_global_length = len(sequence)
@@ -1736,38 +1746,46 @@ def process_folder(args, input_path):
     if args.concat:
         for type_ in ["aa", "nt"]:
             log = {}
-            taxa_sequences_global = defaultdict(list)
+            genes_in_order = list(sequences[type_])
 
-            for gene_i, gene in enumerate(sequences[type_]):
-                this_sequences = sequences[type_][gene]
-
+            # Charset ranges: a cheap pass over gene lengths, no sequence data.
+            end = 0
+            for gene_i, gene in enumerate(genes_in_order):
                 if gene_i == 0:
                     start = 1
                     end = gene_lengths[type_][gene]
                 else:
                     start = end + 1
                     end = start + (gene_lengths[type_][gene] - 1)
-
-                for taxa in taxa_global:
-                    if taxa not in this_sequences:
-                        seq = "-" * gene_lengths[type_][gene]
-                    else:
-                        seq = this_sequences[taxa]
-
-                    taxa_sequences_global[taxa].append(seq)
-
                 log[gene] = (start, end)
+
+            # One shared gap string per gene. This used to allocate a fresh
+            # "-" * gene_length for every taxon missing from every gene, i.e.
+            # up to genes x taxa full-length allocations.
+            gap_for_gene = {
+                gene: "-" * gene_lengths[type_][gene] for gene in genes_in_order
+            }
 
             output_fas = processed_folder.joinpath(no_suffix + f".{type_}.fas")
             output_nex = processed_folder.joinpath(no_suffix + f".{type_}.nex")
 
-            taxa_present = sorted(taxa_sequences_global.keys())
+            # Matches the old sorted(taxa_sequences_global.keys()), which was
+            # only populated from inside the gene loop -- so no genes means no
+            # rows, rather than a file of empty records.
+            taxa_present = sorted(taxa_global) if genes_in_order else []
 
+            # Stream each row straight to disk. Previously every row was
+            # accumulated into a list (a second full index of the alignment),
+            # joined into one multi-MB string, and then copied again by the
+            # trailing + "\n" -- so peak memory held the whole supermatrix
+            # plus two copies of the widest row.
             with open(output_fas, "w", encoding="UTF-8") as fp:
                 for taxa in taxa_present:
-                    taxa_contig_sequence = taxa_sequences_global[taxa]
                     fp.write(">" + taxa + "\n")
-                    fp.write("".join(taxa_contig_sequence) + "\n")
+                    for gene in genes_in_order:
+                        seq = sequences[type_][gene].get(taxa)
+                        fp.write(gap_for_gene[gene] if seq is None else seq)
+                    fp.write("\n")
 
             with open(output_nex, "w", encoding="UTF-8") as fp:
                 fp.write("#nexus\nbegin sets;\n")
@@ -1775,6 +1793,11 @@ def process_folder(args, input_path):
                     fp.write(f"CHARSET {gene} = {start}-{end} ;\n")
 
                 fp.write("end;\n")
+
+            # Release this half before building the other one; aa and nt were
+            # both held in memory until the end of the run.
+            sequences[type_].clear()
+            gap_for_gene.clear()
 
     if args.rename and id_generation is not None and not generate_names:
         ors_stats = generate_stats(
