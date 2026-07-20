@@ -7,8 +7,9 @@ Detection features:
   1. Premature stop codons in per-node AA sequences
   2. Internal deletions (ref-occupied MSA columns between consecutive
      exons that the cluster doesn't cover, with insufficient genomic space)
+     -- DISABLED (detector-artifact false positives)
   3. Intron violations (consecutive exons too close genomically for a
-     real intron)
+     real intron) -- DISABLED (unreliable on its own; no longer scored)
   4. Truncation (csv_coverage: fraction of ref-occupied columns covered)
 """
 from __future__ import annotations
@@ -258,8 +259,9 @@ def analyze_cluster(
         reverse=(node_infos[0].strand == "-"),
     )
 
-    # --- Premature stop codons ---
-    total_stops = sum(n.aa_seq.count("*") for n in nodes if n.aa_seq)
+    # --- Premature stop codons (disabled; may be re-enabled later) ---
+    total_stops = 0
+    # total_stops = sum(n.aa_seq.count("*") for n in nodes if n.aa_seq)
 
     # --- Missing internal ref columns ---
     missing_internal = 0
@@ -271,16 +273,21 @@ def analyze_cluster(
 
     # Deletion detection is intentionally disabled: it can't tell a real
     # missing-ref-column run from a detector artifact that splits one exon
-    # into two records.  Intron-violation is gap-only and stays on.
+    # into two records.
+    #
+    # Intron-violation detection is also disabled: a small genomic gap between
+    # consecutive exons is not a reliable pseudogene signal on its own and
+    # produced too many false positives, so it no longer contributes to the
+    # pseudogene score. The counting loop is kept commented for easy re-enable.
     deletions = 0
     intron_violations = 0
 
-    for i in range(len(nodes) - 1):
-        na, nb = nodes[i], nodes[i + 1]
-        if na.scaffold != nb.scaffold:
-            continue
-        if _genomic_gap(na, nb) < MIN_INTRON_BP:
-            intron_violations += 1
+    # for i in range(len(nodes) - 1):
+    #     na, nb = nodes[i], nodes[i + 1]
+    #     if na.scaffold != nb.scaffold:
+    #         continue
+    #     if _genomic_gap(na, nb) < MIN_INTRON_BP:
+    #         intron_violations += 1
 
     # --- Genomic span ---
     gff_start = min(n.start for n in nodes)
@@ -456,35 +463,38 @@ def run(
             cid, cinfo, node_infos, all_ref_columns.get(cinfo.family, set()),
         ))
 
-    # Build set of pseudogenic cluster IDs (scored disruptions + truncated
-    # tandem copies of the family representative).
+    # Detect truncated tandem copies -- used only for the isoform_type tag below.
     truncated_cids = detect_truncated_copies(results)
-    pseudo_cids = {r.cluster_id for r in results if r.pseudo_score > 0} | truncated_cids
 
-    # Write results CSV.
-    results.sort(key=lambda r: r.pseudo_score, reverse=True)
-
-    fields = [
-        "cluster_id", "family", "cluster_idx",
-        "pseudo_score", "pseudogenic", "stops", "deletions",
-        "intron_violations",
-        "csv_coverage", "missing_internal_cols",
-        "total_exons", "scaffold", "gff_start", "gff_end",
-        "nodes_in_cluster", "disablement_flags",
-    ]
-
-    with open(output_path, "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(fields)
-        for r in results:
-            writer.writerow([
-                r.cluster_id, r.family, r.cluster_idx,
-                r.pseudo_score, r.cluster_id in pseudo_cids,
-                r.stops, r.deletions, r.intron_violations,
-                r.csv_coverage, r.missing_internal_cols,
-                r.total_exons, r.scaffold, r.gff_start, r.gff_end,
-                r.nodes_in_cluster, _disablement_flags(r),
-            ])
+    # Pseudogenic scoring/tagging is disabled: the `pseudogenic` column and the
+    # pseudogene_results.csv (which feeds consensus_merge's disablement_flags)
+    # are intentionally left empty. Kept commented for easy re-enable.
+    # pseudo_cids = {r.cluster_id for r in results if r.pseudo_score > 0} | truncated_cids
+    #
+    # # Write results CSV.
+    # results.sort(key=lambda r: r.pseudo_score, reverse=True)
+    #
+    # fields = [
+    #     "cluster_id", "family", "cluster_idx",
+    #     "pseudo_score", "pseudogenic", "stops", "deletions",
+    #     "intron_violations",
+    #     "csv_coverage", "missing_internal_cols",
+    #     "total_exons", "scaffold", "gff_start", "gff_end",
+    #     "nodes_in_cluster", "disablement_flags",
+    # ]
+    #
+    # with open(output_path, "w", newline="") as f:
+    #     writer = csv.writer(f)
+    #     writer.writerow(fields)
+    #     for r in results:
+    #         writer.writerow([
+    #             r.cluster_id, r.family, r.cluster_idx,
+    #             r.pseudo_score, r.cluster_id in pseudo_cids,
+    #             r.stops, r.deletions, r.intron_violations,
+    #             r.csv_coverage, r.missing_internal_cols,
+    #             r.total_exons, r.scaffold, r.gff_start, r.gff_end,
+    #             r.nodes_in_cluster, _disablement_flags(r),
+    #         ])
 
     # Update the cluster CSV in-place.
     tagged_count = 0
@@ -499,9 +509,10 @@ def run(
         for row in reader:
             family = row["gene"].replace(".aa.fa", "")
             cid = f"{family}_clus_{row['cluster_index']}"
-            if cid in pseudo_cids:
-                row["pseudogenic"] = "Pseudogenic"
-                tagged_count += 1
+            # Pseudogenic tagging disabled (kept for re-enable):
+            # if cid in pseudo_cids:
+            #     row["pseudogenic"] = "Pseudogenic"
+            #     tagged_count += 1
             # Truncated tandem copies get a descriptive isoform type.
             if cid in truncated_cids:
                 row["isoform_type"] = "truncated"
@@ -512,14 +523,10 @@ def run(
         writer.writeheader()
         writer.writerows(rows_out)
 
-    with_stops = sum(1 for r in results if r.stops > 0)
-    with_del = sum(1 for r in results if r.deletions > 0)
-    with_intron = sum(1 for r in results if r.intron_violations > 0)
-
+    # Pseudogenic scoring (stops/deletions/introns) and the results CSV are
+    # disabled; only the truncated isoform_type tag is applied.
     logv(f"Pseudogene detect: {len(results)} clusters analyzed, "
-        f"{tagged_count} tagged pseudogenic "
-        f"(stops={with_stops}, deletions={with_del}, "
-        f"intron_violations={with_intron}, truncated={len(truncated_cids)}). "
-        f"Wrote {output_path}")
+        f"truncated={len(truncated_cids)} tagged isoform_type=truncated "
+        f"(pseudogenic/disablement tagging disabled).")
 
     return True
