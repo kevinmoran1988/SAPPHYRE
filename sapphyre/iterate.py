@@ -734,5 +734,5 @@ def main(args):
 
     results = [iterate(folder, args) for folder in args.INPUT]
 
-    log_step("", "overall.", elapsed=True, level=0)
+    log_step("", "overall.", module=True, level=0)
     return all(results)

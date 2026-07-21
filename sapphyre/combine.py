@@ -440,5 +440,5 @@ def main(args):
                         out_fp.write(f"{taxa_name},{line}\n")
         logv(f"Wrote combined cluster CSV: {combined_csv_path}", level=0)
 
-    log_step("Finished", "overall.", elapsed=True, level=0)
+    log_step("Finished", "overall.", module=True, level=0)
     return True

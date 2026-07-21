@@ -511,7 +511,7 @@ def main(args: Namespace) -> bool:
     # nt_db opened read_only above; nothing to flush.
     nt_db.close()
 
-    log_step("Done!", "overall.", elapsed=True)
+    log_step("Done!", "overall.", module=True)
     return True
 
 

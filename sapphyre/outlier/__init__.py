@@ -14,7 +14,7 @@ from . import (
 )
 from ..utils.common import is_genome_by_flag, run_root, expand_input_taxa
 from ..utils.checkpoint import ensure_available, seal
-from ..utils.core import log_step, logv, logerr
+from ..utils.core import log_step, logv, logerr, reset_elapsed
 
 _PRE_INPUT_FOLDERS = {"trimmed", "align", "coverage/pass"}
 _ARCHIVABLE_FOLDERS = {
@@ -40,6 +40,8 @@ def main(argsobj):
         if not os.path.exists(folder):
             logv("ERROR: All folders passed as argument must exists.", level=0)
             return
+
+        reset_elapsed()  # taxa boundary
 
         this_args = vars(argsobj)
         this_args["INPUT"] = folder
@@ -195,7 +197,7 @@ def main(argsobj):
 
             _seal_consumed_folders()
 
-    log_step(None, "overall.", elapsed=True)
+    log_step(None, "overall.", module=True)
 
     return True
 

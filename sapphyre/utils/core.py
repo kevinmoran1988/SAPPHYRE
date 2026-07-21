@@ -31,8 +31,11 @@ def _read_env_verbosity():
 
 _LOG_FH = None
 _LOG_VERBOSITY = _read_env_verbosity()
+# Timer tiers: individual (_LOG_START, per taxa), module (_LOG_MODULE_START),
+# total (owned by auto).
 _LOG_START = None
 _LOG_LAST_LAP = None
+_LOG_MODULE_START = None
 _LOG_BANNERED = set()  # abspaths already given a run header this process
 
 
@@ -95,10 +98,10 @@ def start_log(verbosity=0):
     also exported to ``SAPPHYRE_VERBOSITY`` so multiprocessing workers spawned
     afterwards inherit it.
     """
-    global _LOG_VERBOSITY, _LOG_START, _LOG_LAST_LAP
+    global _LOG_VERBOSITY, _LOG_START, _LOG_LAST_LAP, _LOG_MODULE_START
     _LOG_VERBOSITY = verbosity
     environ[_VERBOSITY_ENV] = str(verbosity)
-    _LOG_START = _LOG_LAST_LAP = time()
+    _LOG_START = _LOG_LAST_LAP = _LOG_MODULE_START = time()
 
 
 def _emit(line, level):
@@ -119,15 +122,15 @@ def reset_lap():
 
 
 def reset_elapsed():
-    """Reset the ``Elapsed`` base to now (and the lap checkpoint with it).
-
-    ``auto`` calls this at each stage boundary so a stage's ``Elapsed`` reflects
-    that stage's own runtime instead of the cumulative time since the whole
-    pipeline started -- otherwise a late stage's first log line shows the
-    accumulated total (e.g. "Elapsed 100s") as if that step took that long. The
-    whole-run total is tracked separately by ``auto`` via its own timer."""
+    """Reset the individual-timer base and lap checkpoint. Call per taxa."""
     global _LOG_START, _LOG_LAST_LAP
     _LOG_START = _LOG_LAST_LAP = time()
+
+
+def reset_module():
+    """Reset the module-timer base. Call once per module invocation."""
+    global _LOG_MODULE_START
+    _LOG_MODULE_START = time()
 
 
 def logv(msg, level=1):
@@ -159,7 +162,7 @@ def logerr(msg=""):
         _LOG_FH.flush()
 
 
-def log_step(a=None, b=None, *, lap=False, elapsed=False, level=1):
+def log_step(a=None, b=None, *, lap=False, elapsed=False, module=False, level=1):
     """Log a pipeline step with inline timing.
 
     Renders ``"<a> [Took <lap>s.] [Elapsed <total>s.] [<b>]"`` -- e.g.
@@ -167,10 +170,9 @@ def log_step(a=None, b=None, *, lap=False, elapsed=False, level=1):
     -> ``"Reclustering done. Took 1.23s. Elapsed 45.67s. Writing coord data."``
     ``b`` (the next step) may be omitted.
 
-    ``lap`` is the time since the previous ``lap=True`` call (or ``start_log``);
-    ``elapsed`` is the time since ``start_log`` -- rendered as ``Elapsed`` when a
-    ``lap`` ``Took`` sits beside it (a running total), or as ``Took`` on its own
-    (a stage-completion summary reads as a duration).  Gated/sunk like ``logv``.
+    ``lap`` is since the previous ``lap=True`` call; ``elapsed`` since the last
+    ``reset_elapsed`` (this taxa); ``module`` since the last ``reset_module``
+    (whole module). Rendered ``Elapsed`` beside a ``lap``, else ``Took``.
     """
     global _LOG_LAST_LAP
     parts = []
@@ -188,6 +190,9 @@ def log_step(a=None, b=None, *, lap=False, elapsed=False, level=1):
         # as the duration the stage took, so label it "Took".
         label = "Elapsed" if lap else "Took"
         parts.append(f"{label} {now - base:.2f}s.")
+    if module:
+        base = _LOG_MODULE_START if _LOG_MODULE_START is not None else now
+        parts.append(f"Took {now - base:.2f}s.")
     if b:
         parts.append(b)
     _emit(" ".join(parts), level)

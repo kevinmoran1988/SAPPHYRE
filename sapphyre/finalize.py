@@ -19,7 +19,7 @@ from bs4 import BeautifulSoup
 
 from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_root, to_percent
 from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import log_step, logerr, logv
+from .utils.core import log_step, logerr, logv, reset_elapsed
 from .utils.web import fetch_url
 from .utils.reporter_utils import clean_taxa
 
@@ -1513,7 +1513,6 @@ def process_folder(args, input_path):
     keep_offsets = None
     if args.position != {1, 2, 3}:
         positions = [i for i in range(3) if str(i + 1) not in set(str(args.position))]
-        # Complement of `positions`, ascending: the within-codon offsets kept.
         keep_offsets = [i for i in range(3) if i not in positions]
 
     # --- column classification counters (per run) ---
@@ -1726,10 +1725,6 @@ def process_folder(args, input_path):
 
             for i, (header, sequence) in enumerate(nt_content):
                 if positions:
-                    # Emit the kept codon offsets directly instead of expanding
-                    # the sequence into a per-character list, blanking entries
-                    # and re-joining (that materialised one list element per
-                    # base for every sequence).
                     sequence = "".join(
                         sequence[ai + t]
                         for ai in range(0, len(sequence), 3)
@@ -1748,7 +1743,6 @@ def process_folder(args, input_path):
             log = {}
             genes_in_order = list(sequences[type_])
 
-            # Charset ranges: a cheap pass over gene lengths, no sequence data.
             end = 0
             for gene_i, gene in enumerate(genes_in_order):
                 if gene_i == 0:
@@ -1759,9 +1753,7 @@ def process_folder(args, input_path):
                     end = start + (gene_lengths[type_][gene] - 1)
                 log[gene] = (start, end)
 
-            # One shared gap string per gene. This used to allocate a fresh
-            # "-" * gene_length for every taxon missing from every gene, i.e.
-            # up to genes x taxa full-length allocations.
+            # One shared gap string per gene, not one per missing taxon.
             gap_for_gene = {
                 gene: "-" * gene_lengths[type_][gene] for gene in genes_in_order
             }
@@ -1769,16 +1761,8 @@ def process_folder(args, input_path):
             output_fas = processed_folder.joinpath(no_suffix + f".{type_}.fas")
             output_nex = processed_folder.joinpath(no_suffix + f".{type_}.nex")
 
-            # Matches the old sorted(taxa_sequences_global.keys()), which was
-            # only populated from inside the gene loop -- so no genes means no
-            # rows, rather than a file of empty records.
             taxa_present = sorted(taxa_global) if genes_in_order else []
 
-            # Stream each row straight to disk. Previously every row was
-            # accumulated into a list (a second full index of the alignment),
-            # joined into one multi-MB string, and then copied again by the
-            # trailing + "\n" -- so peak memory held the whole supermatrix
-            # plus two copies of the widest row.
             with open(output_fas, "w", encoding="UTF-8") as fp:
                 for taxa in taxa_present:
                     fp.write(">" + taxa + "\n")
@@ -1794,8 +1778,6 @@ def process_folder(args, input_path):
 
                 fp.write("end;\n")
 
-            # Release this half before building the other one; aa and nt were
-            # both held in memory until the end of the run.
             sequences[type_].clear()
             gap_for_gene.clear()
 
@@ -1922,9 +1904,10 @@ def main(args):
         logv("ERROR: All folders passed as argument must exists.", level=0)
         return False
     for input_path in args.INPUT:
+        reset_elapsed()  # taxa boundary
         process_folder(args, input_path)
     if len(args.INPUT) > 1 or not args.verbose:
-        log_step("", "overall.", elapsed=True, level=0)
+        log_step("", "overall.", module=True, level=0)
     return True
 
 

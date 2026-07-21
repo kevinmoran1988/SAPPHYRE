@@ -918,7 +918,7 @@ def main(args):
     for folder in args.INPUT:
         do_folder(Path(folder), args)
     if len(args.INPUT) > 1 or not args.verbose:
-        log_step("", "overall.", elapsed=True, level=0)
+        log_step("", "overall.", module=True, level=0)
     return True
 
 

@@ -197,7 +197,7 @@ def main(args):
         with Pool(args.processes) as pool:
             pool.starmap(command, arguments)
 
-    log_step("Done!", "overall.", elapsed=True, level=0)
+    log_step("Done!", "overall.", module=True, level=0)
     return True
 
 

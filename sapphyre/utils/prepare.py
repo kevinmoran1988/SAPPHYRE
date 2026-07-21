@@ -651,7 +651,7 @@ def main(args):
         for job in jobs:
             _prepare_taxa_job(job)
 
-    log_step("Finished!", "overall.", elapsed=True, level=0)
+    log_step("Finished!", "overall.", module=True, level=0)
 
     return True
 

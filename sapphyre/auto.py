@@ -7,7 +7,7 @@ import gc
 import traceback
 
 from .utils.common import get_orthoset, orthoset_dir, set_iteration_target_cap, is_taxon_path
-from .utils.core import configure_logging, logerr, logv, reset_elapsed
+from .utils.core import configure_logging, logerr, logv, reset_elapsed, reset_module
 
 from . import rocky
 from .__main__ import (
@@ -319,23 +319,11 @@ def main(args):
         iteration_count = iteration_rounds + 1
 
     failed_inputs = {}  # input_path -> (script, reason); excluded from later stages
-    # taxon path -> (script, reason). failed_inputs is keyed by the top-level
-    # INPUT path because that is what drives exclusion from later stages, but a
-    # single INPUT folder can hold many taxa. Counting off failed_inputs
-    # reported "1 dataset(s) failed" when four taxa inside one folder had
-    # failed, so the summary counts these instead.
-    failed_taxa = {}
+    failed_taxa = {}  # taxon path -> (script, reason); drives the summary count
     failure_tracebacks = {}  # taxon path -> formatted traceback (crash failures only)
 
     def _record_failure(ip, script, reason, taxa=None, tb=None):
-        """Record a stage failure.
-
-        ``ip`` (the top-level INPUT) drives exclusion from later stages; ``taxa``
-        are the individual taxa that actually failed and drive the end-of-run
-        count. Stages that expand via iterate_args_per_input know the exact
-        taxon; batch stages (prepare/outlier/merge) only know the INPUT, so they
-        fall back to it rather than over-reporting every taxon in the batch.
-        """
+        """Record a failure: ``ip`` excludes later stages, ``taxa`` are counted."""
         failed_inputs.setdefault(ip, (script, reason))
         for _t in (taxa if taxa else [ip]):
             _key = str(_t)
@@ -373,6 +361,7 @@ def main(args):
             sargs = config.get(script, {})
             if script != "iterate":
                 print(f"\nExecuting: {script.title()}")
+                reset_module()
                 reset_elapsed()
             this_args = global_args.copy()
             this_args.update(sargs)
@@ -422,6 +411,8 @@ def main(args):
 
                 if input_path in failed_inputs:
                     continue
+
+                reset_elapsed()  # taxa boundary; module total untouched
 
                 # Route this taxa's logv output to its own log when --log is on.
                 if getattr(args, "log", False) or getattr(args, "log_file", None):
@@ -586,23 +577,13 @@ def main(args):
                         if iteration_remaining is not None and not is_final_iteration:
                             print("Executing: Iteration")
                             if not iterate.main(this_args):
-                                # Record it like every other stage: this was the
-                                # only stage that logged a failure without adding
-                                # it to failed_inputs, so a failed iterate was
-                                # missing from the end-of-run summary and count.
                                 logerr(f"Error: iterate failed for {input_path}.")
                                 _record_failure(
                                     input_path, "iterate", "stage returned failure"
                                 )
                             else:
-                                # Only re-run from prepare when the iteration
-                                # actually succeeded; this used to be set before
-                                # the check, so a failed iterate silently
-                                # triggered a full re-run of the same tree.
-                                start_script = "prepare"
-                                # Bound to _ip so we don't clobber the enclosing
-                                # loop's input_path (the except handler below
-                                # attributes failures to it).
+                                start_script = "prepare"  # only on success
+                                # _ip so input_path isn't clobbered
                                 for _ip in active_inputs:
                                     if iteration_remaining.get(_ip, 0) > 0:
                                         iteration_remaining[_ip] -= 1
@@ -642,6 +623,4 @@ def main(args):
         except OSError as _e:
             print(f"Warning: could not write {_failure_log}: {_e}")
 
-    # Reflect dataset failures in the exit status. This used to return True
-    # unconditionally, so a run where every input failed still reported success.
     return not failed_taxa
