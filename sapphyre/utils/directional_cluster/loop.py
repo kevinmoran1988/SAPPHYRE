@@ -420,7 +420,7 @@ def cluster_ids(
                              int(_sub_gene_cap))
                         ctn = None
                 if ctn is not None:
-                    container_rec, ctn_dir, ratio = ctn
+                    container_rec, ctn_dir, ratio, ctn_exact = ctn
                     if ctn_dir == "forward":
                         contained_ref, container_ref = rec, container_rec
                     else:
@@ -506,7 +506,14 @@ def cluster_ids(
                                  rec_name, _bare(container_rec.node),
                                  effective_ratio)
                             # Fall through to break_and_seed.
-                        elif has_upstream:
+                        elif has_upstream and (ctn_exact
+                                or _lookahead_extends_walk(
+                                    rec, idx, strand_ids, current_rec,
+                                    max_id_distance)):
+                            # Near-identical copies (exact=False) only join as
+                            # a module if their forward chain pushes the cluster
+                            # into new columns; a full paralog re-covers and is
+                            # refused (falls through to break_and_seed).
                             _dbg("  => PATH B module accept %s vs %s "
                                  "(%s containment, ratio=%.3f, edge-touching)",
                                  rec_name, _bare(container_rec.node),

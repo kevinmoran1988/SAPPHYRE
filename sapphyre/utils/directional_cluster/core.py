@@ -373,6 +373,10 @@ def _find_containment(rec, members_meta):
 
     direction = "forward" (rec data ⊆ member data) or "reverse" (member ⊆ rec).
     ratio = smaller_data_count / larger_data_count.
+    exact = True for a strict column subset; False for a near-identical copy
+    (symmetric col diff <= _CONTAINMENT_EDGE_TOL). A near match is a tandem
+    duplicate only if its forward chain extends the cluster, so the caller
+    must gate exact=False matches on a lookahead before accepting.
     Prefers an edge-touching container if any exists (Dscam-array case
     where multiple module siblings could each contain the candidate;
     the one whose MSA edge aligns is the right partner).  Falls back to
@@ -383,19 +387,19 @@ def _find_containment(rec, members_meta):
     rec_len = len(rec_cols)
     if rec_len == 0:
         return None
-    fallback = None
+    fallback = None   # exact match without an aligned edge
+    near = None       # edge-touching near-identical copy; last resort only
     for m in members_meta:
         m_rec = m.rec
         m_cols = m_rec.seq_data_coords
         m_len = len(m_cols)
         if m_len == 0:
             continue
+        # Edge-touching counted in data-col space so an internal-gap stretch
+        # in the container (joined `X&&Y` records) doesn't inflate the gap.
         if (rec.start >= m_rec.start and rec.end <= m_rec.end
                 and rec_cols.issubset(m_cols)):
-            # Edge-touching counted in data-col space so an internal-gap
-            # stretch in the container (e.g. joined `X&&Y` records) doesn't
-            # inflate the apparent edge gap.
-            match = (m_rec, "forward", rec_len / m_len)
+            match = (m_rec, "forward", rec_len / m_len, True)
             if _edge_touches(rec, m_rec):
                 return match
             if fallback is None:
@@ -403,12 +407,24 @@ def _find_containment(rec, members_meta):
             continue
         if (m_rec.start >= rec.start and m_rec.end <= rec.end
                 and m_cols.issubset(rec_cols)):
-            match = (m_rec, "reverse", m_len / rec_len)
+            match = (m_rec, "reverse", m_len / rec_len, True)
             if _edge_touches(m_rec, rec):
                 return match
             if fallback is None:
                 fallback = match
-    return fallback
+            continue
+        # Near-identical copy (tandem duplicate): symmetric col diff within
+        # tolerance. Recorded only if edge-touching and never returned over
+        # an exact match. exact=False -- caller gates it on a chain extension.
+        if near is None and len(rec_cols ^ m_cols) <= _CONTAINMENT_EDGE_TOL:
+            if rec_len <= m_len:
+                if _edge_touches(rec, m_rec):
+                    near = (m_rec, "forward", rec_len / m_len, False)
+            elif _edge_touches(m_rec, rec):
+                near = (m_rec, "reverse", m_len / rec_len, False)
+    if fallback is not None:
+        return fallback
+    return near
 
 
 def _module_rep_window(member, members_meta):
