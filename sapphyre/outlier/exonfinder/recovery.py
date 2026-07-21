@@ -19,6 +19,7 @@ from typing import (
 from ...utils.parsers import parse_fasta
 from ...utils.split_calc import (
     build_ref_columns,
+    cluster_row_metrics,
     conserved_ref_columns,
 )
 from .core import (
@@ -80,6 +81,8 @@ def _build_gene_metrics_ctx(
             ref_only_seqs.append(seq)
             continue
 
+        # (data_cols, seq): _route_paralog_flanks consumes the precomputed
+        # column set, so this tuple shape is part of the contract.
         node_data[_tag_from_header(header)] = (_data_cols(seq), seq)
 
     ref_coords = conserved_ref_columns(build_ref_columns(ref_only_seqs))
@@ -100,33 +103,13 @@ def _recompute_cluster_metrics(
     ref_coords: set,
     median_ref_len: float,
 ) -> Tuple[float, int, float]:
-    member_seqs: List[str] = []
-    cluster_data_cols: set = set()
-    for tok in tokens:
-        cols, seq = node_data[tok]
-        cluster_data_cols.update(cols)
-        member_seqs.append(seq)
-
-    coverage = len(cluster_data_cols & ref_coords) / median_ref_len
-
-    total = len(cluster_data_cols)
-    if total == 0:
-        return coverage, 0, 0.0
-
-    ambig = 0
-    for col in cluster_data_cols:
-        residues = set()
-        support = 0
-        for seq in member_seqs:
-            if col < len(seq):
-                aa = seq[col]
-                if aa != "-":
-                    residues.add(aa)
-                    support += 1
-        if support >= 2 and len(residues) > 1:
-            ambig += 1
-
-    return coverage, ambig, ambig / total
+    # Thin adapter over the shared split_calc.cluster_row_metrics: map the row's
+    # tokens to their aligned seqs ([1] of the (cols, seq) pair) and delegate.
+    # Empty rows keep the historical (0.0, 0, 0.0) contract (the shared fn
+    # returns None for an empty row).
+    return cluster_row_metrics(
+        [node_data[tok][1] for tok in tokens], ref_coords, median_ref_len
+    ) or (0.0, 0, 0.0)
 
 
 def slot_state(slot_cols: frozenset, iso: IsoState) -> SlotState:

@@ -72,6 +72,49 @@ def conserved_ref_columns(
     return conserved
 
 
+def cluster_row_metrics(member_seqs, ref_coords, median_ref_len):
+    """Per-row coverage and ambiguity for a single isoform/cluster row.
+
+    Single source of truth shared by resolve, blosum, and exonfinder. Given a
+    row's OWN MSA-aligned member sequences, returns
+    ``(coverage, ambiguous_positions, ambiguous_fraction)``:
+
+    * ``coverage = |data_cols ∩ ref_coords| / median_ref_len`` -- fraction of a
+      typical reference the row covers, counting only conserved-reference
+      columns (``ref_coords`` from :func:`conserved_ref_columns`). ``data_cols``
+      is the union of columns any member occupies with a residue ('-' and '.'
+      are gaps, so 'X' counts as data).
+    * ambiguity spans ALL ``data_cols`` (NOT ref-anchored): a column is
+      ambiguous when >= 2 members carry a residue and they disagree.
+
+    Returns ``None`` when there are no members or ``median_ref_len <= 0``.
+    ``cluster_gene`` keeps its own pooled variant for the whole-cluster
+    keep/kick gate; this is only for the per-row CSV columns.
+    """
+    if not member_seqs or median_ref_len <= 0:
+        return None
+    data_cols = set()
+    for s in member_seqs:
+        for i, ch in enumerate(s):
+            if ch not in "-.":
+                data_cols.add(i)
+    coverage = len(data_cols & ref_coords) / median_ref_len
+    total = len(data_cols)
+    if total == 0:
+        return coverage, 0, 0.0
+    ambig = 0
+    for col in data_cols:
+        residues = set()
+        support = 0
+        for s in member_seqs:
+            if col < len(s) and s[col] != "-":
+                residues.add(s[col])
+                support += 1
+        if support >= 2 and len(residues) > 1:
+            ambig += 1
+    return coverage, ambig, ambig / total
+
+
 def _score(letter: str, ref_counts: Counter) -> int:
     score = ref_counts[letter] if letter in ref_counts else -1
     if letter == "-":

@@ -21,7 +21,7 @@ from wrap_rocks import RocksDB
 
 from ..utils.common import _write_filtered_gff, hits_db_path, log_worker_errors, require_db_value, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
-from ..utils.split_calc import build_ref_columns, conserved_ref_columns
+from ..utils.split_calc import build_ref_columns, cluster_row_metrics, conserved_ref_columns
 from ..utils.core import iter_queue, log_step, logerr, logv
 from ..utils.parsers import parse_fasta, write_two_line_fasta
 
@@ -665,6 +665,14 @@ class Blosum:
                 c.id.split("|")[3]                for c in passing
                 if not c.id.endswith(".")
             }
+            # Aligned AA seq per node, so coverage/ambiguity are recomputed
+            # from each isoform row's OWN surviving nodes rather than
+            # inheriting cluster_gene's whole-cluster stamp.
+            _aa_by_name = {
+                parts[3]: c.raw
+                for c, parts in zip(candidate_records, cand_id_parts)
+                if not c.id.endswith(".")
+            }
             filtered_csv = []
             for csv_line in cluster_csv_data:
                 fields = csv_line.split(",", 7)
@@ -674,6 +682,13 @@ class Blosum:
                     continue
                 fields[2] = str(len(surviving))
                 fields[6] = "; ".join(surviving)
+                subset = [_aa_by_name[n] for n in surviving if n in _aa_by_name]
+                metrics = cluster_row_metrics(subset, ref_coords, median_ref_len)
+                if metrics is not None:
+                    cov, amb_pos, amb_frac = metrics
+                    fields[3] = f"{cov:.9f}"
+                    fields[4] = str(amb_pos)
+                    fields[5] = f"{amb_frac:.9f}"
                 filtered_csv.append(",".join(fields))
             cluster_out = filtered_csv
 
