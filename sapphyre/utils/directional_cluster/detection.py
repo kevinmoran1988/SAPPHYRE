@@ -486,6 +486,11 @@ def _coalesce_split_fragments(slot):
             continue
         if len(a.seq_data_coords & b.seq_data_coords) > _CONTAINMENT_EDGE_TOL:
             continue
+        # tiles read 5'->3': reading-later piece must be strictly downstream
+        # in MSA (both ends advance), else gpos-forward/MSA-backward, not a tile.
+        if not (a.min_data_col < b.min_data_col
+                and a.max_data_col < b.max_data_col):
+            continue
         # b must be disjoint from every member already chained with a.
         if any(len(slot[k].seq_data_coords & b.seq_data_coords) > _CONTAINMENT_EDGE_TOL
                for k in comp[find(i)]):
