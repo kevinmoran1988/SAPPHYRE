@@ -16,6 +16,16 @@ from ..utils.core import log_step, logv
 from ..utils.common import _write_filtered_gff, log_worker_errors, run_root
 
 
+# cluster_consensus-only kicks, independent of the paralog filters below:
+#   * drop pseudogene_detect's truncated tandem copies (isoform_type)
+#   * drop isoform rows whose coverage is far below the best sibling in their
+#     base cluster. _ISOFORM_MIN_COVERAGE_RATIO is the "significantly worse"
+#     knob: an isoform is kicked when cov < ratio * best-sibling cov.
+_TRUNCATED_LABEL = "truncated"
+# Kick an isoform whose coverage is < 80% of its best sibling's.
+_ISOFORM_MIN_COVERAGE_RATIO = 0.8
+
+
 class ClusterObj(Struct):
     cluster_set: set
     start: int
@@ -24,6 +34,7 @@ class ClusterObj(Struct):
     seq_data: list
     seq_data_coords: set
     cluster_index: str = ""
+    isoform_type: str = ""
 
 
 def format_cluster_range(cluster):
@@ -105,13 +116,23 @@ def _load_resolve_clusters(resolve_csv_path):
         return clusters
     with open(resolve_csv_path) as fp:
         reader = csv_reader(fp)
-        next(reader)  # skip header
+        header = next(reader, None)  # header row
+        iso_col = (
+            header.index("isoform_type")
+            if header and "isoform_type" in header else None
+        )
         for row in reader:
             gene_file = row[0].split(".")[0]
             cluster_index = row[1]
             coverage = float(row[3])
             node_set = {n.strip() for n in row[6].split("; ") if n.strip()}
-            clusters[gene_file].append((node_set, coverage, cluster_index))
+            isoform_type = (
+                row[iso_col].strip()
+                if iso_col is not None and len(row) > iso_col else ""
+            )
+            clusters[gene_file].append(
+                (node_set, coverage, cluster_index, isoform_type)
+            )
     return clusters
 
 
@@ -187,7 +208,7 @@ def do_gene(
 
     # Build ClusterObj instances from resolve CSV data
     final_clusters = []
-    for node_set, coverage, cluster_index in gene_clusters:
+    for node_set, coverage, cluster_index, isoform_type in gene_clusters:
         cluster_seqs = []
         starts = []
         ends = []
@@ -208,6 +229,7 @@ def do_gene(
             coverage, cluster_seqs,
             set(range(min(starts), max(ends))) if starts else set(),
             cluster_index,
+            isoform_type,
         ))
 
     if not final_clusters:
@@ -322,6 +344,44 @@ def do_gene(
                         cluster_consensi.pop(loser[0])
                         kicked = True
                         break
+
+    # Truncated kick (independent of the paralog filters above): drop
+    # pseudogene_detect's truncated tandem copies from the surviving set.
+    for i in list(cluster_consensi):
+        if final_clusters[i].isoform_type.strip().lower() == _TRUNCATED_LABEL:
+            logv(
+                f"{gene}: kick truncated isoform {final_clusters[i].cluster_index} "
+                f"(cov={final_clusters[i].coverage:.2f})",
+                level=2,
+            )
+            cluster_consensi.pop(i)
+
+    # Significantly-worse isoform kick: within each base cluster, drop any
+    # surviving isoform row (has an "_N" suffix) whose coverage is below
+    # _ISOFORM_MIN_COVERAGE_RATIO * the best sibling's coverage. The base row
+    # (no suffix) is never kicked here.
+    _by_base = defaultdict(list)
+    for i in cluster_consensi:
+        _by_base[final_clusters[i].cluster_index.split("_")[0]].append(i)
+    for _idxs in _by_base.values():
+        if len(_idxs) < 2:
+            continue
+        _best_cov = max(final_clusters[i].coverage for i in _idxs)
+        if _best_cov <= 0:
+            continue
+        for i in _idxs:
+            _ci = final_clusters[i].cluster_index
+            if "_" not in _ci:
+                continue
+            _cov = final_clusters[i].coverage
+            if _cov < _best_cov * _ISOFORM_MIN_COVERAGE_RATIO:
+                logv(
+                    f"{gene}: kick worse isoform {_ci} "
+                    f"(cov={_cov:.2f} < {_ISOFORM_MIN_COVERAGE_RATIO:.2f} * "
+                    f"best {_best_cov:.2f})",
+                    level=2,
+                )
+                cluster_consensi.pop(i)
 
     # Collect allowed headers from surviving clusters
     allowed = set()
