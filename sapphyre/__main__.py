@@ -123,6 +123,9 @@ def _log_cli_history(args):
         log_dir = _log_dir_for_taxa(target) if is_taxa else _fallback_log_dir(target)
         if log_dir is None:
             continue
+        # Don't create a tree here; a bad --orthoset would leave empty dirs.
+        if not os.path.isdir(os.path.dirname(log_dir)):
+            continue
         try:
             os.makedirs(log_dir, exist_ok=True)
             with open(os.path.join(log_dir, "cli_history.log"), "a") as fh:
