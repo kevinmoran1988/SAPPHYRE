@@ -342,6 +342,70 @@ def _empty_result(cluster_id, cluster_info):
     )
 
 
+def _suffix_rank(cluster_idx: str) -> int:
+    """0 for the base row, else its numeric isoform suffix."""
+    parts = str(cluster_idx).split("_", 1)
+    if len(parts) == 1:
+        return 0
+    try:
+        return int(parts[1])
+    except ValueError:
+        return 1 << 30
+
+
+def rebase_families(
+    results: List[PseudoResult],
+) -> Tuple[List[PseudoResult], Dict[Tuple[str, str], str]]:
+    """Give the bare cluster index to the least-truncated copy in each family.
+
+    The base row is the representative every later stage trusts: it is the
+    yardstick detect_truncated_copies measures against, and cluster_consensus
+    never kicks it. Nothing guaranteed it was the best copy, so a truncated base
+    escaped detection and shielded worse alternatives from it.
+
+    Only families whose base is worse than the best copy by _TRUNC_MIN_DELTA are
+    touched, so labels stay stable where the base is already fine.
+
+    Returns (results, remap) with remap mapping (family, old_idx) -> new_idx.
+    """
+    groups: Dict[Tuple[str, str], List[PseudoResult]] = {}
+    for r in results:
+        groups.setdefault((r.family, str(r.cluster_idx).split("_")[0]), []).append(r)
+
+    remap: Dict[Tuple[str, str], str] = {}
+    for (_family, base_idx), grp in groups.items():
+        # total_exons == 0 means no MSA data, so its 0 hole is not a real score.
+        if len(grp) < 2 or any(r.total_exons == 0 for r in grp):
+            continue
+        base = next((r for r in grp if str(r.cluster_idx) == base_idx), None)
+        if base is None:
+            continue
+        best = min(r.missing_internal_cols for r in grp)
+        if base.missing_internal_cols - best < _TRUNC_MIN_DELTA:
+            continue
+        order = sorted(
+            grp, key=lambda r: (r.missing_internal_cols, _suffix_rank(r.cluster_idx))
+        )
+        for rank, r in enumerate(order):
+            new_idx = base_idx if rank == 0 else f"{base_idx}_{rank}"
+            if new_idx != str(r.cluster_idx):
+                remap[(r.family, str(r.cluster_idx))] = new_idx
+
+    if not remap:
+        return results, remap
+
+    rebased = []
+    for r in results:
+        new_idx = remap.get((r.family, str(r.cluster_idx)))
+        if new_idx is None:
+            rebased.append(r)
+        else:
+            rebased.append(r._replace(
+                cluster_idx=new_idx, cluster_id=f"{r.family}_clus_{new_idx}",
+            ))
+    return rebased, remap
+
+
 def detect_truncated_copies(results: List[PseudoResult]) -> Set[str]:
     """Return cluster_ids that are truncated tandem copies of their family rep.
 
@@ -463,6 +527,9 @@ def run(
             cid, cinfo, node_infos, all_ref_columns.get(cinfo.family, set()),
         ))
 
+    # Make the best copy the base first, so truncation is measured against it.
+    results, rebased_idx = rebase_families(results)
+
     # Detect truncated tandem copies -- used only for the isoform_type tag below.
     truncated_cids = detect_truncated_copies(results)
 
@@ -508,6 +575,9 @@ def run(
             fieldnames.append("isoform_type")
         for row in reader:
             family = row["gene"].replace(".aa.fa", "")
+            new_idx = rebased_idx.get((family, row["cluster_index"]))
+            if new_idx is not None:
+                row["cluster_index"] = new_idx
             cid = f"{family}_clus_{row['cluster_index']}"
             # Pseudogenic tagging disabled (kept for re-enable):
             # if cid in pseudo_cids:
@@ -526,6 +596,7 @@ def run(
     # Pseudogenic scoring (stops/deletions/introns) and the results CSV are
     # disabled; only the truncated isoform_type tag is applied.
     logv(f"Pseudogene detect: {len(results)} clusters analyzed, "
+        f"rebased={len(rebased_idx)} cluster indices, "
         f"truncated={len(truncated_cids)} tagged isoform_type=truncated "
         f"(pseudogenic/disablement tagging disabled).")
 
