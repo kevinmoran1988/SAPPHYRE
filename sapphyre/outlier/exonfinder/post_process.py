@@ -318,15 +318,32 @@ def post_process_gene(job: GeneJob) -> GeneResult:
 
     # Write outputs.  AA fasta is the Rust post-split records; NT is the
     # pre-codon-trimmed records fed straight into pn2codon (in-memory).
+    #
+    # Keep AA and NT in lockstep.  The downstream merge stage derives each NT
+    # filename from its AA file and hard-requires the pair to exist; an AA
+    # written without its matching NT crashes merge with a needletail
+    # "No such file or directory".  codon_map_align_nt_in_memory returns False
+    # (writing nothing) when pn2codon rejects the gene -- e.g. a flank whose AA
+    # runs past its nucleotides -- and an empty nt_records set would skip the NT
+    # entirely.  In either case emit no AA, so a gene that can't be codon-mapped
+    # is dropped cleanly (logged) instead of orphaning an AA that kills the run.
     post_split_aa = [(h, s) for h, s in result["post_split_aa_records"]]
-    write_fasta(dst_aa, post_split_aa, job.compress)
-
     nt_records = [(h, s) for h, s in result["post_split_nt_records"]]
+
+    nt_written = False
     if nt_records:
-        codon_map_align_nt_in_memory(
+        nt_written = codon_map_align_nt_in_memory(
             post_split_aa, nt_records, dst_nt,
             job.table, job.verbose, job.compress,
             gene=aa_file,
+        )
+
+    if nt_written:
+        write_fasta(dst_aa, post_split_aa, job.compress)
+    else:
+        logerr(
+            f"[exonfinder] Dropping {aa_file}: no NT output written "
+            f"(nt_records={len(nt_records)}); skipping AA to keep aa/nt in sync"
         )
 
     surviving_flanks = [_dict_to_recovery(d) for d in result["surviving_flanks"]]

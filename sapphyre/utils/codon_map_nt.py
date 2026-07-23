@@ -13,6 +13,68 @@ Pn2CodonSeq = tuple[AARecord, tuple[int, str, str]]
 Pn2CodonInput = dict[str, Pn2CodonSeq]
 
 
+def _reconcile_pair_lengths(
+    gene: str,
+    header: str,
+    aa_seq: str,
+    nt_seq: str,
+    verbose: int,
+) -> tuple[str, str]:
+    """Force ``3 * (non-gap AA residues) == len(nt_seq)`` for a single record.
+
+    pn2codon aborts the *entire gene* the moment one AA/NT pair disagrees on
+    length (its "Peptide and nucleotide lengths are inconsistent" raise). A
+    single desynced recovery — e.g. a flank whose AA carries a trailing residue
+    with no backing codons — therefore takes out every other sequence in the
+    gene, and (because merge hard-requires the NT file the failed gene never
+    produced) crashes the downstream merge run entirely.
+
+    Rather than let that happen, trim the unsupported tail off whichever side is
+    longer so the pair is internally consistent, and log the header + delta so
+    the true upstream source can be pinned on a real run. Refs (headers ending
+    in ``.``) are returned untouched.
+    """
+    if header.endswith("."):
+        return aa_seq, nt_seq
+
+    aa_residues = sum(1 for c in aa_seq if c not in "-.")
+    expected_nt = aa_residues * 3
+    if len(nt_seq) == expected_nt:
+        return aa_seq, nt_seq
+
+    if len(nt_seq) > expected_nt:
+        # NT tail has no backing AA residues — drop the trailing nucleotides.
+        logv(
+            f"WARN {gene}: reconciled {header!r} — NT {len(nt_seq)}nt vs "
+            f"{aa_residues}aa*3={expected_nt}; trimmed "
+            f"{len(nt_seq) - expected_nt}nt from NT tail",
+            level=0,
+        )
+        return aa_seq, nt_seq[:expected_nt]
+
+    # NT is short: AA carries trailing residues with no codons (the GH29 flank
+    # case). Gap out that many trailing non-gap residues so the pair lines up.
+    drop = aa_residues - len(nt_seq) // 3
+    chars = list(aa_seq)
+    removed = 0
+    for i in range(len(chars) - 1, -1, -1):
+        if removed >= drop:
+            break
+        if chars[i] not in "-.":
+            chars[i] = "-"
+            removed += 1
+    # NT may not be a whole number of codons if it was itself malformed; clamp
+    # to the codons the surviving AA residues can back.
+    kept_nt = (len(nt_seq) // 3) * 3
+    logv(
+        f"WARN {gene}: reconciled {header!r} — NT {len(nt_seq)}nt vs "
+        f"{aa_residues}aa*3={expected_nt}; trimmed {removed} trailing AA "
+        f"residue(s) with no backing codons",
+        level=0,
+    )
+    return "".join(chars), nt_seq[:kept_nt]
+
+
 def _sort_records_by_original_order(
     order: list[str],
     records: list[tuple[str, str]],
@@ -128,6 +190,7 @@ def _read_and_convert_fasta_files(
             return None, []
 
         nt_header, nt_seq = nt_records[header]
+        aa_seq, nt_seq = _reconcile_pair_lengths(gene, header, aa_seq, nt_seq, verbose)
         result[header] = ((header, aa_seq), (len(result), nt_header, nt_seq))
 
     return result, aa_order
@@ -248,6 +311,7 @@ def align_nt_from_records(
             logv(f"SEQUENCE MISSING: {header!r}", level=0)
             return False
         nt_header, nt_seq = nt_map[header]
+        aa_seq, nt_seq = _reconcile_pair_lengths(gene, header, aa_seq, nt_seq, verbose)
         seqs[header] = ((header, aa_seq), (len(seqs), nt_header, nt_seq))
 
     logv(f"{gene}: AA/NT pairs={len(seqs)} order={len(aa_order)}", level=3)
