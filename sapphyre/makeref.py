@@ -1000,8 +1000,12 @@ def aln_function(
         if not raw_fa.exists():
             raise FileNotFoundError(f"Raw file {raw_fa} does not exist")
         if len(raw_seqs) == 1:
-            write_fasta(aln_file, raw_seqs, args.compress)
-            existing_aln = aln_file
+            # A single sequence can't be aligned; pass it straight through.
+            # Keep it in memory (like the famsa branch) rather than writing and
+            # re-reading -- write_fasta appends ".gz" under compression, so the
+            # old write-then-parse round-trip looked for a path that didn't
+            # exist and crashed at parse_fasta below.
+            aligned_seqs = raw_seqs
         elif args.align_method == "famsa":
             famsa_seqs = [
                 pyfamsa.Sequence(h.encode(), s.encode()) for h, s in raw_seqs

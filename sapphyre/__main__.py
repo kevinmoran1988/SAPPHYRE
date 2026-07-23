@@ -1880,8 +1880,6 @@ def makeref(argsobj):
     """
     from . import makeref
 
-    print(vars(argsobj))
-
     if not makeref.main(argsobj):
         print()
         print(argsobj.formathelp())
