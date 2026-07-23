@@ -1054,6 +1054,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     flank_candidates_raw = rust_output.get("flank_candidates", [])
     gene_to_flank: Dict[str, List[Recovery]] = defaultdict(list)
     flank_total_hits = 0
+    # Tags are the sole header discriminator, so two candidates sharing a tag
+    # collide downstream (cull keys removed_columns by header; the union of
+    # their trim masks desyncs the survivor's AA from its NT). seen_coords
+    # below only dedups within one fc; dedup by tag across the whole gene.
+    flank_seen_tags: Dict[str, set] = defaultdict(set)
 
     for fc in flank_candidates_raw:
         gene = fc["gene"]
@@ -1097,6 +1102,10 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         for ci, cand in enumerate(candidates):
             scaf_short = cand["scaffold"].rsplit(".", 1)[-1] if "." in cand["scaffold"] else cand["scaffold"]
             flank_tag = f"_TMPFLANK_{gene_base}_{scaf_short}_{cand['hit_start']}_{cand['hit_end']}_{cand['strand']}_{cand['frame']}"
+
+            if flank_tag in flank_seen_tags[gene_aa_file]:
+                continue
+            flank_seen_tags[gene_aa_file].add(flank_tag)
 
             header_fields = template_header.split("|")
             if len(header_fields) > 5:
