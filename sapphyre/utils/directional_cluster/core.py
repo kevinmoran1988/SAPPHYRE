@@ -465,13 +465,21 @@ def _has_paralog_overlap(rec, members_meta, max_candidate_overlap,
     # is paralog evidence, not a frontier seam. Tandem copies separate here.
     if len(members_meta) < 2:
         exclude_rec = None
+    # Slot siblings of the frontier are known alternatives of each other, so
+    # overlapping one is MXE geometry, not a second copy. Skip like frontier.
+    seam_slot = None
+    if exclude_rec is not None:
+        seam_slot = next(
+            (m.module_slot for m in members_meta
+             if m.rec is exclude_rec and m.module_slot is not None), None)
     for member in members_meta:
         m_rec = member.rec
         # Frontier seam is not paralog evidence; a real copy re-covers
         # members the cluster already walked past. But a candidate that
         # re-covers most of the frontier itself is a second full-length
         # copy, not a seam, so keep the frontier in the scan there.
-        if m_rec is exclude_rec:
+        if m_rec is exclude_rec or (seam_slot is not None
+                                    and member.module_slot == seam_slot):
             fov = len(rec.seq_data_coords & m_rec.seq_data_coords)
             if fov / max(1, len(m_rec.seq_data_coords)) < _FRONTIER_RECOVER_CAP:
                 continue
