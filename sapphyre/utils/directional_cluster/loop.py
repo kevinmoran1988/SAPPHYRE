@@ -310,7 +310,12 @@ def cluster_ids(
             # in frontier. When the gate fails, lookahead distinguishes
             # alt-splice continuation from paralog start.
             at_frontier = _at_frontier_position(rec, current_rec)
-            gate_passed = direction is not None or at_frontier
+            # MXE re-entry: a cassette alternative restarts at the array's
+            # left edge so it reads as behind the frontier, which after a
+            # tiled alternative is only the tail tile. module_geom already
+            # proves backbone monotonicity, upstream anchor, sub-gene cap.
+            gate_passed = (direction is not None or at_frontier
+                           or not metrics["has_new_content"])
             in_established_slot = any(
                 m.module_slot is not None
                 and m.rec.seq_data_coords & rec.seq_data_coords

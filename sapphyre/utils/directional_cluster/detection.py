@@ -351,18 +351,17 @@ def classify_candidate(
             extends = True
             virtual_module_promoted = True
 
-    metrics = {}
+    metrics = {"has_new_content": has_new_content}
     if debug_enabled():
-        metrics = {
+        metrics.update({
             "overlap_cols": len(overlap_cols),
             "overlap_vs_cand": overlap_vs_cand,
             "overlap_vs_cluster": overlap_vs_cluster,
             "candidate_overlap": candidate_overlap,
             "new_fraction": new_fraction,
             "new_coverage": new_coverage,
-            "has_new_content": has_new_content,
             "virtual_module": virtual_module_promoted,
-        }
+        })
     return extends, overlaps, direction, metrics
 
 
