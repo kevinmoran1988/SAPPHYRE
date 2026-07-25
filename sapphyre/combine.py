@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import csv
 import os
 import shutil
 from collections import defaultdict
@@ -12,15 +11,8 @@ import re
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import log_step, logerr, logv
 from .utils.common import is_genome_by_flag, latest_iteration_with_data, log_worker_errors, run_root
-from .utils.reporter_utils import clean_taxa
 
 _GENE_NAME_RE = re.compile(r"^iteration\d+_(.+?)_group\d+$")
-
-# When True, reconcile (combine) drops isoforms tagged isoform_type="truncated"
-# by pseudogene_detect: they are excluded from the reconciled AA/NT output and
-# the combined cluster CSV. Truncated isoforms are still kept in the per-taxa
-# consensus_merge output. Set to False to carry them through into reconcile.
-SKIP_TRUNCATED_ISOFORMS = True
 
 
 def delete_all_files(path: str) -> None:
@@ -61,54 +53,6 @@ def _rewrite_candidate_header(header):
     if len(fields) >= 7 and fields[6].startswith("clus_"):
         return "|".join([fields[0], fields[1], fields[2], fields[6]])
     return header
-
-
-def _candidate_cluster_key(header):
-    """(taxa, gene, cluster_index) for a rewritten candidate header, else None.
-
-    Rewritten genome headers look like ``gene|ref|taxa|clus_N[_M]``; the key is
-    used to match the truncated-cluster set built from the per-taxa cluster CSVs.
-    Non-genome (no ``clus_`` node) headers return None so they are never skipped.
-    """
-    fields = header.split("|")
-    if len(fields) >= 4 and fields[3].startswith("clus_"):
-        return (fields[2], fields[0].split(".")[0], fields[3][len("clus_"):])
-    return None
-
-
-def _load_truncated_clusters(cluster_csv_entries):
-    """Set of ``(taxa_id, gene, cluster_index)`` whose isoform_type is "truncated".
-
-    Reads each per-taxa cluster CSV (which carries pseudogene_detect's isoform
-    tag). ``taxa_id`` uses ``clean_taxa(taxa folder name)`` to match a candidate
-    header's field-2, mirroring finalize's cluster-CSV join. Columns are located
-    by name, so the join is robust to column-order changes.
-    """
-    truncated = set()
-    for taxa_name, csv_path in cluster_csv_entries:
-        taxa_id = clean_taxa(taxa_name)
-        try:
-            with open(csv_path, newline="") as fp:
-                reader = csv.reader(fp)
-                try:
-                    header = next(reader)
-                except StopIteration:
-                    continue
-                try:
-                    iso_col = header.index("isoform_type")
-                    gene_col = header.index("gene")
-                    idx_col = header.index("cluster_index")
-                except ValueError:
-                    continue
-                need = max(iso_col, gene_col, idx_col)
-                for row in reader:
-                    if len(row) > need and row[iso_col].strip().lower() == "truncated":
-                        truncated.add(
-                            (taxa_id, row[gene_col].split(".")[0], row[idx_col].strip())
-                        )
-        except OSError:
-            continue
-    return truncated
 
 
 def _resolve_taxa_root(taxa, orthoset, requested_iteration, verbose):
@@ -287,13 +231,6 @@ def main(args):
         logerr("No taxa produced merge/blosum output under the given input(s); nothing to combine. Please make sure the pipeline (through Merge) ran for these taxa.")
         return False
 
-    # Truncated isoforms are kept in the per-taxa consensus_merge output but
-    # dropped from the reconciled output here. Empty when the flag is off.
-    truncated_clusters = (
-        _load_truncated_clusters(cluster_csv_entries) if SKIP_TRUNCATED_ISOFORMS else set()
-    )
-    truncated_dropped = [0]  # sequence records actually filtered (aa + nt)
-
     # Process all AA and NT paths (avoid a pool when processes <= 1)
     if args.processes <= 1:
         aa_result = list(map(parse_gene, all_aa_paths))
@@ -325,31 +262,12 @@ def main(args):
                     already_grabbed.add(target)
                     references.append(ref_sequences[target])
 
-            # Drop truncated isoforms from the reconciled output (references are
-            # never keyed, so only candidate sequences are affected).
-            if truncated_clusters:
-                kept = []
-                for cand in out_candidates:
-                    if _candidate_cluster_key(cand[0]) in truncated_clusters:
-                        truncated_dropped[0] += 1
-                        continue
-                    kept.append(cand)
-                out_candidates = kept
-
             # Extend the output
             out_dict.setdefault(gene_name, []).extend(references + out_candidates)
 
     # Process AA and NT results with optimized 'already_grabbed' checks
     _merge_parsed_results(aa_result, grabbed_aa_references, aa_out)
     _merge_parsed_results(nt_result, grabbed_nt_references, nt_out)
-
-    if truncated_clusters:
-        logv(
-            f"Combine: {len(truncated_clusters)} truncated isoform cluster(s) "
-            f"identified; dropped {truncated_dropped[0]} sequence record(s) "
-            f"from the reconciled output.",
-            level=0,
-        )
 
     # Combine output is flat: <output>/aa, <output>/nt.  The downstream
     # align+merge in the reconcile path consume this layout directly
@@ -422,10 +340,6 @@ def main(args):
             for taxa_name, csv_path in cluster_csv_entries:
                 with open(csv_path) as in_fp:
                     header = in_fp.readline().rstrip("\n")
-                    # Locate isoform_type so truncated rows can be dropped to
-                    # stay consistent with the skipped sequences (see above).
-                    header_cols = header.split(",")
-                    iso_col = header_cols.index("isoform_type") if "isoform_type" in header_cols else None
                     if not header_written:
                         out_fp.write(f"taxa,{header}\n")
                         header_written = True
@@ -433,12 +347,8 @@ def main(args):
                         line = line.rstrip("\n")
                         if not line.strip():
                             continue
-                        if SKIP_TRUNCATED_ISOFORMS and iso_col is not None:
-                            row_cols = line.split(",")
-                            if len(row_cols) > iso_col and row_cols[iso_col].strip().lower() == "truncated":
-                                continue
                         out_fp.write(f"{taxa_name},{line}\n")
         logv(f"Wrote combined cluster CSV: {combined_csv_path}", level=0)
 
-    log_step("Finished", "overall.", module=True, level=0)
+    log_step("Finished", "overall.", elapsed=True, level=0)
     return True

@@ -19,7 +19,7 @@ from bs4 import BeautifulSoup
 
 from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_root, to_percent
 from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import log_step, logerr, logv, reset_elapsed
+from .utils.core import log_step, logerr, logv
 from .utils.web import fetch_url
 from .utils.reporter_utils import clean_taxa
 
@@ -73,6 +73,7 @@ class GeneConfig:
     is_gfm: bool
     coverage_exon_counts: dict
     coverage_min_exons: int
+    truncated_clusters: set
 
 
 
@@ -344,6 +345,34 @@ def pick_best_isoforms(aa_content, nt_content):
     return aa_out, nt_out, dropped
 
 
+def _drop_truncated_isoforms(aa_content, nt_content, truncated):
+    """Drop sequences whose (taxa, cluster_index) is tagged isoform_type=truncated.
+
+    ``truncated`` is the per-gene set of ``(taxa_id, cluster_index)`` from
+    _load_truncated_clusters (pseudogene_detect's tag, carried through the
+    combined cluster CSV). Run before pick_best_isoforms so a truncated isoform
+    can't win the sibling collapse and strand its non-truncated siblings.
+    """
+    if not truncated:
+        return aa_content, nt_content
+
+    def is_truncated(header):
+        if header.endswith("."):
+            return False
+        parts = header.split("|")
+        if len(parts) < 4:
+            return False
+        base, iso = _parse_clus_node(parts[3])
+        if base is None:
+            return False
+        cluster_index = base if iso is None else f"{base}_{iso}"
+        return (parts[2], cluster_index) in truncated
+
+    aa_out = [(h, s) for h, s in aa_content if not is_truncated(h)]
+    nt_out = [(h, s) for h, s in nt_content if not is_truncated(h)]
+    return aa_out, nt_out
+
+
 # Coverage a maximally-complex cluster can be eased down to. Fixed floor -- a
 # sequence never passes the coverage kick below this no matter how many exons.
 _CLUSTER_COVERAGE_FLOOR = 0.5
@@ -407,6 +436,45 @@ def _load_cluster_exon_counts(search_bases):
             exon_count = len([n for n in row[7].split("; ") if n.strip()])
             counts[gene][(taxa_id, cluster_index)] = exon_count
     return counts
+
+
+def _load_truncated_clusters(search_bases):
+    """Map ``gene -> {(taxa_id, cluster_index), ...}`` for truncated tandem copies.
+
+    Reads the same ``*_combined_cluster.csv`` as _load_cluster_exon_counts.
+    pseudogene_detect stores the truncated tag in the ``pseudogenic`` column
+    (value "truncated"). ``taxa_id`` is ``clean_taxa(csv taxa)`` to match a
+    header's field-2; the column is located by name. Empty for non-genome runs
+    or when nothing was tagged truncated.
+    """
+    source = None
+    for base in search_bases:
+        matches = sorted(Path(base).glob("*_combined_cluster.csv"))
+        if matches:
+            source = matches[0]
+            break
+    if source is None:
+        return {}
+
+    truncated = defaultdict(set)
+    with open(source, newline="") as fp:
+        reader = csv.reader(fp)
+        try:
+            header = next(reader)
+        except StopIteration:
+            return {}
+        try:
+            tag_col = header.index("pseudogenic")
+        except ValueError:
+            return {}
+        for row in reader:
+            if len(row) <= tag_col or row[tag_col].strip().lower() != "truncated":
+                continue
+            taxa_id = clean_taxa(row[0])
+            gene = row[1].split(".")[0]
+            cluster_index = row[2]
+            truncated[gene].add((taxa_id, cluster_index))
+    return truncated
 
 
 def coverage_kick_masked(
@@ -879,6 +947,12 @@ def clean_gene(gene_config: GeneConfig):
         nt_content = kick_taxa(
             nt_content, gene_config.to_kick, gene_config.is_gfm, renamed_to_original
         )
+
+    # Drop pseudogene_detect's truncated tandem copies before the isoform
+    # collapse, so a truncated isoform can't be chosen as the sibling rep.
+    aa_content, nt_content = _drop_truncated_isoforms(
+        aa_content, nt_content, gene_config.truncated_clusters
+    )
 
     aa_content, nt_content, _isoforms_dropped = pick_best_isoforms(
         aa_content, nt_content,
@@ -1414,6 +1488,12 @@ def process_folder(args, input_path):
     # easing of the --coverage kick. Empty for non-genome runs -> flat coverage.
     logv("Loading cluster exon counts for coverage kick", level=1)
     cluster_exon_counts = _load_cluster_exon_counts(search_bases)
+    # Truncated tandem copies (pseudogene_detect) dropped per gene in clean_gene.
+    # On by default; --keep-truncated skips the load so nothing is dropped.
+    truncated_clusters = (
+        {} if getattr(args, "keep_truncated", False)
+        else _load_truncated_clusters(search_bases)
+    )
 
     arguments = []
     for aa_file in aa_folder.glob("*.fa*"):
@@ -1448,6 +1528,7 @@ def process_folder(args, input_path):
             is_gfm=(args.gene_finding_mode == "multi"),
             coverage_exon_counts=cluster_exon_counts.get(gene.split(".")[0]),
             coverage_min_exons=getattr(args, "mincurve", 5),
+            truncated_clusters=truncated_clusters.get(gene.split(".")[0]),
         )
 
         arguments.append((this_config,))
@@ -1513,6 +1594,7 @@ def process_folder(args, input_path):
     keep_offsets = None
     if args.position != {1, 2, 3}:
         positions = [i for i in range(3) if str(i + 1) not in set(str(args.position))]
+        # Complement of `positions`, ascending: the within-codon offsets kept.
         keep_offsets = [i for i in range(3) if i not in positions]
 
     # --- column classification counters (per run) ---
@@ -1725,6 +1807,10 @@ def process_folder(args, input_path):
 
             for i, (header, sequence) in enumerate(nt_content):
                 if positions:
+                    # Emit the kept codon offsets directly instead of expanding
+                    # the sequence into a per-character list, blanking entries
+                    # and re-joining (that materialised one list element per
+                    # base for every sequence).
                     sequence = "".join(
                         sequence[ai + t]
                         for ai in range(0, len(sequence), 3)
@@ -1743,6 +1829,7 @@ def process_folder(args, input_path):
             log = {}
             genes_in_order = list(sequences[type_])
 
+            # Charset ranges: a cheap pass over gene lengths, no sequence data.
             end = 0
             for gene_i, gene in enumerate(genes_in_order):
                 if gene_i == 0:
@@ -1753,7 +1840,9 @@ def process_folder(args, input_path):
                     end = start + (gene_lengths[type_][gene] - 1)
                 log[gene] = (start, end)
 
-            # One shared gap string per gene, not one per missing taxon.
+            # One shared gap string per gene. This used to allocate a fresh
+            # "-" * gene_length for every taxon missing from every gene, i.e.
+            # up to genes x taxa full-length allocations.
             gap_for_gene = {
                 gene: "-" * gene_lengths[type_][gene] for gene in genes_in_order
             }
@@ -1761,8 +1850,16 @@ def process_folder(args, input_path):
             output_fas = processed_folder.joinpath(no_suffix + f".{type_}.fas")
             output_nex = processed_folder.joinpath(no_suffix + f".{type_}.nex")
 
+            # Matches the old sorted(taxa_sequences_global.keys()), which was
+            # only populated from inside the gene loop -- so no genes means no
+            # rows, rather than a file of empty records.
             taxa_present = sorted(taxa_global) if genes_in_order else []
 
+            # Stream each row straight to disk. Previously every row was
+            # accumulated into a list (a second full index of the alignment),
+            # joined into one multi-MB string, and then copied again by the
+            # trailing + "\n" -- so peak memory held the whole supermatrix
+            # plus two copies of the widest row.
             with open(output_fas, "w", encoding="UTF-8") as fp:
                 for taxa in taxa_present:
                     fp.write(">" + taxa + "\n")
@@ -1778,6 +1875,8 @@ def process_folder(args, input_path):
 
                 fp.write("end;\n")
 
+            # Release this half before building the other one; aa and nt were
+            # both held in memory until the end of the run.
             sequences[type_].clear()
             gap_for_gene.clear()
 
@@ -1904,10 +2003,9 @@ def main(args):
         logv("ERROR: All folders passed as argument must exists.", level=0)
         return False
     for input_path in args.INPUT:
-        reset_elapsed()  # taxa boundary
         process_folder(args, input_path)
     if len(args.INPUT) > 1 or not args.verbose:
-        log_step("", "overall.", module=True, level=0)
+        log_step("", "overall.", elapsed=True, level=0)
     return True
 
 
