@@ -794,6 +794,10 @@ def do_folder(input_folder, args):
         group_sizes = defaultdict(int)
         for line in this_cluster_csv:
             as_fields = line.split(",")
+            # Truncated tandem copies (pseudogene_detect, pseudogenic column)
+            # must not count toward their cluster's asymmetric determination.
+            if len(as_fields) > 7 and as_fields[7].strip().lower() == "truncated":
+                continue
             try:
                 cov = float(as_fields[3])
             except (ValueError, TypeError, IndexError):
