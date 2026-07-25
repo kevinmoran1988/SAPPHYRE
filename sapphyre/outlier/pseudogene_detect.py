@@ -10,7 +10,8 @@ Detection features:
      -- DISABLED (detector-artifact false positives)
   3. Intron violations (consecutive exons too close genomically for a
      real intron) -- DISABLED (unreliable on its own; no longer scored)
-  4. Truncation (csv_coverage: fraction of ref-occupied columns covered)
+  4. Truncation (contiguous run of ref columns the group's best copy has
+     and a member lacks)
 """
 from __future__ import annotations
 
@@ -39,9 +40,15 @@ _W_DELETIONS = 2.0
 _W_INTRON = 3.0
 _W_TOTAL = _W_STOPS + _W_DELETIONS + _W_INTRON
 
-_TRUNC_MIN_DELTA = 10
-_TRUNC_MIN_ALTS = 3
-_TRUNC_MIN_FRACTION = 0.5
+# Rebase only, not detection. How far below the best copy a base may sit.
+_REBASE_MIN_COV_DEFICIT = 0.05
+
+# A run, not a count: scattered misses are divergence, not truncation.
+_TRUNC_MIN_RUN = 10
+
+# Only internal-cassette isoforms are checked. Terminal types vary in length
+# by definition, and BASE is the cluster itself, not a copy of anything.
+_TRUNC_CHECK_TYPES = frozenset({"IMX", "MXE"})
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +90,8 @@ class PseudoResult(NamedTuple):
     intron_violations: int
     csv_coverage: float
     missing_internal_cols: int
+    covered_cols: frozenset
+    ref_columns: frozenset
     total_exons: int
     pseudo_score: float
     nodes_in_cluster: str
@@ -167,12 +176,12 @@ def parse_clusters(csv_path: str) -> Dict[str, ClusterInfo]:
     return clusters
 
 
-def parse_msa_nodes(fasta_path: str) -> Tuple[Dict[str, Tuple[str, frozenset, str]], Set[int]]:
+def parse_msa_nodes(fasta_path: str) -> Tuple[Dict[str, Tuple[str, frozenset, str]], frozenset]:
     """Parse pre-merge per-node MSA.
 
     Returns:
         node_seqs: {node_name: (header, covered_columns_frozenset, ungapped_aa)}
-        ref_columns: set of MSA columns where >= REF_COL_THRESHOLD of spanning refs
+        ref_columns: frozenset of MSA columns where >= REF_COL_THRESHOLD of spanning refs
                      have content
     """
     seqs = {}
@@ -192,7 +201,7 @@ def parse_msa_nodes(fasta_path: str) -> Tuple[Dict[str, Tuple[str, frozenset, st
         seqs[current] = "".join(chunks)
 
     if not seqs:
-        return {}, set()
+        return {}, frozenset()
 
     aln_len = len(next(iter(seqs.values())))
     col_occupied = [0] * aln_len
@@ -221,10 +230,10 @@ def parse_msa_nodes(fasta_path: str) -> Tuple[Dict[str, Tuple[str, frozenset, st
                 covered = frozenset(i for i, c in enumerate(seq) if c != "-")
                 node_seqs[node_name] = (header, covered, seq.replace("-", ""))
 
-    ref_columns = {
+    ref_columns = frozenset(
         i for i in range(aln_len)
         if col_spanning[i] > 0 and col_occupied[i] / col_spanning[i] >= REF_COL_THRESHOLD
-    }
+    )
 
     return node_seqs, ref_columns
 
@@ -244,7 +253,7 @@ def analyze_cluster(
     cluster_id: str,
     cluster_info: ClusterInfo,
     node_infos: List[NodeInfo],
-    ref_columns: Set[int],
+    ref_columns: frozenset,
 ) -> PseudoResult:
     """Analyze a single cluster for pseudogene indicators."""
     if not node_infos:
@@ -265,8 +274,8 @@ def analyze_cluster(
 
     # --- Missing internal ref columns ---
     missing_internal = 0
+    all_covered = frozenset().union(*(n.covered_cols for n in nodes))
     if ref_columns:
-        all_covered = frozenset().union(*(n.covered_cols for n in nodes))
         if all_covered:
             internal_range = range(min(all_covered), max(all_covered) + 1)
             missing_internal = len(ref_columns.intersection(internal_range) - all_covered)
@@ -317,6 +326,8 @@ def analyze_cluster(
         intron_violations=intron_violations,
         csv_coverage=round(cluster_info.csv_coverage, 4),
         missing_internal_cols=missing_internal,
+        covered_cols=all_covered,
+        ref_columns=ref_columns,
         total_exons=len(nodes),
         pseudo_score=round(pseudo_score, 4),
         nodes_in_cluster="; ".join(cluster_info.node_names),
@@ -336,6 +347,8 @@ def _empty_result(cluster_id, cluster_info):
         stops=0, deletions=0, intron_violations=0,
         csv_coverage=round(cluster_info.csv_coverage, 4),
         missing_internal_cols=0,
+        covered_cols=frozenset(),
+        ref_columns=frozenset(),
         total_exons=0,
         pseudo_score=0.0,
         nodes_in_cluster="; ".join(cluster_info.node_names),
@@ -356,15 +369,12 @@ def _suffix_rank(cluster_idx: str) -> int:
 def rebase_families(
     results: List[PseudoResult],
 ) -> Tuple[List[PseudoResult], Dict[Tuple[str, str], str]]:
-    """Give the bare cluster index to the least-truncated copy in each family.
+    """Give the bare cluster index to the best-covering copy in each family.
 
-    The base row is the representative every later stage trusts: it is the
-    yardstick detect_truncated_copies measures against, and cluster_consensus
-    never kicks it. Nothing guaranteed it was the best copy, so a truncated base
-    escaped detection and shielded worse alternatives from it.
-
-    Only families whose base is worse than the best copy by _TRUNC_MIN_DELTA are
-    touched, so labels stay stable where the base is already fine.
+    The base is the representative later stages trust and cluster_consensus
+    never kicks it, but nothing guaranteed it was the best copy. Only families
+    whose base is worse by _REBASE_MIN_COV_DEFICIT are touched, so labels stay
+    stable where the base is already fine.
 
     Returns (results, remap) with remap mapping (family, old_idx) -> new_idx.
     """
@@ -380,11 +390,11 @@ def rebase_families(
         base = next((r for r in grp if str(r.cluster_idx) == base_idx), None)
         if base is None:
             continue
-        best = min(r.missing_internal_cols for r in grp)
-        if base.missing_internal_cols - best < _TRUNC_MIN_DELTA:
+        best = max(r.csv_coverage for r in grp)
+        if best <= 0 or 1.0 - base.csv_coverage / best < _REBASE_MIN_COV_DEFICIT:
             continue
         order = sorted(
-            grp, key=lambda r: (r.missing_internal_cols, _suffix_rank(r.cluster_idx))
+            grp, key=lambda r: (-r.csv_coverage, _suffix_rank(r.cluster_idx))
         )
         for rank, r in enumerate(order):
             new_idx = base_idx if rank == 0 else f"{base_idx}_{rank}"
@@ -406,16 +416,29 @@ def rebase_families(
     return rebased, remap
 
 
-def detect_truncated_copies(results: List[PseudoResult]) -> Set[str]:
-    """Return cluster_ids that are truncated tandem copies of their family rep.
+def _longest_deficit_run(base: PseudoResult, alt: PseudoResult) -> int:
+    """Longest unbroken run of ref columns base covers and alt lacks."""
+    deficit = (base.ref_columns & base.covered_cols) - alt.covered_cols
+    if not deficit:
+        return 0
+    rank = {c: i for i, c in enumerate(sorted(base.ref_columns))}
+    pos = sorted(rank[c] for c in deficit)
+    best = run = 1
+    for a, b in zip(pos, pos[1:]):
+        run = run + 1 if b == a + 1 else 1
+        if run > best:
+            best = run
+    return best
 
-    Within each family (cluster_idx sharing a base before any '_' suffix), the
-    BASE row is the representative. An alternative whose missing_internal_cols
-    exceeds the BASE's by >= _TRUNC_MIN_DELTA has a coverage hole the rep
-    doesn't -- its variable exon is a shorter copy with the slot not gap-filled.
-    Tagged only when the family is a truncation array (>= _TRUNC_MIN_FRACTION of
-    >= _TRUNC_MIN_ALTS alternatives share the hole), so a lone legitimate short
-    alternative isn't flagged.
+
+def detect_truncated_copies(results: List[PseudoResult]) -> Set[str]:
+    """Return cluster_ids truncated relative to their isoform group.
+
+    Within a group (shared cluster_idx base), an internal-cassette isoform is
+    truncated when it lacks a contiguous block of >= _TRUNC_MIN_RUN ref columns
+    the best-covering member has. The yardstick may be any member; only
+    _TRUNC_CHECK_TYPES rows are candidates. Never compared across the gene
+    family, and no alt-count gate: a lone alternative can be truncated.
     """
     groups: Dict[Tuple[str, str], List[PseudoResult]] = {}
     for r in results:
@@ -423,19 +446,13 @@ def detect_truncated_copies(results: List[PseudoResult]) -> Set[str]:
         groups.setdefault((r.family, base_idx), []).append(r)
 
     truncated: Set[str] = set()
-    for (_family, base_idx), grp in groups.items():
-        base = next((r for r in grp if str(r.cluster_idx) == base_idx), None)
-        if base is None:
-            continue
-        alts = [r for r in grp if r is not base]
-        if len(alts) < _TRUNC_MIN_ALTS:
-            continue
-        trunc = [
-            r for r in alts
-            if r.missing_internal_cols - base.missing_internal_cols >= _TRUNC_MIN_DELTA
-        ]
-        if len(trunc) / len(alts) >= _TRUNC_MIN_FRACTION:
-            truncated.update(r.cluster_id for r in trunc)
+    for grp in groups.values():
+        yardstick = max(grp, key=lambda r: (r.csv_coverage, len(r.covered_cols)))
+        for r in grp:
+            if r is yardstick or r.isoform_type not in _TRUNC_CHECK_TYPES:
+                continue
+            if _longest_deficit_run(yardstick, r) >= _TRUNC_MIN_RUN:
+                truncated.add(r.cluster_id)
     return truncated
 
 
@@ -488,7 +505,7 @@ def run(
     # Load MSA data per family.
     csv_families = {cinfo.family for cinfo in clusters.values()}
     all_node_seqs: Dict[str, Dict[str, Tuple[str, frozenset, str]]] = {}
-    all_ref_columns: Dict[str, Set[int]] = {}
+    all_ref_columns: Dict[str, frozenset] = {}
 
     for family in sorted(csv_families):
         msa_path = _find_msa_file(aa_dir, family)
@@ -524,7 +541,7 @@ def run(
             continue
 
         results.append(analyze_cluster(
-            cid, cinfo, node_infos, all_ref_columns.get(cinfo.family, set()),
+            cid, cinfo, node_infos, all_ref_columns.get(cinfo.family, frozenset()),
         ))
 
     # Make the best copy the base first, so truncation is measured against it.
@@ -583,9 +600,11 @@ def run(
             # if cid in pseudo_cids:
             #     row["pseudogenic"] = "Pseudogenic"
             #     tagged_count += 1
-            # Truncated tandem copies get a descriptive isoform type.
+            # Truncated copies tag the pseudogenic column; isoform_type is left
+            # alone so the MXE/N-terminal call survives and re-runs agree.
             if cid in truncated_cids:
-                row["isoform_type"] = "truncated"
+                row["pseudogenic"] = "truncated"
+                tagged_count += 1
             rows_out.append(row)
 
     with open(csv_path, "w", newline="") as fout:
@@ -594,10 +613,10 @@ def run(
         writer.writerows(rows_out)
 
     # Pseudogenic scoring (stops/deletions/introns) and the results CSV are
-    # disabled; only the truncated isoform_type tag is applied.
+    # disabled; only the truncated tag is applied.
     logv(f"Pseudogene detect: {len(results)} clusters analyzed, "
         f"rebased={len(rebased_idx)} cluster indices, "
-        f"truncated={len(truncated_cids)} tagged isoform_type=truncated "
-        f"(pseudogenic/disablement tagging disabled).")
+        f"truncated={tagged_count} tagged pseudogenic=truncated "
+        f"(pseudogenic scoring disabled).")
 
     return True
