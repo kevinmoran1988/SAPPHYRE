@@ -217,7 +217,10 @@ def post_process_gene(job: GeneJob) -> GeneResult:
         _flatten_gap(e) for e in _load_payload(job.gap_raw_mem, job.gap_raw_path)
     ]
 
-    # Read input AA fasta and split into refs (gapped) + natives (ungapped).
+    # Read input AA fasta and split into refs + natives, both kept gapped.
+    # The natives stay in their resolve-stage alignment so the Rust side can
+    # fold them into the hmm_align reference template (via --mapali) and keep
+    # them frozen in their resolve columns instead of re-placing them.
     refs_aa: List[Tuple[str, str]] = []
     natives_aa: List[Tuple[str, str]] = []
     try:
@@ -225,7 +228,7 @@ def post_process_gene(job: GeneJob) -> GeneResult:
             if header.endswith("."):
                 refs_aa.append((header, seq))
             else:
-                natives_aa.append((header, _ungap(seq)))
+                natives_aa.append((header, seq))
     except (ValueError, OSError):
         logerr(f"[exonfinder] Failed to parse fasta '{src_aa}'")
         return _empty()
