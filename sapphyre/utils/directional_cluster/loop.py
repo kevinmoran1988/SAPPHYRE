@@ -71,6 +71,11 @@ def cluster_ids(
     # A spike jumps a large MSA distance past its predecessor; a normal
     # exon boundary abuts it. Fraction of max_gap the jump must exceed.
     _SPIKE_GAP_FRACTION = 0.25
+    # Stray skip-in-place: a single out-of-order record behind the frontier,
+    # fully contained and tiny, is held aside instead of breaking the cluster.
+    _STRAY_MIN_OVERLAP = 0.95
+    # Max fraction of the alignment (via max_gap ~ 0.5*aln) a stray may span.
+    _STRAY_SIZE_FRACTION = 0.10
 
     for strand_ids in (negative_ids, positive_ids):
         members_meta = None       # list[ClusterMember] or None
@@ -634,6 +639,21 @@ def cluster_ids(
                              rec_name, _bare(next_rec.node))
                         continue
                 if direction is None:
+                    # Stray skip-in-place: a single out-of-order record that
+                    # sits behind the frontier, is fully contained in cluster
+                    # coverage, adds nothing, and spans a tiny fraction of the
+                    # gene is an out-of-order fragment, not a locus boundary.
+                    # Hold it aside and keep building instead of breaking.
+                    if (len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
+                            and metrics["candidate_overlap"] >= _STRAY_MIN_OVERLAP
+                            and not metrics["has_new_content"]
+                            and rec.min_data_col < current_rec.min_data_col
+                            and len(rec.seq_data_coords)
+                            < max_gap * _STRAY_SIZE_FRACTION):
+                        held_seeds.append(rec)
+                        _dbg("  => SKIP stray %s (out-of-order, held as seed; "
+                             "cluster preserved)", rec_name)
+                        continue
                     # Frontier may be a lone out-of-order spike. TRY evicting
                     # it; commit only if the candidate is admitted afterward.
                     spike = _try_spike_eviction(rec, current_rec, idx)

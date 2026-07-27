@@ -351,13 +351,15 @@ def classify_candidate(
             extends = True
             virtual_module_promoted = True
 
-    metrics = {"has_new_content": has_new_content}
+    # has_new_content and candidate_overlap gate cluster routing, so they
+    # are always present; the rest of the dict is debug-only.
+    metrics = {"has_new_content": has_new_content,
+               "candidate_overlap": candidate_overlap}
     if debug_enabled():
         metrics.update({
             "overlap_cols": len(overlap_cols),
             "overlap_vs_cand": overlap_vs_cand,
             "overlap_vs_cluster": overlap_vs_cluster,
-            "candidate_overlap": candidate_overlap,
             "new_fraction": new_fraction,
             "new_coverage": new_coverage,
             "virtual_module": virtual_module_promoted,
