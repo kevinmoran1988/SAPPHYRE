@@ -1960,32 +1960,58 @@ def make_nodes_globally_unique(hits: list[Hit], taxa_id: str) -> None:
     Returns:
         None
     """
-    seen = set()
+    used: set = set()
     next_index = Counter()
-    for hit in sorted(hits, key=global_genomic_position_sort_key):
-        node_str = str(hit.node)
-        base_node = normalize_node_key(node_str)
-        if node_str not in seen:
-            seen.add(node_str)
-            match = re.match(rf"^{re.escape(base_node)}_(\d+)$", node_str)
-            if match:
-                next_index[base_node] = max(
-                    next_index[base_node], int(match.group(1)) + 1
-                )
-            else:
-                next_index[base_node] = max(next_index[base_node], 1)
-            continue
 
-        idx = max(next_index[base_node], 1)
-        while True:
-            candidate = f"{base_node}_{idx}"
+    def _claim(id_str: str) -> str:
+        """Return a globally-unique id for ``id_str``.
+
+        The first hit to carry a given sub-node id (in genomic order) keeps it;
+        any later hit carrying the same id -- as its node *or* as a merged
+        child -- gets a fresh ``<base>_<n>`` suffix. That is what makes every
+        sub-exon id appear in at most one node name.
+        """
+        base = normalize_node_key(id_str)
+        if id_str not in used:
+            used.add(id_str)
+            match = re.match(rf"^{re.escape(base)}_(\d+)$", id_str)
+            next_index[base] = max(
+                next_index[base], (int(match.group(1)) + 1) if match else 1
+            )
+            return id_str
+        idx = max(next_index[base], 1)
+        while f"{base}_{idx}" in used:
             idx += 1
-            if candidate not in seen:
-                hit.node = candidate
-                _build_hit_header(hit, taxa_id)
-                seen.add(candidate)
-                next_index[base_node] = idx
-                break
+        new_id = f"{base}_{idx}"
+        used.add(new_id)
+        next_index[base] = idx + 1
+        return new_id
+
+    # Deduplicate the entire sub-node id space -- standalone nodes AND the
+    # children merged into `&&`-joined names -- in one deterministic genomic
+    # pass. `make_hits_unique` only guarantees uniqueness *within* a gene;
+    # recluster then reassigns hits between genes, so the same `<node>_<n>` id
+    # can arrive from two different genomic segments and land in two node names
+    # (node/child or child/child). Anything downstream that keys by sub-node --
+    # gap-window bounds, directional-cluster tiling, flank base-id fallback --
+    # then conflates the two loci.
+    for hit in sorted(hits, key=global_genomic_position_sort_key):
+        changed = False
+        new_node = _claim(str(hit.node))
+        if new_node != str(hit.node):
+            hit.node = new_node
+            changed = True
+        new_children = []
+        for child in hit.children:
+            new_child = _claim(str(child))
+            if new_child != str(child):
+                changed = True
+                new_children.append(new_child)
+            else:
+                new_children.append(child)
+        if changed:
+            hit.children = new_children
+            _build_hit_header(hit, taxa_id)
 
 
 def detect_repeat_nucleotides(
