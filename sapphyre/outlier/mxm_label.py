@@ -1,33 +1,32 @@
 """Multi-exon module flagging for SAPPHYRE.
 
-Adds a ``multi_exon`` column to the exonfinder cluster CSV.  For each MXA row
-(``isoform_type`` in {IMX, NMX, CMX}) whose alternative module spans two or
-more consecutive exons, the column is set to ``Multi``; single-exon MXA rows
-and every non-MXA row are left blank.  The architecture tag (``isoform_type``)
-is NOT modified -- module cardinality is an attribute of the module, not a
-separate architecture type.
+Adds a ``multi_exon`` column to the exonfinder cluster CSV.  For each row whose
+module at a variable slot spans two or more exons, the column is set to
+``Multi``; single-exon rows are left blank.  BASE rows are assessed too: the
+base is one alternative among the set and carries no guarantee of being
+single-exon.  The architecture tag (``isoform_type``) is NOT modified --
+module cardinality is an attribute of the module, not a separate architecture
+type.
 
-Detection (per row):
+Detection (per group):
 
   1. Group sibling rows by base cluster (``cluster_index`` split on ``_``,
-     taking the prefix).  All variants of one Pass 1 cluster share a prefix
-     (cluster index "5" + suffixes "_1", "_2", ... live in one group).
-  2. Within the group, ``constitutive`` = the node-name intersection across
-     all sibling rows.
-  3. For the row, walk its nodes in protein-reading order (sorted by gpos
-     from the GFF; this reflects alignment order since the alignment is
-     sorted by genomic start).
-  4. Find the longest run of consecutive *unique* (non-constitutive) nodes
-     in that walk -- the module's exon cardinality.
-  5. Run length >= 2 -> ``multi_exon = "Multi"`` (multi-exon module).
-     Run length <= 1 -> blank (single-exon module at the slot).
+     taking the prefix).  All variants of one Pass 1 cluster share a prefix.
+  2. For each non-base row, ``removed`` = BASE nodes the row lacks.  This is
+     the stretch of base the row's module displaces.
+  3. Build slots by removal co-occurrence: union two base nodes when some row
+     removes both.  Adjacency alone must NOT merge them, or two independent
+     single-exon slots sitting side by side in the walk read as one two-exon
+     module and flag the entire family.
+  4. Cardinality at a slot is how many of the row's exons occupy it.  BASE:
+     the component size.  Any other row: its added exons plus any slot member
+     it retained.
+  5. Cardinality >= 2 -> ``multi_exon = "Multi"``.  Otherwise blank.
 
-A single-exon MXA alternative occupies one position in the walk; a multi-exon
-module occupies 2+ adjacent positions.
+One ``;`` field is one exon, including ``&&``-merged names and GAP nodes.
 
 Writes a debug log adjacent to the CSV (``mxm_label_debug.log``) recording
-per-row decisions: constitutive set size, walk order, unique-run lengths, and
-whether the row was flagged.
+per-group slot geometry and per-row cardinality.
 """
 from __future__ import annotations
 
@@ -35,14 +34,15 @@ import csv
 import os
 import traceback
 from collections import defaultdict
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..utils.core import logv
 from .pseudogene_detect import parse_gff_nodes
 
 
-# Architecture tags whose alternative modules are cardinality-assessed.
+# Architecture tags whose modules are cardinality-assessed.
 _MXA_TYPES = ("IMX", "NMX", "CMX")
+_BASE_TYPE = "BASE"
 # Cluster-CSV column carrying the multi-exon flag ("Multi" or blank).
 _MULTI_EXON_COLUMN = "multi_exon"
 
@@ -53,29 +53,43 @@ def _parse_nodes(field: str) -> List[str]:
 
 
 def _base_cluster(cluster_index: str) -> str:
-    """Return the Pass 1 cluster prefix shared by all isoform variants.
-
-    ``cluster_index`` looks like "5" (base row), "5_1", "5_2", etc.  The
-    prefix before the first underscore identifies the underlying cluster.
-    """
+    """Return the Pass 1 cluster prefix shared by all isoform variants."""
     return cluster_index.split("_", 1)[0] if cluster_index else ""
 
 
-def _max_unique_run(
-    walk_order: List[str],
-    constitutive: Set[str],
-) -> int:
-    """Longest run of consecutive nodes in walk_order that are NOT in constitutive."""
-    max_run = 0
-    cur = 0
-    for name in walk_order:
-        if name in constitutive:
-            cur = 0
-        else:
-            cur += 1
-            if cur > max_run:
-                max_run = cur
-    return max_run
+def _find(parent: Dict[str, str], node: str) -> str:
+    """Union-find root with path compression."""
+    while parent[node] != node:
+        parent[node] = parent[parent[node]]
+        node = parent[node]
+    return node
+
+
+def _union(parent: Dict[str, str], a: str, b: str) -> None:
+    """Merge two slot components."""
+    ra, rb = _find(parent, a), _find(parent, b)
+    if ra != rb:
+        parent[rb] = ra
+
+
+def _walk_order(
+    node_names: List[str],
+    gff_nodes: Dict[str, Tuple[str, int, int, str, str]],
+) -> Tuple[List[str], List[str]]:
+    """Order nodes in protein-reading order by gpos. Returns (walk, missing)."""
+    placed: List[Tuple[str, int]] = []
+    missing: List[str] = []
+    for name in node_names:
+        entry = gff_nodes.get(name)
+        if entry is None:
+            missing.append(name)
+            continue
+        placed.append((name, entry[1]))
+    if not placed:
+        return [], missing
+    is_minus = gff_nodes[placed[0][0]][3] == "-"
+    placed.sort(key=lambda n: n[1], reverse=is_minus)
+    return [n[0] for n in placed], missing
 
 
 def run(
@@ -85,7 +99,7 @@ def run(
     verbose: int = 1,
     log_path: Optional[str] = None,
 ) -> bool:
-    """Flag multi-exon MXA modules in a ``multi_exon`` column (in-place).
+    """Flag multi-exon modules in a ``multi_exon`` column (in-place).
 
     Args:
         gff_path: Path to exonfinder_coords.gff.
@@ -137,81 +151,116 @@ def run(
     # Group rows by (gene, base cluster index).
     groups: Dict[Tuple[str, str], List[int]] = defaultdict(list)
     for i, row in enumerate(all_rows):
-        gene = row.get("gene", "")
-        idx = row.get("cluster_index", "")
-        groups[(gene, _base_cluster(idx))].append(i)
+        key = (row.get("gene", ""), _base_cluster(row.get("cluster_index", "")))
+        groups[key].append(i)
 
-    # Compute constitutive node set per group.
-    constitutive: Dict[Tuple[str, str], Set[str]] = {}
-    for key, indices in groups.items():
-        node_sets = [
-            set(_parse_nodes(all_rows[i].get("nodes_in_cluster", "")))
-            for i in indices
-        ]
-        constit = set.intersection(*node_sets) if node_sets else set()
-        constitutive[key] = constit
-
-    # Flag each MXA row whose module spans >= 2 consecutive unique nodes.
     flagged = 0
-    mxa_seen = 0
+    assessed = 0
+    no_base = 0
 
     try:
-        for row in all_rows:
-            label = (row.get("isoform_type") or "").strip()
-            if label not in _MXA_TYPES:
-                continue
-
-            mxa_seen += 1
-            gene = row["gene"]
-            idx = row["cluster_index"]
-            base = _base_cluster(idx)
-
-            constit = constitutive.get((gene, base), set())
-            node_names = _parse_nodes(row.get("nodes_in_cluster", ""))
-
-            log_lines.append(
-                f"row gene={gene} cluster={idx} label={label} "
-                f"nodes={len(node_names)} "
-                f"unique={len([n for n in node_names if n not in constit])}"
+        for (gene, base_idx), indices in groups.items():
+            # Base row is found by label, not index shape: rebasing can put the
+            # base at "13_1" and leave an isoform at "13".
+            base_i = next(
+                (i for i in indices
+                 if (all_rows[i].get("isoform_type") or "").strip() == _BASE_TYPE),
+                None,
             )
-
-            nodes_with_gpos: List[Tuple[str, int, int, str]] = []
-            for name in node_names:
-                entry = gff_nodes.get(name)
-                if entry is None:
-                    continue
-                _scaffold, gstart, gend, strand, _fam = entry
-                nodes_with_gpos.append((name, gstart, gend, strand))
-
-            if not nodes_with_gpos:
+            mxa_i = [
+                i for i in indices
+                if (all_rows[i].get("isoform_type") or "").strip() in _MXA_TYPES
+            ]
+            if not mxa_i:
+                continue
+            if base_i is None:
+                # No base means no reference to diff against; never flag blind.
+                no_base += len(mxa_i)
+                log_lines.append(f"group gene={gene} base={base_idx} SKIP (no BASE row)")
                 continue
 
-            is_minus = nodes_with_gpos[0][3] == "-"
-            ordered = sorted(nodes_with_gpos, key=lambda n: n[1], reverse=is_minus)
-            walk_names = [n[0] for n in ordered]
-            log_lines.append(
-                f"  walk ({'minus' if is_minus else 'plus'}): "
-                + "; ".join(
-                    f"{n[0]}{'*' if n[0] not in constit else ''}"
-                    for n in ordered
+            base_nodes = _parse_nodes(all_rows[base_i].get("nodes_in_cluster", ""))
+            base_walk, base_missing = _walk_order(base_nodes, gff_nodes)
+            if base_missing:
+                log_lines.append(
+                    f"group gene={gene} base={base_idx} "
+                    f"WARN base nodes not in GFF: {'; '.join(base_missing)}"
                 )
-            )
+            if not base_walk:
+                continue
+            base_set = set(base_walk)
+            base_rank = {n: i for i, n in enumerate(base_walk)}
 
-            run_len = _max_unique_run(walk_names, constit)
-            if run_len >= 2:
-                row[_MULTI_EXON_COLUMN] = "Multi"
+            # What each row displaces from base.
+            removed: Dict[int, List[str]] = {}
+            for i in mxa_i:
+                row_set = set(_parse_nodes(all_rows[i].get("nodes_in_cluster", "")))
+                removed[i] = [n for n in base_walk if n not in row_set]
+
+            # Slots by removal co-occurrence. Adjacency alone does not merge.
+            parent = {n: n for n in base_walk}
+            for rem in removed.values():
+                for n in rem[1:]:
+                    _union(parent, rem[0], n)
+            variable = {n for rem in removed.values() for n in rem}
+            slots: Dict[str, List[str]] = defaultdict(list)
+            for n in base_walk:
+                if n in variable:
+                    slots[_find(parent, n)].append(n)
+
+            log_lines.append(
+                f"group gene={gene} base={base_idx} rows={len(indices)} "
+                f"base_exons={len(base_walk)} slots={len(slots)}"
+            )
+            for members in slots.values():
+                ranks = sorted(base_rank[m] for m in members)
+                contig = all(ranks[k + 1] - ranks[k] == 1 for k in range(len(ranks) - 1))
+                log_lines.append(
+                    f"  slot n={len(members)} contiguous={contig}: {'; '.join(members)}"
+                )
+                if not contig:
+                    log_lines.append("    WARN non-contiguous slot; check walk order")
+
+            # BASE occupies each slot with the whole component.
+            base_card = max((len(m) for m in slots.values()), default=0)
+            assessed += 1
+            if base_card >= 2:
+                all_rows[base_i][_MULTI_EXON_COLUMN] = "Multi"
                 flagged += 1
+            log_lines.append(
+                f"  row {all_rows[base_i]['cluster_index']} BASE card={base_card}"
+                + (" FLAG" if base_card >= 2 else "")
+            )
+
+            # Every other row: exons it adds, plus any slot member it kept.
+            for i in mxa_i:
+                row = all_rows[i]
+                label = (row.get("isoform_type") or "").strip()
+                rem = removed[i]
+                assessed += 1
+                if not rem:
+                    log_lines.append(
+                        f"  row {row['cluster_index']} {label} card=0 (displaces nothing)"
+                    )
+                    continue
+                comp = slots[_find(parent, rem[0])]
+                nodes = _parse_nodes(row.get("nodes_in_cluster", ""))
+                added = [n for n in nodes if n not in base_set]
+                retained = [n for n in comp if n not in rem]
+                card = len(added) + len(retained)
+                if card >= 2:
+                    row[_MULTI_EXON_COLUMN] = "Multi"
+                    flagged += 1
                 log_lines.append(
-                    f"  FLAG multi_exon ({label}, max_unique_run={run_len})"
-                )
-            else:
-                log_lines.append(
-                    f"  single-exon ({label}, max_unique_run={run_len})"
+                    f"  row {row['cluster_index']} {label} card={card} "
+                    f"added={'; '.join(added) or '-'} "
+                    f"retained={'; '.join(retained) or '-'}"
+                    + (" FLAG" if card >= 2 else "")
                 )
     except Exception as e:
-        log_lines.append(f"row processing FAILED: {e}\n{traceback.format_exc()}")
+        log_lines.append(f"group processing FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
-        logv(f"Multi-exon label: row processing failed ({e}); see debug log.")
+        logv(f"Multi-exon label: group processing failed ({e}); see debug log.")
         return False
 
     try:
@@ -226,8 +275,8 @@ def run(
         return False
 
     summary = (
-        f"Multi-exon label: {len(all_rows)} rows, {mxa_seen} MXA candidates, "
-        f"{flagged} flagged multi_exon."
+        f"Multi-exon label: {len(all_rows)} rows, {assessed} assessed, "
+        f"{flagged} flagged multi_exon, {no_base} skipped (no BASE row)."
     )
     log_lines.append(summary)
     logv(summary)
