@@ -65,6 +65,12 @@ def cluster_ids(
     # accept; if the break-trigger fits, commit, otherwise restore.
     # Chaining (deeper rewinds) is disabled on purpose.
     _REWIND_MAX_DEPTH = 1
+    # Frontier-spike eviction is skipped on tiny clusters, where a
+    # disjoint frontier is more likely real structure than a stray.
+    _MIN_SPIKE_EVICT_MEMBERS = 4
+    # A spike jumps a large MSA distance past its predecessor; a normal
+    # exon boundary abuts it. Fraction of max_gap the jump must exceed.
+    _SPIKE_GAP_FRACTION = 0.25
 
     for strand_ids in (negative_ids, positive_ids):
         members_meta = None       # list[ClusterMember] or None
@@ -76,6 +82,7 @@ def cluster_ids(
         # captures the state prior to that accept so it can be restored
         # by ``_try_rewind`` without re-running upstream classification.
         accept_snapshots = []
+        held_seeds = []
 
         def start(rec):
             nonlocal members_meta, current_indices, current_direction
@@ -174,6 +181,70 @@ def cluster_ids(
             last_rec = snap["prev_last_rec"]
             current_direction = snap["prev_direction"]
             return snap["rec"]
+
+        def _try_spike_eviction(rec, current_rec, idx):
+            """Last-resort rescue at a monotonicity break. If the frontier
+            is a lone out-of-order spike, un-accept it and re-test the
+            candidate; commit the eviction ONLY if the candidate is then
+            admitted as a module. Otherwise restore the spike. Returns the
+            evicted spike (to seed its own cluster) or None."""
+            if (len(members_meta) < _MIN_SPIKE_EVICT_MEMBERS
+                    or not accept_snapshots):
+                return None
+            prev_last = accept_snapshots[-1]["prev_last_rec"]
+            # Spike: frontier disjoint (data cols) from BOTH the candidate
+            # and its own predecessor, and sub-gene sized. A real distal
+            # exon abuts its predecessor; a substantial disjoint record is
+            # a tandem-array member, not a stray fragment.
+            fc = current_rec.seq_data_coords
+            if (prev_last is None or fc & rec.seq_data_coords
+                    or fc & prev_last.seq_data_coords):
+                return None
+            if (median_ref_length is not None
+                    and len(fc) >= median_ref_length * _SUB_GENE_FRACTION):
+                return None
+            # Require a real MSA gap, not mere disjointness: a contiguous
+            # exon boundary (a few cols) is not a spike; an out-of-order
+            # fragment sits a large fraction of the alignment past its
+            # predecessor.
+            if current_rec.min_data_col > prev_last.max_data_col:
+                spike_gap = current_rec.min_data_col - prev_last.max_data_col
+            else:
+                spike_gap = prev_last.min_data_col - current_rec.max_data_col
+            if spike_gap <= max_gap * _SPIKE_GAP_FRACTION:
+                return None
+            spike = _undo_last_accept()
+            if spike is not current_rec:
+                if spike is not None:
+                    accept(spike, role="extending",
+                           direction=current_direction or "forward")
+                return None
+            # TRY: re-test the candidate against the restored frontier.
+            # Keep the eviction only if it now joins as a module; a
+            # candidate that still breaks means the spike was a real member.
+            members_now = [m.rec for m in members_meta]
+            _rext, r_ov, r_dir, r_m = classify_candidate(
+                rec, members_now, cluster_coords, last_rec,
+                current_direction, max_gap, max_candidate_overlap,
+                min_new_fraction, min_new_coverage, median_ref_length,
+            )
+            established = {
+                id(m.rec) for m in members_meta if m.module_slot is not None
+            }
+            module_geom = r_ov and _is_module_of_any(
+                rec, members_now, median_ref_length,
+                established_recs=established, ref_columns=ref_columns)
+            gate = (r_dir is not None
+                    or _at_frontier_position(rec, last_rec)
+                    or not r_m["has_new_content"])
+            if module_geom and (gate or _lookahead_extends_walk(
+                    rec, idx, strand_ids, last_rec, max_id_distance)):
+                accept(rec, role="module", direction=current_direction)
+                return spike
+            # Not admitted: restore the spike, report no eviction.
+            accept(spike, role="extending",
+                   direction=current_direction or "forward")
+            return None
 
         def _try_rewind(rec):
             """Tentatively un-accept recent records until `rec` classifies
@@ -563,6 +634,14 @@ def cluster_ids(
                              rec_name, _bare(next_rec.node))
                         continue
                 if direction is None:
+                    # Frontier may be a lone out-of-order spike. TRY evicting
+                    # it; commit only if the candidate is admitted afterward.
+                    spike = _try_spike_eviction(rec, current_rec, idx)
+                    if spike is not None:
+                        held_seeds.append(spike)
+                        _dbg("  => EVICT frontier spike %s; %s admitted "
+                             "as module", _bare(spike.node), rec_name)
+                        continue
                     _dbg("  => PATH B reject %s -- direction-incompatible "
                          "with frontier (monotonicity)", rec_name)
                 else:
@@ -632,6 +711,17 @@ def cluster_ids(
                 cluster_results, kicks, req_seq_coverage,
                 median_ref_length, gene,
             )
+
+        # Evicted frontier spikes seed their own singleton clusters; tiny
+        # fragments are coverage-kicked in finalize, real distal exons kept.
+        for spike in held_seeds:
+            start(spike)
+            cluster_index = finalize_cluster(
+                cluster_index, members_meta, current_indices, ref_coords,
+                cluster_results, kicks, req_seq_coverage,
+                median_ref_length, gene,
+            )
+        members_meta = None
 
     if output_csv:
         csv_data = []
