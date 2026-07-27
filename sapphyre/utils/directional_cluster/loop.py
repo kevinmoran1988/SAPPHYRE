@@ -702,6 +702,32 @@ def cluster_ids(
                 accept(rec, role="extending", direction=r_direction)
                 continue
 
+            # Fragment-frontier eviction: if the frontier is a strict column
+            # subset of the breaking candidate, it was a truncated piece of
+            # this record (e.g. a cassette-domain tail accepted ahead of the
+            # full domain, over-advancing the frontier). The candidate is
+            # strictly better: evict the fragment, accept the candidate in
+            # its place, and re-seed the fragment (it coverage-kicks alone).
+            if (len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
+                    and accept_snapshots
+                    and current_rec is accept_snapshots[-1]["rec"]
+                    and len(rec.seq_data_coords) > len(current_rec.seq_data_coords)
+                    and len(current_rec.seq_data_coords - rec.seq_data_coords)
+                    <= _CONTAINMENT_EDGE_TOL):
+                fragment = _undo_last_accept()
+                if fragment is current_rec:
+                    accept(rec, role="extending", direction=current_direction
+                           or "forward")
+                    held_seeds.append(fragment)
+                    _dbg("  => EVICT fragment frontier %s; %s accepted in "
+                         "its place (frontier was a subset)",
+                         _bare(fragment.node), rec_name)
+                    continue
+                # Undo did not return the frontier; restore and break.
+                if fragment is not None:
+                    accept(fragment, role="extending",
+                           direction=current_direction or "forward")
+
             _dbg("  => PATH D break on %s", rec_name)
             break_and_seed(rec)
 
