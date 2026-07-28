@@ -5,6 +5,7 @@ from .core import (
     _at_frontier_position, _lookahead_extends_walk, _has_wall_between,
     _is_contained_fragment, _has_paralog_overlap, _find_containment,
     _container_overhang, _data_block_summary, _is_pseudogenic_fragment,
+    _tiling_fragment_partner,
     _SUB_GENE_FRACTION, _CONTAINMENT_EDGE_TOL,
 )
 from .detection import (
@@ -76,6 +77,16 @@ def cluster_ids(
     _STRAY_MIN_OVERLAP = 0.95
     # Max fraction of the alignment (via max_gap ~ 0.5*aln) a stray may span.
     _STRAY_SIZE_FRACTION = 0.10
+    # Tandem-copy vs stray discriminator. A candidate that restarts at the gene
+    # origin behind the frontier is a second copy (not a stray) when its genomic
+    # jump from the frontier is at least this fraction of the cluster's own
+    # genomic span -- a whole gene-copy away. A fraction, not an absolute
+    # "jump > span" edge, keeps the split off knife-edges (target tandem ~1.0;
+    # pseudogenic stray ~0.1).
+    _COPY_BOUNDARY_SPAN_FRACTION = 0.5
+    # Intron-split tiling-fragment rescue: min cluster overlap for a partial
+    # module half to be treated as an in-array tile rather than a break.
+    _TILING_MIN_OVERLAP = 0.90
 
     for strand_ids in (negative_ids, positive_ids):
         members_meta = None       # list[ClusterMember] or None
@@ -152,9 +163,24 @@ def cluster_ids(
                          new_member.module_slot)
             if direction is not None and direction != "bi":
                 current_direction = direction
-            # Path A/C members are "extending"; only Path B sets role="module".
-            # Either way, the iteration frontier moves forward.
-            last_rec = rec
+            # Path A/C extensions ("extending") always advance the frontier. A
+            # module is an alternative at the current locus. Keep the current
+            # (wider) frontier ONLY when the module is IN-BAND -- it shares data
+            # columns with the frontier -- AND narrower, so a narrow array
+            # variant (e.g. an intron-split half-tile) can't retreat the
+            # frontier and make the next full-width alternative read as
+            # out-of-monotonicity. A module that is OUT of the frontier's band
+            # (disjoint) still moves the frontier, so an out-of-order spike
+            # accepted just before it cannot pin the frontier ahead of the walk
+            # and strand the in-order records that follow.
+            if (role == "module" and last_rec is not None
+                    and rec.seq_data_coords & last_rec.seq_data_coords
+                    and rec.max_data_col is not None
+                    and last_rec.max_data_col is not None
+                    and rec.max_data_col <= last_rec.max_data_col):
+                pass  # keep the wider in-band frontier
+            else:
+                last_rec = rec
 
         def break_and_seed(rec):
             nonlocal cluster_index
@@ -639,21 +665,103 @@ def cluster_ids(
                              rec_name, _bare(next_rec.node))
                         continue
                 if direction is None:
-                    # Stray skip-in-place: a single out-of-order record that
-                    # sits behind the frontier, is fully contained in cluster
-                    # coverage, adds nothing, and spans a tiny fraction of the
-                    # gene is an out-of-order fragment, not a locus boundary.
-                    # Hold it aside and keep building instead of breaking.
-                    if (len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
-                            and metrics["candidate_overlap"] >= _STRAY_MIN_OVERLAP
-                            and not metrics["has_new_content"]
-                            and rec.min_data_col < current_rec.min_data_col
-                            and len(rec.seq_data_coords)
-                            < max_gap * _STRAY_SIZE_FRACTION):
-                        held_seeds.append(rec)
-                        _dbg("  => SKIP stray %s (out-of-order, held as seed; "
-                             "cluster preserved)", rec_name)
-                        continue
+                    # A candidate that overlaps the cluster, adds nothing new,
+                    # and sits behind the frontier is one of two things: a new
+                    # tandem gene copy restarting at the N-terminal origin, or a
+                    # pseudogenic stray. BOTH restart near the origin and
+                    # re-cover already-clustered columns, so position alone
+                    # cannot separate them. The discriminator is the genomic
+                    # jump from the frontier as a FRACTION of the cluster's own
+                    # genomic span: a second copy sits ~one whole gene-length
+                    # away (fraction ~1); a stray is an intron-scale hop
+                    # (fraction << 1). One decision handles both.
+                    behind_frontier = (
+                        rec.min_data_col is not None
+                        and current_rec.min_data_col is not None
+                        and rec.min_data_col < current_rec.min_data_col
+                    )
+                    stray_or_copy = (
+                        len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
+                        and metrics["candidate_overlap"] >= _STRAY_MIN_OVERLAP
+                        and not metrics["has_new_content"]
+                        and behind_frontier
+                    )
+                    if stray_or_copy:
+                        member_gstarts = [
+                            m.rec.genomic_start for m in members_meta
+                            if m.rec.genomic_start is not None
+                        ]
+                        cluster_gspan = (
+                            max(member_gstarts) - min(member_gstarts)
+                            if member_gstarts else 0
+                        )
+                        gstart_jump = (
+                            abs(current_rec.genomic_start - rec.genomic_start)
+                            if (current_rec.genomic_start is not None
+                                and rec.genomic_start is not None) else 0
+                        )
+                        jump_fraction = (
+                            gstart_jump / cluster_gspan
+                            if cluster_gspan > 0 else 0.0
+                        )
+                        member_min_cols = [
+                            m.rec.min_data_col for m in members_meta
+                            if m.rec.min_data_col is not None
+                        ]
+                        cluster_min_col = (
+                            min(member_min_cols) if member_min_cols else None
+                        )
+                        # Origin restart: data ends before the frontier begins
+                        # and begins at the cluster's own N-terminus. Necessary
+                        # for BOTH a copy and an origin-mapped stray; the jump
+                        # fraction below is what tells them apart.
+                        origin_restart = (
+                            rec.max_data_col is not None
+                            and rec.max_data_col < current_rec.min_data_col
+                            and cluster_min_col is not None
+                            and rec.min_data_col
+                            <= cluster_min_col + _CONTAINMENT_EDGE_TOL
+                        )
+                        # A forward walk must continue from rec itself (not the
+                        # current cluster) for it to be a new copy's seed; a
+                        # genuine stray has no continuation.
+                        next_continues_rec = False
+                        if (next_rec is not None
+                                and next_rec.parent == current_rec.parent):
+                            next_continues_rec, _, _, _ = classify_candidate(
+                                next_rec, [rec], rec.seq_data_coords, rec,
+                                "forward", max_gap, max_candidate_overlap,
+                                min_new_fraction, min_new_coverage,
+                                median_ref_length,
+                            )
+                        # Second tandem copy: origin restart, a whole
+                        # gene-copy's genomic distance past the frontier, and a
+                        # forward walk continuing from it. Close this copy and
+                        # seed the new one so its head, body, and tail cluster
+                        # together instead of the head being skip-kicked and the
+                        # body absorbed as modules of the first copy.
+                        if (origin_restart
+                                and jump_fraction >= _COPY_BOUNDARY_SPAN_FRACTION
+                                and next_continues_rec):
+                            _dbg("  => TANDEM-COPY BOUNDARY %s (origin restart "
+                                 "%d<%d, gstart jump %d = %.2f of cluster span "
+                                 "%d; %s continues new copy) -- seed new copy",
+                                 rec_name, rec.max_data_col,
+                                 current_rec.min_data_col, gstart_jump,
+                                 jump_fraction, cluster_gspan,
+                                 _bare(next_rec.node))
+                            break_and_seed(rec)
+                            continue
+                        # Otherwise an intron-scale hop that re-covers clustered
+                        # columns and adds nothing: a pseudogenic stray. Hold it
+                        # aside (tiny only) and keep building instead of breaking.
+                        if (len(rec.seq_data_coords)
+                                < max_gap * _STRAY_SIZE_FRACTION):
+                            held_seeds.append(rec)
+                            _dbg("  => SKIP stray %s (out-of-order, jump %.2f of "
+                                 "cluster span; held as seed; cluster "
+                                 "preserved)", rec_name, jump_fraction)
+                            continue
                     # Frontier may be a lone out-of-order spike. TRY evicting
                     # it; commit only if the candidate is admitted afterward.
                     spike = _try_spike_eviction(rec, current_rec, idx)
@@ -665,6 +773,29 @@ def cluster_ids(
                     _dbg("  => PATH B reject %s -- direction-incompatible "
                          "with frontier (monotonicity)", rec_name)
                 else:
+                    # Intron-split exon fragment: a partial, edge-sharing half
+                    # of an array alternative whose completing tile is the next
+                    # record. Module detection needs a whole-alternative column
+                    # match, which a half-tile fails -- but breaking here splits
+                    # the gene and orphans the C-terminal half. Keep it as a
+                    # module member of the array slot; never-retreat (see
+                    # accept) keeps the frontier full-width so the completing
+                    # tile and later full alternatives route normally.
+                    tile_partner = _tiling_fragment_partner(
+                        rec, next_rec, members_meta,
+                        metrics["candidate_overlap"],
+                        metrics["has_new_content"], _TILING_MIN_OVERLAP)
+                    if tile_partner is not None:
+                        accept(rec, role="module", direction=current_direction)
+                        new_member = members_meta[-1]
+                        if new_member.module_slot is None:
+                            _assign_module_slot(
+                                new_member, [tile_partner], members_meta)
+                        _dbg("  => TILING-FRAGMENT module accept %s (5' half of "
+                             "intron-split alternative; %s completes the tile) "
+                             "-> slot %s", rec_name, _bare(next_rec.node),
+                             new_member.module_slot)
+                        continue
                     _dbg("  => PATH B reject %s -- not a module", rec_name)
                 break_and_seed(rec)
                 continue

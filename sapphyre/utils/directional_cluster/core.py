@@ -427,6 +427,46 @@ def _find_containment(rec, members_meta):
     return near
 
 
+def _tiling_fragment_partner(rec, next_rec, members_meta, candidate_overlap,
+                             has_new_content, min_overlap):
+    """Slot member ``rec`` should join if it is the 5' half of an intron-split
+    module alternative completed by ``next_rec``; otherwise None.
+
+    Module detection matches a whole alternative to a slot member by column
+    subset, so an intron-split half matches nothing and would break the gene at
+    a "not a module" reject (its 3' completion is a separate record not yet
+    walked). ``rec`` qualifies when it re-covers cluster columns without adding
+    new content (it lies inside the gene's covered span), it overlaps an
+    established module slot (it belongs to that array), and it TILES with
+    ``next_rec``: mutually column-disjoint with both MSA edges advancing
+    5'->3'.  That is the same relation ``_coalesce_split_fragments`` uses to
+    join intron-split pieces, evaluated one record ahead during the walk.
+    Returns the slot member ``rec`` overlaps most (to inherit its slot)."""
+    if (next_rec is None or has_new_content
+            or candidate_overlap < min_overlap
+            or not rec.seq_data_coords or not next_rec.seq_data_coords
+            or rec.parent != next_rec.parent or rec.strand != next_rec.strand
+            or rec.min_data_col is None or next_rec.min_data_col is None):
+        return None
+    # Tile geometry: mutually column-disjoint (an intron sits between the
+    # pieces) with both MSA edges advancing (rec is the 5' piece).
+    if (len(rec.seq_data_coords & next_rec.seq_data_coords) > _CONTAINMENT_EDGE_TOL
+            or not (rec.min_data_col < next_rec.min_data_col
+                    and rec.max_data_col < next_rec.max_data_col)):
+        return None
+    # Belongs to an established array slot: pick the slotted member it overlaps
+    # most, so the fragment inherits that slot (and coalesce can later pool it
+    # with its 3' completion).
+    best, best_ov = None, 0
+    for m in members_meta:
+        if m.module_slot is None or not m.rec.seq_data_coords:
+            continue
+        ov = len(m.rec.seq_data_coords & rec.seq_data_coords)
+        if ov > best_ov:
+            best_ov, best = ov, m.rec
+    return best if best_ov > 0 else None
+
+
 def _module_rep_window(member, members_meta):
     """Rep window [start, end) for member's module slot, else None."""
     gid = member.module_slot
