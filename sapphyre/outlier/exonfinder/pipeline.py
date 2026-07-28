@@ -29,7 +29,7 @@ from time import perf_counter
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import msgspec.json as mjson
-from sapphyre_tools import exon_dp
+from sapphyre_tools import exon_dp, apply_gff_culls
 
 from ...utils.common import is_genome_by_flag, run_root
 from ...utils.core import get_temp_dir, logv, log_step, reset_lap
@@ -1233,6 +1233,10 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     all_renames: Dict[str, Dict[str, str]] = defaultdict(dict)
     all_split_calc_log: List[str] = []
     all_split_trim: Dict[str, Tuple[int, int]] = {}
+    # Native column-cull trims to propagate to the exonfinder GFF, re-keyed
+    # (gene, node, frame) so they match the GFF rows (via apply_gff_culls).
+    all_gff_culls: Dict[Tuple[str, str, str], Tuple[int, int]] = {}
+    all_gff_intron_culls: Dict[Tuple[str, str, str], List[Tuple[int, int]]] = {}
     gene_states: Dict[str, GeneState] = {}
     split_kicked_final_tags: Set[str] = set()
     # Supersession payload accumulated from workers (decided pre-split).
@@ -1312,6 +1316,19 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             prev_l, prev_r = all_split_trim.get(node_name, (0, 0))
             all_split_trim[node_name] = (prev_l + l, prev_r + r)
         split_kicked_final_tags.update(gene_split_kicked_tags)
+
+        # Native column-cull edge-trims / intron-splits, re-keyed
+        # (gene, node, frame) from the record header so they line up with the
+        # exonfinder GFF rows. Recovery stubs carry _TMP* node names that never
+        # match a native GFF Name, so they're harmlessly ignored downstream.
+        for _hdr, _culls in gr.gff_cull.items():
+            _hp = _hdr.split("|")
+            if len(_hp) >= 5:
+                all_gff_culls[(_hp[0], _hp[3], _hp[4])] = _culls
+        for _hdr, _spans in gr.gff_intron.items():
+            _hp = _hdr.split("|")
+            if len(_hp) >= 5:
+                all_gff_intron_culls[(_hp[0], _hp[3], _hp[4])] = _spans
 
     if split_kicked_final_tags:
         for _gs in gene_states.values():
@@ -1454,6 +1471,14 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             resolve_gff_path, out_gff_path, all_gff_lines, gene_states,
             all_split_trim, all_kicked_nodes,
         )
+        # Propagate native column-cull edge-trims / intron-splits onto the
+        # freshly-written exonfinder GFF (the maps cull_columns produced but the
+        # worker used to discard). Mirrors aligner.py's apply_gff_culls step;
+        # keyed by (gene, node, frame) so recovery rows are left untouched.
+        if all_gff_culls or all_gff_intron_culls:
+            apply_gff_culls(
+                out_gff_path, out_gff_path, all_gff_culls, all_gff_intron_culls,
+            )
     t_gff_end = perf_counter()
     print(f"  GFF update: {t_gff_end - t_gff_start:.2f}s")
 

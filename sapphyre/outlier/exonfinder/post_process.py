@@ -354,6 +354,14 @@ def post_process_gene(job: GeneJob) -> GeneResult:
 
     node_occupancy = {k: set(v) for k, v in result["node_occupancy"].items()}
     split_trim = {k: (int(v[0]), int(v[1])) for k, v in result["split_trim"].items()}
+    # Column-cull GFF-propagation maps (keyed by record header).
+    gff_cull = {
+        k: (int(v[0]), int(v[1])) for k, v in result.get("gff_cull", {}).items()
+    }
+    gff_intron = {
+        k: [(int(a), int(b)) for a, b in spans]
+        for k, spans in result.get("gff_intron", {}).items()
+    }
 
     # The Rust side reports per-stage durations as a 6-tuple of floats.
     # pipeline.py's stage aggregator wants (stage, start, end) intervals;
@@ -391,6 +399,8 @@ def post_process_gene(job: GeneJob) -> GeneResult:
         gene_key=result["gene_key"],
         supersession_pairs=dict(result["supersession_pairs"]),
         supersession_audit=list(result["supersession_audit"]),
+        gff_cull=gff_cull,
+        gff_intron=gff_intron,
     )
 
 

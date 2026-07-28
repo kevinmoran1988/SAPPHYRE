@@ -220,6 +220,9 @@ class GeneResult(NamedTuple):
     gene_key: str
     supersession_pairs: Dict[str, str]
     supersession_audit: List[str]
+    # Native column-cull GFF-propagation maps, keyed by record header.
+    gff_cull: Dict[str, Tuple[int, int]] = {}
+    gff_intron: Dict[str, List[Tuple[int, int]]] = {}
 
 
 # ---------------------------------------------------------------------------
