@@ -358,16 +358,6 @@ def _route_paralog_flanks(
     return standalone_by_gene, audit
 
 
-def _row_cols(fields: List[str], gs: GeneState) -> Set[int]:
-    """Columns held by the native nodes of one cluster CSV row."""
-    cols: Set[int] = set()
-    for tok in fields[6].split("; "):
-        tok = tok.strip()
-        if tok and not _is_recovered_token(tok):
-            cols |= gs.node_occupancy.get(tok, set())
-    return cols
-
-
 def write_clusters_csv(
     cluster_csv_path: str,
     csv_out: str,
@@ -497,9 +487,7 @@ def write_clusters_csv(
                         + gs.gap_insertions_for_cluster(c_key)
                     )
                 else:
-                    insertions = gs.gap_insertions_for_cluster(
-                        c_key, _row_cols(fields, gs),
-                    )
+                    insertions = gs.gap_insertions_for_cluster(c_key)
                 m_ins = gs.flank_insertions()
             else:
                 insertions = []

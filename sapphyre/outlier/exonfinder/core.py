@@ -321,13 +321,6 @@ def _rewrite_gff_lines(
     return out
 
 
-def _slot_taken(rec_cols: frozenset, row_cols: Optional[Set[int]]) -> bool:
-    """True when native nodes already hold most of a recovery's columns."""
-    if not row_cols or not rec_cols:
-        return False
-    return len(rec_cols & row_cols) > _SLOT_AUTHORITATIVE_THRESHOLD * len(rec_cols)
-
-
 def _is_recovered_token(token: str) -> bool:
     """Any-stage recovery token (post-rename + pre-DP tags)."""
     return token.startswith(_ALL_RECOVERY_PREFIXES)
@@ -391,10 +384,8 @@ class GeneState:
         ]
 
     def gap_insertions_for_cluster(
-        self, cluster_key: str, row_cols: Optional[Set[int]] = None,
+        self, cluster_key: str,
     ) -> List[Tuple[str, str, str]]:
-        """Pass row_cols (a row's occupied columns) to drop gaps that land on
-        a node already in that row."""
         return [
             (r.current_tag, r.gap_anchor.node_a, r.gap_anchor.node_b)
             for r in self.recoveries
@@ -402,7 +393,6 @@ class GeneState:
             and r.imx_anchor is None
             and r.cluster_key == cluster_key
             and not self._is_module_alt(r)
-            and not _slot_taken(r.locus.msa_cols, row_cols)
         ]
 
     def flank_insertions(self) -> List[Tuple[str, str, bool, str]]:
@@ -513,7 +503,6 @@ __all__ = [
     "GeneJob",
     "GeneResult",
     # Helpers
-    "_slot_taken",
     "_ungap",
     "_load_payload",
     "_set_gff_aa_len",
