@@ -34,6 +34,9 @@ _SUB_GENE_FRACTION = 0.40
 _FRAGMENT_SUBSET_THRESHOLD = 0.80
 _PAIRWISE_FRAGMENT_GUARD = 0.20  # member-overlap floor for paralog check
 _FRONTIER_RECOVER_CAP = 0.80  # above this, frontier overlap is a copy not a seam
+# A frontier shorter than this fraction of the gene is a short MXE
+# alternative, not a full-length copy; the recover-cap escape is suppressed.
+_RECOVER_MIN_FRONTIER_FRACTION = 0.10
 _MIN_LOOKAHEAD_EXTENSION = 10   # MSA cols past frontier required to count as
                                 # a real column-walk extension (filters out
                                 # alignment-edge slop where another gene's
@@ -497,7 +500,7 @@ def _paralog_check(rec, m_coords, len_r, max_candidate_overlap):
 
 
 def _has_paralog_overlap(rec, members_meta, max_candidate_overlap,
-                         exclude_rec=None):
+                         exclude_rec=None, median_ref_length=None):
     """rec mutually overlaps any member as a paralog; module members windowed."""
     len_r = len(rec.seq_data_coords)
     rescued_by_window = None
@@ -521,7 +524,16 @@ def _has_paralog_overlap(rec, members_meta, max_candidate_overlap,
         if m_rec is exclude_rec or (seam_slot is not None
                                     and member.module_slot == seam_slot):
             fov = len(rec.seq_data_coords & m_rec.seq_data_coords)
-            if fov / max(1, len(m_rec.seq_data_coords)) < _FRONTIER_RECOVER_CAP:
+            # The recover-cap escape catches a second full-length copy that
+            # re-covers the frontier. A sub-gene frontier (a short MXE
+            # alternative) cannot be that: its fov fraction inflates simply
+            # because it is short, so keep excluding it as a seam.
+            short_frontier = (median_ref_length is not None
+                              and len(m_rec.seq_data_coords)
+                              < median_ref_length * _RECOVER_MIN_FRONTIER_FRACTION)
+            if (short_frontier
+                    or fov / max(1, len(m_rec.seq_data_coords))
+                    < _FRONTIER_RECOVER_CAP):
                 continue
         full_coords = m_rec.seq_data_coords
         window = _module_rep_window(member, members_meta)

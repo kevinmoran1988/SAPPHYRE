@@ -470,7 +470,8 @@ def cluster_ids(
                     continue
                 if _has_paralog_overlap(rec, members_meta,
                                         max_candidate_overlap,
-                                        exclude_rec=current_rec):
+                                        exclude_rec=current_rec,
+                                        median_ref_length=median_ref_length):
                     _dbg("  => PATH C reject %s as paralog", rec_name)
                     if _is_pseudogenic_fragment(
                             rec, cluster_members, cluster_coords,
