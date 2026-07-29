@@ -951,17 +951,35 @@ def _reparent_kept_isoforms(p1_isoforms, merged_to_host, merged_anchor_exons,
         # The backbone variant PASS2 already emitted for this host.
         if frozenset(bare_nodes) in alt_nodesets.get(new_base, ()):
             continue
-        all_coords = set()
-        for nd in list(iso.nodes) + list(new_anchor):
+        frag_coords = set()
+        for nd in iso.nodes:
             r = _resolve(nd)
             if r is not None:
-                all_coords.update(r.seq_data_coords)
+                frag_coords.update(r.seq_data_coords)
+        anchor_coords = set()
+        for nd in new_anchor:
+            r = _resolve(nd)
+            if r is not None:
+                anchor_coords.update(r.seq_data_coords)
+        all_coords = frag_coords | anchor_coords
         combined_cov = (len(all_coords & ref_coords) / median_ref_length
                         if median_ref_length else iso.coverage)
+        # Re-classify the terminal label against the merged whole. The p1 label
+        # is relative to the source cluster; when that cluster is only a
+        # fragment, a module it called terminal can stop being terminal once
+        # the host's anchor exons are grafted on. If the merge adds real
+        # content past the labeled terminus, the alternative is internally
+        # bracketed -- an internal cassette (IMX), not a terminal alternative.
+        label = iso.label or "N-terminal"
+        if frag_coords and anchor_coords:
+            if label == "C-terminal" and max(anchor_coords) > max(frag_coords):
+                label = "IMX"
+            elif label == "N-terminal" and min(anchor_coords) < min(frag_coords):
+                label = "IMX"
         n_iso = host_iso_count.get(new_base, 0) + 1
         host_iso_count[new_base] = n_iso
-        _log("    MODULE-RECOVER %s host=%s nodes=%s",
-             gene, new_base, ";".join(sorted(bare_nodes)))
+        _log("    MODULE-RECOVER %s host=%s label=%s nodes=%s",
+             gene, new_base, label, ";".join(sorted(bare_nodes)))
         kept.append(IsoformRow(
             gene=gene,
             cluster_index=new_base,
@@ -972,7 +990,7 @@ def _reparent_kept_isoforms(p1_isoforms, merged_to_host, merged_anchor_exons,
             ambiguous_fraction=0.0,
             nodes=sorted(bare_nodes),
             pseudo_tag="",
-            label=iso.label or "N-terminal",
+            label=label,
         ))
     return kept
 
