@@ -46,6 +46,8 @@ _REBASE_MIN_COV_DEFICIT = 0.05
 # A run, not a count: scattered misses are divergence, not truncation.
 _TRUNC_MIN_RUN = 10
 
+_TRUNC_RUN_MAX_GAP = 3
+
 # Only internal-cassette isoforms are checked. Terminal types vary in length
 # by definition, and BASE is the cluster itself, not a copy of anything.
 _TRUNC_CHECK_TYPES = frozenset({"IMX", "MXE"})
@@ -416,16 +418,19 @@ def rebase_families(
     return rebased, remap
 
 
-def _longest_deficit_run(base: PseudoResult, alt: PseudoResult) -> int:
-    """Longest unbroken run of ref columns base covers and alt lacks."""
+def _longest_deficit_run(base: PseudoResult, alt: PseudoResult,
+                         max_gap: int = _TRUNC_RUN_MAX_GAP) -> int:
     deficit = (base.ref_columns & base.covered_cols) - alt.covered_cols
     if not deficit:
         return 0
     rank = {c: i for i, c in enumerate(sorted(base.ref_columns))}
-    pos = sorted(rank[c] for c in deficit)
+    cols = sorted(deficit)
     best = run = 1
-    for a, b in zip(pos, pos[1:]):
-        run = run + 1 if b == a + 1 else 1
+    for a, b in zip(cols, cols[1:]):
+        if rank[b] == rank[a] + 1 and b - a <= max_gap:
+            run += 1
+        else:
+            run = 1
         if run > best:
             best = run
     return best
