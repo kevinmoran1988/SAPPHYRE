@@ -464,8 +464,7 @@ def cluster_ids(
                         and spike_next.parent == current_rec.parent
                         and (current_rec.seq_data_coords
                              & spike_next.seq_data_coords)
-                        and not (rec.seq_data_coords
-                                 & spike_next.seq_data_coords)):
+                        and spike_next.min_data_col < rec.min_data_col):
                     held_seeds.append(rec)
                     _dbg("  => SKIP spike %s (jumped ahead; next %s continues "
                          "frontier MSA %d-%d, not it; held as seed)",
