@@ -455,6 +455,23 @@ def cluster_ids(
 
             # ---- Route ----
             if extends and not overlaps:
+                spike_next = (
+                    strand_ids[idx + 1] if idx + 1 < len(strand_ids) else None
+                )
+                if (len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
+                        and not (rec.seq_data_coords & cluster_coords)
+                        and spike_next is not None
+                        and spike_next.parent == current_rec.parent
+                        and (current_rec.seq_data_coords
+                             & spike_next.seq_data_coords)
+                        and not (rec.seq_data_coords
+                                 & spike_next.seq_data_coords)):
+                    held_seeds.append(rec)
+                    _dbg("  => SKIP spike %s (jumped ahead; next %s continues "
+                         "frontier MSA %d-%d, not it; held as seed)",
+                         rec_name, _bare(spike_next.node),
+                         current_rec.start, current_rec.end)
+                    continue
                 # Path A: clean extension.
                 _dbg("  => PATH A accept %s", rec_name)
                 accept(rec, role="extending", direction=direction)
