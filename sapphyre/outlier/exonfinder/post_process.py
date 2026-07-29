@@ -33,6 +33,7 @@ from ...utils.parsers import write_fasta
 from ...utils.core import logerr
 from ...utils.common import log_worker_errors
 from .core import (
+    _SLOT_AUTHORITATIVE_THRESHOLD,
     ModuleRel,
     FlankAnchor,
     GapAnchor,
@@ -167,6 +168,44 @@ def _dict_to_recovery(d: dict) -> Recovery:
         final_tag=d.get("final_tag"),
         iso_applies=[],  # filled later by propagate_iso_gaps
     )
+
+
+def _header_node(header: str) -> str:
+    """The node-name field of a fasta header (taxon|...|...|NODE|frame|copy)."""
+    parts = header.split("|")
+    return parts[3] if len(parts) > 3 else ""
+
+
+def _anchor_duplicate_gap_tags(
+    gaps: List[Recovery],
+    node_occupancy: Dict[str, set],
+) -> Tuple[set, List[str]]:
+    """Tags of gaps that duplicate one of their own boundary anchors.
+
+    Returns the tags to drop and the matching rejection-log lines."""
+    dropped: set = set()
+    reject_lines: List[str] = []
+    for g in gaps:
+        if g.gap_anchor is None:
+            continue
+        cols = node_occupancy.get(g.current_tag)
+        if not cols:
+            continue
+        total = len(cols)
+        for anchor in (g.gap_anchor.node_a, g.gap_anchor.node_b):
+            acols = node_occupancy.get(anchor)
+            if not acols:
+                continue
+            overlap = len(cols & acols)
+            if overlap > _SLOT_AUTHORITATIVE_THRESHOLD * total:
+                dropped.add(g.current_tag)
+                reject_lines.append(
+                    f"REJECTED {g.current_tag} reason=anchor_duplicate "
+                    f"anchor={anchor} overlap={overlap}/{total} "
+                    f"cluster={g.cluster_key}"
+                )
+                break
+    return dropped, reject_lines
 
 
 # ---------------------------------------------------------------------------
@@ -333,6 +372,37 @@ def post_process_gene(job: GeneJob) -> GeneResult:
     post_split_aa = [(h, s) for h, s in result["post_split_aa_records"]]
     nt_records = [(h, s) for h, s in result["post_split_nt_records"]]
 
+    surviving_flanks = [_dict_to_recovery(d) for d in result["surviving_flanks"]]
+    surviving_gaps = [_dict_to_recovery(d) for d in result["surviving_gaps"]]
+    node_occupancy = {k: set(v) for k, v in result["node_occupancy"].items()}
+    gff_lines = list(result["gff_lines"])
+    recovered_log = list(result["recovered_log"])
+    rejection_log = list(result["rejection_log"])
+
+    # Drop gaps that merely duplicate their own boundary anchor. Do it before
+    # the fasta/NT are written and before the recovery/gff/recovered-log lists
+    # leave this worker, so the AA/NT files, the GFF and the cluster CSV all
+    # agree -- a dropped gap must not survive in the sequence or annotation
+    # while no cluster row references it.
+    dup_tags, dup_rejections = _anchor_duplicate_gap_tags(
+        surviving_gaps, node_occupancy,
+    )
+    if dup_tags:
+        rejection_log.extend(dup_rejections)
+        surviving_gaps = [
+            g for g in surviving_gaps if g.current_tag not in dup_tags
+        ]
+        post_split_aa = [
+            (h, s) for h, s in post_split_aa if _header_node(h) not in dup_tags
+        ]
+        nt_records = [
+            (h, s) for h, s in nt_records if _header_node(h) not in dup_tags
+        ]
+        gff_lines = [l for l in gff_lines if not any(t in l for t in dup_tags)]
+        recovered_log = [
+            l for l in recovered_log if not any(t in l for t in dup_tags)
+        ]
+
     nt_written = False
     if nt_records:
         nt_written = codon_map_align_nt_in_memory(
@@ -348,11 +418,6 @@ def post_process_gene(job: GeneJob) -> GeneResult:
             f"[exonfinder] Dropping {aa_file}: no NT output written "
             f"(nt_records={len(nt_records)}); skipping AA to keep aa/nt in sync"
         )
-
-    surviving_flanks = [_dict_to_recovery(d) for d in result["surviving_flanks"]]
-    surviving_gaps = [_dict_to_recovery(d) for d in result["surviving_gaps"]]
-
-    node_occupancy = {k: set(v) for k, v in result["node_occupancy"].items()}
     split_trim = {k: (int(v[0]), int(v[1])) for k, v in result["split_trim"].items()}
     # Column-cull GFF-propagation maps (keyed by record header).
     gff_cull = {
@@ -388,13 +453,13 @@ def post_process_gene(job: GeneJob) -> GeneResult:
         kicked_nodes=set(result["kicked_nodes"]),
         surviving_flanks=surviving_flanks,
         surviving_gaps=surviving_gaps,
-        rejection_log=list(result["rejection_log"]),
+        rejection_log=rejection_log,
         timings=timings,
         split_trim=split_trim,
         split_calc_log=list(result["split_calc_log"]),
         split_kicked_tags=set(result["split_kicked_tags"]),
-        gff_lines=list(result["gff_lines"]),
-        recovered_log=list(result["recovered_log"]),
+        gff_lines=gff_lines,
+        recovered_log=recovered_log,
         node_occupancy=node_occupancy,
         gene_key=result["gene_key"],
         supersession_pairs=dict(result["supersession_pairs"]),
