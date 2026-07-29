@@ -1538,6 +1538,12 @@ def subcmd_finalize(subparsers):
         help="Keep reference sequences in the output (by default they are excluded).",
     )
     par.add_argument(
+        "-kt",
+        "--keep-truncated",
+        action="store_true",
+        help="Keep isoforms tagged truncated by pseudogene detection (by default they are dropped).",
+    )
+    par.add_argument(
         "-ct",
         "--count",
         action="store_true",
