@@ -64,25 +64,6 @@ class Locus(NamedTuple):
     msa_cols: frozenset
     frame: int
 
-    def trim(self, drop_cols: frozenset) -> "Locus":
-        if not drop_cols:
-            return self
-        residue_cols = self.msa_cols & drop_cols
-        if not residue_cols:
-            return self
-        sorted_keep = sorted(self.msa_cols - residue_cols)
-        if not sorted_keep:
-            return self._replace(
-                msa_cols=frozenset(),
-                bp_start=self.bp_start,
-                bp_end=self.bp_start - 1,
-            )
-        left_drop = sum(1 for c in residue_cols if c < sorted_keep[0])
-        right_drop = sum(1 for c in residue_cols if c > sorted_keep[-1])
-        return self.trim_aa(left_drop, right_drop)._replace(
-            msa_cols=frozenset(self.msa_cols - residue_cols),
-        )
-
     def trim_aa(self, left_aa: int, right_aa: int) -> "Locus":
         if left_aa == 0 and right_aa == 0:
             return self

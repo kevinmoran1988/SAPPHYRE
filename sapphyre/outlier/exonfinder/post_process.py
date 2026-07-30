@@ -291,12 +291,9 @@ def post_process_gene(job: GeneJob) -> GeneResult:
             (gi["scaffold"], gi["hit_start"], gi["hit_end"], gi["strand"]),
         )
 
-    # Build the *minimal* slice of gff_nodes the Rust call actually needs:
-    # tokens in this gene's clusters (for supersede_natives + run_final_split's
-    # header lookup), plus the anchor names + temp tags carried by this gene's
-    # flank / gap candidates.  Iterating the full pool_gff_nodes per gene used
-    # to dominate post-processing wall time -- pool_gff_nodes is the global
-    # union across every gene and grows in the tens of thousands of entries.
+    # Build the minimal slice of gff_nodes the Rust call needs (this gene's cluster
+    # tokens plus its flank/gap anchor names and temp tags); iterating the full
+    # pool_gff_nodes -- tens of thousands of entries -- per gene dominated wall time.
     clusters_for_gene = clusters_by_gene.get(gene_key, {})
     needed_tokens: set = set()
     for _tokens in clusters_for_gene.values():
@@ -359,17 +356,9 @@ def post_process_gene(job: GeneJob) -> GeneResult:
         return _empty()
     t_call_end = wall_now()
 
-    # Write outputs.  AA fasta is the Rust post-split records; NT is the
-    # pre-codon-trimmed records fed straight into pn2codon (in-memory).
-    #
-    # Keep AA and NT in lockstep.  The downstream merge stage derives each NT
-    # filename from its AA file and hard-requires the pair to exist; an AA
-    # written without its matching NT crashes merge with a needletail
-    # "No such file or directory".  codon_map_align_nt_in_memory returns False
-    # (writing nothing) when pn2codon rejects the gene -- e.g. a flank whose AA
-    # runs past its nucleotides -- and an empty nt_records set would skip the NT
-    # entirely.  In either case emit no AA, so a gene that can't be codon-mapped
-    # is dropped cleanly (logged) instead of orphaning an AA that kills the run.
+    # Write outputs (AA = Rust post-split records, NT = pre-codon-trim into
+    # pn2codon). Keep them in lockstep: merge derives the NT name from the AA and
+    # requires the pair, so if NT isn't written, emit no AA and drop the gene.
     post_split_aa = [(h, s) for h, s in result["post_split_aa_records"]]
     nt_records = [(h, s) for h, s in result["post_split_nt_records"]]
 

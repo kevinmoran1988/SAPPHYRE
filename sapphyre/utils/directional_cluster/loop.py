@@ -80,12 +80,9 @@ def cluster_ids(
     _STRAY_MIN_OVERLAP = 0.95
     # Max fraction of the alignment (via max_gap ~ 0.5*aln) a stray may span.
     _STRAY_SIZE_FRACTION = 0.10
-    # Tandem-copy vs stray discriminator. A candidate that restarts at the gene
-    # origin behind the frontier is a second copy (not a stray) when its genomic
-    # jump from the frontier is at least this fraction of the cluster's own
-    # genomic span -- a whole gene-copy away. A fraction, not an absolute
-    # "jump > span" edge, keeps the split off knife-edges (target tandem ~1.0;
-    # pseudogenic stray ~0.1).
+    # Tandem-copy vs stray: a candidate restarting at the gene origin behind the
+    # frontier is a second copy when its genomic jump is >= this fraction of the
+    # cluster's genomic span (a whole copy away); a fraction avoids a knife-edge.
     _COPY_BOUNDARY_SPAN_FRACTION = 0.5
     # Intron-split tiling-fragment rescue: min cluster overlap for a partial
     # module half to be treated as an in-array tile rather than a break.
@@ -138,13 +135,9 @@ def cluster_ids(
             members_meta.append(new_member)
             current_indices.update(rec.ids)
             cluster_coords.update(rec.seq_data_coords)
-            # Module annotation only fires for module-role accepts
-            # (module short-circuit, Path B containment).  PATH A / C
-            # are clean / seam-overlap extensions by routing definition,
-            # so post-hoc module geometry on those accepts produces
-            # spurious groupings (the in-slot intersection passes for
-            # seam-overlapping siblings even when the candidate's data
-            # mostly extends past the partner's range).
+            # Module annotation fires only for module-role accepts; PATH A/C are
+            # extensions, and post-hoc module geometry on them mis-groups
+            # seam-overlapping siblings as slot alternatives.
             if role == "module":
                 cluster_members = [m.rec for m in members_meta[:-1]]
                 # Relax gates only vs actual slot members; a bare overlapping
@@ -168,16 +161,9 @@ def cluster_ids(
                          new_member.module_slot)
             if direction is not None and direction != "bi":
                 current_direction = direction
-            # Path A/C extensions ("extending") always advance the frontier. A
-            # module is an alternative at the current locus. Keep the current
-            # (wider) frontier ONLY when the module is IN-BAND -- it shares data
-            # columns with the frontier -- AND narrower, so a narrow array
-            # variant (e.g. an intron-split half-tile) can't retreat the
-            # frontier and make the next full-width alternative read as
-            # out-of-monotonicity. A module that is OUT of the frontier's band
-            # (disjoint) still moves the frontier, so an out-of-order spike
-            # accepted just before it cannot pin the frontier ahead of the walk
-            # and strand the in-order records that follow.
+            # Extensions advance the frontier; keep it wider only for an in-band
+            # narrower module (a narrow variant must not retreat it), but a disjoint
+            # module still advances it so a prior spike can't strand later records.
             if (role == "module" and last_rec is not None
                     and rec.seq_data_coords & last_rec.seq_data_coords
                     and rec.max_data_col is not None
@@ -332,12 +318,9 @@ def cluster_ids(
                     max_candidate_overlap, min_new_fraction,
                     min_new_coverage, median_ref_length,
                 )
-                # Only commit the rewind if `rec` now passes as a clean
-                # PATH A extension (no overlap, has direction, has
-                # new content) AND it actually precedes the dropped rec
-                # in reading order. Other routings (Path B/C module)
-                # require more state; conservative -- if rec doesn't
-                # fit as PATH A, don't commit.
+                # Commit the rewind only if `rec` now passes as a clean PATH A
+                # extension AND precedes the dropped rec in reading order; other
+                # routings need more state, so conservatively don't commit.
                 if (r_extends and not r_overlaps
                         and _precedes_in_reading_order(undone)):
                     return (r_extends, r_overlaps, r_direction), rolled
@@ -530,22 +513,9 @@ def cluster_ids(
                 continue
 
             if not extends and overlaps:
-                # Path B: modules already accepted above. Containment
-                # check with positional aspect: a contained record must
-                # touch one of the container's MSA edges (real alt-module
-                # has a shared splice site) AND clear the size threshold.
-                # Internal-only or low-ratio = drop; edge-touching with
-                # upstream-evidence = module.
-                #
-                # Frontier-monotonicity gate applies here too. Containment
-                # matches against ANY member, so a record nested behind a
-                # far-ahead frontier (direction=None, not in the frontier's
-                # MSA span) finds an early member as a spurious container.
-                # The forward chain decides: a real interior alt-path
-                # rejoins and extends the cluster past the frontier
-                # (lookahead True); a contained second copy re-walks
-                # already-covered columns and never extends (lookahead
-                # False -> fall to break/seed).
+                # Path B: contained record = module only if it edge-touches the
+                # container (shared splice) and clears the size threshold; else the
+                # forward chain splits a real interior alt from a re-walking copy.
                 pathb_gate = (
                     direction is not None
                     or _at_frontier_position(rec, current_rec)
@@ -577,13 +547,9 @@ def cluster_ids(
                         contained_ref, container_ref = rec, container_rec
                     else:
                         contained_ref, container_ref = container_rec, rec
-                    # Edge-touching counted in data-col space: the
-                    # container's data cols outside the contained record's
-                    # extent.  Internal-gap stretches inside the container
-                    # (joined `X&&Y` records) collapse because gap cols
-                    # aren't in seq_data_coords -- so a sub-exon that ends
-                    # at the contained's edge reads as adjacent in data
-                    # space even when raw col indices differ wildly.
+                    # Edge-touching measured in data-col space (container cols
+                    # outside the contained's extent), so a joined X&&Y record's
+                    # internal gap collapses and a sub-exon at the edge reads adjacent.
                     overhang_left, overhang_right = _container_overhang(
                         contained_ref, container_ref)
                     touches_edge = (
@@ -624,16 +590,9 @@ def cluster_ids(
                         # Reverse containment (rec holds a member): fall through
                         # to the shared stray lookahead below.
                     else:
-                        # Upstream-context check: require a cluster member
-                        # whose data ends strictly before the candidate's
-                        # data begins -- a member that sits entirely
-                        # before the candidate in MSA, providing real
-                        # N-term anchoring.  The older "min < pair_min"
-                        # form fired on any member with a lower min, even
-                        # one that overlapped the candidate's region;
-                        # that admitted second-gene starts (paralog 3's
-                        # N-term joining paralog 1's cluster) as fake
-                        # modules of the cluster's own N-term records.
+                        # Upstream-context check: require a member whose data ends
+                        # strictly before the candidate's begins (real N-term anchor);
+                        # the looser "min < pair_min" form admitted paralog starts.
                         rec_min = rec.min_data_col
                         has_upstream = any(
                             m.rec is not container_rec
@@ -710,16 +669,9 @@ def cluster_ids(
                              rec_name, _bare(next_rec.node))
                         continue
                 if direction is None:
-                    # A candidate that overlaps the cluster, adds nothing new,
-                    # and sits behind the frontier is one of two things: a new
-                    # tandem gene copy restarting at the N-terminal origin, or a
-                    # pseudogenic stray. BOTH restart near the origin and
-                    # re-cover already-clustered columns, so position alone
-                    # cannot separate them. The discriminator is the genomic
-                    # jump from the frontier as a FRACTION of the cluster's own
-                    # genomic span: a second copy sits ~one whole gene-length
-                    # away (fraction ~1); a stray is an intron-scale hop
-                    # (fraction << 1). One decision handles both.
+                    # A candidate overlapping, adding nothing, and behind the frontier
+                    # is a tandem copy or a pseudogenic stray; the discriminator is the
+                    # genomic jump as a fraction of the cluster span (~1 copy, <<1 stray).
                     behind_frontier = (
                         rec.min_data_col is not None
                         and current_rec.min_data_col is not None
@@ -779,12 +731,9 @@ def cluster_ids(
                                 min_new_fraction, min_new_coverage,
                                 median_ref_length,
                             )
-                        # Second tandem copy: origin restart, a whole
-                        # gene-copy's genomic distance past the frontier, and a
-                        # forward walk continuing from it. Close this copy and
-                        # seed the new one so its head, body, and tail cluster
-                        # together instead of the head being skip-kicked and the
-                        # body absorbed as modules of the first copy.
+                        # Second tandem copy: origin restart a whole gene-copy past the
+                        # frontier with a forward walk from it. Seed the new copy so its
+                        # parts cluster together, not head-kicked and body-absorbed.
                         if (origin_restart
                                 and jump_fraction >= _COPY_BOUNDARY_SPAN_FRACTION
                                 and next_continues_rec):
@@ -837,14 +786,9 @@ def cluster_ids(
                     _dbg("  => PATH B reject %s -- direction-incompatible "
                          "with frontier (monotonicity)", rec_name)
                 else:
-                    # Intron-split exon fragment: a partial, edge-sharing half
-                    # of an array alternative whose completing tile is the next
-                    # record. Module detection needs a whole-alternative column
-                    # match, which a half-tile fails -- but breaking here splits
-                    # the gene and orphans the C-terminal half. Keep it as a
-                    # module member of the array slot; never-retreat (see
-                    # accept) keeps the frontier full-width so the completing
-                    # tile and later full alternatives route normally.
+                    # Intron-split exon fragment: an edge-sharing half of an array
+                    # alternative completed by the next record; module detection fails
+                    # on a half-tile, but breaking orphans the other half, so keep it.
                     tile_partner = _tiling_fragment_partner(
                         rec, next_rec, members_meta,
                         metrics["candidate_overlap"],
@@ -871,13 +815,9 @@ def cluster_ids(
                 _dbg("  => PSEUDOGENIC-FRAGMENT %s (Path D) -- skip", rec_name)
                 continue
 
-            # Lookahead-1 stray-fragment detection. Before Path D
-            # breaks, peek at the next same-strand same-parent record.
-            # If next would Path-A/C extend the *current cluster* but
-            # NOT extend rec (treated as singleton), rec is a stray
-            # between the cluster and its continuation -- pseudogenic fragment it.
-            # Same-parent gating is required because classify_candidate
-            # is purely MSA-based.
+            # Lookahead-1 stray detection: if the next same-parent record extends
+            # the current cluster but not rec, rec is a stray between cluster and
+            # continuation -- pseudogenic-fragment it (same-parent gating required).
             next_rec = (
                 strand_ids[idx + 1]
                 if idx + 1 < len(strand_ids) else None
@@ -901,11 +841,8 @@ def cluster_ids(
                     continue
 
             # ---- Rewind attempt ----
-            # Before committing the break, try un-accepting one or more
-            # recent records to see if `rec` was just out-of-order in
-            # gpos space (e.g. a small/noise candidate that jumped the
-            # frontier forward past where `rec` should have landed).
-            # Successful rewind: drop the rolled records, accept rec.
+            # Before breaking, un-accept recent records in case `rec` was just
+            # out-of-order in gpos; on success drop the rolled records and accept it.
             rewind_result, rolled = _try_rewind(rec)
             if rewind_result is not None:
                 r_extends, r_overlaps, r_direction = rewind_result
@@ -917,12 +854,9 @@ def cluster_ids(
                 accept(rec, role="extending", direction=r_direction)
                 continue
 
-            # Fragment-frontier eviction: if the frontier is a strict column
-            # subset of the breaking candidate, it was a truncated piece of
-            # this record (e.g. a cassette-domain tail accepted ahead of the
-            # full domain, over-advancing the frontier). The candidate is
-            # strictly better: evict the fragment, accept the candidate in
-            # its place, and re-seed the fragment (it coverage-kicks alone).
+            # Fragment-frontier eviction: if the frontier is a strict column subset
+            # of the breaking candidate, it was a truncated piece over-advancing the
+            # frontier; evict it, accept the candidate, and re-seed the fragment.
             if (len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
                     and accept_snapshots
                     and current_rec is accept_snapshots[-1]["rec"]

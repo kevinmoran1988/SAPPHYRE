@@ -92,12 +92,6 @@ def _make_synthetic_rec(members, largest):
     )
 
 
-def _median_col(coords):
-    """Return the median column index from a non-empty set of ints."""
-    s = sorted(coords)
-    return s[len(s) // 2]
-
-
 def enable_alt_splice_debug(log_dir=None, stage=""):
     """Enable alt-splice debug logging. Called when args.debug is set."""
     global _alt_splice_debug, _alt_splice_log_dir, _alt_splice_stage
@@ -245,12 +239,9 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                      "(cand MSA %d-%d, host MSA %d-%d, gap=%d)",
                      di, cand_lo_v, cand_hi, d_lo, d_hi, msa_gap)
                 continue
-            # Internal-bracketing monotonicity: if host exons flank the
-            # candidate's MSA band on both sides, its gpos must lie between
-            # the nearest flanks' gpos. Catches a paralogous fragment that
-            # aligns into an internal band but sits elsewhere on the contig
-            # (the per-anchor exon filter below would just drop a flank).
-            # Terminal candidates have one flank only and are exempt.
+            # Internal-bracketing monotonicity: if host exons flank the candidate's
+            # MSA band on both sides, its gpos must lie between their gpos -- catching
+            # a paralogous fragment sitting elsewhere (terminal candidates exempt).
             if apply_mono_gate and cand_gpos is not None:
                 n_flank_g = c_flank_g = None
                 n_best = c_best = None
@@ -296,12 +287,9 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
             a_span = a_hi - a_lo
             if a_span > 0:
                 n_ok = (cand_lo_v - a_lo) <= 0.05 * a_span
-                # C-terminal alternative: a multi-exon module replacing the
-                # host's C-terminal exons. It reaches the host's full
-                # C-terminus, appends past >=2 N-terminal anchor_exons (no
-                # overlap), and must be genomically downstream of them
-                # (checked below). Single-exon C-term alts are handled in
-                # directional.
+                # C-terminal alternative: a multi-exon module replacing the host's
+                # C-terminal exons -- reaches the full C-terminus, appends past >=2
+                # non-overlapping N-terminal anchors, downstream of them (checked below).
                 d_span = d_hi - d_lo
                 c_ok = (cand_multiexon and len(anchor_exons) >= 2
                         and d_span > 0
@@ -447,12 +435,9 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                  di, combined_cov, ci.coverage)
             continue
 
-        # Contiguity guard: reject if the candidate would span a complete
-        # copy of this gene to reach the host. Monotonicity checks order,
-        # not contiguity. Blocker = another cluster's body-sized member
-        # (>= large_thresh) sitting in the cand<->anchor exon gpos gap whose
-        # columns overlap the host body (anchor_coords) >= 50%. The
-        # body-overlap test exempts 5' alt exons / IMX partners.
+        # Contiguity guard: reject if the candidate spans a whole gene copy to reach
+        # the host (monotonicity checks order, not contiguity). Blocker = another
+        # cluster's body-sized member in the gpos gap overlapping the host body >=50%.
         if cand_gpos is not None and anchor_coords:
             anchor_gpos_vals = [s.genomic_start for s in anchor_mems
                                if s.genomic_start is not None]
@@ -964,12 +949,9 @@ def _reparent_kept_isoforms(p1_isoforms, merged_to_host, merged_anchor_exons,
         all_coords = frag_coords | anchor_coords
         combined_cov = (len(all_coords & ref_coords) / median_ref_length
                         if median_ref_length else iso.coverage)
-        # Re-classify the terminal label against the merged whole. The p1 label
-        # is relative to the source cluster; when that cluster is only a
-        # fragment, a module it called terminal can stop being terminal once
-        # the host's anchor exons are grafted on. If the merge adds real
-        # content past the labeled terminus, the alternative is internally
-        # bracketed -- an internal cassette (IMX), not a terminal alternative.
+        # Re-classify the terminal label against the merged whole: the p1 label is
+        # relative to the source fragment, so once the host anchors are grafted on,
+        # content past the labeled terminus makes it an internal cassette (IMX).
         label = iso.label or "N-terminal"
         if frag_coords and anchor_coords:
             if label == "C-terminal" and max(anchor_coords) > max(frag_coords):
@@ -1023,12 +1005,9 @@ def _reparent_alt_isoforms(alt_isoforms, merged_to_host, merged_anchor_exons,
             fixed.append(iso)
             continue
 
-        # node_to_rec key format depends on whether the source headers
-        # carried a ``NODE_`` prefix.  iso.nodes are always bare;
-        # new_anchor carries the original ClusterRec.node format
-        # (prefixed or not, matching node_to_rec's keys).  Resolve
-        # each name through node_to_rec by trying both forms so we
-        # tolerate either convention.
+        # node_to_rec keys may or may not carry a NODE_ prefix: iso.nodes are bare,
+        # new_anchor keeps the original ClusterRec.node form. Resolve each name by
+        # trying both forms to tolerate either convention.
         def _resolve(name):
             r = node_to_rec.get(name)
             if r is not None:

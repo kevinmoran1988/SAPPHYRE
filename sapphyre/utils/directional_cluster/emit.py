@@ -387,14 +387,9 @@ def _build_isoform_rows(gene, cluster_index, members_meta, module_slots,
         ))
         iso_counter = 1
 
-    # Non-base rows.
-    #
-    # Paralog-lane mode: one row per non-base lane.  Each lane row
-    # substitutes ALL of the lane's units simultaneously -- you can't
-    # mix paralog variants across positions.
-    #
-    # Per-variant mode: one row per non-base variant per slot, each
-    # row substituting one position relative to the base.
+    # Non-base rows. Paralog-lane mode emits one row per lane, substituting all
+    # of a lane's units at once (paralog variants can't mix across positions);
+    # per-variant mode emits one row per non-base variant, substituting one slot.
     if lanes is not None:
         for lane in lanes[1:]:
             focal_names = []

@@ -541,12 +541,9 @@ def write_clusters_csv(
                 node_tokens = _apply_insertions(node_tokens, insertions)
 
             for flank_node, adj_node, is_leading, strand in m_ins:
-                # is_leading is MSA-direction (leading == left of adj_node
-                # in alignment columns). The cluster CSV is in genomic-
-                # ascending order, which matches MSA order on '+' strand
-                # but is reversed on '-' strand. Flip the insert side on
-                # '-' so the flank lands on the correct genomic flank of
-                # adj_node.
+                # is_leading is MSA-direction, but the cluster CSV is genomic-
+                # ascending (matches MSA on '+', reversed on '-'). Flip the insert
+                # side on '-' so the flank lands on the correct genomic flank.
                 insert_before = is_leading != (strand == "-")
                 for ni, token in enumerate(node_tokens):
                     if token == adj_node:
@@ -610,12 +607,9 @@ def write_clusters_csv(
                 out_fields[8] = module_type
                 _emit_row(out_fields, fp)
 
-            # Module alts: lookup by full c_key (module pairs are
-            # single-cluster, keyed under the cluster they were detected
-            # in -- including any _N suffix).  Both base and iso rows can
-            # carry their own module slot; whichever c_key matches the
-            # index is the row that emits. rep / alts / module_type
-            # were resolved alongside has_module above.
+            # Module alts: lookup by full c_key (module pairs are single-cluster,
+            # keyed under the cluster they were detected in, _N suffix included).
+            # Base and iso rows each carry their own slot; the matching c_key emits.
             if has_module:
                 rep_tag = rep.current_tag
                 for alt in alts:
