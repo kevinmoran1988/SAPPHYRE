@@ -223,6 +223,13 @@ def _build_isoform_rows(gene, cluster_index, members_meta, module_slots,
     for slot in internal_slots:
         expand_slots.append((_coalesce_split_fragments(slot), "IMX"))
 
+    if debug_enabled():
+        for slot_units, _label in expand_slots:
+            for unit in slot_units:
+                if len(unit) > 1:
+                    _dbg("  COALESCED tile unit: %s",
+                         " + ".join(_bare(r.node) for r in unit))
+
     def _unit_names(unit):
         return [_bare(r.node) for r in unit]
 

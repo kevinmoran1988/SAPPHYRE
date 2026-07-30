@@ -435,6 +435,13 @@ def _build_module_slots(members_meta):
     return slots
 
 
+def _tiling_pair(a, b):
+    """True if a, b tile one exon: each keeps more unique columns than they
+    share. Competing alternatives are near-identical (overlap dominates)."""
+    ov = len(a.seq_data_coords & b.seq_data_coords)
+    return min(len(a.seq_data_coords) - ov, len(b.seq_data_coords) - ov) > ov
+
+
 def _coalesce_split_fragments(slot):
     """Coalesce intron-split fragments within a module slot.
 
@@ -444,20 +451,16 @@ def _coalesce_split_fragments(slot):
     A module slot is sorted by genomic_start in the gene's reading
     order (ascending on plus strand, descending on minus).  Two members
     at consecutive sorted positions are tiling fragments of one
-    ancestral exon when their data sets are disjoint: module-pair
-    geometry requires competing alt-modules to share their splice-
-    slot columns, so disjoint data within a slot rules out the
-    competing-variant interpretation -- the pieces don't share columns
-    because the intron sits between them, and they're genomically
-    adjacent because no other variant comes between two pieces of one
-    ancestral exon.
+    ancestral exon when each keeps more unique columns than they share
+    (``_tiling_pair``): competing alt-modules are near-identical (overlap
+    dominates), while tiles mostly cover different columns with at most a
+    small aligner-smeared boundary overlap where the intron sits.
 
-    Union-find on the consecutive-and-disjoint relation chains 3+
-    fragments (an exon split by two introns produces three adjacent
-    pieces).  Tiling fragments must be MUTUALLY disjoint, so a fragment
-    only joins a unit when it is disjoint from every member already in
-    it -- adjacent disjointness alone would chain a competing alternative
-    (which overlaps a non-adjacent unit member) into a tiling unit.
+    Union-find on the consecutive-tiling relation chains 3+ fragments
+    (an exon split by two introns produces three adjacent pieces).  A
+    fragment only joins a unit when it tiles every member already in it,
+    so a competing alternative (which overlaps a non-adjacent unit member
+    beyond the tile bound) is not chained in.
     """
     n = len(slot)
     if n < 2:
@@ -485,16 +488,15 @@ def _coalesce_split_fragments(slot):
             continue
         if a.parent != b.parent or a.strand != b.strand:
             continue
-        if len(a.seq_data_coords & b.seq_data_coords) > _CONTAINMENT_EDGE_TOL:
+        if not _tiling_pair(a, b):
             continue
         # tiles read 5'->3': reading-later piece must be strictly downstream
         # in MSA (both ends advance), else gpos-forward/MSA-backward, not a tile.
         if not (a.min_data_col < b.min_data_col
                 and a.max_data_col < b.max_data_col):
             continue
-        # b must be disjoint from every member already chained with a.
-        if any(len(slot[k].seq_data_coords & b.seq_data_coords) > _CONTAINMENT_EDGE_TOL
-               for k in comp[find(i)]):
+        # b must tile (not compete with) every member already chained with a.
+        if any(not _tiling_pair(slot[k], b) for k in comp[find(i)]):
             continue
         union(i, i + 1)
 
