@@ -21,6 +21,7 @@ The pool-initialisation globals (``pool_gff_nodes``, ``pool_tmpdir``,
 """
 from __future__ import annotations
 
+import re
 from os import path
 from shutil import copy
 from time import time as wall_now
@@ -379,11 +380,6 @@ def post_process_gene(job: GeneJob) -> GeneResult:
     recovered_log = list(result["recovered_log"])
     rejection_log = list(result["rejection_log"])
 
-    # Drop gaps that merely duplicate their own boundary anchor. Do it before
-    # the fasta/NT are written and before the recovery/gff/recovered-log lists
-    # leave this worker, so the AA/NT files, the GFF and the cluster CSV all
-    # agree -- a dropped gap must not survive in the sequence or annotation
-    # while no cluster row references it.
     dup_tags, dup_rejections = _anchor_duplicate_gap_tags(
         surviving_gaps, node_occupancy,
     )
@@ -398,10 +394,12 @@ def post_process_gene(job: GeneJob) -> GeneResult:
         nt_records = [
             (h, s) for h, s in nt_records if _header_node(h) not in dup_tags
         ]
-        gff_lines = [l for l in gff_lines if not any(t in l for t in dup_tags)]
-        recovered_log = [
-            l for l in recovered_log if not any(t in l for t in dup_tags)
-        ]
+        _dup_re = re.compile(
+            r"(?<![\w])(?:%s)(?![\w])"
+            % "|".join(re.escape(t) for t in dup_tags)
+        )
+        gff_lines = [l for l in gff_lines if not _dup_re.search(l)]
+        recovered_log = [l for l in recovered_log if not _dup_re.search(l)]
 
     nt_written = False
     if nt_records:
@@ -450,7 +448,7 @@ def post_process_gene(job: GeneJob) -> GeneResult:
 
     return GeneResult(
         kicked_headers=set(result["kicked_headers"]),
-        kicked_nodes=set(result["kicked_nodes"]),
+        kicked_nodes=set(result["kicked_nodes"]) | dup_tags,
         surviving_flanks=surviving_flanks,
         surviving_gaps=surviving_gaps,
         rejection_log=rejection_log,
