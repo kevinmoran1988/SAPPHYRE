@@ -72,6 +72,12 @@ def cluster_ids(
     # A spike jumps a large MSA distance past its predecessor; a normal
     # exon boundary abuts it. Fraction of max_gap the jump must exceed.
     _SPIKE_GAP_FRACTION = 0.25
+    # PATH-A spike guard: rec must start this far (fraction of max_gap) past the
+    # frontier's end to count as jumped-ahead. A contiguous next exon abuts the
+    # frontier (small gap) and must NOT be held; only a record that skipped a
+    # real span is a spike. Smaller than _SPIKE_GAP_FRACTION because it gates
+    # against an exon-scale gap, not a whole predecessor jump.
+    _SPIKE_MIN_FRONTIER_GAP_FRACTION = 0.1
     # Stray skip-in-place: a single out-of-order record behind the frontier,
     # fully contained and tiny, is held aside instead of breaking the cluster.
     _STRAY_MIN_OVERLAP = 0.95
@@ -99,10 +105,12 @@ def cluster_ids(
         # by ``_try_rewind`` without re-running upstream classification.
         accept_snapshots = []
         held_seeds = []
+        held_stray = None         # the ONE stray held for the current cluster
 
         def start(rec):
             nonlocal members_meta, current_indices, current_direction
-            nonlocal cluster_coords, last_rec
+            nonlocal cluster_coords, last_rec, held_stray
+            held_stray = None
             members_meta = [ClusterMember(rec, "extending")]
             current_indices = set(rec.ids)
             # Both strands iterate in protein-reading order (see sort
@@ -183,12 +191,30 @@ def cluster_ids(
                 last_rec = rec
 
         def break_and_seed(rec):
-            nonlocal cluster_index
+            nonlocal cluster_index, held_stray
             cluster_index = finalize_cluster(
                 cluster_index, members_meta, current_indices, ref_coords,
                 cluster_results, kicks, req_seq_coverage,
                 median_ref_length, gene,
             )
+            # A stray held during the just-closed cluster's walk that this
+            # breaking record continues forward was the head of the copy now
+            # breaking off: let it seed the new cluster ("the held sequence
+            # qualifies to start a cluster") instead of being orphaned.
+            pending = held_stray
+            if (pending is not None
+                    and pending.parent == rec.parent
+                    and pending.max_data_col is not None
+                    and rec.min_data_col is not None
+                    and rec.min_data_col > pending.max_data_col):
+                start(pending)
+                accept(rec, role="extending",
+                       direction=current_direction or "forward")
+                _dbg("  RESTORE held stray %s as copy head; %s continues it",
+                     _bare(pending.node), _bare(rec.node))
+                return
+            if pending is not None:
+                held_seeds.append(pending)
             start(rec)
             _dbg("  START new cluster with seed %s (MSA %d-%d, "
                  "gstart=%s, direction=%s)",
@@ -458,13 +484,31 @@ def cluster_ids(
                 spike_next = (
                     strand_ids[idx + 1] if idx + 1 < len(strand_ids) else None
                 )
+                # Out-of-order spike: rec is disjoint-ahead of the cluster, yet
+                # its gstart-successor (spike_next) continues the current
+                # frontier. Two things must hold for rec to be a spike rather
+                # than a legitimate record:
+                #   * shifted strictly downstream of spike_next (starts AND ends
+                #     past it) -- not a module alternative co-located in
+                #     spike_next's slot, which shares its start/end columns;
+                #   * jumped a real span past the frontier -- rec starts more
+                #     than an exon-scale gap beyond the frontier's end. A
+                #     contiguous next exon abuts the frontier (small gap) and its
+                #     gstart-successor may be a co-located tandem revisit; that
+                #     is a normal continuation, not a spike, and is NOT held.
+                # Together these tolerate a spike overlapping its successor's
+                # tail (unlike strict disjointness) while excluding both
+                # co-located alternatives and contiguous continuations.
                 if (len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
                         and not (rec.seq_data_coords & cluster_coords)
                         and spike_next is not None
                         and spike_next.parent == current_rec.parent
                         and (current_rec.seq_data_coords
                              & spike_next.seq_data_coords)
-                        and spike_next.min_data_col < rec.min_data_col):
+                        and spike_next.min_data_col < rec.min_data_col
+                        and spike_next.max_data_col < rec.max_data_col
+                        and rec.min_data_col - current_rec.max_data_col
+                        > max_gap * _SPIKE_MIN_FRONTIER_GAP_FRACTION):
                     held_seeds.append(rec)
                     _dbg("  => SKIP spike %s (jumped ahead; next %s continues "
                          "frontier MSA %d-%d, not it; held as seed)",
@@ -770,14 +814,40 @@ def cluster_ids(
                             break_and_seed(rec)
                             continue
                         # Otherwise an intron-scale hop that re-covers clustered
-                        # columns and adds nothing: a pseudogenic stray. Hold it
-                        # aside (tiny only) and keep building instead of breaking.
+                        # columns and adds nothing: a pseudogenic stray. The
+                        # stray hold carries at most ONE node. A second
+                        # consecutive stray means these are not strays but a new
+                        # copy: break so the held node seeds the new cluster and
+                        # this record continues it.
                         if (len(rec.seq_data_coords)
                                 < max_gap * _STRAY_SIZE_FRACTION):
-                            held_seeds.append(rec)
-                            _dbg("  => SKIP stray %s (out-of-order, jump %.2f of "
-                                 "cluster span; held as seed; cluster "
-                                 "preserved)", rec_name, jump_fraction)
+                            if held_stray is None:
+                                held_stray = rec
+                                _dbg("  => HOLD stray %s (one held; a break or a "
+                                     "2nd stray promotes it to a copy seed)",
+                                     rec_name)
+                                continue
+                            # A second stray that continues the held one forward
+                            # is the body of a copy whose head is being held:
+                            # break so the held head seeds the new copy and this
+                            # record continues it. An unrelated second stray just
+                            # displaces the first (still hold ONE); the displaced
+                            # one is orphaned like any lone stray.
+                            if (held_stray.parent == rec.parent
+                                    and held_stray.max_data_col is not None
+                                    and rec.min_data_col is not None
+                                    and rec.min_data_col
+                                    > held_stray.max_data_col):
+                                _dbg("  => STRAY OVERFLOW %s: continues held %s; "
+                                     "held seeds a new copy",
+                                     rec_name, _bare(held_stray.node))
+                                break_and_seed(rec)
+                                continue
+                            prev = held_stray
+                            held_stray = rec
+                            held_seeds.append(prev)
+                            _dbg("  => stray %s displaces held %s (unrelated; "
+                                 "one held)", rec_name, _bare(prev.node))
                             continue
                     # Frontier may be a lone out-of-order spike. TRY evicting
                     # it; commit only if the candidate is admitted afterward.
@@ -905,6 +975,12 @@ def cluster_ids(
                 cluster_results, kicks, req_seq_coverage,
                 median_ref_length, gene,
             )
+
+        # A stray still held at the end never met a break: it was a lone
+        # pseudogenic fragment, so orphan it like the evicted spikes below.
+        if held_stray is not None:
+            held_seeds.append(held_stray)
+            held_stray = None
 
         # Evicted frontier spikes seed their own singleton clusters; tiny
         # fragments are coverage-kicked in finalize, real distal exons kept.
