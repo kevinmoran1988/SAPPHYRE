@@ -42,11 +42,14 @@ def _log_cli_history(args):
     for reads it's ``<taxa>/<orthoset>/``.  Each ``INPUT`` path may be a
     taxa folder directly or a parent containing multiple taxa subfolders
     (detected via the ``sequences/`` marker ``prepare`` writes).  Parent
-    inputs without taxa-shaped children yet (first ``prepare`` run on a
-    folder of raw FASTAs) log beside the dataset ``prepare`` is about to
-    create (``<--out>/<input name>/logs/``).  We never write into the
-    input tree; if that destination can't be resolved (subcommand has no
-    ``--out``) the entry is skipped instead.
+    inputs without taxa-shaped children yet log beside the dataset an
+    ``--out`` subcommand is about to create (``<--out>/<input name>/logs/``).
+    We never write into the input tree; if that destination can't be resolved
+    (subcommand has no ``--out``) the entry is skipped instead.
+
+    ``prepare`` is skipped entirely: it builds the taxa dirs rather than
+    running inside them, so it produces no ``cli_history.log`` at all (and this
+    pre-stage pass never writes beside the raw-input folder).
 
     Honours ``--iterate N`` by clamping the iteration index so the log
     lands in the same iteration the pipeline will write to, even when a
@@ -56,6 +59,10 @@ def _log_cli_history(args):
     subcommand-specific flags, etc.) were used to produce a given taxa's
     output without having to ask.
     """
+    # prepare builds the taxa dirs rather than running in them, so it produces
+    # no cli_history.log; skip it here so we never write beside the raw input.
+    if getattr(args, "no_cli_history", False):
+        return
     inputs = getattr(args, "INPUT", None)
     if inputs is None:
         return
@@ -283,7 +290,7 @@ def subcmd_prepare(subparsers):
     )
     par.add_argument("INPUT", help="Path to input directory", action="store")
     prepare_args(par)
-    par.set_defaults(func=prepare, formathelp=par.format_help)
+    par.set_defaults(func=prepare, formathelp=par.format_help, no_cli_history=True)
 
 
 def prepare_args(par):
