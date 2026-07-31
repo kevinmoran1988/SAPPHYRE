@@ -5,7 +5,7 @@
   * Module-slot bookkeeping (assign / coalesce / lane detection)
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from ..split_calc import calculate_split
 from sapphyre_tools import get_overlap
@@ -15,7 +15,7 @@ from .core import (
     _edge_touches, _is_virtual_module_partner,
     _MIN_MODULE_OVERLAP, _MIN_INTRON_BP, _SUB_GENE_FRACTION,
     _CONTAINMENT_EDGE_TOL, _MIN_PAIR_SPAN_OVERLAP, _MIN_TRIMMED_DATA_COLS,
-    _MODULE_PSEUDOGENE_RATIO,
+    _MODULE_PSEUDOGENE_RATIO, _MODULE_OUTLIER_GAP,
 )
 
 
@@ -655,6 +655,14 @@ def _flag_module_pseudogenes(module_slots):
         unit_sizes = [
             sum(len(r.seq_data_coords) for r in u) for u in units
         ]
+        top = sorted(unit_sizes, reverse=True)
+        if len(top) > 1 and top[1] and top[0] / top[1] >= _MODULE_OUTLIER_GAP:
+            col_count = Counter(c for r in slot for c in r.seq_data_coords)
+            band = {c for c, k in col_count.items() if k >= 2}
+            if band:
+                unit_sizes = [
+                    sum(len(r.seq_data_coords & band) for r in u) for u in units
+                ]
         max_size = max(unit_sizes)
         if max_size == 0:
             continue

@@ -6,7 +6,8 @@ from typing import Dict, List, Set, Tuple
 from .core import (
     _dbg, debug_enabled, _bare, IsoformRow, ClusterResult,
     _SUB_GENE_FRACTION, _FRAGMENT_SUBSET_THRESHOLD, _MIN_INTRON_BP,
-    _MODULE_PSEUDOGENE_RATIO, _REP_MIN_LEN_GAIN,
+    _MODULE_PSEUDOGENE_RATIO, _REP_MIN_LEN_GAIN, _INTERIOR_FLANK_COLS,
+    _REP_MAX_FOREIGN_OVERHANG,
 )
 from .detection import (
     _classify_module_slots, _coalesce_split_fragments, _detect_paralog_lanes,
@@ -24,7 +25,10 @@ def _evict_subset_fragments(members_meta, median_ref_length):
     Pseudogenic echoes (e.g., from local duplications) can enter as the
     seed before a larger module arrives; the pairwise gate's fragment
     guard protects them from rejection, so they need post-hoc removal.
-    Members in the same module slot are protected.
+    Members in the same module slot are protected, as is any member that
+    sits deep in the container's interior (flanked on both sides by
+    ``_INTERIOR_FLANK_COLS``): the container then spans a distinct exon
+    rather than echoing this one, so it must not evict.
 
     Sorted+bucketed sweep replaces the previous K^2 over the full list:
     eviction is one-way (smaller-than-larger), so sorting by ascending
@@ -74,6 +78,18 @@ def _evict_subset_fragments(members_meta, median_ref_length):
                     continue
                 shared = len(rec_a.seq_data_coords & rec_b.seq_data_coords)
                 if shared / len_a >= _FRAGMENT_SUBSET_THRESHOLD:
+                    left_flank = min(rec_a.seq_data_coords) - min(rec_b.seq_data_coords)
+                    right_flank = max(rec_b.seq_data_coords) - max(rec_a.seq_data_coords)
+                    if min(left_flank, right_flank) >= _INTERIOR_FLANK_COLS:
+                        # Evicted sits deep in the container's interior (flanked
+                        # both sides): the container spans a distinct exon, not
+                        # an echo of this one. Skip -- a cleaner container may
+                        # still evict it below.
+                        _dbg("  SKIP eviction of %s -- interior of %s "
+                             "(flanks %d/%d cols)",
+                             _bare(rec_a.node), _bare(rec_b.node),
+                             left_flank, right_flank)
+                        continue
                     evict_sorted_idx.add(idx_a)
                     _dbg("  EVICT subset fragment %s (%d cols, gstart=%s)"
                          " -- %.0f%% contained in %s (%d cols, gstart=%s)",
@@ -248,14 +264,39 @@ def _build_isoform_rows(gene, cluster_index, members_meta, module_slots,
     for _r in shared_recs:
         _shared_cols.update(_r.seq_data_coords)
 
-    def _unit_aligned_len(unit):
-        # Columns outside the constitutive backbone = the variant's
-        # genuine (post-trim) slot extent, so a copy bleeding into a
-        # constitutive exon scores only its non-overlapping part.
+    # Columns owned by nodes outside a slot: constitutive backbone plus
+    # every other slot. A rep candidate is then scored only on columns
+    # unique to its own locus, so a copy bleeding into a flanking exon
+    # (a retained intron) isn't credited for the bleed while a genuinely
+    # longer exon (novel columns) still is.
+    _slot_cols = []
+    for _slot_units, _lbl in expand_slots:
+        _c = set()
+        for _u in _slot_units:
+            for _r in _u:
+                _c.update(_r.seq_data_coords)
+        _slot_cols.append(_c)
+
+    def _foreign_cols(g):
+        foreign = set(_shared_cols)
+        for j, cols in enumerate(_slot_cols):
+            if j != g:
+                foreign |= cols
+        return foreign
+
+    def _unit_aligned_len(unit, foreign):
         cols = set()
         for r in unit:
             cols.update(r.seq_data_coords)
-        return len(cols - _shared_cols)
+        return len(cols - foreign)
+
+    def _unit_overhang(unit, foreign):
+        # Columns of the unit in flanking (foreign) territory -- an overhang
+        # past the slot's own band; a wide sequence's tell.
+        cols = set()
+        for r in unit:
+            cols.update(r.seq_data_coords)
+        return len(cols & foreign)
 
     def _legacy_base_units(detected_lanes):
         """Old per-slot pick: first lane if lanes, else earliest non-
@@ -290,13 +331,32 @@ def _build_isoform_rows(gene, cluster_index, members_meta, module_slots,
                 continue
             valid = [u for u in slot_units if not _unit_is_pseudogenic(u)]
             pool = valid if valid else slot_units
-            base_anchor = anchor if anchor is not None else pool[0]
-            cand = max(pool, key=_unit_aligned_len)
-            if (_unit_aligned_len(cand) - _unit_aligned_len(base_anchor)
-                    >= _REP_MIN_LEN_GAIN):
-                base_units.append(cand)
-            else:
-                base_units.append(base_anchor)
+            foreign = _foreign_cols(g)
+            # Drop candidates that overhang the slot into flanking exons (large
+            # foreign overlap) -- a wide sequence that would be split-killed as
+            # the rep. Both the reading-order anchor and the length-override
+            # candidate come from the survivors, so normal slots (no overhang)
+            # are unchanged; a genuinely longer in-band variant still wins.
+            nonov = [u for u in pool
+                     if _unit_overhang(u, foreign) <= _REP_MAX_FOREIGN_OVERHANG]
+            cand_pool = nonov if nonov else pool
+            base_anchor = cand_pool[0]
+            cand = max(cand_pool, key=lambda u: _unit_aligned_len(u, foreign))
+            rep_unit = cand if (
+                _unit_aligned_len(cand, foreign)
+                - _unit_aligned_len(base_anchor, foreign) >= _REP_MIN_LEN_GAIN
+            ) else base_anchor
+            if debug_enabled() and len(nonov) < len(pool):
+                # A wide member was barred from the rep so it won't be
+                # split-killed downstream. Grep "REP-OVERHANG" to find them.
+                _dbg("  REP-OVERHANG slot#%d dropped %s (foreign overhang > %d)"
+                     " -> rep=%s", g,
+                     "; ".join("&&".join(_unit_names(u)) for u in pool
+                               if _unit_overhang(u, foreign)
+                               > _REP_MAX_FOREIGN_OVERHANG),
+                     _REP_MAX_FOREIGN_OVERHANG,
+                     "&&".join(_unit_names(rep_unit)))
+            base_units.append(rep_unit)
 
     # Rep node per slot (longest non-constitutive rec of the chosen unit;
     # dissolved slots -> their survivor). Drives the genome_resolve trim
