@@ -524,49 +524,44 @@ def _slot_msa_key(slot_units):
     return sum(cols) / len(cols) if cols else 0
 
 
-def _monotone_partners(focal_gi, focal_unit, expand_slots, base_units):
+def _monotone_partners(focal_gi, focal_unit, expand_slots):
     """Pick one unit per other slot so the isoform is a monotone gpos path.
 
-    A transcript splices 5'->3': as MSA columns advance, gpos must advance.
-    Holding the other slots at their base rep can therefore emit an
-    impossible isoform when a segmental duplication puts a second copy of a
-    module downstream of the base copy of a later module. Keep each
-    base rep when it is already compatible (so a gene with gpos-disjoint,
-    MSA-ordered slots is untouched) and otherwise re-pick the nearest
-    compatible unit.
+    A transcript splices 5'->3': as MSA advances gpos advances (falls on the
+    minus strand). For each other slot pick the *nearest* unit still ahead of
+    the running boundary -- that keeps a tandem paralog's own exons together
+    rather than grafting a distant copy's exon that merely stays monotone. A
+    slot with no exon ahead of the boundary is left empty (None), not
+    back-filled from the base rep.
     """
+    strand = next((r.strand for r in focal_unit if r.strand), "+")
+    minus = strand == "-"
+
+    def span(unit):
+        # signed gpos span, rising with MSA on both strands
+        lo, hi = _unit_gpos_span(unit)
+        return (-hi, -lo) if minus else (lo, hi)
+
     n = len(expand_slots)
     order = sorted(range(n), key=lambda g: _slot_msa_key(expand_slots[g][0]))
     pos = order.index(focal_gi)
     chosen = {focal_gi: focal_unit}
 
-    prev_hi = _unit_gpos_span(focal_unit)[1]
+    prev_hi = span(focal_unit)[1]
     for g in order[pos + 1:]:
-        base = base_units[g]
-        if base is not None and _unit_gpos_span(base)[0] > prev_hi:
-            pick = base
-        else:
-            later = [u for u in expand_slots[g][0]
-                     if _unit_gpos_span(u)[0] > prev_hi]
-            pick = (min(later, key=lambda u: _unit_gpos_span(u)[0])
-                    if later else base)
+        later = [u for u in expand_slots[g][0] if span(u)[0] > prev_hi]
+        pick = min(later, key=lambda u: span(u)[0]) if later else None
         chosen[g] = pick
         if pick is not None:
-            prev_hi = max(prev_hi, _unit_gpos_span(pick)[1])
+            prev_hi = max(prev_hi, span(pick)[1])
 
-    next_lo = _unit_gpos_span(focal_unit)[0]
+    next_lo = span(focal_unit)[0]
     for g in reversed(order[:pos]):
-        base = base_units[g]
-        if base is not None and _unit_gpos_span(base)[1] < next_lo:
-            pick = base
-        else:
-            earlier = [u for u in expand_slots[g][0]
-                       if _unit_gpos_span(u)[1] < next_lo]
-            pick = (max(earlier, key=lambda u: _unit_gpos_span(u)[1])
-                    if earlier else base)
+        earlier = [u for u in expand_slots[g][0] if span(u)[1] < next_lo]
+        pick = max(earlier, key=lambda u: span(u)[1]) if earlier else None
         chosen[g] = pick
         if pick is not None:
-            next_lo = min(next_lo, _unit_gpos_span(pick)[0])
+            next_lo = min(next_lo, span(pick)[0])
 
     return chosen
 

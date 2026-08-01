@@ -490,7 +490,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, module_slots,
             # path; identical to the old fixed base reps unless a duplication
             # makes them incompatible.
             partners = _monotone_partners(
-                gi, unit, expand_slots_for_substitution, base_units)
+                gi, unit, expand_slots_for_substitution)
             other_unit_names = []
             for j in range(len(expand_slots_for_substitution)):
                 if j == gi or partners.get(j) is None:
