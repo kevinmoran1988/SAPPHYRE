@@ -124,9 +124,12 @@ def _filter_monotonic_shared(focal_recs, shared_recs, strand):
             continue
         ok = True
         for f in usable_focal:
-            if s.max_data_col < f.min_data_col:
+            # Order by both MSA endpoints, not strict disjointness: a flank
+            # overlapping the slot band by a few cols slipped the old max<min
+            # test, skipping the gpos check. Nested pairs stay ambiguous.
+            if s.min_data_col < f.min_data_col and s.max_data_col < f.max_data_col:
                 s_first = True
-            elif f.max_data_col < s.min_data_col:
+            elif s.min_data_col > f.min_data_col and s.max_data_col > f.max_data_col:
                 s_first = False
             else:
                 continue
