@@ -454,10 +454,19 @@ def _build_isoform_rows(gene, cluster_index, members_meta, module_slots,
     # of a lane's units at once (paralog variants can't mix across positions);
     # per-variant mode emits one row per non-base variant, substituting one slot.
     if lanes is not None:
+        n_slots = len(base_units)
         for lane in lanes[1:]:
-            focal_names = []
-            for u in lane:
-                focal_names.extend(_unit_names(u))
+            own_recs = [r for u in lane if u is not None for r in u]
+            # A copy that skips a slot borrows that exon from the base lane,
+            # but only if it stays genomically monotone with the copy's own
+            # exons; otherwise the copy simply lacks it.
+            filled_recs = [
+                r for g in range(n_slots)
+                if lane[g] is None and base_units[g] is not None
+                for r in base_units[g]
+            ]
+            kept = _filter_monotonic_shared(own_recs, filled_recs, _strand)
+            focal_names = [_bare(r.node) for r in own_recs + kept]
             iso_nodes = sorted(_shared_for(focal_names) | set(focal_names))
             row_key = tuple(iso_nodes)
             if row_key in emitted:
@@ -490,7 +499,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, module_slots,
             # path; identical to the old fixed base reps unless a duplication
             # makes them incompatible.
             partners = _monotone_partners(
-                gi, unit, expand_slots_for_substitution)
+                gi, unit, expand_slots_for_substitution, base_units)
             other_unit_names = []
             for j in range(len(expand_slots_for_substitution)):
                 if j == gi or partners.get(j) is None:

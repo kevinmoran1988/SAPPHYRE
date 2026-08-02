@@ -524,44 +524,46 @@ def _slot_msa_key(slot_units):
     return sum(cols) / len(cols) if cols else 0
 
 
-def _monotone_partners(focal_gi, focal_unit, expand_slots):
-    """Pick one unit per other slot so the isoform is a monotone gpos path.
+def _monotone_partners(focal_gi, focal_unit, expand_slots, base_units):
+    """Pick one unit per other slot for a per-variant isoform.
 
-    A transcript splices 5'->3': as MSA advances gpos advances (falls on the
-    minus strand). For each other slot pick the *nearest* unit still ahead of
-    the running boundary -- that keeps a tandem paralog's own exons together
-    rather than grafting a distant copy's exon that merely stays monotone. A
-    slot with no exon ahead of the boundary is left empty (None), not
-    back-filled from the base rep.
+    Multi-copy paralog clusters are handled upstream by lane detection, so
+    per-variant emission only sees single-copy tandem alt-splice: hold each
+    other slot at its base rep when that rep is monotone-compatible with the
+    focal (the common case), otherwise re-pick the nearest compatible unit.
     """
-    strand = next((r.strand for r in focal_unit if r.strand), "+")
-    minus = strand == "-"
-
-    def span(unit):
-        # signed gpos span, rising with MSA on both strands
-        lo, hi = _unit_gpos_span(unit)
-        return (-hi, -lo) if minus else (lo, hi)
-
     n = len(expand_slots)
     order = sorted(range(n), key=lambda g: _slot_msa_key(expand_slots[g][0]))
     pos = order.index(focal_gi)
     chosen = {focal_gi: focal_unit}
 
-    prev_hi = span(focal_unit)[1]
+    prev_hi = _unit_gpos_span(focal_unit)[1]
     for g in order[pos + 1:]:
-        later = [u for u in expand_slots[g][0] if span(u)[0] > prev_hi]
-        pick = min(later, key=lambda u: span(u)[0]) if later else None
+        base = base_units[g]
+        if base is not None and _unit_gpos_span(base)[0] > prev_hi:
+            pick = base
+        else:
+            later = [u for u in expand_slots[g][0]
+                     if _unit_gpos_span(u)[0] > prev_hi]
+            pick = (min(later, key=lambda u: _unit_gpos_span(u)[0])
+                    if later else base)
         chosen[g] = pick
         if pick is not None:
-            prev_hi = max(prev_hi, span(pick)[1])
+            prev_hi = max(prev_hi, _unit_gpos_span(pick)[1])
 
-    next_lo = span(focal_unit)[0]
+    next_lo = _unit_gpos_span(focal_unit)[0]
     for g in reversed(order[:pos]):
-        earlier = [u for u in expand_slots[g][0] if span(u)[1] < next_lo]
-        pick = max(earlier, key=lambda u: span(u)[1]) if earlier else None
+        base = base_units[g]
+        if base is not None and _unit_gpos_span(base)[1] < next_lo:
+            pick = base
+        else:
+            earlier = [u for u in expand_slots[g][0]
+                       if _unit_gpos_span(u)[1] < next_lo]
+            pick = (max(earlier, key=lambda u: _unit_gpos_span(u)[1])
+                    if earlier else base)
         chosen[g] = pick
         if pick is not None:
-            next_lo = min(next_lo, span(pick)[0])
+            next_lo = min(next_lo, _unit_gpos_span(pick)[0])
 
     return chosen
 
@@ -575,18 +577,20 @@ def _detect_paralog_lanes(expand_slots, _legacy=False):
     mix paralog 3's variant at slot 0 with paralog 4's at slot 1
     (the spliceosome can't jump chromosomal copies mid-transcript).
 
-    Lane detection:
-    - All slots must have the same number of variant-units.
-    - Sort each slot's units by min gpos and pair by sort index across
-      slots (i-th unit of every slot forms lane i).
-    - Each lane's gpos range = (min gpos, max gpos) over its members.
-    - Lanes must be MUTUALLY DISJOINT in gpos.  Disjoint ranges =
-      separate chromosomal copies; overlapping ranges = alt-splice
-      within one paralog (no linkage).
+    Lane detection (unequal/incomplete lanes allowed):
+    - Anchor on the slot with the most variants (present in every copy).
+    - Assign every other slot's unit to the nearest anchor lane (by min
+      gpos). A copy may skip a slot -> incomplete lane.
+    - Reject if a slot lands twice in one lane (doubled position) or the
+      lane gpos ranges are not mutually disjoint: both mean tandem
+      alt-splice within one copy, not linked paralogs.
 
-    Returns lanes sorted by ascending min gpos (earliest first = base
-    lane) -- or ``None`` if the linkage preconditions don't hold,
+    Returns lanes with the most-complete copy first (the base lane), the
+    rest by ascending gpos -- or ``None`` if the preconditions don't hold,
     leaving the caller in per-variant emission mode.
+
+    ``_legacy`` keeps the old equal-size / index-pairing pick, used only to
+    log rep changes.
     """
     if not expand_slots:
         return None
@@ -595,43 +599,59 @@ def _detect_paralog_lanes(expand_slots, _legacy=False):
     # old pick for change logging.
     if not _legacy and len(expand_slots) < 2:
         return None
-    sizes = [len(slot_units) for slot_units, _ in expand_slots]
-    if len(set(sizes)) > 1 or sizes[0] < 2:
-        return None
-    n_lanes = sizes[0]
 
-    def _unit_gpos_min(unit):
-        gs = [r.genomic_start for r in unit if r.genomic_start is not None]
-        return min(gs) if gs else 0
+    slots = [slot_units for slot_units, _label in expand_slots]
 
-    def _unit_gpos_max(unit):
-        gs = [r.genomic_start for r in unit if r.genomic_start is not None]
-        return max(gs) if gs else 0
+    # Lanes are slot-aligned: lane[g] is slot g's unit for that copy, or
+    # None if the copy skips slot g. lanes[0] doubles as base_units.
+    n_slots = len(slots)
+    if _legacy:
+        sizes = [len(su) for su in slots]
+        if len(set(sizes)) > 1 or sizes[0] < 2:
+            return None
+        n_lanes = sizes[0]
+        sorted_slots = [sorted(su, key=lambda u: _unit_gpos_span(u)[0])
+                        for su in slots]
+        lanes = [[sorted_slots[g][i] for g in range(n_slots)]
+                 for i in range(n_lanes)]
+    else:
+        anchor = max(range(n_slots), key=lambda i: len(slots[i]))
+        anchor_units = sorted(slots[anchor],
+                              key=lambda u: _unit_gpos_span(u)[0])
+        n_lanes = len(anchor_units)
+        if n_lanes < 2:
+            return None
+        lanes = [[None] * n_slots for _ in range(n_lanes)]
+        anchor_g = []
+        for li, u in enumerate(anchor_units):
+            lanes[li][anchor] = u
+            anchor_g.append(_unit_gpos_span(u)[0])
+        for si, su in enumerate(slots):
+            if si == anchor:
+                continue
+            for u in su:
+                g = _unit_gpos_span(u)[0]
+                li = min(range(n_lanes), key=lambda l: abs(g - anchor_g[l]))
+                if lanes[li][si] is not None:
+                    return None  # slot doubled in one lane -> not linked
+                lanes[li][si] = u
 
-    sorted_slots = [
-        sorted(slot_units, key=_unit_gpos_min)
-        for slot_units, _ in expand_slots
-    ]
+    def _lane_range(lane):
+        spans = [_unit_gpos_span(u) for u in lane if u is not None]
+        return (min(s[0] for s in spans), max(s[1] for s in spans))
 
-    lanes = [
-        [sorted_slots[g][i] for g in range(len(expand_slots))]
-        for i in range(n_lanes)
-    ]
-
-    lane_ranges = []
-    for lane in lanes:
-        gs_min = min(_unit_gpos_min(u) for u in lane)
-        gs_max = max(_unit_gpos_max(u) for u in lane)
-        lane_ranges.append((gs_min, gs_max))
-
-    order = sorted(range(n_lanes), key=lambda i: lane_ranges[i][0])
-    for k in range(len(order) - 1):
-        i = order[k]
-        j = order[k + 1]
+    lane_ranges = [_lane_range(lane) for lane in lanes]
+    gpos_order = sorted(range(n_lanes), key=lambda i: lane_ranges[i][0])
+    for k in range(n_lanes - 1):
+        i, j = gpos_order[k], gpos_order[k + 1]
         if lane_ranges[i][1] >= lane_ranges[j][0]:
-            return None  # overlapping -> alt-splice mode
+            return None  # overlapping -> alt-splice within one copy
 
-    return [lanes[i] for i in order]
+    # Base lane = most complete copy (ties -> earliest); rest by gpos.
+    base_i = max(range(n_lanes),
+                 key=lambda i: (sum(u is not None for u in lanes[i]),
+                                -lane_ranges[i][0]))
+    return [lanes[base_i]] + [lanes[i] for i in gpos_order if i != base_i]
 
 
 def _flag_module_pseudogenes(module_slots):
@@ -641,6 +661,13 @@ def _flag_module_pseudogenes(module_slots):
     ``_coalesce_split_fragments``) are pooled before the comparison, so
     a small fragment whose union with its sibling clears the threshold
     isn't flagged as pseudogenic for being individually small.
+
+    When the largest unit is a detached outlier (>= ``_MODULE_OUTLIER_GAP``
+    times the next), it's a retained intron rather than the true exon
+    length; sizing then counts only columns shared by >=2 slot members so
+    its private columns can't inflate the slot max and mis-flag the genuine
+    exons. Staying within the slot (vs subtracting other slots) keeps
+    paralog columns, which co-locate across slots, from being dropped.
     """
     flagged = set()
     for slot in module_slots:
