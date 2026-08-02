@@ -612,6 +612,17 @@ def cluster_ids(
                         #         if union_ratio > effective_ratio:
                         #             effective_ratio = union_ratio
                         if effective_ratio < 0.50 and not in_established_slot:
+                            if _lookahead_extends_walk(
+                                    rec, idx, strand_ids, current_rec,
+                                    max_id_distance):
+                                # Undersized contained fragment, but the copy
+                                # provably continues past the frontier within
+                                # this locus: a redundant sub-fragment. Drop it
+                                # -- breaking would strand the continuation.
+                                _dbg("  -> PATH B drop undersized sub-fragment "
+                                     "%s vs %s (walk continues past frontier)",
+                                     rec_name, _bare(container_rec.node))
+                                continue
                             _dbg("  => PATH B reject %s vs %s -- size "
                                  "mismatch (ratio=%.3f < 0.50)",
                                  rec_name, _bare(container_rec.node),

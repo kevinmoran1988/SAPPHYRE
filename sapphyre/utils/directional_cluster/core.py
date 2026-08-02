@@ -401,11 +401,14 @@ def _find_containment(rec, members_meta):
         m_len = len(m_cols)
         if m_len == 0:
             continue
-        # Edge-touching counted in data-col space so an internal-gap stretch
-        # in the container (joined `X&&Y` records) doesn't inflate the gap.
-        if (rec.start >= m_rec.start and rec.end <= m_rec.end
-                and rec_cols.issubset(m_cols)):
-            match = (m_rec, "forward", rec_len / m_len, True)
+        # Forward containment: rec's data cols are a (near-)subset of m's.
+        # Tolerate a few cols spilling past the container edge -- assembly
+        # noise (a sub-exon fragment overhanging the real exon by a column or
+        # two) shouldn't read as a distinct record and break the walk.
+        # exact=False when it spills, so the caller still gates it downstream.
+        rec_overhang = len(rec_cols - m_cols)
+        if rec_len <= m_len and rec_overhang <= _CONTAINMENT_EDGE_TOL:
+            match = (m_rec, "forward", rec_len / m_len, rec_overhang == 0)
             if _edge_touches(rec, m_rec):
                 return match
             if fallback is None:
@@ -640,6 +643,14 @@ def _lookahead_extends_walk(rec, idx, strand_ids, frontier_rec,
         if get_min_distance(rec_id_set, peek.ids) > max_id_distance:
             continue  # interleaver from another locus; step over it
         if not _chain_step_ok(peek, prev):
+            # A backward/internal record that still fits inside the frontier's
+            # MSA span is redundant thicket (retained-intron fragment): step
+            # over it without advancing prev, so a dropped bridge can't sever
+            # the chain. A record reaching outside the frontier that fails the
+            # step is a fresh forward region -- a re-covering copy -- so the
+            # chain genuinely ends there.
+            if _at_frontier_position(peek, frontier_rec):
+                continue
             break
         if peek.end - frontier_end >= _MIN_LOOKAHEAD_EXTENSION:
             return True
