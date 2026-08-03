@@ -868,6 +868,10 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
             nodes=sorted_node_names,
             pseudo_tag="",
             label="C-terminal" if best_c_anchored else "N-terminal",
+            # provenance for the pass2 fold group: the folded cluster, or a
+            # per-node token for a kicked stray so it still stands out.
+            source_cluster=(cand["cluster_idx"] if cand["source"] == "cluster"
+                            else f"k{rec.node}"),
         )
         alt_isoforms.append(iso_row)
 
@@ -973,6 +977,7 @@ def _reparent_kept_isoforms(p1_isoforms, merged_to_host, merged_anchor_exons,
             nodes=sorted(bare_nodes),
             pseudo_tag="",
             label=label,
+            source_cluster=old_base,
         ))
     return kept
 
@@ -1047,6 +1052,7 @@ def _reparent_alt_isoforms(alt_isoforms, merged_to_host, merged_anchor_exons,
             nodes=sorted(bare_nodes),
             pseudo_tag="",
             label="N-terminal",
+            source_cluster=iso.source_cluster,
         ))
     return fixed
 
@@ -1083,6 +1089,31 @@ def _renumber_isoforms(isoforms):
             old_to_new[iso.cluster_index] = next_new
             next_new += 1
         iso.cluster_index = old_to_new[iso.cluster_index]
+    return isoforms
+
+
+def _assign_pass2_groups(isoforms):
+    """Number the Pass-2 folds within each final cluster.
+
+    Isoforms folded in during Pass 2 carry ``source_cluster`` (the copy they
+    came from); a cluster's own rows carry None. Within each cluster, assign a
+    small group index (0, 1, ...) per distinct source so folds from the same
+    copy share a number and different copies differ. Clusters with no folds are
+    left blank -- the group only appears where something was added."""
+    by_cluster = {}
+    for iso in isoforms:
+        by_cluster.setdefault(iso.cluster_index, []).append(iso)
+    for rows in by_cluster.values():
+        sources = []
+        for iso in rows:
+            if iso.source_cluster is not None and iso.source_cluster not in sources:
+                sources.append(iso.source_cluster)
+        if not sources:
+            continue
+        order = {s: i for i, s in enumerate(sorted(sources, key=str))}
+        for iso in rows:
+            if iso.source_cluster is not None:
+                iso.pass2_group = order[iso.source_cluster]
     return isoforms
 
 
@@ -1179,6 +1210,7 @@ def cluster_ids(
     all_isoforms = kept_isoforms + final_alt_isoforms
     _label_base_isoforms(all_isoforms)
     _renumber_isoforms(all_isoforms)
+    _assign_pass2_groups(all_isoforms)
 
     _log("[%s] PASS2 alt_splice=%d merged_out=%d",
          gene, len(alt_results), len(merged_indices))

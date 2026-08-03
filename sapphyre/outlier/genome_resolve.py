@@ -861,7 +861,7 @@ def main(args, sub_dir):
         with output_folder.joinpath("resolve_clusters.csv").open("w") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type\n"
+                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type,pass2_group\n"
             )
             csv_fp.write("\n".join(csv_log))
 
