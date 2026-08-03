@@ -284,6 +284,35 @@ def cluster_ids(
                    direction=current_direction or "forward")
             return None
 
+        def _try_fragment_frontier_eviction(rec, current_rec):
+            """If the frontier is a near-subset (within edge tolerance) of the
+            breaking candidate, it over-advanced as a truncated tail; evict it,
+            accept the candidate in its place, and hold the fragment to re-seed.
+            Returns True if evicted+accepted (caller continues), else False
+            (frontier restored if it was disturbed)."""
+            if not (len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
+                    and accept_snapshots
+                    and current_rec is accept_snapshots[-1]["rec"]
+                    and len(rec.seq_data_coords)
+                    > len(current_rec.seq_data_coords)
+                    and len(current_rec.seq_data_coords - rec.seq_data_coords)
+                    <= _CONTAINMENT_EDGE_TOL):
+                return False
+            fragment = _undo_last_accept()
+            if fragment is current_rec:
+                accept(rec, role="extending",
+                       direction=current_direction or "forward")
+                held_seeds.append(fragment)
+                _dbg("  => EVICT fragment frontier %s; %s accepted in its "
+                     "place (frontier was a subset)",
+                     _bare(fragment.node), _bare(rec.node))
+                return True
+            # Undo did not return the frontier; restore and report no eviction.
+            if fragment is not None:
+                accept(fragment, role="extending",
+                       direction=current_direction or "forward")
+            return False
+
         def _try_rewind(rec):
             """Tentatively un-accept recent records until `rec` classifies
             without breaking, or we exhaust the rewind budget.
@@ -794,6 +823,22 @@ def cluster_ids(
                         _dbg("  => EVICT frontier spike %s; %s admitted "
                              "as module", _bare(spike.node), rec_name)
                         continue
+                    # Subset-frontier eviction: the frontier over-advanced as a
+                    # truncated tail (e.g. a two-part module alternative whose
+                    # other half isn't recovered yet) that this wider candidate
+                    # contains. _try_spike_eviction only handles a DISJOINT spike;
+                    # evict the subset frontier so an overlapping slot stays
+                    # attached instead of breaking the cluster here. Guard: the
+                    # candidate must be local to the frontier, not reach back to
+                    # the cluster's N-terminal origin -- a wider record that spans
+                    # to the origin is a second paralog copy re-covering the whole
+                    # cluster, and evicting there fuses the two copies.
+                    if (rec.min_data_col is not None and cluster_coords
+                            and rec.min_data_col
+                            > min(cluster_coords) + _CONTAINMENT_EDGE_TOL
+                            and _try_fragment_frontier_eviction(
+                                rec, current_rec)):
+                        continue
                     _dbg("  => PATH B reject %s -- direction-incompatible "
                          "with frontier (monotonicity)", rec_name)
                 else:
@@ -865,28 +910,11 @@ def cluster_ids(
                 accept(rec, role="extending", direction=r_direction)
                 continue
 
-            # Fragment-frontier eviction: if the frontier is a strict column subset
-            # of the breaking candidate, it was a truncated piece over-advancing the
-            # frontier; evict it, accept the candidate, and re-seed the fragment.
-            if (len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
-                    and accept_snapshots
-                    and current_rec is accept_snapshots[-1]["rec"]
-                    and len(rec.seq_data_coords) > len(current_rec.seq_data_coords)
-                    and len(current_rec.seq_data_coords - rec.seq_data_coords)
-                    <= _CONTAINMENT_EDGE_TOL):
-                fragment = _undo_last_accept()
-                if fragment is current_rec:
-                    accept(rec, role="extending", direction=current_direction
-                           or "forward")
-                    held_seeds.append(fragment)
-                    _dbg("  => EVICT fragment frontier %s; %s accepted in "
-                         "its place (frontier was a subset)",
-                         _bare(fragment.node), rec_name)
-                    continue
-                # Undo did not return the frontier; restore and break.
-                if fragment is not None:
-                    accept(fragment, role="extending",
-                           direction=current_direction or "forward")
+            # Fragment-frontier eviction: if the frontier is a subset of the
+            # breaking candidate, it over-advanced as a truncated piece; evict
+            # it, accept the candidate, and re-seed the fragment.
+            if _try_fragment_frontier_eviction(rec, current_rec):
+                continue
 
             _dbg("  => PATH D break on %s", rec_name)
             break_and_seed(rec)
