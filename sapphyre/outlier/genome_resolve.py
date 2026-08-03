@@ -494,11 +494,34 @@ def log_resolved_consensus(
                 if rep_node is None or not other_nodes:
                     continue
 
-                rep_start = rep_node.start
-                rep_end = rep_node.end
-                _dbg("[%s] module_trim: rep=%s window=%d-%d, propagating to %d members",
+                # The representative variant may be split into tile-records --
+                # one exon aligned across an internal gap (e.g. 852-903 + 918-969
+                # for the same variant). Taking the window from a single tile
+                # trims every alternative down to that half-exon and kicks the
+                # partner tile. Widen the window to the union of the rep and its
+                # tile-partners: slot members whose columns are (near-)disjoint
+                # from the rep -- each keeps more unique columns than they share
+                # (the _tiling_pair relation) -- versus a competing alternative
+                # whose columns mostly overlap the rep's.
+                rep_cols = {i for i, c in enumerate(rep_node.sequence) if c != "-"}
+                rep_start, rep_end = rep_node.start, rep_node.end
+                n_tiles = 0
+                for other_name in other_nodes:
+                    tile = node_lookup.get(other_name)
+                    if tile is None or tile.header in kicked_headers:
+                        continue
+                    oc = {i for i, c in enumerate(tile.sequence) if c != "-"}
+                    if not oc:
+                        continue
+                    ov = len(rep_cols & oc)
+                    if min(len(rep_cols) - ov, len(oc) - ov) > ov:
+                        rep_start = min(rep_start, tile.start)
+                        rep_end = max(rep_end, tile.end)
+                        n_tiles += 1
+                _dbg("[%s] module_trim: rep=%s window=%d-%d (rep + %d tile-partner(s)), "
+                     "propagating to %d members",
                      gene, rep_node.header.split("|")[3],
-                     rep_start, rep_end, len(other_nodes))
+                     rep_start, rep_end, n_tiles, len(other_nodes))
 
                 for other_name in other_nodes:
                     other_node = node_lookup.get(other_name)
