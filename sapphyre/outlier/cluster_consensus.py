@@ -482,7 +482,7 @@ def do_folder(args, folder, from_folder):
         gene_key = arg[0].split(".")[0]
         surviving_by_gene[gene_key] = surviving
 
-    report_text = render_cluster_analysis_report(final_events)
+    report_text = render_cluster_analysis_report(final_events, recovered_genes=len(genes))
     with open(path.join(gene_output_path, "Cluster_log_analysis.txt"), "w") as f:
         f.write(report_text + "\n")
 
