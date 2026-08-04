@@ -15,6 +15,7 @@ from os import makedirs, path, remove
 from multiprocessing.pool import ThreadPool
 from msgspec import json
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
+from ..utils.packed_coords import decode_coords
 import wrap_rocks
 from ..utils.common import (
     HITS_COMPRESSION_DEFAULT,
@@ -559,10 +560,10 @@ def main(args):
     original_coords = {}
     raw_data = nt_db.get_bytes("getall:original_coords")
     if raw_data:
-        original_coords = decode_db(
+        original_coords = decode_coords(
             raw_data, dict[str, tuple[str, int, int, int, int]],
-            "getall:original_coords", "Prepare",
-        ) or {}
+            "getall:original_coords",
+        )
     nt_db.close()
 
     # Build scaffold index: scaffold_id -> sorted list of (start_bp, node_id)

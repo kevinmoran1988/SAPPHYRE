@@ -14,6 +14,7 @@ from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
 from msgspec import json
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
+from ..utils.packed_coords import decode_coords
 from ..utils.common import (
     HITS_COMPRESSION_DEFAULT,
     decode_db,
@@ -417,10 +418,10 @@ def main(args):
     raw_data = seq_db.get_bytes("getall:original_coords")
 
     if raw_data:
-        original_coords = decode_db(
+        original_coords = decode_coords(
             raw_data, dict[str, tuple[str, int, int, int, int]],
-            "getall:original_coords", "Prepare",
-        ) or {}
+            "getall:original_coords",
+        )
 
     seq_db.close()  # release the read-only handle
 

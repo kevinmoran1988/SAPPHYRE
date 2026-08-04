@@ -11,6 +11,7 @@ from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
 from ..utils.diamond_utils import ReporterHit
 from ..utils.core import iter_queue, log_step, logv, logerr, reset_lap
+from ..utils.packed_coords import decode_coords
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
 from ..utils.common import decode_db, hits_db_path, log_worker_errors, require_db_bytes, run_root, sequences_db_path
@@ -513,10 +514,10 @@ def main(args: Namespace):
         raw_data = rocky.get_rock("rocks_nt_db").get_bytes("getall:original_coords")
 
         if raw_data:
-            original_coords = decode_db(
+            original_coords = decode_coords(
                 raw_data, dict[str, tuple[str, int, int, int, int]],
-                "getall:original_coords", "Prepare",
-            ) or {}
+                "getall:original_coords",
+            )
 
     for gene, amount, scores, nodes in recovered:
         out_data = defaultdict(list)
