@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from operator import itemgetter
 import os
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
@@ -76,14 +77,34 @@ def delete_empty_columns(raw_fed_sequences, verbose):
             if any(seq[i] != "-" for seq in sequences):
                 positions_to_keep.append(i)
 
-        for header, seq in raw_fed_sequences:
-            try:
-                filtered = "".join(seq[x] for x in positions_to_keep)
-            except IndexError:
-                if verbose:
-                    print(f"WARNING: Sequence length mismatch: {header}")
-                continue
-            result.append((header, filtered))
+        if len(positions_to_keep) == sequence_length:
+            # No columns removed: filtered == seq for any full-length sequence.
+            for header, seq in raw_fed_sequences:
+                if len(seq) == sequence_length:
+                    result.append((header, seq))
+                    continue
+                try:
+                    filtered = "".join([seq[x] for x in positions_to_keep])
+                except IndexError:
+                    if verbose:
+                        print(f"WARNING: Sequence length mismatch: {header}")
+                    continue
+                result.append((header, filtered))
+        elif positions_to_keep:
+            getter = itemgetter(*positions_to_keep)
+            single = len(positions_to_keep) == 1
+            for header, seq in raw_fed_sequences:
+                try:
+                    picked = getter(seq)
+                    filtered = picked if single else "".join(picked)
+                except IndexError:
+                    if verbose:
+                        print(f"WARNING: Sequence length mismatch: {header}")
+                    continue
+                result.append((header, filtered))
+        else:
+            for header, seq in raw_fed_sequences:
+                result.append((header, ""))
 
     return result, positions_to_keep
 
@@ -371,25 +392,37 @@ def process_refs(references, gap_threshold, column_cull_percent, mat):
 
     for _, sequence in references:
         start, end = find_index_pair(sequence, "-")
-        for i, char in enumerate(sequence.replace("*", "-")):
-            character_at_each_pos[i].append("#" if i < start or i >= end else char)
+        replaced = sequence.replace("*", "-")
+        masked = "#" * start + replaced[start:end] + "#" * (len(replaced) - end)
+        for i, char in enumerate(masked):
+            character_at_each_pos[i].append(char)
 
+    mat_get = mat.get
+    blosum_cache = {}
     for i, chars in list(character_at_each_pos.items()):
-        gap_present = (chars.count("-") + chars.count("#")) / len(chars)
-        internal_count = len(chars) - chars.count("#")
-        data_present = (1 - (chars.count("-") / internal_count)) if internal_count > 0 else 0
+        n = len(chars)
+        dash_count = chars.count("-")
+        hash_count = chars.count("#")
+        gap_present = (dash_count + hash_count) / n
+        internal_count = n - hash_count
+        data_present = (1 - (dash_count / internal_count)) if internal_count > 0 else 0
 
         all_dashes_by_index[i] = gap_present >= 0.85
         gap_present_threshold[i] = data_present >= gap_threshold
         if data_present < column_cull_percent:
             column_cull.add(i * 3)
 
-        blosum_chars = {
-            blosum_sub for char in chars for blosum_sub in mat.get(char, {}).keys()
-        }
-        chars = set(chars)
-        character_at_each_pos[i] = chars.union(blosum_chars)
-        blosum_at_each_pos[i] = blosum_chars - chars
+        char_set = set(chars)
+        blosum_chars = set()
+        for c in char_set:
+            sub = blosum_cache.get(c)
+            if sub is None:
+                sub = frozenset(mat_get(c, {}))
+                blosum_cache[c] = sub
+            blosum_chars.update(sub)
+
+        character_at_each_pos[i] = char_set | blosum_chars
+        blosum_at_each_pos[i] = blosum_chars - char_set
 
     return blosum_at_each_pos, character_at_each_pos, gap_present_threshold, all_dashes_by_index, column_cull
 
