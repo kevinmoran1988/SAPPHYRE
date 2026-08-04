@@ -22,6 +22,7 @@ from .packed_coords import pack_original_coords, pack_n_coords
 from .common import (
     log_worker_errors,
     NT_COMPRESSION_DEFAULT,
+    NTBATCH_ABSENT_KEY,
     PARENT_CHUNK_SIZE,
     PARENT_SEQ_FORMAT_KEY,
     PARENT_SEQ_FORMAT_CHUNKED,
@@ -263,9 +264,10 @@ class GenomicProcessor:
                     )
                     self.n_coords[this_header] = start, end
 
-                    current_batch.append(
-                        SEQUENCE_TEMPLATE.format(this_header, this_chomp_seq)
-                    )
+                    # The chomped window is not stored: it is rebuilt on demand
+                    # from the pseq chunks + original_coords downstream (the
+                    # genome was otherwise held twice). The recipe/count are kept
+                    # so getall:batches stays valid for consumers that read it.
                     self.current_count.increment()
 
                     if self.current_count.x > BATCH_SIZE:
@@ -273,9 +275,6 @@ class GenomicProcessor:
                         self.current_count.reset()
                         recipe_index.increment()
                         recipe.append(str(recipe_index.x))
-
-                        nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-                        current_batch.clear()
 
                     if self.prepared_output is not None:
                         self.prepared_output.write(
@@ -506,15 +505,14 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
                 recipe, recipe_index, current_batch, nt_db, file
             )
 
-        if current_batch:
-            recipe_index.increment()
-            recipe.append(str(recipe_index.x))
-            nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-
         final = processor.final
 
+        # Windows are never stored (rebuilt from pseq + original_coords
+        # downstream); getall:batches is still written for consumers that read
+        # it, and NTBATCH_ABSENT_KEY tells them to reconstruct.
         recipe_data = ",".join(recipe)
         nt_db.put("getall:batches", recipe_data)
+        nt_db.put(NTBATCH_ABSENT_KEY, "True")
 
         # Store each parent scaffold uppercased, split into fixed-size chunks
         # keyed "pseq:{sid}:{blk}", so the genome reporter can random-access a

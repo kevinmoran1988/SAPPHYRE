@@ -25,6 +25,14 @@ PARENT_CHUNK_SIZE = 65536
 PARENT_SEQ_FORMAT_KEY = "get:seq_format"
 PARENT_SEQ_FORMAT_CHUNKED = "chunk-v1"
 
+# Genome prepares no longer store the chomped search windows (``ntbatch:{i}``)
+# -- each window is exactly a slice of its parent scaffold, so it is rebuilt
+# on demand from the ``pseq`` chunks + ``getall:original_coords`` (see
+# diamond_utils.iter_reconstructed_windows / reconstruct_seqs). That halves the
+# nt DB (the genome was stored twice: as windows AND as scaffolds). This flag
+# marks such DBs; older genome DBs lack it and still carry real ntbatch blobs.
+NTBATCH_ABSENT_KEY = "get:ntbatch_absent"
+
 # RocksDB compression codecs, per DB (override with --nt-compression /
 # --hits-compression). Benchmarked on DNA-like chunks (393MB raw):
 #   zstd   3.05x smaller,  write 1.78s  read 0.70s   <- best compression

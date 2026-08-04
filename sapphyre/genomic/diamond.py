@@ -47,7 +47,9 @@ from ..utils.diamond_utils import (
     f64_le_threshold,
     get_hit_seqs_and_headers,
     get_valid_variants,
+    iter_reconstructed_windows,
     multi_filter,
+    ntbatch_absent,
     parse_csv,
 )
 
@@ -410,8 +412,13 @@ def _run_and_load_diamond(
             dir=tmpdir,
         ) as input_file,
     ):
-        for i in recipe:
-            input_file.write(nt_db.get_bytes(f"ntbatch:{i}"))
+        if ntbatch_absent(nt_db):
+            # Rebuild the window FASTA from pseq+coords (windows aren't stored).
+            for node, window in iter_reconstructed_windows(nt_db):
+                input_file.write(b">%d\n%b\n" % (node, window))
+        else:
+            for i in recipe:
+                input_file.write(nt_db.get_bytes(f"ntbatch:{i}"))
         input_file.flush()
 
         if not extension_found:

@@ -15,7 +15,15 @@ from sapphyre_tools import bio_revcomp
 from numpy import float32, float64, int32, int8, uint32, where
 from isal import igzip as isal_gzip
 
-from .common import get_overlap_amount, get_score_difference, log_worker_errors, run_tool, top_dir
+from .common import (
+    get_overlap_amount,
+    get_score_difference,
+    log_worker_errors,
+    NTBATCH_ABSENT_KEY,
+    PARENT_CHUNK_SIZE,
+    run_tool,
+    top_dir,
+)
 from .core import get_temp_dir, logerr, logv
 from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 
@@ -518,6 +526,87 @@ def f64_le_threshold(d):
     return math.nextafter(t, -math.inf) if Decimal(t) > d else t
 
 
+# --------------------------------------------------------------------------
+# Window reconstruction (genome DBs prepared without ntbatch)
+#
+# A chomped window is exactly ``scaffold[start : start + child_len + 1]`` where
+# (scaffold, start, ..., child_len) = original_coords[node].  Rebuild it from
+# the ``pseq`` chunks instead of storing a second copy.  Loaders stream one
+# scaffold at a time to keep peak memory flat (never the whole genome).
+# --------------------------------------------------------------------------
+_recon_meta_cache = {}
+
+
+def ntbatch_absent(nt_db):
+    """True when this (genome) nt DB stores no ntbatch and windows must be rebuilt."""
+    return nt_db.get(NTBATCH_ABSENT_KEY) == "True"
+
+
+def _recon_meta(nt_db):
+    st = _recon_meta_cache.get(id(nt_db))
+    if st is None:
+        from .packed_coords import decode_coords
+
+        oc = decode_coords(
+            nt_db.get_bytes("getall:original_coords"),
+            dict[str, tuple[str, int, int, int, int]],
+            "original_coords",
+        )
+        meta = {}
+        for row in nt_db.get("scaffold_index").splitlines():
+            p = row.split("\t")
+            if len(p) == 4:
+                length = int(p[3])
+                meta[p[0]] = (int(p[1]), -(-length // PARENT_CHUNK_SIZE))
+        st = (oc, meta)
+        _recon_meta_cache[id(nt_db)] = st
+    return st
+
+
+def _load_scaffold(nt_db, sid, nchunks):
+    return b"".join(nt_db.get_bytes(f"pseq:{sid}:{b}") for b in range(nchunks))
+
+
+def iter_reconstructed_windows(nt_db):
+    """Yield ``(node:int, window:bytes)`` for every window in node order.
+
+    Node order equals the old ntbatch write order (prepare chomps scaffolds
+    sequentially), so consecutive nodes share a scaffold and only one scaffold
+    is held in memory at a time.
+    """
+    oc, meta = _recon_meta(nt_db)
+    cur = None
+    seq = None
+    for node in oc:
+        scaffold, start, _end, _plen, clen = oc[node]
+        if scaffold != cur:
+            sid, nchunks = meta[scaffold]
+            seq = _load_scaffold(nt_db, sid, nchunks)
+            cur = scaffold
+        yield int(node), seq[start : start + clen + 1]
+
+
+def reconstruct_seqs(nt_db, needed):
+    """Return ``{node:int -> window:bytes}`` for the ``needed`` node ids.
+
+    Groups the requested nodes by scaffold and loads each needed scaffold once,
+    so memory is the returned windows plus one scaffold -- not the whole genome.
+    """
+    oc, meta = _recon_meta(nt_db)
+    by_scaffold = defaultdict(list)
+    for n in needed:
+        v = oc.get(str(n))
+        if v:
+            by_scaffold[v[0]].append((n, v[1], v[4]))
+    out = {}
+    for scaffold, items in by_scaffold.items():
+        sid, nchunks = meta[scaffold]
+        seq = _load_scaffold(nt_db, sid, nchunks)
+        for n, start, clen in items:
+            out[n] = seq[start : start + clen + 1]
+    return out
+
+
 def get_hit_seqs_and_headers(nt_db, recipe, nodes_present, hit_nodes):
     """One pass over the nt batches for the genomic Diamond stage.
 
@@ -532,6 +621,25 @@ def get_hit_seqs_and_headers(nt_db, recipe, nodes_present, hit_nodes):
     neighbours of every hit (previously stored via ``get_head_to_seq`` and then
     freed unread -- ~95% of the allocated sequence bytes on a large genome).
     """
+    if ntbatch_absent(nt_db):
+        oc, _ = _recon_meta(nt_db)
+        # present_headers = every valid node within +/-window of a hit -- the
+        # NodeWindow's membership set, expanded from its raw hit nodes.
+        try:
+            lo, hi = oc._min, oc._min + oc._n - 1
+        except AttributeError:
+            keys = [int(k) for k in oc.keys()]
+            lo, hi = min(keys), max(keys)
+        window = nodes_present._window
+        present = set()
+        for h in nodes_present._nodes:
+            present.update(range(max(lo, h - window), min(hi, h + window) + 1))
+        present_headers = sorted(present)
+        head_to_seq = reconstruct_seqs(
+            nt_db, [n for n in hit_nodes if n in nodes_present]
+        )
+        return head_to_seq, present_headers
+
     head_to_seq = {}
     present_headers = []
     for i in recipe:
@@ -572,6 +680,8 @@ def get_head_to_seq(nt_db, recipe, nodes_present):
     -------
         dict[str, str]: A dictionary of headers to sequences.
     """
+    if ntbatch_absent(nt_db):
+        return reconstruct_seqs(nt_db, nodes_present)
 
     head_to_seq = {}
     for i in recipe:
