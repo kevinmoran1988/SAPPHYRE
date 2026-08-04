@@ -248,8 +248,7 @@ class IsoformRow:
         node_str = "; ".join(self.nodes)
         group = "" if self.pass2_group is None else str(self.pass2_group)
         return (f"{self.gene},{self.index_string()},{self.count},"
-                f"{self.coverage},{self.ambiguous_positions},"
-                f"{self.ambiguous_fraction},{node_str},"
+                f"{self.coverage},{self.ambiguous_fraction},{node_str},"
                 f"{self.pseudo_tag},{self.label},{group}")
 
 

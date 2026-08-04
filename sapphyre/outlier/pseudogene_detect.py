@@ -161,27 +161,32 @@ def parse_gff_nodes(gff_path: str) -> Dict[str, Tuple[str, int, int, str, str]]:
     return nodes
 
 
+def _clusters_from_rows(rows) -> Dict[str, ClusterInfo]:
+    """Build {cluster_id: ClusterInfo} from an iterable of CSV row dicts."""
+    clusters = {}
+    for row in rows:
+        gene = row["gene"]
+        family = gene.replace(".aa.fa", "")
+        idx = row["cluster_index"]
+
+        clusters[f"{family}_clus_{idx}"] = ClusterInfo(
+            gene=gene,
+            family=family,
+            cluster_idx=idx,
+            pseudo_label=(row.get("pseudogenic") or "").strip(),
+            csv_coverage=float(row["cluster_coverage"]),
+            total_nodes=int(row["total_nodes_in_cluster"]),
+            isoform_type=(row.get("isoform_type") or "").strip(),
+            node_names=[n.strip() for n in row["nodes_in_cluster"].split("; ") if n.strip()],
+            pass2_group=(row.get("pass2_group") or "").strip(),
+        )
+    return clusters
+
+
 def parse_clusters(csv_path: str) -> Dict[str, ClusterInfo]:
     """Parse pre-merge cluster CSV. Returns {cluster_id: ClusterInfo}."""
-    clusters = {}
     with open(csv_path) as f:
-        for row in csv.DictReader(f):
-            gene = row["gene"]
-            family = gene.replace(".aa.fa", "")
-            idx = row["cluster_index"]
-
-            clusters[f"{family}_clus_{idx}"] = ClusterInfo(
-                gene=gene,
-                family=family,
-                cluster_idx=idx,
-                pseudo_label=(row.get("pseudogenic") or "").strip(),
-                csv_coverage=float(row["cluster_coverage"]),
-                total_nodes=int(row["total_nodes_in_cluster"]),
-                isoform_type=(row.get("isoform_type") or "").strip(),
-                node_names=[n.strip() for n in row["nodes_in_cluster"].split("; ") if n.strip()],
-                pass2_group=(row.get("pass2_group") or "").strip(),
-            )
-    return clusters
+        return _clusters_from_rows(csv.DictReader(f))
 
 
 def parse_msa_nodes(fasta_path: str) -> Tuple[Dict[str, Tuple[str, frozenset, str]], frozenset]:
@@ -276,9 +281,9 @@ def analyze_cluster(
         reverse=(node_infos[0].strand == "-"),
     )
 
-    # --- Premature stop codons (disabled; may be re-enabled later) ---
-    total_stops = 0
-    # total_stops = sum(n.aa_seq.count("*") for n in nodes if n.aa_seq)
+    # --- Premature stop codons. SAPPHYRE strips the terminal stop, so every
+    # "*" in the ungapped AA is an internal (premature) stop. ---
+    total_stops = sum(n.aa_seq.count("*") for n in nodes if n.aa_seq)
 
     # --- Missing internal ref columns ---
     missing_internal = 0
@@ -492,29 +497,34 @@ def run(
     gff_path: str,
     csv_path: str,
     aa_dir: str,
-    output_path: str,
     verbose: int = 1,
-) -> bool:
-    """Run pseudogene detection and tag the cluster CSV in-place.
+    rows: Optional[list] = None,
+    fieldnames: Optional[list] = None,
+):
+    """Run pseudogene detection and tag the cluster CSV.
+
+    File mode (rows is None): reads and rewrites csv_path in place; returns True.
+    In-memory mode (rows/fieldnames given): rebases cluster_index and sets the
+    pseudogenic tag on the row dicts, extends fieldnames, and returns
+    (rows, fieldnames) without touching csv_path -- lets consensus_merge annotate
+    without an on-disk copy.
 
     Args:
         gff_path: Path to exonfinder_coords.gff.
-        csv_path: Path to exonfinder_clusters.csv (will be updated in-place).
+        csv_path: Path to exonfinder_clusters.csv (file mode).
         aa_dir: Directory containing per-node protein MSA files.
-        output_path: Path for the pseudogene results CSV.
         verbose: Verbosity level.
-
-    Returns:
-        True on success.
+        rows, fieldnames: pre-parsed CSV rows/header for in-memory mode.
     """
-    if not os.path.isfile(gff_path) or not os.path.isfile(csv_path):
+    in_memory = rows is not None
+    if not os.path.isfile(gff_path) or (not in_memory and not os.path.isfile(csv_path)):
         logv("Pseudogene detect: missing GFF or CSV, skipping.")
-        return True
+        return (rows, fieldnames) if in_memory else True
 
     gff_nodes = parse_gff_nodes(gff_path)
     logv(f"  {len(gff_nodes)} exon nodes from GFF.")
 
-    clusters = parse_clusters(csv_path)
+    clusters = _clusters_from_rows(rows) if in_memory else parse_clusters(csv_path)
     logv(f"  {len(clusters)} clusters from CSV.")
 
     # Load MSA data per family.
@@ -562,76 +572,51 @@ def run(
     # Make the best copy the base first, so truncation is measured against it.
     results, rebased_idx = rebase_families(results)
 
-    # Detect truncated tandem copies -- used only for the isoform_type tag below.
+    # Detect truncated tandem copies -- these take the "truncated" tag below.
     truncated_cids = detect_truncated_copies(results)
 
-    # Pseudogenic scoring/tagging is disabled: the `pseudogenic` column and the
-    # pseudogene_results.csv (which feeds consensus_merge's disablement_flags)
-    # are intentionally left empty. Kept commented for easy re-enable.
-    # pseudo_cids = {r.cluster_id for r in results if r.pseudo_score > 0} | truncated_cids
-    #
-    # # Write results CSV.
-    # results.sort(key=lambda r: r.pseudo_score, reverse=True)
-    #
-    # fields = [
-    #     "cluster_id", "family", "cluster_idx",
-    #     "pseudo_score", "pseudogenic", "stops", "deletions",
-    #     "intron_violations",
-    #     "csv_coverage", "missing_internal_cols",
-    #     "total_exons", "scaffold", "gff_start", "gff_end",
-    #     "nodes_in_cluster", "disablement_flags",
-    # ]
-    #
-    # with open(output_path, "w", newline="") as f:
-    #     writer = csv.writer(f)
-    #     writer.writerow(fields)
-    #     for r in results:
-    #         writer.writerow([
-    #             r.cluster_id, r.family, r.cluster_idx,
-    #             r.pseudo_score, r.cluster_id in pseudo_cids,
-    #             r.stops, r.deletions, r.intron_violations,
-    #             r.csv_coverage, r.missing_internal_cols,
-    #             r.total_exons, r.scaffold, r.gff_start, r.gff_end,
-    #             r.nodes_in_cluster, _disablement_flags(r),
-    #         ])
+    # Flag string per cluster (currently: premature-stop count, plus any input
+    # Fragment label). A non-empty flag string tags the cluster pseudogenic;
+    # truncated supersedes it. deletions/intron detection stays disabled.
+    flags_by_cid = {r.cluster_id: _disablement_flags(r) for r in results}
 
-    # Update the cluster CSV in-place.
+    # Tag rows: rebase cluster_index + set pseudogenic. File mode re-reads the
+    # CSV; in-memory mode mutates the passed rows/fieldnames.
     tagged_count = 0
-    rows_out = []
-    with open(csv_path, newline="") as fin:
-        reader = csv.DictReader(fin)
-        fieldnames = list(reader.fieldnames)
-        if "pseudogenic" not in fieldnames:
-            fieldnames.append("pseudogenic")
-        if "isoform_type" not in fieldnames:
-            fieldnames.append("isoform_type")
-        for row in reader:
-            family = row["gene"].replace(".aa.fa", "")
-            new_idx = rebased_idx.get((family, row["cluster_index"]))
-            if new_idx is not None:
-                row["cluster_index"] = new_idx
-            cid = f"{family}_clus_{row['cluster_index']}"
-            # Pseudogenic tagging disabled (kept for re-enable):
-            # if cid in pseudo_cids:
-            #     row["pseudogenic"] = "Pseudogenic"
-            #     tagged_count += 1
-            # Truncated copies tag the pseudogenic column; isoform_type is left
-            # alone so the MXE/N-terminal call survives and re-runs agree.
-            if cid in truncated_cids:
-                row["pseudogenic"] = "truncated"
-                tagged_count += 1
-            rows_out.append(row)
+    if in_memory:
+        target_rows = rows
+    else:
+        with open(csv_path, newline="") as fin:
+            reader = csv.DictReader(fin)
+            fieldnames = list(reader.fieldnames)
+            target_rows = list(reader)
+    if "pseudogenic" not in fieldnames:
+        fieldnames.append("pseudogenic")
+    if "isoform_type" not in fieldnames:
+        fieldnames.append("isoform_type")
+    for row in target_rows:
+        family = row["gene"].replace(".aa.fa", "")
+        new_idx = rebased_idx.get((family, row["cluster_index"]))
+        if new_idx is not None:
+            row["cluster_index"] = new_idx
+        cid = f"{family}_clus_{row['cluster_index']}"
+        # Truncated supersedes the flag string. isoform_type is left alone so
+        # the MXE/N-terminal call survives and re-runs agree.
+        if cid in truncated_cids:
+            row["pseudogenic"] = "truncated"
+            tagged_count += 1
+        elif flags_by_cid.get(cid):
+            row["pseudogenic"] = flags_by_cid[cid]
+            tagged_count += 1
 
-    with open(csv_path, "w", newline="") as fout:
-        writer = csv.DictWriter(fout, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(rows_out)
+    if not in_memory:
+        with open(csv_path, "w", newline="") as fout:
+            writer = csv.DictWriter(fout, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(target_rows)
 
-    # Pseudogenic scoring (stops/deletions/introns) and the results CSV are
-    # disabled; only the truncated tag is applied.
     logv(f"Pseudogene detect: {len(results)} clusters analyzed, "
         f"rebased={len(rebased_idx)} cluster indices, "
-        f"truncated={tagged_count} tagged pseudogenic=truncated "
-        f"(pseudogenic scoring disabled).")
+        f"{tagged_count} tagged pseudogenic (truncated + premature-stop flags).")
 
-    return True
+    return (target_rows, fieldnames) if in_memory else True

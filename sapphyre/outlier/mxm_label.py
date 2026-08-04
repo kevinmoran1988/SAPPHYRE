@@ -99,32 +99,36 @@ def run(
     aa_dir: str,
     verbose: int = 1,
     log_path: Optional[str] = None,
-) -> bool:
-    """Flag multi-exon modules in a ``multi_exon`` column (in-place).
+    rows: Optional[list] = None,
+    fieldnames: Optional[list] = None,
+):
+    """Flag multi-exon modules in a ``multi_exon`` column.
+
+    File mode (rows is None): read/rewrite csv_path in place; returns True.
+    In-memory mode (rows/fieldnames given): appends multi_exon to fieldnames and
+    sets it on the row dicts, returns (rows, fieldnames) without touching
+    csv_path -- lets consensus_merge annotate without an on-disk copy.
 
     Args:
         gff_path: Path to exonfinder_coords.gff.
-        csv_path: Path to exonfinder_clusters.csv (updated in-place; a
-            ``multi_exon`` column is appended if not already present).
+        csv_path: Path to exonfinder_clusters.csv (file mode).
         aa_dir: Unused (kept for call-site symmetry with pseudogene_detect).
         verbose: Verbosity level.
-        log_path: Where to write the debug log.  Defaults to
-            ``<csv_dir>/mxm_label_debug.log``.
-
-    Returns:
-        True on success.
+        log_path: Where to write the debug log.
+        rows, fieldnames: pre-parsed CSV rows/header for in-memory mode.
     """
     del aa_dir  # not needed; the rule is gpos-only via the GFF.
+    in_memory = rows is not None
 
     log_lines: List[str] = []
     log_lines.append(f"mxm_label.run: gff={gff_path} csv={csv_path}")
 
-    if not os.path.isfile(gff_path) or not os.path.isfile(csv_path):
+    if not os.path.isfile(gff_path) or (not in_memory and not os.path.isfile(csv_path)):
         msg = "Multi-exon label: missing GFF or CSV, skipping."
         logv(msg)
         log_lines.append(msg)
         _flush_log(log_lines, log_path, csv_path)
-        return True
+        return (rows, fieldnames) if in_memory else True
 
     try:
         gff_nodes = parse_gff_nodes(gff_path)
@@ -132,22 +136,30 @@ def run(
         log_lines.append(f"GFF parse FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
         logv(f"Multi-exon label: GFF parse failed ({e}); skipping.")
-        return True
+        return (rows, fieldnames) if in_memory else True
 
-    try:
-        with open(csv_path, newline="") as fin:
-            reader = csv.DictReader(fin)
-            fieldnames = list(reader.fieldnames)
-            all_rows = list(reader)
-    except Exception as e:
-        log_lines.append(f"CSV read FAILED: {e}\n{traceback.format_exc()}")
-        _flush_log(log_lines, log_path, csv_path)
-        logv(f"Multi-exon label: CSV read failed ({e}); skipping.")
-        return True
+    if in_memory:
+        all_rows = rows
+    else:
+        try:
+            with open(csv_path, newline="") as fin:
+                reader = csv.DictReader(fin)
+                fieldnames = list(reader.fieldnames)
+                all_rows = list(reader)
+        except Exception as e:
+            log_lines.append(f"CSV read FAILED: {e}\n{traceback.format_exc()}")
+            _flush_log(log_lines, log_path, csv_path)
+            logv(f"Multi-exon label: CSV read failed ({e}); skipping.")
+            return True
 
     # Append the multi_exon column to the schema (idempotent across re-runs).
     if _MULTI_EXON_COLUMN not in fieldnames:
         fieldnames.append(_MULTI_EXON_COLUMN)
+    # Initialize the column to blank on every row; only flagged rows get "Multi"
+    # below. File mode's DictWriter restval-fills the blank implicitly, but the
+    # in-memory caller consumes the row dicts directly, so set the default here.
+    for _r in all_rows:
+        _r.setdefault(_MULTI_EXON_COLUMN, "")
 
     # Group rows by (gene, base cluster index).
     groups: Dict[Tuple[str, str], List[int]] = defaultdict(list)
@@ -262,18 +274,19 @@ def run(
         log_lines.append(f"group processing FAILED: {e}\n{traceback.format_exc()}")
         _flush_log(log_lines, log_path, csv_path)
         logv(f"Multi-exon label: group processing failed ({e}); see debug log.")
-        return False
+        return (all_rows, fieldnames) if in_memory else False
 
-    try:
-        with open(csv_path, "w", newline="") as fout:
-            writer = csv.DictWriter(fout, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(all_rows)
-    except Exception as e:
-        log_lines.append(f"CSV write FAILED: {e}\n{traceback.format_exc()}")
-        _flush_log(log_lines, log_path, csv_path)
-        logv(f"Multi-exon label: CSV write failed ({e}); see debug log.")
-        return False
+    if not in_memory:
+        try:
+            with open(csv_path, "w", newline="") as fout:
+                writer = csv.DictWriter(fout, fieldnames=fieldnames)
+                writer.writeheader()
+                writer.writerows(all_rows)
+        except Exception as e:
+            log_lines.append(f"CSV write FAILED: {e}\n{traceback.format_exc()}")
+            _flush_log(log_lines, log_path, csv_path)
+            logv(f"Multi-exon label: CSV write failed ({e}); see debug log.")
+            return False
 
     summary = (
         f"Multi-exon label: {len(all_rows)} rows, {assessed} assessed, "
@@ -282,7 +295,7 @@ def run(
     log_lines.append(summary)
     logv(summary)
     _flush_log(log_lines, log_path, csv_path)
-    return True
+    return (all_rows, fieldnames) if in_memory else True
 
 
 def _flush_log(lines: List[str], log_path: Optional[str], csv_path: str) -> None:

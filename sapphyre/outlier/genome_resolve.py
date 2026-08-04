@@ -569,8 +569,8 @@ def log_resolved_consensus(
         }
         filtered_csv_data = []
         for csv_line in cluster_csv_data:
-            fields = csv_line.split(",", 7)
-            raw_nodes = [n.strip() for n in fields[6].split("; ") if n.strip()]
+            fields = csv_line.split(",", 6)
+            raw_nodes = [n.strip() for n in fields[5].split("; ") if n.strip()]
             surviving = [n for n in raw_nodes if n not in kicked_nodes]
             if not surviving:
                 _dbg("  CSV row %s: ALL nodes kicked, dropping row", fields[1])
@@ -580,30 +580,29 @@ def log_resolved_consensus(
                 _dbg("  CSV row %s: removed %s, kept %d/%d",
                      fields[1], "; ".join(removed), len(surviving), len(raw_nodes))
             fields[2] = str(len(surviving))
-            fields[6] = "; ".join(surviving)
+            fields[5] = "; ".join(surviving)
             filtered_csv_data.append(",".join(fields))
         cluster_csv_data = filtered_csv_data
 
     # cluster_gene stamps one whole-cluster coverage/ambiguity onto every
-    # isoform row; recompute fields[3] (coverage) and fields[4]/[5]
-    # (ambiguity) per row from each row's own surviving nodes, using the
+    # isoform row; recompute fields[3] (coverage) and fields[4] (ambiguity
+    # fraction) per row from each row's own surviving nodes, using the
     # pre-resolve AA snapshot.
     if cluster_csv_data:
         _med_ref = median(ref_lens)
         recomputed_csv = []
         for csv_line in cluster_csv_data:
-            fields = csv_line.split(",", 7)
-            if len(fields) < 7:
+            fields = csv_line.split(",", 6)
+            if len(fields) < 6:
                 recomputed_csv.append(csv_line)
                 continue
-            names = [n.strip() for n in fields[6].split("; ") if n.strip()]
+            names = [n.strip() for n in fields[5].split("; ") if n.strip()]
             subset = [_orig_aa_by_name[n] for n in names if n in _orig_aa_by_name]
             metrics = cluster_row_metrics(subset, reference_cluster_data, _med_ref)
             if metrics is not None:
-                cov, amb_pos, amb_frac = metrics
+                cov, _amb_pos, amb_frac = metrics
                 fields[3] = f"{cov:.9f}"
-                fields[4] = str(amb_pos)
-                fields[5] = f"{amb_frac:.9f}"
+                fields[4] = f"{amb_frac:.9f}"
             recomputed_csv.append(",".join(fields))
         cluster_csv_data = recomputed_csv
 
@@ -842,15 +841,15 @@ def main(args, sub_dir):
         filtered = []
         for row in csv_log:
             fields = row.split(",")
-            if len(fields) < 7:
+            if len(fields) < 6:
                 filtered.append(row)
                 continue
-            node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+            node_tokens = [t.strip() for t in fields[5].split("; ") if t.strip()]
             kept_tokens = [t for t in node_tokens if t not in trim_dropped]
             if not kept_tokens:
                 continue
             if len(kept_tokens) != len(node_tokens):
-                fields[6] = "; ".join(kept_tokens)
+                fields[5] = "; ".join(kept_tokens)
                 fields[2] = str(len(kept_tokens))
                 filtered.append(",".join(fields))
             else:
@@ -861,7 +860,7 @@ def main(args, sub_dir):
         with output_folder.joinpath("resolve_clusters.csv").open("w") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type,pass2_group\n"
+                "ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type,pass2_group\n"
             )
             csv_fp.write("\n".join(csv_log))
 

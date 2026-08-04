@@ -53,12 +53,12 @@ def _parse_resolve_clusters(
                 if not line:
                     continue
                 parts = line.split(",")
-                if len(parts) < 7:
+                if len(parts) < 6:
                     continue
                 gene = parts[0]
                 cluster_key = parts[1]
-                nodes_field = parts[6]
-                pseudo_flag = parts[7].strip() if len(parts) >= 8 else ""
+                nodes_field = parts[5]
+                pseudo_flag = parts[6].strip() if len(parts) >= 7 else ""
                 if pseudo_flag == "Pseudogenic":
                     continue
                 tokens = [t.strip() for t in nodes_field.split(";") if t.strip()]

@@ -428,12 +428,12 @@ def _load_cluster_exon_counts(search_bases):
         except StopIteration:
             return {}
         for row in reader:
-            if len(row) < 8:
+            if len(row) < 7:
                 continue
             taxa_id = clean_taxa(row[0])
             gene = row[1].split(".")[0]
             cluster_index = row[2]
-            exon_count = len([n for n in row[7].split("; ") if n.strip()])
+            exon_count = len([n for n in row[6].split("; ") if n.strip()])
             counts[gene][(taxa_id, cluster_index)] = exon_count
     return counts
 

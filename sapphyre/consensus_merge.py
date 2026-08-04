@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from csv import reader as csv_reader
+from csv import DictReader
 from itertools import combinations
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import makedirs, path, listdir
-from shutil import copyfile, rmtree
+from shutil import rmtree
 
 from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
@@ -698,76 +698,46 @@ def do_folder(input_folder, args):
         resolve_csv_path = path.join(orthoset_root, "outlier", "excise", "resolve_clusters.csv")
 
     # Pseudogene tagging + multi-exon labelling (moved out of the exonfinder
-    # stage): copy the chosen cluster CSV into the merge folder and annotate the
-    # copy (multi_exon, pseudogenic/truncated), reading the exonfinder gff + aa
-    # as read-only inputs -- merge never writes into the exonfinder folder. Runs
-    # only for genome/exonfinder output (the exonfinder gff exists). The modules
-    # read by column name, so this works whether the source is
-    # exonfinder_clusters.csv or the row-filtered cluster_clusters.csv.
-    # pseudogene_results.csv and the mxm debug log also land in the merge folder.
+    # stage): annotate the cluster rows in memory -- no on-disk clone. Read the
+    # exonfinder cluster CSV once, thread the row dicts through pseudogene
+    # tagging then multi-exon labelling, reading the exonfinder gff + aa as
+    # read-only inputs; merge never writes into the exonfinder folder. Modules
+    # resolve columns by name, so the source may be exonfinder_clusters.csv or
+    # the row-filtered cluster_clusters.csv. The mxm debug log lands in merge.
+    from .outlier import mxm_label, pseudogene_detect
     _exon_dir = path.join(orthoset_root, "outlier", "exonfinder")
     _exon_gff = path.join(_exon_dir, f"{args.orthoset}_exonfinder_coords.gff")
-    if path.exists(resolve_csv_path) and path.exists(_exon_gff):
-        from .outlier import mxm_label, pseudogene_detect
-        _exon_aa = path.join(_exon_dir, "aa")
-        _merge_csv = path.join(orthoset_root, "merge", path.basename(resolve_csv_path))
-        copyfile(resolve_csv_path, _merge_csv)
-        resolve_csv_path = _merge_csv
-        pseudogene_detect.run(
-            gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
-            output_path=path.join(orthoset_root, "merge", "pseudogene_results.csv"),
-            verbose=getattr(args, "verbose", 1),
+    _exon_aa = path.join(_exon_dir, "aa")
+    with open(resolve_csv_path, newline="") as csv_fp:
+        _dr = DictReader(csv_fp)
+        resolve_header = list(_dr.fieldnames)
+        _rows = list(_dr)
+    _rows, resolve_header = pseudogene_detect.run(
+        gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
+        verbose=getattr(args, "verbose", 1),
+        rows=_rows, fieldnames=resolve_header,
+    )
+    _rows, resolve_header = mxm_label.run(
+        gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
+        log_path=path.join(orthoset_root, "merge", "mxm_label_debug.log"),
+        verbose=getattr(args, "verbose", 1),
+        rows=_rows, fieldnames=resolve_header,
+    )
+    for row in _rows:
+        node_set = [n.strip() for n in row["nodes_in_cluster"].split("; ") if n.strip()]
+        pseudo_tag = row["pseudogenic"].strip()
+        # raw_line rebuilt in header order so the downstream positional
+        # as_fields split lines up with the header-derived column indices.
+        raw_line = ",".join(row[f] for f in resolve_header)
+        resolve_clusters[row["gene"]].append(
+            (row["cluster_index"], float(row["cluster_coverage"]),
+             node_set, pseudo_tag, raw_line)
         )
-        mxm_label.run(
-            gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
-            log_path=path.join(orthoset_root, "merge", "mxm_label_debug.log"),
-            verbose=getattr(args, "verbose", 1),
-        )
-
-    resolve_header = []
-    if path.exists(resolve_csv_path):
-        with open(resolve_csv_path) as csv_fp:
-            reader = csv_reader(csv_fp)
-            resolve_header = next(reader)
-            for row in reader:
-                node_set = [n.strip() for n in row[6].split("; ") if n.strip()]
-                pseudo_tag = row[7].strip() if len(row) > 7 else ""
-                raw_line = ",".join(row)
-                resolve_clusters[row[0]].append(
-                    (row[1], float(row[3]), node_set, pseudo_tag, raw_line)
-                )
     # multi_exon (exonfinder input, trails at [9]) and pass2_group (directional/
-    # resolve input, at [9]) sit at input-specific indices -- resolve by header
+    # resolve input, at [8]) sit at input-specific indices -- resolve by header
     # name, never by fixed position, or one gets read as the other.
     multi_exon_col = resolve_header.index("multi_exon") if "multi_exon" in resolve_header else None
     pass2_group_col = resolve_header.index("pass2_group") if "pass2_group" in resolve_header else None
-
-    # Load disablement flags from pseudogene_results.csv. merge now writes it to
-    # the merge folder (the exonfinder/resolve/excise paths remain as fallbacks
-    # for output produced by older runs).
-    cluster_disablement_flags = {}
-    pseudogene_csv_candidates = [
-        path.join(orthoset_root, "merge", "pseudogene_results.csv"),
-        path.join(orthoset_root, "outlier", "exonfinder", "pseudogene_results.csv"),
-        path.join(orthoset_root, "outlier", "resolve", "pseudogene_results.csv"),
-        path.join(orthoset_root, "outlier", "excise", "pseudogene_results.csv"),
-    ]
-    for pseudo_csv_path in pseudogene_csv_candidates:
-        if path.exists(pseudo_csv_path):
-            with open(pseudo_csv_path) as pseudo_fp:
-                pseudo_reader = csv_reader(pseudo_fp)
-                pseudo_header = next(pseudo_reader)
-                try:
-                    flags_col = pseudo_header.index("disablement_flags")
-                    id_col = pseudo_header.index("cluster_id")
-                except ValueError:
-                    break
-                for pseudo_row in pseudo_reader:
-                    if len(pseudo_row) > max(flags_col, id_col):
-                        flags = pseudo_row[flags_col].strip()
-                        if flags and flags.lower() != "none":
-                            cluster_disablement_flags[pseudo_row[id_col].strip()] = flags
-            break
 
     consensus_merge = ConsensusMerge(
         aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
@@ -833,7 +803,7 @@ def do_folder(input_folder, args):
             as_fields = line.split(",")
             # Truncated tandem copies (pseudogene_detect, pseudogenic column)
             # must not count toward their cluster's asymmetric determination.
-            if len(as_fields) > 7 and as_fields[7].strip().lower() == "truncated":
+            if len(as_fields) > 6 and as_fields[6].strip().lower() == "truncated":
                 continue
             try:
                 cov = float(as_fields[3])
@@ -843,7 +813,7 @@ def do_folder(input_folder, args):
                 continue
             gene = as_fields[0].split(".")[0]
             base = as_fields[1].split("_", 1)[0]
-            exon_count = len([n for n in as_fields[6].split("; ") if n.strip()])
+            exon_count = len([n for n in as_fields[5].split("; ") if n.strip()])
             key = (gene, base)
             group_exon_counts[key].add(exon_count)
             group_sizes[key] += 1
@@ -859,7 +829,7 @@ def do_folder(input_folder, args):
         with open(csv_log_output, "w", newline="\r\n") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,disablement_flags,isoform_type,Asymmetric,module_aa_positions,multi_exon,pass2_group\n"
+                "ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,isoform_type,Asymmetric,module_aa_positions,multi_exon,pass2_group\n"
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
@@ -870,14 +840,14 @@ def do_folder(input_folder, args):
                 if cov < args.cluster_min_coverage:
                     continue
 
-                nodes = [n.strip() for n in as_fields[6].split("; ") if n.strip()]
+                nodes = [n.strip() for n in as_fields[5].split("; ") if n.strip()]
                 gene = as_fields[0].split(".")[0]
                 cluster_index = as_fields[1]
                 module_field = "; ".join(module_by_row.get((gene, cluster_index), []))
                 cluster_name = f"{gene}_clus_{cluster_index}"
 
-                isoform_type = as_fields[8].strip() if len(as_fields) > 8 else ""
-                pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
+                isoform_type = as_fields[7].strip() if len(as_fields) > 7 else ""
+                pseudo_tag = as_fields[6].strip() if len(as_fields) > 6 else ""
                 # Resolve both by header-derived index (set above): blank when
                 # the input type doesn't carry that column.
                 pass2_group = (as_fields[pass2_group_col].strip()
@@ -886,8 +856,7 @@ def do_folder(input_folder, args):
                 multi_exon = (as_fields[multi_exon_col].strip()
                               if multi_exon_col is not None and len(as_fields) > multi_exon_col
                               else "")
-                base_line = ",".join(as_fields[:7])
-                disable_flags = cluster_disablement_flags.get(cluster_name, "")
+                base_line = ",".join(as_fields[:6])
                 asymmetric = (
                     "True"
                     if (gene, cluster_index.split("_", 1)[0]) in asymmetric_groups
@@ -904,14 +873,17 @@ def do_folder(input_folder, args):
                         this_parent = this_parent or gff_parent
                         lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                         highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
-                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group}\n")
+                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group}\n")
                     continue
 
                 lowest_start = highest_end = None
                 this_parent = None
-                feature_type = "pseudogene" if pseudo_tag == "Pseudogenic" else "gene"
+                feature_type = "pseudogene" if pseudo_tag else "gene"
 
-                note_attr = f"Note={disable_flags};" if disable_flags else ""
+                # Push the pseudogenic tag as the GFF Note; escape GFF-reserved
+                # chars so a flag string like "stops:3" stays one attribute value.
+                _note = pseudo_tag.replace(";", "%3B").replace(",", "%2C").replace("=", "%3D")
+                note_attr = f"Note={_note};" if pseudo_tag else ""
 
                 for node in nodes:
                     gff_parent, gff_start, gff_end, gff_frame = gff_data[node]
@@ -923,7 +895,7 @@ def do_folder(input_folder, args):
                     lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                     highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
 
-                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group}\n")
+                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group}\n")
 
     # Emit unclustered nodes as pseudogenic_exon fragments
     if gff_data and resolve_clusters:

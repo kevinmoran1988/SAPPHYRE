@@ -125,7 +125,7 @@ def _load_resolve_clusters(resolve_csv_path):
             gene_file = row[0].split(".")[0]
             cluster_index = row[1]
             coverage = float(row[3])
-            node_set = {n.strip() for n in row[6].split("; ") if n.strip()}
+            node_set = {n.strip() for n in row[5].split("; ") if n.strip()}
             isoform_type = (
                 row[iso_col].strip()
                 if iso_col is not None and len(row) > iso_col else ""
