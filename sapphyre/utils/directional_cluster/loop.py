@@ -68,7 +68,7 @@ def cluster_ids(
     _REWIND_MAX_DEPTH = 1
     # Frontier-spike eviction is skipped on tiny clusters, where a
     # disjoint frontier is more likely real structure than a stray.
-    _MIN_SPIKE_EVICT_MEMBERS = 4
+    _MIN_SPIKE_EVICT_MEMBERS = 3
     # A spike jumps a large MSA distance past its predecessor; a normal
     # exon boundary abuts it. Fraction of max_gap the jump must exceed.
     _SPIKE_GAP_FRACTION = 0.25
@@ -298,6 +298,17 @@ def cluster_ids(
                     and len(current_rec.seq_data_coords - rec.seq_data_coords)
                     <= _CONTAINMENT_EDGE_TOL):
                 return False
+            # Direction guard on the newly-enabled small (3-member) evictions:
+            # a candidate overlapping the cluster BEYOND the frontier is reaching
+            # back across an earlier member -- a distinct backward-aligned exon,
+            # not a truncated tail -- so it must not evict a real member.
+            # Established clusters (>=4 members, e.g. MXE cassettes) are exempt:
+            # co-slot modules legitimately overlap at the same slot there.
+            if len(members_meta) < 4:
+                back_reach = rec.seq_data_coords & (
+                    (cluster_coords or set()) - current_rec.seq_data_coords)
+                if len(back_reach) > _CONTAINMENT_EDGE_TOL:
+                    return False
             fragment = _undo_last_accept()
             if fragment is current_rec:
                 accept(rec, role="extending",
@@ -492,9 +503,13 @@ def cluster_ids(
                     strand_ids[idx + 1] if idx + 1 < len(strand_ids) else None
                 )
                 # Out-of-order spike: rec is disjoint-ahead but its successor
-                # continues the frontier. Hold only if rec sits downstream of
-                # the successor (not a co-located alt) and jumped a real span
-                # past the frontier (not a contiguous continuation).
+                # continues the frontier. Hold rec only if the successor is a
+                # genuine forward continuation of THIS cluster: rec sits
+                # downstream of the successor (not a co-located alt), the
+                # successor does not reach back to the cluster origin (a
+                # re-covering second copy, not a continuation) and actually
+                # extends the walk past the frontier (not a terminal same-slot
+                # retread), and rec jumped a real span past the frontier.
                 if (len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
                         and not (rec.seq_data_coords & cluster_coords)
                         and spike_next is not None
@@ -503,6 +518,11 @@ def cluster_ids(
                              & spike_next.seq_data_coords)
                         and spike_next.min_data_col < rec.min_data_col
                         and spike_next.max_data_col < rec.max_data_col
+                        and spike_next.min_data_col
+                        > min(cluster_coords) + _CONTAINMENT_EDGE_TOL
+                        and _lookahead_extends_walk(
+                            spike_next, idx + 1, strand_ids, current_rec,
+                            max_id_distance)
                         and rec.min_data_col - current_rec.max_data_col
                         > max_gap * _SPIKE_MIN_FRONTIER_GAP_FRACTION):
                     held_seeds.append(rec)
