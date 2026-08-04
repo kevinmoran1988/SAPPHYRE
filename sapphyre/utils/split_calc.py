@@ -38,11 +38,52 @@ def build_ref_columns(ref_seqs: List[str]) -> Dict[int, Counter]:
     Only the residue-spanning window of each ref (between the first
     and last non-gap position) contributes.
     """
-    columns: Dict[int, Counter] = defaultdict(Counter)
+    if not ref_seqs:
+        return defaultdict(Counter)
+    length = len(ref_seqs[0])
+    for seq in ref_seqs:
+        if len(seq) != length:
+            # Ragged lengths: fall back to the exact row-wise build.
+            columns: Dict[int, Counter] = defaultdict(Counter)
+            for seq2 in ref_seqs:
+                start, end = find_index_pair(seq2, "-")
+                for i, bp in enumerate(seq2[start:end], start):
+                    columns[i][bp] += 1
+            return columns
+
+    # Column-wise fast path for the usual equal-length MSA.  For any ref,
+    # find_index_pair(seq, "-") gives its [start, end) residue window; every
+    # position outside that window is a "-" by definition.  So a full-column
+    # Counter already holds the correct non-gap counts, and its gap count only
+    # over-counts by the number of refs whose window excludes that column
+    # (leading/trailing gaps).  A difference array yields that per-column
+    # "outside" count; subtracting it restores the windowed gap count.  Columns
+    # spanned by no ref end up empty and are dropped, exactly as before.
+    diff = [0] * (length + 1)
     for seq in ref_seqs:
         start, end = find_index_pair(seq, "-")
-        for i, bp in enumerate(seq[start:end], start):
-            columns[i][bp] += 1
+        if start > 0:
+            diff[0] += 1
+            diff[start] -= 1
+        if end < length:
+            diff[end] += 1
+            diff[length] -= 1
+
+    columns: Dict[int, Counter] = defaultdict(Counter)
+    running = 0
+    col_idx = 0
+    for col_chars in zip(*ref_seqs):
+        running += diff[col_idx]
+        counts = Counter(col_chars)
+        if running:
+            dash = counts.get("-", 0) - running
+            if dash > 0:
+                counts["-"] = dash
+            elif "-" in counts:
+                del counts["-"]
+        if counts:
+            columns[col_idx] = counts
+        col_idx += 1
     return columns
 
 
@@ -103,15 +144,44 @@ def cluster_row_metrics(member_seqs, ref_coords, median_ref_len):
     if total == 0:
         return coverage, 0, 0.0
     ambig = 0
-    for col in data_cols:
-        residues = set()
-        support = 0
-        for s in member_seqs:
-            if col < len(s) and s[col] != "-":
-                residues.add(s[col])
-                support += 1
-        if support >= 2 and len(residues) > 1:
-            ambig += 1
+    lens = [len(s) for s in member_seqs]
+    if min(lens) == max(lens):
+        # Uniform-length MSA rows (the common case): the col < len(s) guard is
+        # always satisfied, so drop it.  Track the first non-gap residue plus a
+        # "saw a different one" flag instead of building a set per column --
+        # that flag is True iff there are >= 2 distinct residues.
+        for col in data_cols:
+            first = None
+            support = 0
+            distinct = False
+            for s in member_seqs:
+                ch = s[col]
+                if ch != "-":
+                    support += 1
+                    if first is None:
+                        first = ch
+                    elif ch != first:
+                        distinct = True
+            if distinct and support >= 2:
+                ambig += 1
+    else:
+        # Ragged rows keep the per-cell length guard.
+        seqs_lens = list(zip(member_seqs, lens))
+        for col in data_cols:
+            first = None
+            support = 0
+            distinct = False
+            for s, ln in seqs_lens:
+                if col < ln:
+                    ch = s[col]
+                    if ch != "-":
+                        support += 1
+                        if first is None:
+                            first = ch
+                        elif ch != first:
+                            distinct = True
+            if distinct and support >= 2:
+                ambig += 1
     return coverage, ambig, ambig / total
 
 
