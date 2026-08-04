@@ -34,7 +34,7 @@ from sapphyre_tools import exon_dp, apply_gff_culls
 from ...utils.common import is_genome_by_flag, run_root
 from ...utils.core import get_temp_dir, logv, log_step, reset_lap
 from ...utils.parsers import parse_fasta
-from .. import mxm_label, pseudogene_detect
+# mxm_label + pseudogene_detect are now invoked from consensus_merge, not here.
 from .core import (
     GeneJob,
     GeneState,
@@ -1477,30 +1477,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     t_gff_end = perf_counter()
     print(f"  GFF update: {t_gff_end - t_gff_start:.2f}s")
 
-    t_label_start = perf_counter()
-    if out_gff_path and path.exists(out_gff_path) and path.exists(csv_out):
-        # Pseudogene detection: currently only tags truncated tandem copies as
-        # isoform_type="truncated". Stop-codon/intron scoring, the pseudogenic
-        # column, and pseudogene_results.csv are all disabled inside
-        # pseudogene_detect, so the pseudogenic/disablement columns stay empty.
-        # output_path is passed for signature/re-enable but is currently unused.
-        pseudogene_detect.run(
-            gff_path=out_gff_path,
-            csv_path=csv_out,
-            aa_dir=out_aa_path,
-            output_path=path.join(output_folder, "pseudogene_results.csv"),
-            verbose=args.verbose,
-        )
-        # Architecture labelling (multi-exon MXA flag). Runs after pseudogene
-        # detection so any truncated-relabelled rows are already in place.
-        mxm_label.run(
-            gff_path=out_gff_path,
-            csv_path=csv_out,
-            aa_dir=out_aa_path,
-            verbose=args.verbose,
-        )
-    t_label_end = perf_counter()
-    print(f"  Architecture labelling: {t_label_end - t_label_start:.2f}s")
+    # Pseudogene tagging + multi-exon labelling were moved to consensus_merge
+    # (do_folder): it runs the same two modules on the cluster CSV it consumes,
+    # after cluster_consensus. cluster_consensus no longer needs the truncated
+    # tag (finalize drops truncated copies downstream), so nothing between here
+    # and merge depends on these annotations.
 
     if path.exists(tmpdir):
         rmtree(tmpdir, ignore_errors=True)

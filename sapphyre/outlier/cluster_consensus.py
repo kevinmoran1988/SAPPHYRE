@@ -16,12 +16,12 @@ from ..utils.core import log_step, logv
 from ..utils.common import _write_filtered_gff, log_worker_errors, run_root
 
 
-# cluster_consensus-only kicks, independent of the paralog filters below:
-#   * drop pseudogene_detect's truncated tandem copies (isoform_type)
+# cluster_consensus-only kick, independent of the paralog filters below:
 #   * drop isoform rows whose coverage is far below the best sibling in their
 #     base cluster. _ISOFORM_MIN_COVERAGE_RATIO is the "significantly worse"
 #     knob: an isoform is kicked when cov < ratio * best-sibling cov.
-_TRUNCATED_LABEL = "truncated"
+# (Truncated tandem copies are no longer kicked here -- pseudogene_detect's
+# truncated tag is dropped downstream in finalize._drop_truncated_isoforms.)
 # Kick an isoform whose coverage is < 80% of its best sibling's.
 _ISOFORM_MIN_COVERAGE_RATIO = 0.8
 
@@ -344,17 +344,6 @@ def do_gene(
                         cluster_consensi.pop(loser[0])
                         kicked = True
                         break
-
-    # Truncated kick (independent of the paralog filters above): drop
-    # pseudogene_detect's truncated tandem copies from the surviving set.
-    for i in list(cluster_consensi):
-        if final_clusters[i].isoform_type.strip().lower() == _TRUNCATED_LABEL:
-            logv(
-                f"{gene}: kick truncated isoform {final_clusters[i].cluster_index} "
-                f"(cov={final_clusters[i].coverage:.2f})",
-                level=2,
-            )
-            cluster_consensi.pop(i)
 
     # Significantly-worse isoform kick: within each base cluster, drop any
     # surviving isoform row (has an "_N" suffix) whose coverage is below

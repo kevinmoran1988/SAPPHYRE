@@ -8,7 +8,7 @@ from itertools import combinations
 from multiprocessing import Manager
 from multiprocessing.pool import Pool
 from os import makedirs, path, listdir
-from shutil import rmtree
+from shutil import copyfile, rmtree
 
 from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
@@ -696,6 +696,34 @@ def do_folder(input_folder, args):
         resolve_csv_path = path.join(orthoset_root, "outlier", "resolve", "resolve_clusters.csv")
     if not path.exists(resolve_csv_path):
         resolve_csv_path = path.join(orthoset_root, "outlier", "excise", "resolve_clusters.csv")
+
+    # Pseudogene tagging + multi-exon labelling (moved out of the exonfinder
+    # stage): copy the chosen cluster CSV into the merge folder and annotate the
+    # copy (multi_exon, pseudogenic/truncated), reading the exonfinder gff + aa
+    # as read-only inputs -- merge never writes into the exonfinder folder. Runs
+    # only for genome/exonfinder output (the exonfinder gff exists). The modules
+    # read by column name, so this works whether the source is
+    # exonfinder_clusters.csv or the row-filtered cluster_clusters.csv.
+    # pseudogene_results.csv and the mxm debug log also land in the merge folder.
+    _exon_dir = path.join(orthoset_root, "outlier", "exonfinder")
+    _exon_gff = path.join(_exon_dir, f"{args.orthoset}_exonfinder_coords.gff")
+    if path.exists(resolve_csv_path) and path.exists(_exon_gff):
+        from .outlier import mxm_label, pseudogene_detect
+        _exon_aa = path.join(_exon_dir, "aa")
+        _merge_csv = path.join(orthoset_root, "merge", path.basename(resolve_csv_path))
+        copyfile(resolve_csv_path, _merge_csv)
+        resolve_csv_path = _merge_csv
+        pseudogene_detect.run(
+            gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
+            output_path=path.join(orthoset_root, "merge", "pseudogene_results.csv"),
+            verbose=getattr(args, "verbose", 1),
+        )
+        mxm_label.run(
+            gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
+            log_path=path.join(orthoset_root, "merge", "mxm_label_debug.log"),
+            verbose=getattr(args, "verbose", 1),
+        )
+
     resolve_header = []
     if path.exists(resolve_csv_path):
         with open(resolve_csv_path) as csv_fp:
@@ -708,12 +736,18 @@ def do_folder(input_folder, args):
                 resolve_clusters[row[0]].append(
                     (row[1], float(row[3]), node_set, pseudo_tag, raw_line)
                 )
+    # multi_exon (exonfinder input, trails at [9]) and pass2_group (directional/
+    # resolve input, at [9]) sit at input-specific indices -- resolve by header
+    # name, never by fixed position, or one gets read as the other.
     multi_exon_col = resolve_header.index("multi_exon") if "multi_exon" in resolve_header else None
     pass2_group_col = resolve_header.index("pass2_group") if "pass2_group" in resolve_header else None
 
-    # Load disablement flags from pseudogene_results.csv (produced by exonfinder in any genome run).
+    # Load disablement flags from pseudogene_results.csv. merge now writes it to
+    # the merge folder (the exonfinder/resolve/excise paths remain as fallbacks
+    # for output produced by older runs).
     cluster_disablement_flags = {}
     pseudogene_csv_candidates = [
+        path.join(orthoset_root, "merge", "pseudogene_results.csv"),
         path.join(orthoset_root, "outlier", "exonfinder", "pseudogene_results.csv"),
         path.join(orthoset_root, "outlier", "resolve", "pseudogene_results.csv"),
         path.join(orthoset_root, "outlier", "excise", "pseudogene_results.csv"),
@@ -819,6 +853,9 @@ def do_folder(input_folder, args):
             if group_sizes[key] > 1 and len(counts) > 1
         }
 
+        # newline="\r\n" forces CRLF on every '\n' written below, matching the
+        # csv.DictWriter output of the exonfinder CSV (RFC-4180). Without it this
+        # file lands LF-only on Linux and CSV editors don't engage grid mode.
         with open(csv_log_output, "w", newline="\r\n") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
@@ -841,6 +878,8 @@ def do_folder(input_folder, args):
 
                 isoform_type = as_fields[8].strip() if len(as_fields) > 8 else ""
                 pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
+                # Resolve both by header-derived index (set above): blank when
+                # the input type doesn't carry that column.
                 pass2_group = (as_fields[pass2_group_col].strip()
                                if pass2_group_col is not None and len(as_fields) > pass2_group_col
                                else "")
