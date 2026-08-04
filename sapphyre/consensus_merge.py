@@ -696,10 +696,11 @@ def do_folder(input_folder, args):
         resolve_csv_path = path.join(orthoset_root, "outlier", "resolve", "resolve_clusters.csv")
     if not path.exists(resolve_csv_path):
         resolve_csv_path = path.join(orthoset_root, "outlier", "excise", "resolve_clusters.csv")
+    resolve_header = []
     if path.exists(resolve_csv_path):
         with open(resolve_csv_path) as csv_fp:
             reader = csv_reader(csv_fp)
-            next(reader)
+            resolve_header = next(reader)
             for row in reader:
                 node_set = [n.strip() for n in row[6].split("; ") if n.strip()]
                 pseudo_tag = row[7].strip() if len(row) > 7 else ""
@@ -707,6 +708,8 @@ def do_folder(input_folder, args):
                 resolve_clusters[row[0]].append(
                     (row[1], float(row[3]), node_set, pseudo_tag, raw_line)
                 )
+    multi_exon_col = resolve_header.index("multi_exon") if "multi_exon" in resolve_header else None
+    pass2_group_col = resolve_header.index("pass2_group") if "pass2_group" in resolve_header else None
 
     # Load disablement flags from pseudogene_results.csv (produced by exonfinder in any genome run).
     cluster_disablement_flags = {}
@@ -816,7 +819,7 @@ def do_folder(input_folder, args):
             if group_sizes[key] > 1 and len(counts) > 1
         }
 
-        with open(csv_log_output, "w") as csv_fp:
+        with open(csv_log_output, "w", newline="\r\n") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
                 "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,disablement_flags,isoform_type,Asymmetric,module_aa_positions,multi_exon,pass2_group\n"
@@ -838,12 +841,12 @@ def do_folder(input_folder, args):
 
                 isoform_type = as_fields[8].strip() if len(as_fields) > 8 else ""
                 pseudo_tag = as_fields[7].strip() if len(as_fields) > 7 else ""
-                # pass2_group (directional, at [9] after isoform_type): blank
-                # unless the isoform was folded in during Pass 2.
-                pass2_group = as_fields[9].strip() if len(as_fields) > 9 else ""
-                # multi_exon flag appended by mxm_label (exonfinder CSV only) now
-                # trails pass2_group at [10]; absent on resolve/excise inputs.
-                multi_exon = as_fields[10].strip() if len(as_fields) > 10 else ""
+                pass2_group = (as_fields[pass2_group_col].strip()
+                               if pass2_group_col is not None and len(as_fields) > pass2_group_col
+                               else "")
+                multi_exon = (as_fields[multi_exon_col].strip()
+                              if multi_exon_col is not None and len(as_fields) > multi_exon_col
+                              else "")
                 base_line = ",".join(as_fields[:7])
                 disable_flags = cluster_disablement_flags.get(cluster_name, "")
                 asymmetric = (
@@ -881,7 +884,7 @@ def do_folder(input_folder, args):
                     lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                     highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
 
-                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{module_field},{multi_exon}\n")
+                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{disable_flags},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group}\n")
 
     # Emit unclustered nodes as pseudogenic_exon fragments
     if gff_data and resolve_clusters:
