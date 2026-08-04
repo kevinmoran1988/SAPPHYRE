@@ -18,6 +18,7 @@ from needletail import NeedletailError
 from tqdm import tqdm
 
 from .core import get_temp_dir, log_step, logv, reset_lap
+from .packed_coords import pack_original_coords, pack_n_coords
 from .common import (
     log_worker_errors,
     NT_COMPRESSION_DEFAULT,
@@ -574,14 +575,15 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     else:
         log_step(f"Inserted {final} sequences. Found {dupes} duplicates.", lap=True)
 
-    # Store the original positions
+    # Coordinate metadata (genome runs only; reads have no original_coords).
+    # original_coords / n_coords use the packed columnar format
+    # (utils/packed_coords) so consumers skip the ~1s JSON dict rebuild on load;
+    # input_tags stays JSON (tiny). Legacy JSON blobs still decode via the
+    # magic-prefix sniff in decode_coords.
     if original_coords:
-        nt_db.put_bytes(
-            "getall:original_inputs", json.encode([str(i) for i in job.components])
-        )
-        nt_db.put_bytes("getall:original_coords", json.encode(original_coords))
+        nt_db.put_bytes("getall:original_coords", pack_original_coords(original_coords))
         nt_db.put_bytes("getall:input_tags", json.encode(input_tags))
-        nt_db.put_bytes("getall:n_coords", json.encode(n_coords))
+        nt_db.put_bytes("getall:n_coords", pack_n_coords(n_coords))
 
     # Store the count of dupes in the database
     nt_db.put_bytes("getall:dupes", json.encode(duplicates))

@@ -24,6 +24,7 @@ from ..utils.common import (
     PARENT_SEQ_FORMAT_CHUNKED,
 )
 from ..utils.checkpoint import clear_seal, seal_flat
+from ..utils.packed_coords import decode_coords
 from wrap_rocks import RocksDB
 from sapphyre_tools import bio_revcomp, get_overlap
 from ..utils.directional_cluster import determine_direction, node_to_ids
@@ -2837,25 +2838,26 @@ def main(args: Namespace):
     input_tags = {}
     n_data = {}
     gff_score_by_key = {}
-    raw_data = rocky.get_rock("rocks_nt_db").get_bytes("getall:original_coords")
-    raw_n_data = rocky.get_rock("rocks_nt_db").get_bytes("getall:n_coords")
-    raw_tags = rocky.get_rock("rocks_nt_db").get_bytes("getall:input_tags")
+    _nt_db = rocky.get_rock("rocks_nt_db")
+    raw_data = _nt_db.get_bytes("getall:original_coords")
+    raw_n_data = _nt_db.get_bytes("getall:n_coords")
+    raw_tags = _nt_db.get_bytes("getall:input_tags")
 
     if raw_data:
-        original_coords = decode_db(
+        original_coords = decode_coords(
             raw_data, dict[str, tuple[str, int, int, int, int]],
-            "getall:original_coords", "Prepare",
-        ) or {}
+            "getall:original_coords",
+        )
     if raw_tags:
         input_tags = decode_db(
             raw_tags, dict[str, tuple[bool, bool, bool]],
             "getall:input_tags", "Prepare",
         ) or {}
     if raw_n_data:
-        n_data = decode_db(
+        n_data = decode_coords(
             raw_n_data, dict[str, tuple[int, int]],
-            "getall:n_coords", "Prepare",
-        ) or {}
+            "getall:n_coords",
+        )
 
     aa_output = defaultdict(list)
     nt_output = defaultdict(list)
