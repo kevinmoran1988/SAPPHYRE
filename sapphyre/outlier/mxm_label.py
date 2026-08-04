@@ -40,8 +40,9 @@ from ..utils.core import logv
 from .pseudogene_detect import parse_gff_nodes
 
 
-# Architecture tags whose modules are cardinality-assessed.
-_MXA_TYPES = ("IMX", "NMX", "CMX")
+# Architecture tags whose modules are cardinality-assessed. These are the
+# literal isoform_type labels the pipeline emits; NMX/CMX were never produced.
+_MXA_TYPES = ("IMX", "N-terminal", "C-terminal")
 _BASE_TYPE = "BASE"
 # Cluster-CSV column carrying the multi-exon flag ("Multi" or blank).
 _MULTI_EXON_COLUMN = "multi_exon"
