@@ -77,6 +77,9 @@ class ClusterInfo(NamedTuple):
     total_nodes: int
     isoform_type: str
     node_names: List[str]
+    # Pass-2 fold group: blank for a cluster's own (native) rows, else a
+    # per-cluster copy index. Isolates truncation to within one copy.
+    pass2_group: str = ""
 
 
 class PseudoResult(NamedTuple):
@@ -98,6 +101,7 @@ class PseudoResult(NamedTuple):
     total_exons: int
     pseudo_score: float
     nodes_in_cluster: str
+    pass2_group: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -175,6 +179,7 @@ def parse_clusters(csv_path: str) -> Dict[str, ClusterInfo]:
                 total_nodes=int(row["total_nodes_in_cluster"]),
                 isoform_type=(row.get("isoform_type") or "").strip(),
                 node_names=[n.strip() for n in row["nodes_in_cluster"].split("; ") if n.strip()],
+                pass2_group=(row.get("pass2_group") or "").strip(),
             )
     return clusters
 
@@ -334,6 +339,7 @@ def analyze_cluster(
         total_exons=len(nodes),
         pseudo_score=round(pseudo_score, 4),
         nodes_in_cluster="; ".join(cluster_info.node_names),
+        pass2_group=cluster_info.pass2_group,
     )
 
 
@@ -355,6 +361,7 @@ def _empty_result(cluster_id, cluster_info):
         total_exons=0,
         pseudo_score=0.0,
         nodes_in_cluster="; ".join(cluster_info.node_names),
+        pass2_group=cluster_info.pass2_group,
     )
 
 
@@ -440,16 +447,18 @@ def _longest_deficit_run(base: PseudoResult, alt: PseudoResult,
 def detect_truncated_copies(results: List[PseudoResult]) -> Set[str]:
     """Return cluster_ids truncated relative to their isoform group.
 
-    Within a group (shared cluster_idx base), an internal-cassette isoform is
-    truncated when it lacks a contiguous block of >= _TRUNC_MIN_RUN ref columns
-    the best-covering member has. The yardstick may be any member; only
-    _TRUNC_CHECK_TYPES rows are candidates. Never compared across the gene
-    family, and no alt-count gate: a lone alternative can be truncated.
+    Within a group (shared cluster_idx base AND pass2 copy group), an
+    internal-cassette isoform is truncated when it lacks a contiguous block of
+    >= _TRUNC_MIN_RUN ref columns the best-covering member has. The yardstick
+    may be any member; only _TRUNC_CHECK_TYPES rows are candidates. Never
+    compared across the gene family or across copy groups (a Pass-2 fold from a
+    different copy is not a truncation reference), and no alt-count gate: a lone
+    alternative can be truncated.
     """
-    groups: Dict[Tuple[str, str], List[PseudoResult]] = {}
+    groups: Dict[Tuple[str, str, str], List[PseudoResult]] = {}
     for r in results:
         base_idx = str(r.cluster_idx).split("_")[0]
-        groups.setdefault((r.family, base_idx), []).append(r)
+        groups.setdefault((r.family, base_idx, r.pass2_group), []).append(r)
 
     truncated: Set[str] = set()
     for grp in groups.values():
