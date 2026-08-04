@@ -25,6 +25,7 @@ IUPAC_COMBINATIONS = {
 }
 NT_FILTER_ORDER = ('A','C','G','T','R','Y','K','M','S','W','B','D','H','V','N')
 NT_ALLOWED = frozenset((*NT_FILTER_ORDER, "-"))
+NT_ORDER_INDEX = {nt: i for i, nt in enumerate(NT_FILTER_ORDER)}
 
 
 def get_IUPAC(combination_set):
@@ -46,20 +47,20 @@ def build_weighted_columns(nodes, start=0, end=None):
     counts_by_col = [{} for _ in range(span)]
     totals = [0] * span
 
+    cbc = counts_by_col
+    tot = totals
     for node in nodes:
         node_start = max(start, node.start)
         node_end = min(end, node.end)
         if node_start >= node_end:
             continue
 
-        sequence = node.sequence
         count = node.count
         offset = node_start - start
-        for i in range(node_start, node_end):
-            nt = sequence[i]
-            column_counts = counts_by_col[offset]
+        for nt in node.sequence[node_start:node_end]:
+            column_counts = cbc[offset]
             column_counts[nt] = column_counts.get(nt, 0) + count
-            totals[offset] += count
+            tot[offset] += count
             offset += 1
 
     return counts_by_col, totals
@@ -173,30 +174,37 @@ def do_consensus(nodes, threshold):
 
     length = len(nodes[0].sequence)
     consensus = []
+    ap = consensus.append
     counts_by_col, totals = build_weighted_columns(nodes, 0, length)
 
     for counts, total in zip(counts_by_col, totals):
         if total == 0:
-            consensus.append("-")
+            ap("-")
             continue
 
         if counts.get("-", 0) / total > 0.5:
-            consensus.append("-")
+            ap("-")
             continue
 
-        filtered = {nt: c for nt, c in counts.items() if nt != "-"}
-        if not filtered:
-            consensus.append("-")
-            continue
+        max_nt = None
+        max_count = 0
+        nfilt = 0
+        for nt, c in counts.items():
+            if nt == "-":
+                continue
+            if nfilt == 0 or c > max_count:
+                max_nt = nt
+                max_count = c
+            nfilt += 1
 
-        max_nt, max_count = max(filtered.items(), key=lambda item: item[1])
-
-        if max_count / total > threshold:
-            consensus.append(max_nt)
-        elif len(filtered) == 1:
-            consensus.append(next(iter(filtered)))
+        if nfilt == 0:
+            ap("-")
+        elif max_count / total > threshold:
+            ap(max_nt)
+        elif nfilt == 1:
+            ap(max_nt)
         else:
-            consensus.append("X")
+            ap("X")
 
     return "".join(consensus)
 
@@ -542,29 +550,33 @@ class ConsensusMerge:
                         out_seq.append("-")
                         continue
 
-                    unexpected = next((nt for nt in column_counts if nt not in NT_ALLOWED), None)
-                    if unexpected is not None:
-                        seq_headers = [n.header for n in group]
-                        raise ValueError(
-                            f"Unexpected nucleotide '{unexpected}' in NT consensus merge.\n"
-                            f"  Gene: {raw_gene} ({nt_gene})\n"
-                            f"  Sequences in group:\n"
-                            + "\n".join(f"    {h}" for h in seq_headers)
-                        )
-
                     filtered_keys = []
                     filtered_total = 0
                     most_common_nt = None
                     most_common_count = 0
+                    most_common_rank = 0
 
-                    for nt in NT_FILTER_ORDER:
-                        count = column_counts.get(nt, 0)
+                    for nt, count in column_counts.items():
+                        if nt == "-":
+                            continue
+                        if nt not in NT_ALLOWED:
+                            seq_headers = [n.header for n in group]
+                            raise ValueError(
+                                f"Unexpected nucleotide '{nt}' in NT consensus merge.\n"
+                                f"  Gene: {raw_gene} ({nt_gene})\n"
+                                f"  Sequences in group:\n"
+                                + "\n".join(f"    {h}" for h in seq_headers)
+                            )
                         if count and count / total >= 0.1:
                             filtered_keys.append(nt)
                             filtered_total += count
-                            if count > most_common_count:
+                            rank = NT_ORDER_INDEX[nt]
+                            if count > most_common_count or (
+                                count == most_common_count and rank < most_common_rank
+                            ):
                                 most_common_nt = nt
                                 most_common_count = count
+                                most_common_rank = rank
 
                     if not filtered_keys:
                         out_seq.append("-")
