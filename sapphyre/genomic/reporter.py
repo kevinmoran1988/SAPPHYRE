@@ -458,6 +458,7 @@ _GROUP_SUFFIX_RE = re.compile(r"(_group\d+)+$")
 _GFF_NAME_RE = re.compile(r"Name=([^; ]+)")
 _GFF_PARENT_RE = re.compile(r"Parent=([^;]+)")
 _GFF_NOTE_RE = re.compile(r"Note=([^;]+)")
+_NUMERIC_SUFFIX_RE = re.compile(r"_\d+$")
 
 
 @lru_cache(maxsize=None)
@@ -1857,7 +1858,7 @@ def normalize_node_key(node: str) -> str:
     """
     if "&&" in node:
         return node
-    return re.sub(r"_\d+$", "", node)
+    return _NUMERIC_SUFFIX_RE.sub("", node)
 
 
 def dedupe_preserve_order(items: list) -> list:
@@ -1975,10 +1976,13 @@ def make_nodes_globally_unique(hits: list[Hit], taxa_id: str) -> None:
         base = normalize_node_key(id_str)
         if id_str not in used:
             used.add(id_str)
-            match = re.match(rf"^{re.escape(base)}_(\d+)$", id_str)
-            next_index[base] = max(
-                next_index[base], (int(match.group(1)) + 1) if match else 1
-            )
+            # `id_str` is either `base` unchanged (no trailing numeric suffix,
+            # or a merged `&&` name) or exactly `base + "_" + <digits>`. In the
+            # latter case those digits are `id_str[len(base) + 1:]`, the exact
+            # substring the old `re.match(rf"^{re.escape(base)}_(\d+)$", ...)`
+            # captured -- reproduced without compiling a fresh pattern per call.
+            seed = int(id_str[len(base) + 1:]) + 1 if base != id_str else 1
+            next_index[base] = max(next_index[base], seed)
             return id_str
         idx = max(next_index[base], 1)
         while f"{base}_{idx}" in used:
