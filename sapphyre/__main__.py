@@ -2541,9 +2541,10 @@ def main():
     )
     parser.add_argument(
         "--alt-splice",
-        action="store_true",
-        default=False,
-        help="Use alt_splice_cluster.py instead of directional_cluster.py for clustering helpers.",
+        dest="alt_splice",
+        action="store_false",
+        default=True,
+        help="Pass-2 alt-splice clustering runs by default; pass --alt-splice to disable it (Pass-1 only).",
     )
     parser.add_argument(
         "-ol",

@@ -34,7 +34,7 @@ from sapphyre_tools import exon_dp, apply_gff_culls
 from ...utils.common import is_genome_by_flag, run_root
 from ...utils.core import get_temp_dir, logv, log_step, reset_lap
 from ...utils.parsers import parse_fasta
-from .. import mxm_label, pseudogene_detect
+# mxm_label + pseudogene_detect are now invoked from consensus_merge, not here.
 from .core import (
     GeneJob,
     GeneState,
@@ -159,7 +159,7 @@ def propagate_iso_gaps(
             if not stripped_line:
                 continue
             fields = stripped_line.split(",")
-            if len(fields) < 7:
+            if len(fields) < 6:
                 continue
             gene_file_csv = fields[0].removesuffix(".gz")
             c_key_csv = fields[1]
@@ -176,7 +176,7 @@ def propagate_iso_gaps(
             if not base_gaps:
                 continue
 
-            iso_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+            iso_tokens = [t.strip() for t in fields[5].split("; ") if t.strip()]
             if not iso_tokens:
                 continue
 
@@ -396,13 +396,12 @@ def write_clusters_csv(
 
     def _emit_row(out_fields: List[str], fp_) -> None:
         nd, rc, mrl = _get_metrics_ctx(out_fields[0])
-        row_tokens = [t.strip() for t in out_fields[6].split("; ") if t.strip()]
-        cov, ambig, ambig_frac = _recompute_cluster_metrics(
+        row_tokens = [t.strip() for t in out_fields[5].split("; ") if t.strip()]
+        cov, _ambig, ambig_frac = _recompute_cluster_metrics(
             row_tokens, nd, rc, mrl,
         )
         out_fields[3] = f"{cov}"
-        out_fields[4] = f"{ambig}"
-        out_fields[5] = f"{ambig_frac}"
+        out_fields[4] = f"{ambig_frac}"
         fp_.write(",".join(out_fields) + "\n")
 
     imx_iso_counters: Dict[Tuple[str, str], int] = {}
@@ -449,10 +448,10 @@ def write_clusters_csv(
                 "1",
                 "",
                 "",
-                "",
                 fr.current_tag,
                 "",
                 "",
+                "",  # pass2_group (9-col schema; standalone flanks have none)
             ]
             _emit_row(out_fields, fp_)
             idx += 1
@@ -508,7 +507,7 @@ def write_clusters_csv(
             gene_subs = supersession_map.get(gene_file, {})
 
             _input_token_set = (
-                {t.strip() for t in fields[6].split("; ") if t.strip()}
+                {t.strip() for t in fields[5].split("; ") if t.strip()}
                 if gs is not None and "_" not in c_key else set()
             )
             has_imx_for_cluster = bool(_input_token_set) and any(
@@ -521,21 +520,21 @@ def write_clusters_csv(
             if (not insertions and not m_ins and not has_module
                     and not has_imx_for_cluster):
                 if gene_kicks or gene_subs:
-                    node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+                    node_tokens = [t.strip() for t in fields[5].split("; ") if t.strip()]
                     new_tokens = [gene_subs.get(t, t) for t in node_tokens if t not in gene_kicks]
                     if new_tokens == node_tokens:
                         fp.write(line)
                         continue
                     if not new_tokens:
                         continue
-                    fields[6] = "; ".join(new_tokens)
+                    fields[5] = "; ".join(new_tokens)
                     fields[2] = str(len(new_tokens))
                     _emit_row(fields, fp)
                 else:
                     fp.write(line)
                 continue
 
-            node_tokens = [t.strip() for t in fields[6].split("; ") if t.strip()]
+            node_tokens = [t.strip() for t in fields[5].split("; ") if t.strip()]
             node_tokens = [gene_subs.get(t, t) for t in node_tokens]
             if insertions:
                 node_tokens = _apply_insertions(node_tokens, insertions)
@@ -555,7 +554,7 @@ def write_clusters_csv(
             if not node_tokens:
                 continue
 
-            fields[6] = "; ".join(node_tokens)
+            fields[5] = "; ".join(node_tokens)
             fields[2] = str(len(node_tokens))
             # IMX replacements emit an alt against this row only when the
             # row is a base (no _N) and a replacement's slot is present.
@@ -575,10 +574,10 @@ def write_clusters_csv(
             # The alt rows are labeled by _emit_iso. Preserve any
             # pre-existing resolve label.
             if has_module or has_imx_alt:
-                while len(fields) < 9:
+                while len(fields) < 8:
                     fields.append("")
-                if not fields[8]:
-                    fields[8] = "BASE"
+                if not fields[7]:
+                    fields[7] = "BASE"
             _emit_row(fields, fp)
 
             if gs is None:
@@ -600,11 +599,11 @@ def write_clusters_csv(
                 imx_iso_counters[_ck] = idx + 1
                 out_fields = list(_fields)
                 out_fields[1] = f"{_bk}_{idx}"
-                out_fields[6] = "; ".join(iso_tokens)
+                out_fields[5] = "; ".join(iso_tokens)
                 out_fields[2] = str(len(iso_tokens))
-                while len(out_fields) < 9:
+                while len(out_fields) < 8:
                     out_fields.append("")
-                out_fields[8] = module_type
+                out_fields[7] = module_type
                 _emit_row(out_fields, fp)
 
             # Module alts: lookup by full c_key (module pairs are single-cluster,
@@ -1476,30 +1475,11 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     t_gff_end = perf_counter()
     print(f"  GFF update: {t_gff_end - t_gff_start:.2f}s")
 
-    t_label_start = perf_counter()
-    if out_gff_path and path.exists(out_gff_path) and path.exists(csv_out):
-        # Pseudogene detection: currently only tags truncated tandem copies as
-        # isoform_type="truncated". Stop-codon/intron scoring, the pseudogenic
-        # column, and pseudogene_results.csv are all disabled inside
-        # pseudogene_detect, so the pseudogenic/disablement columns stay empty.
-        # output_path is passed for signature/re-enable but is currently unused.
-        pseudogene_detect.run(
-            gff_path=out_gff_path,
-            csv_path=csv_out,
-            aa_dir=out_aa_path,
-            output_path=path.join(output_folder, "pseudogene_results.csv"),
-            verbose=args.verbose,
-        )
-        # Architecture labelling (multi-exon MXA flag). Runs after pseudogene
-        # detection so any truncated-relabelled rows are already in place.
-        mxm_label.run(
-            gff_path=out_gff_path,
-            csv_path=csv_out,
-            aa_dir=out_aa_path,
-            verbose=args.verbose,
-        )
-    t_label_end = perf_counter()
-    print(f"  Architecture labelling: {t_label_end - t_label_start:.2f}s")
+    # Pseudogene tagging + multi-exon labelling were moved to consensus_merge
+    # (do_folder): it runs the same two modules on the cluster CSV it consumes,
+    # after cluster_consensus. cluster_consensus no longer needs the truncated
+    # tag (finalize drops truncated copies downstream), so nothing between here
+    # and merge depends on these annotations.
 
     if path.exists(tmpdir):
         rmtree(tmpdir, ignore_errors=True)

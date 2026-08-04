@@ -50,8 +50,15 @@ def _write_event_lines(lines: list[str], grouped_events: dict[str, list[dict]]) 
         lines.append("")
 
 
-def render_cluster_analysis_report(events: list[dict]) -> str:
-    """Render the analyzer-style cluster-consensus report."""
+def render_cluster_analysis_report(
+    events: list[dict], recovered_genes: int | None = None
+) -> str:
+    """Render the analyzer-style cluster-consensus report.
+
+    ``recovered_genes`` is the total number of genes cluster-consensus ran on;
+    it is the denominator for the "genes with a paralog" fraction. If omitted,
+    the report falls back to the genes that had any kick event.
+    """
     coverage_events = [event for event in events if event["kind"] == "coverage"]
     compare_events = [event for event in events if event["kind"] == "compare"]
     ref_events = [event for event in events if event["kind"] == "ref_match"]
@@ -71,8 +78,15 @@ def render_cluster_analysis_report(events: list[dict]) -> str:
     total = len(coverage_events) + len(compare_events) + len(ref_events)
     n_paralogs = len(paralogs)
     n_noise = len(noise)
-    paralog_pct = 0 if total == 0 else 100 * n_paralogs / total
-    noise_pct = 0 if total == 0 else 100 * n_noise / total
+    # Report per-GENE, not per-event: the paralog/noise split of events is a
+    # pointless denominator. What matters is, of the RECOVERED genes, how many
+    # showed a paralog signal. Fall back to genes-with-a-kick if the caller
+    # didn't pass the recovered count.
+    n_paralog_genes = len(paralog_by_gene)
+    n_genes = (recovered_genes if recovered_genes is not None
+               else len(set(paralog_by_gene) | set(noise_by_gene)))
+    denom_label = "recovered genes" if recovered_genes is not None else "kicked genes"
+    paralog_gene_pct = 0 if n_genes == 0 else 100 * n_paralog_genes / n_genes
 
     lines = []
     lines.append("=" * 72)
@@ -84,8 +98,10 @@ def render_cluster_analysis_report(events: list[dict]) -> str:
     lines.append(f"  Cluster compare kicks  : {len(compare_events)}")
     lines.append(f"  Ref match kicks        : {len(ref_events)}")
     lines.append("")
-    lines.append(f"Likely PARALOGS          : {n_paralogs}  ({paralog_pct:.1f}%)")
-    lines.append(f"Low-level NOISE          : {n_noise}  ({noise_pct:.1f}%)")
+    lines.append(f"Likely PARALOGS          : {n_paralogs} events across {n_paralog_genes} genes")
+    lines.append(f"Low-level NOISE          : {n_noise} events across {len(noise_by_gene)} genes")
+    lines.append("")
+    lines.append(f"Genes with a paralog     : {n_paralog_genes} of {n_genes} {denom_label}  ({paralog_gene_pct:.1f}%)")
     lines.append("")
     lines.append("-" * 72)
     lines.append("CLASSIFICATION CRITERIA")

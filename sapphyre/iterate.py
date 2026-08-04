@@ -193,10 +193,10 @@ def iterate(folder, args):
             fields = line.strip().split(",")
             gene = fields[0]
             nodes_in_cluster = "+".join(
-                map(clean, sorted(fields[6].replace("&&", "; ").split("; ")))
+                map(clean, sorted(fields[5].replace("&&", "; ").split("; ")))
             )
             cluster_coverage = float(fields[3])
-            ambiguous_fraction = float(fields[5])
+            ambiguous_fraction = float(fields[4])
 
             rank = "subpar"
             if cluster_coverage >= 0.7 and ambiguous_fraction <= 0.025:

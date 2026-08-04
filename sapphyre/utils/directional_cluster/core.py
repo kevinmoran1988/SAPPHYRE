@@ -231,6 +231,13 @@ class IsoformRow:
     nodes: list  # sorted bare node names ("12345" without "NODE_" prefix)
     pseudo_tag: str = ""
     label: str = ""
+    # Pass-2 fold group: blank for a cluster's own rows; a small per-cluster
+    # index (0, 1, ...) grouping isoforms folded in from the same source copy,
+    # so a merged cluster's additions stand out and copies are distinguishable.
+    pass2_group: Optional[int] = None
+    # Transient: the original Pass-1 cluster a folded isoform came from. Used
+    # only to assign pass2_group; never serialized.
+    source_cluster: object = field(default=None, compare=False, repr=False)
 
     def index_string(self) -> str:
         if self.isoform_suffix is None:
@@ -239,10 +246,10 @@ class IsoformRow:
 
     def to_csv(self) -> str:
         node_str = "; ".join(self.nodes)
+        group = "" if self.pass2_group is None else str(self.pass2_group)
         return (f"{self.gene},{self.index_string()},{self.count},"
-                f"{self.coverage},{self.ambiguous_positions},"
-                f"{self.ambiguous_fraction},{node_str},"
-                f"{self.pseudo_tag},{self.label}")
+                f"{self.coverage},{self.ambiguous_fraction},{node_str},"
+                f"{self.pseudo_tag},{self.label},{group}")
 
 
 @dataclass

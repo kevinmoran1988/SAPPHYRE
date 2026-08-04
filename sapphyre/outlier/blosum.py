@@ -675,20 +675,19 @@ class Blosum:
             }
             filtered_csv = []
             for csv_line in cluster_csv_data:
-                fields = csv_line.split(",", 7)
-                raw_nodes = [n.strip() for n in fields[6].split("; ") if n.strip()]
+                fields = csv_line.split(",", 6)
+                raw_nodes = [n.strip() for n in fields[5].split("; ") if n.strip()]
                 surviving = [n for n in raw_nodes if n in surviving_nodes]
                 if not surviving:
                     continue
                 fields[2] = str(len(surviving))
-                fields[6] = "; ".join(surviving)
+                fields[5] = "; ".join(surviving)
                 subset = [_aa_by_name[n] for n in surviving if n in _aa_by_name]
                 metrics = cluster_row_metrics(subset, ref_coords, median_ref_len)
                 if metrics is not None:
-                    cov, amb_pos, amb_frac = metrics
+                    cov, _amb_pos, amb_frac = metrics
                     fields[3] = f"{cov:.9f}"
-                    fields[4] = str(amb_pos)
-                    fields[5] = f"{amb_frac:.9f}"
+                    fields[4] = f"{amb_frac:.9f}"
                 filtered_csv.append(",".join(fields))
             cluster_out = filtered_csv
 
@@ -864,7 +863,7 @@ def do_folder(folder, args, is_genome, gene_source):
             with open(path.join(orthoset_root, "blosum_clusters.csv"), "w") as f:
                 f.write(
                     "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                    "ambiguous_positions,ambiguous_fraction,nodes_in_cluster,pseudogenic\n"
+                    "ambiguous_fraction,nodes_in_cluster,pseudogenic\n"
                 )
                 f.write("\n".join(csv_lines))
 
