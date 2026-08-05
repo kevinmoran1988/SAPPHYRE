@@ -475,8 +475,8 @@ def do_folder(args: HmmfilterArgs, input_path: str):
         hits_db.close()
 
     if args.from_folder == "align":
-        aa_input_path = path.join(orthoset_root, "align")
-        nt_input_path = path.join(orthoset_root, "nt_aligned")
+        aa_input_path = path.join(orthoset_root, "align", "aa")
+        nt_input_path = path.join(orthoset_root, "align", "nt")
     else:
         if args.from_folder == "trimmed":
             input_folder = path.join(orthoset_root, args.from_folder)

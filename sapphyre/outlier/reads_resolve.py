@@ -1054,16 +1054,12 @@ def main(args, sub_dir):
     folder = args.INPUT
     orthoset_root = Path(run_root(folder, args.orthoset))
 
-    if sub_dir == "align":
-        aa_input = Path(orthoset_root, "align")
-        nt_input = Path(orthoset_root, "nt_aligned")
+    if sub_dir == "trimmed":
+        input_folder = Path(orthoset_root, sub_dir)
     else:
-        if sub_dir == "trimmed":
-            input_folder = Path(orthoset_root, sub_dir)
-        else:
-            input_folder = Path(orthoset_root, "outlier", sub_dir)
-        aa_input = input_folder.joinpath("aa")
-        nt_input = input_folder.joinpath("nt")
+        input_folder = Path(orthoset_root, "outlier", sub_dir)
+    aa_input = input_folder.joinpath("aa")
+    nt_input = input_folder.joinpath("nt")
 
     logv(f"Processing: {folder}")
 

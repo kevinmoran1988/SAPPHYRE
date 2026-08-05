@@ -137,11 +137,10 @@ def _load_resolve_clusters(resolve_csv_path):
 
 
 def _find_cluster_csv(orthoset_root):
-    """Find the upstream cluster CSV: exonfinder > resolve > excise."""
+    """Find the upstream cluster CSV: exonfinder > resolve."""
     for sub, name in (
         ("exonfinder", "exonfinder_clusters.csv"),
         ("resolve", "resolve_clusters.csv"),
-        ("excise", "resolve_clusters.csv"),
     ):
         candidate = path.join(orthoset_root, "outlier", sub, name)
         if path.exists(candidate):
@@ -440,7 +439,7 @@ def do_folder(args, folder, from_folder):
     makedirs(nt_gene_output_path, exist_ok=True)
 
     # Load cluster assignments from the most up-to-date upstream CSV
-    # (exonfinder > resolve > excise), matching consensus_merge's lookup.
+    # (exonfinder > resolve), matching consensus_merge's lookup.
     source_csv_path = _find_cluster_csv(orthoset_root)
     all_clusters = _load_resolve_clusters(source_csv_path) if source_csv_path else {}
 

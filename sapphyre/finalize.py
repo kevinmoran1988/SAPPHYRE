@@ -1385,7 +1385,6 @@ def process_folder(args, input_path):
             (os.path.join("align", "aa"), os.path.join("align", "nt")),
             ("aa", "nt"),
             ("aa_merged", "nt_merged"),
-            ("align", "nt_aligned"),
         ]:
             if base.joinpath(pos_aa).exists() and base.joinpath(pos_nt).exists():
                 aa_folder = base.joinpath(pos_aa)

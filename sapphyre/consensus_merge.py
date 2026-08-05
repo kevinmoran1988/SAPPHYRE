@@ -611,12 +611,12 @@ def do_folder(input_folder, args):
         aa_gene_input = path.join(orthoset_root, "coverage", "pass", "aa")
         nt_gene_input = path.join(orthoset_root, "coverage", "pass", "nt")
         if not path.exists(aa_gene_input):
-            aa_gene_input = path.join(orthoset_root, "align")
-            nt_gene_input = path.join(orthoset_root, "nt_aligned")
+            aa_gene_input = path.join(orthoset_root, "align", "aa")
+            nt_gene_input = path.join(orthoset_root, "align", "nt")
     else:
         p_path = None
         for p_folder in [
-            "clusters", "exonfinder", "excise",
+            "clusters", "exonfinder",
             "resolve", "hmmfilter", "blosum",
         ]:
             candidate = path.join(orthoset_root, "outlier", p_folder)
@@ -655,7 +655,6 @@ def do_folder(input_folder, args):
     for gff_candidate in [
         path.join(orthoset_root, "outlier", "exonfinder", f"{args.orthoset}_exonfinder_coords.gff"),
         path.join(orthoset_root, "outlier", "resolve", f"{args.orthoset}_resolve_coords.gff"),
-        path.join(orthoset_root, "outlier", "excise", f"{args.orthoset}_splice_coords.gff"),
     ]:
         if path.exists(gff_candidate):
             expected_gff_path = gff_candidate
@@ -715,8 +714,6 @@ def do_folder(input_folder, args):
         resolve_csv_path = path.join(orthoset_root, "outlier", "exonfinder", "exonfinder_clusters.csv")
     if not path.exists(resolve_csv_path):
         resolve_csv_path = path.join(orthoset_root, "outlier", "resolve", "resolve_clusters.csv")
-    if not path.exists(resolve_csv_path):
-        resolve_csv_path = path.join(orthoset_root, "outlier", "excise", "resolve_clusters.csv")
     if path.exists(resolve_csv_path):
         # Pseudogene tagging + multi-exon labelling (moved out of the exonfinder
         # stage): annotate the cluster rows in memory -- no on-disk clone. Read

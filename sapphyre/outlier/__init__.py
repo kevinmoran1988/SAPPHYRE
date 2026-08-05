@@ -19,7 +19,7 @@ from ..utils.core import log_step, logv, logerr, reset_elapsed
 _PRE_INPUT_FOLDERS = {"trimmed", "align", "coverage/pass"}
 _ARCHIVABLE_FOLDERS = {
     "trimmed", "align", "blosum", "hmmfilter", "resolve",
-    "internal", "recovered", "exonfinder", "clusters",
+    "exonfinder", "clusters",
 }
 
 

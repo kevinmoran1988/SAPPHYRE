@@ -825,8 +825,6 @@ def do_folder(folder: Path, args):
     else:
         input_path = None
         for subfolder in [
-            "internal",
-            "excise",
             "resolve",
             "clusters",
             "hmmfilter",

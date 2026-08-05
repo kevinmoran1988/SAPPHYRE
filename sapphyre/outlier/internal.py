@@ -93,24 +93,7 @@ def bundle_seqs_and_dupes(sequences: list):
 
 
 def get_data_path(gene: Path) -> list:
-    """Turn the given path of a collapsed file into an equivalent path in the excise folder.
-
-    Args:
-    ----
-        gene (Path): Gene identifier.
-    Returns:
-    -------
-        list: Computed result for get data path.
-    """
-    if "hmmfilter" in str(gene):
-        excise_path = str(gene).replace("/hmmfilter/", "/excise/")
-        if path.exists(excise_path):
-            try:
-                return [Record(header, seq) for header, seq in parse_fasta(excise_path)]
-            except (ValueError, OSError):
-                logerr(f"[internal] Failed to parse fasta '{excise_path}' for gene '{gene}'")
-                return []
-
+    """Parse a gene FASTA into Record objects (empty list on parse failure)."""
     try:
         return [Record(header, seq) for header, seq in parse_fasta(str(gene))]
     except (ValueError, OSError):

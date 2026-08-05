@@ -84,14 +84,11 @@ def process_folder(args, superfolder_path):
             "clusters",
             "exonfinder",
             "resolve",
-            "internal",
-            "recovered",
             "trimmed",
             "miniprot",
         }
         directories_to_archive = {
             "align",
-            "nt_aligned",
             "outlier",
             "trimmed",
             "aa_merged",
