@@ -2277,7 +2277,7 @@ def subcmd_taxonomy_filler(subparser):
         None: None.
     """
     parser = subparser.add_parser(
-        "taxonomy_filler", help="Fill in missing taxonomy information from NCBI."
+        "taxonomy", help="Fill in missing taxonomy information from NCBI."
     )
     parser.add_argument("INPUT", help="Input csv or excel file", type=str)
     parser.add_argument(
