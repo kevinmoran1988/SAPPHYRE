@@ -172,19 +172,17 @@ class GenomicProcessor:
         self.overlap_length = overlap_length
         self.rename = rename
         self.map_mode = map_mode
-        self.current_count = Counter1()
         self.this_index = Counter1()
         self.final = 0
 
-    def process_as_genomic(
-        self,
-        recipe: list[str],
-        recipe_index: Counter1,
-        current_batch: list[str],
-        nt_db: wrap_rocks.RocksDB,
-        fa_file_path: Path,
-    ) -> bool:
-        """Process a single genomic FASTA file into chomped, indexed batches."""
+    def process_as_genomic(self, fa_file_path: Path) -> bool:
+        """Chomp a genomic FASTA into overlapping windows recorded in coords.
+
+        The windows themselves are never stored -- they are rebuilt on demand
+        from the pseq chunks + original_coords downstream (the genome would
+        otherwise be held twice). So this only fills original_coords / n_coords /
+        input_tags / parent_sequences and counts windows for the summary log.
+        """
         CHOMP_LEN = 1494
 
         # Parse the file exactly once. Materializing here (instead of a separate
@@ -264,27 +262,13 @@ class GenomicProcessor:
                     )
                     self.n_coords[this_header] = start, end
 
-                    # The chomped window is not stored: it is rebuilt on demand
-                    # from the pseq chunks + original_coords downstream (the
-                    # genome was otherwise held twice). The recipe/count are kept
-                    # so getall:batches stays valid for consumers that read it.
-                    self.current_count.increment()
-
-                    if self.current_count.x > BATCH_SIZE:
-                        self.final += self.current_count.x - 1  # count is 1-based
-                        self.current_count.reset()
-                        recipe_index.increment()
-                        recipe.append(str(recipe_index.x))
+                    self.final += 1  # window count for the summary log
 
                     if self.prepared_output is not None:
                         self.prepared_output.write(
                             SEQUENCE_TEMPLATE.format(this_header, this_chomp_seq)
                         )
                     self.this_index.increment()
-
-        # current_count.x is 1-based, so x-1 is the number of items in the
-        # unflushed remainder of the current batch.
-        self.final += self.current_count.x - 1
 
         return True
 
@@ -499,19 +483,14 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             job.map_mode,
         )
 
-        current_batch: list[str] = []
         for file in job.components:
-            processor.process_as_genomic(
-                recipe, recipe_index, current_batch, nt_db, file
-            )
+            processor.process_as_genomic(file)
 
         final = processor.final
 
-        # Windows are never stored (rebuilt from pseq + original_coords
-        # downstream); getall:batches is still written for consumers that read
-        # it, and NTBATCH_ABSENT_KEY tells them to reconstruct.
-        recipe_data = ",".join(recipe)
-        nt_db.put("getall:batches", recipe_data)
+        # Windows aren't stored -- rebuilt from pseq + original_coords
+        # downstream -- so there is no ntbatch and no batches recipe. The flag
+        # tells consumers (diamond, get_node_to_seq) to reconstruct.
         nt_db.put(NTBATCH_ABSENT_KEY, "True")
 
         # Store each parent scaffold uppercased, split into fixed-size chunks

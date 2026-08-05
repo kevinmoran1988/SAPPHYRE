@@ -561,16 +561,21 @@ def get_node_to_seq(hits_db, nt_db):
     -------
         dict[int, bytes]: A dictionary of headers to sequences.
     """
-    from .diamond_utils import get_head_to_seq
+    from .diamond_utils import get_head_to_seq, ntbatch_absent
 
     raw_headers = require_db_bytes(hits_db, "getall:filtered_headers", "Diamond")
-    recipe_raw = require_db_value(nt_db, "getall:batches", "Prepare")
-    if raw_headers is None or recipe_raw is None:
+    if raw_headers is None:
         return None
+    if ntbatch_absent(nt_db):
+        recipe = []  # windows rebuilt from pseq + original_coords; recipe unused
+    else:
+        recipe_raw = require_db_value(nt_db, "getall:batches", "Prepare")
+        if recipe_raw is None:
+            return None
+        recipe = recipe_raw.split(",")
     headers = decode_db(raw_headers, set[int], "getall:filtered_headers", "Diamond")
     if headers is None:
         return None
-    recipe = recipe_raw.split(",")
     return get_head_to_seq(nt_db, recipe, headers)
 
 

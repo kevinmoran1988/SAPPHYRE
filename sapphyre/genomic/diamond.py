@@ -659,14 +659,19 @@ def main(args: Namespace) -> bool:
     hit_threshold_f = f64_le_threshold(precise_hit_threshold)
     diamond_threshold_f = f64_le_threshold(precise_diamond_threshold)
 
-    recipe = nt_db.get("getall:batches")
-    if recipe:
-        recipe = recipe.split(",")
+    if ntbatch_absent(nt_db):
+        # Windows are rebuilt from pseq + original_coords; there is no recipe,
+        # and the diamond input FASTA is reconstructed (see the builder below).
+        recipe = []
     else:
-        msg = "Nucleotide sequences not found in database. Did Prepare succesfully finish?"
-        raise ValueError(
-            msg,
-        )
+        recipe = nt_db.get("getall:batches")
+        if recipe:
+            recipe = recipe.split(",")
+        else:
+            msg = "Nucleotide sequences not found in database. Did Prepare succesfully finish?"
+            raise ValueError(
+                msg,
+            )
     out_path = path.join(diamond_path, sensitivity)
     extension_found = False
     for extension in DIAMOND_EXTENSIONS:
