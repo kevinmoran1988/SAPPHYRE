@@ -180,14 +180,30 @@ def cluster_ids(
                 cluster_results, kicks, req_seq_coverage,
                 median_ref_length, gene,
             )
-            # If the breaking record continues a held stray forward, that stray
-            # was the copy head: seed the new cluster with it, not orphan it.
+            # A held stray is the copy head only if `rec` continues it forward
+            # AND within the same locus: the restore accepts `rec` directly, past
+            # the main loop's wall + id-distance gates, so re-apply both here -- a
+            # stray from a walled-off locus must not glue to `rec` on MSA-column
+            # adjacency alone.
             pending = held_stray
-            if (pending is not None
-                    and pending.parent == rec.parent
-                    and pending.max_data_col is not None
-                    and rec.min_data_col is not None
-                    and rec.min_data_col > pending.max_data_col):
+            stray_is_copy_head = (
+                pending is not None
+                and pending.parent == rec.parent
+                and pending.max_data_col is not None
+                and rec.min_data_col is not None
+                and rec.min_data_col > pending.max_data_col
+                and get_min_distance(pending.ids, rec.ids) <= max_id_distance
+                and not (
+                    wall_positions
+                    and pending.genomic_start is not None
+                    and rec.genomic_start is not None
+                    and _has_wall_between(
+                        wall_positions[rec.parent][rec.strand],
+                        pending.genomic_start, rec.genomic_start,
+                    )
+                )
+            )
+            if stray_is_copy_head:
                 start(pending)
                 accept(rec, role="extending",
                        direction=current_direction or "forward")
