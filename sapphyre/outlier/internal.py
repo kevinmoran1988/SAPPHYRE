@@ -127,6 +127,7 @@ def do_internal(
     minimum_length,
     minimum_overlap,
     existing_fails=set(),
+    records=None,
 ):
     """Compares the candidate sequences to their consensus sequence. If the hamming distance between.
 
@@ -146,8 +147,8 @@ def do_internal(
     """
     failing = set()
     failing_dict = {}
-    # load sequences from file
-    raws = get_data_path(gene)
+    # load sequences from file, or use in-memory (header, seq) pairs when folded
+    raws = get_data_path(gene) if records is None else [Record(h, s) for h, s in records]
 
     # split sequences into references and candidates
     candidates, references = [], []
@@ -199,6 +200,40 @@ def do_internal(
     # failed records are represented by None values, so filter them from candidates
     candidates = [cand for cand in candidates if cand is not None]
     return candidates, failing, references, failing_dict, consensus
+
+
+def run_internal_records(
+    aa_records,
+    nt_records,
+    consensus_threshold,
+    distance_threshold,
+    consensus_threshold_nt,
+    distance_threshold_nt,
+    no_dupes,
+    minimum_depth,
+    minimum_length,
+    minimum_overlap,
+):
+    """In-memory equivalent of run_internal: take resolve's (header, seq) pairs
+    for aa+nt, apply the same consensus-distance kick + aa/nt cross-filter, and
+    return the surviving (header, seq) pairs. Also returns the fail dicts +
+    consensuses so a caller can emit the same debug logs. No file IO -- lets
+    reads_resolve fold this stage in. Mirrors run_internal:247-296 exactly."""
+    aa_passing, aa_failing, aa_references, aa_fail_dict, aa_consensus = do_internal(
+        None, consensus_threshold, distance_threshold, no_dupes,
+        minimum_depth, minimum_length, minimum_overlap, records=aa_records,
+    )
+    nt_passing, nt_failing, nt_references, nt_fail_dict, nt_consensus = do_internal(
+        None, consensus_threshold_nt, distance_threshold_nt, no_dupes,
+        minimum_depth, minimum_length, minimum_overlap,
+        existing_fails=aa_failing, records=nt_records,
+    )
+    aa_passing = [rec for rec in aa_passing if rec.id not in nt_failing]
+    if not aa_passing:
+        return [], [], aa_fail_dict, nt_fail_dict, aa_consensus, nt_consensus
+    aa_out = [rec.get_pair() for rec in aa_references + aa_passing]
+    nt_out = [rec.get_pair() for rec in nt_references + nt_passing]
+    return aa_out, nt_out, aa_fail_dict, nt_fail_dict, aa_consensus, nt_consensus
 
 
 @log_worker_errors

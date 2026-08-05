@@ -16,7 +16,7 @@ from sapphyre_tools import (
 )
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import log_step, logv
-from ..utils.common import get_score_difference, log_worker_errors, make_duped_consensus, run_root
+from ..utils.common import get_score_difference, log_worker_errors, make_duped_consensus, run_root, to_percent
 
 
 class NODE(Struct):
@@ -566,15 +566,11 @@ def get_score(
     return with_identity
 
 
-@log_worker_errors
 def do_gene(
     gene,
     aa_input,
     nt_input,
-    aa_output,
-    nt_output,
     use_dupes,
-    compress,
     resolve_consensus,
     region_min_ambig,
     debug,
@@ -587,16 +583,14 @@ def do_gene(
         gene (Any): Gene identifier.
         aa_input (Any): Value for aa input.
         nt_input (Any): Value for nt input.
-        aa_output (Any): Value for aa output.
-        nt_output (Any): Value for nt output.
         use_dupes (Any): Boolean flag controlling whether to use duplicate counts.
-        compress (Any): Whether to gzip-compress output files.
         resolve_consensus (Any): Value for resolve consensus.
         region_min_ambig (Any): Value for region min ambig.
         debug (Any): Debug level.
     Returns:
     -------
-        Any: Tuple containing computed output values.
+        Any: (aa_out, nt_out, log_output, had_region, kicks, unresolved) -- the
+            surviving (header, seq) pairs plus per-gene stats; no longer writes.
     """
     kicks = 0
     max_score = 8  # scoring cap per column
@@ -629,9 +623,7 @@ def do_gene(
         raw_nodes, None, resolve_consensus, use_dupes, region_min_ambig, False
     )
     if not gene_has_mismatch:
-        write_fasta(path.join(aa_output, gene), parse_fasta(aa_gene), compress)
-        write_fasta(path.join(nt_output, nt_gene), raw_nodes, compress)
-        return log_output, False, kicks, unresolved
+        return list(parse_fasta(aa_gene)), raw_nodes, log_output, False, kicks, unresolved
 
     if debug:
         log_output.append(f"Log output for {gene}\n")
@@ -969,25 +961,82 @@ def do_gene(
     if regions[0][0] is not None:
         unresolved.append(f"Unresolved region in {gene} - {regions}")
 
-    # --- Write outputs, excluding kicked reads ---
-    nt_out = []
-    for header, seq in raw_nodes:
-        if header in kicked_nodes:
-            continue
-        nt_out.append((header, seq))
+    # --- Collect surviving reads, excluding kicked; return for the fold ---
+    nt_out = [(header, seq) for header, seq in raw_nodes if header not in kicked_nodes]
 
+    aa_out = []
     if nt_out:
-        aa_out = []
         for header, seq in raw_aa:
             if header in kicked_nodes:
                 kicks += 1
                 continue
             aa_out.append((header, seq))
 
-        write_fasta(path.join(aa_output, gene), aa_out, compress)
-        write_fasta(path.join(nt_output, nt_gene), nt_out, compress)
+    return aa_out, nt_out, log_output, had_region, kicks, unresolved
 
-    return log_output, had_region, kicks, unresolved
+
+@log_worker_errors
+def process_gene(
+    gene,
+    aa_input,
+    nt_input,
+    aa_output,
+    nt_output,
+    blosum_nt_folder,
+    trimmed_folder,
+    use_dupes,
+    resolve_consensus,
+    region_min_ambig,
+    internal_consensus_threshold,
+    internal_distance_threshold,
+    internal_consensus_threshold_nt,
+    internal_distance_threshold_nt,
+    no_dupes,
+    min_depth,
+    min_candidate_length,
+    min_candidate_overlap,
+    verbose,
+    compress,
+    debug,
+):
+    """Fold resolve -> internal -> recover for one gene in memory, then write the
+    final aa/nt once into the resolve output folder. internal/ and recovered/ are
+    never produced; threading the records is equivalent to running the three
+    stages on disk. ``trimmed_folder`` is None when trimmed inputs are missing,
+    which skips recovery (matching recover.main's soft-fail)."""
+    # Lazy import: sibling outlier stages, imported here to avoid any
+    # package-init import-order cycle with outlier/__init__.
+    from . import internal, recover
+
+    # 1. Resolve: assemble contigs, cull disagreeing reads.
+    aa_out, nt_out, log_output, had_region, kicks, unresolved = do_gene(
+        gene, aa_input, nt_input, use_dupes, resolve_consensus, region_min_ambig, debug,
+    )
+    recovered = 0
+    if nt_out:
+        # 2. Internal: kick reads too distant from the gene consensus.
+        aa_out, nt_out, _aa_fd, _nt_fd, _aa_c, _nt_c = internal.run_internal_records(
+            aa_out, nt_out,
+            internal_consensus_threshold, internal_distance_threshold,
+            internal_consensus_threshold_nt, internal_distance_threshold_nt,
+            no_dupes, min_depth, min_candidate_length, min_candidate_overlap,
+        )
+        # 3. Recover: re-admit gap-filling kicked reads from trimmed/.
+        if aa_out and trimmed_folder is not None:
+            nt_gene = gene.replace(".aa.", ".nt.")
+            aa_out, nt_out, rec_headers = recover.do_gene(
+                nt_gene, blosum_nt_folder, trimmed_folder, aa_input, nt_input,
+                aa_output, nt_output, verbose, compress,
+                internal_nt_pairs=nt_out, internal_aa_pairs=aa_out,
+                return_records=True,
+            )
+            recovered = len(rec_headers)
+
+    if aa_out and nt_out:
+        write_fasta(path.join(aa_output, gene), aa_out, compress)
+        write_fasta(path.join(nt_output, gene.replace(".aa.", ".nt.")), nt_out, compress)
+
+    return log_output, had_region, kicks, unresolved, recovered
 
 
 def main(args, sub_dir):
@@ -1027,6 +1076,21 @@ def main(args, sub_dir):
         makedirs(str(aa_output), exist_ok=True)
         makedirs(str(nt_output), exist_ok=True)
 
+    # Folded internal + recover inputs. Recover pulls kicked reads from trimmed/
+    # against the blosum-surviving header set; a missing trimmed/ skips recovery.
+    blosum_nt_folder = Path(orthoset_root, "outlier", "blosum", "nt")
+    trimmed_folder = Path(orthoset_root, "trimmed")
+    if not trimmed_folder.exists():
+        logv(f"WARNING: trimmed folder not found at {trimmed_folder} -- "
+             "skipping the recovery step of the reads outlier fold.", level=0)
+        trimmed_folder = None
+
+    # Internal thresholds, normalized the same way internal.main does.
+    internal_consensus_threshold = to_percent(args.internal_consensus_threshold, "internal_consensus_threshold")
+    internal_distance_threshold = to_percent(args.internal_distance_threshold, "internal_distance_threshold")
+    internal_consensus_threshold_nt = to_percent(args.internal_consensus_threshold_nt, "internal_consensus_threshold_nt")
+    internal_distance_threshold_nt = to_percent(args.internal_distance_threshold_nt, "internal_distance_threshold_nt")
+
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 
     arguments = [
@@ -1036,34 +1100,47 @@ def main(args, sub_dir):
             nt_input,
             aa_output,
             nt_output,
+            blosum_nt_folder,
+            trimmed_folder,
             args.use_dupes,
-            args.compress,
             args.resolve_consensus,
             args.resolve_min_ambig,
+            internal_consensus_threshold,
+            internal_distance_threshold,
+            internal_consensus_threshold_nt,
+            internal_distance_threshold_nt,
+            args.no_dupes,
+            args.min_depth,
+            args.min_candidate_length,
+            args.min_candidate_overlap,
+            args.verbose,
+            args.compress,
             args.debug,
         )
         for gene in genes
     ]
     if args.processes > 1:
         with Pool(args.processes) as pool:
-            results = pool.starmap(do_gene, arguments)
+            results = pool.starmap(process_gene, arguments)
     else:
-        results = []
-        for arg in arguments:
-            results.append(do_gene(*arg))
+        results = [process_gene(*arg) for arg in arguments]
 
     log_final = []
     ambig_count = 0
     total_kicks = 0
+    total_recovered = 0
     total_unresolved = []
-    for log, has_ambig, kicks, unresolved in results:
+    for log, has_ambig, kicks, unresolved, recovered in results:
         total_unresolved.extend(unresolved)
         ambig_count += 1 if has_ambig else 0
         total_kicks += kicks
+        total_recovered += recovered
         if len(log) > 1:
             log_final.extend(log)
 
-    logv(f"{folder}: {ambig_count} ambiguous loci found. Kicked {total_kicks} sequences total. {len(total_unresolved)} unresolved ambiguous")
+    logv(f"{folder}: {ambig_count} ambiguous loci found. Kicked {total_kicks} "
+         f"sequences total. {len(total_unresolved)} unresolved ambiguous. "
+         f"Recovered {total_recovered} sequences.")
 
     if args.debug:
         resolve_log_dir = Path(orthoset_root, "logs")

@@ -616,7 +616,7 @@ def do_folder(input_folder, args):
     else:
         p_path = None
         for p_folder in [
-            "recovered", "internal", "clusters", "exonfinder", "excise",
+            "clusters", "exonfinder", "excise",
             "resolve", "hmmfilter", "blosum",
         ]:
             candidate = path.join(orthoset_root, "outlier", p_folder)
@@ -699,8 +699,17 @@ def do_folder(input_folder, args):
                         current_group_index += 1
                     gff_consecutive_genes[gene][name] = current_group_index
 
-    # Load resolve cluster assignments (also exists in normal genome mode: exonfinder always runs).
+    # Cluster metadata + pseudogene/multi-exon annotation are GENOME-ONLY and
+    # feed the cluster_iter CSV. Gate on the cluster CSV's existence, NOT
+    # is_genome: the genome flag lives with the once-built sequences DB and isn't
+    # reliably visible from a later iteration's merge input, so is_genome can read
+    # False on a genuine genome run and wrongly drop the pseudogene/cassette tags.
+    # The cluster CSV is produced by the genome outlier path every iteration and
+    # never by reads, so it is the correct gate here.
     resolve_clusters = defaultdict(list)
+    resolve_header = []
+    multi_exon_col = None
+    pass2_group_col = None
     resolve_csv_path = path.join(orthoset_root, "outlier", "clusters", "cluster_clusters.csv")
     if not path.exists(resolve_csv_path):
         resolve_csv_path = path.join(orthoset_root, "outlier", "exonfinder", "exonfinder_clusters.csv")
@@ -708,48 +717,48 @@ def do_folder(input_folder, args):
         resolve_csv_path = path.join(orthoset_root, "outlier", "resolve", "resolve_clusters.csv")
     if not path.exists(resolve_csv_path):
         resolve_csv_path = path.join(orthoset_root, "outlier", "excise", "resolve_clusters.csv")
-
-    # Pseudogene tagging + multi-exon labelling (moved out of the exonfinder
-    # stage): annotate the cluster rows in memory -- no on-disk clone. Read the
-    # exonfinder cluster CSV once, thread the row dicts through pseudogene
-    # tagging then multi-exon labelling, reading the exonfinder gff + aa as
-    # read-only inputs; merge never writes into the exonfinder folder. Modules
-    # resolve columns by name, so the source may be exonfinder_clusters.csv or
-    # the row-filtered cluster_clusters.csv. The mxm debug log lands in merge.
-    from .outlier import mxm_label, pseudogene_detect
-    _exon_dir = path.join(orthoset_root, "outlier", "exonfinder")
-    _exon_gff = path.join(_exon_dir, f"{args.orthoset}_exonfinder_coords.gff")
-    _exon_aa = path.join(_exon_dir, "aa")
-    with open(resolve_csv_path, newline="") as csv_fp:
-        _dr = DictReader(csv_fp)
-        resolve_header = list(_dr.fieldnames)
-        _rows = list(_dr)
-    _rows, resolve_header = pseudogene_detect.run(
-        gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
-        verbose=getattr(args, "verbose", 1),
-        rows=_rows, fieldnames=resolve_header,
-    )
-    _rows, resolve_header = mxm_label.run(
-        gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
-        log_path=path.join(orthoset_root, "merge", "mxm_label_debug.log"),
-        verbose=getattr(args, "verbose", 1),
-        rows=_rows, fieldnames=resolve_header,
-    )
-    for row in _rows:
-        node_set = [n.strip() for n in row["nodes_in_cluster"].split("; ") if n.strip()]
-        pseudo_tag = row["pseudogenic"].strip()
-        # raw_line rebuilt in header order so the downstream positional
-        # as_fields split lines up with the header-derived column indices.
-        raw_line = ",".join(row[f] for f in resolve_header)
-        resolve_clusters[row["gene"]].append(
-            (row["cluster_index"], float(row["cluster_coverage"]),
-             node_set, pseudo_tag, raw_line)
+    if path.exists(resolve_csv_path):
+        # Pseudogene tagging + multi-exon labelling (moved out of the exonfinder
+        # stage): annotate the cluster rows in memory -- no on-disk clone. Read
+        # the exonfinder cluster CSV once, thread the row dicts through pseudogene
+        # tagging then multi-exon labelling, reading the exonfinder gff + aa as
+        # read-only inputs; merge never writes into the exonfinder folder. Modules
+        # resolve columns by name, so the source may be exonfinder_clusters.csv or
+        # the row-filtered cluster_clusters.csv. The mxm debug log lands in merge.
+        from .outlier import mxm_label, pseudogene_detect
+        _exon_dir = path.join(orthoset_root, "outlier", "exonfinder")
+        _exon_gff = path.join(_exon_dir, f"{args.orthoset}_exonfinder_coords.gff")
+        _exon_aa = path.join(_exon_dir, "aa")
+        with open(resolve_csv_path, newline="") as csv_fp:
+            _dr = DictReader(csv_fp)
+            resolve_header = list(_dr.fieldnames)
+            _rows = list(_dr)
+        _rows, resolve_header = pseudogene_detect.run(
+            gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
+            verbose=getattr(args, "verbose", 1),
+            rows=_rows, fieldnames=resolve_header,
         )
-    # multi_exon (exonfinder input, trails at [9]) and pass2_group (directional/
-    # resolve input, at [8]) sit at input-specific indices -- resolve by header
-    # name, never by fixed position, or one gets read as the other.
-    multi_exon_col = resolve_header.index("multi_exon") if "multi_exon" in resolve_header else None
-    pass2_group_col = resolve_header.index("pass2_group") if "pass2_group" in resolve_header else None
+        _rows, resolve_header = mxm_label.run(
+            gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
+            log_path=path.join(orthoset_root, "merge", "mxm_label_debug.log"),
+            verbose=getattr(args, "verbose", 1),
+            rows=_rows, fieldnames=resolve_header,
+        )
+        for row in _rows:
+            node_set = [n.strip() for n in row["nodes_in_cluster"].split("; ") if n.strip()]
+            pseudo_tag = row["pseudogenic"].strip()
+            # raw_line rebuilt in header order so the downstream positional
+            # as_fields split lines up with the header-derived column indices.
+            raw_line = ",".join(row[f] for f in resolve_header)
+            resolve_clusters[row["gene"]].append(
+                (row["cluster_index"], float(row["cluster_coverage"]),
+                 node_set, pseudo_tag, raw_line)
+            )
+        # multi_exon (exonfinder input, trails at [9]) and pass2_group
+        # (directional/resolve input, at [8]) sit at input-specific indices --
+        # resolve by header name, never by fixed position, or one reads as other.
+        multi_exon_col = resolve_header.index("multi_exon") if "multi_exon" in resolve_header else None
+        pass2_group_col = resolve_header.index("pass2_group") if "pass2_group" in resolve_header else None
 
     consensus_merge = ConsensusMerge(
         aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,

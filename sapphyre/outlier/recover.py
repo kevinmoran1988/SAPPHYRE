@@ -74,6 +74,9 @@ def do_gene(
     nt_output,
     verbose,
     compress,
+    internal_nt_pairs=None,
+    internal_aa_pairs=None,
+    return_records=False,
 ):
     """Run gene.
 
@@ -98,7 +101,8 @@ def do_gene(
 
     aa_gene = gene.replace(".nt.", ".aa.")
 
-    internal_seqs = list(parse_fasta(Path(nt_input, gene)))
+    internal_seqs = (list(internal_nt_pairs) if internal_nt_pairs is not None
+                     else list(parse_fasta(Path(nt_input, gene))))
     blosum_headers = {header for header, _ in parse_fasta(Path(blosum_nt_folder, gene))}
     internal_headers = {header for header, _ in internal_seqs}
 
@@ -169,7 +173,9 @@ def do_gene(
 
     aa_references = []
     aa_candidates = []
-    for header, sequence in parse_fasta(Path(aa_input, aa_gene)):
+    aa_source = (internal_aa_pairs if internal_aa_pairs is not None
+                 else parse_fasta(Path(aa_input, aa_gene)))
+    for header, sequence in aa_source:
         if header.endswith("."):
             aa_references.append((header, sequence))
         else:
@@ -190,12 +196,17 @@ def do_gene(
             if not header.endswith(".")
         ]
 
+        if return_records:
+            return aa_references + aa_candidates, out_nt, recovered
+
         write_fasta(Path(nt_output, gene), out_nt, compress)
         write_fasta(
             Path(aa_output, gene.replace(".nt.", ".aa.")),
             aa_references + aa_candidates,
             compress,
         )
+    elif return_records:
+        return [], [], recovered
 
     return recovered
 

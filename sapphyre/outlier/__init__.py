@@ -174,26 +174,17 @@ def main(argsobj):
                     from_folder = "clusters"
             else:
                 logv("Detecting and Resolving Ambiguous Regions.")
+                # reads_resolve folds internal + recover in memory and writes only
+                # the terminal output to outlier/resolve/ -- no separate internal/
+                # or recovered/ folders. The modules stay importable (solo mode)
+                # and are invoked via reads_resolve's in-memory entry points.
                 resolve_passed = reads_resolve.main(this_args, from_folder)
                 if not resolve_passed:
                     print()
                     print(argsobj.formathelp())
+                    return
                 _mark_consumed(from_folder)
                 from_folder = "resolve"
-
-                logv("Removing Gross Consensus Disagreements.")
-                if not internal.main(this_args, from_folder):
-                    print()
-                    print(argsobj.formathelp())
-                _mark_consumed(from_folder)
-                from_folder = "internal"
-
-                logv("Recovering lost reads.")
-                if not recover.main(this_args, from_folder):
-                    print()
-                    print(argsobj.formathelp())
-                _mark_consumed(from_folder)
-                from_folder = "recovered"
 
             _seal_consumed_folders()
 
