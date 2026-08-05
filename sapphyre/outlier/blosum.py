@@ -686,8 +686,8 @@ class Blosum:
                 metrics = cluster_row_metrics(subset, ref_coords, median_ref_len)
                 if metrics is not None:
                     cov, _amb_pos, amb_frac = metrics
-                    fields[3] = f"{cov:.9f}"
-                    fields[4] = f"{amb_frac:.9f}"
+                    fields[3] = "0" if round(cov, 4) == 0 else f"{cov:.4f}"
+                    fields[4] = "0" if round(amb_frac, 4) == 0 else f"{amb_frac:.4f}"
                 filtered_csv.append(",".join(fields))
             cluster_out = filtered_csv
 

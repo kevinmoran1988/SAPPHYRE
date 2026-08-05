@@ -601,8 +601,8 @@ def log_resolved_consensus(
             metrics = cluster_row_metrics(subset, reference_cluster_data, _med_ref)
             if metrics is not None:
                 cov, _amb_pos, amb_frac = metrics
-                fields[3] = f"{cov:.9f}"
-                fields[4] = f"{amb_frac:.9f}"
+                fields[3] = "0" if round(cov, 4) == 0 else f"{cov:.4f}"
+                fields[4] = "0" if round(amb_frac, 4) == 0 else f"{amb_frac:.4f}"
             recomputed_csv.append(",".join(fields))
         cluster_csv_data = recomputed_csv
 

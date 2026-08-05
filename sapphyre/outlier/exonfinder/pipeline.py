@@ -400,8 +400,8 @@ def write_clusters_csv(
         cov, _ambig, ambig_frac = _recompute_cluster_metrics(
             row_tokens, nd, rc, mrl,
         )
-        out_fields[3] = f"{cov}"
-        out_fields[4] = f"{ambig_frac}"
+        out_fields[3] = "0" if round(cov, 4) == 0 else f"{cov:.4f}"
+        out_fields[4] = "0" if round(ambig_frac, 4) == 0 else f"{ambig_frac:.4f}"
         fp_.write(",".join(out_fields) + "\n")
 
     imx_iso_counters: Dict[Tuple[str, str], int] = {}

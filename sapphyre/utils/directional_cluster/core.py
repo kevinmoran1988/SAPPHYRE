@@ -247,8 +247,10 @@ class IsoformRow:
     def to_csv(self) -> str:
         node_str = "; ".join(self.nodes)
         group = "" if self.pass2_group is None else str(self.pass2_group)
+        cov = "0" if round(self.coverage, 4) == 0 else f"{self.coverage:.4f}"
+        amb = "0" if round(self.ambiguous_fraction, 4) == 0 else f"{self.ambiguous_fraction:.4f}"
         return (f"{self.gene},{self.index_string()},{self.count},"
-                f"{self.coverage},{self.ambiguous_fraction},{node_str},"
+                f"{cov},{amb},{node_str},"
                 f"{self.pseudo_tag},{self.label},{group}")
 
 
