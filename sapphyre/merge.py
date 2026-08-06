@@ -476,15 +476,11 @@ def do_protein(
                 elif len(taxons_filtered) == 1:
                     this_taxa = taxons_filtered[0]
                 else:
-                    if ref_stats:
-                        # Grab most common
-                        for reference in ref_stats:
-                            if reference in taxons_filtered:
-                                this_taxa = reference
-                                break
-                    else:
-                        # No ref stats, grab first
-                        this_taxa = most_occuring[0]
+                    # Grab most common
+                    for reference in ref_stats:
+                        if reference in taxons_filtered:
+                            this_taxa = reference
+                            break
 
             if ignore_overlap_chunks:
                 total = sum([i[2] for i in consists_of])
