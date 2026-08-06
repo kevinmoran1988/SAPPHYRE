@@ -629,21 +629,23 @@ def finalize_cluster(
     ``members_meta`` is the ClusterMember list accumulated by the main
     loop, with module annotations populated. Returns next cluster_index.
     """
-    all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
-    _dbg("finalize_cluster(index=%d, members=%d): %s",
-         cluster_index, len(members_meta), "; ".join(all_node_names))
+    if debug_enabled():
+        all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
+        _dbg("finalize_cluster(index=%d, members=%d): %s",
+             cluster_index, len(members_meta), "; ".join(all_node_names))
 
     if len(members_meta) >= 2:
-        _dbg("  finalize_cluster entry: %d members (append order): %s",
-             len(members_meta),
-             "; ".join(
-                 "%s[MSA %d-%d, %d cols, gstart=%s]" % (
-                     _bare(m.rec.node),
-                     m.rec.start, m.rec.end, len(m.rec.seq_data_coords),
-                     m.rec.genomic_start,
-                 )
-                 for m in members_meta
-             ))
+        if debug_enabled():
+            _dbg("  finalize_cluster entry: %d members (append order): %s",
+                 len(members_meta),
+                 "; ".join(
+                     "%s[MSA %d-%d, %d cols, gstart=%s]" % (
+                         _bare(m.rec.node),
+                         m.rec.start, m.rec.end, len(m.rec.seq_data_coords),
+                         m.rec.genomic_start,
+                     )
+                     for m in members_meta
+                 ))
 
         members_meta = _evict_subset_fragments(members_meta, median_ref_length)
 
