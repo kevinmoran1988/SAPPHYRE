@@ -653,11 +653,11 @@ class Blosum:
         for candidate in passing:
             raw_regulars.extend([candidate.id, candidate.raw])
 
-        if self.debug:
-            logs = [candidate.get_result() for candidate in failing]
-
         if saved_fails:
             failing = [c for i, c in enumerate(failing) if i not in saved_fails]
+
+        if self.debug:
+            logs = [candidate.get_result() for candidate in failing]
 
         # Filter cluster CSV to only include surviving nodes
         if self.is_genome and cluster_csv_data:
