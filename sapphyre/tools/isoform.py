@@ -6,7 +6,6 @@ from tempfile import NamedTemporaryFile
 from sapphyre_tools import translate
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.common import log_worker_errors, run_tool, trim_to_codon
-from xxhash import xxh3_64
 from multiprocessing import Pool
 from pyfamsa import Aligner, Sequence
 
@@ -52,7 +51,6 @@ def worker(
         Any: Computed result for worker.
     """
     print(fasta_file)
-    og_hashes = {}
     og_pubs = {}
     out_sequences = []
     sequences = []
@@ -60,8 +58,6 @@ def worker(
     insertions = []
     log = []
     for i, (header, seq) in enumerate(parse_fasta(fasta_file, True)):
-        og_hashes[xxh3_64(seq).hexdigest()] = header
-
         description, data = header.split(" ", 1)
         json_data = json.loads(data)
         pub_gene_id = json_data["pub_gene_id"]
