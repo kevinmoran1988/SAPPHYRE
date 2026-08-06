@@ -6,7 +6,6 @@ the prior hmmbuild + hmmsearch pipeline.
 """
 
 from bisect import bisect_left, bisect_right
-from time import time
 import math
 from collections import defaultdict
 from shutil import rmtree
@@ -228,29 +227,6 @@ class Hmmsearch:
         self.max_loci_per_gene = max_loci_per_gene
         self.seq_source = seq_source
         self.temp_dir = get_temp_dir()
-        self.job_queue = None
-        self.results_queue = None
-
-    def search_jobs(self, index):
-        """Worker loop for multiprocessing to consume jobs and emit results.
-
-        Args:
-        ----
-            index (Any): Worker index used for tracking progress.
-        Returns:
-        -------
-            Any: Tuple containing computed output values.
-        """
-        start = time()
-        while True:
-            queue_entry = self.job_queue.get()
-            if queue_entry is None:
-                break
-            gene, raw_hits = queue_entry
-
-            self.results_queue.put(self.search(gene, raw_hits))
-        end = time()
-        return index, (end - start)
 
     @log_worker_errors
     def search(self, gene, raw_hits):
