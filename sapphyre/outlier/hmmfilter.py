@@ -336,7 +336,6 @@ def process_batch(
                 )
             )
 
-        ref_average_data_length = []
         ref_consensus = defaultdict(list)
 
         # Create a consensus using dumb_consensus from sapphyre_tools
@@ -344,15 +343,8 @@ def process_batch(
         # Create a flex consensus using the reference sequences
         for seq in reference_seqs:
             start, end = find_index_pair(seq, "-")
-            inner_gaps = 0
             for i in range(start, end):
-                ch = seq[i]
-                ref_consensus[i].append(ch)
-                if ch == "-":
-                    inner_gaps += 1
-
-            # Non-gap count = (end - start) - inner_gaps; chars outside [start, end) are all gaps
-            ref_average_data_length.append((end - start) - inner_gaps)
+                ref_consensus[i].append(seq[i])
 
         nodes = kick_read_consensus(
             ref_consensus,
@@ -363,14 +355,6 @@ def process_batch(
             args.debug,
             gene,
         )
-
-        # Calculate the average amount of data characters in the reference sequences
-        if ref_average_data_length:
-            ref_average_data_length = sum(ref_average_data_length) / len(
-                ref_average_data_length
-            )
-        else:
-            ref_average_data_length = 0
 
         nodes.sort(key=lambda hit: hit.score, reverse=True)
         header_to_hits = defaultdict(list)
