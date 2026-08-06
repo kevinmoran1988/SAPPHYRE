@@ -478,13 +478,7 @@ def cluster_ids(
             # proves backbone monotonicity, upstream anchor, sub-gene cap.
             gate_passed = (direction is not None or at_frontier
                            or not metrics["has_new_content"])
-            in_established_slot = any(
-                m.module_slot is not None
-                and m.rec.seq_data_coords & rec.seq_data_coords
-                for m in members_meta
-            )
-            # Scalar flag above still gates the Path B size check below; the
-            # module geometry itself relaxes only vs actual slot members.
+            # Module geometry relaxes only vs actual slot members.
             established_recs = {
                 id(m.rec) for m in members_meta
                 if m.module_slot is not None
@@ -676,7 +670,14 @@ def cluster_ids(
                         #         union_ratio = union_size / rec_len
                         #         if union_ratio > effective_ratio:
                         #             effective_ratio = union_ratio
-                        if effective_ratio < 0.50 and not in_established_slot:
+                        # Bypass the contained size check when rec already
+                        # shares columns with an established slot member;
+                        # computed inline here (its only consumer) to avoid the
+                        # per-member scan on every candidate.
+                        if effective_ratio < 0.50 and not any(
+                                m.module_slot is not None
+                                and m.rec.seq_data_coords & rec.seq_data_coords
+                                for m in members_meta):
                             if _lookahead_extends_walk(
                                     rec, idx, strand_ids, current_rec,
                                     max_id_distance):
