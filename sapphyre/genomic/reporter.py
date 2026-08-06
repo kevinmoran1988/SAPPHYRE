@@ -2893,14 +2893,13 @@ def main(args: Namespace):
         if core_sequences is None:
             raise ValueError(f"Missing or corrupt reference sequences for gene {gene!r}")
 
-        gff_merge_result = [
-            (hit.parent, get_merge_header(hit), hit.coords, hit.strand, hit.frame)
-            for hit in hits
-        ]
+        gff_merge_result = []
         gene_nodes = []
         for hit in hits:
+            mh = get_merge_header(hit)
+            gff_merge_result.append((hit.parent, mh, hit.coords, hit.strand, hit.frame))
             gene_nodes.extend(get_raw_nodes(hit))
-            key = (hit.gene, get_merge_header(hit), str(hit.frame))
+            key = (hit.gene, mh, str(hit.frame))
             gff_score_by_key[key] = max(gff_score_by_key.get(key, float("-inf")), hit.score)
 
         aa_core_sequences = []
