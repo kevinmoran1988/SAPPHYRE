@@ -637,7 +637,6 @@ def write_exonfinder_gff(
     resolve_gff_path: Optional[str],
     out_gff_path: str,
     worker_gff_lines: List[str],
-    gene_states: Dict[str, GeneState],
     all_split_trim: Dict[str, Tuple[int, int]],
     all_kicked_nodes: Set[str],
 ) -> None:
@@ -1462,7 +1461,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             out_gff_name = path.basename(resolve_gff_path).replace("_resolve_", "_exonfinder_")
         out_gff_path = path.join(output_folder, out_gff_name)
         write_exonfinder_gff(
-            resolve_gff_path, out_gff_path, all_gff_lines, gene_states,
+            resolve_gff_path, out_gff_path, all_gff_lines,
             all_split_trim, all_kicked_nodes,
         )
         # Propagate native column-cull edge-trims / intron-splits onto the
