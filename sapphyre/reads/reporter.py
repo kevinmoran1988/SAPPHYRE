@@ -286,34 +286,29 @@ class Reporter:
                     header_to_score.get(hit.node, 0), hit.score
                 )
 
-        if (
-            (self.list_of_wanted_genes and gene in self.list_of_wanted_genes)
-            or (self.blacklist and gene not in self.blacklist)
-            or (not self.list_of_wanted_genes and not self.blacklist)
-        ):
-            # Trim and save the sequences
-            aa_output, nt_output = print_unmerged_sequences(
-                this_hits,
+        # Trim and save the sequences
+        aa_output, nt_output = print_unmerged_sequences(
+            this_hits,
+        )
+
+        aa_output = tag(aa_output, prepare_dupes, this_gene_dupes)
+        nt_output = tag(nt_output, prepare_dupes, this_gene_dupes)
+
+        if aa_output:
+            # If valid sequences were found, insert the present references
+            aa_core_sequences = print_core_sequences(
+                gene,
+                core_sequences,
+                target_taxon,
+                top_refs,
             )
+            # Write the output
+            write_fasta(this_aa_path, aa_core_sequences + aa_output, self.compress)
 
-            aa_output = tag(aa_output, prepare_dupes, this_gene_dupes)
-            nt_output = tag(nt_output, prepare_dupes, this_gene_dupes)
+            this_nt_path = path.join(self.nt_out_path, gene + ".nt.fa")
+            write_fasta(this_nt_path, nt_output, self.compress)
 
-            if aa_output:
-                # If valid sequences were found, insert the present references
-                aa_core_sequences = print_core_sequences(
-                    gene,
-                    core_sequences,
-                    target_taxon,
-                    top_refs,
-                )
-                # Write the output
-                write_fasta(this_aa_path, aa_core_sequences + aa_output, self.compress)
-
-                this_nt_path = path.join(self.nt_out_path, gene + ".nt.fa")
-                write_fasta(this_nt_path, nt_output, self.compress)
-
-            log_step(f"{gene}", f"Had {len(aa_output)} sequences", lap=True, level=2)
+        log_step(f"{gene}", f"Had {len(aa_output)} sequences", lap=True, level=2)
 
         return (
             gene,
