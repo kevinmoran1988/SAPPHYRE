@@ -110,21 +110,6 @@ def candidate_pairwise_calls(candidate: Record, refs: list) -> list:
     ]
 
 
-def has_minimum_data(seq, cand_rejected_indices, min_data, start_offset, gap="-"):
-    """Return True if the sequence has enough non-gap data after column culling."""
-    total = 0
-    non_gap = 0
-    for raw_i, character in enumerate(seq):
-        if (raw_i + start_offset) in cand_rejected_indices:
-            continue
-        total += 1
-        if character != gap:
-            non_gap += 1
-    if total == 0:
-        return False
-    return non_gap / total >= min_data
-
-
 def is_same_variant(header1, header2) -> bool:
     """Return True if two headers belong to the same reference variant."""
     return header1[:-8] == header2[:-8]
