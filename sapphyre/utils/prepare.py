@@ -12,7 +12,6 @@ from isal import igzip as isal_gzip
 
 import sapphyre_tools
 import wrap_rocks
-from isal import igzip as isal_gzip
 from msgspec import json
 from needletail import NeedletailError
 from tqdm import tqdm
