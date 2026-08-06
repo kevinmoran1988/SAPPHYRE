@@ -112,11 +112,7 @@ def determine_direction(
         return current_direction
 
     this_direction = "forward" if start >= current_start else "reverse"
-    if (
-        current_direction == "bi"
-        or this_direction == "bi"
-        or this_direction == current_direction
-    ):
+    if current_direction == "bi" or this_direction == current_direction:
         return this_direction
     return None
 
