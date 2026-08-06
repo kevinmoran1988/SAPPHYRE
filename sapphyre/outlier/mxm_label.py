@@ -206,8 +206,11 @@ def run(
 
             # What each row displaces from base.
             removed: Dict[int, List[str]] = {}
+            row_nodes: Dict[int, List[str]] = {}
             for i in mxa_i:
-                row_set = set(_parse_nodes(all_rows[i].get("nodes_in_cluster", "")))
+                parsed = _parse_nodes(all_rows[i].get("nodes_in_cluster", ""))
+                row_nodes[i] = parsed
+                row_set = set(parsed)
                 removed[i] = [n for n in base_walk if n not in row_set]
 
             # Slots by removal co-occurrence. Adjacency alone does not merge.
@@ -257,7 +260,7 @@ def run(
                     )
                     continue
                 comp = slots[_find(parent, rem[0])]
-                nodes = _parse_nodes(row.get("nodes_in_cluster", ""))
+                nodes = row_nodes[i]
                 added = [n for n in nodes if n not in base_set]
                 retained = [n for n in comp if n not in rem]
                 card = len(added) + len(retained)
