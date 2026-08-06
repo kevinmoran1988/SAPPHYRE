@@ -354,7 +354,6 @@ def post_process_gene(job: GeneJob) -> GeneResult:
     except Exception:
         logerr(f"[exonfinder] Rust process_gene failed for {gene_key}")
         return _empty()
-    t_call_end = wall_now()
 
     # Write outputs (AA = Rust post-split records, NT = pre-codon-trim into
     # pn2codon). Keep them in lockstep: merge derives the NT name from the AA and
@@ -417,9 +416,8 @@ def post_process_gene(job: GeneJob) -> GeneResult:
 
     # The Rust side reports per-stage durations as a 6-tuple of floats.
     # pipeline.py's stage aggregator wants (stage, start, end) intervals;
-    # synthesize them from start=0 since only (end - start) is consumed for
-    # the CPU-sum display.  Wrap the whole thing in a (call_start, call_end)
-    # outer record so the orchestrator-visible wall time stays accurate.
+    # synthesize them from t_call_start since only (end - start) is consumed
+    # for the CPU-sum display.
     rt = result.get("timings", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     t_hmm, t_cull, t_nt, t_flank, t_gap, t_finalize = [float(x) for x in rt]
     timings: List[Tuple[str, float, float]] = [
@@ -430,10 +428,6 @@ def post_process_gene(job: GeneJob) -> GeneResult:
         ("codon_map_nt", t_call_start, t_call_start + t_nt),
         ("finalize",     t_call_start, t_call_start + t_finalize),
     ]
-    # Anchor the closing wall time so the orchestrator sees the right
-    # wall-clock span (sum of stage durations may underflow when stages
-    # overlap inside the Rust call; this keeps the outer wall correct).
-    _ = t_call_end
 
     return GeneResult(
         kicked_headers=set(result["kicked_headers"]),
