@@ -54,7 +54,7 @@ def tag(
             1
             + sum(prepare_dupes.get(node, 0) for node in nodes)
             + sum(
-                prepare_dupes.get(child, 1)
+                1 + prepare_dupes.get(int(child), 0)
                 for child in reporter_dupes.get(this_node, [])
             )
         )
