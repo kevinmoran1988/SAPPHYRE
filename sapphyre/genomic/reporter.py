@@ -951,8 +951,6 @@ def filter_multi_overlaps(
     Returns:
         list[Hit]: Filtered hits.
     """
-    import heapq
-
     # ---- group by parent / strand / base-node ----
     grouped = defaultdict(list)
     passthrough = []
