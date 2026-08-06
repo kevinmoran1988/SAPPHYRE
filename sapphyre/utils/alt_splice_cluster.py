@@ -996,6 +996,17 @@ def _reparent_alt_isoforms(alt_isoforms, merged_to_host, merged_anchor_exons,
     if not merged_to_host:
         return list(alt_isoforms)
 
+    # node_to_rec keys may or may not carry a NODE_ prefix: iso.nodes are bare,
+    # new_anchor keeps the original ClusterRec.node form. Resolve each name by
+    # trying both forms to tolerate either convention.
+    def _resolve(name):
+        r = node_to_rec.get(name)
+        if r is not None:
+            return r
+        if name.startswith("NODE_"):
+            return node_to_rec.get(name.removeprefix("NODE_"))
+        return node_to_rec.get(f"NODE_{name}")
+
     fixed = []
     for iso in alt_isoforms:
         if iso.cluster_index not in merged_to_host:
@@ -1009,17 +1020,6 @@ def _reparent_alt_isoforms(alt_isoforms, merged_to_host, merged_anchor_exons,
         if not new_anchor:
             fixed.append(iso)
             continue
-
-        # node_to_rec keys may or may not carry a NODE_ prefix: iso.nodes are bare,
-        # new_anchor keeps the original ClusterRec.node form. Resolve each name by
-        # trying both forms to tolerate either convention.
-        def _resolve(name):
-            r = node_to_rec.get(name)
-            if r is not None:
-                return r
-            if name.startswith("NODE_"):
-                return node_to_rec.get(name.removeprefix("NODE_"))
-            return node_to_rec.get(f"NODE_{name}")
 
         # Union of bare node names for the new IsoformRow.
         bare_nodes = {_bare(n) for n in iso.nodes} | {_bare(n) for n in new_anchor}
