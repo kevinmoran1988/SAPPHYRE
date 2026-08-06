@@ -498,6 +498,11 @@ class Aligner:
             ]
             if missing_nt_headers:
                 logv(f"ERROR CAUGHT in {gene}: {len(missing_nt_headers)} AA header(s) are missing from the NT handoff after filtering", level=0)
+                if temp_nt is not None:
+                    try:
+                        unlink(nt_path_for_codon)
+                    except OSError:
+                        pass
                 return False, {}, {}
 
             adjusted_nt = [
@@ -515,6 +520,11 @@ class Aligner:
             )
 
             if not self.is_genome:
+                if temp_nt is not None:
+                    try:
+                        unlink(nt_path_for_codon)
+                    except OSError:
+                        pass
                 return True, {}, {}
 
             seen_orig_headers = set()
