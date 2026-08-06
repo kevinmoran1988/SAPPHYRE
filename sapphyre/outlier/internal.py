@@ -13,7 +13,7 @@ from ..utils.common import log_worker_errors, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import log_step, logerr, logv
 
-ALLOWED_EXTENSIONS = (".fa", ".fas", ".fasta", ".fa", ".gz", ".fq", ".fastq")
+ALLOWED_EXTENSIONS = (".fa", ".fas", ".fasta", ".gz", ".fq", ".fastq")
 
 
 class Record(Struct):
