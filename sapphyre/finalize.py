@@ -349,7 +349,7 @@ def _drop_truncated_isoforms(aa_content, nt_content, truncated):
     """Drop sequences whose (taxa, cluster_index) is tagged isoform_type=truncated.
 
     ``truncated`` is the per-gene set of ``(taxa_id, cluster_index)`` from
-    _load_truncated_clusters (pseudogene_detect's tag, carried through the
+    _load_cluster_metadata (pseudogene_detect's tag, carried through the
     combined cluster CSV). Run before pick_best_isoforms so a truncated isoform
     can't win the sibling collapse and strand its non-truncated siblings.
     """
@@ -403,13 +403,21 @@ def _cluster_required_coverage(exon_count, base_coverage, min_exons, exons_for_f
     return floor + (base_coverage - floor) * ((1.0 - frac) ** 2)
 
 
-def _load_cluster_exon_counts(search_bases):
-    """Map ``gene -> {(taxa_id, cluster_index): exon_count}`` from combine's CSV.
+def _load_cluster_metadata(search_bases):
+    """Load per-gene exon counts and truncated tandem copies from combine's CSV.
 
     Reads the ``*_combined_cluster.csv`` sitting in one of ``search_bases`` (the
-    reconcile output). ``taxa_id`` is ``clean_taxa(csv taxa)`` to match a header's
-    field-2, and ``exon_count`` is the number of ``; ``-separated node groups.
-    Returns an empty dict when no CSV is present (non-genome runs).
+    reconcile output) exactly once and derives both maps in a single pass:
+
+    * ``exon_counts``: ``gene -> {(taxa_id, cluster_index): exon_count}``, where
+      ``taxa_id`` is ``clean_taxa(csv taxa)`` (matches a header's field-2) and
+      ``exon_count`` is the number of ``; ``-separated node groups.
+    * ``truncated``: ``gene -> {(taxa_id, cluster_index), ...}`` for copies tagged
+      "truncated" by pseudogene_detect in the ``pseudogenic`` column (located by
+      name).
+
+    Returns ``({}, {})`` when no CSV is present (non-genome runs). ``truncated``
+    stays empty when the CSV has no ``pseudogenic`` column.
     """
     source = None
     for base in search_bases:
@@ -418,63 +426,37 @@ def _load_cluster_exon_counts(search_bases):
             source = matches[0]
             break
     if source is None:
-        return {}
+        return {}, {}
 
     counts = defaultdict(dict)
-    with open(source, newline="") as fp:
-        reader = csv.reader(fp)
-        try:
-            next(reader)
-        except StopIteration:
-            return {}
-        for row in reader:
-            if len(row) < 7:
-                continue
-            taxa_id = clean_taxa(row[0])
-            gene = row[1].split(".")[0]
-            cluster_index = row[2]
-            exon_count = len([n for n in row[6].split("; ") if n.strip()])
-            counts[gene][(taxa_id, cluster_index)] = exon_count
-    return counts
-
-
-def _load_truncated_clusters(search_bases):
-    """Map ``gene -> {(taxa_id, cluster_index), ...}`` for truncated tandem copies.
-
-    Reads the same ``*_combined_cluster.csv`` as _load_cluster_exon_counts.
-    pseudogene_detect stores the truncated tag in the ``pseudogenic`` column
-    (value "truncated"). ``taxa_id`` is ``clean_taxa(csv taxa)`` to match a
-    header's field-2; the column is located by name. Empty for non-genome runs
-    or when nothing was tagged truncated.
-    """
-    source = None
-    for base in search_bases:
-        matches = sorted(Path(base).glob("*_combined_cluster.csv"))
-        if matches:
-            source = matches[0]
-            break
-    if source is None:
-        return {}
-
     truncated = defaultdict(set)
     with open(source, newline="") as fp:
         reader = csv.reader(fp)
         try:
             header = next(reader)
         except StopIteration:
-            return {}
+            return {}, {}
         try:
             tag_col = header.index("pseudogenic")
         except ValueError:
-            return {}
+            tag_col = None
         for row in reader:
-            if len(row) <= tag_col or row[tag_col].strip().lower() != "truncated":
-                continue
-            taxa_id = clean_taxa(row[0])
-            gene = row[1].split(".")[0]
-            cluster_index = row[2]
-            truncated[gene].add((taxa_id, cluster_index))
-    return truncated
+            if len(row) >= 7:
+                taxa_id = clean_taxa(row[0])
+                gene = row[1].split(".")[0]
+                cluster_index = row[2]
+                exon_count = len([n for n in row[6].split("; ") if n.strip()])
+                counts[gene][(taxa_id, cluster_index)] = exon_count
+            if (
+                tag_col is not None
+                and len(row) > tag_col
+                and row[tag_col].strip().lower() == "truncated"
+            ):
+                taxa_id = clean_taxa(row[0])
+                gene = row[1].split(".")[0]
+                cluster_index = row[2]
+                truncated[gene].add((taxa_id, cluster_index))
+    return counts, truncated
 
 
 def coverage_kick_masked(
@@ -1486,12 +1468,11 @@ def process_folder(args, input_path):
     # Per-gene exon counts (from combine's cluster CSV) drive the exon-aware
     # easing of the --coverage kick. Empty for non-genome runs -> flat coverage.
     logv("Loading cluster exon counts for coverage kick", level=1)
-    cluster_exon_counts = _load_cluster_exon_counts(search_bases)
+    cluster_exon_counts, truncated_all = _load_cluster_metadata(search_bases)
     # Truncated tandem copies (pseudogene_detect) dropped per gene in clean_gene.
-    # On by default; --keep-truncated skips the load so nothing is dropped.
+    # On by default; --keep-truncated drops nothing.
     truncated_clusters = (
-        {} if getattr(args, "keep_truncated", False)
-        else _load_truncated_clusters(search_bases)
+        {} if getattr(args, "keep_truncated", False) else truncated_all
     )
 
     arguments = []
