@@ -35,7 +35,7 @@ def generate_gene_matrix(
                 samples.append(sample_folder)
 
                 genes_present = {
-                    gene.split(".")[0]: False
+                    gene.split(".")[0]
                     for gene in os.listdir(sample_path)
                     if gene.endswith(".fa") or gene.endswith(".fa.gz")
                 }
