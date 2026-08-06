@@ -434,14 +434,7 @@ def cluster_ids(
                 accept(rec, role="extending", direction=current_direction)
                 continue
 
-            # ---- Strand and ID-distance gates (heuristic prerequisites) ----
-            if rec.strand != current_rec.strand:
-                _dbg("  -> SKIP heuristic: strand mismatch (cand=%s vs last=%s)",
-                     rec.strand, current_rec.strand)
-                # Treat as a break (no compatible direction).
-                break_and_seed(rec)
-                continue
-
+            # ---- ID-distance gate (heuristic prerequisite) ----
             cluster_distance = get_min_distance(current_indices, rec.ids)
             if cluster_distance > max_id_distance:
                 _dbg("  -> SKIP heuristic: cluster_distance=%d > max_id_distance=%d",
