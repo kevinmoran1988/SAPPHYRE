@@ -224,7 +224,7 @@ def get_bath_results(tbl_output):
     for line in file_content:
         if line.startswith("#"):
             # Header lines vary in spacing; just look for the hit-ID label.
-            if "hit ID" in line or "hit id" in line.lower():
+            if "hit id" in line.lower():
                 layout_offset = 1
                 break
             # Stop scanning once we hit the dashed separator (`#---...`).
