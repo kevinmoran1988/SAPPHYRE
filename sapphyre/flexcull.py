@@ -733,11 +733,6 @@ class Flexcull:
                         self.mismatches, all_dashes_by_index,
                         character_at_each_pos, gap_present_threshold,
                     )
-                    if kick:
-                        follow_through[header] = True, 0, 0, []
-                        if self.debug:
-                            codon_log.append(f"{header},{kick}\n")
-                        kick = False
 
                 out_line = "".join(out_line)
                 data_length = cull_end - cull_start
