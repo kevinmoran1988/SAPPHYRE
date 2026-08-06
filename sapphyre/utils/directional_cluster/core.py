@@ -530,6 +530,7 @@ def _has_paralog_overlap(rec, members_meta, max_candidate_overlap,
         seam_slot = next(
             (m.module_slot for m in members_meta
              if m.rec is exclude_rec and m.module_slot is not None), None)
+    window_cache = {}
     for member in members_meta:
         m_rec = member.rec
         # Frontier seam is not paralog evidence; a real copy re-covers
@@ -551,7 +552,12 @@ def _has_paralog_overlap(rec, members_meta, max_candidate_overlap,
                     < _FRONTIER_RECOVER_CAP):
                 continue
         full_coords = m_rec.seq_data_coords
-        window = _module_rep_window(member, members_meta)
+        gid = member.module_slot
+        if gid in window_cache:
+            window = window_cache[gid]
+        else:
+            window = _module_rep_window(member, members_meta)
+            window_cache[gid] = window
         if window is None:
             if _paralog_check(rec, full_coords, len_r, max_candidate_overlap):
                 return True
