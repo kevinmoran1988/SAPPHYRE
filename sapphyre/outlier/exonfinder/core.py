@@ -397,12 +397,28 @@ class GeneState:
             if r.imx_anchor is not None
         ]
 
+    def _sorted_module_members(self, cluster_key: str) -> List[Recovery]:
+        members = [
+            r for r in self.recoveries
+            if r.module is not None and r.cluster_key == cluster_key
+        ]
+        if len(members) >= 2:
+            r0 = members[0]
+            if r0.flank_anchor is not None:
+                descending = r0.flank_anchor.is_leading != (
+                    r0.locus.strand == "-"
+                )
+            else:
+                descending = r0.locus.strand == "-"
+            members.sort(key=lambda r: r.locus.bp_start, reverse=descending)
+        return members
+
     def module_alternatives(self, cluster_key: str) -> List[Recovery]:
-        members = self.module_slots_by_cluster().get(cluster_key, [])
+        members = self._sorted_module_members(cluster_key)
         return members[1:] if len(members) >= 2 else []
 
     def module_rep_for(self, cluster_key: str) -> Optional[Recovery]:
-        members = self.module_slots_by_cluster().get(cluster_key, [])
+        members = self._sorted_module_members(cluster_key)
         return members[0] if len(members) >= 2 else None
 
     def module_recoveries(self) -> List[Recovery]:
