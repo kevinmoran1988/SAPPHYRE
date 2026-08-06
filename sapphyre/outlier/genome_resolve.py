@@ -236,7 +236,7 @@ def log_resolved_consensus(
 
     try:
         raw_sequences = {
-            header: del_cols(seq, x_positions[header], True)
+            header: seq
             for header, seq in parse_fasta(str(nt_in))
         }
     except (ValueError, OSError):
