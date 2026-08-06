@@ -192,7 +192,7 @@ def main(args):
 
     genus_scrape = set()
     for organism in to_scrape:
-        genus = organism.replace("_", " ").replace("PROKKA_", "").split(" ")[0]
+        genus = organism.replace("_", " ").split(" ")[0]
         genus_scrape.add(genus)
 
     genus_scrape = list(genus_scrape)
