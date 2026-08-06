@@ -919,7 +919,7 @@ def do_folder(input_folder, args):
         for parent, lines in gff_result.items():
             gff_fp.write(gff_parents[parent])
             lines.sort(key=lambda x: x[0])
-            gff_fp.write("\n".join(i[1] for i in lines))
+            gff_fp.write("\n".join(i[1] for i in lines) + "\n")
 
     if args.cluster_log_output is not None:
         for gene_a, gene_b in combinations(gene_to_cluster_coords.keys(), 2):
