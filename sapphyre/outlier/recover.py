@@ -190,11 +190,7 @@ def do_gene(
         aa_candidates.sort(key=lambda x: find_index_pair(x[1], "-")[0])
         aa_order = [header for header, _ in aa_candidates]
         nt_sequences = dict(out_nt)
-        out_nt = [
-            (header, nt_sequences[header])
-            for header in aa_order
-            if not header.endswith(".")
-        ]
+        out_nt = [(header, nt_sequences[header]) for header in aa_order]
 
         if return_records:
             return aa_references + aa_candidates, out_nt, recovered
