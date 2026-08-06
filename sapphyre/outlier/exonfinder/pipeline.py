@@ -1114,21 +1114,22 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
             )
             flank_total_hits += 1
 
-            search_window_rows.append({
-                "type": "flank",
-                "gene": gene_aa_file.removesuffix(".gz"),
-                "scaffold": cand["scaffold"],
-                "strand": cand["strand"],
-                "frame": cand["frame"],
-                "window_start": cand.get("gap_start"),
-                "window_end": cand.get("gap_end"),
-                "hit_start": cand["hit_start"],
-                "hit_end": cand["hit_end"],
-                "cluster_key": cand.get("cluster_key", ""),
-                "tag": flank_tag,
-                "node_a": cand.get("node_name", ""),
-                "node_b": "",
-            })
+            if _debug_level:
+                search_window_rows.append({
+                    "type": "flank",
+                    "gene": gene_aa_file.removesuffix(".gz"),
+                    "scaffold": cand["scaffold"],
+                    "strand": cand["strand"],
+                    "frame": cand["frame"],
+                    "window_start": cand.get("gap_start"),
+                    "window_end": cand.get("gap_end"),
+                    "hit_start": cand["hit_start"],
+                    "hit_end": cand["hit_end"],
+                    "cluster_key": cand.get("cluster_key", ""),
+                    "tag": flank_tag,
+                    "node_a": cand.get("node_name", ""),
+                    "node_b": "",
+                })
 
     t_flank_insert = perf_counter()
     print(f"  Flank candidate insertion: {t_flank_insert - t_flank_start:.2f}s ({flank_total_hits} candidates across {len(gene_to_flank)} genes)")
