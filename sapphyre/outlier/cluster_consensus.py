@@ -232,10 +232,9 @@ def do_gene(
         ))
 
     if not final_clusters:
-        aa_out = list(parse_fasta(path.join(aa_gene_input_path, gene)))
-        nt_out = list(parse_fasta(path.join(nt_gene_input_path, gene.replace(".aa.", ".nt."))))
-        write_fasta(path.join(aa_gene_output_path, gene), aa_out, compress=compress)
-        write_fasta(path.join(nt_gene_output_path, gene.replace(".aa.", ".nt.")), nt_out, compress=compress)
+        nt_out = list(parse_fasta(path.join(nt_gene_input_path, nt_gene_name)))
+        write_fasta(path.join(aa_gene_output_path, gene), aa_parsed, compress=compress)
+        write_fasta(path.join(nt_gene_output_path, nt_gene_name), nt_out, compress=compress)
         return events, set()
 
     # Filter 1: Coverage
