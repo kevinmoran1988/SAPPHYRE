@@ -19,7 +19,6 @@ def generate_gene_matrix(
         None: None.
     """
     genes = set()
-    samples = []
     folder1 = os.path.join(orthoset_source, orthoset_target, orthoset_genes)
     # Collect all genes from folder1
     for gene_file in os.listdir(folder1):
@@ -32,8 +31,6 @@ def generate_gene_matrix(
         for sample_folder in os.listdir(folder2):
             sample_path = os.path.join(folder2, sample_folder, "align")
             if os.path.isdir(sample_path):
-                samples.append(sample_folder)
-
                 genes_present = {
                     gene.split(".")[0]
                     for gene in os.listdir(sample_path)
