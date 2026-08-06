@@ -315,7 +315,7 @@ class ConsensusMerge:
             self.results_queue.put(self.do_gene(*queue_entry))
         return index
 
-    def do_gene(self, aa_gene, nt_gene, consecutive_nodes):
+    def do_gene(self, aa_gene, nt_gene):
         """Process a single gene: cluster, consensus-merge, and output."""
         raw_gene = aa_gene.split(".")[0]
 
@@ -647,7 +647,6 @@ def do_folder(input_folder, args):
     for d in (aa_gene_output, nt_gene_output):
         makedirs(d)
 
-    gff_consecutive_genes = defaultdict(dict)
     expected_gff_path = path.join(orthoset_root, "coords", args.orthoset + "_coords.gff")
     column_cull_gff = path.join(orthoset_root, "coords", args.orthoset + "_column_cull_coords.gff")
     if path.exists(column_cull_gff):
@@ -666,10 +665,6 @@ def do_folder(input_folder, args):
     node_to_gff_data = {}
 
     if is_genome:
-        if alternative_gene_finding_mode:
-            current_group_index = 0
-            current_gene = ""
-
         with open(expected_gff_path) as fp:
             for line in fp:
                 fields = line.strip().split("\t")
@@ -691,12 +686,6 @@ def do_folder(input_folder, args):
                 node_to_gff_data[name] = parent, int(start), int(end), strand
                 gff_data[name] = parent, int(start), int(end), strand
                 gff_result[parent].append((int(start), line.strip()))
-
-                if alternative_gene_finding_mode:
-                    if gene != current_gene:
-                        current_gene = gene
-                        current_group_index += 1
-                    gff_consecutive_genes[gene][name] = current_group_index
 
     # Cluster metadata + pseudogene/multi-exon annotation are GENOME-ONLY and
     # feed the cluster_iter CSV. Gate on the cluster CSV's existence, NOT
@@ -770,8 +759,7 @@ def do_folder(input_folder, args):
         jobs_queue = manager.Queue()
         results_queue = manager.Queue()
         for aa_gene in listdir(aa_gene_input):
-            gene_name = aa_gene.split(".")[0]
-            jobs_queue.put((aa_gene, make_nt_name(aa_gene), gff_consecutive_genes.get(gene_name, {})))
+            jobs_queue.put((aa_gene, make_nt_name(aa_gene)))
         for _ in range(args.processes):
             jobs_queue.put(None)
         consensus_merge.jobs_queue = jobs_queue
@@ -781,9 +769,8 @@ def do_folder(input_folder, args):
         logs = iter_queue(results_queue)
     else:
         for aa_gene in listdir(aa_gene_input):
-            gene_name = aa_gene.split(".")[0]
             logs.append(consensus_merge.do_gene(
-                aa_gene, make_nt_name(aa_gene), gff_consecutive_genes.get(gene_name, {}),
+                aa_gene, make_nt_name(aa_gene),
             ))
 
     taxa = path.basename(input_folder)
