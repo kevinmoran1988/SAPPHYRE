@@ -226,7 +226,7 @@ def do_gene(
         final_clusters.append(ClusterObj(
             node_set, min(starts), max(ends),
             coverage, cluster_seqs,
-            set(range(min(starts), max(ends))) if starts else set(),
+            set(range(min(starts), max(ends))),
             cluster_index,
             isoform_type,
         ))
