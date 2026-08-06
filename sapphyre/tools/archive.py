@@ -77,16 +77,16 @@ def process_folder(args, superfolder_path):
     -------
         Any: Computed result for process folder.
     """
+    sub_folders = {
+        "blosum",
+        "hmmfilter",
+        "clusters",
+        "exonfinder",
+        "resolve",
+        "trimmed",
+        "miniprot",
+    }
     if not args.specific_directories:
-        sub_folders = {
-            "blosum",
-            "hmmfilter",
-            "clusters",
-            "exonfinder",
-            "resolve",
-            "trimmed",
-            "miniprot",
-        }
         directories_to_archive = {
             "align",
             "outlier",
