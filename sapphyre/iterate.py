@@ -378,6 +378,12 @@ def iterate(folder, args):
             logv("WARNING: No sequences passed HMM filtering. Nothing to iterate.", level=0)
             return False
 
+        # Flush the buffered FASTA so the diamond makedb subprocess reads
+        # every HMM-passing sequence.  temp_fp is block-buffered and only
+        # closes at the end of this `with` block, so without this the final
+        # buffered chunk is not yet on disk when makedb reads the file.
+        temp_fp.flush()
+
         run_tool(
             [
                 "diamond",
