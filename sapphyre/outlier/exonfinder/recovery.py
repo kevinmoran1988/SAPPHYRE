@@ -89,10 +89,12 @@ def _build_gene_metrics_ctx(
 
     ref_lens.sort()
     n = len(ref_lens)
-    median_ref_len = (
-        ref_lens[n // 2] if n % 2 == 1
-        else (ref_lens[n // 2 - 1] + ref_lens[n // 2]) / 2
-    )
+    if n == 0:
+        median_ref_len = 0.0
+    elif n % 2 == 1:
+        median_ref_len = ref_lens[n // 2]
+    else:
+        median_ref_len = (ref_lens[n // 2 - 1] + ref_lens[n // 2]) / 2
 
     return node_data, ref_coords, float(median_ref_len)
 
