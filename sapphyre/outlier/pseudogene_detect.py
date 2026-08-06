@@ -431,16 +431,16 @@ def rebase_families(
     return rebased, remap
 
 
-def _longest_deficit_run(base: PseudoResult, alt: PseudoResult,
+def _longest_deficit_run(base_have: frozenset, base_rank: Dict[int, int],
+                         alt: PseudoResult,
                          max_gap: int = _TRUNC_RUN_MAX_GAP) -> int:
-    deficit = (base.ref_columns & base.covered_cols) - alt.covered_cols
+    deficit = base_have - alt.covered_cols
     if not deficit:
         return 0
-    rank = {c: i for i, c in enumerate(sorted(base.ref_columns))}
     cols = sorted(deficit)
     best = run = 1
     for a, b in zip(cols, cols[1:]):
-        if rank[b] == rank[a] + 1 and b - a <= max_gap:
+        if base_rank[b] == base_rank[a] + 1 and b - a <= max_gap:
             run += 1
         else:
             run = 1
@@ -468,10 +468,18 @@ def detect_truncated_copies(results: List[PseudoResult]) -> Set[str]:
     truncated: Set[str] = set()
     for grp in groups.values():
         yardstick = max(grp, key=lambda r: (r.csv_coverage, len(r.covered_cols)))
-        for r in grp:
-            if r is yardstick or r.isoform_type not in _TRUNC_CHECK_TYPES:
-                continue
-            if _longest_deficit_run(yardstick, r) >= _TRUNC_MIN_RUN:
+        candidates = [
+            r for r in grp
+            if r is not yardstick and r.isoform_type in _TRUNC_CHECK_TYPES
+        ]
+        if not candidates:
+            continue
+        # yardstick is loop-invariant across the group: build its covered-ref
+        # set and column-rank index once, not once per candidate.
+        yard_have = yardstick.ref_columns & yardstick.covered_cols
+        yard_rank = {c: i for i, c in enumerate(sorted(yardstick.ref_columns))}
+        for r in candidates:
+            if _longest_deficit_run(yard_have, yard_rank, r) >= _TRUNC_MIN_RUN:
                 truncated.add(r.cluster_id)
     return truncated
 
