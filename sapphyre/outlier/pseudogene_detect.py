@@ -288,10 +288,6 @@ def analyze_cluster(
     # --- Missing internal ref columns ---
     missing_internal = 0
     all_covered = frozenset().union(*(n.covered_cols for n in nodes))
-    if ref_columns:
-        if all_covered:
-            internal_range = range(min(all_covered), max(all_covered) + 1)
-            missing_internal = len(ref_columns.intersection(internal_range) - all_covered)
 
     # Deletion detection is intentionally disabled: it can't tell a real
     # missing-ref-column run from a detector artifact that splits one exon
