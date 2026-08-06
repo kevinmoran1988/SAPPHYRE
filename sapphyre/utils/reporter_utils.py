@@ -185,6 +185,7 @@ def print_core_sequences(gene, core_sequences, target_taxon, top_refs):
         Any: Computed result for print core sequences.
     """
     result = []
+    top_refs = set(top_refs)
     for taxon, taxa_id, seq in sorted(core_sequences):
         if taxon not in top_refs:
             continue
