@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from ..utils.core import logv
+from ..utils.core import logv, logerr
 from ..utils.common import log_worker_errors, run_tool
 
 _DOWNLOAD_BUFFER = 1 << 20  # 1 MiB
@@ -170,11 +170,30 @@ def main(args):
             acession = fields[0]
             arguments.append((cmd, acession, path_to_download, args.verbose, wgs_flag))
 
+    # Resilient download: attempt every accession regardless of individual
+    # failures (each failure is already logged with context by the
+    # log_worker_errors decorator), then report a summary. One bad accession
+    # must neither crash the run nor cancel the remaining downloads.
+    failed = 0
     if args.processes <= 1:
         for arg in arguments:
-            search_and_download(arg)
+            try:
+                search_and_download(arg)
+            except Exception:
+                failed += 1
     else:
         with ThreadPoolExecutor(args.processes) as pool:
-            pool.map(search_and_download, arguments, chunksize=1)
+            futures = [pool.submit(search_and_download, arg) for arg in arguments]
+            for future in futures:
+                try:
+                    future.result()
+                except Exception:
+                    failed += 1
+
+    if failed:
+        logerr(
+            f"{failed} of {len(arguments)} download(s) failed; see errors above. "
+            "Remaining downloads completed.",
+        )
 
     return True
