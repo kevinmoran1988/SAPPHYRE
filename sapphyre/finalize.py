@@ -861,7 +861,8 @@ def kick_ambigs(aa_content, nt_content, kick_ambiguities):
         if aa_header.endswith("."):
             aa_out.append((aa_header, aa_line))
             continue
-        ambig = aa_line.count("X") / (len(aa_line) - aa_line.count("-"))
+        denom = len(aa_line) - aa_line.count("-")
+        ambig = aa_line.count("X") / denom if denom else 0.0
         if ambig >= kick_ambiguities:
             log.append(f"{aa_header},{ambig}")
             kicks.add(aa_header)
