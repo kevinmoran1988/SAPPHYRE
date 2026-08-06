@@ -189,6 +189,7 @@ def worker(
         NamedTemporaryFile(mode="w") as raw_fa_file,
         NamedTemporaryFile(mode="w") as aln_file,
     ):
+        short_to_full = {}
         for header, _ in out_sequences:
             short_to_full[header[:128]] = header
         write_fasta(raw_fa_file.name, out_sequences)
