@@ -239,7 +239,7 @@ def _compute_clusters(
             clusters.append((current[0], current[-1]))
 
         clusters.sort(key=lambda c: c[1], reverse=True)
-        ranges = ", ".join(f"{a - b}" for a, b in clusters)
+        ranges = ", ".join(f"{b - a}" for a, b in clusters)
         cluster_out.append((gene, f"{gene},{len(ids)},{len(clusters)},{ranges}"))
 
     return cluster_out
