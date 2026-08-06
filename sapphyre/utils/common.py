@@ -625,14 +625,13 @@ def get_orthoset(orthoset_input, orthoset, input_dir=None):
     if input_dir:
         if is_genome_by_flag(input_dir):
             current = current_iteration_index(input_dir, orthoset)
-            if current >= 1:
-                spec = os.path.join(
-                    iteration_dir(input_dir, orthoset, current),
-                    "iterate",
-                    orthoset,
-                )
-                if os.path.isdir(spec):
-                    return spec
+            spec = os.path.join(
+                iteration_dir(input_dir, orthoset, current),
+                "iterate",
+                orthoset,
+            )
+            if os.path.isdir(spec):
+                return spec
         else:
             # Reads: walk all iteration<N>/ folders and pick the highest one
             # that carries an iterate spec (the most recent unconsumed spec).
