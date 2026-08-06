@@ -479,9 +479,16 @@ class Aligner:
                     write_fasta(aa_output_path.format(gene), final_records, self.compress)
                     result_path = aa_output_path.format(gene)
             else:
+                # Reuse the cached parse when available; fall back to a fresh
+                # parse otherwise (non-genome paths skip the cache entirely).
+                nt_iter = (
+                    iter(nt_records_cache)
+                    if nt_records_cache is not None
+                    else parse_fasta(nt_path)
+                )
                 adjusted_nt = [
                     (header, seq)
-                    for header, seq in parse_fasta(nt_path)
+                    for header, seq in nt_iter
                     if header in kept_headers
                 ]
                 with NamedTemporaryFile(dir=self.tmpdir, delete=False) as temp_nt:
