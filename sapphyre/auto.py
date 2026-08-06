@@ -581,10 +581,11 @@ def main(args):
                                 )
                             else:
                                 start_script = "prepare"  # only on success
-                                # _ip so input_path isn't clobbered
-                                for _ip in active_inputs:
-                                    if iteration_remaining.get(_ip, 0) > 0:
-                                        iteration_remaining[_ip] -= 1
+                                # Only the current input was advanced by
+                                # iterate.main (this_args.INPUT was narrowed
+                                # to it), so decrement only its counter.
+                                if iteration_remaining.get(input_path, 0) > 0:
+                                    iteration_remaining[input_path] -= 1
                 except Exception as _e:
                     _reason = f"{type(_e).__name__}: {_e}"
                     logerr(f"Error: {script} crashed for {input_path}")
