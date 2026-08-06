@@ -358,7 +358,7 @@ def log_resolved_consensus(
         )
 
         aa_subset.sort(key=lambda node: node.start)
-        for (_, prev_node), (i, node) in combinations(enumerate(aa_subset), 2):
+        for prev_node, node in combinations(aa_subset, 2):
             if prev_node.header in kicked_headers or node.header in kicked_headers:
                 continue
 
