@@ -504,7 +504,6 @@ def main(args: Namespace) -> bool:
         )
     else:
         logv("No hits in output.", level=0)
-        db.put("getall:presentgenes", "")
         return empty_file(db, nt_db, input_path, move_dir)
 
     db.close()  # flushes then releases the handle
