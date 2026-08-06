@@ -671,7 +671,7 @@ class Flexcull:
 
         if not references:
             logv(f"No references for {this_gene} after cull")
-            return [], 0, culled_references
+            return [], culled_references, []
 
         (
             blosum_at_each_pos, character_at_each_pos,
