@@ -606,6 +606,7 @@ def do_protein(
 
                     if (
                         total_characters >= minimum_mr_amount
+                        and total_characters > 0
                         and mode / total_characters >= majority
                         and mode_char != char
                     ):
@@ -646,7 +647,7 @@ def do_protein(
                             total_characters += count
                             nt_counts[this_char] += count
 
-                    if total_characters >= minimum_mr_amount:
+                    if total_characters and total_characters >= minimum_mr_amount:
                         # Translate NT triplet counts into AA counts
                         aa_counts = Counter()
                         for codon, cnt in nt_counts.items():
