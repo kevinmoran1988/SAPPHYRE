@@ -376,8 +376,8 @@ def reads_miniscule_multi_filter(hits, debug, genes_present):
     internal_template_kick = "{},{},{},{},{},Kicked due to not being in highest scoring gene: {},{},{},{},{},{}"
 
     for i, candidate in enumerate(candidates, 1):
-        # Skip if the candidate has been kicked already or if master and candidate are internal hits:
-        if i in kicked_indices or master.gene == candidate.gene:
+        # Skip if master and candidate are internal hits:
+        if master.gene == candidate.gene:
             continue
 
         # Get the distance between the master and candidate
