@@ -844,13 +844,6 @@ def _find_header_end_index(
     if len(matches) > 0:
         return int(matches[-1]) + start_index
 
-    # Fallback: search the entire frame from start_index onward.
-    all_matches = where(df["header"].values == last_header)[0]
-    if len(all_matches) > 0:
-        after = all_matches[all_matches >= start_index]
-        if len(after) > 0:
-            return int(after[-1])
-
     return min(fallback_end, len(df) - 1)
 
 
