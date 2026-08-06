@@ -788,12 +788,13 @@ def global_main(args):
             if gene_file.endswith(".fa") or gene_file.endswith(".fa.gz"):
                 all_genes.add(gene_file)
                 # collect tax ids for template creation
-                gene_path = os.path.join(nt_dir, gene_file)
-                for header, _seq in parse_fasta(gene_path):
-                    try:
-                        all_tax_ids.add(header.split("|")[2])
-                    except (ValueError, IndexError):
-                        continue
+                if generate_names:
+                    gene_path = os.path.join(nt_dir, gene_file)
+                    for header, _seq in parse_fasta(gene_path):
+                        try:
+                            all_tax_ids.add(header.split("|")[2])
+                        except (ValueError, IndexError):
+                            continue
 
     # Global blast db cache (shared)
     blast_db_path = os.path.join(args.INPUT[0], "blast_dbs_global")
