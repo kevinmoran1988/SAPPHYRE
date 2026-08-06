@@ -108,7 +108,7 @@ def main(argsobj):
                 from_folder = "coverage/pass"
                 if not os.path.exists(os.path.join(orthoset_root, from_folder)):
                     from_folder = "align"
-            elif argsobj.gene_finding_mode in {"map", "multi"}:
+            elif argsobj.gene_finding_mode == "multi":
                 from_folder = "align"
             else:
                 from_folder = "trimmed"
