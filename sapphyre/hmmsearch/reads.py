@@ -72,7 +72,6 @@ def add_new_result(
     node_to_seq,
     parents,
     parents_done,
-    passed_ids,
     output,
 ):
     """Convert BATH bathsearch results into HmmHit records for reads mode.
@@ -130,7 +129,6 @@ def add_new_result(
             qstart = fwd_lo
             qend = fwd_hi
 
-        passed_ids.add(target_node)
         parents_done.add((target_node, strand_sign))
 
         output.append(HmmHit(
@@ -261,7 +259,6 @@ class Hmmsearch:
             aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa.gz")
         output = []
         parents_done = set()
-        passed_ids = set()
         hmm_log = []
         hmm_log_template = "{},{},{},{}"
         queries = None
@@ -319,7 +316,6 @@ class Hmmsearch:
                 node_to_seq,
                 parents,
                 parents_done,
-                passed_ids,
                 output,
             )
 
