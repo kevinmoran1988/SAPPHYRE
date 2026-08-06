@@ -779,31 +779,30 @@ class Flexcull:
             for kick_header in kicks:
                 follow_through[kick_header] = True, 0, 0, []
 
-            if len(aa_out) != len(references):
-                write_fasta(aa_out_path, aa_out, self.compress)
+            write_fasta(aa_out_path, aa_out, self.compress)
 
-                nt_file_name = aa_file.replace(".aa.", ".nt.")
-                gene_path = path.join(self.nt_input, nt_file_name)
-                references_nt, candidates_nt = parse_fasta_file(gene_path)
+            nt_file_name = aa_file.replace(".aa.", ".nt.")
+            gene_path = path.join(self.nt_input, nt_file_name)
+            references_nt, candidates_nt = parse_fasta_file(gene_path)
 
-                nt_out_path = path.join(self.output, "nt", nt_file_name.rstrip(".gz"))
-                nt_out = references_nt.copy()
+            nt_out_path = path.join(self.output, "nt", nt_file_name.rstrip(".gz"))
+            nt_out = references_nt.copy()
 
-                for header, sequence in candidates_nt:
-                    kick, cull_start, cull_end, positions_to_trim = follow_through[header]
-                    if not kick:
-                        cull_start_adj = cull_start * 3
-                        cull_end_adj = cull_end * 3
-                        out_line = ("-" * cull_start_adj) + sequence[cull_start_adj:cull_end_adj]
-                        out_line += "-" * (len(sequence) - len(out_line))
-                        out_line = join_triplets_with_exclusions(
-                            out_line, positions_to_trim, this_column_cull
-                        )
-                        nt_out.append((header, out_line))
+            for header, sequence in candidates_nt:
+                kick, cull_start, cull_end, positions_to_trim = follow_through[header]
+                if not kick:
+                    cull_start_adj = cull_start * 3
+                    cull_end_adj = cull_end * 3
+                    out_line = ("-" * cull_start_adj) + sequence[cull_start_adj:cull_end_adj]
+                    out_line += "-" * (len(sequence) - len(out_line))
+                    out_line = join_triplets_with_exclusions(
+                        out_line, positions_to_trim, this_column_cull
+                    )
+                    nt_out.append((header, out_line))
 
-                nt_out = align_col_removal(nt_out, aa_positions_to_keep)
-                out_nt = list(align_to_aa_order(nt_out, aa_out))
-                write_fasta(nt_out_path, out_nt, self.compress)
+            nt_out = align_col_removal(nt_out, aa_positions_to_keep)
+            out_nt = list(align_to_aa_order(nt_out, aa_out))
+            write_fasta(nt_out_path, out_nt, self.compress)
 
         return log, culled_references, codon_log
 
