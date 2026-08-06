@@ -258,6 +258,8 @@ def main(args):
                 for fail in all_fails:
                     f.write(fail + "\n")
 
+    lowered_order = [str(col).lower() for col in order]
+
     for i, row in enumerate(rows):
         if i == 0:
             continue
@@ -271,7 +273,7 @@ def main(args):
         this_out = final_dict.get(organism_name, {})
 
         for x, col in enumerate(order):
-            col = str(col).lower()
+            col = lowered_order[x]
             if col in this_out:
                 val = this_out[col]
                 if input_type in {"csv", "tsv"}:
