@@ -325,16 +325,20 @@ def detect_module_slots(
         if ra != rb:
             parent[ra] = rb
 
+    # Precompute each header's gff once (O(n)) instead of recomputing it
+    # inside the pairwise loop (O(n^2)) and again below.
+    gff = {h: header_to_gff(h) for h in members}
+
     for i in range(len(members)):
         hi = members[i]
-        gi = header_to_gff(hi)
+        gi = gff[hi]
         seq_i = records_map.get(hi)
         if gi is None or seq_i is None:
             continue
         parent_i, gpos_i, _strand_i = gi
         for j in range(i + 1, len(members)):
             hj = members[j]
-            gj = header_to_gff(hj)
+            gj = gff[hj]
             seq_j = records_map.get(hj)
             if gj is None or seq_j is None:
                 continue
@@ -356,12 +360,12 @@ def detect_module_slots(
         if len(slot) < 2:
             continue
         is_minus = any(
-            (header_to_gff(h) or ("", 0, "+"))[2] == "-"
+            (gff[h] or ("", 0, "+"))[2] == "-"
             for h in slot
         )
         slot_sorted = sorted(
             slot,
-            key=lambda h: (header_to_gff(h) or ("", 0, "+"))[1],
+            key=lambda h: (gff[h] or ("", 0, "+"))[1],
             reverse=is_minus,
         )
         result.append(slot_sorted)
