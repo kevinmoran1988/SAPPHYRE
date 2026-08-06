@@ -148,12 +148,24 @@ def main(args):
     verbose = args.verbose
     column_name = args.organism_col
 
-    # Added Filled_ to input file name
-    out = os.path.join(
+    # Use the user-specified output path if given, else prefix Filled_ to the input name
+    out = args.output or os.path.join(
         os.path.dirname(file_input), "Filled_" + os.path.basename(file_input)
     )
 
     output_type = out.split(".")[-1]
+
+    # --output may relocate/rename the file but must keep the input's format
+    # family: the cross-format conversion paths below are not fully implemented,
+    # so reject a mismatch cleanly instead of duplicating a header, writing cell
+    # reprs (xlsx->csv), or crashing on wb=None (unknown extension).
+    src_is_xlsx = file_input.split(".")[-1] not in {"csv", "tsv"}
+    if output_type not in {"csv", "tsv", "xlsx"} or (output_type == "xlsx") != src_is_xlsx:
+        logerr(
+            f"--output must keep the input format "
+            f"({'xlsx' if src_is_xlsx else 'csv/tsv'}); got '.{output_type}'.",
+        )
+        return False
 
     rows = []
     to_scrape = []
@@ -289,7 +301,7 @@ def main(args):
     if output_type in {"csv", "tsv"}:
         with open(out, "w") as f:
             csv_writer = csv.writer(
-                f, delimiter="," if input_type == "csv" else "\t", quotechar='"'
+                f, delimiter="," if output_type == "csv" else "\t", quotechar='"'
             )
             for row in rows:
                 csv_writer.writerow(row)
