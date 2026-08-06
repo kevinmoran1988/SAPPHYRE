@@ -332,9 +332,7 @@ def main(args):
                 failure_tracebacks.setdefault(_key, tb)
     for iteration_i in range(iteration_count):
         is_final_iteration = iteration_i >= iteration_rounds
-        if iteration_remaining is None:
-            active_inputs = args.INPUT
-        elif is_final_iteration:
+        if iteration_remaining is None or is_final_iteration:
             active_inputs = args.INPUT
         else:
             active_inputs = [
