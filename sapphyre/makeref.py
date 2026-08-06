@@ -727,16 +727,15 @@ def splice_overlap(
                 else:
                     splice_idx = ra.end
 
-                if splice_idx is not None:
-                    ra.seq = ra.seq[:splice_idx] + rb.seq[splice_idx:]
-                    ra.header = f"{ra.header}&&{rb.header.split(':')[1]}"
-                    ra.remake_indices()
-                    merged_out.add(rb.header)
-                    merge_occurred = True
-                    logs.append(
-                        f"Spliced {ra.gene}|{ra.header} and {rb.gene}|{rb.header} at {splice_idx}\n"
-                    )
-                    break
+                ra.seq = ra.seq[:splice_idx] + rb.seq[splice_idx:]
+                ra.header = f"{ra.header}&&{rb.header.split(':')[1]}"
+                ra.remake_indices()
+                merged_out.add(rb.header)
+                merge_occurred = True
+                logs.append(
+                    f"Spliced {ra.gene}|{ra.header} and {rb.gene}|{rb.header} at {splice_idx}\n"
+                )
+                break
 
         comp_records = [r for r in comp_records if r.header not in merged_out]
 
