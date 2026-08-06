@@ -197,7 +197,7 @@ def main(args):
 
     genus_scrape = list(genus_scrape)
 
-    x = ceil(len(genus_scrape) / processes)
+    x = max(1, ceil(len(genus_scrape) / processes))
     arguments = [
         (genus_scrape[i : i + x], verbose) for i in range(0, len(genus_scrape), x)
     ]
@@ -232,7 +232,7 @@ def main(args):
             original_names[formatted_name] = organism
             organism_to_scrape.append(formatted_name)
 
-    x = ceil(len(organism_to_scrape) / processes)
+    x = max(1, ceil(len(organism_to_scrape) / processes))
     arguments = [
         (organism_to_scrape[i : i + x], verbose)
         for i in range(0, len(organism_to_scrape), x)
