@@ -201,6 +201,10 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
     cand_gpos = cand_rec.genomic_start
     # Body-size threshold for the contiguity guard (matches _pass2).
     large_thresh = median_ref_length * 0.40
+    # Contiguity-guard acceptor id-sets depend only on info (constant across
+    # the host loop), so build them once instead of per (host, cluster) pass.
+    acceptor_ids = [({id(s) for s in _ci.anchor_exons} if _ci is not None
+                     else None) for _ci in info]
 
     for di in hosts:
         ci = info[di]
@@ -451,7 +455,7 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                     # Acceptor exons of another host are blockers regardless of
                     # size: reaching past a nearer tail to a farther one is what
                     # the ID cutoff used to prevent.
-                    cj_acceptors = {id(s) for s in cjinfo.anchor_exons}
+                    cj_acceptors = acceptor_ids[cj]
                     for r in cjinfo.members:
                         if (r.genomic_start is None
                                 or r.parent != cand_rec.parent
