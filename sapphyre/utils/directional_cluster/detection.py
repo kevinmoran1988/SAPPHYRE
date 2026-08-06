@@ -226,7 +226,7 @@ def _log_decisive_rescue(rec, cluster_members, median_ref_length,
     of the effective-edge rescue: a module with ref_columns but not
     without. A record already sharing a raw edge with some slot member
     is not decisive and is not logged."""
-    if ref_columns is None:
+    if ref_columns is None or not debug_enabled():
         return
     established_recs = established_recs or frozenset()
     # Not decisive if rec already module-pairs with someone on raw edges.
