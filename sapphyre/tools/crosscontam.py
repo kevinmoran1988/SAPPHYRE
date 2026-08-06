@@ -679,7 +679,7 @@ def filter_gene_global(
                         )
                     )
                 else:
-                    kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
+                    kick_stats[taxa_a][taxa_b] = kick_stats[taxa_a].get(taxa_b, 0) + 1
                     to_kick.add(header_a)
                     taxa_kicks[taxa_a] += 1
                     filtered_results.append(
