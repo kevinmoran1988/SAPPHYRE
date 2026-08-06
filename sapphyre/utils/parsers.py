@@ -25,7 +25,7 @@ def parse_fasta_file(fasta_path):
             if end_of_references:
                 candidates.append((header, sequence))
                 continue
-            if header[-1] == ".":
+            if header.endswith("."):
                 references.append((header, sequence))
                 continue
             candidates.append((header, sequence))
