@@ -168,7 +168,8 @@ def extend_contigs_with_flanks(contigs, flanking_reads, log_output=None, debug=0
                     kmer_a = contig.nt_sequence[ov0:ov1]
                     kmer_b = r.nt_sequence[ov0:ov1]
 
-                    if not can_merge(overlap_nt, kmer_a, kmer_b):
+                    ok_merge, _, _ = can_merge(overlap_nt, kmer_a, kmer_b)
+                    if not ok_merge:
                         continue
 
                     # merge and restart
