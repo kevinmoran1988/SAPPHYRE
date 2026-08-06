@@ -179,7 +179,7 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
     if not (bool(cluster_members) and any(
             m is not rec_a and m is not rec_b
             and m.seq_data_coords
-            and min(m.seq_data_coords) < pair_min
+            and m.min_data_col < pair_min
             for m in cluster_members)):
         return False
 
