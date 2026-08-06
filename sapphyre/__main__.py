@@ -42,10 +42,8 @@ def _log_cli_history(args):
     for reads it's ``<taxa>/<orthoset>/``.  Each ``INPUT`` path may be a
     taxa folder directly or a parent containing multiple taxa subfolders
     (detected via the ``sequences/`` marker ``prepare`` writes).  Parent
-    inputs without taxa-shaped children yet log beside the dataset an
-    ``--out`` subcommand is about to create (``<--out>/<input name>/logs/``).
-    We never write into the input tree; if that destination can't be resolved
-    (subcommand has no ``--out``) the entry is skipped instead.
+    inputs without taxa-shaped children yet are skipped; we never write a
+    log into the raw input tree.
 
     ``prepare`` is skipped entirely: it builds the taxa dirs rather than
     running inside them, so it produces no ``cli_history.log`` at all (and this
@@ -90,46 +88,23 @@ def _log_cli_history(args):
                 pass
         return os.path.join(taxa, "logs")
 
-    def _fallback_log_dir(inp):
-        """Log dir for an input that has no taxa-shaped children yet.
-
-        This is the first ``prepare`` on a folder of raw FASTAs. Point at the
-        dataset prepare is about to build (``<--out>/<input name>``, matching
-        prepare's own ``Path(args.out) / input_path.parts[-1]``) rather than
-        writing a log into the user's input tree. ``--out`` only exists on the
-        prepare subcommand; anywhere else we skip the entry entirely.
-        """
-        out = getattr(args, "out", None)
-        if not out:
-            return None
-        return os.path.join(str(out), os.path.basename(os.path.normpath(inp)), "logs")
-
-    targets = []  # (path, is_taxa)
+    targets = []  # taxa dirs to log into
     for inp in inputs:
         if not isinstance(inp, str) or not os.path.isdir(inp):
             continue
         if _is_taxa_dir(inp):
-            targets.append((inp, True))
+            targets.append(inp)
             continue
-        children = []
         try:
             for entry in os.listdir(inp):
                 child = os.path.join(inp, entry)
                 if _is_taxa_dir(child):
-                    children.append(child)
+                    targets.append(child)
         except OSError:
             pass
-        if children:
-            targets.extend((c, True) for c in children)
-        else:
-            # No taxa-shaped children -- likely a first-run prepare where
-            # the input still contains raw FASTAs.  Log at the input root.
-            targets.append((inp, False))
 
-    for target, is_taxa in targets:
-        log_dir = _log_dir_for_taxa(target) if is_taxa else _fallback_log_dir(target)
-        if log_dir is None:
-            continue
+    for target in targets:
+        log_dir = _log_dir_for_taxa(target)
         # Don't create a tree here; a bad --orthoset would leave empty dirs.
         if not os.path.isdir(os.path.dirname(log_dir)):
             continue
