@@ -126,7 +126,7 @@ def write_fasta(path: str, records: tuple[str, str], compress=False):
         path = path.removesuffix(".gz")
 
     with func(path, "wb") as fp:
-        fp.write("".join(f">{h}\n{s}\n" for h, s in records).encode())
+        fp.writelines(f">{h}\n{s}\n".encode() for h, s in records)
 
 
 def write_two_line_fasta(path: str, records: list[str], compress=False):
