@@ -1070,8 +1070,8 @@ def aln_function(
     lengths = [len(n.seq) - n.seq.count("-") for n in aligned_result]
     med_len = median(lengths)
     aligned_result = [
-        n for n in aligned_result
-        if len(n.seq) - n.seq.count("-") >= med_len * min_length
+        n for n, l in zip(aligned_result, lengths)
+        if l >= med_len * min_length
     ]
 
     # Edge culling
