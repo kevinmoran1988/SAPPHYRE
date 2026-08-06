@@ -5,7 +5,6 @@ BATH replaces the prior hmmbuild + hmmsearch pipeline.
 """
 
 from bisect import bisect_left
-from time import time
 import math
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
@@ -145,23 +144,8 @@ class Hmmsearch:
         self.evalue_threshold = evalue_threshold
         self.cluster_max_distance = cluster_max_distance
         self.force = force
-        self.job_queue = None
-        self.results_queue = None
         self.nt_fasta_path = nt_fasta_path
         self.table = table
-
-    def search_jobs(self, index):
-        """Worker loop for multiprocessing to consume jobs and emit results."""
-        start = time()
-        while True:
-            queue_entry = self.job_queue.get()
-            if queue_entry is None:
-                break
-            gene, raw_hits = queue_entry
-
-            self.results_queue.put(self.search(gene, raw_hits))
-        end = time()
-        return index, (end - start)
 
     @log_worker_errors
     def search(self, gene, raw_hits):
