@@ -774,8 +774,12 @@ def do_gene(
 
     if nt_data:
         if ignore_overlap_chunks:
-            aa_data.sort(key=lambda x: candidate_header_fields(x[0])[2])
-            nt_data.sort(key=lambda x: candidate_header_fields(x[0])[2])
+            def _taxa_key(rec):
+                fields = candidate_header_fields(rec[0])
+                return fields[2] if len(fields) > 2 else ""
+
+            aa_data.sort(key=_taxa_key)
+            nt_data.sort(key=_taxa_key)
         write_fasta(aa_out_path, aa_data, compress)
         write_fasta(nt_out_path, nt_data, compress)
 
