@@ -1591,7 +1591,7 @@ def process_folder(args, input_path):
 
     positions = None
     keep_offsets = None
-    if args.position != {1, 2, 3}:
+    if set(str(args.position)) != {"1", "2", "3"}:
         positions = [i for i in range(3) if str(i + 1) not in set(str(args.position))]
         # Complement of `positions`, ascending: the within-codon offsets kept.
         keep_offsets = [i for i in range(3) if i not in positions]
