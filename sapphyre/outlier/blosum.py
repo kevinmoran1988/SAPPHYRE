@@ -96,7 +96,7 @@ def find_index_groups(candidates: list) -> dict:
     """Group candidates by their (start, stop) index pair."""
     candidate_dict = defaultdict(list)
     for candidate in candidates:
-        start, stop = find_index_pair(candidate.raw, "-")
+        start, stop = candidate.start, candidate.end
         candidate.sequence = candidate.raw[start:stop]
         candidate_dict[(start, stop)].append(candidate)
     return candidate_dict
