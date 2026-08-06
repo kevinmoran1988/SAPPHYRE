@@ -264,6 +264,7 @@ def check_covered_bad_regions(
                     regions[i] = (region_a[0], region_b[1])
                     regions[j] = None
                     merge_occured = True
+                    break
 
         regions = [i for i in regions if i]
 
