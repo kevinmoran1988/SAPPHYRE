@@ -714,6 +714,13 @@ class Flexcull:
         for header, raw_sequence in candidates:
             sequence = list(raw_sequence)
             node_id = _extract_node_id(header)
+            if self.is_genome:
+                # Match do_cluster's parse so the flattened_set membership test
+                # below compares int-to-int. Genome-only: do_cluster already
+                # int-parsed this same field for every candidate, so it cannot
+                # raise here; in reads mode flattened_set is empty and node_id
+                # is only used in that membership test, so leave it untouched.
+                node_id = int(node_id.split("&&")[0].split("_")[0])
             sequence_length = len(sequence)
 
             cull_start, cull_end, kick = do_cull(
