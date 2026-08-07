@@ -156,7 +156,7 @@ def cluster_row_metrics(member_seqs, ref_coords, median_ref_len):
             distinct = False
             for s in member_seqs:
                 ch = s[col]
-                if ch != "-":
+                if ch not in "-.":
                     support += 1
                     if first is None:
                         first = ch
@@ -174,7 +174,7 @@ def cluster_row_metrics(member_seqs, ref_coords, median_ref_len):
             for s, ln in seqs_lens:
                 if col < ln:
                     ch = s[col]
-                    if ch != "-":
+                    if ch not in "-.":
                         support += 1
                         if first is None:
                             first = ch
