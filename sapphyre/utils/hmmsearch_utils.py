@@ -202,6 +202,7 @@ def get_bath_results(tbl_output):
             with igzip.open(tbl_output + ".gz", "rt") as f:
                 file_content = f.readlines()
         except EOFError:
+            remove(tbl_output + ".gz")
             file_content = ""
     else:
         if path.exists(tbl_output):
