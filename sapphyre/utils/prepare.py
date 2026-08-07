@@ -255,7 +255,7 @@ class GenomicProcessor:
                     self.original_coords[this_header] = (
                         trimmed_header,
                         start + i,
-                        start + i + CHOMP_LEN - 1,
+                        start + i + this_child_len - 1,
                         parent_len,
                         this_child_len - 1,
                     )
