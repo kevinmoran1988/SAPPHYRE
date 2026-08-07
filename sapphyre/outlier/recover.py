@@ -239,9 +239,8 @@ def main(args, sub_dir):
     aa_output = output_folder.joinpath("aa")
     nt_output = output_folder.joinpath("nt")
 
-    if not path.exists(aa_output):
-        makedirs(str(aa_output), exist_ok=True)
-        makedirs(str(nt_output), exist_ok=True)
+    makedirs(str(aa_output), exist_ok=True)
+    makedirs(str(nt_output), exist_ok=True)
 
     aa_input = input_folder.joinpath("aa")
     nt_input = input_folder.joinpath("nt")
