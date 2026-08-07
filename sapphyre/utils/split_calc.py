@@ -225,7 +225,7 @@ def calculate_split(
 
     total_b = pref_b[L]
 
-    highest_score = -1
+    highest_score = float("-inf")
     highest_scoring_pos = overlap_start
     for i in range(overlap_start, overlap_end + 1):
         j = i - overlap_start
