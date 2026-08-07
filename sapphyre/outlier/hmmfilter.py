@@ -476,7 +476,7 @@ def do_folder(args: HmmfilterArgs, input_path: str):
         if gene.split(".")[-1] in ["fa", "gz", "fq", "fastq", "fasta"]
     ]
 
-    per_thread = ceil(len(genes) / args.processes)
+    per_thread = max(1, ceil(len(genes) / args.processes))
 
     batched_arguments = []
     for i in range(0, len(genes), per_thread):
