@@ -262,7 +262,7 @@ def detect_ambig_with_gaps(nodes, gap_percentage=0.25):
             end = index
         else:
             regions.append(((start, end), flag_regions))
-            start = end = None
+            start = end = index
             flag_regions = []
 
     if start is not None:
