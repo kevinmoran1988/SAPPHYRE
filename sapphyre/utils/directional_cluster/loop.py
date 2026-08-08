@@ -80,10 +80,6 @@ def cluster_ids(
     _STRAY_MIN_OVERLAP = 0.95
     # Max fraction of the alignment (via max_gap ~ 0.5*aln) a stray may span.
     _STRAY_SIZE_FRACTION = 0.10
-    # Tandem-copy vs stray: a candidate restarting at the gene origin behind the
-    # frontier is a second copy when its genomic jump is >= this fraction of the
-    # cluster's genomic span (a whole copy away); a fraction avoids a knife-edge.
-    _COPY_BOUNDARY_SPAN_FRACTION = 0.5
     # Intron-split tiling-fragment rescue: min cluster overlap for a partial
     # module half to be treated as an in-array tile rather than a break.
     _TILING_MIN_OVERLAP = 0.90
@@ -791,9 +787,9 @@ def cluster_ids(
                             min(member_min_cols) if member_min_cols else None
                         )
                         # Origin restart: data ends before the frontier begins
-                        # and begins at the cluster's own N-terminus. Necessary
-                        # for BOTH a copy and an origin-mapped stray; the jump
-                        # fraction below is what tells them apart.
+                        # and begins at the cluster's own N-terminus -- a second
+                        # N-terminal exon means a new gene copy. next_continues_rec
+                        # below separates a real copy from a lone origin-mapped stray.
                         origin_restart = (
                             rec.max_data_col is not None
                             and rec.max_data_col < current_rec.min_data_col
@@ -813,12 +809,13 @@ def cluster_ids(
                                 min_new_fraction, min_new_coverage,
                                 median_ref_length,
                             )
-                        # Second tandem copy: origin restart a whole gene-copy past the
-                        # frontier with a forward walk from it. Seed the new copy so its
-                        # parts cluster together, not head-kicked and body-absorbed.
-                        if (origin_restart
-                                and jump_fraction >= _COPY_BOUNDARY_SPAN_FRACTION
-                                and next_continues_rec):
+                        # New gene copy: rec restarts at the cluster's N-terminus and
+                        # a forward walk continues from it. NOT gated on the genomic
+                        # jump -- an intergenic gap can be smaller than the gene's own
+                        # introns (jump was 0.497 of the span in one P450 case), so a
+                        # jump-fraction threshold is a knife edge; the N-terminal
+                        # restart + forward walk are the reliable signals.
+                        if origin_restart and next_continues_rec:
                             _dbg("  => TANDEM-COPY BOUNDARY %s (origin restart "
                                  "%d<%d, gstart jump %d = %.2f of cluster span "
                                  "%d; %s continues new copy) -- seed new copy",
