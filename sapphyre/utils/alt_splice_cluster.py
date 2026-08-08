@@ -1103,7 +1103,13 @@ def _assign_pass2_groups(isoforms):
     came from); a cluster's own rows carry None. Within each cluster, assign a
     small group index (0, 1, ...) per distinct source so folds from the same
     copy share a number and different copies differ. Clusters with no folds are
-    left blank -- the group only appears where something was added."""
+    left blank -- the group only appears where something was added.
+
+    Each fold copy also gets a ``group_primary`` flag on its anchor row -- the
+    lowest-suffix row emitted for that source, which was the consumed cluster's
+    own base -- so a folded copy has an identifiable primary the way the host
+    cluster's BASE row does (it would otherwise be an anonymous numbered
+    variant among its siblings)."""
     by_cluster = {}
     for iso in isoforms:
         by_cluster.setdefault(iso.cluster_index, []).append(iso)
@@ -1115,9 +1121,18 @@ def _assign_pass2_groups(isoforms):
         if not sources:
             continue
         order = {s: i for i, s in enumerate(sorted(sources, key=str))}
+        by_source = {}
         for iso in rows:
             if iso.source_cluster is not None:
                 iso.pass2_group = order[iso.source_cluster]
+                by_source.setdefault(iso.source_cluster, []).append(iso)
+        for group_rows in by_source.values():
+            anchor = min(
+                group_rows,
+                key=lambda r: (r.isoform_suffix
+                               if r.isoform_suffix is not None else -1),
+            )
+            anchor.group_primary = True
     return isoforms
 
 

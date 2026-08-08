@@ -234,6 +234,11 @@ class IsoformRow:
     # index (0, 1, ...) grouping isoforms folded in from the same source copy,
     # so a merged cluster's additions stand out and copies are distinguishable.
     pass2_group: Optional[int] = None
+    # True on the one row that is a Pass-2 fold-copy's own primary (the anchor
+    # row that was the consumed cluster's base) -- so a folded copy has an
+    # identifiable primary the way the host cluster's BASE row does. Blank for
+    # host-native rows and for a copy's non-primary variants.
+    group_primary: bool = False
     # Transient: the original Pass-1 cluster a folded isoform came from. Used
     # only to assign pass2_group; never serialized.
     source_cluster: object = field(default=None, compare=False, repr=False)
@@ -246,11 +251,12 @@ class IsoformRow:
     def to_csv(self) -> str:
         node_str = "; ".join(self.nodes)
         group = "" if self.pass2_group is None else str(self.pass2_group)
+        primary = "1" if self.group_primary else ""
         cov = "0" if round(self.coverage, 4) == 0 else f"{self.coverage:.4f}"
         amb = "0" if round(self.ambiguous_fraction, 4) == 0 else f"{self.ambiguous_fraction:.4f}"
         return (f"{self.gene},{self.index_string()},{self.count},"
                 f"{cov},{amb},{node_str},"
-                f"{self.pseudo_tag},{self.label},{group}")
+                f"{self.pseudo_tag},{self.label},{group},{primary}")
 
 
 @dataclass
