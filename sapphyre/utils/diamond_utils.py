@@ -534,7 +534,16 @@ def f64_le_threshold(d):
 # the ``pseq`` chunks instead of storing a second copy.  Loaders stream one
 # scaffold at a time to keep peak memory flat (never the whole genome).
 # --------------------------------------------------------------------------
-_recon_meta_cache = {}
+# Single-slot cache of the decoded coords + scaffold meta for the nt DB that
+# is currently being reconstructed. Keyed by object IDENTITY (``is``), NOT by
+# id(): CPython reuses an object's id() once it is freed, so an id()-keyed cache
+# handed a later taxa a *previous* genome's (oc, meta) in long-lived auto runs
+# (open nt_db -> cache -> close/GC -> next nt_db lands on the freed id). That
+# stale meta gives a wrong sid/nchunks -> a pseq chunk that doesn't exist ->
+# get_bytes returns None -> "expected a bytes-like object, NoneType found" mid
+# reconstruction. Holding the db object in the slot also keeps its id from being
+# reused while it is the active db; any different db object recomputes.
+_recon_meta_slot = {"db": None, "st": None}
 
 
 def ntbatch_absent(nt_db):
@@ -543,23 +552,24 @@ def ntbatch_absent(nt_db):
 
 
 def _recon_meta(nt_db):
-    st = _recon_meta_cache.get(id(nt_db))
-    if st is None:
-        from .packed_coords import decode_coords
+    if _recon_meta_slot["db"] is nt_db:
+        return _recon_meta_slot["st"]
+    from .packed_coords import decode_coords
 
-        oc = decode_coords(
-            nt_db.get_bytes("getall:original_coords"),
-            dict[str, tuple[str, int, int, int, int]],
-            "original_coords",
-        )
-        meta = {}
-        for row in nt_db.get("scaffold_index").splitlines():
-            p = row.split("\t")
-            if len(p) == 4:
-                length = int(p[3])
-                meta[p[0]] = (int(p[1]), -(-length // PARENT_CHUNK_SIZE))
-        st = (oc, meta)
-        _recon_meta_cache[id(nt_db)] = st
+    oc = decode_coords(
+        nt_db.get_bytes("getall:original_coords"),
+        dict[str, tuple[str, int, int, int, int]],
+        "original_coords",
+    )
+    meta = {}
+    for row in nt_db.get("scaffold_index").splitlines():
+        p = row.split("\t")
+        if len(p) == 4:
+            length = int(p[3])
+            meta[p[0]] = (int(p[1]), -(-length // PARENT_CHUNK_SIZE))
+    st = (oc, meta)
+    _recon_meta_slot["db"] = nt_db
+    _recon_meta_slot["st"] = st
     return st
 
 
