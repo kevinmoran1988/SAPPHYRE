@@ -10,7 +10,7 @@ from .core import (
 )
 from .detection import (
     classify_candidate, _is_module_of_any, _module_partners,
-    _log_decisive_rescue, _assign_module_slot,
+    _log_decisive_rescue, _assign_module_slot, _tiling_pair,
 )
 from .emit import finalize_cluster
 
@@ -190,8 +190,14 @@ def cluster_ids(
                 pending is not None
                 and pending.parent == rec.parent
                 and pending.max_data_col is not None
-                and rec.min_data_col is not None
-                and rec.min_data_col > pending.max_data_col
+                and rec.max_data_col is not None
+                # rec continues pending forward: it ends past pending's end and
+                # tiles onto it (keeps more unique cols than shared) rather than
+                # re-covering it. A strict rec.min > pending.max -- or a fixed
+                # column tolerance -- drops an N-terminal exon whose splice
+                # boundary overlaps the seed by more than a column or two.
+                and rec.max_data_col > pending.max_data_col
+                and _tiling_pair(pending, rec)
                 and get_min_distance(pending.ids, rec.ids) <= max_id_distance
                 and not (
                     wall_positions
@@ -267,11 +273,12 @@ def cluster_ids(
                 spike_gap = prev_last.min_data_col - current_rec.max_data_col
             if spike_gap <= max_gap * _SPIKE_GAP_FRACTION:
                 return None
+            spike_snap = accept_snapshots[-1]
             spike = _undo_last_accept()
             if spike is not current_rec:
                 if spike is not None:
-                    accept(spike, role="extending",
-                           direction=current_direction or "forward")
+                    accept(spike, role=spike_snap["role"],
+                           direction=spike_snap["direction"])
                 return None
             # TRY: re-test the candidate against the restored frontier.
             # Keep the eviction only if it now joins as a module; a
@@ -296,8 +303,8 @@ def cluster_ids(
                 accept(rec, role="module", direction=current_direction)
                 return spike
             # Not admitted: restore the spike, report no eviction.
-            accept(spike, role="extending",
-                   direction=current_direction or "forward")
+            accept(spike, role=spike_snap["role"],
+                   direction=spike_snap["direction"])
             return None
 
         def _try_fragment_frontier_eviction(rec, current_rec):
@@ -325,6 +332,7 @@ def cluster_ids(
                     (cluster_coords or set()) - current_rec.seq_data_coords)
                 if len(back_reach) > _CONTAINMENT_EDGE_TOL:
                     return False
+            frag_snap = accept_snapshots[-1]
             fragment = _undo_last_accept()
             if fragment is current_rec:
                 accept(rec, role="extending",
@@ -336,8 +344,8 @@ def cluster_ids(
                 return True
             # Undo did not return the frontier; restore and report no eviction.
             if fragment is not None:
-                accept(fragment, role="extending",
-                       direction=current_direction or "forward")
+                accept(fragment, role=frag_snap["role"],
+                       direction=frag_snap["direction"])
             return False
 
         def _try_rewind(rec):
@@ -362,11 +370,14 @@ def cluster_ids(
                 return rec.genomic_start <= rolled_rec.genomic_start
 
             rolled = []
+            snaps = []
             for _ in range(_REWIND_MAX_DEPTH):
-                undone = _undo_last_accept()
-                if undone is None:
+                if not accept_snapshots:
                     break
+                snap = accept_snapshots[-1]
+                undone = _undo_last_accept()
                 rolled.append(undone)
+                snaps.append(snap)
                 cluster_members_now = [m.rec for m in members_meta]
                 r_extends, r_overlaps, r_direction, _m = classify_candidate(
                     rec, cluster_members_now, cluster_coords, last_rec,
@@ -380,11 +391,12 @@ def cluster_ids(
                 if (r_extends and not r_overlaps
                         and _precedes_in_reading_order(undone)):
                     return (r_extends, r_overlaps, r_direction), rolled
-            # No commit -- re-accept every rolled record in original
-            # order to restore the cluster's pre-rewind state.
-            for r in reversed(rolled):
-                accept(r, role="extending",
-                       direction=current_direction or "forward")
+            # No commit -- re-accept every rolled record in original order,
+            # restoring each record's saved role and direction so a rolled-off
+            # module member keeps its role/slot instead of downgrading to
+            # "extending".
+            for r, snap in zip(reversed(rolled), reversed(snaps)):
+                accept(r, role=snap["role"], direction=snap["direction"])
             return None, []
 
         for idx, rec in enumerate(strand_ids):

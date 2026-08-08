@@ -29,6 +29,9 @@ from sapphyre_tools import get_overlap
 # ==========================================================================
 
 _MIN_MODULE_OVERLAP = 0.80
+# Established-slot join: shared cols must be >= this fraction of the smaller
+# member's total data cols, so a consecutive different exon can't edge-graze in.
+_MIN_ESTABLISHED_SPAN_COOCC = 0.50
 _MIN_INTRON_BP = 15
 _SUB_GENE_FRACTION = 0.40
 _FRAGMENT_SUBSET_THRESHOLD = 0.80

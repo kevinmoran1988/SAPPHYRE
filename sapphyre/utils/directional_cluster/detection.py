@@ -13,7 +13,8 @@ from sapphyre_tools import get_overlap
 from .core import (
     _dbg, debug_enabled, _bare, determine_direction,
     _edge_touches, _is_virtual_module_partner,
-    _MIN_MODULE_OVERLAP, _MIN_INTRON_BP, _SUB_GENE_FRACTION,
+    _MIN_MODULE_OVERLAP, _MIN_ESTABLISHED_SPAN_COOCC, _MIN_INTRON_BP,
+    _SUB_GENE_FRACTION,
     _CONTAINMENT_EDGE_TOL, _MIN_PAIR_SPAN_OVERLAP, _MIN_TRIMMED_DATA_COLS,
     _MODULE_PSEUDOGENE_RATIO, _MODULE_OUTLIER_GAP,
 )
@@ -170,6 +171,13 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
             return False
     if len(a_in & b_in) / smaller_in < _MIN_MODULE_OVERLAP:
         return False
+
+    if in_established_slot:
+        # Shared cols must be a real fraction of the smaller member's full
+        # span, not an edge graze, else a consecutive different exon fuses in.
+        smaller_total = min(len(rec_a.seq_data_coords), len(rec_b.seq_data_coords))
+        if smaller_total and len(a_in & b_in) / smaller_total < _MIN_ESTABLISHED_SPAN_COOCC:
+            return False
 
     if in_established_slot and not shares_edge:
         if len(a_in & b_in) / len(rec_a.seq_data_coords) < _MIN_MODULE_OVERLAP:
