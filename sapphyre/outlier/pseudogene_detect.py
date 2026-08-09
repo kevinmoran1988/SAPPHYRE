@@ -48,10 +48,8 @@ _TRUNC_MIN_RUN = 10
 
 _TRUNC_RUN_MAX_GAP = 3
 
-# Only internal-cassette isoforms are checked. Terminal types (N-/C-terminal)
-# legitimately vary in length, and BASE is the cluster itself, not a copy of
-# anything. "IMX" is the only internal-cassette label the pipeline emits.
-_TRUNC_CHECK_TYPES = frozenset({"IMX"})
+# Isoform types eligible for the truncation check (not N-terminal or BASE).
+_TRUNC_CHECK_TYPES = frozenset({"IMX", "C-terminal"})
 
 
 # ---------------------------------------------------------------------------
