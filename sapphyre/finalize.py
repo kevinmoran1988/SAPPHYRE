@@ -440,6 +440,7 @@ def _load_cluster_metadata(search_bases):
             tag_col = header.index("pseudogenic")
         except ValueError:
             tag_col = None
+        contained_col = header.index("contained_in") if "contained_in" in header else None
         for row in reader:
             if len(row) >= 7:
                 taxa_id = clean_taxa(row[0])
@@ -456,6 +457,14 @@ def _load_cluster_metadata(search_bases):
                 gene = row[1].split(".")[0]
                 cluster_index = row[2]
                 truncated[gene].add((taxa_id, cluster_index))
+            # Contained (redundant subset) copies drop with truncated, under the
+            # same --keep-truncated gate; flagged in the contained_in column.
+            if (
+                contained_col is not None
+                and len(row) > contained_col
+                and row[contained_col].strip()
+            ):
+                truncated[row[1].split(".")[0]].add((clean_taxa(row[0]), row[2]))
     return counts, truncated
 
 

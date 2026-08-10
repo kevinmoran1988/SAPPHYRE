@@ -100,6 +100,9 @@ class PseudoResult(NamedTuple):
     pseudo_score: float
     nodes_in_cluster: str
     pass2_group: str = ""
+    # (col, residue) pairs over covered columns; b.seq_pairs <= a.seq_pairs
+    # means b is contained in a (same columns, matching residues).
+    seq_pairs: frozenset = frozenset()
 
 
 # ---------------------------------------------------------------------------
@@ -319,6 +322,14 @@ def analyze_cluster(
         (_W_STOPS * stop_score + _W_DELETIONS * del_score + _W_INTRON * intron_score) / _W_TOTAL,
     )
 
+    # (col, residue) pairs across the isoform, for containment detection.
+    # aa_seq is ungapped in ascending-column order, so zip with sorted cols.
+    seq_pairs = frozenset(
+        (col, res)
+        for n in nodes
+        for col, res in zip(sorted(n.covered_cols), n.aa_seq)
+    )
+
     return PseudoResult(
         cluster_id=cluster_id,
         family=cluster_info.family,
@@ -339,6 +350,7 @@ def analyze_cluster(
         pseudo_score=round(pseudo_score, 4),
         nodes_in_cluster="; ".join(cluster_info.node_names),
         pass2_group=cluster_info.pass2_group,
+        seq_pairs=seq_pairs,
     )
 
 
@@ -361,6 +373,7 @@ def _empty_result(cluster_id, cluster_info):
         pseudo_score=0.0,
         nodes_in_cluster="; ".join(cluster_info.node_names),
         pass2_group=cluster_info.pass2_group,
+        seq_pairs=frozenset(),
     )
 
 
@@ -478,6 +491,42 @@ def detect_truncated_copies(results: List[PseudoResult]) -> Set[str]:
     return truncated
 
 
+def detect_contained_isoforms(results: List[PseudoResult]) -> Dict[str, str]:
+    """Map cluster_id -> container cluster_idx for isoforms wholly contained
+    in another isoform of the same base cluster.
+
+    B is contained in A when B's (col, residue) pairs are a subset of A's: B
+    covers no column A lacks and matches A on every shared column -- it adds
+    nothing. Exact duplicates keep one representative (BASE first, else lowest
+    suffix) and flag the rest. Grouped by base cluster only: containment is
+    redundancy regardless of pass2 copy.
+    """
+    def rep_key(r):
+        return (0 if r.isoform_type == "BASE" else 1, _suffix_rank(r.cluster_idx))
+
+    groups: Dict[Tuple[str, str], List[PseudoResult]] = {}
+    for r in results:
+        base_idx = str(r.cluster_idx).split("_")[0]
+        groups.setdefault((r.family, base_idx), []).append(r)
+
+    contained: Dict[str, str] = {}
+    for grp in groups.values():
+        members = [r for r in grp if r.seq_pairs]
+        for b in members:
+            best = None
+            for a in members:
+                if a is b or not (b.seq_pairs <= a.seq_pairs):
+                    continue
+                # Exact duplicate: flag only the lower-ranked copy, once.
+                if len(a.seq_pairs) == len(b.seq_pairs) and rep_key(a) >= rep_key(b):
+                    continue
+                if best is None or len(a.seq_pairs) > len(best.seq_pairs):
+                    best = a
+            if best is not None:
+                contained[b.cluster_id] = best.cluster_idx
+    return contained
+
+
 def _disablement_flags(r: PseudoResult) -> str:
     flags = []
     if r.stops > 0:
@@ -577,6 +626,10 @@ def run(
     # Detect truncated tandem copies -- these take the "truncated" tag below.
     truncated_cids = detect_truncated_copies(results)
 
+    # Map contained (redundant) isoforms -> their container, recorded in the
+    # contained_in column; finalize drops these under --keep-truncated.
+    contained_map = detect_contained_isoforms(results)
+
     # Flag string per cluster (currently: premature-stop count, plus any input
     # Fragment label). A non-empty flag string tags the cluster pseudogenic;
     # truncated supersedes it. deletions/intron detection stays disabled.
@@ -596,12 +649,15 @@ def run(
         fieldnames.append("pseudogenic")
     if "isoform_type" not in fieldnames:
         fieldnames.append("isoform_type")
+    if "contained_in" not in fieldnames:
+        fieldnames.append("contained_in")
     for row in target_rows:
         family = row["gene"].replace(".aa.fa", "")
         new_idx = rebased_idx.get((family, row["cluster_index"]))
         if new_idx is not None:
             row["cluster_index"] = new_idx
         cid = f"{family}_clus_{row['cluster_index']}"
+        row["contained_in"] = contained_map.get(cid, "")
         # Truncated supersedes the flag string. isoform_type is left alone so
         # the MXE/N-terminal call survives and re-runs agree.
         if cid in truncated_cids:
