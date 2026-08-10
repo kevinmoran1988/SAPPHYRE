@@ -451,7 +451,8 @@ def write_clusters_csv(
                 fr.current_tag,
                 "",
                 "",
-                "",  # pass2_group (9-col schema; standalone flanks have none)
+                "",  # pass2_group; standalone flanks have none
+                "",  # group_primary
             ]
             _emit_row(out_fields, fp_)
             idx += 1
