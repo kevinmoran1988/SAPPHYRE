@@ -369,7 +369,9 @@ class Aligner:
                     adjusted_nt.append((header, seq))
 
                 # Split AA and NT entries for sequences with internal introns.
-                if exon_split_map:
+                # The _E1/_E2 exon cut must never run in the reconcile second
+                # run, for any alignment path.
+                if exon_split_map and not self.is_second_run:
                     min_exon_res = 10
                     split_final = []
                     for header, aa_seq in final_records:
