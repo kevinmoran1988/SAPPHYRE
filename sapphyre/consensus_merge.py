@@ -506,9 +506,9 @@ class ConsensusMerge:
                 if ambig_percent > AMBIG_PERC:
                     if self.debug == 1:
                         print(f"Gene {raw_gene}: {new_node} failed with {ambig_percent:.2%} ambig percent")
+                    # Rejected merge: drop the group -- do not un-merge and pass
+                    # the individual sequences through.
                     ambig_fails.add(new_node)
-                    for n in group:
-                        aa_out.append((n.header.rsplit("|", 2)[0], n.sequence))
                     continue
 
                 aa_out.append((new_header, cand_seq))
@@ -535,8 +535,7 @@ class ConsensusMerge:
                 )
 
                 if new_node in ambig_fails:
-                    for n in group:
-                        nt_out.append((n.header.rsplit("|", 2)[0], n.sequence))
+                    # Merge rejected on the AA side: drop the group here too.
                     continue
 
                 min_start = min(n.start for n in group)
