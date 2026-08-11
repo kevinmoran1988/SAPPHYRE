@@ -111,6 +111,14 @@ def _gap_applies_to_isoform(
         )
 
     # EMPTY, OUT_OF_SCAN_SCOPE, or PARTIAL-with-accept-policy: accept.
+    # node_a is the gap's before-flank; the cluster list is genomic-ascending,
+    # so inserting after it lands the gap correctly on either strand -- exactly
+    # what the base row does. Only re-derive an anchor when node_a is gone.
+    if share_a:
+        return True, node_a, (
+            f"{occupancy.kind.upper()}(anchor=node_a,{cover_str},{share_str})"
+        )
+
     best_tok: Optional[str] = None
     best_last = -1
     for tok in iso_tokens:
