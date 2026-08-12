@@ -3,6 +3,7 @@ from multiprocessing import Pool
 from os import listdir, makedirs, path, unlink
 import glob
 import re
+import subprocess
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 
@@ -47,6 +48,63 @@ def _famsa_align(sequences, threads=1):
     engine = FamsaEngine(threads=threads)
     msa = engine.align(famsa_sequences)
     return [(seq.id.decode(), seq.sequence.decode()) for seq in msa]
+
+
+def _run_hmmer(cmd, name):
+    """Run a HMMER command, surfacing stderr on failure."""
+    proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        raise RuntimeError(f"{name} failed: {proc.stderr.decode(errors='replace').strip()}")
+
+
+_P2_TAG = "__p2c__"
+
+
+def _hmm_rebuild_align(pass1, candidates, tmpdir, gene=None, taxa=None):
+    """Reconcile pass 2: hmmbuild an HMM from the full pass-1 alignment (refs +
+    candidates -> candidate diversity in the model), then hmmalign the original
+    candidates against it. HMMER requires --mapali to be the exact build file
+    (checksum), so it echoes the whole pass-1 back; the re-aligned candidates go
+    in tagged, so we keep those + the mapali'd references and drop the echoed
+    pass-1 candidate rows. Refs stay exactly as pass-1 placed them; only the
+    candidates are re-aligned. Mirrors hmm_align's '.'->'-'/uppercase output."""
+    if not candidates:
+        return list(pass1)
+
+    slug = "".join(c for c in f"{taxa or ''}{gene or ''}" if c.isalnum() or c in "_-.")
+    hmm_name = "".join(c for c in (gene or "") if c.isalnum() or c in "_-.") or "hmm"
+
+    def _tmp(kind, suffix):
+        f = NamedTemporaryFile("w", suffix=suffix, prefix=f"{slug}_p2{kind}_", dir=tmpdir, delete=False)
+        f.close()
+        return f.name
+
+    build_p, cand_p = _tmp("build", ".fa"), _tmp("cand", ".fa")
+    hmm_p, res_p = _tmp("hmm", ".hmm"), _tmp("res", ".afa")
+    try:
+        # hmmbuild rejects '*'; mask it in the model, keep it in the candidates.
+        write_fasta(build_p, [(h, s.replace("*", "X")) for h, s in pass1])
+        write_fasta(cand_p, [(h + _P2_TAG, s) for h, s in candidates])
+
+        _run_hmmer(["hmmbuild", "-n", hmm_name, "--cpu", "1", hmm_p, build_p], "hmmbuild")
+        _run_hmmer(
+            ["hmmalign", "--mapali", build_p, "--outformat", "afa", "-o", res_p, hmm_p, cand_p],
+            "hmmalign",
+        )
+
+        out = []
+        for h, s in parse_fasta(res_p):
+            s = s.replace(".", "-").upper()
+            if h.endswith(_P2_TAG):
+                out.append((h[: -len(_P2_TAG)], s))  # re-aligned candidate
+            elif h.endswith("."):
+                out.append((h, s))                    # reference (mapali echo)
+            # else: echoed pass-1 candidate row -> drop
+        return out
+    finally:
+        for p in (build_p, cand_p, hmm_p, res_p):
+            if path.exists(p):
+                unlink(p)
 
 
 # ---------------------------------------------------------------------------
@@ -694,10 +752,9 @@ class Aligner:
         else:
             references = delete_empty_columns(references)
 
-        # Always use hmmalign for candidates. Pass the Rust function the same
-        # tmpfs path the old Python version used, so its scratch files don't
-        # land on a slow disk.  gene+taxa prevents HMMER scratch collisions
-        # when many workers share this tmpdir across concurrent taxa runs.
+        # Pass 1: single-pass hmmalign of candidates against the reference
+        # profile -- the original reconcile alignment. Same tmpfs path so HMMER
+        # scratch doesn't hit a slow disk; gene+taxa avoids scratch collisions.
         aligned_sequences = hmm_align(
             candidates,
             references,
@@ -705,6 +762,14 @@ class Aligner:
             gene,
             self.taxa or None,
         )
+
+        # Pass 2 (reconcile only): rebuild the HMM from the pass-1 alignment and
+        # re-align the ORIGINAL candidates against it. References are preserved
+        # exactly as pass 1 placed them; only the candidates are re-aligned.
+        if self.is_second_run:
+            aligned_sequences = _hmm_rebuild_align(
+                aligned_sequences, candidates, self.tmpdir, gene, self.taxa or None,
+            )
 
         result = self.output_sequences(
             self.aa_result_path,
