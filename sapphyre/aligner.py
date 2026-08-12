@@ -296,6 +296,13 @@ class Aligner:
             exon_split_map = {}
             kicked_headers = set()
             
+        # No exon cut in the reconcile second run: drop the split maps at the
+        # source so nothing downstream (AA/NT _E split, the line-482 rewrite, or
+        # the GFF intron split) can fire.
+        if self.is_second_run:
+            exon_split_map = {}
+            gff_intron_split_map = {}
+
         # Low-complexity nucleotide scan
         if self.is_genome and nt_records_cache is not None:
             candidate_headers = {
@@ -681,33 +688,23 @@ class Aligner:
             if subgroups_merged and len(references) >= MAX_MERGED_REFS_TOTAL:
                 break
 
-        if self.is_second_run and self.gene_finding_mode == "multi":
-            # Reconcile in -gfm multi mode: FAMSA-align the candidates together
-            # with the references in place, instead of hmmalign against the
-            # reference profile. _famsa_align strips gaps and returns refs +
-            # candidates combined -- the same shape hmm_align yields, so
-            # output_sequences splits them the same way.
-            aligned_sequences = _famsa_align(
-                references + candidates, self.famsa_threads,
-            )
+        # Align references with FAMSA if they aren't already aligned.
+        if force_realign or not _references_are_aligned(references):
+            references = _famsa_align(references, self.famsa_threads)
         else:
-            # Align references with FAMSA if they aren't already aligned.
-            if force_realign or not _references_are_aligned(references):
-                references = _famsa_align(references, self.famsa_threads)
-            else:
-                references = delete_empty_columns(references)
+            references = delete_empty_columns(references)
 
-            # Always use hmmalign for candidates. Pass the Rust function the same
-            # tmpfs path the old Python version used, so its scratch files don't
-            # land on a slow disk.  gene+taxa prevents HMMER scratch collisions
-            # when many workers share this tmpdir across concurrent taxa runs.
-            aligned_sequences = hmm_align(
-                candidates,
-                references,
-                self.tmpdir,
-                gene,
-                self.taxa or None,
-            )
+        # Always use hmmalign for candidates. Pass the Rust function the same
+        # tmpfs path the old Python version used, so its scratch files don't
+        # land on a slow disk.  gene+taxa prevents HMMER scratch collisions
+        # when many workers share this tmpdir across concurrent taxa runs.
+        aligned_sequences = hmm_align(
+            candidates,
+            references,
+            self.tmpdir,
+            gene,
+            self.taxa or None,
+        )
 
         result = self.output_sequences(
             self.aa_result_path,
