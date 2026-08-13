@@ -647,8 +647,22 @@ def cluster_ids(
                             # Breaking here strands the cluster and kills any
                             # module array that follows.
                             continue
-                        # Reverse containment (rec holds a member): fall through
-                        # to the shared stray lookahead below.
+                        # Reverse containment (rec holds a member). If rec's data
+                        # cols PROPERLY superset the whole cluster so far, the
+                        # cluster is just an inferior seed rec subsumes -- the
+                        # genomic sort fed the narrower seed first (lower gstart
+                        # despite a narrower MSA extent). Reseat on rec instead of
+                        # dropping it as a stray; the seed loses no columns since
+                        # rec covers them all.
+                        if cluster_coords < set(rec.seq_data_coords):
+                            _dbg("  => PATH B reseat: %s reverse-contains whole "
+                                 "cluster (members=%d, ratio=%.3f) -> reseed on "
+                                 "superior container",
+                                 rec_name, len(members_meta), ratio)
+                            start(rec)
+                            continue
+                        # rec holds only part of the cluster: fall through to the
+                        # shared stray lookahead below.
                     else:
                         # Upstream-context check: require a member whose data ends
                         # strictly before the candidate's begins (real N-term anchor);
