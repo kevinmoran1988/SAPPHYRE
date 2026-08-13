@@ -1,6 +1,7 @@
 import os
 import subprocess
 from functools import wraps
+from shutil import rmtree
 from msgspec import json, DecodeError, ValidationError
 
 from .core import logerr
@@ -327,6 +328,70 @@ def _spec_is_complete(iter_dir, orthoset):
         return any(os.scandir(spec_path))
     except (FileNotFoundError, NotADirectoryError):
         return False
+
+
+# The last per-iteration pipeline stage (prepare -> ... -> merge). An
+# iteration that produced this dir ran the whole pipeline; one a crash left
+# half-built has earlier-stage dirs (diamond/, rocksdb/, ...) but not this one.
+_ITERATION_TERMINAL_DIR = "merge"
+
+
+def iteration_is_complete(iter_dir):
+    """True if iteration<N>/ ran through the terminal pipeline stage.
+
+    A finished iteration has a non-empty ``merge/`` output; an iteration a run
+    crashed part-way through has only earlier-stage dirs.
+    """
+    terminal = os.path.join(iter_dir, _ITERATION_TERMINAL_DIR)
+    try:
+        return any(os.scandir(terminal))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def verify_and_clean_broken_iteration(taxa_dir, orthoset):
+    """Clear a half-built current iteration left by a crashed genome run.
+
+    A crash mid-pipeline leaves the current ``iteration<N>/`` with partial
+    output (a half-written diamond/rocksdb, no ``merge/``). The next run then
+    reuses that partial state and fails -- the manual workaround being to delete
+    the folder. Detect that case and remove the iteration's pipeline output
+    while KEEPING its valid ``iterate/`` spec (written by the previous, complete
+    iteration), so stages rebuild it cleanly.
+
+    Only acts when the latest iteration has pipeline data, did NOT reach
+    ``merge/``, and has not already been consumed by iterate (no successor
+    spec) -- i.e. a genuine crash, not a finished iteration awaiting iterate or
+    a legitimate resume. Genome inputs only. Returns True if it cleaned.
+    """
+    if not is_genome_by_flag(taxa_dir):
+        return False
+    n = latest_iteration(taxa_dir, orthoset)
+    if n == 0:
+        return False
+    iter_dir = iteration_dir(taxa_dir, orthoset, n)
+    if not _iteration_has_pipeline_data(iter_dir):
+        return False  # only a spec present -- nothing half-built to clear
+    if iteration_is_complete(iter_dir):
+        return False  # finished the pipeline
+    if _spec_is_complete(iteration_dir(taxa_dir, orthoset, n + 1), orthoset):
+        return False  # iterate already consumed it, so it did finish
+    logerr(
+        f"Iteration {n} at {iter_dir} is incomplete (no '{_ITERATION_TERMINAL_DIR}/' "
+        "output) -- a previous run crashed mid-pipeline. Clearing its partial "
+        "output so this run rebuilds it cleanly (the iterate spec is kept)."
+    )
+    cleaned = False
+    for entry in os.listdir(iter_dir):
+        if entry == "iterate":
+            continue  # preserve the valid input spec
+        path = os.path.join(iter_dir, entry)
+        try:
+            rmtree(path) if os.path.isdir(path) else os.remove(path)
+            cleaned = True
+        except OSError as exc:
+            logerr(f"Warning: failed to remove {path}: {exc}")
+    return cleaned
 
 
 def run_root(taxa_dir, orthoset):

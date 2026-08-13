@@ -20,6 +20,7 @@ from ..utils.common import (
     run_root,
     run_tool,
     sequences_db_path,
+    verify_and_clean_broken_iteration,
 )
 from wrap_rocks import RocksDB
 from ..utils.core import log_step, logv, logerr, get_temp_dir, reset_lap
@@ -599,6 +600,12 @@ def main(args: Namespace) -> bool:
     if not path.exists(nt_db_path):
         logerr(f"Sequence database not found at {nt_db_path}. Please make sure Prepare has run for this taxa.")
         return False
+
+    # A previous run may have crashed mid-pipeline, leaving this iteration's
+    # diamond/rocksdb/... half-written. Clear that partial output (keeping the
+    # iterate spec) so we rebuild it cleanly instead of reusing broken state --
+    # the manual workaround was deleting the iteration folder by hand.
+    verify_and_clean_broken_iteration(input_path, args.orthoset)
 
     # Per-orthoset output root and directories
     orthoset_root = run_root(input_path, args.orthoset)
