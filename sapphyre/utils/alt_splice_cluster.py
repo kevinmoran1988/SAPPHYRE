@@ -174,8 +174,18 @@ def _no_wall(s, cand_gpos, cand_parent, strand_walls):
 
 
 # Splice-junction slop tolerated when deciding whether a anchor exon is an
-# acceptor exon (columns the candidate lacks) rather than a re-coverer.
+# acceptor exon (columns the candidate lacks) rather than a re-coverer. The
+# aligner smears a few residues past the splice boundary, and that smear scales
+# with anchor size, so the tolerance is the larger of an absolute floor and a
+# fraction of the anchor's columns. A genuine complete copy re-covers ~all of
+# the anchor, far above the fraction, so it is still excluded.
 _ANCHOR_SEAM_TOL = 5
+_ANCHOR_SEAM_FRAC = 0.30
+
+
+def _seam_tol(anchor):
+    """Max anchor/candidate column overlap still treated as junction slop."""
+    return max(_ANCHOR_SEAM_TOL, int(_ANCHOR_SEAM_FRAC * len(anchor.seq_data_coords)))
 
 
 def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
@@ -318,14 +328,29 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
 
         same_strand = [s for s in ci.anchor_exons if s.strand == module_strand]
         # An acceptor supplies columns the candidate lacks. A anchor exon that
-        # re-covers the candidate's own territory is not an acceptor even if
-        # it juts past the terminus; only junction slop is tolerated.
+        # re-covers the candidate's own territory is not an acceptor even if it
+        # juts past the terminus; only junction slop (_seam_tol) is tolerated.
         anchor_mems = [
             s for s in same_strand
-            if len(s.seq_data_coords & cand_coords) <= _ANCHOR_SEAM_TOL
+            if len(s.seq_data_coords & cand_coords) <= _seam_tol(s)
         ]
         if not anchor_mems:
-            _log("    host[%d] SKIP no acceptor exons", di)
+            # Log each anchor's actual column overlap vs its slop threshold so a
+            # too-strict seam (small overlap = aligner junction smear) is
+            # distinguishable from a genuine complete-copy overlap (large).
+            detail = "; ".join(
+                "%s ov=%d thr=%d span=%d-%d" % (
+                    s.node,
+                    len(s.seq_data_coords & cand_coords),
+                    _seam_tol(s),
+                    min(s.seq_data_coords) if s.seq_data_coords else -1,
+                    max(s.seq_data_coords) if s.seq_data_coords else -1,
+                )
+                for s in same_strand
+            ) or "no same-strand anchor"
+            _log("    host[%d] SKIP no acceptor exons "
+                 "(cand cols %d-%d; anchors: %s)",
+                 di, min(cand_coords), max(cand_coords), detail)
             continue
 
         # Paralog: most anchor_exons get filtered, only a tail/head escapes.
