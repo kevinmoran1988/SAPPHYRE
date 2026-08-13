@@ -749,13 +749,34 @@ def cluster_ids(
                 )
                 if (sub_gene and next_rec is not None
                         and next_rec.parent == current_rec.parent):
-                    next_extends_cluster, _, _, _ = classify_candidate(
+                    next_extends, next_overlaps, _, _ = classify_candidate(
                         next_rec, cluster_members, cluster_coords,
                         current_rec, current_direction, max_gap,
                         max_candidate_overlap, min_new_fraction,
                         min_new_coverage, median_ref_length,
                     )
-                    if next_extends_cluster:
+                    # Stray only if next would actually be ACCEPTED (continues the
+                    # walk). A next that overlaps and is a paralog or contained
+                    # fragment seeds its own cluster, so rec is not a stray then.
+                    next_accepted = next_extends and not (
+                        next_overlaps and (
+                            _is_contained_fragment(
+                                next_rec, current_rec, fragment_ratio)
+                            or _has_paralog_overlap(
+                                next_rec, members_meta, max_candidate_overlap,
+                                exclude_rec=current_rec,
+                                median_ref_length=median_ref_length)
+                        )
+                    )
+                    # ...and only if next does NOT continue rec itself. If next
+                    # tiles onto rec, rec is the seed of a new copy that next
+                    # completes -- not a stray (mirrors the Path D lookahead).
+                    next_extends_rec, _, _, _ = classify_candidate(
+                        next_rec, [rec], rec.seq_data_coords, rec, "forward",
+                        max_gap, max_candidate_overlap, min_new_fraction,
+                        min_new_coverage, median_ref_length,
+                    )
+                    if next_accepted and not next_extends_rec:
                         _dbg("  => PSEUDOGENIC-FRAGMENT %s (Path B stray: next %s "
                              "extends cluster)",
                              rec_name, _bare(next_rec.node))
