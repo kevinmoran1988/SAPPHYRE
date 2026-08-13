@@ -308,6 +308,14 @@ def post_process_gene(job: GeneJob) -> GeneResult:
             needed_tokens.add(gi["node_b_name"])
         if gi["imx_slot_node"]:
             needed_tokens.add(gi["imx_slot_node"])
+    # Kicked / unclustered natives stay in the alignment and the gff but aren't
+    # cluster members or anchors, so without their coords genomic_sort_key sinks
+    # them to the top of the candidate block instead of their genomic position.
+    # Register each native's node token so it sorts like everything else.
+    for _h, _ in natives_aa:
+        _fields = _h.split("|")
+        if len(_fields) > 3 and _fields[3]:
+            needed_tokens.add(_fields[3])
 
     gff_nodes_for_rust = {}
     for _tag in needed_tokens:
@@ -350,6 +358,7 @@ def post_process_gene(job: GeneJob) -> GeneResult:
             bool(getattr(job, "skip_exon_split", False)),
             bool(job.disable_column_cull),
             job.log_dir,
+            bool(getattr(job, "relax_low_blosum", False)),
         )
     except Exception:
         logerr(f"[exonfinder] Rust process_gene failed for {gene_key}")

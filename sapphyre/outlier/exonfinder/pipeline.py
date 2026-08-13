@@ -1191,6 +1191,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 taxa=taxa,
                 skip_exon_split=getattr(args, "skip_exon_split", False),
                 disable_column_cull=args.disable_column_cull,
+                relax_low_blosum=(getattr(args, "gene_finding_mode", "") == "multi"),
             ))
         else:
             jobs.append(GeneJob(
@@ -1209,6 +1210,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
                 taxa=taxa,
                 skip_exon_split=getattr(args, "skip_exon_split", False),
                 disable_column_cull=args.disable_column_cull,
+                relax_low_blosum=(getattr(args, "gene_finding_mode", "") == "multi"),
                 flank_raw_mem=flank,
                 gap_raw_mem=gap,
             ))
