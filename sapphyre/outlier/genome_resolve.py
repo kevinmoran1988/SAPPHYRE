@@ -276,13 +276,6 @@ def log_resolved_consensus(
     for node in aa_nodes:
         _node_by_cluster_name[node.header.split("|")[3]] = node
 
-    # Original AA seqs keyed by cluster name; node.sequence is mutated
-    # during resolve, so snapshot here for per-row coverage recompute.
-    _orig_aa_by_name = {
-        header.split("|")[3]: seq
-        for header, seq in raw_aa
-        if not header.endswith(".")
-    }
 
 
     # Build set of non-representative module members so the resolve
@@ -587,9 +580,16 @@ def log_resolved_consensus(
     # cluster_gene stamps one whole-cluster coverage/ambiguity onto every
     # isoform row; recompute fields[3] (coverage) and fields[4] (ambiguity
     # fraction) per row from each row's own surviving nodes, using the
-    # pre-resolve AA snapshot.
+    # POST-split AA (seam columns the split trimmed are masked, so the metrics
+    # reflect the resolved boundaries, not the pre-split overlaps).
     if cluster_csv_data:
         _med_ref = median(ref_lens)
+        # Post-split AA per cluster name: same seam masking the output applies.
+        _post_aa_by_name = {
+            header.split("|")[3]: del_cols(seq, x_positions[header])
+            for header, seq in raw_aa
+            if not header.endswith(".")
+        }
         recomputed_csv = []
         for csv_line in cluster_csv_data:
             fields = csv_line.split(",", 6)
@@ -597,7 +597,7 @@ def log_resolved_consensus(
                 recomputed_csv.append(csv_line)
                 continue
             names = [n.strip() for n in fields[5].split("; ") if n.strip()]
-            subset = [_orig_aa_by_name[n] for n in names if n in _orig_aa_by_name]
+            subset = [_post_aa_by_name[n] for n in names if n in _post_aa_by_name]
             metrics = cluster_row_metrics(subset, reference_cluster_data, _med_ref)
             if metrics is not None:
                 cov, _amb_pos, amb_frac = metrics

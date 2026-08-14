@@ -366,12 +366,31 @@ def _route_paralog_flanks(
     return standalone_by_gene, audit
 
 
+def _blank_seam_residues(seq: str, left: int, right: int) -> str:
+    """Gap-mask the first ``left`` and last ``right`` non-gap residues of an
+    aligned row -- the seam columns the split trimmed off a node's ends, so the
+    recomputed ambiguity/coverage reflect the post-split boundaries."""
+    if not left and not right:
+        return seq
+    data = [i for i, c in enumerate(seq) if c not in "-."]
+    n = len(data)
+    if n == 0:
+        return seq
+    blank = set(data[:left])
+    if right:
+        blank |= set(data[max(0, n - right):])
+    if not blank:
+        return seq
+    return "".join("-" if i in blank else c for i, c in enumerate(seq))
+
+
 def write_clusters_csv(
     cluster_csv_path: str,
     csv_out: str,
     gene_states: Dict[str, GeneState],
     supersession_map: Dict[str, Dict[str, str]],
     out_aa_path: str,
+    all_split_trim: Dict[str, Tuple[int, int]],
     standalone_flanks: Optional[Dict[str, List[Recovery]]] = None,
 ) -> Set[Tuple[str, str]]:
     """Write the exonfinder cluster CSV. Returns the set of (gene_file,
@@ -399,6 +418,20 @@ def write_clusters_csv(
             if path.exists(gz_path):
                 aa_path = gz_path
         ctx = _build_gene_metrics_ctx(aa_path)
+        if all_split_trim:
+            # The split's seam trims live in the coords/GFF, not the written aa,
+            # so mask them here before metrics -- otherwise ambiguity counts the
+            # pre-split seam overlaps the split already resolved.
+            nd, rc, mrl = ctx
+            nd = {
+                tok: (
+                    cols,
+                    _blank_seam_residues(seq, *all_split_trim[tok])
+                    if tok in all_split_trim else seq,
+                )
+                for tok, (cols, seq) in nd.items()
+            }
+            ctx = (nd, rc, mrl)
         metrics_ctx_cache[gene_file_token] = ctx
         return ctx
 
@@ -1449,6 +1482,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     csv_out = path.join(output_folder, "exonfinder_clusters.csv")
     module_emitted_clusters = write_clusters_csv(
         cluster_csv_path, csv_out, gene_states, supersession_map, out_aa_path,
+        all_split_trim,
         standalone_flanks=standalone_flanks,
     )
     t_csv_end = perf_counter()
