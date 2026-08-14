@@ -11,6 +11,12 @@ from msgspec import Struct
 from sapphyre_tools import bio_revcomp
 
 
+# Drop bathsearch hits worse than this E-value (E-value > this). The search call
+# is left unchanged; the parser just skips the weak tail so those hits never
+# enter the pipeline.
+MAX_HIT_EVALUE = 1.0
+
+
 class HmmHit(Struct):
     node: int
     score: float
@@ -255,6 +261,8 @@ def get_bath_results(tbl_output):
         ali_to = int(fields[ali_to_idx])
         evalue = float(fields[evalue_idx])
         score = float(fields[score_idx])
+        if evalue > MAX_HIT_EVALUE:
+            continue
 
         data[target_name].append(
             (ali_from, ali_to, score, hmm_start, hmm_end, evalue)
