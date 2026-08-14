@@ -23,6 +23,16 @@ from .utils.parsers import parse_fasta
 from . import makeref
 
 
+# When the iterate step re-derives each candidate's gene from HMM dom_score
+# (Fix #3, see ``iterate``), a candidate KEEPS its origin gene unless another
+# gene's score exceeds the origin's by this *relative* margin.  This stops a
+# near-tie between similar paralog HMMs (e.g. the Dscam gene family, where
+# mDscam vs sdscam can differ by ~1 bit) from flipping a candidate off the
+# stronger multi-signal assignment the previous iteration already made; a move
+# only happens when a different gene is a clear winner.
+REASSIGN_MARGIN = 0.10
+
+
 def clean(string):
     """Return the prefix before the first underscore.
 
@@ -411,16 +421,129 @@ def iterate(folder, args):
             ],
         )
 
-        clusters = defaultdict(lambda: defaultdict(list))
+        # ----- Fix #3: HMM-based, poison-free gene assignment -----------------
+        # diamond makedb+cluster pools every gene's survivors into ONE
+        # clustering, so a cluster representative (centroid) can belong to a
+        # different gene than some of its members.  The old code assigned every
+        # member the REPRESENTATIVE's gene
+        # (``clusters[rep_gene][rep].append(member)``), silently relabelling
+        # cross-gene members by centroid -- diamond score/evalue played no role,
+        # which is what made hits assigned to one gene reappear under another.
+        # Instead we assign each candidate the gene whose CLEAN reference HMM
+        # (``top/<gene>.aln``) it scores highest against:
+        #
+        #     assigned gene = argmax_g  dom_score(candidate vs clean HMM of g)
+        #
+        # ...but the candidate KEEPS its origin gene unless the best-scoring
+        # gene beats the origin by more than REASSIGN_MARGIN (relative), so a
+        # near-tie between similar paralog HMMs never flips a candidate off the
+        # stronger, multi-signal assignment the previous iteration already made.
+        # A candidate with no origin-gene hit at all falls back to plain argmax.
+        #
+        # POISONING SAFETY: every HMM here is built solely from top/<gene>.aln
+        # (orthoset reference proteins, no genome-found nodes), so a candidate
+        # is never scored against an HMM containing it or any sibling candidate
+        # added this iterate step.  The pooled candidate FASTA is fed only to
+        # diamond, never to hmmbuild.
+        raw_clusters = defaultdict(list)  # rep_header -> [member_header, ...]
         with open(diamond_cluster_path) as fp:
             for line in fp:
                 line = line.strip()
                 if not line:
                     continue
+                # Tolerate any trailing columns rather than strict-unpacking.
+                parts = line.split("\t")
+                raw_clusters[parts[0]].append(parts[1])
 
-                fields = line.split("\t")
-                gene = fields[0].split("|")[0]
-                clusters[gene][fields[0]].append(fields[1])
+        # Clean per-base-gene reference alignments to score against.  Scan top/
+        # for every base gene (including genes that produced no candidates this
+        # round) so a mis-assigned candidate can migrate to any gene, not just
+        # its diamond centroid's.  Augmented per-iteration alignments
+        # (iteration<N>_..., *_group<k>) are skipped -- score against the base
+        # gene references only.
+        top_dir = os.path.join(orthoset_root, "top")
+        gene_top_paths = {}
+        if os.path.isdir(top_dir):
+            for fn in os.listdir(top_dir):
+                m = re.match(r"(.+)\.aln\.fa(?:\.gz)?$", fn)
+                if not m:
+                    continue
+                gname = m.group(1)
+                if gname.startswith("iteration") or re.search(r"_group\d+$", gname):
+                    continue
+                gene_top_paths.setdefault(gname, os.path.join(top_dir, fn))
+
+        # Score every pooled candidate against every base-gene clean HMM, one
+        # batched hmmbuild+hmmsearch per gene.  dom_scores[member][gene] = best
+        # dom_score; a gene with no hit for a member reads as -inf below.
+        pool_members = list(out.keys())
+        dom_scores = defaultdict(dict)
+        for gname, gtop in gene_top_paths.items():
+            with (
+                NamedTemporaryFile() as g_hmm,
+                NamedTemporaryFile() as g_fa,
+                NamedTemporaryFile() as g_dom,
+            ):
+                run_tool(
+                    ["hmmbuild", g_hmm.name, gtop],
+                    stdout=subprocess.DEVNULL,
+                )
+                with open(g_fa.name, "w") as fa_fp:
+                    for idx, mh in enumerate(pool_members):
+                        # out[header] = (seq, rank); [0] is the sequence.
+                        fa_fp.write(f">{idx}\n{out[mh][0]}\n")
+                run_tool(
+                    [
+                        "hmmsearch",
+                        "--nobias",
+                        "--domtblout",
+                        g_dom.name,
+                        "--domT",
+                        "10.0",
+                        g_hmm.name,
+                        g_fa.name,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                )
+                with open(g_dom.name) as dom_fp:
+                    for line in dom_fp:
+                        if not line.strip() or line.strip().startswith("#"):
+                            continue
+                        hit = line.split()
+                        mh = pool_members[int(hit[0])]
+                        ds = float(hit[13])
+                        if ds > dom_scores[mh].get(gname, float("-inf")):
+                            dom_scores[mh][gname] = ds
+
+        # Rebuild the exact structure the downstream grouping / seq_groups /
+        # new-ref writers consume: assigned_gene -> {cluster_key -> [members]}.
+        # Members keep diamond's cluster grouping (keyed by their pooled
+        # representative) but under their SCORE-assigned gene, so
+        # group_balanced_mix and everything below are unchanged.
+        clusters = defaultdict(lambda: defaultdict(list))
+        for rep_header, member_headers in raw_clusters.items():
+            for member_header in member_headers:
+                origin = member_header.split("|")[0]
+                origin_score = dom_scores[member_header].get(origin, float("-inf"))
+                # argmax over all base-gene scores; sorted() makes the tie
+                # order deterministic and strict `>` keeps origin on an exact
+                # tie.
+                best_gene, best_score = origin, origin_score
+                for gname, ds in sorted(dom_scores[member_header].items()):
+                    if ds > best_score:
+                        best_gene, best_score = gname, ds
+                # Stickiness: only move off the origin gene when a different
+                # gene is a *clear* winner (beats origin by > REASSIGN_MARGIN).
+                # A near-tie keeps the origin.  If the candidate had no origin
+                # hit (origin_score == -inf) there is nothing to prefer, so the
+                # argmax stands.
+                if (
+                    best_gene != origin
+                    and origin_score != float("-inf")
+                    and best_score <= origin_score * (1.0 + REASSIGN_MARGIN)
+                ):
+                    best_gene = origin
+                clusters[best_gene][rep_header].append(member_header)
 
         for gene in clusters.keys():
             groups = group_balanced_mix(
