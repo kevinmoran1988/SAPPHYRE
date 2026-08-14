@@ -121,14 +121,30 @@ def is_taxon_path(path):
     marker ``prepare`` writes) or a ``*.fa`` entry (the raw/processed naming
     convention).  Any other directory is treated as a parent that may contain
     taxa.
+
+    A directory that still holds raw input files (``ALLOWED_FILETYPES``) is a
+    container being prepared, not a finished taxon -- a leftover ``sequences/``
+    marker from an earlier in-place run must not shadow the datasets/ redirect.
     """
-    return (
-        isinstance(path, str)
-        and (
-            path.endswith(".fa")
-            or os.path.isdir(os.path.join(path, SEQUENCES_FOLDER_NAME))
-        )
-    )
+    if not isinstance(path, str):
+        return False
+    if path.endswith(".fa"):
+        return True
+    if not os.path.isdir(os.path.join(path, SEQUENCES_FOLDER_NAME)):
+        return False
+    # Late import breaks the common<->prepare cycle; ALLOWED_FILETYPES stays the
+    # single source of truth for raw-input extensions.
+    from .prepare import ALLOWED_FILETYPES
+
+    try:
+        for entry in os.listdir(path):
+            if entry.endswith(tuple(ALLOWED_FILETYPES)) and os.path.isfile(
+                os.path.join(path, entry)
+            ):
+                return False
+    except OSError:
+        pass
+    return True
 
 
 def expand_input_taxa(inputs):
