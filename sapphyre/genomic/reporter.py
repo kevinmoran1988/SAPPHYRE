@@ -234,6 +234,22 @@ def dump_cluster_decisions_tsv(
         f.write("\n")
 
 
+def dump_flank_debug_tsv(rows: list[dict], out_fp: str) -> None:
+    """Write per-cluster flanking-consensus override decisions as TSV."""
+    fields = [
+        "cluster_index", "parent", "pos", "top", "frac", "count",
+        "cands", "pool_size", "votes", "dom", "outcome",
+    ]
+    lines = ["\t".join(fields)]
+    for row in rows:
+        lines.append("\t".join(
+            "" if row.get(k) is None else str(row.get(k)) for k in fields
+        ))
+    with open(out_fp, "w", newline="") as f:
+        f.write("\n".join(lines))
+        f.write("\n")
+
+
 def dump_cluster_summary_tsv(
     summary_rows: list[dict],
     out_fp: str,
@@ -1123,6 +1139,8 @@ def flanking_consensus_overrides(
     clusters: list[list[Hit]],
     near_tie_frac: float = 0.05,
     flank_k: int = 6,
+    tie_frac: float = 0.03,
+    debug_sink: list[dict] | None = None,
 ) -> dict[int, str]:
     """Reassign a thin near-tie lone exon to its neighbours' subtype.
 
@@ -1131,7 +1149,9 @@ def flanking_consensus_overrides(
     beats the runner-up is unreliable. When such a cluster has under two
     supporting nodes and the dominant clean call among the nearest flank_k
     exons on the same parent/strand is one of its near-tie candidates, adopt
-    that call. Clean-margin exons anchor the consensus and are never moved.
+    that call. A multi-node cluster is anchored unless its win is a *true* tie
+    (within ``tie_frac``) where the winning label is arbitrary -- it too then
+    defers to the flanking consensus. Clean-margin exons never move.
 
     Args:
     ----
@@ -1139,6 +1159,8 @@ def flanking_consensus_overrides(
         near_tie_frac (float): Top-vs-runner-up margin, as a fraction of the
             top score, below which a cluster is a near-tie.
         flank_k (int): Number of nearest clean clusters polled for consensus.
+        tie_frac (float): Margin below which a multi-node cluster's win counts
+            as a true tie (arbitrary label), so it too defers to the flank.
     Returns:
         dict[int, str]: cluster index -> overriding winning_norm.
     """
@@ -1181,19 +1203,52 @@ def flanking_consensus_overrides(
 
     overrides: dict[int, str] = {}
     for idx, info in enumerate(prelim):
-        if (not info or info["pos"] is None
-                or info["frac"] >= near_tie_frac or info["count"] >= 2):
+        if not info or info["pos"] is None:
+            continue
+        rec = None
+        if debug_sink is not None:
+            rec = {
+                "cluster_index": idx, "parent": info["parent"],
+                "pos": info["pos"], "top": info["top"],
+                "frac": round(info["frac"], 4), "count": info["count"],
+                "cands": "|".join(sorted(info["cands"])),
+                "pool_size": 0, "votes": "", "dom": "", "outcome": "",
+            }
+            debug_sink.append(rec)
+        if info["frac"] >= near_tie_frac:
+            if rec is not None:
+                rec["outcome"] = "anchor:clean_margin"
+            continue
+        # A lone exon defers across the whole near-tie band; a multi-node cluster
+        # defers only when its win is a true tie (max() is arbitrary there), so a
+        # decisive multi-node call still anchors the consensus.
+        if info["count"] >= 2 and info["frac"] > tie_frac:
+            if rec is not None:
+                rec["outcome"] = "anchor:multinode_edge"
             continue
         pool = clean_by_ps.get((info["parent"], info["strand"]))
         if not pool:
+            if rec is not None:
+                rec["outcome"] = "no_override:no_flank_pool"
             continue
         nearest = heapq.nsmallest(
             flank_k, pool, key=lambda pi: abs(pi[0] - info["pos"])
         )
         votes = Counter(prelim[i]["top"] for _p, i in nearest)
         dom, _n = votes.most_common(1)[0]
+        if rec is not None:
+            rec["pool_size"] = len(pool)
+            rec["votes"] = ";".join(f"{k}:{v}" for k, v in votes.most_common())
+            rec["dom"] = dom
         if dom != info["top"] and dom in info["cands"]:
             overrides[idx] = dom
+            if rec is not None:
+                rec["outcome"] = f"OVERRIDE->{dom}"
+        elif rec is not None:
+            rec["outcome"] = (
+                "no_override:dom==top" if dom == info["top"]
+                else "no_override:dom_not_in_cands"
+            )
     return overrides
 
 
@@ -1210,6 +1265,8 @@ def cluster_correct_hits(
     dominant_protect_margin_frac: float = 0.10,
     flanking_near_tie_frac: float = 0.05,
     flanking_consensus_k: int = 6,
+    flanking_tie_frac: float = 0.03,
+    flank_debug_sink: list[dict] | None = None,
 ) -> list[Hit]:
     """Cluster hits by proximity and reconcile gene labels within clusters.
 
@@ -1233,6 +1290,8 @@ def cluster_correct_hits(
             lone cluster defers to its flanking-exon consensus.
         flanking_consensus_k (int): Nearest clean clusters polled for that
             consensus.
+        flanking_tie_frac (float): Tighter margin below which a multi-node
+            cluster's win is a true tie and also defers to the flank.
     Returns:
         list[Hit]: Updated hits.
     """
@@ -1642,6 +1701,8 @@ def cluster_correct_hits(
         clusters,
         near_tie_frac=flanking_near_tie_frac,
         flank_k=flanking_consensus_k,
+        tie_frac=flanking_tie_frac,
+        debug_sink=flank_debug_sink,
     )
 
     raw_node_meta = {} if cluster_meta_by_id is not None else None
@@ -1672,19 +1733,20 @@ def cluster_correct_hits(
             if norm == winning_norm
         )
 
-        # A thin lone cluster adopts its flanking-exon consensus instead of its
-        # own noisy top, and is then relabeled despite the low support count.
+        # Adopt the flanking-exon consensus instead of the cluster's own noisy
+        # top when the override computation selected one. It already applied the
+        # near-tie / true-tie / flank-consensus gates, so don't re-gate on count
+        # here -- that discarded multi-node ties like an embedded paralog block.
         forced_override = False
-        if winning_count < 2:
-            _ov = flank_override.get(cluster_id - 1)
-            if _ov is not None and _ov in score_by_norm and _ov != winning_norm:
-                winning_norm = _ov
-                winning_count = sum(
-                    1
-                    for (norm, _frame, _node) in best_by_norm_frame_node
-                    if norm == winning_norm
-                )
-                forced_override = True
+        _ov = flank_override.get(cluster_id - 1)
+        if _ov is not None and _ov in score_by_norm and _ov != winning_norm:
+            winning_norm = _ov
+            winning_count = sum(
+                1
+                for (norm, _frame, _node) in best_by_norm_frame_node
+                if norm == winning_norm
+            )
+            forced_override = True
 
         candidates = [
             gene for gene in score_by_gene if normalize_gene_name(gene) == winning_norm
@@ -2682,6 +2744,7 @@ def main(args: Namespace):
         cluster_meta_by_id = {} if args.debug else None
         decision_trace_sink = [] if args.debug >= 2 else None
         cluster_summary_sink = [] if args.debug >= 2 else None
+        flank_debug_sink = [] if args.debug else None
         all_hits = cluster_correct_hits(
             all_hits,
             taxa_id,
@@ -2690,6 +2753,7 @@ def main(args: Namespace):
             cluster_meta_by_id=cluster_meta_by_id,
             decision_trace_sink=decision_trace_sink,
             cluster_summary_sink=cluster_summary_sink,
+            flank_debug_sink=flank_debug_sink,
         )
 
         if args.debug:
@@ -2697,6 +2761,10 @@ def main(args: Namespace):
                 all_hits,
                 path.join(log_dir, "recluster_post.csv"),
                 cluster_meta_by_id=cluster_meta_by_id,
+            )
+            dump_flank_debug_tsv(
+                flank_debug_sink,
+                path.join(log_dir, "recluster_flank_debug.tsv"),
             )
         if args.debug >= 2:
             dump_cluster_decisions_tsv(
