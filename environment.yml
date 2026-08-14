@@ -1,0 +1,35 @@
+# Conda environment for SAPPHYRE.
+#
+#   conda env create -f environment.yml      # or:  mamba env create -f environment.yml
+#   conda activate sapphyre
+#
+# Conda provides Python and the external bioinformatics binaries the pipeline
+# shells out to; pip then installs the sapphyre package itself, which pulls its
+# Python dependencies -- including the native sapphyre_tools / wrap_rocks /
+# pr2codon wheels -- from PyPI.
+#
+# Python is pinned to 3.12: it is the reference interpreter, and the pr2codon
+# dependency currently ships wheels only for cp312/cp313 (a 3.10/3.11 env would
+# have to build it from source).
+name: sapphyre
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.12
+  - pip
+  # --- external tools invoked by the pipeline (see run_tool / subprocess) ---
+  - diamond>=2.1.6        # Diamond translation + search stage
+  - hmmer>=3.4            # hmmbuild / hmmsearch / hmmalign
+  - mafft>=7.489          # alignment
+  - famsa                 # alignment (the aligner uses the pyfamsa wheel by default)
+  - blast                 # makeblastdb
+  - clustalo              # alignment
+  - sra-tools             # SRA download (optional)
+  - pip:
+      - -e .              # sapphyre + all Python deps (incl. pyfamsa) from PyPI
+#
+# Not covered here: the frameshift-aware genome path additionally uses BATH
+# (bathsearch / bathconvert), which is not packaged on bioconda. Install it
+# separately if you need that mode:
+#   https://github.com/TravisWheelerLab/BATH
