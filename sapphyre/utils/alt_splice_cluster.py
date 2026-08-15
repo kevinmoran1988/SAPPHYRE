@@ -1101,11 +1101,47 @@ def _label_base_isoforms(isoforms):
                 break
 
 
-def _renumber_isoforms(isoforms):
+def _iso_genomic_key(iso, node_to_rec):
+    """Genomic-order sort key for isoform suffix numbering.
+
+    An isoform's sorted genomic coords: siblings share their common exons (which
+    tie) and differ at the distinguishing exon (which breaks the tie), so
+    sorting by this key numbers isoforms in genomic order. Node ids -- which
+    increase along a scaffold -- are a fallback for any record that carries no
+    genomic coord, and also break ties.
+    """
+    def _resolve(name):
+        r = node_to_rec.get(name)
+        if r is not None:
+            return r
+        if name.startswith("NODE_"):
+            return node_to_rec.get(name.removeprefix("NODE_"))
+        return node_to_rec.get(f"NODE_{name}")
+
+    gpos, ids = [], []
+    for nd in iso.nodes:
+        # nd may be one node or an ``&&``-merged slot; resolve the whole slot
+        # first, else its parts.
+        rec = _resolve(nd)
+        recs = [rec] if rec is not None else [_resolve(p) for p in nd.split("&&")]
+        for r in recs:
+            if r is not None and r.genomic_start is not None:
+                gpos.append(r.genomic_start)
+        for part in nd.split("&&"):
+            num = part.removeprefix("NODE_").split("_", 1)[0]
+            if num.isdigit():
+                ids.append(int(num))
+    return (sorted(gpos), sorted(ids))
+
+
+def _renumber_isoforms(isoforms, node_to_rec):
     """Sort isoform rows under their base row and renumber sequentially.
 
-    Mutates each ``IsoformRow.cluster_index`` so they are dense integers
-    in row order.  Returns the list (sorted, mutated in place).
+    Mutates each ``IsoformRow.cluster_index`` so base indices are dense integers
+    in row order, then reassigns each cluster's isoform suffixes in genomic
+    order (the exon nearest the base becomes ``_1``, the next ``_2`` ...) -- the
+    Pass-2 counter handed suffixes out in processing order, not genomic order.
+    Returns the list (sorted, mutated in place).
     """
     isoforms.sort(key=lambda r: (
         r.cluster_index,
@@ -1118,6 +1154,17 @@ def _renumber_isoforms(isoforms):
             old_to_new[iso.cluster_index] = next_new
             next_new += 1
         iso.cluster_index = old_to_new[iso.cluster_index]
+
+    by_cluster = defaultdict(list)
+    for iso in isoforms:
+        by_cluster[iso.cluster_index].append(iso)
+    for rows in by_cluster.values():
+        alts = sorted(
+            (r for r in rows if r.isoform_suffix is not None),
+            key=lambda r: _iso_genomic_key(r, node_to_rec),
+        )
+        for new_suffix, r in enumerate(alts, start=1):
+            r.isoform_suffix = new_suffix
     return isoforms
 
 
@@ -1253,7 +1300,7 @@ def cluster_ids(
 
     all_isoforms = kept_isoforms + final_alt_isoforms
     _label_base_isoforms(all_isoforms)
-    _renumber_isoforms(all_isoforms)
+    _renumber_isoforms(all_isoforms, node_to_rec)
     _assign_pass2_groups(all_isoforms)
 
     _log("[%s] PASS2 alt_splice=%d merged_out=%d",
