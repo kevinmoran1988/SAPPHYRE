@@ -358,7 +358,7 @@ def post_process_gene(job: GeneJob) -> GeneResult:
             bool(getattr(job, "skip_exon_split", False)),
             bool(job.disable_column_cull),
             job.log_dir,
-            bool(getattr(job, "relax_low_blosum", False)),
+            bool(getattr(job, "disable_score_filter", False)),
         )
     except Exception:
         logerr(f"[exonfinder] Rust process_gene failed for {gene_key}")

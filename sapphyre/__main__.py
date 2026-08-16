@@ -983,6 +983,12 @@ def outlier_args(par):
         action="store_true",
         help="Disable cull_columns in exonfinder; keep the raw hmm_align output.",
     )
+    exonfinder_args.add_argument(
+        "-dsf",
+        "--disable-score-filter",
+        action="store_true",
+        help="Disable exonfinder's flank/gap significance score filter (keep all scored pieces).",
+    )
 
 
 def outlier(argsobj):

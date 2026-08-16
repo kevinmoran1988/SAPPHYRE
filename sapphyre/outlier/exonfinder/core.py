@@ -179,7 +179,7 @@ class GeneJob(NamedTuple):
     taxa: str = ""
     skip_exon_split: bool = False
     disable_column_cull: bool = False
-    relax_low_blosum: bool = False
+    disable_score_filter: bool = False
     flank_raw_mem: Optional[List[Tuple[dict, str, str, str]]] = None  # in-memory (single-thread)
     gap_raw_mem: Optional[List[Tuple[dict, str, str, str]]] = None    # in-memory (single-thread)
 
