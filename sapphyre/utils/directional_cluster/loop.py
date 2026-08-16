@@ -584,6 +584,33 @@ def cluster_ids(
                         continue
                     break_and_seed(rec)
                     continue
+                # A candidate that heavily re-covers the cluster but does NOT
+                # advance its MSA frontier is a divergent alternative: its offset
+                # splice boundaries slip module detection, so it would merge as a
+                # constitutive member and make the consensus ambiguous. Defer it
+                # to seed its own cluster; Pass 2 folds it onto the host's
+                # constitutive head as an isoform (surviving via p1_kicks if
+                # coverage-kicked). Gate on NOT-a-module (a real module is slotted
+                # by accept() below) and on non-advance (a genuine forward
+                # extension -- e.g. a dscam tiling exon -- reaches past the
+                # frontier and is kept).
+                cluster_max = max(cluster_coords) if cluster_coords else -1
+                recover = (len(rec.seq_data_coords & cluster_coords)
+                           / max(1, len(rec.seq_data_coords)))
+                if (recover >= 0.55
+                        and rec.max_data_col is not None
+                        and rec.max_data_col <= cluster_max
+                        and not _is_module_of_any(
+                            rec, [m.rec for m in members_meta],
+                            median_ref_length,
+                            established_recs={id(m.rec) for m in members_meta
+                                              if m.module_slot is not None},
+                            ref_columns=ref_columns)):
+                    _dbg("  => PATH C SPLIT %s (re-covers %.2f, no MSA advance "
+                         "past %d, not a module -- divergent alt, defer for Pass 2)",
+                         rec_name, recover, cluster_max)
+                    held_seeds.append(rec)
+                    continue
                 _dbg("  => PATH C accept %s (extending, seam overlap)", rec_name)
                 accept(rec, role="extending", direction=direction)
                 continue
