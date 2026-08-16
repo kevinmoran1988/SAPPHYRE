@@ -30,7 +30,27 @@ def test__seed_iso_counts():
 
 
 def test__renumber_isoforms():
-    assert ((lambda rows: (_renumber_isoforms(rows), [r.cluster_index for r in rows])[1])([type('I',(),{'cluster_index':5,'isoform_suffix':None})(), type('I',(),{'cluster_index':5,'isoform_suffix':1})(), type('I',(),{'cluster_index':2,'isoform_suffix':None})()])) == ([0, 1, 1])
+    # Kevin's 395a457a added node_to_rec: base rows still compact to dense
+    # 0-based indices in row order, but a cluster's alternatives are now
+    # renumbered 1..N in GENOMIC order (each node's genomic_start via
+    # node_to_rec), not in their original Pass-2 suffix order.
+    def iso(ci, suf, nodes):
+        return type('I', (), {'cluster_index': ci, 'isoform_suffix': suf, 'nodes': list(nodes)})()
+
+    def rec(gs):
+        return type('R', (), {'genomic_start': gs})()
+
+    rows = [
+        iso(5, None, ['100']),   # base of cluster 5
+        iso(5, 1, ['300']),      # alt _1, but sits at the FARTHER genomic coord
+        iso(5, 2, ['200']),      # alt _2, but sits at the NEARER genomic coord
+        iso(2, None, ['50']),    # base of cluster 2
+    ]
+    node_to_rec = {'50': rec(500), '100': rec(1000), '200': rec(2000), '300': rec(3000)}
+    _renumber_isoforms(rows, node_to_rec)  # sorts the list in place
+    assert [r.cluster_index for r in rows] == [0, 1, 1, 1]
+    # genomic re-sort swaps the suffixes: node 200 (nearer) -> _1, node 300 -> _2
+    assert [r.isoform_suffix for r in rows] == [None, None, 2, 1]
 
 
 def test__label_base_isoforms():
