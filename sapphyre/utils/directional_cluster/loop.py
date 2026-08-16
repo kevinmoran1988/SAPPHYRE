@@ -171,11 +171,27 @@ def cluster_ids(
 
         def break_and_seed(rec):
             nonlocal cluster_index, held_stray
+            released = []
             cluster_index = finalize_cluster(
                 cluster_index, members_meta, current_indices, ref_coords,
                 cluster_results, kicks, req_seq_coverage,
-                median_ref_length, gene,
+                median_ref_length, gene, released_out=released,
             )
+            # A fragment the finalize filter released (evicted, outside the
+            # finished cluster's span) may seed/continue the next cluster via
+            # held_stray -- but only if it does not STRADDLE the span it came
+            # off: the origin cluster must not lie between the fragment and
+            # `rec`, or the copy-head pairing would reach back across a resolved
+            # copy. A straddling or surplus release just goes to held_seeds.
+            for frag, lo, hi in released:
+                g = frag.genomic_start
+                rg = rec.genomic_start
+                straddles = (g is not None and rg is not None
+                             and min(g, rg) <= lo and max(g, rg) >= hi)
+                if held_stray is None and not straddles:
+                    held_stray = frag
+                else:
+                    held_seeds.append(frag)
             # A held stray is the copy head only if `rec` continues it forward
             # AND within the same locus: the restore accepts `rec` directly, past
             # the main loop's wall + id-distance gates, so re-apply both here -- a
@@ -994,11 +1010,15 @@ def cluster_ids(
             break_and_seed(rec)
 
         if members_meta is not None:
+            released = []
             cluster_index = finalize_cluster(
                 cluster_index, members_meta, current_indices, ref_coords,
                 cluster_results, kicks, req_seq_coverage,
-                median_ref_length, gene,
+                median_ref_length, gene, released_out=released,
             )
+            # End of strand: no following record to pair with, so a released
+            # fragment seeds its own cluster via the held_seeds drain below.
+            held_seeds.extend(frag for (frag, _lo, _hi) in released)
 
         # A stray still held at the end never met a break: it was a lone
         # pseudogenic fragment, so orphan it like the evicted spikes below.

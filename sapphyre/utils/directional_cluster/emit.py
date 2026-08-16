@@ -34,10 +34,15 @@ def _evict_subset_fragments(members_meta, median_ref_length):
     eviction is one-way (smaller-than-larger), so sorting by ascending
     column count and starting the inner loop at i+1 halves visits, and
     pre-bucketing by (parent, strand) skips cross-bucket pairs entirely.
+
+    Returns ``(kept, released)``. ``released`` holds the recs of evicted
+    fragments that fall OUTSIDE the surviving cluster's genomic span: those are
+    a separate locus that was wrongly pulled in, so the caller re-seeds them
+    instead of dropping them. A fragment inside the span is a true echo, dropped.
     """
     n = len(members_meta)
     if n < 2:
-        return members_meta
+        return members_meta, []
 
     order = sorted(range(n), key=lambda k: len(members_meta[k].rec.seq_data_coords))
     sorted_meta = [members_meta[k] for k in order]
@@ -99,9 +104,24 @@ def _evict_subset_fragments(members_meta, median_ref_length):
                     break
 
     if not evict_sorted_idx:
-        return members_meta
+        return members_meta, []
     evict_orig = {order[i] for i in evict_sorted_idx}
-    return [m for i, m in enumerate(members_meta) if i not in evict_orig]
+    kept = [m for i, m in enumerate(members_meta) if i not in evict_orig]
+
+    # An evicted fragment is a true redundant echo only when it lies INSIDE the
+    # surviving cluster's genomic span; one outside the span is a separate locus
+    # wrongly pulled in -- release its rec (with the surviving span) so the loop
+    # can re-seed it, but only on the side it came off (see break_and_seed).
+    span = [m.rec.genomic_start for m in kept if m.rec.genomic_start is not None]
+    released = []
+    if span:
+        lo, hi = min(span), max(span)
+        for i, m in enumerate(members_meta):
+            if i in evict_orig:
+                g = m.rec.genomic_start
+                if g is not None and not (lo <= g <= hi):
+                    released.append((m.rec, lo, hi))
+    return kept, released
 
 
 # ==========================================================================
@@ -623,11 +643,14 @@ def _compute_ambiguity(members_meta, cluster_data_cols):
 def finalize_cluster(
     cluster_index, members_meta, current_indices, ref_coords,
     cluster_results, kicks, req_seq_coverage, median_ref_length, gene,
+    released_out=None,
 ):
     """Finalize the current cluster: evict fragments, score, emit rows.
 
     ``members_meta`` is the ClusterMember list accumulated by the main
     loop, with module annotations populated. Returns next cluster_index.
+    When ``released_out`` is given, recs of evicted-but-outside-span fragments
+    are appended to it for the caller to re-seed (see ``_evict_subset_fragments``).
     """
     if debug_enabled():
         all_node_names = sorted({_bare(m.rec.node) for m in members_meta})
@@ -647,7 +670,10 @@ def finalize_cluster(
                      for m in members_meta
                  ))
 
-        members_meta = _evict_subset_fragments(members_meta, median_ref_length)
+        members_meta, released = _evict_subset_fragments(
+            members_meta, median_ref_length)
+        if released_out is not None:
+            released_out.extend(released)
 
         if len(members_meta) < 2:
             if not members_meta:
@@ -656,7 +682,7 @@ def finalize_cluster(
                 cluster_index, members_meta,
                 {i for m in members_meta for i in m.rec.ids},
                 ref_coords, cluster_results, kicks, req_seq_coverage,
-                median_ref_length, gene,
+                median_ref_length, gene, released_out=released_out,
             )
 
         # Re-derive coords from the surviving members; the loop's
