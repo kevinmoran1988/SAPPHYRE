@@ -40,9 +40,6 @@ _W_DELETIONS = 2.0
 _W_INTRON = 3.0
 _W_TOTAL = _W_STOPS + _W_DELETIONS + _W_INTRON
 
-# Rebase only, not detection. How far below the best copy a base may sit.
-_REBASE_MIN_COV_DEFICIT = 0.05
-
 # A run, not a count: scattered misses are divergence, not truncation.
 _TRUNC_MIN_RUN = 10
 
@@ -388,56 +385,6 @@ def _suffix_rank(cluster_idx: str) -> int:
         return 1 << 30
 
 
-def rebase_families(
-    results: List[PseudoResult],
-) -> Tuple[List[PseudoResult], Dict[Tuple[str, str], str]]:
-    """Give the bare cluster index to the best-covering copy in each family.
-
-    The base is the representative later stages trust and cluster_consensus
-    never kicks it, but nothing guaranteed it was the best copy. Only families
-    whose base is worse by _REBASE_MIN_COV_DEFICIT are touched, so labels stay
-    stable where the base is already fine.
-
-    Returns (results, remap) with remap mapping (family, old_idx) -> new_idx.
-    """
-    groups: Dict[Tuple[str, str], List[PseudoResult]] = {}
-    for r in results:
-        groups.setdefault((r.family, str(r.cluster_idx).split("_")[0]), []).append(r)
-
-    remap: Dict[Tuple[str, str], str] = {}
-    for (_family, base_idx), grp in groups.items():
-        # total_exons == 0 means no MSA data, so its 0 hole is not a real score.
-        if len(grp) < 2 or any(r.total_exons == 0 for r in grp):
-            continue
-        base = next((r for r in grp if str(r.cluster_idx) == base_idx), None)
-        if base is None:
-            continue
-        best = max(r.csv_coverage for r in grp)
-        if best <= 0 or 1.0 - base.csv_coverage / best < _REBASE_MIN_COV_DEFICIT:
-            continue
-        order = sorted(
-            grp, key=lambda r: (-r.csv_coverage, _suffix_rank(r.cluster_idx))
-        )
-        for rank, r in enumerate(order):
-            new_idx = base_idx if rank == 0 else f"{base_idx}_{rank}"
-            if new_idx != str(r.cluster_idx):
-                remap[(r.family, str(r.cluster_idx))] = new_idx
-
-    if not remap:
-        return results, remap
-
-    rebased = []
-    for r in results:
-        new_idx = remap.get((r.family, str(r.cluster_idx)))
-        if new_idx is None:
-            rebased.append(r)
-        else:
-            rebased.append(r._replace(
-                cluster_idx=new_idx, cluster_id=f"{r.family}_clus_{new_idx}",
-            ))
-    return rebased, remap
-
-
 def _longest_deficit_run(base_have: frozenset, base_rank: Dict[int, int],
                          alt: PseudoResult,
                          max_gap: int = _TRUNC_RUN_MAX_GAP) -> int:
@@ -620,10 +567,11 @@ def run(
             cid, cinfo, node_infos, all_ref_columns.get(cinfo.family, frozenset()),
         ))
 
-    # Make the best copy the base first, so truncation is measured against it.
-    results, rebased_idx = rebase_families(results)
-
     # Detect truncated tandem copies -- these take the "truncated" tag below.
+    # No rebasing: detect_truncated_copies picks its own best-coverage yardstick
+    # and detect_contained_isoforms is all-pairs, so the base choice is
+    # irrelevant to both. Rebasing only relabelled the output, which scrambled
+    # resolve's genomic isoform numbering, so it is dropped.
     truncated_cids = detect_truncated_copies(results)
 
     # Map contained (redundant) isoforms -> their container, recorded in the
@@ -635,8 +583,8 @@ def run(
     # truncated supersedes it. deletions/intron detection stays disabled.
     flags_by_cid = {r.cluster_id: _disablement_flags(r) for r in results}
 
-    # Tag rows: rebase cluster_index + set pseudogenic. File mode re-reads the
-    # CSV; in-memory mode mutates the passed rows/fieldnames.
+    # Tag rows: set pseudogenic + contained_in. File mode re-reads the CSV;
+    # in-memory mode mutates the passed rows/fieldnames.
     tagged_count = 0
     if in_memory:
         target_rows = rows
@@ -653,9 +601,6 @@ def run(
         fieldnames.append("contained_in")
     for row in target_rows:
         family = row["gene"].replace(".aa.fa", "")
-        new_idx = rebased_idx.get((family, row["cluster_index"]))
-        if new_idx is not None:
-            row["cluster_index"] = new_idx
         cid = f"{family}_clus_{row['cluster_index']}"
         row["contained_in"] = contained_map.get(cid, "")
         # Truncated supersedes the flag string. isoform_type is left alone so
@@ -674,7 +619,6 @@ def run(
             writer.writerows(target_rows)
 
     logv(f"Pseudogene detect: {len(results)} clusters analyzed, "
-        f"rebased={len(rebased_idx)} cluster indices, "
         f"{tagged_count} tagged pseudogenic (truncated + premature-stop flags).")
 
     return (target_rows, fieldnames) if in_memory else True
