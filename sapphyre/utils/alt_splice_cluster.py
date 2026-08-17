@@ -1165,6 +1165,13 @@ def _renumber_isoforms(isoforms, node_to_rec):
         )
         for new_suffix, r in enumerate(alts, start=1):
             r.isoform_suffix = new_suffix
+    # Reorder rows to match the genomic suffixes just assigned; the sort above
+    # only relabelled, leaving the list (and thus the CSV row order) in the old
+    # Pass-2 order. Base rows (suffix None -> -1) sort first within each cluster.
+    isoforms.sort(key=lambda r: (
+        r.cluster_index,
+        r.isoform_suffix if r.isoform_suffix is not None else -1,
+    ))
     return isoforms
 
 
