@@ -1,26 +1,13 @@
 """Two-pass alt-splice clustering.
 
-Pass 1 (``directional_cluster._cluster_ids_pass1``) returns
-``ClusterResult`` objects with members tagged by role
-("extending" / "module") and module-slot annotations populated
-during the loop.
+Pass 1 (``directional_cluster._cluster_ids_pass1``) returns ``ClusterResult``
+objects with members tagged by role ("extending" / "module").
 
-Pass 2 reads the roles directly:
+Pass 2 reads the roles: the module is the largest "extending" member reaching
+``large_thresh``; anchor exons are the other "extending" members with <0.70
+overlap against it; "module"-role members are alternatives, not tiling.
 
-  - The module is the largest "extending" member if its column count
-    reaches ``large_thresh``, else nothing.
-  - Anchor exons are the remaining "extending" members whose overlap
-    against the largest is below 0.70.
-  - Module members ("role=='module'") are excluded from
-    module/anchor exon consideration; they are alternatives, not tiling.
-
-Genomically-overlapping complementary-MSA hits are recognised in Pass 1
-(virtual-module promotion in ``classify_candidate``), so this module no
-longer carries a virtual-module rescue.
-
-CSV emission operates on ``IsoformRow`` objects throughout.  The string
-surgery for renumbering and re-parenting in earlier versions of this
-file has been replaced by typed-record operations.
+CSV emission operates on ``IsoformRow`` objects throughout.
 """
 
 from __future__ import annotations
@@ -45,10 +32,8 @@ _alt_splice_debug = False
 _alt_splice_log_dir = None
 _alt_splice_stage = ""
 
-# Per-cluster info computed once and reused by host/candidate logic.
-# ``strand_coords`` maps strand -> union of member data columns on that
-# strand, precomputed so the host N-anchor filter doesn't rebuild it
-# per candidate.
+# Per-cluster info, computed once and reused. ``strand_coords`` maps strand ->
+# union of member data columns (precomputed for the host N-anchor filter).
 ClusterInfo = namedtuple(
     "ClusterInfo",
     "members ids largest anchor_exons is_module strand_coords coverage")
@@ -116,12 +101,8 @@ _dbg_fh = None
 
 
 def _log(fmt, *args):
-    """Write a debug line to the alt-splice log, if open.
-
-    Format-string + args (lazy ``%`` formatting): the substitution is
-    skipped when the log isn't enabled, so callers can keep call sites
-    cheap on the off path.
-    """
+    """Write a debug line to the alt-splice log, if open. Lazy ``%`` formatting:
+    the substitution is skipped when logging is off."""
     if _dbg_fh is not None:
         _dbg_fh.write((fmt % args if args else fmt) + "\n")
 
@@ -173,12 +154,9 @@ def _no_wall(s, cand_gpos, cand_parent, strand_walls):
     return not _has_wall_between(strand_walls, cand_gpos, s.genomic_start)
 
 
-# Splice-junction slop tolerated when deciding whether a anchor exon is an
-# acceptor exon (columns the candidate lacks) rather than a re-coverer. The
-# aligner smears a few residues past the splice boundary, and that smear scales
-# with anchor size, so the tolerance is the larger of an absolute floor and a
-# fraction of the anchor's columns. A genuine complete copy re-covers ~all of
-# the anchor, far above the fraction, so it is still excluded.
+# Splice-junction slop (aligner smear past a boundary) that still counts an
+# anchor as an acceptor, not a re-coverer: max(absolute floor, fraction of its
+# columns). A complete copy re-covers far more and is still excluded.
 _ANCHOR_SEAM_TOL = 5
 _ANCHOR_SEAM_FRAC = 0.30
 
@@ -189,13 +167,9 @@ def _seam_tol(anchor):
 
 
 def _frontier_ids(frontier, di, strand, info):
-    """Growing same-strand node-ID frontier for host ``di``.
-
-    Seeded lazily from the host's constitutive same-strand member ids; _pass2
-    unions in each module as it folds, so the frontier tracks the outermost
-    accepted member of a tandem array rather than the fixed cluster core.
-    Node-ID distance is strand-symmetric, so the key carries the strand: a
-    reverse-strand walk keeps its own frontier and can't bridge a forward one."""
+    """Growing same-strand node-ID frontier for host ``di``: seeded from its
+    same-strand member ids, extended by _pass2 as modules fold in. Keyed by
+    strand so a reverse-strand walk can't bridge a forward one."""
     key = (di, strand)
     ids = frontier.get(key)
     if ids is None:
@@ -211,12 +185,9 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                      is_kicked=False, cand_cluster_idx=None,
                      cand_multiexon=False, apply_mono_gate=True,
                      frontier=None):
-    """Find the closest same-strand host for a candidate. Returns
-    (best_host, best_anchor_nodes, best_anchor_members, best_cov) or
-    (None, None, None, 0.0). is_kicked restricts to nearest eligible
-    host only. cand_cluster_idx is the candidate's own cluster index
-    (excluded from the contiguity guard). cand_multiexon enables the
-    C-terminal alternative path (multi-exon modules only)."""
+    """Find the closest same-strand host for a candidate. is_kicked restricts to
+    the nearest eligible host; cand_cluster_idx is excluded from the contiguity
+    guard; cand_multiexon enables the C-terminal alternative path."""
     best_dist = float("inf")
     best_host = None
     best_anchor_nodes = None
@@ -242,20 +213,15 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
 
         dist = get_min_distance(cand_ids, ci.ids)
         if dist > max_id_distance:
-            # A complete-gene host is the shared tail of a tandem
-            # alternative array. Intervening siblings inflate the node-ID
-            # gap, so the cutoff hides it from the far members. Parent,
-            # strand, direction, monotonicity and the contiguity guard
-            # still bound it.
+            # Tandem-array tail: intervening siblings inflate the node-ID gap,
+            # hiding a far member behind the cutoff. Only complete-gene module
+            # hosts (not body arrays) qualify.
             if not (ci.is_module and ci.anchor_exons and not _is_body_array(
                     ci, median_ref_length, large_thresh)):
                 continue
-            # ...but only when a contiguous chain of already-accepted
-            # same-strand modules actually bridges the gap. The frontier is
-            # this host's core ids plus every module folded in so far;
-            # candidates are walked nearest-first, so a real array advances it
-            # one step at a time while a lone far fragment with an empty gap to
-            # the host stays beyond it and is rejected.
+            # ...and only if the frontier (host core + modules folded in so far)
+            # bridges the gap: candidates walk nearest-first, so a real array
+            # advances it step by step while a lone far fragment can't.
             if frontier is not None:
                 fdist = get_min_distance(
                     cand_ids, _frontier_ids(frontier, di, module_strand, info))
@@ -268,10 +234,8 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
         if not (cand_parents & {m.parent for m in ci.members}):
             continue
 
-        # MSA-overlap (same-locus) is tested against the full span;
-        # N-anchoring is tested against the anchor exon exons the candidate
-        # would take (below), so a body member overlapping the candidate
-        # can't widen the span and mask it as an internal alt.
+        # MSA-overlap tested against the full span; N-anchoring (below) against
+        # only the anchor exons taken, so a body member can't widen the span.
         c_anchored = False
         host_strand_coords = ci.strand_coords.get(module_strand, set())
         if host_strand_coords and cand_coords:
@@ -313,10 +277,8 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                              "MSA %d-%d)",
                              di, cand_gpos, lo_g, hi_g, cand_lo_v, cand_hi)
                         continue
-            # Anchoring span = anchor_exons the cand would take (<50%
-            # overlap, monotonicity-consistent). Monotonicity drops a
-            # genomically out-of-order exon so it can't widen the span.
-            # Fall back to full span if none (dropped downstream anyway).
+            # Anchoring span = anchor exons the cand would take (<50% overlap,
+            # monotonicity-consistent); full span as fallback if none.
             anchor_exons = [
                 s for s in ci.anchor_exons
                 if s.strand == module_strand
@@ -333,9 +295,8 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
             a_span = a_hi - a_lo
             if a_span > 0:
                 n_ok = (cand_lo_v - a_lo) <= 0.05 * a_span
-                # C-terminal alternative: a multi-exon module replacing the host's
-                # C-terminal exons -- reaches the full C-terminus, appends past >=2
-                # non-overlapping N-terminal anchors, downstream of them (checked below).
+                # C-terminal alternative: a multi-exon module reaching the full
+                # C-terminus past >=2 non-overlapping N-terminal anchors.
                 d_span = d_hi - d_lo
                 c_ok = (cand_multiexon and len(anchor_exons) >= 2
                         and d_span > 0
@@ -359,17 +320,15 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                 continue
 
         same_strand = [s for s in ci.anchor_exons if s.strand == module_strand]
-        # An acceptor supplies columns the candidate lacks. A anchor exon that
-        # re-covers the candidate's own territory is not an acceptor even if it
-        # juts past the terminus; only junction slop (_seam_tol) is tolerated.
+        # An acceptor supplies columns the candidate lacks; one that re-covers
+        # the candidate's territory is not (only _seam_tol slop tolerated).
         anchor_mems = [
             s for s in same_strand
             if len(s.seq_data_coords & cand_coords) <= _seam_tol(s)
         ]
         if not anchor_mems:
-            # Log each anchor's actual column overlap vs its slop threshold so a
-            # too-strict seam (small overlap = aligner junction smear) is
-            # distinguishable from a genuine complete-copy overlap (large).
+            # Log each anchor's overlap vs its slop threshold: distinguishes a
+            # too-strict seam (small overlap) from a real complete-copy overlap.
             detail = "; ".join(
                 "%s ov=%d thr=%d span=%d-%d" % (
                     s.node,
@@ -420,9 +379,8 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                 downstream = s.genomic_start < cand_gpos
             else:
                 downstream = s.genomic_start > cand_gpos
-            # Short-circuit on cached extents: most anchor_exons either fall
-            # fully inside or fully outside the candidate's column window,
-            # so a min/max compare answers without iterating.
+            # Short-circuit on cached extents: an anchor usually falls fully in
+            # or out of the candidate's window, so a min/max compare suffices.
             s_min = s.min_data_col
             s_max = s.max_data_col
             s_total = len(s.seq_data_coords)
@@ -459,9 +417,8 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                           if s.genomic_start is not None]
             if anchor_gpos:
                 avg_anchor_gpos = sum(anchor_gpos) / len(anchor_gpos)
-                # N-anchored: anchor_exons lie C-terminal of cand (minus =>
-                # lower gpos). C-anchored: anchor_exons lie N-terminal, so the
-                # expected gpos side flips.
+                # N-anchored: anchors lie C-terminal of cand (minus => lower
+                # gpos); C-anchored flips the expected side.
                 if not c_anchored:
                     bad = (avg_anchor_gpos > cand_gpos if module_strand == "-"
                            else avg_anchor_gpos < cand_gpos)
@@ -496,9 +453,9 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                  di, combined_cov, ci.coverage)
             continue
 
-        # Contiguity guard: reject if the candidate spans a whole gene copy to reach
-        # the host (monotonicity checks order, not contiguity). Blocker = another
-        # cluster's body-sized member in the gpos gap overlapping the host body >=50%.
+        # Contiguity guard: reject reaching the host across a whole gene copy --
+        # another cluster's body-sized member in the gap overlapping anchor >=50%
+        # (monotonicity checks order, not contiguity).
         if cand_gpos is not None and anchor_coords:
             anchor_gpos_vals = [s.genomic_start for s in anchor_mems
                                if s.genomic_start is not None]
@@ -509,9 +466,8 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                 for cj, cjinfo in enumerate(info):
                     if cj == di or cj == cand_cluster_idx or cjinfo is None:
                         continue
-                    # Acceptor exons of another host are blockers regardless of
-                    # size: reaching past a nearer tail to a farther one is what
-                    # the ID cutoff used to prevent.
+                    # Another host's acceptor exons block regardless of size --
+                    # reaching past a nearer tail to a farther one.
                     cj_acceptors = acceptor_ids[cj]
                     for r in cjinfo.members:
                         if (r.genomic_start is None
@@ -563,35 +519,21 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
 # Pass 2 - cluster info & candidate construction (role-filter only)
 # ---------------------------------------------------------------------------
 
-# Minimum MSA-col gap between a "anchor exon" and the body for the anchor exon
-# to count as a real constitutive (N-/C-term) exon rather than a body-
-# fragment that's just a split-alignment continuation of the body.  Below
-# this threshold the anchor exon's MSA range is effectively continuous with
-# the body's range -- the cluster is structurally one block alignment
-# split into multiple records, not body + distinct constitutive exons.
+# Below this MSA-col gap, an anchor exon abuts the body and reads as a split-
+# alignment continuation (one block in two records), not a distinct exon.
 _MIN_ANCHOR_MSA_GAP = 15
 
-# A body-sized, MSA-adjacent fragment reads as a split-alignment continuation
-# UNLESS adding it makes the cluster span the full reference (reaches within
-# this fraction of the span of both reference termini). Then the fragment is
-# the terminal exon that completes a gene copy -- keep it an anchor so the copy
-# is a host others can attach to, instead of hiding it (which strands modules
-# that would reach past it to a farther copy). See _build_cluster_info.
+# Exemption to the above: if body+fragment reaches within this fraction of both
+# reference termini, the fragment is the terminal exon that completes the copy
+# -- keep it an anchor (so the copy is a host) rather than a body-fragment.
 _COMPLETE_TERMINAL_FRAC = 0.10
 
 
 def _msa_range_gap(rec_a, rec_b):
-    """Return the MSA-col gap between two records' span ranges.
-
-    Returns the integer gap (0 if abutting) when the spans are
-    disjoint.  Returns None when the spans overlap -- the records
-    aren't a clean adjacent split, they share MSA territory.
-
-    Body-fragment detection only fires for span-disjoint pairs with
-    a small gap; span-overlapping members are real anchor_exons (their
-    alignments cover overlapping MSA, even if data_cols are mostly
-    distinct).
-    """
+    """MSA-col gap between two records' span ranges: the integer gap (0 if
+    abutting) when disjoint, or None when they overlap (shared MSA territory =
+    a real anchor, not a clean split). Body-fragment detection needs disjoint
+    spans."""
     if rec_a.end <= rec_b.start:
         return rec_b.start - rec_a.end
     if rec_b.end <= rec_a.start:
@@ -649,9 +591,8 @@ def _build_cluster_info(cluster_results, large_thresh, ref_coords=frozenset()):
                     is_body_sized = (len(r.seq_data_coords)
                                      >= len(largest.seq_data_coords) * 0.25)
                     if is_close and is_body_sized:
-                        # ...but if body+fragment spans both reference termini,
-                        # the fragment is the terminal exon that completes this
-                        # copy -- expose it as an anchor so the copy is a host.
+                        # ...unless body+fragment spans both termini: then it's
+                        # the terminal exon completing the copy -> anchor (host).
                         union = largest.seq_data_coords | r.seq_data_coords
                         completes = (ref_lo is not None
                                      and min(union) <= ref_lo + term_tol
@@ -831,13 +772,10 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
         cluster_results, info, p1_kicks, node_to_rec,
         ref_coords, median_ref_length, large_thresh)
 
-    # Frontier walk for tandem arrays: a per-(host, strand) node-ID set,
-    # seeded from each host core and extended as modules fold in. Walking
-    # candidates nearest-host-first lets the frontier build outward one step
-    # at a time, so a far array member bridges through its accepted neighbors
-    # while a lone far fragment (empty gap to the host) stays rejected. Same-
-    # parent hosts only: node IDs are scaffold-ordered, so a coincidental
-    # cross-scaffold id gap must not reorder the walk.
+    # Frontier walk for tandem arrays: per-(host, strand) node-ID set, extended
+    # as modules fold in. Sorting candidates nearest-host-first (same-parent
+    # only) lets a far array member bridge through its accepted neighbors while
+    # a lone far fragment stays rejected.
     frontier = {}
 
     def _nearest_host_dist(cand):
@@ -923,9 +861,8 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
             )
         )
 
-        # Audit: re-run without the internal-monotonicity gate and flag
-        # when it alone changed the outcome (the only reason this candidate
-        # is kicked / re-homed). Grep "MONO-KICK" for taxa to reprocess.
+        # Audit: re-run without the internal-monotonicity gate; flag (MONO-KICK)
+        # when that gate alone changes the outcome.
         if _dbg_fh is not None:
             nogate_host = _find_best_host(
                 rec, cand["ids"], cand["cov"], rec.strand,
@@ -952,9 +889,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
             continue
 
         # Extend the host's frontier so the next (farther) array member can
-        # bridge through the module we just accepted. Every acceptance counts,
-        # including near ones taken via the plain ID gate -- they are the rungs
-        # a far member climbs out on.
+        # bridge through it. Every acceptance counts, near ones included.
         _frontier_ids(frontier, best_host, rec.strand, info).update(cand["ids"])
 
         cand_nodes = cand.get("original_nodes", {rec.node})
@@ -1023,27 +958,54 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
 # Isoform-row post-processing (replaces former CSV string surgery)
 # ---------------------------------------------------------------------------
 
+def _resolve_node(node_to_rec, name):
+    """Look up a rec by node name, tolerating an optional ``NODE_`` prefix on
+    either the key or the query (bare and prefixed forms both occur)."""
+    r = node_to_rec.get(name)
+    if r is not None:
+        return r
+    if name.startswith("NODE_"):
+        return node_to_rec.get(name.removeprefix("NODE_"))
+    return node_to_rec.get(f"NODE_{name}")
+
+
+def _recombine_row(new_base, bare_nodes, all_coords, ref_coords,
+                   median_ref_length, host_iso_count, gene, label,
+                   source_cluster, cov_fallback):
+    """Build a re-parented IsoformRow under ``new_base`` with a fresh suffix and
+    coverage refreshed from the merged coords. Shared by the kept/alt re-parent
+    paths, which differ only in label, provenance, and the coverage fallback
+    used when ``median_ref_length`` is unknown."""
+    combined_cov = (len(all_coords & ref_coords) / median_ref_length
+                    if median_ref_length else cov_fallback)
+    n_iso = host_iso_count.get(new_base, 0) + 1
+    host_iso_count[new_base] = n_iso
+    return IsoformRow(
+        gene=gene,
+        cluster_index=new_base,
+        isoform_suffix=n_iso,
+        count=len(bare_nodes),
+        coverage=combined_cov,
+        ambiguous_positions=0,
+        ambiguous_fraction=0.0,
+        nodes=sorted(bare_nodes),
+        pseudo_tag="",
+        label=label,
+        source_cluster=source_cluster,
+    )
+
+
 def _reparent_kept_isoforms(p1_isoforms, merged_to_host, merged_anchor_exons,
                             alt_nodesets, node_to_rec, ref_coords,
                             median_ref_length, host_iso_count, gene):
     """Re-parent a consumed cluster's isoforms onto the host.
 
-    Each isoform (base + module children) is recombined with the host's
-    anchor_exons (the constitutive head) under a fresh suffix, so module
-    alternatives survive as full isoforms (e.g. 91429_1+91426&&91427 keeps
-    91433_1/91433). The single variant whose node-set matches a PASS2 alt
-    for that host is the backbone PASS2 already emitted -- skip it so it
-    isn't duplicated. Non-consumed isoforms pass through unchanged."""
+    Each isoform is recombined with the host's anchor_exons under a fresh
+    suffix, so module alternatives survive as full isoforms. The variant
+    matching an already-emitted PASS2 alt is skipped (not duplicated);
+    non-consumed isoforms pass through unchanged."""
     if not merged_to_host:
         return list(p1_isoforms)
-
-    def _resolve(name):
-        r = node_to_rec.get(name)
-        if r is not None:
-            return r
-        if name.startswith("NODE_"):
-            return node_to_rec.get(name.removeprefix("NODE_"))
-        return node_to_rec.get(f"NODE_{name}")
 
     kept = []
     for iso in p1_isoforms:
@@ -1059,17 +1021,14 @@ def _reparent_kept_isoforms(p1_isoforms, merged_to_host, merged_anchor_exons,
             continue
         frag_coords = set()
         for nd in iso.nodes:
-            r = _resolve(nd)
+            r = _resolve_node(node_to_rec, nd)
             if r is not None:
                 frag_coords.update(r.seq_data_coords)
         anchor_coords = set()
         for nd in new_anchor:
-            r = _resolve(nd)
+            r = _resolve_node(node_to_rec, nd)
             if r is not None:
                 anchor_coords.update(r.seq_data_coords)
-        all_coords = frag_coords | anchor_coords
-        combined_cov = (len(all_coords & ref_coords) / median_ref_length
-                        if median_ref_length else iso.coverage)
         # Re-classify the terminal label against the merged whole: the p1 label is
         # relative to the source fragment, so once the host anchors are grafted on,
         # content past the labeled terminus makes it an internal cassette (IMX).
@@ -1079,23 +1038,12 @@ def _reparent_kept_isoforms(p1_isoforms, merged_to_host, merged_anchor_exons,
                 label = "IMX"
             elif label == "N-terminal" and min(anchor_coords) < min(frag_coords):
                 label = "IMX"
-        n_iso = host_iso_count.get(new_base, 0) + 1
-        host_iso_count[new_base] = n_iso
         _log("    MODULE-RECOVER %s host=%s label=%s nodes=%s",
              gene, new_base, label, ";".join(sorted(bare_nodes)))
-        kept.append(IsoformRow(
-            gene=gene,
-            cluster_index=new_base,
-            isoform_suffix=n_iso,
-            count=len(bare_nodes),
-            coverage=combined_cov,
-            ambiguous_positions=0,
-            ambiguous_fraction=0.0,
-            nodes=sorted(bare_nodes),
-            pseudo_tag="",
-            label=label,
-            source_cluster=old_base,
-        ))
+        kept.append(_recombine_row(
+            new_base, bare_nodes, frag_coords | anchor_coords, ref_coords,
+            median_ref_length, host_iso_count, gene, label, old_base,
+            iso.coverage))
     return kept
 
 
@@ -1104,25 +1052,10 @@ def _reparent_alt_isoforms(alt_isoforms, merged_to_host, merged_anchor_exons,
                             host_iso_count, gene):
     """Re-parent alt isoforms whose host cluster was itself consumed.
 
-    When an alt-splice row was emitted with ``cluster_index`` equal to a
-    host that was later consumed by another alt-splice merge, the row
-    needs to be re-parented to the new host and recombined with the
-    new host's anchor_exons.  Rebuilds the IsoformRow with combined node
-    set, refreshed coverage, and a fresh suffix under the new host.
-    """
+    Rebuilds the row under the new host, recombined with its anchor_exons, with
+    combined node set, refreshed coverage, and a fresh suffix."""
     if not merged_to_host:
         return list(alt_isoforms)
-
-    # node_to_rec keys may or may not carry a NODE_ prefix: iso.nodes are bare,
-    # new_anchor keeps the original ClusterRec.node form. Resolve each name by
-    # trying both forms to tolerate either convention.
-    def _resolve(name):
-        r = node_to_rec.get(name)
-        if r is not None:
-            return r
-        if name.startswith("NODE_"):
-            return node_to_rec.get(name.removeprefix("NODE_"))
-        return node_to_rec.get(f"NODE_{name}")
 
     fixed = []
     for iso in alt_isoforms:
@@ -1142,35 +1075,15 @@ def _reparent_alt_isoforms(alt_isoforms, merged_to_host, merged_anchor_exons,
         bare_nodes = {_bare(n) for n in iso.nodes} | {_bare(n) for n in new_anchor}
 
         all_coords = set()
-        for nd in iso.nodes:
-            r = _resolve(nd)
+        for nd in list(iso.nodes) + list(new_anchor):
+            r = _resolve_node(node_to_rec, nd)
             if r is not None:
                 all_coords.update(r.seq_data_coords)
-        for nd in new_anchor:
-            r = _resolve(nd)
-            if r is not None:
-                all_coords.update(r.seq_data_coords)
-        combined_cov = (
-            len(all_coords & ref_coords) / median_ref_length
-            if median_ref_length else 0.0
-        )
 
-        n_iso = host_iso_count.get(new_base, 0) + 1
-        host_iso_count[new_base] = n_iso
-
-        fixed.append(IsoformRow(
-            gene=gene,
-            cluster_index=new_base,
-            isoform_suffix=n_iso,
-            count=len(bare_nodes),
-            coverage=combined_cov,
-            ambiguous_positions=0,
-            ambiguous_fraction=0.0,
-            nodes=sorted(bare_nodes),
-            pseudo_tag="",
-            label="N-terminal",
-            source_cluster=iso.source_cluster,
-        ))
+        fixed.append(_recombine_row(
+            new_base, bare_nodes, all_coords, ref_coords,
+            median_ref_length, host_iso_count, gene, "N-terminal",
+            iso.source_cluster, 0.0))
     return fixed
 
 
@@ -1190,28 +1103,16 @@ def _label_base_isoforms(isoforms):
 
 
 def _iso_genomic_key(iso, node_to_rec):
-    """Genomic-order sort key for isoform suffix numbering.
-
-    An isoform's sorted genomic coords: siblings share their common exons (which
-    tie) and differ at the distinguishing exon (which breaks the tie), so
-    sorting by this key numbers isoforms in genomic order. Node ids -- which
-    increase along a scaffold -- are a fallback for any record that carries no
-    genomic coord, and also break ties.
-    """
-    def _resolve(name):
-        r = node_to_rec.get(name)
-        if r is not None:
-            return r
-        if name.startswith("NODE_"):
-            return node_to_rec.get(name.removeprefix("NODE_"))
-        return node_to_rec.get(f"NODE_{name}")
-
+    """Genomic-order sort key for isoform numbering: (sorted gpos, sorted ids).
+    Siblings tie on shared exons and split at the distinguishing one; node ids
+    (scaffold-ordered) are a fallback for missing gpos and a tiebreak."""
     gpos, ids = [], []
     for nd in iso.nodes:
         # nd may be one node or an ``&&``-merged slot; resolve the whole slot
         # first, else its parts.
-        rec = _resolve(nd)
-        recs = [rec] if rec is not None else [_resolve(p) for p in nd.split("&&")]
+        rec = _resolve_node(node_to_rec, nd)
+        recs = ([rec] if rec is not None
+                else [_resolve_node(node_to_rec, p) for p in nd.split("&&")])
         for r in recs:
             if r is not None and r.genomic_start is not None:
                 gpos.append(r.genomic_start)
@@ -1223,14 +1124,9 @@ def _iso_genomic_key(iso, node_to_rec):
 
 
 def _iso_prox_key(iso, base_anchor, node_to_rec):
-    """Sort key ordering isoforms by proximity to the base row.
-
-    ``base_anchor`` is the base isoform's 5'-most genomic coord; the alternative
-    whose anchor is nearest it becomes ``_1``, the next ``_2`` ... . Falls back
-    to absolute genomic order (the raw key) when the base or this isoform has no
-    genomic coordinate, so the result stays deterministic. ``gpos``/``ids`` are
-    the tiebreak when two alternatives are equidistant from the base.
-    """
+    """Sort key ordering isoforms by proximity to the base row: the alternative
+    whose 5'-most coord is nearest ``base_anchor`` becomes ``_1``. Falls back to
+    absolute genomic order when a gpos is missing; ``gpos``/``ids`` tiebreak."""
     gpos, ids = _iso_genomic_key(iso, node_to_rec)
     anchor = gpos[0] if gpos else None
     if base_anchor is not None and anchor is not None:
@@ -1238,25 +1134,20 @@ def _iso_prox_key(iso, base_anchor, node_to_rec):
     return (1, 0, gpos, ids)
 
 
-def _renumber_isoforms(isoforms, node_to_rec):
-    """Sort isoform rows under their base row and renumber sequentially.
+def _cluster_row_key(r):
+    """CSV row order: by cluster, base row (suffix None) first, then suffix."""
+    return (r.cluster_index,
+            r.isoform_suffix if r.isoform_suffix is not None else -1)
 
-    Mutates each ``IsoformRow.cluster_index`` so base indices are dense integers
-    in row order, then reassigns each cluster's isoform suffixes by proximity to
-    the base row (the exon nearest the base becomes ``_1``, the next ``_2`` ...)
-    -- the Pass-2 counter handed suffixes out in processing order, not by
-    position. Returns the list (sorted, mutated in place).
-    """
-    isoforms.sort(key=lambda r: (
-        r.cluster_index,
-        r.isoform_suffix if r.isoform_suffix is not None else -1,
-    ))
-    old_to_new = {}
-    next_new = 0
+
+def _renumber_isoforms(isoforms, node_to_rec):
+    """Densify base cluster indices (ascending old-index order) and renumber
+    each cluster's alternatives by proximity to the base row -- the Pass-2
+    counter handed suffixes out in processing order, not by position. Rows end
+    ordered by (cluster, suffix). Mutated in place; returns the list."""
+    old_to_new = {old: new for new, old in enumerate(
+        sorted({iso.cluster_index for iso in isoforms}))}
     for iso in isoforms:
-        if iso.cluster_index not in old_to_new:
-            old_to_new[iso.cluster_index] = next_new
-            next_new += 1
         iso.cluster_index = old_to_new[iso.cluster_index]
 
     by_cluster = defaultdict(list)
@@ -1272,30 +1163,18 @@ def _renumber_isoforms(isoforms, node_to_rec):
         )
         for new_suffix, r in enumerate(alts, start=1):
             r.isoform_suffix = new_suffix
-    # Reorder rows to match the genomic suffixes just assigned; the sort above
-    # only relabelled, leaving the list (and thus the CSV row order) in the old
-    # Pass-2 order. Base rows (suffix None -> -1) sort first within each cluster.
-    isoforms.sort(key=lambda r: (
-        r.cluster_index,
-        r.isoform_suffix if r.isoform_suffix is not None else -1,
-    ))
+
+    isoforms.sort(key=_cluster_row_key)
     return isoforms
 
 
 def _assign_pass2_groups(isoforms):
     """Number the Pass-2 folds within each final cluster.
 
-    Isoforms folded in during Pass 2 carry ``source_cluster`` (the copy they
-    came from); a cluster's own rows carry None. Within each cluster, assign a
-    small group index (0, 1, ...) per distinct source so folds from the same
-    copy share a number and different copies differ. Clusters with no folds are
-    left blank -- the group only appears where something was added.
-
-    Each fold copy also gets a ``group_primary`` flag on its anchor row -- the
-    lowest-suffix row emitted for that source, which was the consumed cluster's
-    own base -- so a folded copy has an identifiable primary the way the host
-    cluster's BASE row does (it would otherwise be an anonymous numbered
-    variant among its siblings)."""
+    Folded isoforms carry ``source_cluster`` (own rows carry None). Per cluster,
+    assign a group index per distinct source; clusters with no folds stay blank.
+    Each source's lowest-suffix row (the consumed cluster's base) is flagged
+    ``group_primary`` so a folded copy has an identifiable primary like BASE."""
     by_cluster = {}
     for iso in isoforms:
         by_cluster.setdefault(iso.cluster_index, []).append(iso)
@@ -1338,16 +1217,11 @@ def cluster_ids(
 ):
     """Two-pass clustering with alt-splice detection.
 
-    All keyword arguments (``req_seq_coverage``, ``forced_pairs``,
+    Extra keyword arguments (``req_seq_coverage``, ``forced_pairs``,
     ``max_candidate_overlap``, ``min_new_fraction``, ``min_new_coverage``,
     ``fragment_ratio``, ``wall_positions``) are forwarded to
-    ``_cluster_ids_pass1``, which owns their defaults.
-
-    Returns ``(cluster_results, kicks, csv_data)`` consistent with the
-    Pass 1 signature.  ``cluster_results`` includes both Pass 1 clusters
-    that survived (i.e., were not consumed by a Pass 2 merge) and the
-    new alt-splice clusters appended.
-    """
+    ``_cluster_ids_pass1``. Returns ``(cluster_results, kicks, csv_data)``:
+    surviving Pass 1 clusters plus the appended alt-splice clusters."""
     global _dbg_fh
     _dbg_fh = _open_log(gene)
     ref_coords_set = (frozenset(ref_coords)
@@ -1388,10 +1262,9 @@ def cluster_ids(
     for cr in p1_results:
         p1_isoforms.extend(cr.isoform_rows)
 
-    # Seed suffix counts from rows that keep their cluster (non-merged P1)
-    # plus the PASS2 alts, so re-parented module variants get collision-
-    # free suffixes. Index the alts' node-sets per host so the re-parent
-    # can skip the backbone variant PASS2 already emitted.
+    # Seed suffix counts from non-merged P1 rows + PASS2 alts (collision-free
+    # suffixes for re-parented variants); index alt node-sets per host so the
+    # re-parent can skip the backbone variant already emitted.
     host_iso_count = _seed_iso_counts(
         [iso for iso in p1_isoforms if iso.cluster_index not in merged_to_host]
         + alt_isoforms)
