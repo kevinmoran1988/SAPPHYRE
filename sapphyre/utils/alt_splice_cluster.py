@@ -1134,14 +1134,30 @@ def _iso_genomic_key(iso, node_to_rec):
     return (sorted(gpos), sorted(ids))
 
 
+def _iso_prox_key(iso, base_anchor, node_to_rec):
+    """Sort key ordering isoforms by proximity to the base row.
+
+    ``base_anchor`` is the base isoform's 5'-most genomic coord; the alternative
+    whose anchor is nearest it becomes ``_1``, the next ``_2`` ... . Falls back
+    to absolute genomic order (the raw key) when the base or this isoform has no
+    genomic coordinate, so the result stays deterministic. ``gpos``/``ids`` are
+    the tiebreak when two alternatives are equidistant from the base.
+    """
+    gpos, ids = _iso_genomic_key(iso, node_to_rec)
+    anchor = gpos[0] if gpos else None
+    if base_anchor is not None and anchor is not None:
+        return (0, abs(anchor - base_anchor), gpos, ids)
+    return (1, 0, gpos, ids)
+
+
 def _renumber_isoforms(isoforms, node_to_rec):
     """Sort isoform rows under their base row and renumber sequentially.
 
     Mutates each ``IsoformRow.cluster_index`` so base indices are dense integers
-    in row order, then reassigns each cluster's isoform suffixes in genomic
-    order (the exon nearest the base becomes ``_1``, the next ``_2`` ...) -- the
-    Pass-2 counter handed suffixes out in processing order, not genomic order.
-    Returns the list (sorted, mutated in place).
+    in row order, then reassigns each cluster's isoform suffixes by proximity to
+    the base row (the exon nearest the base becomes ``_1``, the next ``_2`` ...)
+    -- the Pass-2 counter handed suffixes out in processing order, not by
+    position. Returns the list (sorted, mutated in place).
     """
     isoforms.sort(key=lambda r: (
         r.cluster_index,
@@ -1159,9 +1175,12 @@ def _renumber_isoforms(isoforms, node_to_rec):
     for iso in isoforms:
         by_cluster[iso.cluster_index].append(iso)
     for rows in by_cluster.values():
+        base = next((r for r in rows if r.isoform_suffix is None), None)
+        base_key = _iso_genomic_key(base, node_to_rec) if base is not None else ([], [])
+        base_anchor = base_key[0][0] if base_key[0] else None
         alts = sorted(
             (r for r in rows if r.isoform_suffix is not None),
-            key=lambda r: _iso_genomic_key(r, node_to_rec),
+            key=lambda r: _iso_prox_key(r, base_anchor, node_to_rec),
         )
         for new_suffix, r in enumerate(alts, start=1):
             r.isoform_suffix = new_suffix
