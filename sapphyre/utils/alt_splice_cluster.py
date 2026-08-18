@@ -188,11 +188,29 @@ def _seam_tol(anchor):
     return max(_ANCHOR_SEAM_TOL, int(_ANCHOR_SEAM_FRAC * len(anchor.seq_data_coords)))
 
 
+def _frontier_ids(frontier, di, strand, info):
+    """Growing same-strand node-ID frontier for host ``di``.
+
+    Seeded lazily from the host's constitutive same-strand member ids; _pass2
+    unions in each module as it folds, so the frontier tracks the outermost
+    accepted member of a tandem array rather than the fixed cluster core.
+    Node-ID distance is strand-symmetric, so the key carries the strand: a
+    reverse-strand walk keeps its own frontier and can't bridge a forward one."""
+    key = (di, strand)
+    ids = frontier.get(key)
+    if ids is None:
+        ids = {i for r in info[di].members
+               if r.strand == strand for i in r.ids}
+        frontier[key] = ids
+    return ids
+
+
 def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                      hosts, info, ref_coords, median_ref_length,
                      max_id_distance, cand_parents, wall_positions=None,
                      is_kicked=False, cand_cluster_idx=None,
-                     cand_multiexon=False, apply_mono_gate=True):
+                     cand_multiexon=False, apply_mono_gate=True,
+                     frontier=None):
     """Find the closest same-strand host for a candidate. Returns
     (best_host, best_anchor_nodes, best_anchor_members, best_cov) or
     (None, None, None, 0.0). is_kicked restricts to nearest eligible
@@ -232,6 +250,20 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
             if not (ci.is_module and ci.anchor_exons and not _is_body_array(
                     ci, median_ref_length, large_thresh)):
                 continue
+            # ...but only when a contiguous chain of already-accepted
+            # same-strand modules actually bridges the gap. The frontier is
+            # this host's core ids plus every module folded in so far;
+            # candidates are walked nearest-first, so a real array advances it
+            # one step at a time while a lone far fragment with an empty gap to
+            # the host stays beyond it and is rejected.
+            if frontier is not None:
+                fdist = get_min_distance(
+                    cand_ids, _frontier_ids(frontier, di, module_strand, info))
+                if fdist > max_id_distance:
+                    _log("    host[%d] SKIP frontier gap "
+                         "(base_dist=%d, frontier_dist=%d > %d)",
+                         di, dist, fdist, max_id_distance)
+                    continue
 
         if not (cand_parents & {m.parent for m in ci.members}):
             continue
@@ -774,6 +806,29 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
         cluster_results, info, p1_kicks, node_to_rec,
         ref_coords, median_ref_length, large_thresh)
 
+    # Frontier walk for tandem arrays: a per-(host, strand) node-ID set,
+    # seeded from each host core and extended as modules fold in. Walking
+    # candidates nearest-host-first lets the frontier build outward one step
+    # at a time, so a far array member bridges through its accepted neighbors
+    # while a lone far fragment (empty gap to the host) stays rejected. Same-
+    # parent hosts only: node IDs are scaffold-ordered, so a coincidental
+    # cross-scaffold id gap must not reorder the walk.
+    frontier = {}
+
+    def _nearest_host_dist(cand):
+        parents = cand["parents"]
+        best = float("inf")
+        for di in hosts:
+            ci = info[di]
+            if not (parents & {m.parent for m in ci.members}):
+                continue
+            d = get_min_distance(cand["ids"], ci.ids)
+            if d < best:
+                best = d
+        return best
+
+    candidates.sort(key=_nearest_host_dist)
+
     # Seed iso counters from Pass 1 so Pass 2 suffixes don't collide.
     host_iso_count = _seed_iso_counts(
         iso for cr in cluster_results for iso in cr.isoform_rows)
@@ -839,6 +894,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 is_kicked=(cand["source"] == "kicked"),
                 cand_cluster_idx=cand.get("cluster_idx"),
                 cand_multiexon=len(cand.get("original_nodes") or ()) >= 2,
+                frontier=frontier,
             )
         )
 
@@ -855,6 +911,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 cand_cluster_idx=cand.get("cluster_idx"),
                 cand_multiexon=len(cand.get("original_nodes") or ()) >= 2,
                 apply_mono_gate=False,
+                frontier=frontier,
             )[0]
             if nogate_host != best_host:
                 if best_host is None:
@@ -868,6 +925,12 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
         if best_host is None:
             _log("    -> NO DONOR FOUND")
             continue
+
+        # Extend the host's frontier so the next (farther) array member can
+        # bridge through the module we just accepted. Every acceptance counts,
+        # including near ones taken via the plain ID gate -- they are the rungs
+        # a far member climbs out on.
+        _frontier_ids(frontier, best_host, rec.strand, info).update(cand["ids"])
 
         cand_nodes = cand.get("original_nodes", {rec.node})
         new_nodes = cand_nodes | best_anchor_nodes
