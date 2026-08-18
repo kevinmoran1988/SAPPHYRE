@@ -47,10 +47,19 @@ def test__renumber_isoforms():
         iso(2, None, ['50']),    # base of cluster 2
     ]
     node_to_rec = {'50': rec(500), '100': rec(1000), '200': rec(2000), '300': rec(3000)}
-    _renumber_isoforms(rows, node_to_rec)  # sorts the list in place
-    assert [r.cluster_index for r in rows] == [0, 1, 1, 1]
-    # genomic re-sort swaps the suffixes: node 200 (nearer) -> _1, node 300 -> _2
-    assert [r.isoform_suffix for r in rows] == [None, None, 2, 1]
+    _renumber_isoforms(rows, node_to_rec)  # sorts + renumbers in place
+    # Assert per-node so the check is independent of the final row ordering
+    # (the function re-sorts rows by assigned suffix). Bases lose their suffix
+    # (None) and compact to dense cluster indices (cluster 2 -> 0, cluster 5 ->
+    # 1); alternatives are numbered in genomic order, so node 200 (nearer) -> _1
+    # and node 300 (farther) -> _2.
+    by_node = {r.nodes[0]: (r.cluster_index, r.isoform_suffix) for r in rows}
+    assert by_node == {
+        '50': (0, None),
+        '100': (1, None),
+        '200': (1, 1),
+        '300': (1, 2),
+    }
 
 
 def test__label_base_isoforms():
