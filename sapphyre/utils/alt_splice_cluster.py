@@ -571,6 +571,14 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
 # split into multiple records, not body + distinct constitutive exons.
 _MIN_ANCHOR_MSA_GAP = 15
 
+# A body-sized, MSA-adjacent fragment reads as a split-alignment continuation
+# UNLESS adding it makes the cluster span the full reference (reaches within
+# this fraction of the span of both reference termini). Then the fragment is
+# the terminal exon that completes a gene copy -- keep it an anchor so the copy
+# is a host others can attach to, instead of hiding it (which strands modules
+# that would reach past it to a farther copy). See _build_cluster_info.
+_COMPLETE_TERMINAL_FRAC = 0.10
+
 
 def _msa_range_gap(rec_a, rec_b):
     """Return the MSA-col gap between two records' span ranges.
@@ -591,11 +599,18 @@ def _msa_range_gap(rec_a, rec_b):
     return None
 
 
-def _build_cluster_info(cluster_results, large_thresh):
+def _build_cluster_info(cluster_results, large_thresh, ref_coords=frozenset()):
     """Project each ClusterResult onto a ClusterInfo. Module = largest
     extending member with cols >= large_thresh. Anchor exons = other
     extending members with <70% overlap with largest, excluding
-    body-fragment continuations (MSA-adjacent body-class pieces)."""
+    body-fragment continuations (MSA-adjacent body-class pieces) -- unless a
+    continuation completes the gene (spans both reference termini), in which
+    case it is the terminal exon of a complete copy and stays an anchor."""
+    # Reference span termini, for the completes-the-gene exemption below.
+    ref_lo = min(ref_coords) if ref_coords else None
+    ref_hi = max(ref_coords) if ref_coords else None
+    term_tol = ((ref_hi - ref_lo) * _COMPLETE_TERMINAL_FRAC
+                if ref_lo is not None else 0)
     info = []
     for cr in cluster_results:
         extending = [m for m in cr.members if m.role == "extending"]
@@ -634,7 +649,17 @@ def _build_cluster_info(cluster_results, large_thresh):
                     is_body_sized = (len(r.seq_data_coords)
                                      >= len(largest.seq_data_coords) * 0.25)
                     if is_close and is_body_sized:
-                        body_fragments.append(r)
+                        # ...but if body+fragment spans both reference termini,
+                        # the fragment is the terminal exon that completes this
+                        # copy -- expose it as an anchor so the copy is a host.
+                        union = largest.seq_data_coords | r.seq_data_coords
+                        completes = (ref_lo is not None
+                                     and min(union) <= ref_lo + term_tol
+                                     and max(union) >= ref_hi - term_tol)
+                        if completes:
+                            anchor_exons.append(r)
+                        else:
+                            body_fragments.append(r)
                         continue
                     # Anchor exons must end past the body's end.
                     if r.end <= largest.end:
@@ -791,7 +816,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
     merged_to_host = {}
     merged_anchor_exons = {}
 
-    info = _build_cluster_info(cluster_results, large_thresh)
+    info = _build_cluster_info(cluster_results, large_thresh, ref_coords)
 
     # Host eligibility: has anchor_exons AND (>=3 members OR cov >= 0.50).
     hosts = [ci for ci in range(len(cluster_results))
