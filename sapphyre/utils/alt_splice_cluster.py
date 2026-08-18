@@ -227,22 +227,25 @@ def _progression_ok(anchor_mems, cand_coords, cand_gpos, module_strand, di):
         s_min = s.min_data_col
         s_max = s.max_data_col
         s_total = len(s.seq_data_coords)
+        # A straddling anchor reaching >seam_tol past the candidate's edge is a
+        # genuine terminal exon the candidate over-extends into (splitpoint trim
+        # cuts the overlap downstream); the over-extension is not "wrong side".
         if downstream:
             if s_min > cand_max_col:
                 violating = 0
             elif s_max <= cand_max_col:
                 violating = s_total
             else:
-                violating = sum(1 for c in s.seq_data_coords
-                                if c <= cand_max_col)
+                past = sum(1 for c in s.seq_data_coords if c > cand_max_col)
+                violating = 0 if past > _seam_tol(s) else s_total - past
         else:
             if s_max < cand_min_col:
                 violating = 0
             elif s_min >= cand_min_col:
                 violating = s_total
             else:
-                violating = sum(1 for c in s.seq_data_coords
-                                if c >= cand_min_col)
+                past = sum(1 for c in s.seq_data_coords if c < cand_min_col)
+                violating = 0 if past > _seam_tol(s) else s_total - past
         if violating / s_total >= 0.50:
             _log("    host[%d] SKIP anchor exon %s failed progression "
                  "(%.1f%% violating)",
@@ -394,11 +397,15 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                 continue
 
         same_strand = [s for s in ci.anchor_exons if s.strand == module_strand]
-        # An acceptor supplies columns the candidate lacks; one that re-covers
-        # the candidate's territory is not (only _seam_tol slop tolerated).
+        # An acceptor supplies columns the candidate lacks. Keep it on junction
+        # slop (small overlap) OR when it still adds real coverage past the
+        # overlap -- the candidate may over-extend into a genuine exon, which
+        # splitpoint trim cuts downstream. Only re-coverers (high overlap, no
+        # gain) are rejected.
         anchor_mems = [
             s for s in same_strand
             if len(s.seq_data_coords & cand_coords) <= _seam_tol(s)
+            or len(s.seq_data_coords - cand_coords) > _seam_tol(s)
         ]
         if not anchor_mems:
             # Log each anchor's overlap vs its slop threshold: distinguishes a
