@@ -179,6 +179,103 @@ def _frontier_ids(frontier, di, strand, info):
     return ids
 
 
+def _within_flank_bracket(ci, module_strand, cand_gpos, cand_lo_v, cand_hi, di):
+    """Internal-bracketing monotonicity: when host anchors flank the candidate's
+    MSA band on both sides, its gpos must lie between theirs (catching a
+    paralogous fragment elsewhere). True if bracketed or not flanked both sides."""
+    n_flank_g = c_flank_g = None
+    n_best = c_best = None
+    for s in ci.anchor_exons:
+        if (s.strand != module_strand
+                or s.genomic_start is None
+                or not s.seq_data_coords):
+            continue
+        if s.max_data_col < cand_lo_v:        # strictly N-side
+            if n_best is None or s.max_data_col > n_best:
+                n_best = s.max_data_col
+                n_flank_g = s.genomic_start
+        elif s.min_data_col > cand_hi:        # strictly C-side
+            if c_best is None or s.min_data_col < c_best:
+                c_best = s.min_data_col
+                c_flank_g = s.genomic_start
+    if n_flank_g is not None and c_flank_g is not None:
+        lo_g = min(n_flank_g, c_flank_g)
+        hi_g = max(n_flank_g, c_flank_g)
+        if not (lo_g < cand_gpos < hi_g):
+            _log("    host[%d] SKIP internal monotonicity "
+                 "(cand gpos %d outside flank bracket %d-%d, MSA %d-%d)",
+                 di, cand_gpos, lo_g, hi_g, cand_lo_v, cand_hi)
+            return False
+    return True
+
+
+def _progression_ok(anchor_mems, cand_coords, cand_gpos, module_strand, di):
+    """Per-anchor column progression: each acceptor exon's columns must lie on
+    the strand-correct side of the candidate's window given its gpos. False (and
+    logs) if any anchor has >=50% of its columns on the wrong side."""
+    cand_min_col = min(cand_coords)
+    cand_max_col = max(cand_coords)
+    for s in anchor_mems:
+        if not s.seq_data_coords or s.genomic_start is None:
+            continue
+        if module_strand == "-":
+            downstream = s.genomic_start < cand_gpos
+        else:
+            downstream = s.genomic_start > cand_gpos
+        # Short-circuit on cached extents: an anchor usually falls fully in
+        # or out of the candidate's window, so a min/max compare suffices.
+        s_min = s.min_data_col
+        s_max = s.max_data_col
+        s_total = len(s.seq_data_coords)
+        if downstream:
+            if s_min > cand_max_col:
+                violating = 0
+            elif s_max <= cand_max_col:
+                violating = s_total
+            else:
+                violating = sum(1 for c in s.seq_data_coords
+                                if c <= cand_max_col)
+        else:
+            if s_max < cand_min_col:
+                violating = 0
+            elif s_min >= cand_min_col:
+                violating = s_total
+            else:
+                violating = sum(1 for c in s.seq_data_coords
+                                if c >= cand_min_col)
+        if violating / s_total >= 0.50:
+            _log("    host[%d] SKIP anchor exon %s failed progression "
+                 "(%.1f%% violating)",
+                 di, s.node, 100 * violating / s_total)
+            return False
+    return True
+
+
+def _direction_ok(anchor_mems, cand_gpos, module_strand, c_anchored, di):
+    """Aggregate genomic direction: the average anchor gpos must sit on the
+    strand-correct side of the candidate (N-anchored anchors lie C-terminal;
+    C-anchored flips it). True when cand_gpos is unknown or no anchor has gpos."""
+    if cand_gpos is None:
+        return True
+    anchor_gpos = [s.genomic_start for s in anchor_mems
+                   if s.genomic_start is not None]
+    if not anchor_gpos:
+        return True
+    avg_anchor_gpos = sum(anchor_gpos) / len(anchor_gpos)
+    if not c_anchored:
+        bad = (avg_anchor_gpos > cand_gpos if module_strand == "-"
+               else avg_anchor_gpos < cand_gpos)
+    else:
+        bad = (avg_anchor_gpos < cand_gpos if module_strand == "-"
+               else avg_anchor_gpos > cand_gpos)
+    if bad:
+        _log("    host[%d] SKIP genomic direction "
+             "(%s strand, c_anchored=%s, avg_anchor=%.0f, cand=%.0f)",
+             di, module_strand, c_anchored, avg_anchor_gpos, cand_gpos)
+        return False
+    return True
+
+
 def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                      hosts, info, ref_coords, median_ref_length,
                      max_id_distance, cand_parents, wall_positions=None,
@@ -249,34 +346,11 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                      "(cand MSA %d-%d, host MSA %d-%d, gap=%d)",
                      di, cand_lo_v, cand_hi, d_lo, d_hi, msa_gap)
                 continue
-            # Internal-bracketing monotonicity: if host exons flank the candidate's
-            # MSA band on both sides, its gpos must lie between their gpos -- catching
-            # a paralogous fragment sitting elsewhere (terminal candidates exempt).
+            # Internal-bracketing monotonicity (terminal candidates exempt).
             if apply_mono_gate and cand_gpos is not None:
-                n_flank_g = c_flank_g = None
-                n_best = c_best = None
-                for s in ci.anchor_exons:
-                    if (s.strand != module_strand
-                            or s.genomic_start is None
-                            or not s.seq_data_coords):
-                        continue
-                    if s.max_data_col < cand_lo_v:        # strictly N-side
-                        if n_best is None or s.max_data_col > n_best:
-                            n_best = s.max_data_col
-                            n_flank_g = s.genomic_start
-                    elif s.min_data_col > cand_hi:        # strictly C-side
-                        if c_best is None or s.min_data_col < c_best:
-                            c_best = s.min_data_col
-                            c_flank_g = s.genomic_start
-                if n_flank_g is not None and c_flank_g is not None:
-                    lo_g = min(n_flank_g, c_flank_g)
-                    hi_g = max(n_flank_g, c_flank_g)
-                    if not (lo_g < cand_gpos < hi_g):
-                        _log("    host[%d] SKIP internal monotonicity "
-                             "(cand gpos %d outside flank bracket %d-%d, "
-                             "MSA %d-%d)",
-                             di, cand_gpos, lo_g, hi_g, cand_lo_v, cand_hi)
-                        continue
+                if not _within_flank_bracket(
+                        ci, module_strand, cand_gpos, cand_lo_v, cand_hi, di):
+                    continue
             # Anchoring span = anchor exons the cand would take (<50% overlap,
             # monotonicity-consistent); full span as fallback if none.
             anchor_exons = [
@@ -369,69 +443,15 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
             _log("    host[%d] SKIP monotonicity (%d -> 0)", di, pre_mono)
             continue
 
-        cand_min_col = min(cand_coords)
-        cand_max_col = max(cand_coords)
-        progr_failed = False
-        for s in anchor_mems:
-            if not s.seq_data_coords or s.genomic_start is None:
-                continue
-            if module_strand == "-":
-                downstream = s.genomic_start < cand_gpos
-            else:
-                downstream = s.genomic_start > cand_gpos
-            # Short-circuit on cached extents: an anchor usually falls fully in
-            # or out of the candidate's window, so a min/max compare suffices.
-            s_min = s.min_data_col
-            s_max = s.max_data_col
-            s_total = len(s.seq_data_coords)
-            if downstream:
-                if s_min > cand_max_col:
-                    violating = 0
-                elif s_max <= cand_max_col:
-                    violating = s_total
-                else:
-                    violating = sum(1 for c in s.seq_data_coords
-                                    if c <= cand_max_col)
-            else:
-                if s_max < cand_min_col:
-                    violating = 0
-                elif s_min >= cand_min_col:
-                    violating = s_total
-                else:
-                    violating = sum(1 for c in s.seq_data_coords
-                                    if c >= cand_min_col)
-            if violating / s_total >= 0.50:
-                _log("    host[%d] SKIP anchor exon %s failed progression "
-                     "(%.1f%% violating)",
-                     di, s.node,
-                     100 * violating / s_total)
-                progr_failed = True
-                break
-        if progr_failed:
+        if not _progression_ok(anchor_mems, cand_coords, cand_gpos,
+                               module_strand, di):
             continue
 
         anchor_coords = set().union(*(s.seq_data_coords for s in anchor_mems))
 
-        if cand_gpos is not None:
-            anchor_gpos = [s.genomic_start for s in anchor_mems
-                          if s.genomic_start is not None]
-            if anchor_gpos:
-                avg_anchor_gpos = sum(anchor_gpos) / len(anchor_gpos)
-                # N-anchored: anchors lie C-terminal of cand (minus => lower
-                # gpos); C-anchored flips the expected side.
-                if not c_anchored:
-                    bad = (avg_anchor_gpos > cand_gpos if module_strand == "-"
-                           else avg_anchor_gpos < cand_gpos)
-                else:
-                    bad = (avg_anchor_gpos < cand_gpos if module_strand == "-"
-                           else avg_anchor_gpos > cand_gpos)
-                if bad:
-                    _log("    host[%d] SKIP genomic direction "
-                         "(%s strand, c_anchored=%s, avg_anchor=%.0f, "
-                         "cand=%.0f)",
-                         di, module_strand, c_anchored, avg_anchor_gpos,
-                         cand_gpos)
-                    continue
+        if not _direction_ok(anchor_mems, cand_gpos, module_strand,
+                             c_anchored, di):
+            continue
 
         ms_ov = len(cand_coords & anchor_coords)
         if ms_ov / max(1, min(len(cand_coords), len(anchor_coords))) >= 0.50:
