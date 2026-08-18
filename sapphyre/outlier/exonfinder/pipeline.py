@@ -826,7 +826,8 @@ def write_module_audit_log(
         return
 
     def _audit_region(r: Recovery) -> str:
-        return f"{r.locus.scaffold}:{r.locus.bp_start}-{r.locus.bp_end}({r.locus.strand})"
+        # Match the Rust fmt_region key: scaffold:gstart-gend(strand):frame.
+        return f"{r.locus.scaffold}:{r.locus.bp_start}-{r.locus.bp_end}({r.locus.strand}):{r.locus.frame}"
 
     def _audit_stats(r: Recovery) -> str:
         return (f"blosum={r.score.full_blosum:.1f}%/{r.score.covered_blosum:.1f}% "
