@@ -1372,6 +1372,10 @@ def cluster_correct_hits(
         """Return the HMM start coordinate, or None if absent."""
         return getattr(h, "hmm_start", None)
 
+    def _get_hmm_end(h: Hit) -> int | None:
+        """Return the HMM end coordinate, or None if absent."""
+        return getattr(h, "hmm_end", None)
+
     def _is_hmm_backtrack(
         new_hmm_start: int | None,
         cluster_hmm_max: int | None,
@@ -1574,6 +1578,11 @@ def cluster_correct_hits(
         walks: list[list[Hit]] = []
         current: list[Hit] = []
         running_max: int | None = None
+        # Highest hmm_end reached by the walk. A tandem array's copies each
+        # start at hmm ~0, so max(hmm_start) never rises and a hmm_start-only
+        # backtrack test cannot see the copy boundaries. Re-entering covered
+        # profile is what marks a new gene.
+        running_end: int | None = None
         # Count coord-bearing non-spike hits absorbed in the current walk.
         # Spike-skip only fires once the walk has 3+ established hits; below
         # that the walk has no trajectory worth defending and spikes can join
@@ -1588,16 +1597,23 @@ def cluster_correct_hits(
                 continue
             # Spike treatment only activates once the walk is established.
             effective_spike = is_spike[i] and walk_size >= spike_active_threshold
-            if running_max is None or not _is_hmm_backtrack(hs, running_max):
+            he = _get_hmm_end(h)
+            retraversal = _is_hmm_backtrack(hs, running_end)
+            if running_max is None or not (
+                _is_hmm_backtrack(hs, running_max) or retraversal
+            ):
                 current.append(h)
                 if not effective_spike:
                     running_max = hs if running_max is None else max(running_max, hs)
+                    if he is not None:
+                        running_end = he if running_end is None else max(running_end, he)
                     walk_size += 1
             else:
                 if current:
                     walks.append(current)
                 current = [h]
                 running_max = hs if not effective_spike else None
+                running_end = None if effective_spike else he
                 walk_size = 0 if effective_spike else 1
         if current:
             walks.append(current)
