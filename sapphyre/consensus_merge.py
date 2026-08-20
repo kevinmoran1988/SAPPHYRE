@@ -917,13 +917,14 @@ def do_folder(input_folder, args):
                 f"{gff_parent}\tSapphyre\tpseudogenic_exon\t{gff_start}\t{gff_end}\t.\t{gff_frame}\t.\tID={fragment_id};Name={fragment_id};Note=unclustered_gene_fragment;",
             ))
 
-    new_gff_output = path.join(orthoset_root, "merge", f"{args.orthoset}_coords_iter{iter_num}.gff")
-    with open(new_gff_output, "w") as gff_fp:
-        gff_fp.write("##gff-version\t3\n")
-        for parent, lines in gff_result.items():
-            gff_fp.write(gff_parents[parent])
-            lines.sort(key=lambda x: x[0])
-            gff_fp.write("\n".join(i[1] for i in lines) + "\n")
+    if gff_result:
+        new_gff_output = path.join(orthoset_root, "merge", f"{args.orthoset}_coords_iter{iter_num}.gff")
+        with open(new_gff_output, "w") as gff_fp:
+            gff_fp.write("##gff-version\t3\n")
+            for parent, lines in gff_result.items():
+                gff_fp.write(gff_parents[parent])
+                lines.sort(key=lambda x: x[0])
+                gff_fp.write("\n".join(i[1] for i in lines) + "\n")
 
     if args.cluster_log_output is not None:
         for gene_a, gene_b in combinations(gene_to_cluster_coords.keys(), 2):
