@@ -403,6 +403,73 @@ def _cluster_required_coverage(exon_count, base_coverage, min_exons, exons_for_f
     return floor + (base_coverage - floor) * ((1.0 - frac) ** 2)
 
 
+def _isoform_order(member):
+    """Sort a cluster's ``(header, isoform_id)`` rows: base rep first, then alts by suffix."""
+    _header, isoform_id = member
+    if isoform_id is None:
+        return (0, 0, "")
+    try:
+        return (1, int(isoform_id), "")
+    except ValueError:
+        return (1, float("inf"), isoform_id)
+
+
+def generate_copy_ids(aa_folder, truncated_clusters):
+    """Number each taxa's gene copies, restarting at 1 within every gene.
+
+    Returns ``gene -> {header: (copy_number, isoform_label)}`` for rename_taxon.
+    Isoforms of one base cluster share its copy number; a cluster with siblings
+    labels every row 1..n, base rep first, while a lone base row goes
+    unlabelled. Copies in ``truncated_clusters`` are skipped, matching the drop
+    in clean_gene, so the numbering has no holes.
+    """
+    id_generation = defaultdict(dict)
+    for aa_file in sorted(aa_folder.glob("*.fa*")):
+        gene = gene_name_from_fasta_filename(aa_file.name)
+        gene_truncated = truncated_clusters.get(gene.split(".")[0])
+        # Rebuilt per file: this is what makes the numbering per-gene.
+        id_counter = defaultdict(int)
+        copy_for_cluster = {}  # (taxa_id, cluster_base) -> copy number
+        cluster_members = defaultdict(list)  # same key -> [(header, isoform_id)]
+        for header, _ in parse_fasta(str(aa_file)):
+            if header.endswith("."):  # reference, never renamed
+                continue
+            parts = header.split("|")
+            if len(parts) < 4:
+                continue
+            taxa_id = parts[2]
+            # combine.py rewrites the node field as clus_N / clus_N_M.
+            cluster_base, isoform_id = _parse_clus_node(parts[3])
+            if cluster_base is None:
+                cluster_base = parts[3]
+            elif gene_truncated:
+                cluster_index = (
+                    cluster_base
+                    if isoform_id is None
+                    else f"{cluster_base}_{isoform_id}"
+                )
+                if (taxa_id, cluster_index) in gene_truncated:
+                    continue
+
+            copy_key = (taxa_id, cluster_base)
+            if copy_key not in copy_for_cluster:
+                id_counter[taxa_id] += 1
+                copy_for_cluster[copy_key] = id_counter[taxa_id]
+            cluster_members[copy_key].append((header, isoform_id))
+
+        for copy_key, members in cluster_members.items():
+            copy_number = copy_for_cluster[copy_key]
+            if len(members) == 1 and members[0][1] is None:
+                id_generation[gene][members[0][0]] = copy_number, None
+                continue
+            for label, (header, _iso) in enumerate(
+                sorted(members, key=_isoform_order), start=1
+            ):
+                id_generation[gene][header] = copy_number, label
+
+    return id_generation
+
+
 def _load_cluster_metadata(search_bases):
     """Load per-gene exon counts and truncated tandem copies from combine's CSV.
 
@@ -736,7 +803,7 @@ def rename_taxon(
             if ids_for_gfm is not None:
                 id, isoform = ids_for_gfm.get(aa_header, ("ERROR", False))
                 add_isoform = f"_Isoform{isoform}" if isoform else ""
-                taxon = f"{taxon}_{id}{add_isoform}_{gene}"
+                taxon = f"{taxon}_{gene}_{id}{add_isoform}"
 
             renamed_to_original[taxon] = original_taxon
 
@@ -921,6 +988,12 @@ def clean_gene(gene_config: GeneConfig):
     if gene_config.stopcodon:
         aa_content, nt_content = stopcodon(aa_content, nt_content, gene_config.is_gfm)
 
+    # Before the rename so dropped copies claim no copy id, and before the
+    # isoform collapse so a truncated isoform can't win it.
+    aa_content, nt_content = _drop_truncated_isoforms(
+        aa_content, nt_content, gene_config.truncated_clusters
+    )
+
     renamed_to_original = {}
     if gene_config.rename:
         aa_content, nt_content, renamed_to_original = rename_taxon(
@@ -939,12 +1012,6 @@ def clean_gene(gene_config: GeneConfig):
         nt_content = kick_taxa(
             nt_content, gene_config.to_kick, gene_config.is_gfm, renamed_to_original
         )
-
-    # Drop pseudogene_detect's truncated tandem copies before the isoform
-    # collapse, so a truncated isoform can't be chosen as the sibling rep.
-    aa_content, nt_content = _drop_truncated_isoforms(
-        aa_content, nt_content, gene_config.truncated_clusters
-    )
 
     aa_content, nt_content, _isoforms_dropped = pick_best_isoforms(
         aa_content, nt_content,
@@ -1450,40 +1517,20 @@ def process_folder(args, input_path):
     if generate_names or warn_blank:
         logv("No/Blank Names.csv file found. Will continue and use ID for name. Edit names.csv to provide alternate names.", level=0)
 
-    id_generation = None
-    if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
-        logv("Generating copy IDs for isoforms.", level=0)
-        id_generation = defaultdict(dict)
-        id_counter = defaultdict(int)
-        # (taxa_id, gene, cluster_base) -> copy number, so isoforms of the
-        # same base cluster share a copy id instead of each claiming a new one.
-        _copy_for_cluster: dict = {}
-        for aa_file in aa_folder.glob("*.fa*"):
-            gene = gene_name_from_fasta_filename(aa_file.name)
-            for header, _ in parse_fasta(str(aa_file)):
-                _parts = header.split("|")
-                id = _parts[2]
-                # combine.py rewrites the node field to carry the cluster id
-                # for genome mode (`clus_N` base / `clus_N_M` isoform).
-                cluster_base, isoform_id = _parse_clus_node(_parts[3])
-                if cluster_base is None:
-                    cluster_base = _parts[3]
-
-                copy_key = (id, gene, cluster_base)
-                if copy_key not in _copy_for_cluster:
-                    id_counter[id] += 1
-                    _copy_for_cluster[copy_key] = id_counter[id]
-                id_generation[gene][header] = _copy_for_cluster[copy_key], isoform_id
-
     # Per-gene exon counts (from combine's cluster CSV) drive the exon-aware
     # easing of the --coverage kick. Empty for non-genome runs -> flat coverage.
     logv("Loading cluster exon counts for coverage kick", level=1)
     cluster_exon_counts, truncated_all = _load_cluster_metadata(search_bases)
-    # Truncated tandem copies (pseudogene_detect) dropped per gene in clean_gene.
+    # Dropped in clean_gene and skipped by the copy-id pass below.
     # On by default; --keep-truncated drops nothing.
     truncated_clusters = (
         {} if getattr(args, "keep_truncated", False) else truncated_all
     )
+
+    id_generation = None
+    if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
+        logv("Generating copy IDs for isoforms.", level=0)
+        id_generation = generate_copy_ids(aa_folder, truncated_clusters)
 
     arguments = []
     for aa_file in aa_folder.glob("*.fa*"):
@@ -1880,8 +1927,8 @@ def process_folder(args, input_path):
             taxons_present,
         )
 
-        # Define the file path
-        excel_path = str(processed_folder.joinpath("OrsStats.xlsx"))
+        # Named after the folder so several runs' stats stay distinguishable.
+        excel_path = str(processed_folder.joinpath(f"{basename}_CopyStats.xlsx"))
 
         # Create a new workbook and worksheet
         wb = Workbook()
