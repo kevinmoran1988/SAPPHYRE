@@ -31,6 +31,7 @@ from .parsers import parse_fasta
 SEQUENCE_TEMPLATE = ">{}\n{}\n"
 BATCH_SIZE = 500_000
 
+MAX_PARALLEL_TAXA = 8
 ALLOWED_FILETYPES_NORMAL = [
     ".fa",
     ".fna",
@@ -621,7 +622,13 @@ def main(args):
         )
 
     if args.processes > 1 and len(jobs) > 1:
-        pool_size = min(args.processes, len(jobs))
+        pool_size = min(args.processes, len(jobs), MAX_PARALLEL_TAXA)
+        if args.processes > MAX_PARALLEL_TAXA and len(jobs) > MAX_PARALLEL_TAXA:
+            logv(
+                f"Capping taxa run in parallel at {MAX_PARALLEL_TAXA} "
+                f"(--processes {args.processes}); the remaining taxa queue.",
+                level=0,
+            )
         logv(f"Preparing {len(jobs)} taxa in parallel using {pool_size} processes.")
         with Pool(pool_size) as pool:
             pool.map(_prepare_taxa_job, jobs)
