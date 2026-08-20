@@ -585,15 +585,23 @@ def cluster_ids(
                     break_and_seed(rec)
                     continue
                 # A candidate that heavily re-covers the cluster but does NOT
-                # advance its MSA frontier is a divergent alternative: its offset
-                # splice boundaries slip module detection, so it would merge as a
-                # constitutive member and make the consensus ambiguous. Defer it
-                # to seed its own cluster; Pass 2 folds it onto the host's
-                # constitutive head as an isoform (surviving via p1_kicks if
-                # coverage-kicked). Gate on NOT-a-module (a real module is slotted
-                # by accept() below) and on non-advance (a genuine forward
-                # extension -- e.g. a dscam tiling exon -- reaches past the
-                # frontier and is kept).
+                # advance its MSA frontier is the next copy in a tandem array,
+                # not an extension of this one -- it restarts a profile the
+                # cluster has already walked. Close the cluster and seed a new
+                # one on it.
+                #
+                # This is the same action PATH C reject takes for a paralog, so
+                # the two agree by construction. It previously deferred the
+                # record to a singleton WITHOUT closing the cluster, which left
+                # the incumbent open to meet the next copy's tail; that tail was
+                # then measured against the wrong cluster, read as a redundant
+                # contained copy, and orphaned as pseudogenic. Closing here makes
+                # the pairing automatic -- the tail extends the new cluster via
+                # Path A.
+                #
+                # Gate on NOT-a-module (a real module is slotted by accept()
+                # below) and on non-advance (a genuine forward extension -- e.g.
+                # a dscam tiling exon -- reaches past the frontier and is kept).
                 cluster_max = max(cluster_coords) if cluster_coords else -1
                 recover = (len(rec.seq_data_coords & cluster_coords)
                            / max(1, len(rec.seq_data_coords)))
@@ -606,12 +614,13 @@ def cluster_ids(
                             established_recs={id(m.rec) for m in members_meta
                                               if m.module_slot is not None},
                             ref_columns=ref_columns)):
-                    _dbg("  => PATH C SPLIT %s (re-covers %.2f, no MSA advance "
-                         "past %d, not a module -- divergent alt, defer for Pass 2)",
+                    _dbg("  => PATH C COPY BREAK %s (re-covers %.2f, no MSA "
+                         "advance past %d, not a module -- next tandem copy)",
                          rec_name, recover, cluster_max)
-                    held_seeds.append(rec)
+                    break_and_seed(rec)
                     continue
-                _dbg("  => PATH C accept %s (extending, seam overlap)", rec_name)
+                _dbg("  => PATH C accept %s (advances frontier past %d)",
+                     rec_name, cluster_max)
                 accept(rec, role="extending", direction=direction)
                 continue
 
