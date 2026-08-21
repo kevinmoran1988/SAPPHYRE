@@ -367,7 +367,6 @@ class PrepareTaxaJob:
     rename: bool
     keep_prepared: bool
     map_mode: bool
-    purge: bool
     gene_finding_mode: str
     processes: int
     input_type: str
@@ -610,7 +609,6 @@ def main(args):
                 rename=not args.no_rename,
                 keep_prepared=args.keep_prepared,
                 map_mode=args.gene_finding_mode in {"map", "mapmulti"},
-                purge=args.purge,
                 gene_finding_mode=args.gene_finding_mode,
                 processes=args.processes,
                 input_type=args.input_type,

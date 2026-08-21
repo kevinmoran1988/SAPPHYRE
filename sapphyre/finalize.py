@@ -380,9 +380,10 @@ def _drop_truncated_isoforms(aa_content, nt_content, truncated):
 # sequence never passes the coverage kick below this no matter how many exons.
 _CLUSTER_COVERAGE_FLOOR = 0.5
 
-# Exon count at which the eased coverage requirement reaches the floor. Baked in
-# (not a CLI arg); the gate, --mincurve, is the exposed dial.
+# Exon count at which the eased coverage requirement reaches the floor, and the
+# count at or below which the full bar still applies. Both baked in, not CLI args.
 _CLUSTER_EXONS_FOR_FLOOR = 15
+_CLUSTER_MIN_EXONS = 5
 
 
 def _cluster_required_coverage(exon_count, base_coverage, min_exons, exons_for_floor):
@@ -1636,7 +1637,7 @@ def process_folder(args, input_path):
             id_for_rename=(id_generation[gene] if id_generation is not None else None),
             is_gfm=(args.gene_finding_mode == "multi"),
             coverage_exon_counts=cluster_exon_counts.get(gene.split(".")[0]),
-            coverage_min_exons=getattr(args, "mincurve", 5),
+            coverage_min_exons=_CLUSTER_MIN_EXONS,
             ref_coverage=ref_coverage,
             coverage_ref_values=cluster_ref_cov.get(gene.split(".")[0]),
             exon_curve=args.exon_curve,

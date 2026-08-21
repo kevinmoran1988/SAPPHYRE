@@ -269,7 +269,6 @@ def subcmd_prepare(subparsers):
 
 
 def prepare_args(par):
-    # purge and moveduds
     """Register CLI arguments for prepare.
 
     Args:
@@ -279,13 +278,6 @@ def prepare_args(par):
     -------
         None: None.
     """
-    par.add_argument(
-        "-purge",
-        "--purge",
-        action="store_true",
-        help="Purge taxa with parents less than 1mbp.",
-    )
-
     # common args
     par.add_argument(
         "-it",
@@ -313,7 +305,7 @@ def prepare_args(par):
         "--no-rename",
         action="store_true",
         default=False,
-        help="Don't rename headers. Warning: Likely will cause pipeline to break!",
+        help="Don't rename headers. Warning: likely will cause the pipeline to break! {DEFAULT: off}",
     )
     par.add_argument(
         "-out",
@@ -411,7 +403,7 @@ def diamond_args(par):
         "--hit-evalue",
         type=int,
         default=4,
-        help="Hit evalue threshold applied during hit processing. GFM allows hits that fail this threshold to pass as long as they don't fail diamond threhsold {DEFAULT: 4}",
+        help="Hit evalue threshold applied during hit processing. GFM allows hits that fail this threshold to pass as long as they don't fail diamond threshold. {DEFAULT: 4}",
     )
     par.add_argument(
         "-de",
@@ -421,7 +413,7 @@ def diamond_args(par):
         help="Strict maximum evalue threshold. Applied to dataframe prior to processing. {DEFAULT: 4}",
     )
     par.add_argument(
-        "-t",
+        "-top",
         "--top",
         type=int,
         default=20,
@@ -432,21 +424,21 @@ def diamond_args(par):
         "--top-ref-max",
         type=int,
         default=10,
-        help="Maximum number of reference taxa retained per gene, taking the most-common taxa first. {DEFAULT: 5}",
+        help="Maximum number of reference taxa retained per gene, taking the most-common taxa first. Counts taxa, not sequences. {DEFAULT: 10}",
     )
     par.add_argument(
         "-tlimit",
         "--top-ref-limit",
         type=int,
         default=500,
-        help="Kick genes which fail to reach the reference minimum but have at least this many references. {DEFAULT: 500}",
+        help="During the top-ref-min fallback, drop the gene entirely once it reaches this many references. Only applies to the normal/multi/exonfinder/prokka/map* modes. {DEFAULT: 500}",
     )
     par.add_argument(
         "-tmin",
         "--top-ref-min",
         type=int,
         default=5,
-        help="Minimum number of references per gene; if the top-ref-max selection yields fewer, fall back to taking all references. {DEFAULT: 5}",
+        help="Minimum reference sequences per gene; if the top-ref-max selection yields fewer, fall back to taking all references. Only applies to the normal/multi/exonfinder/prokka/map* modes. {DEFAULT: 5}",
     )
 
 
@@ -634,15 +626,18 @@ def hmmsearch_args(par):
         "-cd",
         "--cluster-max-distance",
         type=int,
-        default=100,
-        help="Node-ID distance used for rescued hit proximity check. {DEFAULT: 100}",
+        default=argparse.SUPPRESS,
+        help="Node-ID distance used for the rescued-hit proximity check. Shares "
+        "its value with the global --cluster-max-distance, which it overrides "
+        "for this run. {DEFAULT: the global --cluster-max-distance, 200}",
     )
     par.add_argument(
         "-t",
         "--table",
         type=int,
-        default=1,
-        help="NCBI translation table ID. {DEFAULT: 1}",
+        default=argparse.SUPPRESS,
+        help="NCBI translation table ID. Overrides the global --table for this "
+        "run. {DEFAULT: the global --table, 1}",
     )
     par.add_argument(
         "--max-intron-bp",
@@ -831,11 +826,11 @@ def outlier_args(par):
         help="Min percent of matching columns of a sequence to the candidate consensus to rescue. {DEFAULT: 0.8}",
     )
     blosum_args.add_argument(
-        "-t",
+        "-thr",
         "--threshold",
         type=float,
         default=200,
-        help="Percent scaling IQR in upper bound calculation. {DEFAULT: 200}",
+        help="IQR multiplier, as a percent, for the blosum outlier upper bound. 200 = 2x IQR. {DEFAULT: 200}",
     )
     blosum_args.add_argument(
         "-tct",
@@ -861,7 +856,7 @@ def outlier_args(par):
         "--hmmfilter-consensus",
         type=float,
         default=0.65,
-        help="Threshold for consensus bp. {DEFAULT: 0.65}",
+        help="Min fraction of sequences that must agree on a character for it to enter the hmmfilter consensus. {DEFAULT: 0.65}",
     )
     hmmfilter_args.add_argument(
         "-mcp",
@@ -909,7 +904,7 @@ def outlier_args(par):
         "--resolve-region-overlap",
         default=0.25,
         type=float,
-        help="Minimum overlap percent for sequences and ambigous regions",
+        help="Min overlap percent between sequences and ambiguous regions. {DEFAULT: 0.25}",
     )
     resolve_args.add_argument(
         "-ud",
@@ -1052,7 +1047,7 @@ def merge_args(
             "--second-run",
             action="store_true" if second_run_default == False else "store_false",
             default=second_run_default,
-            help="Enable second run logic.",
+            help=("Disable" if second_run_default else "Enable") + " second run logic.",
         )
     else:
         # Subcommands like `reconcile` skip the CLI flag but still need
@@ -1064,7 +1059,11 @@ def merge_args(
         "--ignore-overlap-chunks",
         action="store_true" if ignore_overlap_default == False else "store_false",
         default=ignore_overlap_default,
-        help="Ignore overlapping chunks and merge all candidates for a reference taxon.",
+        help=("Disperse candidates into overlap groups instead of merging all "
+              "candidates for a reference taxon."
+              if ignore_overlap_default else
+              "Ignore overlapping chunks and merge all candidates for a "
+              "reference taxon."),
     )
 
     par.add_argument(
@@ -1092,7 +1091,7 @@ def merge_args(
         "-sm",
         "--special-merge",
         action="store_true",
-        help="Enable special merge.",
+        help="Group candidates into non-overlapping chunks instead of dispersing them into overlap groups. Takes precedence over --ignore-overlap-chunks.",
         default=False,
     )
     par.add_argument(
@@ -1247,12 +1246,23 @@ def align_args(par, realign_default=False):
     -------
         None: None.
     """
-    par.add_argument(
-        "--realign",
-        action="store_true",
-        default=realign_default,
-        help="Force realignment of references with FAMSA.",
-    )
+    if realign_default:
+        # store_true over a True default is unreachable, so expose the off
+        # switch instead and keep args.realign populated either way.
+        par.add_argument(
+            "--no-realign",
+            dest="realign",
+            action="store_false",
+            default=True,
+            help="Skip realignment of references with FAMSA (on by default here).",
+        )
+    else:
+        par.add_argument(
+            "--realign",
+            action="store_true",
+            default=False,
+            help="Force realignment of references with FAMSA.",
+        )
     par.add_argument(
         "--famsa-threads",
         dest="famsa_threads",
@@ -1352,7 +1362,7 @@ def flexcull_args(par):
         "--mismatches",
         type=int,
         default=2,
-        help="Mismatches allowed per trim.",
+        help="Mismatches allowed per trim. {DEFAULT: 2}",
     )
     par.add_argument(
         "-m",
@@ -1467,21 +1477,21 @@ def subcmd_finalize(subparsers):
         "--localcull",
         type=float,
         default=0,
-        help="Float value of required minimum percentage of non-gap characters in a column. {DEFAULT: 0.0} ",
+        help="Min percent of non-gap characters a column must hold, measured against the taxa present in that gene. {DEFAULT: 0.0}",
     )
     par.add_argument(
         "-cc",
         "--completeness",
         type=float,
         default=0,
-        help="Float value of required minimum percentage of non-gap characters in a column. {DEFAULT: 0.0} ",
+        help="Min percent of non-gap characters a column must hold, measured against the global taxa count. Also kicks genes below the bar, and is applied before concatenation. {DEFAULT: 0.0}",
     )
     par.add_argument(
         "-k",
         "--kick",
         type=str,
         default=None,
-        help="Kicks taxa listed in line seperated file.",
+        help="Kicks taxa listed in a newline-delimited file.",
     )
     par.add_argument(
         "-ri",
@@ -1494,30 +1504,37 @@ def subcmd_finalize(subparsers):
         "-cs",
         "--column-stats",
         action="store_true",
-        help="Run column stats",
+        help="Write per-gene column statistics (informative sites, USCOs, occupancy) to ColumnStats_<name>.csv.",
     )
     par.add_argument(
-        "-t",
+        "-tf",
         "--target-file",
         type=str,
         default="",
-        help="Only retain genes in a target list",
+        help="Path to a newline-delimited file of genes to retain; all others are dropped.",
     )
-    par.add_argument("-n", "--names-csv", type=str, default="names.csv", help="Percent")
+    par.add_argument(
+        "-n",
+        "--names-csv",
+        type=str,
+        default="names.csv",
+        help="Filename of the names CSV inside each taxa folder, read by "
+        "--rename and --scrape. {DEFAULT: names.csv}",
+    )
 
     par.add_argument(
         "-ka",
         "--kick-ambiguities",
         type=float,
         default=0.5,
-        help="Maximum percentage of ambiguities allowed in a sequence.",
+        help="Maximum percentage of ambiguities allowed in a sequence. {DEFAULT: 0.5}",
     )
     par.add_argument(
         "-mb",
         "--min-bp",
         type=int,
         default=30,
-        help="Adjustable value for kick columns. Integer value of minimum base pairs {DEFAULT: 30}",
+        help="Min non-gap characters a sequence must retain to be kept. {DEFAULT: 30}",
     )
     par.add_argument(
         "-kr",
@@ -1544,7 +1561,7 @@ def subcmd_finalize(subparsers):
         help="Scrape taxonomy using NCBI and organism names in the names.csv.",
     )
     par.add_argument(
-        "-p",
+        "-pos",
         "--position",
         type=str,
         default="123",
@@ -1572,7 +1589,7 @@ def subcmd_finalize(subparsers):
         "-rt",
         "--root",
         type=str,
-        help="Root taxa used to start the concatenated aligment",
+        help="Root taxa used to start the concatenated alignment.",
     )
     par.add_argument(
         "-app",
@@ -1588,7 +1605,7 @@ def subcmd_finalize(subparsers):
         "--coverage",
         type=int,
         default=0,
-        help="Minimum coverage percent needed for a sequence to pass the post kick-column filter.",
+        help="Minimum coverage percent needed for a sequence to pass the post kick-column filter. {DEFAULT: 0 (off)}",
     )
     par.add_argument(
         "-rcov",
@@ -1598,7 +1615,7 @@ def subcmd_finalize(subparsers):
         help="Minimum percent of the REFERENCE gene a cluster must recover, "
         "taken from cluster_coverage in the combined cluster CSV. --coverage "
         "measures against the surviving alignment columns; this measures "
-        "against the reference length. Needs the combined cluster CSV.",
+        "against the reference length. Needs the combined cluster CSV. {DEFAULT: 0 (off)}",
     )
     par.add_argument(
         "-nec",
@@ -1706,7 +1723,7 @@ def subcmd_archive(sp):
         "--keep-original",
         default=False,
         action="store_true",
-        help="Keep the original file archived.",
+        help="Keep the source after the operation: the folder after archiving, the .tar after unarchiving.",
     )
     par.set_defaults(func=archive, formathelp=par.format_help)
 
@@ -1832,7 +1849,7 @@ def subcmd_makeref(sp):
         "-ncg",
         "--non-coding-genes",
         type=str,
-        help="A new line delimited file containg genes that are allowed to contain stop codons.",  # TODO elaborate why
+        help="A newline-delimited file containing genes that are allowed to contain stop codons.",  # TODO elaborate why
         default=None,
     )
     par.add_argument(
@@ -1843,7 +1860,7 @@ def subcmd_makeref(sp):
         default=None,
     )
     par.add_argument(
-        "-d",
+        "-dmd",
         "--diamond",
         action="store_true",
         help="Generate diamond database.",
@@ -1853,7 +1870,7 @@ def subcmd_makeref(sp):
         "-all",
         "--all",
         action="store_true",
-        help="Run all necessary steps.",
+        help="Run every optional step: equivalent to --align --count --diamond.",
         default=False,
     )
     par.add_argument(
@@ -1977,12 +1994,44 @@ def iterate_args(parser):
         None: None.
     """
     parser.add_argument(
-        "-fhm", "--filter-hmm-misses", action="store_true", default=False
+        "-fhm",
+        "--filter-hmm-misses",
+        action="store_true",
+        default=False,
+        help="Drop candidates with no passing HMM hit instead of carrying them "
+        "into the next iteration.",
     )
-    parser.add_argument("-re", "--read-existing", action="store_true", default=False)
-    parser.add_argument("-mds", "--min-domain-score", type=float, default=0.0)
-    parser.add_argument("-mfs", "--min-full-score", type=float, default=0.0)
-    parser.add_argument("-mev", "--max-evalue", type=float, default=float("inf"))
+    parser.add_argument(
+        "-re",
+        "--read-existing",
+        action="store_true",
+        default=False,
+        help="Reuse the existing iteration output instead of regenerating it.",
+    )
+    parser.add_argument(
+        "-mds",
+        "--min-domain-score",
+        type=float,
+        default=0.0,
+        help="Min HMM domain score for a candidate to seed the next iteration. "
+        "{DEFAULT: 0.0 (no filter)}",
+    )
+    parser.add_argument(
+        "-mnfs",
+        "--min-full-score",
+        type=float,
+        default=0.0,
+        help="Min HMM full-sequence score for a candidate to seed the next "
+        "iteration. {DEFAULT: 0.0 (no filter)}",
+    )
+    parser.add_argument(
+        "-mev",
+        "--max-evalue",
+        type=float,
+        default=float("inf"),
+        help="Max HMM evalue for a candidate to seed the next iteration. "
+        "{DEFAULT: no limit}",
+    )
     parser.add_argument(
         "--max-refs-per-gene",
         type=int,
@@ -2064,7 +2113,7 @@ def subcmd_auto(subparsers):
         "--iterate",
         type=int,
         default=0,
-        help="Iterate on datasets x times for multi GFM.",
+        help="Iterate on datasets x times for multi GFM. {DEFAULT: 0 (no iteration)}",
     )
     par.add_argument(
         "-w",
@@ -2086,12 +2135,6 @@ def subcmd_auto(subparsers):
         type=str,
         default="datasets",
         help="Input folder. {DEFAULT: datasets}",
-    )
-    par.add_argument(
-        "-purge",
-        "--purge",
-        action="store_true",
-        help="Purge chromosomes from coverage files.",
     )
     par.add_argument(
         "-rcp",
@@ -2148,7 +2191,7 @@ def subcmd_auto(subparsers):
         help="Skip trying to glob *.fa from the input directory.",
     )
     par.add_argument(
-        "-c",
+        "-cfg",
         "--config",
         type=str,
         default=None,
@@ -2185,7 +2228,7 @@ def auto(args):
         print(args.formathelp())
 
 
-def subcmd_cross_contam(subparser):
+def subcmd_crosscontam(subparser):
     """Register the cross contam subcommand parser.
 
     Args:
@@ -2196,7 +2239,7 @@ def subcmd_cross_contam(subparser):
         None: None.
     """
     parser = subparser.add_parser(
-        "cross_contam", help="TODO Cross Contamination filtering script."
+        "crosscontam", help="TODO Cross Contamination filtering script."
     )
 
     parser.add_argument(
@@ -2218,7 +2261,7 @@ def subcmd_cross_contam(subparser):
         "--whitelist",
         type=str,
         default=None,
-        help="Path to whitelist file. All taxaid in this file will be excluded from kick logic and forced to pass",
+        help="Path to whitelist file. Every taxa ID in this file is excluded from kick logic and forced to pass.",
     )
     parser.add_argument(
         "-ovw",
@@ -2240,10 +2283,10 @@ def subcmd_cross_contam(subparser):
         default="txt",
         help="Output format for 99perc_similarity logs.",
     )
-    parser.set_defaults(func=cross_contam, formathelp=parser.format_help)
+    parser.set_defaults(func=crosscontam, formathelp=parser.format_help)
 
 
-def cross_contam(args):
+def crosscontam(args):
     """Run cross-contamination checks and optionally rerun Merge.
 
     Args:
@@ -2353,7 +2396,7 @@ def subcmd_isoform(subparser):
         help="Alignment method.",
     )
     parser.add_argument(
-        "-t",
+        "-tsv",
         "--tsv",
         type=str,
         help="TSV Path.",
@@ -2398,7 +2441,7 @@ def subcmd_toolset(subparser):
     subcmd_download(sub_sub_parser)
     subcmd_isoform(sub_sub_parser)
     subcmd_archive(sub_sub_parser)
-    subcmd_cross_contam(sub_sub_parser)
+    subcmd_crosscontam(sub_sub_parser)
 
 
 def main():
@@ -2439,7 +2482,7 @@ def main():
         "--compress",
         action="store_false",
         default=True,
-        help="Output fasta files as compressed files using gzip. {DEFAULT: True}",
+        help="Write plain fasta instead of gzip. Output is gzip-compressed by default.",
     )
     parser.add_argument(
         "--archive-checkpoints",
@@ -2463,7 +2506,7 @@ def main():
             "prokka",
             "mapreads",
         ],
-        help="Alternative logic for gene finding mode",
+        help="Pipeline behaviour preset; branches stage logic throughout the run. map/mapmulti/mapreads are the mapping modes. {DEFAULT: normal}",
     )
     parser.add_argument(
         "-t",
@@ -2541,14 +2584,14 @@ def main():
         "-mfs",
         "--map-full-seq",
         action="store_true",
-        help="Map full sequence.",
+        help="Emit the full parent sequence for each hmmsearch hit instead of only the mapped region.",
     )
     parser.add_argument(
         "-cd",
         "--cluster-max-distance",
         type=int,
         default=200,
-        help="Max id distance for merging cluster in directional clustering. {DEFAULT: 100}",
+        help="Max node-ID distance for merging clusters in directional clustering. The hmmsearch subcommand has its own --cluster-max-distance for rescue proximity. {DEFAULT: 200}",
     )
     parser.add_argument(
         "--alt-splice",

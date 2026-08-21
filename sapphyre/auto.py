@@ -371,7 +371,6 @@ def main(args):
 
             # (arg_attr, target_key, value_is_true_literal)
             _arg_overrides = [
-                ("purge", "purge", True),
                 ("required_coverage_percent", "required_coverage_percent", None),
                 ("merge_log", "cluster_log_output", None),
                 ("famsa_threads", "famsa_threads", None),
