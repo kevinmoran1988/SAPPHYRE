@@ -41,6 +41,7 @@ from openpyxl.utils.cell import (
 
 HEADER_TEMPLATE = "{}|{}|{}|{}|{}|{}"
 
+RETRAVERSAL_SPAN_FRACTION = 0.50 #May need tuning
 
 # Extend hit with new functions
 class Hit(HmmHit):  # , frozen=True):
@@ -1578,11 +1579,11 @@ def cluster_correct_hits(
         walks: list[list[Hit]] = []
         current: list[Hit] = []
         running_max: int | None = None
-        # Highest hmm_end reached by the walk. A tandem array's copies each
-        # start at hmm ~0, so max(hmm_start) never rises and a hmm_start-only
-        # backtrack test cannot see the copy boundaries. Re-entering covered
-        # profile is what marks a new gene.
+        # Walk extent. Copies all start at hmm ~0, so max(hmm_start) never
+        # rises and cannot see a copy boundary; re-entering covered profile
+        # can, once it rewinds enough of the span (RETRAVERSAL_SPAN_FRACTION).
         running_end: int | None = None
+        walk_start: int | None = None
         # Count coord-bearing non-spike hits absorbed in the current walk.
         # Spike-skip only fires once the walk has 3+ established hits; below
         # that the walk has no trajectory worth defending and spikes can join
@@ -1598,7 +1599,13 @@ def cluster_correct_hits(
             # Spike treatment only activates once the walk is established.
             effective_spike = is_spike[i] and walk_size >= spike_active_threshold
             he = _get_hmm_end(h)
-            retraversal = _is_hmm_backtrack(hs, running_end)
+            retraversal = False
+            if running_end is not None and walk_start is not None:
+                backtrack = running_end - hs
+                span = running_end - walk_start
+                retraversal = backtrack > max(
+                    100, int(RETRAVERSAL_SPAN_FRACTION * span)
+                )
             if running_max is None or not (
                 _is_hmm_backtrack(hs, running_max) or retraversal
             ):
@@ -1607,6 +1614,7 @@ def cluster_correct_hits(
                     running_max = hs if running_max is None else max(running_max, hs)
                     if he is not None:
                         running_end = he if running_end is None else max(running_end, he)
+                    walk_start = hs if walk_start is None else min(walk_start, hs)
                     walk_size += 1
             else:
                 if current:
@@ -1614,6 +1622,7 @@ def cluster_correct_hits(
                 current = [h]
                 running_max = hs if not effective_spike else None
                 running_end = None if effective_spike else he
+                walk_start = None if effective_spike else hs
                 walk_size = 0 if effective_spike else 1
         if current:
             walks.append(current)
