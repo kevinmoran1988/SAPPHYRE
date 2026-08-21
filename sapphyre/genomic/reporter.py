@@ -41,7 +41,16 @@ from openpyxl.utils.cell import (
 
 HEADER_TEMPLATE = "{}|{}|{}|{}|{}|{}"
 
-RETRAVERSAL_SPAN_FRACTION = 0.50 #May need tuning
+# Fraction of a walk's span a hit must rewind to count as the next gene copy.
+# Scaled, not fixed: a gene array restarts the whole profile, an MXE exon array
+# re-enters a small window of a long walk and is still one gene.
+RETRAVERSAL_SPAN_FRACTION = 0.30
+
+# Score one hit in a no-evidence run must reach before the whole run is spared
+# the relabel. Per run, not per hit: scoring varies with exon length, so asking
+# per hit fragments one gene into kept and flipped exons.
+NO_EVIDENCE_BLOCK_SCORE = 50.0
+
 
 # Extend hit with new functions
 class Hit(HmmHit):  # , frozen=True):
@@ -1825,6 +1834,70 @@ def cluster_correct_hits(
         if winning_count < 2 and not forced_override:
             continue
 
+        # A hit whose winning family has NO hit overlapping its genomic
+        # footprint is being rewritten to a gene with no support at that locus.
+        # Walk the cluster in genomic order, cut runs of such nodes wherever the
+        # winner does have a hit, and spare a whole run once any member of it
+        # clears NO_EVIDENCE_BLOCK_SCORE.
+        # Keyed on the primary node, because apply_winner also reaches sibling
+        # hits through the raw-node fan-out that never entered `cluster`.
+        blocked_nodes: dict[int, tuple] = {}
+        _spans = [
+            (h.chomp_start, h.chomp_end, normalize_gene_name(h.gene), h.score)
+            for h in cluster
+            if h.chomp_start is not None and h.chomp_end is not None
+        ]
+        _by_node: dict[int, list] = defaultdict(list)
+        for _h in cluster:
+            if _h.chomp_start is not None and _h.chomp_end is not None:
+                _by_node[_pn(_h)].append(_h)
+
+        def _close_run(run):
+            # Spared as a unit, then re-voted as a unit. Taking each node's own
+            # best call would oscillate between sibling families -- a weak exon's
+            # maximum is noise, not a second gene -- so hold a fresh vote over
+            # the run's own hits, same shape as the cluster vote, and settle the
+            # whole run on that winner.
+            if not run or not any(
+                b.score >= NO_EVIDENCE_BLOCK_SCORE for _n, b in run
+            ):
+                return
+            run_nodes = {n for n, _b in run}
+            best_by_gene: dict[str, dict] = defaultdict(dict)
+            for h in cluster:
+                pn = _pn(h)
+                if pn not in run_nodes:
+                    continue
+                norm = normalize_gene_name(h.gene)
+                if h.score > best_by_gene[norm].get(pn, (-1.0, None, None))[0]:
+                    best_by_gene[norm][pn] = (h.score, h.gene, h.query)
+            if not best_by_gene:
+                return
+            totals = {
+                g: sum(v[0] for v in per.values())
+                for g, per in best_by_gene.items()
+            }
+            run_norm = max(totals, key=lambda g: (totals[g], g))
+            rep_hit = max(best_by_gene[run_norm].values(), key=lambda v: v[0])
+            for n, _b in run:
+                blocked_nodes[n] = (rep_hit[1], rep_hit[2])
+
+        _run: list = []
+        for _node, _hits in sorted(
+            _by_node.items(), key=lambda kv: min(x.chomp_start for x in kv[1])
+        ):
+            _best = max(_hits, key=lambda x: x.score)
+            _ts, _te = _best.chomp_start, _best.chomp_end
+            if any(
+                g == winning_norm and not (e <= _ts or s >= _te)
+                for s, e, g, _sc in _spans
+            ):
+                _close_run(_run)
+                _run = []
+            else:
+                _run.append((_node, _best))
+        _close_run(_run)
+
         def apply_winner(target_hit: Hit) -> None:
             """Relabel target_hit to the cluster's winning gene if appropriate."""
             # Shield a strong hit that dominates its own genomic footprint by a
@@ -1856,6 +1929,22 @@ def cluster_correct_hits(
                 if (target_hit.score >= fp_max
                         and lead >= dominant_protect_margin_frac * target_hit.score):
                     return
+            _blocked = blocked_nodes.get(_pn(target_hit))
+            if _blocked is not None:
+                _own_gene, _own_query = _blocked
+                if target_hit.gene != _own_gene:
+                    _prev = target_hit.gene
+                    target_hit.gene = _own_gene
+                    target_hit.query = _own_query
+                    _build_hit_header(target_hit, taxa_id)
+                    if change_log is not None:
+                        change_log.append(
+                            f"cluster_correct_hits: {target_hit.node} "
+                            f"{_prev}->{_own_gene} instead of {winning_gene} -- no "
+                            f"{winning_norm} hit over its footprint (no-evidence run)"
+                        )
+                return
+
             if target_hit.gene != winning_gene:
                 old_gene = target_hit.gene
                 old_query = target_hit.query
