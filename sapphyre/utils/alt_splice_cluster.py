@@ -554,6 +554,7 @@ _MIN_ANCHOR_MSA_GAP = 15
 # reference termini, the fragment is the terminal exon that completes the copy
 # -- keep it an anchor (so the copy is a host) rather than a body-fragment.
 _COMPLETE_TERMINAL_FRAC = 0.10
+_HOST_MIN_COVERAGE = 0.40
 
 
 def _msa_range_gap(rec_a, rec_b):
@@ -786,12 +787,20 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
 
     info = _build_cluster_info(cluster_results, large_thresh, ref_coords)
 
-    # Host eligibility: has anchor_exons AND (>=3 members OR cov >= 0.50).
+    # Host eligibility: has anchor_exons AND (>=3 members OR cov >= floor).
     hosts = [ci for ci in range(len(cluster_results))
               if info[ci] is not None
               and info[ci].anchor_exons
               and (len(info[ci].members) >= 3
-                   or cluster_results[ci].coverage >= 0.50)]
+                   or cluster_results[ci].coverage >= _HOST_MIN_COVERAGE)]
+
+    for ci in range(len(cluster_results)):
+        if info[ci] is None or not info[ci].anchor_exons or ci in hosts:
+            continue
+        _log("  cluster[%d] NOT a host: members=%d (<3) cov=%.4f (<%.2f) "
+             "anchors=%d", ci, len(info[ci].members),
+             cluster_results[ci].coverage, _HOST_MIN_COVERAGE,
+             len(info[ci].anchor_exons))
 
     _log("[%s] PASS2 hosts=%d", gene, len(hosts))
 
