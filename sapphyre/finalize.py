@@ -19,7 +19,7 @@ from bs4 import BeautifulSoup
 
 from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_root, to_percent
 from .utils.parsers import parse_fasta, write_fasta
-from .utils.core import log_step, logerr, logv
+from .utils.core import log_step, logerr, logv, reset_elapsed
 from .utils.web import fetch_url
 from .utils.reporter_utils import clean_taxa
 
@@ -2138,9 +2138,10 @@ def main(args):
         logv("ERROR: All folders passed as argument must exists.", level=0)
         return False
     for input_path in args.INPUT:
+        reset_elapsed()  # taxa boundary
         process_folder(args, input_path)
     if len(args.INPUT) > 1 or not args.verbose:
-        log_step("", "overall.", elapsed=True, level=0)
+        log_step("", "overall.", module=True, level=0)
     return True
 
 

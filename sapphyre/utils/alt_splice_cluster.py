@@ -554,6 +554,8 @@ _MIN_ANCHOR_MSA_GAP = 15
 # reference termini, the fragment is the terminal exon that completes the copy
 # -- keep it an anchor (so the copy is a host) rather than a body-fragment.
 _COMPLETE_TERMINAL_FRAC = 0.10
+# Coverage a 1- or 2-member anchored cluster needs to act as an alt-splice
+# host. Clusters with >=3 members are admitted on count regardless.
 _HOST_MIN_COVERAGE = 0.40
 
 
@@ -788,12 +790,20 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
     info = _build_cluster_info(cluster_results, large_thresh, ref_coords)
 
     # Host eligibility: has anchor_exons AND (>=3 members OR cov >= floor).
+    # The two arms are complementary: anchors are a subset of members, so a
+    # cluster with >=3 anchors is admitted on count alone -- which is what lets
+    # an MXE array in, where alternatives stack on the same columns and drive
+    # coverage down. The coverage arm therefore only ever decides 1- and
+    # 2-member clusters, so the floor is safe to set for that case alone.
     hosts = [ci for ci in range(len(cluster_results))
               if info[ci] is not None
               and info[ci].anchor_exons
               and (len(info[ci].members) >= 3
                    or cluster_results[ci].coverage >= _HOST_MIN_COVERAGE)]
 
+    # Why an anchored cluster missed the gate. Without this the failing arm has
+    # to be inferred from coverage printed elsewhere, which is a different
+    # quantity and straddles the threshold.
     for ci in range(len(cluster_results)):
         if info[ci] is None or not info[ci].anchor_exons or ci in hosts:
             continue

@@ -19,7 +19,9 @@ import sys
 from wrap_rocks import RocksDB
 
 from . import rocky
-from .utils.core import logv, start_log, configure_logging, close_log_file
+from .utils.core import (
+    logv, start_log, configure_logging, close_log_file, reset_elapsed,
+)
 from .utils.common import (
     get_orthoset,
     is_genome_by_flag,
@@ -209,6 +211,11 @@ def iterate_args_per_input(args):
         # open was pure overhead, repeated once per stage dispatch.
         if not is_genome and _is_genome_in_nt_db(path):
             _write_genome_flag(path)
+
+        # Taxa boundary: stage mains report `elapsed` as their own runtime,
+        # so rebase it here or every taxa after the first reads as the sum of
+        # the ones before it.
+        reset_elapsed()
 
         yield argparse.Namespace(
             **{**base, "INPUT": path, "is_genome": is_genome}
