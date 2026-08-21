@@ -1575,11 +1575,41 @@ def subcmd_finalize(subparsers):
         help="Root taxa used to start the concatenated aligment",
     )
     par.add_argument(
+        "-app",
+        "--append",
+        action="store_true",
+        help="Append every surviving sequence from every gene into a single "
+        "fasta per type, with gap characters stripped. The inverse of "
+        "--concat: concat lays genes side by side into one row per taxon, "
+        "append stacks every record vertically as its own entry.",
+    )
+    par.add_argument(
         "-cov",
         "--coverage",
         type=int,
         default=0,
         help="Minimum coverage percent needed for a sequence to pass the post kick-column filter.",
+    )
+    par.add_argument(
+        "-rcov",
+        "--ref-coverage",
+        type=int,
+        default=0,
+        help="Minimum percent of the REFERENCE gene a cluster must recover, "
+        "taken from cluster_coverage in the combined cluster CSV. --coverage "
+        "measures against the surviving alignment columns; this measures "
+        "against the reference length. Needs the combined cluster CSV.",
+    )
+    par.add_argument(
+        "-nec",
+        "--no-exon-curve",
+        dest="exon_curve",
+        action="store_false",
+        default=True,
+        help="Disable the exon-count easing, which by default relaxes "
+        "--coverage and --ref-coverage for multi-exon clusters down to a 50%% "
+        "floor at 15 exons. Clusters of 5 exons or fewer always pay the full "
+        "bar either way.",
     )
     par.add_argument(
         "-sg",

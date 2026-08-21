@@ -74,6 +74,9 @@ class GeneConfig:
     coverage_exon_counts: dict
     coverage_min_exons: int
     truncated_clusters: set
+    ref_coverage: float
+    coverage_ref_values: dict
+    exon_curve: bool
 
 
 
@@ -493,16 +496,17 @@ def _load_cluster_metadata(search_bases):
             source = matches[0]
             break
     if source is None:
-        return {}, {}
+        return {}, {}, {}
 
     counts = defaultdict(dict)
     truncated = defaultdict(set)
+    ref_cov = defaultdict(dict)
     with open(source, newline="") as fp:
         reader = csv.reader(fp)
         try:
             header = next(reader)
         except StopIteration:
-            return {}, {}
+            return {}, {}, {}
         try:
             tag_col = header.index("pseudogenic")
         except ValueError:
@@ -515,6 +519,10 @@ def _load_cluster_metadata(search_bases):
                 cluster_index = row[2]
                 exon_count = len([n for n in row[6].split("; ") if n.strip()])
                 counts[gene][(taxa_id, cluster_index)] = exon_count
+                try:
+                    ref_cov[gene][(taxa_id, cluster_index)] = float(row[4])
+                except (ValueError, IndexError):
+                    pass
             if (
                 tag_col is not None
                 and len(row) > tag_col
@@ -532,7 +540,7 @@ def _load_cluster_metadata(search_bases):
                 and row[contained_col].strip()
             ):
                 truncated[row[1].split(".")[0]].add((clean_taxa(row[0]), row[2]))
-    return counts, truncated
+    return counts, truncated, ref_cov
 
 
 def coverage_kick_masked(
@@ -542,6 +550,9 @@ def coverage_kick_masked(
     exon_counts: dict = None,
     min_exons: int = 5,
     exons_for_floor: int = _CLUSTER_EXONS_FOR_FLOOR,
+    ref_required: float = 0.0,
+    ref_values: dict = None,
+    exon_curve: bool = False,
 ) -> tuple[list[tuple[str, str]], list[str], list[int]]:
     """
     Coverage computed only over columns whose occupancy >= min_col_occupancy.
@@ -593,25 +604,40 @@ def coverage_kick_masked(
                 data += 1
         cov = data / len(keep_cols)
 
-        # Exon-aware bar: complex clusters (many exons) get an eased coverage
-        # requirement down to the floor; simple ones pay the full --coverage.
-        req = required_coverage
-        if exon_counts:
-            parts = header.split("|")
-            if len(parts) > 3:
-                base, iso = _parse_clus_node(parts[3])
-                if base is not None:
-                    cluster_index = base if iso is None else f"{base}_{iso}"
-                    exon_count = exon_counts.get((parts[2], cluster_index))
-                    if exon_count is None and iso is not None:
-                        # Isoform with no row of its own inherits its base cluster.
-                        exon_count = exon_counts.get((parts[2], base))
-                    if exon_count is not None:
-                        req = _cluster_required_coverage(
-                            exon_count, required_coverage, min_exons, exons_for_floor
-                        )
+        # Resolve the cluster this sequence belongs to once; both bars key on it.
+        # An isoform with no row of its own inherits its base cluster.
+        exon_count = ref_value = None
+        parts = header.split("|")
+        if len(parts) > 3:
+            base, iso = _parse_clus_node(parts[3])
+            if base is not None:
+                cluster_index = base if iso is None else f"{base}_{iso}"
+                keys = [(parts[2], cluster_index)]
+                if iso is not None:
+                    keys.append((parts[2], base))
+                for key in keys:
+                    if exon_count is None and exon_counts:
+                        exon_count = exon_counts.get(key)
+                    if ref_value is None and ref_values:
+                        ref_value = ref_values.get(key)
 
-        if cov < req:
+        # --exon-curve eases both bars for complex clusters; off by default, and
+        # a cluster at or below min_exons always pays the full bar either way.
+        req, ref_req = required_coverage, ref_required
+        if exon_curve and exon_count is not None:
+            if req:
+                req = _cluster_required_coverage(
+                    exon_count, req, min_exons, exons_for_floor)
+            if ref_req:
+                ref_req = _cluster_required_coverage(
+                    exon_count, ref_req, min_exons, exons_for_floor)
+
+        # A sequence must clear every bar that is switched on.
+        kicked = bool(req) and cov < req
+        if not kicked and ref_req and ref_value is not None:
+            kicked = ref_value < ref_req
+
+        if kicked:
             kicks.append(header)
         else:
             passed.append((header, sequence))
@@ -880,6 +906,36 @@ def strip_gap_columns(aa_content, nt_content):
     return aa_out, nt_out
 
 
+def drop_empty_columns(aa_content, nt_content):
+    """Drop alignment columns nothing occupies, NT codons in lockstep.
+
+    Occupancy counts every record present, so references hold a column open
+    under --keep-references and are never trimmed; without that flag they are
+    already stripped and only candidates count. Correctness rather than tuning
+    -- a column nothing occupies carries no information -- so this is
+    unconditional, unlike --localcull.
+    """
+    if not aa_content:
+        return aa_content, nt_content
+
+    rows = [s for _h, s in aa_content]
+    length = max(len(s) for s in rows)
+    keep = [
+        j for j in range(length)
+        if any(j < len(s) and s[j] != "-" for s in rows)
+    ]
+    if len(keep) == length:
+        return aa_content, nt_content
+
+    aa_out = [
+        (h, "".join(s[j] for j in keep if j < len(s))) for h, s in aa_content
+    ]
+    nt_out = [
+        (h, "".join(s[j * 3: j * 3 + 3] for j in keep)) for h, s in nt_content
+    ]
+    return aa_out, nt_out
+
+
 def convert_gaps(aa_content, nt_content, internal_char):
     """Convert gaps.
 
@@ -1026,13 +1082,16 @@ def clean_gene(gene_config: GeneConfig):
         nt_content = align_kick_nt(nt_content, cols_to_kick, aa_kicks)
 
     coverage_kicks = []
-    if gene_config.coverage:
+    if gene_config.coverage or gene_config.ref_coverage:
         aa_content, coverage_kicks, _keep_cols = coverage_kick_masked(
             aa_content,
             gene_config.coverage,
             min_col_occupancy=0.10,
             exon_counts=gene_config.coverage_exon_counts,
             min_exons=gene_config.coverage_min_exons,
+            ref_required=gene_config.ref_coverage,
+            ref_values=gene_config.coverage_ref_values,
+            exon_curve=gene_config.exon_curve,
         )
         passed_headers = {h for h, _ in aa_content if not h.endswith(".")}
         nt_content = [
@@ -1046,6 +1105,10 @@ def clean_gene(gene_config: GeneConfig):
         aa_content, nt_content, ambig_log = kick_ambigs(
             aa_content, nt_content, gene_config.kick_ambiguities
         )
+
+    # Last sequence-removing step is above, so anything emptied by a kick is
+    # cleared here. Must precede convert_gaps, which rewrites gaps away from "-".
+    aa_content, nt_content = drop_empty_columns(aa_content, nt_content)
 
     if gene_config.internal_char is not None:
         aa_content, nt_content = convert_gaps(
@@ -1520,7 +1583,13 @@ def process_folder(args, input_path):
     # Per-gene exon counts (from combine's cluster CSV) drive the exon-aware
     # easing of the --coverage kick. Empty for non-genome runs -> flat coverage.
     logv("Loading cluster exon counts for coverage kick", level=1)
-    cluster_exon_counts, truncated_all = _load_cluster_metadata(search_bases)
+    cluster_exon_counts, truncated_all, cluster_ref_cov = _load_cluster_metadata(
+        search_bases)
+    if args.ref_coverage and not cluster_ref_cov:
+        logerr(
+            "WARNING: --ref-coverage needs a *_combined_cluster.csv; none was "
+            "found, so the reference-coverage filter will not run."
+        )
     # Dropped in clean_gene and skipped by the copy-id pass below.
     # On by default; --keep-truncated drops nothing.
     truncated_clusters = (
@@ -1539,6 +1608,9 @@ def process_folder(args, input_path):
         coverage = args.coverage
         if coverage:
             coverage /= 100
+        ref_coverage = args.ref_coverage
+        if ref_coverage:
+            ref_coverage /= 100
         this_config = GeneConfig(
             gene=gene,
             localcull=to_percent(args.localcull),
@@ -1565,6 +1637,9 @@ def process_folder(args, input_path):
             is_gfm=(args.gene_finding_mode == "multi"),
             coverage_exon_counts=cluster_exon_counts.get(gene.split(".")[0]),
             coverage_min_exons=getattr(args, "mincurve", 5),
+            ref_coverage=ref_coverage,
+            coverage_ref_values=cluster_ref_cov.get(gene.split(".")[0]),
+            exon_curve=args.exon_curve,
             truncated_clusters=truncated_clusters.get(gene.split(".")[0]),
         )
 
@@ -1668,6 +1743,17 @@ def process_folder(args, input_path):
     column_completeness = to_percent(args.completeness)
     taxacull = to_percent(args.taxacull)
 
+    # -app: every surviving sequence, gap-stripped, in one file per type.
+    # Inverse of --concat, which lays genes side by side per taxon. Streamed in
+    # the gene loop so peak memory holds no second copy of the dataset.
+    append_handles = {}
+    if args.append:
+        for _type in ("aa", "nt"):
+            append_handles[_type] = open(
+                processed_folder.joinpath(f"{no_suffix}_appended.{_type}.fa"),
+                "w", encoding="UTF-8",
+            )
+
     for result in to_write:
         gene = result.gene
         aa_content = result.aa_content
@@ -1710,6 +1796,14 @@ def process_folder(args, input_path):
         write_fasta(aa_path, aa_write, args.compress)
         if nt_content:
             write_fasta(nt_path, nt_write, args.compress)
+
+        if append_handles:
+            # Idempotent, so a no-op when --strip-gaps already ran above.
+            aa_bare, nt_bare = strip_gap_columns(aa_write, nt_write)
+            for _header, _seq in aa_bare:
+                append_handles["aa"].write(f">{_header}\n{_seq}\n")
+            for _header, _seq in nt_bare:
+                append_handles["nt"].write(f">{_header}\n{_seq}\n")
 
         for header, seq in aa_content:
             _parts = header.split("|")
@@ -1860,6 +1954,9 @@ def process_folder(args, input_path):
 
                 taxon = header.split("|")[1]
                 sequences["nt"][gene][taxon] = sequence
+
+    for _handle in append_handles.values():
+        _handle.close()
 
     if args.concat:
         for type_ in ["aa", "nt"]:
