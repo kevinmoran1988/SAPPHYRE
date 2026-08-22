@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 from msgspec import Struct
 from pandas import DataFrame, read_csv
 from pyfamsa import Aligner, Sequence
-from sapphyre_tools import bio_revcomp
+from sapphyre_tools import bio_revcomp, NtBatchScanner
 from numpy import (
     array,
     concatenate,
@@ -705,31 +705,12 @@ def get_head_to_seq(nt_db, recipe, nodes_present):
     if ntbatch_absent(nt_db):
         return reconstruct_seqs(nt_db, nodes_present)
 
+    # Every record has to be walked to find the ~1% with hits, so the scan runs
+    # in Rust; it writes straight into head_to_seq.
     head_to_seq = {}
+    scanner = NtBatchScanner(list(nodes_present))
     for i in recipe:
-        lines = nt_db.get_bytes(f"ntbatch:{i}")
-
-        # Using memory-efficient chunk reading and processing
-        start = 0
-        while start < len(lines):
-            # Find the end of the current header line
-            end = lines.find(b"\n", start)
-            if end == -1:
-                break
-
-            header = int(lines[start + 1 : end])  # Skipping the '>'
-
-            start = end + 1  # Move to the sequence line
-
-            # Find the end of the current sequence line
-            end = lines.find(b"\n", start)
-            if end == -1:
-                break
-
-            if header in nodes_present:
-                head_to_seq[header] = lines[start:end]
-
-            start = end + 1  # Move to the next header
+        scanner.scan_into(nt_db.get_bytes(f"ntbatch:{i}"), head_to_seq)
 
     return head_to_seq
 

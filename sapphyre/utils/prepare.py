@@ -2,11 +2,9 @@ import re
 from collections import Counter
 from collections.abc import Generator
 from dataclasses import dataclass
-from itertools import islice
 from multiprocessing.pool import Pool
 from pathlib import Path
 from shutil import rmtree
-from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import time
 from isal import igzip as isal_gzip
 
@@ -77,16 +75,6 @@ def check_nt_residues(name, seq):
         f"First at offset {pos} of {len(seq)}: ...{preview}... Check the input "
         f"file for non-sequence data (e.g. a stray '|') on this record."
     )
-
-
-def chunk_iterator(iterable, chunk_size):
-    """Yield fixed-size chunks from an iterable."""
-    iterator = iter(iterable)
-    while True:
-        chunk = list(islice(iterator, chunk_size))
-        if not chunk:
-            break
-        yield chunk
 
 
 class Counter1:
@@ -278,63 +266,37 @@ def process_as_reads(
     components,
     recipe_index: Counter1,
     prepared_file,
-    duplicates: Counter,
     minimum_sequence_length: int,
     recipe: list[str],
     nt_db: wrap_rocks.RocksDB,
     verbose: int,
-) -> tuple[int, int]:
-    """Deduplicate reads and insert into the database in batches."""
-    CHUNK_SIZE = 1_000_000
+) -> tuple[int, int, bytes]:
+    """Deduplicate reads and insert into the database in batches.
 
-    with (
-        TemporaryDirectory(dir=get_temp_dir()) as temp_dir,
-        NamedTemporaryFile(dir=temp_dir) as temp_file,
-    ):
-        logv("Running fast dedupe on sequences...")
-        sapphyre_tools.fast_dedupe(list(map(str, components)), temp_file.name, True, 1)
-        source = temp_file.name
+    The dedupe, the length filter, the N-splitting, the residue check and the
+    batch assembly all happen in sapphyre_tools: doing them here meant writing a
+    multi-GB temp fasta, re-parsing it in Python and marshalling every record
+    back across the boundary, for ~112M records.
 
-        current_batch: list[str] = []
-        current_count = Counter1()
-        final = 0
-        dupes = 0
+    Returns ``(sequences_written, duplicate_total, packed_dupe_counts)``.
+    """
+    logv("Running fast dedupe on sequences...")
+    prepared = sapphyre_tools.dedupe_reads(
+        list(map(str, components)), minimum_sequence_length, BATCH_SIZE
+    )
+    log_step("Dedupe done.", "Inserting batches.", lap=True)
 
-        for chunk in chunk_iterator(parse_fasta(source), CHUNK_SIZE):
-            processed_chunk = sapphyre_tools.preprocess_n_chunks(
-                chunk, minimum_sequence_length
-            )
-
-            for header, seq in processed_chunk:
-                this_header, occurrences = header.split("|", 1)
-                check_nt_residues(this_header, seq)
-                this_dupes = int(occurrences) - 1
-                duplicates[this_header] = this_dupes
-                dupes += this_dupes
-                current_batch.append(SEQUENCE_TEMPLATE.format(this_header, seq))
-                if prepared_file:
-                    prepared_file.write(SEQUENCE_TEMPLATE.format(this_header, seq))
-                current_count.increment()
-
-                if current_count.x > BATCH_SIZE:
-                    final += current_count.x - 1  # 1-based counter
-                    current_count.reset()
-                    recipe_index.increment()
-                    recipe.append(str(recipe_index.x))
-
-                    nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-                    current_batch = []
-
-    if current_batch:
-        final += len(current_batch)
+    for index in range(prepared.batch_count()):
+        batch = prepared.batch(index)
         recipe_index.increment()
         recipe.append(str(recipe_index.x))
+        nt_db.put_bytes(f"ntbatch:{recipe_index.x}", batch)
+        if prepared_file:
+            prepared_file.write(batch.decode())
 
-        nt_db.put(f"ntbatch:{recipe_index.x}", "".join(current_batch))
-    recipe_data = ",".join(recipe)
-    nt_db.put("getall:batches", recipe_data)
+    nt_db.put("getall:batches", ",".join(recipe))
 
-    return final, dupes
+    return prepared.record_count(), prepared.total_dupes(), prepared.packed_dupes()
 
 
 def looks_like_fastq(path: Path) -> bool:
@@ -459,7 +421,8 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     if job.keep_prepared:
         prepared_file = prepared_file_destination.open("w")
 
-    duplicates = Counter()
+    # Reads get their counts packed by the crate; genomes have none.
+    packed_dupe_counts = None
 
     log_step("Got rocksdb database.", "Detecting input type", lap=True)
 
@@ -530,11 +493,10 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
         input_tags = processor.input_tags
 
     else:
-        final, dupes = process_as_reads(
+        final, dupes, packed_dupe_counts = process_as_reads(
             job.components,
             recipe_index,
             prepared_file,
-            duplicates,
             job.minimum_sequence_length,
             recipe,
             nt_db,
@@ -571,7 +533,10 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     # .get(node, 0), so a stored zero says nothing an absent key does not.
     dupes_db = wrap_rocks.RocksDB(str(dupes_db_path))
     dupes_db.disable_wal()
-    dupes_db.put_bytes("getall:dupes", pack_dupes(duplicates))
+    dupes_db.put_bytes(
+        "getall:dupes",
+        packed_dupe_counts if packed_dupe_counts is not None else pack_dupes({}),
+    )
     dupes_db.close()
     logv(f"Done! {job.formatted_taxa_out} took {time() - job_start:.2f}s overall.")
 
