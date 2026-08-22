@@ -13,7 +13,8 @@ from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from msgspec import json
-from pandas import DataFrame
+from numpy import array
+from pandas import Categorical, DataFrame
 from wrap_rocks import RocksDB
 
 from ..utils.common import (
@@ -33,16 +34,14 @@ from ..utils.diamond_utils import (
     Hit,
     MAP_MODES,
     MINIMUM_CHUNKSIZE,
-    MINIMUM_HEADERS,
     MultiArgs,
-    OVERSHOOT_AMOUNT,
     ProcessingArgs,
     ReporterHit,
     THREAD_CAP,
     _do_top_reference,
     _extract_hit_sequence,
-    _find_header_end_index,
     f64_le_threshold,
+    header_run_bounds,
     _run_diamond,
     _run_internal_filters,
     _try_load_existing_results,
@@ -78,26 +77,46 @@ def process_lines(pargs: ProcessingArgs) -> tuple[str, int, dict[str, list[Hit]]
 
     df = pargs.grouped_data
 
-    for _, header_df in df.groupby("header"):
+    # Header rows are contiguous, so bounds come from one pass, not a groupby.
+    # Column slices + .tolist() give the same objects .values did, far cheaper.
+    starts, ends = header_run_bounds(df)
+    col = [df[name].to_numpy() for name in df.columns]
+    # 10 cols + merged ref_taxa; legacy TSVs lack scovhsp and put ref_taxa at 9.
+    has_scovhsp = len(col) >= 11
+
+    for group_start, group_end in zip(starts, ends):
+        stop = group_end + 1
+        node_c = col[0][group_start:stop].tolist()
+        target_c = col[1][group_start:stop].tolist()
+        frame_c = col[2][group_start:stop].tolist()
+        evalue_c = col[3][group_start:stop].tolist()
+        score_c = col[4][group_start:stop].tolist()
+        qstart_c = col[5][group_start:stop].tolist()
+        qend_c = col[6][group_start:stop].tolist()
+        sstart_c = col[7][group_start:stop].tolist()
+        send_c = col[8][group_start:stop].tolist()
+        if has_scovhsp:
+            match_c = col[9][group_start:stop].tolist()
+            ref_taxa_c = col[10][group_start:stop].tolist()
+        else:
+            match_c = [None] * len(node_c)
+            ref_taxa_c = col[9][group_start:stop].tolist()
+
         target_to_hits: dict[str, list[int]] = defaultdict(list)
         pool_scores: dict[str, float] = {}
         hits: list[Hit] = []
 
         has_gene_key = False
-        for i, row in enumerate(header_df.values):
-            key = row[1]
-            sstart = row[7]
-            send = row[8]
-            frame = row[2]
-            qstart = row[5]
-            qend = row[6]
+        for i in range(len(node_c)):
+            key = target_c[i]
+            sstart = sstart_c[i]
+            send = send_c[i]
+            frame = frame_c[i]
+            qstart = qstart_c[i]
+            qend = qend_c[i]
 
-            if len(row) < 11:
-                ref_taxa = row[9]
-                match = None
-            else:
-                ref_taxa = row[10]
-                match = row[9]
+            ref_taxa = ref_taxa_c[i]
+            match = match_c[i]
 
             if i == 0:
                 has_gene_key = "|" in key
@@ -112,18 +131,19 @@ def process_lines(pargs: ProcessingArgs) -> tuple[str, int, dict[str, list[Hit]]
             if ref_taxa not in pargs.gene_taxons[gene]:
                 continue
 
+            node = node_c[i]
             this_hit = Hit(
-                row[0],       # header/node
+                node,
                 target,
-                row[2],       # frame
-                row[3],       # evalue
-                row[4],       # score
+                frame,
+                evalue_c[i],
+                score_c[i],
                 qstart,
                 qend,
                 sstart,
                 send,
                 gene,
-                f"{row[0]}{target}{qstart}",
+                f"{node}{target}{qstart}",
                 ref,
                 match,
             )
@@ -183,15 +203,14 @@ def _build_chunk_indices(
     headers,
     per_thread: int,
     chunks: int,
-    overshoot: float = 1.0,
 ) -> list[tuple[int, int]]:
     """Compute (start, end) iloc ranges that split *df* by header boundaries.
 
-    Each chunk spans roughly *per_thread* unique headers. The *overshoot*
-    multiplier inflates the estimated row-range so the binary probe has
-    room to find the true boundary.
+    Each chunk spans roughly *per_thread* unique headers and must end on a
+    header boundary: ``process_lines`` pools scores per header, so a split
+    header would have two workers decide on partial data.
     """
-    estimated_end = ceil((len(df) / chunks) * overshoot)
+    _, ends = header_run_bounds(df)
     indices: list[tuple[int, int]] = []
     end_index = -1
 
@@ -199,11 +218,8 @@ def _build_chunk_indices(
         start_index = 0 if x == 1 else end_index + 1
 
         if x != chunks:
-            last_header = headers[i + per_thread - 1]
-            end_index = _find_header_end_index(
-                df, start_index, last_header,
-                start_index + estimated_end - 1,
-            )
+            # Clamp so a chunks/per_thread desync can never index past the end.
+            end_index = int(ends[min(i + per_thread - 1, len(ends) - 1)])
         else:
             end_index = len(df) - 1
 
@@ -389,13 +405,17 @@ def main(args: Namespace) -> bool:
     global_log: list[str] = []
     dupe_divy_headers: dict[str, set] = defaultdict(set)
 
-    # Map targets to their reference taxa
-    target_taxon_df = DataFrame.from_dict(
-        {k: v[1] for k, v in target_to_taxon.items()},
-        orient="index",
-        columns=["ref_taxa"],
+    # Attach ref_taxa: one lookup per distinct target, no whole-frame copy.
+    # Trailing None maps code -1 (absent target) to None, as the merge gave NaN.
+    ref_taxa_lookup = array(
+        [
+            target_to_taxon[t][1] if t in target_to_taxon else None
+            for t in df["target"].cat.categories
+        ]
+        + [None],
+        dtype=object,
     )
-    df = df.merge(target_taxon_df, left_on="target", right_index=True, how="left")
+    df["ref_taxa"] = Categorical(ref_taxa_lookup[df["target"].cat.codes.to_numpy()])
 
     logv(f"Total hits: {len(df)}")
     most_common = count_taxa(df)
@@ -405,8 +425,12 @@ def main(args: Namespace) -> bool:
         for k, v in most_common:
             fp.write(f"{k},{v}\n")
 
-    present_genes = {target_to_taxon[t][0] for t in df["target"].unique()}
-    valid_variants = get_valid_variants(df, gfm, target_to_taxon, present_genes)
+    # One pass; get_valid_variants would otherwise rescan for the same set.
+    target_has_hit = set(df["target"].unique())
+    present_genes = {target_to_taxon[t][0] for t in target_has_hit}
+    valid_variants = get_valid_variants(
+        df, gfm, target_to_taxon, present_genes, target_has_hit,
+    )
 
     log_step("Got Targets.", "Writing top reference alignment.", lap=True, elapsed=True)
 
@@ -606,8 +630,7 @@ def _process_all_chunks(
     else:
         chunks = post_threads
 
-    overshoot = 1.0 if len(headers) < MINIMUM_HEADERS else OVERSHOOT_AMOUNT
-    indices = _build_chunk_indices(df, headers, per_thread, chunks, overshoot)
+    indices = _build_chunk_indices(df, headers, per_thread, chunks)
 
     proc_args = (
         ProcessingArgs(
@@ -618,7 +641,9 @@ def _process_all_chunks(
     )
 
     if pool is not None:
-        encoded_data = pool.map(process_lines, proc_args)
+        # imap streams chunks as workers free up instead of pickling all of
+        # them up front. Result order is preserved.
+        encoded_data = list(pool.imap(process_lines, proc_args, chunksize=1))
     else:
         encoded_data = [process_lines(a) for a in proc_args]
 

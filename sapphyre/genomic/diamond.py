@@ -9,7 +9,8 @@ import subprocess
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from msgspec import json
-from pandas import DataFrame
+from numpy import array
+from pandas import Categorical, DataFrame
 
 from ..utils.common import (
     HITS_COMPRESSION_DEFAULT,
@@ -31,16 +32,13 @@ from ..utils.diamond_utils import (
     Hit,
     MAP_MODES,
     MINIMUM_CHUNKSIZE,
-    MINIMUM_HEADERS,
     MultiArgs,
     NodeWindow,
-    OVERSHOOT_AMOUNT,
     ProcessingArgs,
     ReporterHit,
     THREAD_CAP,
     _do_top_reference,
     _extract_hit_sequence,
-    _find_header_end_index,
     _run_diamond,
     _run_internal_filters,
     _try_load_existing_results,
@@ -48,6 +46,7 @@ from ..utils.diamond_utils import (
     f64_le_threshold,
     get_hit_seqs_and_headers,
     get_valid_variants,
+    header_run_bounds,
     iter_reconstructed_windows,
     multi_filter,
     ntbatch_absent,
@@ -79,34 +78,47 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
     target_to_taxon = pargs.target_to_taxon
     gene_taxons = pargs.gene_taxons
 
-    # Grab groups of data based on base header. sort=False since the
-    # chunking logic already hands us rows contiguously grouped by header,
-    # so pandas re-sorting them is pure overhead.
-    for _, header_df in df.groupby("header", sort=False):
+    # Header rows are contiguous, so bounds come from one pass, not a groupby.
+    # Column slices + .tolist() give the same objects .values did, far cheaper.
+    starts, ends = header_run_bounds(df)
+    col = [df[name].to_numpy() for name in df.columns]
+    # 10 cols + merged ref_taxa; legacy TSVs lack scovhsp and put ref_taxa at 9.
+    has_scovhsp = len(col) >= 11
+
+    for group_start, group_end in zip(starts, ends):
+        stop = group_end + 1
+        node_c = col[0][group_start:stop].tolist()
+        target_c = col[1][group_start:stop].tolist()
+        frame_c = col[2][group_start:stop].tolist()
+        evalue_c = col[3][group_start:stop].tolist()
+        score_c = col[4][group_start:stop].tolist()
+        qstart_c = col[5][group_start:stop].tolist()
+        qend_c = col[6][group_start:stop].tolist()
+        sstart_c = col[7][group_start:stop].tolist()
+        send_c = col[8][group_start:stop].tolist()
+        if has_scovhsp:
+            match_c = col[9][group_start:stop].tolist()
+            ref_taxa_c = col[10][group_start:stop].tolist()
+        else:
+            match_c = [None] * len(node_c)
+            ref_taxa_c = col[9][group_start:stop].tolist()
+
         frame_to_hits = defaultdict(list)
         target_to_hits = defaultdict(list)
         pool_scores = defaultdict(float)
 
         hits = []
         has_gene_key = False
-        for i, row in enumerate(header_df.values):
+        for i in range(len(node_c)):
             # These values are referenced multiple times
-            key = row[1]
-            sstart = row[7]
-            send = row[8]
-            frame = row[2]
-            qstart = row[5]
-            qend = row[6]
-            # Current Diamond outfmt produces 10 columns (incl. scovhsp at
-            # index 9), plus ref_taxa merged as column 10 → 11 total.
-            # Legacy cached TSVs may lack scovhsp, giving only 10 columns
-            # with ref_taxa at index 9 instead.
-            if len(row) < 11:
-                ref_taxa = row[9]
-                match = None
-            else:
-                ref_taxa = row[10]
-                match = row[9]
+            key = target_c[i]
+            sstart = sstart_c[i]
+            send = send_c[i]
+            frame = frame_c[i]
+            qstart = qstart_c[i]
+            qend = qend_c[i]
+            ref_taxa = ref_taxa_c[i]
+            match = match_c[i]
             if i == 0:
                 has_gene_key = "|" in key
 
@@ -124,7 +136,7 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
                 gene, ref, _ = target_to_taxon[key]
             except KeyError:
                 print(
-                    f"Diamond hit references unknown target {key!r} (header {row[0]!r}). "
+                    f"Diamond hit references unknown target {key!r} (header {node_c[i]!r}). "
                     f"This usually means the cached Diamond output at 'diamond/<sensitivity>.tsv[.gz]' "
                     f"is stale relative to the current orthoset. Delete the cached file and rerun, "
                     f"or regenerate the orthoset with Makeref --diamond."
@@ -136,18 +148,19 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
             if ref_taxa not in gene_taxons[gene]:
                 continue
 
+            node = node_c[i]
             this_hit = Hit(
-                row[0],
+                node,
                 target,
-                row[2],
-                row[3],
-                row[4],
+                frame,
+                evalue_c[i],
+                score_c[i],
                 qstart,
                 qend,
                 sstart,
                 send,
                 gene,
-                f"{row[0]}{target}{qstart}",
+                f"{node}{target}{qstart}",
                 ref,
                 match,
             )
@@ -229,7 +242,7 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
     return this_log, multi_kicks, output
 
 
-def count_taxa(df, gfm, genome_score_filter, evalue_thresh, verbose=0):
+def count_taxa(df, gfm, genome_score_filter, evalue_thresh):
     """Count unique (header, ref_taxa) pairs after applying score/evalue filters.
 
     Filters the DataFrame according to the gene-finding-mode:
@@ -243,10 +256,6 @@ def count_taxa(df, gfm, genome_score_filter, evalue_thresh, verbose=0):
     """
     # Initialize structures
     combined_count = Counter()
-
-    # Average length abs(qend - qstart)
-    average_length = (df["qend"] - df["qstart"]).abs().mean()
-    logv(f"Average length: {average_length}")
 
     # Apply score filters
     if gfm != "normal":
@@ -328,10 +337,10 @@ def _process_all_chunks(
     else:
         chunks = post_threads
 
-    # Large header sets get a safety multiplier on the estimated chunk end
-    # to absorb uneven distributions; small sets stay tight.
-    overshoot = 1.0 if len(headers) < MINIMUM_HEADERS else OVERSHOOT_AMOUNT
-    estimated_end = ceil((len(df) / chunks) * overshoot)
+    # Header runs are contiguous, so the n-th unique header ends at ends[n].
+    # Chunks must end on a header boundary: process_lines pools scores per
+    # header, so a split header would have two workers decide on partial data.
+    _, ends = header_run_bounds(df)
 
     indices = []
     end_index = 0  # Defensive init so the x>1 branch can never see an unbound name
@@ -341,13 +350,7 @@ def _process_all_chunks(
         if x != chunks:
             # Clamp to avoid IndexError if chunks/per_thread ever
             # desync from the actual loop count in a future refactor.
-            last_header = headers[min(i + per_thread - 1, len(headers) - 1)]
-            end_index = _find_header_end_index(
-                df,
-                start_index,
-                last_header,
-                start_index + estimated_end - 1,
-            )
+            end_index = int(ends[min(i + per_thread - 1, len(ends) - 1)])
         else:
             end_index = len(df) - 1
 
@@ -365,7 +368,9 @@ def _process_all_chunks(
     )
 
     if post_threads > 1:
-        encoded_data = pool.map(process_lines, arguments)
+        # imap streams chunks as workers free up instead of pickling all of
+        # them up front. Result order is preserved.
+        encoded_data = list(pool.imap(process_lines, arguments, chunksize=1))
     else:
         encoded_data = [process_lines(arg) for arg in arguments]
 
@@ -716,16 +721,17 @@ def main(args: Namespace) -> bool:
     global_log = []
     genome_score_filter = 200  # Default value for genome score filter
 
-    # Assuming df is your DataFrame
-    # 1. Create a Series for vectorized mapping from target_to_taxon dictionary
-    target_taxon_df = DataFrame.from_dict(
-        {k: v[1] for k, v in target_to_taxon.items()},
-        orient="index",
-        columns=["ref_taxa"],
+    # Attach ref_taxa: one lookup per distinct target, no whole-frame copy.
+    # Trailing None maps code -1 (absent target) to None, as the merge gave NaN.
+    ref_taxa_lookup = array(
+        [
+            target_to_taxon[t][1] if t in target_to_taxon else None
+            for t in df["target"].cat.categories
+        ]
+        + [None],
+        dtype=object,
     )
-
-    # 2. Map 'target' column to 'ref_taxa'
-    df = df.merge(target_taxon_df, left_on="target", right_index=True, how="left")
+    df["ref_taxa"] = Categorical(ref_taxa_lookup[df["target"].cat.codes.to_numpy()])
 
     # Total Hits
     logv(f"Total hits: {len(df)}")
@@ -733,9 +739,7 @@ def main(args: Namespace) -> bool:
     logv(f"Average score: {df['score'].mean()}")
     # Average evalue
     logv(f"Average evalue: {df['evalue'].mean()}")
-    most_common = count_taxa(
-        df, gfm, genome_score_filter, hit_threshold_f, args.verbose
-    )
+    most_common = count_taxa(df, gfm, genome_score_filter, hit_threshold_f)
 
     with open(path.join(orthoset_root, "diamond_top_ref.csv"), "w") as fp:
         fp.write("Global count\n")
@@ -743,8 +747,12 @@ def main(args: Namespace) -> bool:
             fp.write(f"{k},{v}\n")
 
     # DOING VARIANT FILTER
-    present_genes = {target_to_taxon[target][0] for target in df["target"].unique()}
-    valid_variants = get_valid_variants(df, gfm, target_to_taxon, present_genes)
+    # One pass; get_valid_variants would otherwise rescan for the same set.
+    target_has_hit = set(df["target"].unique())
+    present_genes = {target_to_taxon[target][0] for target in target_has_hit}
+    valid_variants = get_valid_variants(
+        df, gfm, target_to_taxon, present_genes, target_has_hit,
+    )
 
     log_step("Got Targets.", "Writing top reference alignment.", lap=True, elapsed=True)
 

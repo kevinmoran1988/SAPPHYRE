@@ -12,7 +12,18 @@ from msgspec import Struct
 from pandas import DataFrame, read_csv
 from pyfamsa import Aligner, Sequence
 from sapphyre_tools import bio_revcomp
-from numpy import float32, float64, int32, int8, uint32, where
+from numpy import (
+    array,
+    concatenate,
+    empty,
+    flatnonzero,
+    float32,
+    float64,
+    int32,
+    int8,
+    int64,
+    uint32,
+)
 from isal import igzip as isal_gzip
 
 from .common import (
@@ -34,10 +45,6 @@ from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 
 # Due to the thread bottleneck of chunking a ceiling is set on the threads post reporter
 THREAD_CAP = 32
-# Amount of overshoot in estimating end
-OVERSHOOT_AMOUNT = 1.5
-# Minimum headers to try to estimate thread distribution
-MINIMUM_HEADERS = 32000
 # Minimum amount of hits to delegate to a process
 MINIMUM_CHUNKSIZE = 5000
 MAP_MODES = frozenset({"map", "mapmulti"})
@@ -118,7 +125,9 @@ class ConvertReturn(Struct, frozen=True):
     hits: list[ReporterHit]
 
 
-def get_valid_variants(df, gfm, target_to_taxon, present_genes):
+def get_valid_variants(
+    df, gfm, target_to_taxon, present_genes, target_has_hit=None,
+):
     """Return valid variants.
 
     Args:
@@ -127,11 +136,14 @@ def get_valid_variants(df, gfm, target_to_taxon, present_genes):
         gfm (Any): Value for gfm.
         target_to_taxon (Any): Value for target to taxon.
         present_genes (Any): Value for present genes.
+        target_has_hit (set | None): Distinct targets in *df*; computed here
+            when None.
     Returns:
     -------
         Any: Computed result for get valid variants.
     """
-    target_has_hit = set(df["target"].unique())
+    if target_has_hit is None:
+        target_has_hit = set(df["target"].unique())
     gene_targets = defaultdict(list)
     valid_variants = defaultdict(list)
 
@@ -829,7 +841,7 @@ def parse_csv(out_path: str) -> DataFrame:
             "send": uint32,
         }
 
-    return read_csv(
+    df = read_csv(
         out_path,
         engine="pyarrow",
         delimiter="\t",
@@ -838,23 +850,27 @@ def parse_csv(out_path: str) -> DataFrame:
         dtype=dtype,
     )
 
+    # Dictionary-encode target: few distinct values, tens of millions of rows.
+    # .values, .unique() and merge() still yield the same str objects.
+    df["target"] = df["target"].astype("category")
 
-def _find_header_end_index(
-    df: DataFrame,
-    start_index: int,
-    last_header: str,
-    fallback_end: int,
-) -> int:
-    """Return the last row index for ``last_header`` at/after ``start_index``.
+    return df
 
-    Uses positional (``.iloc``) slicing because the hits frame has a
-    non-contiguous index after merge/boolean filtering.
+
+def header_run_bounds(df):
+    """Return ``(starts, ends)`` positional bounds of each header run.
+
+    Diamond emits a query's HSPs together, so header rows are contiguous.
+    ``ends`` is inclusive: run ``i`` is ``df.iloc[starts[i]:ends[i] + 1]``.
     """
-    matches = where(df.iloc[start_index:]["header"].values == last_header)[0]
-    if len(matches) > 0:
-        return int(matches[-1]) + start_index
+    hdr = df["header"].to_numpy()
+    if len(hdr) == 0:
+        return empty(0, dtype=int64), empty(0, dtype=int64)
 
-    return min(fallback_end, len(df) - 1)
+    changes = flatnonzero(hdr[1:] != hdr[:-1]) + 1
+    starts = concatenate((array([0], dtype=int64), changes))
+    ends = concatenate((changes - 1, array([len(hdr) - 1], dtype=int64)))
+    return starts, ends
 
 
 def _run_diamond(
