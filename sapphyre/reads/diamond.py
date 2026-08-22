@@ -12,7 +12,8 @@ from os import makedirs, path, stat
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
-from msgspec import json
+from msgspec import DecodeError, ValidationError, json
+from struct import error as struct_error
 from numpy import array
 from pandas import Categorical, DataFrame
 from wrap_rocks import RocksDB
@@ -20,6 +21,7 @@ from wrap_rocks import RocksDB
 from ..utils.common import (
     HITS_COMPRESSION_DEFAULT,
     decode_db,
+    dupes_db_path,
     get_orthoset,
     hits_db_path,
     log_worker_errors,
@@ -29,6 +31,7 @@ from ..utils.common import (
     sequences_db_path,
 )
 from ..utils.core import get_temp_dir, log_step, logv, logerr, reset_lap
+from ..utils.packed_dupes import decode_dupes
 from ..utils.diamond_utils import (
     DIAMOND_EXTENSIONS,
     Hit,
@@ -357,14 +360,28 @@ def main(args: Namespace) -> bool:
             "Did Prepare successfully finish?"
         )
     recipe = recipe.split(",")
-    dupes_raw = require_db_bytes(nt_db, "getall:dupes", "Prepare")
+    # Dupes have their own DB; datasets prepared before that split still
+    # carry the blob inside the sequences DB.
+    dupes_path = dupes_db_path(input_path)
+    if path.exists(dupes_path):
+        dupes_db = RocksDB(dupes_path, read_only=True)
+        dupes_raw = require_db_bytes(dupes_db, "getall:dupes", "Prepare")
+        dupes_db.close()
+    else:
+        dupes_raw = require_db_bytes(nt_db, "getall:dupes", "Prepare")
     if dupes_raw is None:
         nt_db.close()
         return False
-    dupe_counts = decode_db(dupes_raw, dict[int, int], "getall:dupes", "Prepare")
-    if dupe_counts is None:
+    try:
+        dupe_counts = decode_dupes(dupes_raw)
+    except (DecodeError, ValidationError, ValueError, struct_error):
+        logerr(
+            "Database key 'getall:dupes' is corrupt or unreadable. "
+            "Try regenerating it by re-running Prepare."
+        )
         nt_db.close()
         return False
+    del dupes_raw
 
     # ---- Locate or run Diamond ----
     out_path = path.join(diamond_path, sensitivity)
@@ -506,12 +523,11 @@ def main(args: Namespace) -> bool:
         logv(f"Wrote {passes} results after {multi_kicks + internal_kicks} kicks.")
 
         # ---- Gene dupes ----
-        gene_dupe_count: dict[str, dict] = defaultdict(dict)
+        gene_dupe_count: dict[str, dict] = {}
         for gene, node_headers in dupe_divy_headers.items():
-            for base_header in node_headers:
-                header_int = int(base_header)
-                if header_int in dupe_counts:
-                    gene_dupe_count[gene][header_int] = dupe_counts[header_int]
+            counts = dupe_counts.subset(node_headers)
+            if counts:
+                gene_dupe_count[gene] = counts
 
         db.put("getall:presentgenes", ",".join(present_genes_sorted))
         db.put_bytes("getall:gene_counts", json_encoder.encode(gene_to_hit_count))

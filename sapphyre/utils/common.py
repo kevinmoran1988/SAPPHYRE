@@ -10,6 +10,7 @@ from sapphyre_tools import dumb_consensus_dupe, get_overlap
 
 SEQUENCES_FOLDER_NAME = "sequences"
 SEQUENCES_DB_SUBPATH = os.path.join(SEQUENCES_FOLDER_NAME, "nt")
+DUPES_DB_SUBPATH = os.path.join(SEQUENCES_FOLDER_NAME, "dupes")
 GENOMIC_FLAG_SUBPATH = os.path.join(SEQUENCES_FOLDER_NAME, "genomic.json")
 HITS_DB_SUBPATH = os.path.join("rocksdb", "hits")
 
@@ -200,6 +201,16 @@ def sequences_db_path(taxa_dir):
     Sequences DB is taxa-scoped and shared across orthosets.
     """
     return os.path.join(taxa_dir, SEQUENCES_DB_SUBPATH)
+
+
+def dupes_db_path(taxa_dir):
+    """Return the absolute path to the per-taxa duplicate-counts RocksDB.
+
+    Kept out of the sequences DB: it is one large blob written by prepare
+    and read only by diamond, so it has no business inflating the DB every
+    later stage opens.
+    """
+    return os.path.join(taxa_dir, DUPES_DB_SUBPATH)
 
 
 def orthoset_dir(taxa_dir, orthoset):

@@ -17,6 +17,7 @@ from needletail import NeedletailError
 from tqdm import tqdm
 
 from .core import get_temp_dir, log_step, logv, reset_lap
+from .packed_dupes import pack_dupes
 from .packed_coords import pack_original_coords, pack_n_coords
 from .common import (
     log_worker_errors,
@@ -405,6 +406,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     """Removes duplicate sequences, renames them and inserts them into the taxa database."""
     SEQUENCES_FOLDER_NAME = "sequences"
     NT_DB_NAME = "nt"
+    DUPES_DB_NAME = "dupes"
 
     job_start = time()
     reset_lap()
@@ -415,6 +417,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     sequences_folder = taxa_destination_directory / SEQUENCES_FOLDER_NAME
     genomic_flag = sequences_folder / "genomic.json"
     nt_db_path = sequences_folder / NT_DB_NAME
+    dupes_db_path = sequences_folder / DUPES_DB_NAME
 
     # Detect genome vs reads up front: it drives the overwrite decision below
     # (reads always rebuild; genomes only on the first iteration).
@@ -561,9 +564,15 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
         nt_db.put_bytes("getall:input_tags", json.encode(input_tags))
         nt_db.put_bytes("getall:n_coords", pack_n_coords(n_coords))
 
-    # Store the count of dupes in the database
-    nt_db.put_bytes("getall:dupes", json.encode(duplicates))
     nt_db.close()  # flushes then releases the handle
+
+    # Dupes live in their own DB: one large blob, written here and read only
+    # by diamond. Packed, with zero counts dropped -- consumers read this as
+    # .get(node, 0), so a stored zero says nothing an absent key does not.
+    dupes_db = wrap_rocks.RocksDB(str(dupes_db_path))
+    dupes_db.disable_wal()
+    dupes_db.put_bytes("getall:dupes", pack_dupes(duplicates))
+    dupes_db.close()
     logv(f"Done! {job.formatted_taxa_out} took {time() - job_start:.2f}s overall.")
 
 
