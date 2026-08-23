@@ -1,5 +1,4 @@
 import re
-from collections import Counter
 from collections.abc import Generator
 from dataclasses import dataclass
 from multiprocessing.pool import Pool
@@ -15,7 +14,6 @@ from needletail import NeedletailError
 from tqdm import tqdm
 
 from .core import get_temp_dir, log_step, logv, reset_lap
-from .packed_dupes import pack_dupes
 from .packed_coords import pack_original_coords, pack_n_coords
 from .common import (
     log_worker_errors,
@@ -269,7 +267,6 @@ def process_as_reads(
     minimum_sequence_length: int,
     recipe: list[str],
     nt_db: wrap_rocks.RocksDB,
-    verbose: int,
 ) -> tuple[int, int, bytes]:
     """Deduplicate reads and insert into the database in batches.
 
@@ -500,7 +497,6 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             job.minimum_sequence_length,
             recipe,
             nt_db,
-            job.verbose,
         )
 
     log_step("Done!", "Inserting sequences into database.", lap=True)
@@ -528,16 +524,15 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
 
     nt_db.close()  # flushes then releases the handle
 
-    # Dupes live in their own DB: one large blob, written here and read only
-    # by diamond. Packed, with zero counts dropped -- consumers read this as
-    # .get(node, 0), so a stored zero says nothing an absent key does not.
-    dupes_db = wrap_rocks.RocksDB(str(dupes_db_path))
-    dupes_db.disable_wal()
-    dupes_db.put_bytes(
-        "getall:dupes",
-        packed_dupe_counts if packed_dupe_counts is not None else pack_dupes({}),
-    )
-    dupes_db.close()
+    # Dupes live in their own DB: one large blob, written here and read only by
+    # diamond's reads path. Packed, with zero counts dropped -- consumers read
+    # this as .get(node, 0), so a stored zero says nothing an absent key does
+    # not. Genomes have no dupe counts, so they get no DB.
+    if packed_dupe_counts is not None:
+        dupes_db = wrap_rocks.RocksDB(str(dupes_db_path))
+        dupes_db.disable_wal()
+        dupes_db.put_bytes("getall:dupes", packed_dupe_counts)
+        dupes_db.close()
     logv(f"Done! {job.formatted_taxa_out} took {time() - job_start:.2f}s overall.")
 
 
