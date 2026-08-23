@@ -491,7 +491,10 @@ def main(args: Namespace) -> bool:
 
         db.put_bytes("getall:target_variants", json_encoder.encode(valid_variants))
 
-        head_to_seq = get_head_to_seq(nt_db, recipe, nodes_present)
+        head_to_seq = get_head_to_seq(
+            nt_db, recipe, nodes_present,
+            nt_db_path=nt_db_path, threads=post_threads,
+        )
 
         # ---- Debug cluster output ----
         if args.debug:

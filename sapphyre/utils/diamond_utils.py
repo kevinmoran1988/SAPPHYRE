@@ -6,12 +6,14 @@ import math
 from os import listdir, makedirs, path, remove, sep, stat
 import shutil
 import subprocess
+from multiprocessing import get_context
 from tempfile import NamedTemporaryFile
 
 from msgspec import Struct
 from pandas import DataFrame, read_csv
 from pyfamsa import Aligner, Sequence
 from sapphyre_tools import bio_revcomp, NtBatchScanner
+from wrap_rocks import RocksDB
 from numpy import (
     array,
     concatenate,
@@ -691,13 +693,38 @@ def get_hit_seqs_and_headers(nt_db, recipe, nodes_present, hit_nodes):
     return head_to_seq, present_headers
 
 
-def get_head_to_seq(nt_db, recipe, nodes_present):
+# Set before the read pool is forked so workers inherit them instead of
+# pickling a million-entry node set to every one of them.
+_SCAN_DB_PATH = None
+_SCAN_NODES = None
+_SCAN_STATE = {}
+
+
+def _scan_batches(batch_ids):
+    """Read and scan a slice of the recipe. Runs in a forked read worker."""
+    state = _SCAN_STATE
+    if not state:
+        state["db"] = RocksDB(_SCAN_DB_PATH, read_only=True)
+        state["scanner"] = NtBatchScanner(list(_SCAN_NODES))
+    db, scanner = state["db"], state["scanner"]
+
+    out = {}
+    for i in batch_ids:
+        scanner.scan_into(db.get_bytes(f"ntbatch:{i}"), out)
+    return out
+
+
+def get_head_to_seq(nt_db, recipe, nodes_present, nt_db_path=None, threads=1):
     """Get a dictionary of headers to sequences.
 
     Args:
     ----
         nt_db (RocksDB): The NT rocksdb database.
         recipe (list[str]): A list of each batch index.
+        nodes_present (set[int]): Nodes to keep.
+        nt_db_path (str | None): Path to *nt_db*. Required to read in parallel,
+            since a RocksDB handle cannot cross a process boundary.
+        threads (int): Read workers. 1 reads serially in this process.
     Returns:
     -------
         dict[str, str]: A dictionary of headers to sequences.
@@ -706,7 +733,26 @@ def get_head_to_seq(nt_db, recipe, nodes_present):
         return reconstruct_seqs(nt_db, nodes_present)
 
     # Every record has to be walked to find the ~1% with hits, so the scan runs
-    # in Rust; it writes straight into head_to_seq.
+    # in Rust; it writes straight into head_to_seq. Reading the blobs is ~4x the
+    # cost of scanning them and wrap_rocks holds the GIL, so the batches go to
+    # processes when there are enough to be worth the fork.
+    if threads > 1 and nt_db_path is not None and len(recipe) > 1:
+        global _SCAN_DB_PATH, _SCAN_NODES
+        _SCAN_DB_PATH = nt_db_path
+        _SCAN_NODES = nodes_present
+        workers = min(threads, len(recipe))
+        stride = math.ceil(len(recipe) / workers)
+        chunks = [recipe[i:i + stride] for i in range(0, len(recipe), stride)]
+        try:
+            head_to_seq = {}
+            with get_context("fork").Pool(workers) as pool:
+                for partial in pool.imap_unordered(_scan_batches, chunks):
+                    head_to_seq.update(partial)
+            return head_to_seq
+        finally:
+            _SCAN_DB_PATH = None
+            _SCAN_NODES = None
+
     head_to_seq = {}
     scanner = NtBatchScanner(list(nodes_present))
     for i in recipe:
