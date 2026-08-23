@@ -1038,7 +1038,7 @@ def aln_function(
     seen_hashes: set[str] = set()
     for rec in aligned_result:
         component = rec.header.split(":")[0]
-        h = xxhash.xxh3_64(component + rec.seq).hexdigest()
+        h = xxhash.xxh3_64((component + rec.seq).encode()).hexdigest()
         if h in seen_hashes:
             duped_headers.add(rec.header)
         else:

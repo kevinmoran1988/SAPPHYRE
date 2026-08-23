@@ -509,7 +509,7 @@ def main(args):
         compression=getattr(args, "hits_compression", HITS_COMPRESSION_DEFAULT),
     )
     # Hmmsearch rewrites these hits every run, so skip the WAL (~3x faster
-    # writes); flush()/close() still persist the memtable to SST.
+    # writes); close() still flushes the memtable to SST.
     hits_db.disable_wal()
     nt_db_path = sequences_db_path(input_folder)
     nt_db = wrap_rocks.RocksDB(nt_db_path, read_only=True)

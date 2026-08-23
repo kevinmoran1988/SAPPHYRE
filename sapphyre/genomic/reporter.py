@@ -787,9 +787,9 @@ class SparseParentSeq:
         return self._len
 
     def _load_chunks(self, first: int, last: int) -> None:
-        # Per-key get_bytes, deliberately NOT multi_get_bytes: benchmarked, the
-        # batched MultiGet is slower (it copies every key in and builds every
-        # result at once, while per-key borrows and streams).
+        # Per-key get_bytes, deliberately not a batched MultiGet: benchmarked
+        # slower (it copies every key in and builds every result at once,
+        # while per-key borrows and streams).
         for b in range(first, last + 1):
             if b in self._cache:
                 continue

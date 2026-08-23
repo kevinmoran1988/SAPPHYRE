@@ -40,10 +40,9 @@ def get_hmmresults(
         genes_to_process = [gene for gene in genes_to_process if gene not in blacklist]
 
     prefix = "gethits:" if is_map_or_mapreads else "gethmmhits:"
-    # Per-key get_bytes, deliberately NOT multi_get_bytes: benchmarked, the
-    # batched MultiGet is 1.4-2.2x SLOWER here because it copies every key in
-    # and builds every result PyBytes at once, while per-key borrows and
-    # streams.
+    # Per-key get_bytes, deliberately not a batched MultiGet: benchmarked at
+    # 1.4-2.2x SLOWER here because it copies every key in and builds every
+    # result PyBytes at once, while per-key borrows and streams.
     gene_based_results = []
     for gene in genes_to_process:
         gene_result = rocks_hits_db.get_bytes(f"{prefix}{gene}")

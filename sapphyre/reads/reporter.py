@@ -1,6 +1,6 @@
 from argparse import Namespace
 from collections import Counter, defaultdict
-from multiprocessing import Manager
+from multiprocessing import get_context
 from multiprocessing.pool import Pool
 from os import makedirs, path
 from shutil import rmtree
@@ -10,7 +10,7 @@ from xxhash import xxh3_64
 from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
 from ..utils.diamond_utils import ReporterHit
-from ..utils.core import iter_queue, log_step, logv, logerr, reset_lap
+from ..utils.core import log_step, logv, logerr, reset_lap
 from ..utils.packed_coords import decode_coords
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
@@ -29,6 +29,17 @@ class MapHit(ReporterHit):
     header: str = None
     base_header: str = None
     aa_sequence: str = None
+
+
+# Set before the report pool is forked so workers inherit the jobs rather than
+# round-tripping every one through a manager process.
+_REPORT_JOBS = None
+_REPORTER = None
+
+
+def _report_job(index):
+    """Report one gene's hits. Runs in a forked reporter worker."""
+    return _REPORTER.report_hits(*_REPORT_JOBS[index])
 
 
 def tag(
@@ -92,8 +103,10 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
         unique_hit = None
         if not mapmodes:
             # Hash the NT sequence and the AA sequence + base header
-            unique_hit = xxh3_64(base_header + hit.aa_sequence).hexdigest()
-            nt_seq_hash = xxh3_64(hit.seq).hexdigest()
+            unique_hit = xxh3_64(
+                (base_header + hit.aa_sequence).encode()
+            ).hexdigest()
+            nt_seq_hash = xxh3_64(hit.seq.encode()).hexdigest()
             # Filter and save NT dupes
             if nt_seq_hash in seq_mapped_already:
                 mapped_to = seq_mapped_already[nt_seq_hash]
@@ -198,32 +211,8 @@ class Reporter:
         self.list_of_wanted_genes = list_of_wanted_genes
         self.blacklist = blacklist
 
-        self.jobs_queue = None
-        self.results_queue = None
 
     @log_worker_errors
-    def report_hits_threads(self, index):
-        """Report hits threads.
-
-        Args:
-        ----
-            index (Any): Worker index used for tracking progress.
-        Returns:
-        -------
-            Any: Computed result for report hits threads.
-        """
-        while True:
-            queue_entry = self.jobs_queue.get()
-            if queue_entry is None:
-                break
-            gene, list_of_hits, target_taxon, prepare_dupes, top_refs = queue_entry
-            self.results_queue.put(
-                self.report_hits(
-                    gene, list_of_hits, target_taxon, prepare_dupes, top_refs
-                )
-            )
-        return index
-
     def report_hits(self, gene, list_of_hits, target_taxon, prepare_dupes, top_refs):
         """Report hits.
 
@@ -452,48 +441,35 @@ def main(args: Namespace):
         blacklist,
     )
 
-    manager = None
-    if num_threads > 1:
-        manager = Manager()
-        job_queue = manager.Queue()
-        results_queue = manager.Queue()
-
     for gene, transcript_hits in transcripts_mapped_to:
         if transcript_hits:
-            if manager is None:
-                arguments.append(
-                    (
-                        gene,
-                        transcript_hits,
-                        set(target_taxon.get(gene, [])),
-                        gene_dupes.get(gene, {}),
-                        top_refs.get(gene, []),
-                    ),
-                )
-            else:
-                job_queue.put(
-                    (
-                        gene,
-                        transcript_hits,
-                        set(target_taxon.get(gene, [])),
-                        gene_dupes.get(gene, {}),
-                        top_refs.get(gene, []),
-                    ),
-                )
-
-    if num_threads > 1:
-        reporter.jobs_queue = job_queue
-        reporter.results_queue = results_queue
-
-        for _ in range(num_threads + 1):
-            job_queue.put(None)
-
-        with Pool(num_threads) as pool:
-            pool.map(
-                reporter.report_hits_threads, list(range(num_threads)), chunksize=1
+            arguments.append(
+                (
+                    gene,
+                    transcript_hits,
+                    set(target_taxon.get(gene, [])),
+                    gene_dupes.get(gene, {}),
+                    top_refs.get(gene, []),
+                ),
             )
 
-        recovered = iter_queue(results_queue)
+    if num_threads > 1:
+        # Forked after the jobs exist, so workers inherit them and the dispatch
+        # carries an index. The manager queue this replaces pickled every job
+        # into a separate process and back out again, and pickled the reporter
+        # itself with each task. Results now return in submission order, which
+        # the manager queue -- drained on completion -- did not guarantee.
+        global _REPORT_JOBS, _REPORTER
+        _REPORT_JOBS = arguments
+        _REPORTER = reporter
+        try:
+            with get_context("fork").Pool(num_threads) as pool:
+                recovered = list(
+                    pool.imap(_report_job, range(len(arguments)), chunksize=1)
+                )
+        finally:
+            _REPORT_JOBS = None
+            _REPORTER = None
     else:
         recovered = [reporter.report_hits(*i) for i in arguments]
 

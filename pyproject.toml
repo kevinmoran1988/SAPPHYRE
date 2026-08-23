@@ -60,9 +60,9 @@ dependencies = [
   "pyarrow>=17.0.0",
   "pyfamsa>=0.5.3",
   "requests>=2.32.3",
-  "sapphyre_tools>=0.11.27",
+  "sapphyre_tools>=0.11.29",
   "tqdm>=4.66.2",
-  "wrap_rocks>=0.6.10",
+  "wrap_rocks>=0.7.1",
   "xxhash>=3.4.1",
   "isal>=1.7.0",
 ]

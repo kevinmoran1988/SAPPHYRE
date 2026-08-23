@@ -674,7 +674,7 @@ class Aligner:
 
             input_index += 1
             candidate_input_order[header] = input_index
-            seqhash = xxh3_64(seq).intdigest()
+            seqhash = xxh3_64(seq.encode()).intdigest()
             if seqhash not in primary:
                 primary[seqhash] = header
             else:
