@@ -40,8 +40,9 @@ def get_args(arg_function):
     arg_function(parser)
     variables = {}
     for action in parser._actions:
-        if action.dest != "help":
-            variables[action.dest] = action.default
+        if action.dest == "help" or action.default is argparse.SUPPRESS:
+            continue
+        variables[action.dest] = action.default
 
     return variables
 
