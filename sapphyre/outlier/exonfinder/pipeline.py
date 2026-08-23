@@ -28,7 +28,6 @@ from tempfile import mkdtemp
 from time import perf_counter
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-import msgspec.json as mjson
 from sapphyre_tools import exon_dp, apply_gff_culls
 
 from ...utils.common import is_genome_by_flag, run_root
@@ -1187,78 +1186,40 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
 
     taxa = path.basename(str(folder).rstrip("/\\"))
 
-    use_pool = args.processes > 1
-    jobs = []
-    if use_pool:
-        _cand_tmpdir = path.join(tmpdir, "ef_candidates")
-        makedirs(_cand_tmpdir, exist_ok=True)
-    for aa_file in all_genes:
-        flank = gene_to_flank.get(aa_file)
-        gap = gene_to_gap.get(aa_file)
-
-        if use_pool:
-            flank_path = None
-            if flank:
-                flank_path = path.join(_cand_tmpdir, aa_file + ".flank.json")
-                with open(flank_path, "wb") as f:
-                    f.write(mjson.encode(flank))
-
-            gap_path = None
-            if gap:
-                gap_path = path.join(_cand_tmpdir, aa_file + ".gap.json")
-                with open(gap_path, "wb") as f:
-                    f.write(mjson.encode(gap))
-
-            jobs.append(GeneJob(
-                aa_file=aa_file,
-                input_aa_path=input_aa_path,
-                input_nt_path=input_nt_path,
-                out_aa_path=out_aa_path,
-                out_nt_path=out_nt_path,
-                flank_raw_path=flank_path,
-                gap_raw_path=gap_path,
-                compress=compress,
-                table=table,
-                verbose=args.verbose,
-                debug_level=_debug_level,
-                log_dir=_log_dir,
-                taxa=taxa,
-                skip_exon_split=getattr(args, "skip_exon_split", False),
-                disable_column_cull=args.disable_column_cull,
-                disable_score_filter=getattr(args, "disable_score_filter", False),
-            ))
-        else:
-            jobs.append(GeneJob(
-                aa_file=aa_file,
-                input_aa_path=input_aa_path,
-                input_nt_path=input_nt_path,
-                out_aa_path=out_aa_path,
-                out_nt_path=out_nt_path,
-                flank_raw_path=None,
-                gap_raw_path=None,
-                compress=compress,
-                table=table,
-                verbose=args.verbose,
-                debug_level=_debug_level,
-                log_dir=_log_dir,
-                taxa=taxa,
-                skip_exon_split=getattr(args, "skip_exon_split", False),
-                disable_column_cull=args.disable_column_cull,
-                disable_score_filter=getattr(args, "disable_score_filter", False),
-                flank_raw_mem=flank,
-                gap_raw_mem=gap,
-            ))
+    # Candidate payloads reach the workers through the pool initializer, which
+    # fork inherits. They used to be msgspec-encoded to one JSON file per gene
+    # under tmpdir and re-decoded in each worker -- ~400MB of tmpfs for a
+    # 5.3k-gene run -- because putting them on the job would pickle every entry.
+    jobs = [
+        GeneJob(
+            aa_file=aa_file,
+            input_aa_path=input_aa_path,
+            input_nt_path=input_nt_path,
+            out_aa_path=out_aa_path,
+            out_nt_path=out_nt_path,
+            compress=compress,
+            table=table,
+            verbose=args.verbose,
+            debug_level=_debug_level,
+            log_dir=_log_dir,
+            taxa=taxa,
+            skip_exon_split=getattr(args, "skip_exon_split", False),
+            disable_column_cull=args.disable_column_cull,
+            disable_score_filter=getattr(args, "disable_score_filter", False),
+        )
+        for aa_file in all_genes
+    ]
 
     t_post_start = perf_counter()
     if args.processes <= 1:
-        init_pool_worker(gff_nodes, tmpdir, clusters_by_gene)
+        init_pool_worker(gff_nodes, tmpdir, clusters_by_gene, gene_to_flank, gene_to_gap)
         results = [post_process_gene(job) for job in jobs]
     else:
         chunksize = max(1, len(jobs) // (args.processes * 4))
         with Pool(
             args.processes,
             initializer=init_pool_worker,
-            initargs=(gff_nodes, tmpdir, clusters_by_gene),
+            initargs=(gff_nodes, tmpdir, clusters_by_gene, gene_to_flank, gene_to_gap),
         ) as pool:
             results = pool.map(post_process_gene, jobs, chunksize=chunksize)
     t_post_end = perf_counter()

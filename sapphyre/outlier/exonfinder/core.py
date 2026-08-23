@@ -22,7 +22,6 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-import msgspec.json as mjson
 
 from ...utils.parsers import parse_fasta
 
@@ -169,8 +168,6 @@ class GeneJob(NamedTuple):
     input_nt_path: str
     out_aa_path: str
     out_nt_path: str
-    flank_raw_path: Optional[str]  # path to JSON temp file (multiprocessing)
-    gap_raw_path: Optional[str]    # path to JSON temp file (multiprocessing)
     compress: str
     table: int
     verbose: int
@@ -180,8 +177,6 @@ class GeneJob(NamedTuple):
     skip_exon_split: bool = False
     disable_column_cull: bool = False
     disable_score_filter: bool = False
-    flank_raw_mem: Optional[List[Tuple[dict, str, str, str]]] = None  # in-memory (single-thread)
-    gap_raw_mem: Optional[List[Tuple[dict, str, str, str]]] = None    # in-memory (single-thread)
 
 
 class GeneResult(NamedTuple):
@@ -222,26 +217,6 @@ def _ungap(seq: str) -> str:
     ``replace`` calls, which would allocate an intermediate string.
     """
     return seq.translate(_UNGAP_TRANSLATION)
-
-
-def _load_payload(
-    mem: Optional[List[Tuple[dict, str, str, str]]],
-    raw_path: Optional[str],
-):
-    """Yield raw flank/gap entries from whichever source is populated.
-
-    When the worker job carries entries in memory (single-process path) they
-    are yielded directly; otherwise the msgspec-encoded JSON file at
-    ``raw_path`` is decoded and yielded. Yields nothing if both are absent.
-    """
-    if mem is not None:
-        for entry in mem:
-            yield entry
-        return
-    if raw_path:
-        with open(raw_path, "rb") as f:
-            for entry in mjson.decode(f.read()):
-                yield entry
 
 
 def _set_gff_aa_len(parts: List[str], new_aa_len: int) -> None:
@@ -502,7 +477,6 @@ __all__ = [
     "GeneResult",
     # Helpers
     "_ungap",
-    "_load_payload",
     "_set_gff_aa_len",
     "_gff_name",
     "_rewrite_gff_lines",

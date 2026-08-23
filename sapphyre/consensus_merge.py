@@ -5,8 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from csv import DictReader
 from itertools import combinations
-from multiprocessing import Manager
-from multiprocessing.pool import Pool
+from multiprocessing import get_context
 from os import makedirs, path, listdir
 from shutil import rmtree
 
@@ -15,7 +14,7 @@ from sapphyre_tools import find_index_pair, get_overlap
 from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand_input_taxa
 from .utils.checkpoint import ensure_available, seal
 
-from .utils.core import iter_queue, log_step, logerr, logv, reset_elapsed
+from .utils.core import log_step, logerr, logv, reset_elapsed
 from .utils.parsers import make_nt_name, parse_fasta, write_fasta
 
 IUPAC_COMBINATIONS = {
@@ -284,6 +283,17 @@ def _build_merge_header(raw_gene, merge_nodes, is_genome, is_gfm, cluster_index,
     return new_node, f"{raw_gene}|{new_ref}|{old_taxa}|{new_node}|{total}"
 
 
+# Set before the merge pool is forked so workers inherit the jobs rather than
+# pulling every one through a manager process.
+_MERGE_JOBS = None
+_MERGE = None
+
+
+def _merge_job(index):
+    """Merge one gene. Runs in a forked consensus-merge worker."""
+    return _MERGE.do_gene(*_MERGE_JOBS[index])
+
+
 class ConsensusMerge:
     def __init__(
         self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
@@ -302,19 +312,8 @@ class ConsensusMerge:
         self.req_seq_coverage = req_seq_coverage
         self.node_to_gff_data = node_to_gff_data
         self.resolve_clusters = resolve_clusters
-        self.jobs_queue = None
-        self.results_queue = None
 
     @log_worker_errors
-    def do_threaded(self, index):
-        """Worker loop: pull jobs from queue until sentinel."""
-        while True:
-            queue_entry = self.jobs_queue.get()
-            if queue_entry is None:
-                break
-            self.results_queue.put(self.do_gene(*queue_entry))
-        return index
-
     def do_gene(self, aa_gene, nt_gene):
         """Process a single gene: cluster, consensus-merge, and output."""
         raw_gene = aa_gene.split(".")[0]
@@ -756,18 +755,21 @@ def do_folder(input_folder, args):
 
     logs = []
     if args.processes > 1:
-        manager = Manager()
-        jobs_queue = manager.Queue()
-        results_queue = manager.Queue()
-        for aa_gene in listdir(aa_gene_input):
-            jobs_queue.put((aa_gene, make_nt_name(aa_gene)))
-        for _ in range(args.processes):
-            jobs_queue.put(None)
-        consensus_merge.jobs_queue = jobs_queue
-        consensus_merge.results_queue = results_queue
-        with Pool(args.processes) as pool:
-            pool.map(consensus_merge.do_threaded, range(args.processes), chunksize=1)
-        logs = iter_queue(results_queue)
+        # Forked after the jobs exist, so workers inherit them and the dispatch
+        # carries only an index. imap returns in listdir order, matching the
+        # single-process branch; the manager queue this replaces returned results
+        # in completion order.
+        global _MERGE_JOBS, _MERGE
+        _MERGE_JOBS = [(g, make_nt_name(g)) for g in listdir(aa_gene_input)]
+        _MERGE = consensus_merge
+        try:
+            with get_context("fork").Pool(args.processes) as pool:
+                logs = list(
+                    pool.imap(_merge_job, range(len(_MERGE_JOBS)), chunksize=1)
+                )
+        finally:
+            _MERGE_JOBS = None
+            _MERGE = None
     else:
         for aa_gene in listdir(aa_gene_input):
             logs.append(consensus_merge.do_gene(

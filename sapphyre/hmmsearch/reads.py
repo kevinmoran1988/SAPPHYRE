@@ -11,12 +11,11 @@ no scaffold / chomp metadata — there's no genomic coordinate mapping in
 main(). Per-node sequences are sourced from the diamond hit objects
 themselves (via ``hit.seq``).
 """
-from time import time
 from collections import defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from os import makedirs, path, remove
-from multiprocessing import Manager, Pool
+from multiprocessing import Pool, get_context
 from wrap_rocks import RocksDB
 from msgspec import json
 from sapphyre_tools import bio_revcomp
@@ -28,7 +27,7 @@ from ..utils.common import (
     run_root,
     top_dir,
 )
-from ..utils.core import logv, logerr, get_temp_dir, iter_queue, log_step, reset_lap
+from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 from ..utils.hmmsearch_utils import *
 from ..utils.common import get_overlap_amount, get_score_difference
 from ..reads.diamond import ReporterHit as Hit
@@ -147,6 +146,18 @@ def add_new_result(
         ))
 
 
+_SEARCH_JOBS = None
+_SEARCHER = None
+
+MULTI_FILTER_MIN_PARALLEL = 256
+
+
+@log_worker_errors
+def _search_job(index):
+    """Run bathsearch for one gene. Runs in a forked search worker."""
+    return _SEARCHER.search(*_SEARCH_JOBS[index])
+
+
 class Hmmsearch:
     def __init__(
         self,
@@ -186,30 +197,6 @@ class Hmmsearch:
         self.evalue_threshold = evalue_threshold
         self.force = force
         self.table = table
-        self.job_queue = None
-        self.results_queue = None
-
-    @log_worker_errors
-    def search_jobs(self, index):
-        """Consume queued jobs and emit per-gene search results.
-
-        Args:
-        ----
-            index (Any): Worker index used for tracking progress.
-        Returns:
-        -------
-            Any: Tuple containing computed output values.
-        """
-        start = time()
-        while True:
-            queue_entry = self.job_queue.get()
-            if queue_entry is None:
-                break
-            gene, raw_hits = queue_entry
-
-            self.results_queue.put(self.search(gene, raw_hits))
-        end = time()
-        return index, (end - start)
 
     def search(self, gene, raw_hits):
         """Run bathsearch for one gene's DIAMOND hits.
@@ -533,25 +520,21 @@ def main(args):
         for gene, transcripts in transcripts_mapped_to:
             all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
     else:
-        manager = Manager()
-        job_queue = manager.Queue()
-        results_queue = manager.Queue()
-
-        hmmsearch_wrapper.job_queue = job_queue
-        hmmsearch_wrapper.results_queue = results_queue
-
-        for gene, transcripts in transcripts_mapped_to:
-            job_queue.put((gene, transcripts))
-
-        for _ in range(args.processes + 1):
-            job_queue.put(None)
-
-        process_index = list(range(args.processes))
-
-        with Pool(args.processes) as p:
-            p.map(hmmsearch_wrapper.search_jobs, process_index)
-
-        all_hits = iter_queue(results_queue)
+        # Forked after the jobs exist, so workers inherit them and the dispatch
+        # carries only an index. The manager queue this replaces pushed every job
+        # in and every hit back out through a broker process -- two pickle hops
+        # each way for 1.4M hits.
+        global _SEARCH_JOBS, _SEARCHER
+        _SEARCH_JOBS = transcripts_mapped_to
+        _SEARCHER = hmmsearch_wrapper
+        try:
+            with get_context("fork").Pool(args.processes) as p:
+                all_hits = list(
+                    p.imap(_search_job, range(len(transcripts_mapped_to)), chunksize=1)
+                )
+        finally:
+            _SEARCH_JOBS = None
+            _SEARCHER = None
 
     logv("Running miniscule score filter")
 
@@ -584,10 +567,11 @@ def main(args):
             multi_filter_args.append((hits, args.debug, genes_present))
 
     del header_based_results
-    if args.processes <= 1:
-        result = []
-        for hits, debug, genes_present in multi_filter_args:
-            result.append(reads_miniscule_multi_filter(hits, debug, genes_present))
+    if args.processes <= 1 or len(multi_filter_args) < MULTI_FILTER_MIN_PARALLEL:
+        result = [
+            reads_miniscule_multi_filter(hits, debug, genes_present)
+            for hits, debug, genes_present in multi_filter_args
+        ]
     else:
         with Pool(args.processes) as p:
             result = p.starmap(reads_miniscule_multi_filter, multi_filter_args)

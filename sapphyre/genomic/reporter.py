@@ -4,8 +4,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 import heapq
 from itertools import product
-from multiprocessing import Manager
-from multiprocessing.pool import Pool
+from multiprocessing import get_context
 import os
 from os import makedirs, path
 import re
@@ -2507,6 +2506,17 @@ def join_stop_split_hits(
     return survivors
 
 
+# Set before the prepare pool is forked so workers inherit the jobs rather
+# than round-tripping every gene's hits through a manager process.
+_PREP_JOBS = None
+_PREP_REPORTER = None
+
+
+def _prepare_job(index):
+    """Prepare one gene's hits. Runs in a forked reporter worker."""
+    return _PREP_REPORTER.prepare_gene_hits(*_PREP_JOBS[index])
+
+
 class Reporter:
     """Prepare and clean per-gene hits for final output."""
 
@@ -2543,27 +2553,8 @@ class Reporter:
         self.skip_merge = skip_merge
         self.parent_lens = parent_lens
 
-        self.jobs_queue = None
-        self.results_queue = None
 
     @log_worker_errors
-    def prepare_hits_threads(self, index):
-        """Queue worker to process per-gene hit batches.
-
-        Args:
-        ----
-            index (int): Worker index for logging/tracking.
-        Returns:
-            int: Worker index on completion.
-        """
-        while True:
-            queue_entry = self.jobs_queue.get()
-            if queue_entry is None:
-                break
-            gene, list_of_hits = queue_entry
-            self.results_queue.put(self.prepare_gene_hits(gene, list_of_hits))
-        return index
-
     def prepare_gene_hits(self, gene, list_of_hits):
         """Decode, filter, merge, and translate hits for a single gene.
 
@@ -2785,45 +2776,26 @@ def main(args: Namespace):
         skip_merge=args.skip_merge,
     )
 
-    manager = None
-    if num_threads > 1:
-        manager = Manager()
-        job_queue = manager.Queue()
-        results_queue = manager.Queue()
-        expected_jobs = 0
-
-    # Queue per-gene hit preparation for single or multi-process runs.
+    # Per-gene hit preparation. One job list either way; the pool forks after
+    # it exists so workers inherit it and the dispatch carries only an index.
+    # The manager queue this replaces pushed every gene's hits in and every
+    # prepared result back out through a broker process.
     for gene, transcript_hits in transcripts_mapped_to:
         if transcript_hits:
-            if manager is None:
-                arguments.append(
-                    (
-                        gene,
-                        transcript_hits,
-                    ),
-                )
-            else:
-                job_queue.put(
-                    (
-                        gene,
-                        transcript_hits,
-                    ),
-                )
-                expected_jobs += 1
+            arguments.append((gene, transcript_hits))
 
     if num_threads > 1:
-        reporter.jobs_queue = job_queue
-        reporter.results_queue = results_queue
-
-        for _ in range(num_threads + 1):
-            job_queue.put(None)
-
-        with Pool(num_threads) as pool:
-            pool.map(
-                reporter.prepare_hits_threads, list(range(num_threads)), chunksize=1
-            )
-
-        prepared = [results_queue.get() for _ in range(expected_jobs)]
+        global _PREP_JOBS, _PREP_REPORTER
+        _PREP_JOBS = arguments
+        _PREP_REPORTER = reporter
+        try:
+            with get_context("fork").Pool(num_threads) as pool:
+                prepared = list(
+                    pool.imap(_prepare_job, range(len(arguments)), chunksize=1)
+                )
+        finally:
+            _PREP_JOBS = None
+            _PREP_REPORTER = None
     else:
         prepared = [reporter.prepare_gene_hits(*i) for i in arguments]
 

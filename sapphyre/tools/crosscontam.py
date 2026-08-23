@@ -206,12 +206,23 @@ def _write_similarity_results(outfile, log_format, filtered_results, csv_writer=
         outfile.write(_format_filtered_result_txt(filtered_result))
 
 
+# Read-only lookups shared by every gene. Set before the pool forks so workers
+# inherit them once; carrying them on each job copied the whole taxonomy per
+# gene (~45 KB x gene count).
+_CC_TAXONOMY = {}
+_CC_WHITELIST = frozenset()
+
+
+def _init_cc_worker(full_data, whitelist):
+    global _CC_TAXONOMY, _CC_WHITELIST
+    _CC_TAXONOMY = full_data
+    _CC_WHITELIST = whitelist
+
+
 @log_worker_errors
 def filter_gene(
     gene_file,
     blast_db_path,
-    full_data,
-    whitelist,
     nt_raw_input,
     nt_input,
     aa_input,
@@ -227,8 +238,6 @@ def filter_gene(
     ----
         gene_file (Any): File path for gene.
         blast_db_path (Any): Path to blast db.
-        full_data (Any): Value for full data.
-        whitelist (Any): Value for whitelist.
         nt_raw_input (Any): Value for nt raw input.
         nt_input (Any): Value for nt input.
         aa_input (Any): Value for aa input.
@@ -318,14 +327,14 @@ def filter_gene(
 
                 # Whitelisted taxa are exempt: ignore any hit they're part of
                 # so they're never kicked and never kick another sequence.
-                if taxa_a in whitelist or taxa_b in whitelist:
+                if taxa_a in _CC_WHITELIST or taxa_b in _CC_WHITELIST:
                     continue
 
                 if header_a in to_kick or header_b in to_kick:
                     continue
 
-                highest_taxonomy_a = full_data.get(taxa_a, None)
-                highest_taxonomy_b = full_data.get(taxa_b, None)
+                highest_taxonomy_a = _CC_TAXONOMY.get(taxa_a, None)
+                highest_taxonomy_b = _CC_TAXONOMY.get(taxa_b, None)
 
                 if highest_taxonomy_a is not None and highest_taxonomy_b is not None:
                     if highest_taxonomy_a == highest_taxonomy_b:
@@ -447,13 +456,12 @@ def main(args):
         blast_db_path = os.path.join(input_folder, "blast_dbs")
         os.makedirs(blast_db_path, exist_ok=True)
 
+        _init_cc_worker(taxonomy_data, whitelist)
         if args.processes <= 1:
             thread_results = [
                 filter_gene(
                     gene,
                     blast_db_path,
-                    taxonomy_data,
-                    whitelist,
                     nt_raw_input,
                     nt_input,
                     aa_input,
@@ -466,15 +474,17 @@ def main(args):
                 for gene in genes
             ]
         else:
-            with Pool(args.processes) as pool:
+            with Pool(
+                args.processes,
+                initializer=_init_cc_worker,
+                initargs=(taxonomy_data, whitelist),
+            ) as pool:
                 thread_results = pool.starmap(
                     filter_gene,
                     [
                         (
                             gene,
                             blast_db_path,
-                            taxonomy_data,
-                            whitelist,
                             nt_raw_input,
                             nt_input,
                             aa_input,
@@ -545,7 +555,7 @@ def main(args):
 
 @log_worker_errors
 def filter_gene_global(
-    gene_file, input_folders, blast_db_path, full_data, whitelist, compress
+    gene_file, input_folders, blast_db_path, compress
 ):
     """Global mode worker: run one BLAST for this gene across all folders.
 
@@ -554,8 +564,6 @@ def filter_gene_global(
         gene_file (Any): File path for gene.
         input_folders (Any): Value for input folders.
         blast_db_path (Any): Path to blast db.
-        full_data (Any): Value for full data.
-        whitelist (Any): Value for whitelist.
         compress (Any): Whether to gzip-compress output files.
     Returns:
     -------
@@ -644,14 +652,14 @@ def filter_gene_global(
 
                 # Whitelisted taxa are exempt: ignore any hit they're part of
                 # so they're never kicked and never kick another sequence.
-                if taxa_a in whitelist or taxa_b in whitelist:
+                if taxa_a in _CC_WHITELIST or taxa_b in _CC_WHITELIST:
                     continue
 
                 if header_a in to_kick or header_b in to_kick:
                     continue
 
-                highest_taxonomy_a = full_data.get(taxa_a, None)
-                highest_taxonomy_b = full_data.get(taxa_b, None)
+                highest_taxonomy_a = _CC_TAXONOMY.get(taxa_a, None)
+                highest_taxonomy_b = _CC_TAXONOMY.get(taxa_b, None)
 
                 if highest_taxonomy_a is not None and highest_taxonomy_b is not None:
                     if highest_taxonomy_a == highest_taxonomy_b:
@@ -800,31 +808,27 @@ def global_main(args):
     blast_db_path = os.path.join(args.INPUT[0], "blast_dbs_global")
     os.makedirs(blast_db_path, exist_ok=True)
 
+    _init_cc_worker(taxonomy_data, whitelist)
     if args.processes <= 1:
         thread_results = [
             filter_gene_global(
                 gene,
                 args.INPUT,
                 blast_db_path,
-                taxonomy_data,
-                whitelist,
                 args.compress,
             )
             for gene in sorted(all_genes)
         ]
     else:
-        with Pool(args.processes) as pool:
+        with Pool(
+            args.processes,
+            initializer=_init_cc_worker,
+            initargs=(taxonomy_data, whitelist),
+        ) as pool:
             thread_results = pool.starmap(
                 filter_gene_global,
                 [
-                    (
-                        gene,
-                        args.INPUT,
-                        blast_db_path,
-                        taxonomy_data,
-                        whitelist,
-                        args.compress,
-                    )
+                    (gene, args.INPUT, blast_db_path, args.compress)
                     for gene in sorted(all_genes)
                 ],
             )

@@ -44,7 +44,6 @@ from .core import (
     ImxAnchor,
     Recovery,
     ScoreInfo,
-    _load_payload,
     _ungap,
     parse_fasta_str,
 )
@@ -54,13 +53,19 @@ from .core import (
 pool_gff_nodes: Dict[str, Tuple[str, int, int, str]] = {}
 pool_tmpdir: str = ""
 pool_clusters: Dict[str, Dict[str, List[str]]] = {}
+# Candidate payloads, keyed by aa_file. Set before the pool forks so workers
+# inherit them; shipping them per job would pickle every entry.
+pool_flank: Dict[str, list] = {}
+pool_gap: Dict[str, list] = {}
 
 
-def init_pool_worker(gff_nodes, tmpdir, clusters=None):
-    global pool_gff_nodes, pool_tmpdir, pool_clusters
+def init_pool_worker(gff_nodes, tmpdir, clusters=None, flank=None, gap=None):
+    global pool_gff_nodes, pool_tmpdir, pool_clusters, pool_flank, pool_gap
     pool_gff_nodes = gff_nodes
     pool_tmpdir = tmpdir
     pool_clusters = clusters if clusters is not None else {}
+    pool_flank = flank if flank is not None else {}
+    pool_gap = gap if gap is not None else {}
 
 
 # ---------------------------------------------------------------------------
@@ -241,8 +246,10 @@ def post_process_gene(job: GeneJob) -> GeneResult:
             supersession_pairs={}, supersession_audit=[],
         )
 
-    no_flanks = job.flank_raw_path is None and job.flank_raw_mem is None
-    no_gaps = job.gap_raw_path is None and job.gap_raw_mem is None
+    flank_raw = pool_flank.get(job.aa_file)
+    gap_raw = pool_gap.get(job.aa_file)
+    no_flanks = not flank_raw
+    no_gaps = not gap_raw
     if no_flanks and no_gaps:
         copy(src_aa, dst_aa)
         if path.exists(src_nt):
@@ -250,12 +257,8 @@ def post_process_gene(job: GeneJob) -> GeneResult:
         return _empty()
 
     # Flatten raw payloads into the dict shape FromPyObject extracts.
-    flank_inputs = [
-        _flatten_flank(e) for e in _load_payload(job.flank_raw_mem, job.flank_raw_path)
-    ]
-    gap_inputs = [
-        _flatten_gap(e) for e in _load_payload(job.gap_raw_mem, job.gap_raw_path)
-    ]
+    flank_inputs = [_flatten_flank(e) for e in (flank_raw or ())]
+    gap_inputs = [_flatten_gap(e) for e in (gap_raw or ())]
 
     # Read input AA fasta and split into refs + natives, both kept gapped.
     # The natives stay in their resolve-stage alignment so the Rust side can

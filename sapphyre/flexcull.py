@@ -5,8 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from operator import itemgetter
 import os
-from multiprocessing import Manager
-from multiprocessing.pool import Pool
+from multiprocessing import get_context
 from os import makedirs, path
 from shutil import rmtree
 
@@ -22,7 +21,7 @@ from .utils.checkpoint import clear_seal, ensure_available, seal
 from wrap_rocks import RocksDB
 
 from .utils.split_calc import build_ref_columns, conserved_ref_columns
-from .utils.core import iter_queue, log_step, logerr, logv
+from .utils.core import log_step, logerr, logv
 from .utils.parsers import parse_fasta_file, write_fasta
 
 FASTA_EXTENSIONS = {"fa", "gz", "fq", "fastq", "fasta"}
@@ -624,6 +623,17 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
 
 
 
+# Set before the flexcull pool is forked so workers inherit the jobs rather
+# than pulling every one through a manager process.
+_FLEXCULL_JOBS = None
+_FLEXCULL = None
+
+
+def _flexcull_job(index):
+    """Cull one gene. Runs in a forked flexcull worker."""
+    return _FLEXCULL.do_gene(*_FLEXCULL_JOBS[index])
+
+
 class Flexcull:
     def __init__(
         self, aa_path, nt_path, output_path, amt_matches, debug, bp,
@@ -645,20 +655,8 @@ class Flexcull:
         self.is_genome = is_genome
         self.keep_codons = keep_codons
         self.blosum_max_percent = blosum_max_percent
-        self.jobs_queue = None
-        self.results_queue = None
 
     @log_worker_errors
-    def do_threaded(self, index):
-        """Pull genes from the jobs queue and process them."""
-        while True:
-            queue_item = self.jobs_queue.get()
-            if queue_item is None:
-                break
-            gene, is_ncg = queue_item
-            self.results_queue.put(self.do_gene(gene, is_ncg))
-        return index
-
     def do_gene(self, aa_file, is_ncg):
         """Run FlexCull on a single gene file."""
         gene_path = path.join(self.aa_input, aa_file)
@@ -855,18 +853,21 @@ def main(args, is_genome):
     )
 
     if args.processes > 1:
-        manager = Manager()
-        job_queue = manager.Queue()
-        result_queue = manager.Queue()
-        for input_gene in file_inputs:
-            job_queue.put((input_gene, input_gene in non_coding_gene))
-        for _ in range(args.processes):
-            job_queue.put(None)
-        flexcull.jobs_queue = job_queue
-        flexcull.results_queue = result_queue
-        with Pool(args.processes) as pool:
-            pool.starmap(flexcull.do_threaded, [(i,) for i in range(args.processes)])
-        log_components = iter_queue(flexcull.results_queue)
+        # Forked after the jobs exist, so workers inherit them and the dispatch
+        # carries only an index. imap returns in file_inputs order, matching the
+        # single-process branch; the manager queue this replaces returned results
+        # in completion order.
+        global _FLEXCULL_JOBS, _FLEXCULL
+        _FLEXCULL_JOBS = [(g, g in non_coding_gene) for g in file_inputs]
+        _FLEXCULL = flexcull
+        try:
+            with get_context("fork").Pool(args.processes) as pool:
+                log_components = list(
+                    pool.imap(_flexcull_job, range(len(_FLEXCULL_JOBS)), chunksize=1)
+                )
+        finally:
+            _FLEXCULL_JOBS = None
+            _FLEXCULL = None
     else:
         log_components = [
             flexcull.do_gene(gene, gene in non_coding_gene) for gene in file_inputs

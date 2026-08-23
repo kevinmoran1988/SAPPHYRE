@@ -4,6 +4,7 @@ import os
 import shutil
 from collections import defaultdict
 from math import ceil
+from multiprocessing import get_context
 from multiprocessing.pool import Pool
 from pathlib import Path
 import re
@@ -122,6 +123,40 @@ def parse_gene(path):
             "refusing to continue with corrupt input."
         )
     return path, (this_out, taxon_to_target, this_refs)
+
+
+# Set before the writer pool is forked so workers inherit the sequence list
+# instead of receiving pickled slices of it. The slices are the combined
+# output of every taxa, so shipping them scaled with the run.
+_WRITE_SEQS = None
+
+
+def _write_gene_slice(job):
+    """Write one slice of the inherited sequence list. Runs in a forked worker."""
+    out_path, start, end, extension, compress = job
+    write_gene(out_path, _WRITE_SEQS[start:end], extension, compress)
+
+
+def _write_all(sequences, out_path, extension, processes, compress):
+    """Fan fasta writing out over slices of `sequences`."""
+    if not sequences:
+        return
+    per_thread = max(1, ceil(len(sequences) / processes)) if processes > 1 else len(sequences)
+    jobs = [
+        (out_path, i, min(i + per_thread, len(sequences)), extension, compress)
+        for i in range(0, len(sequences), per_thread)
+    ]
+    global _WRITE_SEQS
+    _WRITE_SEQS = sequences
+    try:
+        if processes <= 1:
+            for job in jobs:
+                _write_gene_slice(job)
+        else:
+            with get_context("fork").Pool(processes) as pool:
+                pool.map(_write_gene_slice, jobs, chunksize=1)
+    finally:
+        _WRITE_SEQS = None
 
 
 @log_worker_errors
@@ -285,42 +320,8 @@ def main(args):
     nt_sequences = list(nt_out.items())
 
     if aa_sequences:
-        per_thread = ceil(len(aa_sequences) / args.processes)
-
-        aa_arguments = [
-            (
-                aa_out_path,
-                aa_sequences[i : i + per_thread],
-                ".aa.fa",
-                args.compress,
-            )
-            for i in range(0, len(aa_sequences), per_thread)
-        ]
-
-        if args.processes <= 1:
-            for aa_arg in aa_arguments:
-                write_gene(*aa_arg)
-        else:
-            with Pool(args.processes) as pool:
-                pool.starmap(write_gene, aa_arguments)
-
-        nt_per_thread = ceil(len(nt_sequences) / args.processes) if nt_sequences else per_thread
-        nt_arguments = [
-            (
-                nt_out_path,
-                nt_sequences[i : i + nt_per_thread],
-                ".nt.fa",
-                args.compress,
-            )
-            for i in range(0, len(nt_sequences), nt_per_thread)
-        ]
-
-        if args.processes <= 1:
-            for nt_arg in nt_arguments:
-                write_gene(*nt_arg)
-        else:
-            with Pool(args.processes) as pool:
-                pool.starmap(write_gene, nt_arguments)
+        _write_all(aa_sequences, aa_out_path, ".aa.fa", args.processes, args.compress)
+        _write_all(nt_sequences, nt_out_path, ".nt.fa", args.processes, args.compress)
 
     # Copy each per-taxa coords GFF into <output>/gff/. Named after the taxon
     # so copies from different taxa (same orthoset/iteration filename) don't collide.

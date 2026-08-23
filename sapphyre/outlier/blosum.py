@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from multiprocessing import Manager
-from multiprocessing.pool import Pool
+from multiprocessing import get_context
 from os import mkdir, path, remove
 from pathlib import Path
 from statistics import median
@@ -22,7 +21,7 @@ from wrap_rocks import RocksDB
 from ..utils.common import _write_filtered_gff, hits_db_path, log_worker_errors, require_db_value, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.split_calc import build_ref_columns, cluster_row_metrics, conserved_ref_columns
-from ..utils.core import iter_queue, log_step, logerr, logv
+from ..utils.core import log_step, logerr, logv
 from ..utils.parsers import parse_fasta, write_two_line_fasta
 
 
@@ -321,6 +320,17 @@ def _parse_gff(gff_path):
     return node_to_gff_data
 
 
+# Set before the blosum pool is forked so workers inherit the gene list rather
+# than pulling every job through a manager process.
+_BLOSUM_JOBS = None
+_BLOSUM = None
+
+
+def _blosum_job(index):
+    """Filter one gene file. Runs in a forked blosum worker."""
+    return _BLOSUM.main_process(_BLOSUM_JOBS[index])
+
+
 class Blosum:
     def __init__(
         self, nt_input, output, threshold, nt_output, debug, verbose,
@@ -344,18 +354,8 @@ class Blosum:
         self.top_refs = top_refs
         self.passing_rescue_percent = passing_rescue_percent
         self.node_to_gff_data = node_to_gff_data or {}
-        self.jobs_queue = None
-        self.results_queue = None
 
     @log_worker_errors
-    def process_threaded(self, _):
-        """Pull genes from the jobs queue and process them."""
-        while True:
-            queue_entry = self.jobs_queue.get()
-            if queue_entry is None:
-                break
-            self.results_queue.put(self.main_process(queue_entry))
-
     def main_process(self, args_input):
         """Run BLOSUM outlier filtering for one gene file."""
         file_input = args_input
@@ -792,18 +792,21 @@ def do_folder(folder, args, is_genome, gene_source):
 
     file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)
     if args.processes > 1:
-        manager = Manager()
-        jobs_queue = manager.Queue()
-        results_queue = manager.Queue()
-        blosum.jobs_queue = jobs_queue
-        blosum.results_queue = results_queue
-        for gene in file_inputs:
-            jobs_queue.put(gene)
-        for _ in range(args.processes):
-            jobs_queue.put(None)
-        with Pool(args.processes) as pool:
-            pool.starmap(blosum.process_threaded, [(i,) for i in range(args.processes)])
-        process_data = iter_queue(results_queue)
+        # Forked after the jobs exist, so workers inherit the gene list and the
+        # dispatch carries only an index. imap keeps the largest-first ordering
+        # of file_inputs, matching the single-process branch; the manager queue
+        # this replaces returned results in completion order.
+        global _BLOSUM_JOBS, _BLOSUM
+        _BLOSUM_JOBS = file_inputs
+        _BLOSUM = blosum
+        try:
+            with get_context("fork").Pool(args.processes) as pool:
+                process_data = list(
+                    pool.imap(_blosum_job, range(len(file_inputs)), chunksize=1)
+                )
+        finally:
+            _BLOSUM_JOBS = None
+            _BLOSUM = None
     else:
         process_data = [blosum.main_process(gene) for gene in file_inputs]
 

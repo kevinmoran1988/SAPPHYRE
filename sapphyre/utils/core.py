@@ -198,21 +198,6 @@ def log_step(a=None, b=None, *, lap=False, elapsed=False, module=False, level=1)
     _emit(" ".join(parts), level)
 
 
-def iter_queue(queue):
-    """Yield items from a queue until it is empty.
-
-    Args:
-    ----
-        queue (Any): Multiprocessing queue used to send results.
-    Returns:
-    -------
-        Generator: Generator of processed results.
-    """
-    while not queue.empty():
-        result = queue.get()
-        yield result
-
-
 def get_temp_dir():
     """Return temp dir.
 

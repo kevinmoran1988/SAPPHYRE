@@ -472,7 +472,7 @@ def main(args: Namespace) -> bool:
 
     if len(headers) > 0:
         output, multi_kicks, global_log = _process_all_chunks(
-            df, headers, post_threads, pool, target_to_taxon,
+            df, headers, post_threads, target_to_taxon,
             top_ref_picked, args,
         )
 
@@ -655,15 +655,15 @@ def _process_range(arg):
 
 
 def _process_all_chunks(
-    df, headers, post_threads, pool,
+    df, headers, post_threads,
     target_to_taxon, top_ref_picked, args,
 ) -> tuple[dict[str, list[Hit]], int, list[str]]:
     """Chunk the DataFrame, run process_lines, merge results.
 
-    The pool is forked here rather than reused from main(): that one predates
-    the frame, so feeding it meant pickling every chunk out and every result
-    back. Forked after the frame exists, workers inherit it copy-on-write and
-    the dispatch carries two integers.
+    Forks its own pool rather than taking main()'s: that one is created before
+    the frame exists, so feeding it meant pickling every chunk out and every
+    result back. Forked after the frame exists, workers inherit it
+    copy-on-write and the dispatch carries two integers.
     """
     global _CHUNK_FRAME, _CHUNK_CONTEXT
 
