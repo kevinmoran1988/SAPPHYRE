@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 
 from math import ceil
+from multiprocessing import get_context
 from multiprocessing.pool import Pool
 from os import makedirs, path, stat
 import subprocess
@@ -315,6 +316,22 @@ def convert_and_cull(this_args: ConvertArgs) -> ConvertReturn:
     return ConvertReturn(this_args.gene, output)
 
 
+# Set before the chunk pool is forked so workers inherit the frame instead of
+# having every chunk pickled across a boundary that already existed.
+_CHUNK_FRAME = None
+_CHUNK_CONTEXT = None
+
+
+def _process_range(arg):
+    """Run process_lines over one chunk of the inherited frame."""
+    index, start, end = arg
+    target_to_taxon, gene_taxons, debug = _CHUNK_CONTEXT
+    return process_lines(ProcessingArgs(
+        index, _CHUNK_FRAME.iloc[start: end + 1],
+        target_to_taxon, gene_taxons, debug,
+    ))
+
+
 def _process_all_chunks(
     df,
     headers,
@@ -356,23 +373,26 @@ def _process_all_chunks(
 
         indices.append((start_index, end_index))
 
-    arguments = (
-        ProcessingArgs(
-            i,
-            df.iloc[index[0] : index[1] + 1],
-            target_to_taxon,
-            top_ref_picked,
-            debug,
-        )
-        for i, index in enumerate(indices)
-    )
+    global _CHUNK_FRAME, _CHUNK_CONTEXT
 
-    if post_threads > 1:
-        # imap streams chunks as workers free up instead of pickling all of
-        # them up front. Result order is preserved.
-        encoded_data = list(pool.imap(process_lines, arguments, chunksize=1))
-    else:
-        encoded_data = [process_lines(arg) for arg in arguments]
+    ranges = [(i, lo, hi) for i, (lo, hi) in enumerate(indices)]
+    _CHUNK_FRAME = df
+    _CHUNK_CONTEXT = (target_to_taxon, top_ref_picked, debug)
+    try:
+        if post_threads > 1:
+            # Forked here rather than reusing main()'s pool: that one predates
+            # the frame, so feeding it pickled every chunk out and every result
+            # back. Workers now inherit the frame copy-on-write and the
+            # dispatch carries an index and two offsets.
+            with get_context("fork").Pool(post_threads) as chunk_pool:
+                encoded_data = list(
+                    chunk_pool.imap(_process_range, ranges, chunksize=1)
+                )
+        else:
+            encoded_data = [_process_range(r) for r in ranges]
+    finally:
+        _CHUNK_FRAME = None
+        _CHUNK_CONTEXT = None
 
     log_step("Data processed.", "Consolidating threads", lap=True, elapsed=True)
 
