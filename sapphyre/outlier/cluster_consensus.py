@@ -7,6 +7,7 @@ from itertools import combinations
 from multiprocessing import Pool
 from os import listdir, makedirs, path
 
+from numpy import flatnonzero, frombuffer, uint8, uint32, zeros
 from msgspec import Struct
 from sapphyre_tools import find_index_pair
 
@@ -83,27 +84,43 @@ def within_highest_coverage(gene, events, clusters, overlap_perc, within=0.1):
 
 
 
+# One bit per residue, indexed by byte value. A column's residue set becomes a
+# single int, so "do these columns share a residue" is an AND instead of a set
+# intersection, and a whole column vector ANDs at once.
+_RESIDUE_BITS = zeros(256, dtype=uint32)
+for _i, _res in enumerate("ACDEFGHIKLMNPQRSTVWXYZ*BJOU"):
+    _RESIDUE_BITS[ord(_res)] = uint32(1) << _i
+    _RESIDUE_BITS[ord(_res.lower())] = uint32(1) << _i
+
+
+def _mask_columns(seq, start, end, out):
+    """OR one sequence's residues into the per-column mask ``out``."""
+    out[start:end] |= _RESIDUE_BITS[frombuffer(seq[start:end].encode(), dtype=uint8)]
+
+
 def _shared_data_cols(consensus_a, consensus_b):
     """Return columns where both clusters have at least one residue."""
-    return set(consensus_a.keys()).intersection(consensus_b.keys())
+    return flatnonzero((consensus_a != 0) & (consensus_b != 0))
 
 
-def _build_consensus(seq_data):
-    """Build a per-column consensus set from sequence data tuples."""
-    consensus = defaultdict(set)
+def _build_consensus(seq_data, columns):
+    """Build a per-column residue mask from sequence data tuples.
+
+    Each sequence touches every column at most once, so a plain in-place OR
+    over the slice is safe -- no scatter-add is needed.
+    """
+    consensus = zeros(columns, dtype=uint32)
     for _, seq, start, end in seq_data:
-        for i, let in enumerate(seq[start:end], start):
-            if let != "-":
-                consensus[i].add(let)
+        _mask_columns(seq, start, end, consensus)
     return consensus
 
 
 def _consensus_ref_match(consensus, ref_consensus):
     """Return fraction of consensus columns that intersect with reference consensus."""
-    if not consensus:
+    total = int((consensus != 0).sum())
+    if not total:
         return 0
-    matches = sum(1 for i, clets in consensus.items() if clets.intersection(ref_consensus[i]))
-    return matches / len(consensus)
+    return int(((consensus & ref_consensus) != 0).sum()) / total
 
 
 def _load_resolve_clusters(resolve_csv_path):
@@ -185,15 +202,14 @@ def do_gene(
     nt_gene_name = gene.replace(".aa.", ".nt.")
 
     # Build reference consensus from cached parse
-    ref_consensus = defaultdict(set)
+    msa_columns = len(aa_parsed[0][1]) if aa_parsed else 0
+    ref_consensus = zeros(msa_columns, dtype=uint32)
     sequences = {}  # header -> (seq, start, end)
 
     for header, seq in aa_parsed:
         start, end = find_index_pair(seq, "-")
         if header.endswith("."):
-            for i, let in enumerate(seq[start:end], start):
-                if let != "-":
-                    ref_consensus[i].add(let)
+            _mask_columns(seq, start, end, ref_consensus)
         else:
             node_name = header.split("|")[3]
             sequences[node_name] = (header, seq, start, end)
@@ -248,7 +264,7 @@ def do_gene(
         # Compute per-cluster consensus and reference match percent
         cluster_percents = []
         for x, cluster in enumerate(final_clusters):
-            consensus = _build_consensus(cluster.seq_data)
+            consensus = _build_consensus(cluster.seq_data, msa_columns)
             cluster_consensi[x] = consensus
             percent = _consensus_ref_match(consensus, ref_consensus)
             cluster_percents.append((x, cluster, percent))
@@ -311,15 +327,14 @@ def do_gene(
 
                     # Only compare columns where both clusters have data
                     shared = _shared_data_cols(consensus_a, consensus_b)
-                    if not shared:
+                    if not shared.size:
                         continue
 
-                    matching = sum(
-                        1 for i in shared
-                        if consensus_a[i].intersection(consensus_b[i])
+                    matching = int(
+                        ((consensus_a & consensus_b) != 0).sum()
                     )
 
-                    match_ratio = matching / len(shared)
+                    match_ratio = matching / shared.size
                     if match_ratio < 0.95:
                         # Kick the cluster with worse ref match; break
                         # ties with coverage (lower coverage loses)
