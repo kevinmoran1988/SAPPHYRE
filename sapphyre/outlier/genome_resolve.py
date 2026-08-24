@@ -126,23 +126,26 @@ def get_coverage(aa_seqs, ref_avg_len):
 
 
 def count_trimmed_codons(raw_seq, final_seq):
-    """Return (left_trim, right_trim) codon counts, or None if fully gapped."""
-    raw_codons = [raw_seq[i:i + 3] for i in range(0, len(raw_seq), 3)]
-    final_codons = [final_seq[i:i + 3] for i in range(0, len(final_seq), 3)]
+    """Return (left_trim, right_trim) codon counts, or None if fully gapped.
 
-    first_kept = next(
-        (i for i, codon in enumerate(final_codons) if codon != "---"), None
-    )
-    if first_kept is None:
+    A codon is "---" exactly when all three of its characters are gaps, so the
+    first non-gap character sits in codon ``pos // 3``. That lets lstrip/rstrip
+    locate the kept range in C instead of materialising a codon list for the
+    whole sequence -- only the trimmed head and tail are ever sliced.
+    """
+    kept = final_seq.lstrip("-")
+    if not kept:
         return None
-    last_kept = len(final_codons) - 1 - next(
-        i for i, codon in enumerate(reversed(final_codons)) if codon != "---"
-    )
+    first_kept = (len(final_seq) - len(kept)) // 3
+    last_kept = (len(final_seq.rstrip("-")) - 1) // 3
 
-    left_trim = sum(1 for i in range(first_kept) if raw_codons[i] != "---")
+    head = raw_seq[: 3 * first_kept]
+    left_trim = sum(
+        1 for i in range(0, len(head), 3) if head[i:i + 3] != "---"
+    )
+    tail = raw_seq[3 * (last_kept + 1):]
     right_trim = sum(
-        1 for i in range(last_kept + 1, len(raw_codons))
-        if raw_codons[i] != "---"
+        1 for i in range(0, len(tail), 3) if tail[i:i + 3] != "---"
     )
     return left_trim, right_trim
 
