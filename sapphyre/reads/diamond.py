@@ -15,7 +15,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from msgspec import DecodeError, ValidationError, json
 from struct import error as struct_error
-from numpy import array
+from numpy import array, flatnonzero, partition
 from pandas import Categorical, DataFrame
 from wrap_rocks import RocksDB
 
@@ -62,11 +62,27 @@ from ..utils.diamond_utils import (
 
 
 def count_taxa(df: DataFrame) -> list[tuple[str, int]]:
-    """Return taxa ranked by unique-header frequency in the top 25% by score."""
-    top_25 = df.nlargest(int(len(df) * 0.25), "score")
-    unique_pairs = top_25[["header", "ref_taxa"]].drop_duplicates()
-    counts = unique_pairs["ref_taxa"].value_counts()
-    return Counter(counts.to_dict()).most_common()
+    """Return taxa ranked by unique-header frequency in the top 25% by score.
+
+    The cut is taken by partitioning rather than nlargest, which sorts the whole
+    frame to keep a quarter of it. Rows at the threshold are admitted in frame
+    order up to the same row count, so the selected set matches nlargest's --
+    and drop_duplicates below only cares about the set, not its order.
+    """
+    n = int(len(df) * 0.25)
+    if n <= 0:
+        return []
+    scores = df["score"].to_numpy()
+    threshold = partition(scores, len(scores) - n)[len(scores) - n]
+    selected = scores > threshold
+    shortfall = n - int(selected.sum())
+    if shortfall > 0:
+        selected[flatnonzero(scores == threshold)[:shortfall]] = True
+
+    unique_pairs = df[selected][["header", "ref_taxa"]].drop_duplicates()
+    # value_counts is already ordered by descending count; the Counter round
+    # trip this replaces re-sorted it to reach the same order.
+    return list(unique_pairs["ref_taxa"].value_counts().items())
 
 
 @log_worker_errors
