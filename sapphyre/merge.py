@@ -6,6 +6,7 @@ PyLint 9.61/10
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from operator import itemgetter
 from multiprocessing.pool import Pool
 from os import makedirs, path, remove
 from pathlib import Path
@@ -105,23 +106,68 @@ def candidate_header_fields(header: str) -> list[str]:
     return fields
 
 
-def make_seq_dict(sequences: list) -> dict:
-    """Creates a dictionary of each sequence present at each coordinate of a list of sequences.
+def make_seq_dict(sequences: list, data_start: int = None, data_end: int = None) -> tuple:
+    """Maps headers to sequences and groups the region into constant-coverage segments.
+
+    Coverage only changes where a sequence starts or ends, so the headers
+    present are constant between those breakpoints. Emitting segments avoids
+    building an entry per position.
 
     Args:
     ----
         sequences (list): Sequence records to process.
+        data_start (int): First position of the region. Defaults to the earliest start.
+        data_end (int): One past the last position. Defaults to the latest end.
     Returns:
     -------
-        dict: Tuple containing computed output values.
+        tuple: (seq_dict, segments), segments being (start, end, headers) with
+            headers ordered as in `sequences`.
     """
     seq_dict = {seq.header: seq.sequence for seq in sequences}
-    cursor_dict = defaultdict(list)
+    if not sequences:
+        return seq_dict, []
 
-    for sequence in sequences:
-        for cursor in range(sequence.start, sequence.end):
-            cursor_dict[cursor].append(sequence.header)
-    return seq_dict, cursor_dict
+    if data_start is None:
+        data_start = min(seq.start for seq in sequences)
+    if data_end is None:
+        data_end = max(seq.end for seq in sequences)
+
+    events = defaultdict(list)
+    breakpoints = {data_start, data_end}
+    for index, sequence in enumerate(sequences):
+        events[sequence.start].append((index, True))
+        events[sequence.end].append((index, False))
+        if data_start < sequence.start < data_end:
+            breakpoints.add(sequence.start)
+        if data_start < sequence.end < data_end:
+            breakpoints.add(sequence.end)
+
+    # Fold in everything already open at the start of the region
+    active = set()
+    for position in sorted(position for position in events if position <= data_start):
+        for index, opening in events[position]:
+            if opening:
+                active.add(index)
+            else:
+                active.discard(index)
+
+    segments = []
+    bounds = sorted(breakpoints)
+    for segment_start, segment_end in zip(bounds, bounds[1:]):
+        if segment_start != data_start:
+            for index, opening in events.get(segment_start, ()):
+                if opening:
+                    active.add(index)
+                else:
+                    active.discard(index)
+        segments.append(
+            (
+                segment_start,
+                segment_end,
+                [sequences[index].header for index in sorted(active)],
+            ),
+        )
+    return seq_dict, segments
 
 
 def expand_region(original: tuple, expansion: tuple) -> tuple:
@@ -505,26 +551,39 @@ def do_protein(
             # Add gap characters until the first data index
             new_merge = ["-"] * data_start
 
-            # Create a hashmap of the headers present at every position in the range of
-            # the overlap region
-            sequences_dict, current_point_seqs = make_seq_dict(this_sequences)
+            # Headers covering the region, grouped into constant-coverage segments
+            sequences_dict, coverage_segments = make_seq_dict(
+                this_sequences,
+                data_start,
+                data_end,
+            )
 
             # Create a hashmap to store the split quality taxons
 
-            for cursor in range(data_start, data_end):
-                headers_at_current_point = current_point_seqs[cursor]
+            # Single-coverage spans copy as one slice instead of one index per
+            # character. Only mixed-coverage spans need the per-cursor split.
+            for (
+                segment_start,
+                segment_end,
+                headers_at_current_point,
+            ) in coverage_segments:
                 amount_of_seqs_at_cursor = len(headers_at_current_point)
 
                 if amount_of_seqs_at_cursor == 0:
-                    new_merge.append("-")  # Gap between sequences
-                elif amount_of_seqs_at_cursor == 1:
-                    new_merge.append(
-                        sequences_dict[headers_at_current_point[0]][cursor]
+                    new_merge.extend(["-"] * (segment_end - segment_start))
+                    continue
+                if amount_of_seqs_at_cursor == 1:
+                    new_merge.extend(
+                        sequences_dict[headers_at_current_point[0]][
+                            segment_start:segment_end
+                        ]
                     )
-                elif amount_of_seqs_at_cursor > 1:
-                    # If there is more than one sequence at this current index
-                    splits = amount_of_seqs_at_cursor - 1
+                    continue
 
+                # If there is more than one sequence at this current index
+                splits = amount_of_seqs_at_cursor - 1
+
+                for cursor in range(segment_start, segment_end):
                     next_character = sequences_dict[headers_at_current_point[0]][cursor]
 
                     # Iterate over each split if cursor is past calculated split
@@ -575,7 +634,15 @@ def do_protein(
                 if debug:
                     majority_assignments = ["-"] * len(new_merge)  # Used for debug log
 
+                # Resolve each candidate's bounds once, not per position
                 start_ends = {}
+                bounded_candidates = []
+                for header, sequence, count in consists_of:
+                    if header not in start_ends:
+                        start_ends[header] = find_index_pair(sequence, "-")
+                    start, end = start_ends[header]
+                    bounded_candidates.append((sequence, count, start, end))
+
                 for i in range(data_start, data_end):
                     candidate_characters = {}
                     total_characters = 0
@@ -584,11 +651,7 @@ def do_protein(
 
                     char = new_merge[i]
 
-                    for header, sequence, count in consists_of:
-                        if header not in start_ends:
-                            start_ends[header] = find_index_pair(sequence, "-")
-                        start, end = start_ends[header]
-
+                    for sequence, count, start, end in bounded_candidates:
                         # If sequence has data at this position
                         if start <= i < end:
                             total_characters += count
@@ -614,9 +677,19 @@ def do_protein(
 
             elif protein == "nt":
                 length = len(new_merge)
-                new_merge = ["".join(new_merge[i : i + 3]) for i in range(0, length, 3)]
+                # Join once, then slice the string. The previous form built a
+                # 3-element list slice and joined it per codon -- 82M joins.
+                merged_nt = "".join(new_merge)
+                new_merge = [merged_nt[i : i + 3] for i in range(0, length, 3)]
 
+                # Resolve each candidate's bounds once, not per position
                 start_ends = {}
+                bounded_candidates = []
+                for header, sequence, count in consists_of:
+                    if header not in start_ends:
+                        start_ends[header] = find_index_pair(sequence, "-")
+                    start, end = start_ends[header]
+                    bounded_candidates.append((sequence, count, start, end))
 
                 triplet_data_start = int(data_start / 3)
                 triplet_data_end = int(data_end / 3)
@@ -630,40 +703,47 @@ def do_protein(
                     i = raw_i * 3
                     char = new_merge[raw_i]
 
-                    nt_counts = Counter()
+                    # Plain dicts, not Counters: these tallies hold at most a
+                    # handful of codons and are rebuilt per column, so Counter's
+                    # __missing__/update machinery and most_common's heapq cost
+                    # more than the counting. most_common(1) is max() for n == 1.
+                    nt_counts = {}
                     total_characters = 0
 
-                    for header, sequence, count in consists_of:
-                        if header not in start_ends:
-                            start_ends[header] = find_index_pair(sequence, "-")
-                        start, end = start_ends[header]
-
+                    for sequence, count, start, end in bounded_candidates:
                         if start <= i < end:
                             this_char = sequence[i : i + 3]
                             total_characters += count
-                            nt_counts[this_char] += count
+                            nt_counts[this_char] = nt_counts.get(this_char, 0) + count
 
                     if total_characters and total_characters >= minimum_mr_amount:
                         # Translate NT triplet counts into AA counts
-                        aa_counts = Counter()
+                        aa_counts = {}
                         for codon, cnt in nt_counts.items():
-                            aa_counts[DNA_CODONS.get(codon, "X")] += cnt
+                            aa = DNA_CODONS.get(codon, "X")
+                            aa_counts[aa] = aa_counts.get(aa, 0) + cnt
 
                         # Figure out what AA occurs the most
-                        most_occuring_translated_char, translated_char_count = aa_counts.most_common(1)[0]
+                        most_occuring_translated_char, translated_char_count = max(
+                            aa_counts.items(), key=itemgetter(1)
+                        )
 
                         # Check to see if its majority
                         perc_appearing = translated_char_count / total_characters
 
                         if perc_appearing >= majority:
                             # Grab all the NT that map to that AA that triggered majority
-                            matching_codons = Counter()
+                            # Most-occurring NT mapping to that AA. Strict > keeps
+                            # the first maximum, matching most_common(1).
+                            mode_cand_raw_character = None
+                            best_count = -1
                             for codon, cnt in nt_counts.items():
-                                if DNA_CODONS.get(codon, "X") == most_occuring_translated_char:
-                                    matching_codons[codon] += cnt
-
-                            # Grab the most occurring NT that maps to that AA from the current seq
-                            mode_cand_raw_character = matching_codons.most_common(1)[0][0]
+                                if (
+                                    DNA_CODONS.get(codon, "X") == most_occuring_translated_char
+                                    and cnt > best_count
+                                ):
+                                    mode_cand_raw_character = codon
+                                    best_count = cnt
                             if mode_cand_raw_character != char:
                                 new_merge[raw_i] = mode_cand_raw_character
                                 if debug:
@@ -673,7 +753,10 @@ def do_protein(
                                         else mode_cand_raw_character
                                     )
 
-            new_merge = str(Seq("").join(new_merge))
+            # str.join, not Seq.join: new_merge holds plain codon strings and
+            # the result was str()'d anyway. Seq.join isinstance-checks every
+            # element, which dominated this loop.
+            new_merge = "".join(new_merge)
             gene_out.append((final_header, new_merge))
             if debug:
                 # If debug enabled add each component under final merge
