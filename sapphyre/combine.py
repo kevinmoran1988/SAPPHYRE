@@ -104,7 +104,7 @@ def parse_gene(path):
     already_grabbed_references = set()
     taxon_to_target = defaultdict(list)
     malformed_count = 0
-    for header, sequence in parse_fasta(str(path), True):
+    for header, sequence in parse_fasta(path, True):
         if header.endswith("."):
             fields = header.split("|")
             if len(fields) < 3:
@@ -259,8 +259,12 @@ def main(args):
             if not aa_path.exists() or not nt_path.exists():
                 logv(f"WARNING: Either {aa_path} or {nt_path} doesn't exist. Skipping.", level=0)
                 continue
-            all_aa_paths.extend(aa_path.iterdir())
-            all_nt_paths.extend(nt_path.iterdir())
+            # iterdir() is listdir() plus a Path built per entry; the
+            # consumers below only need the string, so skip building 755k of
+            # them. listdir order matches iterdir's, which the reference
+            # de-duplication in _merge_parsed_results depends on.
+            all_aa_paths.extend(os.path.join(aa_path, n) for n in os.listdir(aa_path))
+            all_nt_paths.extend(os.path.join(nt_path, n) for n in os.listdir(nt_path))
 
     if not all_aa_paths and not all_nt_paths:
         logerr("No taxa produced merge/blosum output under the given input(s); nothing to combine. Please make sure the pipeline (through Merge) ran for these taxa.")
@@ -281,7 +285,7 @@ def main(args):
         """Merge parse_gene results into out_dict, tracking already-grabbed refs."""
         for path, out_tuple in results:
             out_candidates, taxon_to_target, ref_sequences = out_tuple
-            gene_name = path.name.split(".")[0]
+            gene_name = os.path.basename(path).split(".")[0]
             gene_name = _GENE_NAME_RE.sub(r"\1", gene_name)
 
             already_grabbed = grabbed_map[gene_name]

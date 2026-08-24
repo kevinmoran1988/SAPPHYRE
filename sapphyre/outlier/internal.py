@@ -273,7 +273,7 @@ def run_internal(
     )
 
     nt_passing, nt_failing, nt_references, nt_fail_dict, nt_consensus = do_internal(
-        Path(nt_input, gene.name.replace(".aa.", ".nt.")),
+        Path(nt_input, path.basename(gene).replace(".aa.", ".nt.")),
         consensus_threshold_nt,
         distance_threshold_nt,
         no_dupes,
@@ -288,7 +288,7 @@ def run_internal(
     if debug:
         if aa_fail_dict:
             with open(aa_log_path, "a+") as f:
-                f.write(f"{gene.name}\n")
+                f.write(f"{path.basename(gene)}\n")
                 for tup in aa_fail_dict.values():
                     candidate, start, stop, distance, threshold = tup
                     f.write(
@@ -297,7 +297,7 @@ def run_internal(
                     f.write(f"cand seq:{candidate.seq}\ncons seq:{aa_consensus}\n")
         if nt_fail_dict:
             with open(nt_log_path, "a+") as f:
-                f.write(f"{gene.name}\n")
+                f.write(f"{path.basename(gene)}\n")
                 for tup in nt_fail_dict.values():
                     candidate, start, stop, distance, threshold = tup
                     f.write(
@@ -313,13 +313,13 @@ def run_internal(
     aa_out = [rec.get_pair() for rec in aa_references + aa_passing]
     nt_out = [rec.get_pair() for rec in nt_references + nt_passing]
 
-    aa_output = Path(output_path, "aa", gene.name)
+    aa_output = Path(output_path, "aa", path.basename(gene))
     write_fasta(
         str(aa_output),
         aa_out,
         compress=compression,
     )
-    nt_output = Path(nt_output_path, gene.name.replace(".aa.", ".nt."))
+    nt_output = Path(nt_output_path, path.basename(gene).replace(".aa.", ".nt."))
     write_fasta(
         str(nt_output),
         nt_out,
@@ -349,8 +349,11 @@ def main(args, from_folder):
     aa_input = Path(orthoset_root, "outlier", from_folder, "aa")
     nt_input = Path(orthoset_root, "outlier", from_folder, "nt")
 
+    # Store the path as a string: these go through pool.starmap, and a Path
+    # pickles as a structured object where a str does not. The Path is still
+    # built for the suffix test, it just does not travel.
     file_inputs = [
-        gene
+        str(gene)
         for gene in aa_input.iterdir()
         if ".aa" in gene.suffixes and gene.suffix in ALLOWED_EXTENSIONS
     ]
@@ -358,7 +361,7 @@ def main(args, from_folder):
     output_path = Path(orthoset_root, "outlier", "internal")
     nt_output_path = path.join(output_path, "nt")
     aa_log_path, nt_log_path = folder_check(output_path)
-    file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)
+    file_inputs.sort(key=path.getsize, reverse=True)
     arguments = []
 
     for gene in file_inputs:
