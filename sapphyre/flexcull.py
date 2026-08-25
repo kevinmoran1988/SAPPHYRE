@@ -10,6 +10,7 @@ from os import makedirs, path
 from shutil import rmtree
 
 from blosum import BLOSUM
+from numpy import flatnonzero, frombuffer, uint8
 from sapphyre_tools import (
     find_index_pair,
     join_by_tripled_index,
@@ -65,6 +66,9 @@ def align_col_removal(raw_fed_sequences, positions_to_keep):
     ]
 
 
+DASH_ORD = ord("-")
+
+
 def delete_empty_columns(raw_fed_sequences, verbose):
     """Remove columns that are 100% gaps. Returns (filtered_seqs, positions_to_keep)."""
     result = []
@@ -72,6 +76,23 @@ def delete_empty_columns(raw_fed_sequences, verbose):
     sequences = [x[1] for x in raw_fed_sequences]
     if sequences:
         sequence_length = len(sequences[0])
+
+        # A rectangular block transposes into uint8, so occupancy is one
+        # column-wise any() and the rebuild a column slice. Ragged input keeps
+        # the original path, which reports per-record length mismatches.
+        if len({len(seq) for seq in sequences}) == 1:
+            block = frombuffer("".join(sequences).encode(), dtype=uint8).reshape(
+                len(sequences), sequence_length,
+            )
+            occupied = (block != DASH_ORD).any(axis=0)
+            positions_to_keep = flatnonzero(occupied).tolist()
+            if len(positions_to_keep) == sequence_length:
+                return list(raw_fed_sequences), positions_to_keep
+            return [
+                (header, row.tobytes().decode())
+                for (header, _), row in zip(raw_fed_sequences, block[:, occupied])
+            ], positions_to_keep
+
         for i in range(sequence_length):
             if any(seq[i] != "-" for seq in sequences):
                 positions_to_keep.append(i)
@@ -466,15 +487,17 @@ def column_cull_seqs(this_seqs, column_cull, minimum_bp):
 def cull_codons(
     out_line, cull_start, cull_end, amt_matches, mismatches,
     all_dashes_by_index, character_at_each_pos, gap_present_threshold,
+    gpt_prefix,
 ):
     """Trim around stop codons within the culled region.
 
+    gpt_prefix is the per-gene prefix sum over gap_present_threshold, built
+    once by the caller. Past its last column the sum stops growing, so indices
+    beyond it clamp to the final entry.
+
     Returns (out_line, positions_to_trim, kick).
     """
-    # Prefix-sum for gap_present_threshold over the cull range
-    _gpt_prefix = [0] * (cull_end + 2)
-    for _i in range(cull_end):
-        _gpt_prefix[_i + 1] = _gpt_prefix[_i] + (1 if gap_present_threshold.get(_i, False) else 0)
+    _gpt_limit = len(gpt_prefix) - 1
 
     positions_to_trim = set()
     codons = [i for i in range(cull_start, cull_end) if out_line[i] == "*"]
@@ -495,9 +518,14 @@ def cull_codons(
         left_after = out_line[cull_start:i]
         right_after = out_line[i:cull_end]
 
-        left_ref_data = _gpt_prefix[i] - _gpt_prefix[cull_start]
+        _at_i = gpt_prefix[i if i < _gpt_limit else _gpt_limit]
+        left_ref_data = _at_i - gpt_prefix[
+            cull_start if cull_start < _gpt_limit else _gpt_limit
+        ]
         left_data = len(left_after) - left_after.count("-")
-        right_ref_data = _gpt_prefix[cull_end] - _gpt_prefix[i]
+        right_ref_data = gpt_prefix[
+            cull_end if cull_end < _gpt_limit else _gpt_limit
+        ] - _at_i
         right_data = len(right_after) - right_after.count("-")
 
         def _highest_consecutive(segment, start_idx):
@@ -678,6 +706,15 @@ class Flexcull:
             references, self.gap_threshold, self.column_cull_percent, self.filtered_mat
         )
 
+        # Prefix sum over gap_present_threshold. It is fixed for the gene, so
+        # build it here rather than rebuilding it inside every cull_codons call.
+        gpt_limit = max(gap_present_threshold) + 1 if gap_present_threshold else 0
+        gpt_prefix = [0] * (gpt_limit + 1)
+        running_gpt = 0
+        for _i in range(gpt_limit):
+            running_gpt += 1 if gap_present_threshold.get(_i, False) else 0
+            gpt_prefix[_i + 1] = running_gpt
+
         log = []
         codon_log = []
         follow_through = {}
@@ -737,6 +774,7 @@ class Flexcull:
                         out_line, cull_start, cull_end, self.amt_matches,
                         self.mismatches, all_dashes_by_index,
                         character_at_each_pos, gap_present_threshold,
+                        gpt_prefix,
                     )
 
                 out_line = "".join(out_line)
