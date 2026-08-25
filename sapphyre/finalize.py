@@ -17,6 +17,7 @@ from openpyxl.styles import PatternFill
 import requests
 from bs4 import BeautifulSoup
 
+from numpy import arange, flatnonzero, frombuffer, uint8
 from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_root, to_percent
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import log_step, logerr, logv, reset_elapsed
@@ -907,6 +908,9 @@ def strip_gap_columns(aa_content, nt_content):
     return aa_out, nt_out
 
 
+DASH_ORD = ord("-")
+
+
 def drop_empty_columns(aa_content, nt_content):
     """Drop alignment columns nothing occupies, NT codons in lockstep.
 
@@ -921,6 +925,42 @@ def drop_empty_columns(aa_content, nt_content):
 
     rows = [s for _h, s in aa_content]
     length = max(len(s) for s in rows)
+    nt_rows = [s for _h, s in nt_content]
+
+    # A rectangular alignment with exactly tripled NT transposes into one uint8
+    # block, so occupancy and the rebuild are column slices rather than a
+    # per-character scan. Ragged input keeps the original path.
+    rectangular = len({len(s) for s in rows}) == 1 and (
+        not nt_rows
+        or (len({len(s) for s in nt_rows}) == 1 and len(nt_rows[0]) == length * 3)
+    )
+
+    if rectangular:
+        aa_arr = frombuffer("".join(rows).encode(), dtype=uint8).reshape(
+            len(rows), length,
+        )
+        occupied = (aa_arr != DASH_ORD).any(axis=0)
+        if occupied.all():
+            return aa_content, nt_content
+
+        keep = flatnonzero(occupied)
+        aa_out = [
+            (h, row.tobytes().decode())
+            for (h, _), row in zip(aa_content, aa_arr[:, keep])
+        ]
+        if nt_rows:
+            nt_arr = frombuffer("".join(nt_rows).encode(), dtype=uint8).reshape(
+                len(nt_rows), length * 3,
+            )
+            nt_idx = (keep[:, None] * 3 + arange(3)).ravel()
+            nt_out = [
+                (h, row.tobytes().decode())
+                for (h, _), row in zip(nt_content, nt_arr[:, nt_idx])
+            ]
+        else:
+            nt_out = []
+        return aa_out, nt_out
+
     keep = [
         j for j in range(length)
         if any(j < len(s) and s[j] != "-" for s in rows)
@@ -1142,22 +1182,39 @@ def clean_gene(gene_config: GeneConfig):
             )
 
         if gene_config.runcolumn_stats:
-            col_dict = defaultdict(list)
             has_ambig = {}
+            raw_seqs = []
             for header, sequence in nt_content:
                 if not header.endswith("."):
                     candidate_count += 1
+                raw_seqs.append(sequence)
 
-                for i, char in enumerate(sequence):
-                    # Coverage normalization only
-                    char_norm = char.replace("X", "-").replace("?", "-")
-                    col_dict[i].append(char_norm)
-                    # Ambiguity: based on raw char
-                    if not has_ambig.get(i) and char not in AMBIG_OK:
+            # Coverage normalization only. replace is per-character
+            # independent, so normalising the whole sequence once matches the
+            # old per-character form at two calls instead of 2N.
+            norm_seqs = [s.replace("X", "-").replace("?", "-") for s in raw_seqs]
+
+            # zip transposes in C but truncates to the shortest input, so it
+            # only applies when every record shares a length.
+            if raw_seqs and len({len(s) for s in raw_seqs}) == 1:
+                col_dict = dict(enumerate(zip(*norm_seqs)))
+                # Ambiguity: based on raw char
+                for i, raw_col in enumerate(zip(*raw_seqs)):
+                    if not AMBIG_OK.issuperset(raw_col):
                         has_ambig[i] = True
+            else:
+                col_dict = defaultdict(list)
+                for raw, normalized in zip(raw_seqs, norm_seqs):
+                    for i, char in enumerate(raw):
+                        col_dict[i].append(normalized[i])
+                        if not has_ambig.get(i) and char not in AMBIG_OK:
+                            has_ambig[i] = True
 
             for col, chars in col_dict.items():
-                this_most_common = Counter(chars).most_common()
+                char_counts = Counter(chars)
+                # Only the top two entries are read below, and the len(...) == 1
+                # test still separates "one distinct value" from "more".
+                this_most_common = char_counts.most_common(2)
                 most_common_inclusive = (
                     this_most_common[0][1] if this_most_common else 0
                 )
@@ -1179,11 +1236,13 @@ def clean_gene(gene_config: GeneConfig):
                         else this_most_common[0][1]
                     )
 
-                pi_counts = Counter()
-                for b in chars:
+                # Fold U into T over the distinct characters already tallied
+                # rather than walking the column a second time.
+                pi_counts = {}
+                for b, b_count in char_counts.items():
                     b2 = "T" if b == "U" else b
                     if b2 in NUC_SET:
-                        pi_counts[b2] += 1
+                        pi_counts[b2] = pi_counts.get(b2, 0) + b_count
                 is_pi = sum(1 for v in pi_counts.values() if v >= 2) >= 2
 
                 column_stats[col] = (
