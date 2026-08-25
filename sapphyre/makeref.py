@@ -15,7 +15,7 @@ from itertools import combinations
 from math import ceil, floor as math_floor
 from multiprocessing.pool import Pool
 from pathlib import Path
-from shutil import copyfile, copyfileobj, rmtree
+from shutil import copyfile, rmtree
 from statistics import median
 from tempfile import NamedTemporaryFile
 from json import dumps
@@ -27,6 +27,7 @@ import xxhash
 from Bio import SeqIO
 from isal import igzip as isal_gzip
 from msgspec import DecodeError, json
+from numpy import arange, array, flatnonzero, frombuffer, uint8
 from sapphyre_tools import (
     blosum62_distance,
     constrained_distance,
@@ -398,6 +399,9 @@ def cull(
     return cull_result, out
 
 
+DASH_ORD = ord("-")
+
+
 def delete_empty_columns(
     references: list[AlignedRecord], verbose: bool = False, gene_file: str = ""
 ) -> list[int]:
@@ -409,6 +413,21 @@ def delete_empty_columns(
     if not references:
         return []
     seq_len = len(references[0].seq)
+
+    # Rectangular alignments transpose into uint8; occupancy and the rebuild
+    # become column operations. No record can raise IndexError in that case,
+    # so nothing is dropped. Ragged input keeps the original path.
+    if len({len(r.seq) for r in references}) == 1:
+        block = frombuffer(
+            "".join(r.seq for r in references).encode(), dtype=uint8,
+        ).reshape(len(references), seq_len)
+        occupied = (block != DASH_ORD).any(axis=0)
+        to_keep = flatnonzero(occupied).tolist()
+        for ref, row in zip(references, block[:, occupied]):
+            ref.seq = row.tobytes().decode()
+            ref.remake_indices()
+        return to_keep
+
     to_keep = [i for i in range(seq_len) if any(r.seq[i] != "-" for r in references)]
 
     bad_indices = set()
@@ -433,6 +452,20 @@ def delete_nt_columns(
     references: list[tuple[str, str]], to_keep: list[int]
 ) -> list[tuple[str, str]]:
     """Keep only NT codons at positions in *to_keep*."""
+    if not references or not to_keep:
+        return [(header, "") for header, _ in references]
+
+    nt_len = len(references[0][1])
+    if len({len(seq) for _h, seq in references}) == 1 and to_keep[-1] * 3 + 3 <= nt_len:
+        block = frombuffer(
+            "".join(seq for _h, seq in references).encode(), dtype=uint8,
+        ).reshape(len(references), nt_len)
+        codon_index = (array(to_keep)[:, None] * 3 + arange(3)).ravel()
+        return [
+            (header, row.tobytes().decode())
+            for (header, _), row in zip(references, block[:, codon_index])
+        ]
+
     return [
         (header, "".join(seq[x * 3 : x * 3 + 3] for x in to_keep))
         for header, seq in references
@@ -1395,23 +1428,13 @@ def generate_subset(
             if os.path.exists(gene_as_nt):
                 nt_seqs = dict(parse_fasta(gene_as_nt))
 
-        # Decompress .gz to temp if needed
-        temp_file = None
-        if raw_file.endswith(".gz"):
-            temp_file = NamedTemporaryFile(dir=get_temp_dir(), delete=False)
-            with isal_gzip.open(raw_file, "rb") as f_in, open(temp_file.name, "wb") as f_out:
-                copyfileobj(f_in, f_out)
-            file = temp_file.name
-        else:
-            file = raw_file
-
         counter = Counter()
 
         # Detect multi-headers
         headers: set[str] = set()
         multiheaders: set[str] = set()
         if not gfm and not skip_multi_headers:
-            with open(file) as fp:
+            with _open_fasta(raw_file) as fp:
                 for line in fp:
                     if line[0] != ">" or line[-1] == ".":
                         continue
@@ -1426,20 +1449,27 @@ def generate_subset(
                     else:
                         headers.add(header)
 
-        for seq_record in SeqIO.parse(file, "fasta"):
-            _parse_one_record(
-                seq_record, file, raw_file, gfm, multiheaders, counter,
-                taxon_to_kick, nt_seqs, subset, exclusive_refs,
-            )
-
-        if temp_file is not None:
-            os.unlink(temp_file.name)
+        with _open_fasta(raw_file) as fp:
+            for seq_record in SeqIO.parse(fp, "fasta"):
+                _parse_one_record(
+                    seq_record, raw_file, gfm, multiheaders, counter,
+                    taxon_to_kick, nt_seqs, subset, exclusive_refs,
+                )
 
     return subset, exclusive_refs
 
 
+def _open_fasta(p):
+    """Open a fasta for text reading, decompressing .gz on the fly.
+
+    This replaces decompressing the whole file to a temp path and reading
+    that back twice; both readers below take a handle.
+    """
+    return isal_gzip.open(p, "rt") if p.endswith(".gz") else open(p)
+
+
 def _parse_one_record(
-    seq_record, file, raw_file, gfm, multiheaders, counter,
+    seq_record, raw_file, gfm, multiheaders, counter,
     taxon_to_kick, nt_seqs, subset, exclusive_refs,
 ):
     """Parse a single SeqIO record into *subset* (mutates in place)."""
