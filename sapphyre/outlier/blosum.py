@@ -10,7 +10,8 @@ from pathlib import Path
 from statistics import median
 
 from msgspec import Struct
-from numpy import float16, isnan, nan, nanpercentile, nanmedian
+from math import isnan as scalar_isnan
+from numpy import float16, isnan, nan
 from sapphyre_tools import (
     blosum62_candidate_to_reference,
     blosum62_distance,
@@ -42,6 +43,39 @@ class Record(Struct):
     def get_result(self):
         """Return a CSV line of this record's outlier results."""
         return f"{self.id}, {self.mean_distance}, {self.upper_bound}, {self.grade}, {self.iqr}\n"
+
+
+def _midpoint_percentile(values, q) -> float:
+    """nanpercentile(values, q, method="midpoint") for a small Python list.
+
+    numpy's dispatch dominates at these sizes -- the arrays here hold one entry
+    per reference pair. Bit-exact against numpy over randomised inputs.
+    """
+    clean = sorted(value for value in values if not scalar_isnan(value))
+    length = len(clean)
+    if length == 0:
+        return nan
+    if length == 1:
+        return clean[0]
+    virtual_index = (q / 100.0) * (length - 1)
+    lower = int(virtual_index)
+    if lower >= length - 1:
+        return clean[-1]
+    if virtual_index == lower:
+        return clean[lower]
+    return (clean[lower] + clean[lower + 1]) / 2.0
+
+
+def _median_ignoring_nan(values) -> float:
+    """nanmedian for a small Python list."""
+    clean = sorted(value for value in values if not scalar_isnan(value))
+    length = len(clean)
+    if length == 0:
+        return nan
+    middle = length // 2
+    if length % 2:
+        return clean[middle]
+    return (clean[middle - 1] + clean[middle]) / 2.0
 
 
 def nan_check(iterable) -> bool:
@@ -245,12 +279,12 @@ def compare_means(
         if has_ref_distances:
             gene_label = ref_alignments[0].id.split("|")[0]
             try:
-                Q1 = nanpercentile(all_pairs, 25, method="midpoint")
+                Q1 = _midpoint_percentile(all_pairs, 25)
             except (IndexError, RuntimeError):
                 Q1 = 0.0
                 print(f"Q1 error caused by references in {gene_label}")
             try:
-                Q3 = nanpercentile(all_pairs, 75, method="midpoint")
+                Q3 = _midpoint_percentile(all_pairs, 75)
             except (IndexError, RuntimeError):
                 Q3 = 0.0
                 print(f"Q3 error caused by references in {gene_label}")
@@ -270,7 +304,7 @@ def compare_means(
                 candidate_distances = candidate_pairwise_calls(candidate, ref_alignments)
                 if not candidate_distances:
                     print("Cand")
-                candidate.mean_distance = nanmedian(candidate_distances)
+                candidate.mean_distance = _median_ignoring_nan(candidate_distances)
                 if candidate.mean_distance <= upper_bound:
                     candidate.grade = "Pass"
                     passing.append(candidate)
