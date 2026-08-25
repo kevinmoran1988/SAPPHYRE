@@ -221,6 +221,20 @@ def _sort_records_by_input_order(
     ]
 
 
+def _sort_candidates_by_start(records: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Return records with the candidate block ordered by aligned start.
+
+    References (``header`` ending in ``.``) keep their leading position and
+    relative order. Must be applied *after* cull_columns: the per-sequence
+    culls move a candidate's first residue, so an order established on the
+    pre-cull alignment no longer holds once the culls are applied.
+    """
+    references = [r for r in records if r[0].endswith(".")]
+    candidates = [r for r in records if not r[0].endswith(".")]
+    candidates.sort(key=lambda x: find_index_pair(x[1], "-")[0])
+    return references + candidates
+
+
 def _init_pool_worker(aligner_instance):
     global _pool_aligner
     _pool_aligner = aligner_instance
@@ -322,8 +336,6 @@ class Aligner:
 
         if self.is_genome:
             output = _sort_records_by_input_order(output, candidate_input_order)
-        else:
-            output.sort(key=lambda x: find_index_pair(x[1], "-")[0])
 
         result_path = aa_output_path.format(gene)
         nt_cull_map = {}
@@ -400,6 +412,13 @@ class Aligner:
                                 f"Warning: failed to append low-complexity log "
                                 f"for {gene}: {e}"
                             )
+
+        # cull_columns drops residues per sequence -- a read whose stray
+        # leading block is culled starts much further right than the pre-cull
+        # sort assumed -- so reads are ordered by start here, on the final
+        # sequences. Genome keeps its input order.
+        if not self.is_genome:
+            final_records = _sort_candidates_by_start(final_records)
 
         gff_culls = {}
         gff_intron_culls = {}
@@ -500,6 +519,8 @@ class Aligner:
                             split_final.append((exon_header, "".join(exon_seq_chars)))
 
                     final_records = split_final
+                    if not self.is_genome:
+                        final_records = _sort_candidates_by_start(final_records)
 
                     # Split adjusted NT the same way.
                     split_nt = []
