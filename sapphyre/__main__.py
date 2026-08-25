@@ -327,6 +327,13 @@ def prepare_args(par):
         action="store_true",
         help="Force re-build of existing sequences DB.",
     )
+    par.add_argument(
+        "-ntr",
+        "--no-trim",
+        action="store_true",
+        help="Disable adapter trimming and quality filtering of reads. "
+        "Trimming is on by default and never runs on genomic input.",
+    )
 
 
 def prepare(args):

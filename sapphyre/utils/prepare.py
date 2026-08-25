@@ -267,6 +267,7 @@ def process_as_reads(
     minimum_sequence_length: int,
     recipe: list[str],
     nt_db: wrap_rocks.RocksDB,
+    trim: bool,
 ) -> tuple[int, int, bytes]:
     """Deduplicate reads and insert into the database in batches.
 
@@ -279,8 +280,10 @@ def process_as_reads(
     """
     logv("Running fast dedupe on sequences...")
     prepared = sapphyre_tools.dedupe_reads(
-        list(map(str, components)), minimum_sequence_length, BATCH_SIZE
+        list(map(str, components)), minimum_sequence_length, BATCH_SIZE, trim
     )
+    if trim:
+        _log_trim_summary(prepared)
     log_step("Dedupe done.", "Inserting batches.", lap=True)
 
     for index in range(prepared.batch_count()):
@@ -294,6 +297,25 @@ def process_as_reads(
     nt_db.put("getall:batches", ",".join(recipe))
 
     return prepared.record_count(), prepared.total_dupes(), prepared.packed_dupes()
+
+
+def _log_trim_summary(prepared) -> None:
+    """Report what trimming did, so a surprising read count is explainable."""
+    r1, r2 = prepared.detected_adapters()
+    if r1 or r2:
+        found = ", ".join(a for a in (r1, r2) if a)
+        logv(f"Adapters detected: {found}")
+    else:
+        logv("No adapter detected; the library looks clean.")
+
+    qual, n_base, length, dimer = prepared.filtered_counts()
+    dropped = qual + n_base + length + dimer
+    logv(
+        f"Trimmed {prepared.adapter_trimmed_reads():,} reads "
+        f"({prepared.adapter_trimmed_bases():,} bases of adapter). "
+        f"Dropped {dropped:,} of {prepared.reads_in():,} reads "
+        f"(quality {qual:,}, N {n_base:,}, length {length:,}, dimer {dimer:,})."
+    )
 
 
 def looks_like_fastq(path: Path) -> bool:
@@ -331,6 +353,7 @@ class PrepareTaxaJob:
     processes: int
     input_type: str
     force_overwrite: bool
+    trim: bool = True
     first_iteration: bool = True
     never_overwrite: bool = False
     nt_compression: str = NT_COMPRESSION_DEFAULT
@@ -497,6 +520,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             job.minimum_sequence_length,
             recipe,
             nt_db,
+            job.trim,
         )
 
     log_step("Done!", "Inserting sequences into database.", lap=True)
@@ -582,6 +606,7 @@ def main(args):
                 processes=args.processes,
                 input_type=args.input_type,
                 force_overwrite=args.overwrite,
+                trim=not getattr(args, "no_trim", False),
                 first_iteration=getattr(args, "first_iteration", True),
                 never_overwrite=getattr(args, "never_overwrite", False),
                 nt_compression=getattr(args, "nt_compression", NT_COMPRESSION_DEFAULT),
