@@ -1004,8 +1004,9 @@ def process_gene(
     """Fold resolve -> internal -> recover for one gene in memory, then write the
     final aa/nt once into the resolve output folder. internal/ and recovered/ are
     never produced; threading the records is equivalent to running the three
-    stages on disk. ``trimmed_folder`` is None when trimmed inputs are missing,
-    which skips recovery (matching recover.main's soft-fail)."""
+    stages on disk. ``trimmed_folder`` is None whenever recovery is not to run
+    -- recover is off by default, and it also soft-fails when the trimmed
+    inputs are missing (matching recover.main)."""
     # Lazy import: sibling outlier stages, imported here to avoid any
     # package-init import-order cycle with outlier/__init__.
     from . import internal, recover
@@ -1074,11 +1075,16 @@ def main(args, sub_dir):
         makedirs(str(aa_output), exist_ok=True)
         makedirs(str(nt_output), exist_ok=True)
 
-    # Folded internal + recover inputs. Recover pulls kicked reads from trimmed/
-    # against the blosum-surviving header set; a missing trimmed/ skips recovery.
+    # Folded internal + recover inputs. Recover is off unless --enable-recover
+    # is passed; when on it pulls kicked reads from trimmed/ against the
+    # blosum-surviving header set, and a missing trimmed/ skips it anyway.
     blosum_nt_folder = Path(orthoset_root, "outlier", "blosum", "nt")
     trimmed_folder = Path(orthoset_root, "trimmed")
-    if not trimmed_folder.exists():
+    if not getattr(args, "enable_recover", False):
+        logv("Recover is off; resolve will emit the internal output as-is. "
+             "Pass --enable-recover to run it.")
+        trimmed_folder = None
+    elif not trimmed_folder.exists():
         logv(f"WARNING: trimmed folder not found at {trimmed_folder} -- "
              "skipping the recovery step of the reads outlier fold.", level=0)
         trimmed_folder = None
@@ -1136,9 +1142,12 @@ def main(args, sub_dir):
         if len(log) > 1:
             log_final.extend(log)
 
+    recovered_msg = (
+        f" Recovered {total_recovered} sequences." if trimmed_folder is not None else ""
+    )
     logv(f"{folder}: {ambig_count} ambiguous loci found. Kicked {total_kicks} "
-         f"sequences total. {len(total_unresolved)} unresolved ambiguous. "
-         f"Recovered {total_recovered} sequences.")
+         f"sequences total. {len(total_unresolved)} unresolved ambiguous."
+         f"{recovered_msg}")
 
     if args.debug:
         resolve_log_dir = Path(orthoset_root, "logs")

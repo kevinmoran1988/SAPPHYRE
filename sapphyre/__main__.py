@@ -919,6 +919,12 @@ def outlier_args(par):
         action="store_true",
         help="Use duplicate counts in resolve (reads only).",
     )
+    resolve_args.add_argument(
+        "-er",
+        "--enable-recover",
+        action="store_true",
+        help="Run the recover step inside resolve (reads only). Off by default.",
+    )
     # Internal-specific arguments
     internal_args = par.add_argument_group("Internal-specific arguments - Reads only!")
     internal_args.add_argument(
