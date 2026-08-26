@@ -1081,8 +1081,7 @@ def main(args, sub_dir):
     blosum_nt_folder = Path(orthoset_root, "outlier", "blosum", "nt")
     trimmed_folder = Path(orthoset_root, "trimmed")
     if not getattr(args, "enable_recover", False):
-        logv("Recover is off; resolve will emit the internal output as-is. "
-             "Pass --enable-recover to run it.")
+        # Off by default, so this is the normal path and says nothing.
         trimmed_folder = None
     elif not trimmed_folder.exists():
         logv(f"WARNING: trimmed folder not found at {trimmed_folder} -- "

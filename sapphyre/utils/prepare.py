@@ -269,7 +269,7 @@ def process_as_reads(
     nt_db: wrap_rocks.RocksDB,
     trim: bool,
     report_prefix: Path | None = None,
-    html_report: bool = False,
+    html_report: bool = True,
 ) -> tuple[int, int, bytes]:
     """Deduplicate reads and insert into the database in batches.
 
@@ -647,7 +647,7 @@ class PrepareTaxaJob:
     input_type: str
     force_overwrite: bool
     trim: bool = True
-    reports: bool = False
+    reports: bool = True
     first_iteration: bool = True
     never_overwrite: bool = False
     nt_compression: str = NT_COMPRESSION_DEFAULT
@@ -905,7 +905,7 @@ def main(args):
                 input_type=args.input_type,
                 force_overwrite=args.overwrite,
                 trim=not getattr(args, "no_trim", False),
-                reports=getattr(args, "reports", False),
+                reports=not getattr(args, "no_reports", False),
                 first_iteration=getattr(args, "first_iteration", True),
                 never_overwrite=getattr(args, "never_overwrite", False),
                 nt_compression=getattr(args, "nt_compression", NT_COMPRESSION_DEFAULT),
