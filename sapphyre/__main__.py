@@ -328,6 +328,13 @@ def prepare_args(par):
         help="Force re-build of existing sequences DB.",
     )
     par.add_argument(
+        "-rep",
+        "--reports",
+        action="store_true",
+        help="Also write a browsable HTML report beside the JSON one. "
+        "The JSON is always written for read input.",
+    )
+    par.add_argument(
         "-ntr",
         "--no-trim",
         action="store_true",

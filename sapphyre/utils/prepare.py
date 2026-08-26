@@ -268,6 +268,8 @@ def process_as_reads(
     recipe: list[str],
     nt_db: wrap_rocks.RocksDB,
     trim: bool,
+    report_prefix: Path | None = None,
+    html_report: bool = False,
 ) -> tuple[int, int, bytes]:
     """Deduplicate reads and insert into the database in batches.
 
@@ -284,6 +286,11 @@ def process_as_reads(
     )
     if trim:
         _log_trim_summary(prepared)
+        if report_prefix is not None:
+            report = _build_report(prepared, components, minimum_sequence_length)
+            _write_report_json(report, report_prefix.with_suffix(".json"))
+            if html_report:
+                _write_report_html(report, report_prefix.with_suffix(".html"))
     log_step("Dedupe done.", "Inserting batches.", lap=True)
 
     for index in range(prepared.batch_count()):
@@ -297,6 +304,292 @@ def process_as_reads(
     nt_db.put("getall:batches", ",".join(recipe))
 
     return prepared.record_count(), prepared.total_dupes(), prepared.packed_dupes()
+
+
+def _build_report(prepared, components, min_length: int) -> dict:
+    """Collect what prepare did to the reads.
+
+    Everything here is already counted during the single pass over the input,
+    so a report costs a dict and a file write. Per-cycle quality curves are
+    deliberately absent: accumulating those is a large share of what makes
+    fastp slow, and nothing downstream reads them.
+    """
+    qual, n_base, length, dimer = prepared.filtered_counts()
+    r1, r2 = prepared.detected_adapters()
+    bases_in, bases_out = prepared.base_counts()
+    polyx_reads, polyx_bases = prepared.polyx_trimmed()
+    reads_in = prepared.reads_in()
+    reads_out = prepared.reads_passed()
+    uniques = prepared.record_count()
+    dupes = prepared.total_dupes()
+
+    insert = prepared.insert_size_histogram()
+    insert_block = None
+    if insert:
+        # The final bucket holds pairs whose overlap could not be placed.
+        placed = insert[:-1]
+        peak = max(range(len(placed)), key=placed.__getitem__) if any(placed) else None
+        insert_block = {"peak": peak, "unplaced": insert[-1], "histogram": insert}
+
+    lengths = prepared.length_histogram()
+    report = {
+        "tool": "sapphyre prepare",
+        "inputs": [str(c) for c in components],
+        "summary": {
+            "reads_before": reads_in,
+            "reads_after": reads_out,
+            "bases_before": bases_in,
+            "bases_after": bases_out,
+            "mean_length_before": round(bases_in / reads_in, 1) if reads_in else 0,
+            "mean_length_after": round(bases_out / reads_out, 1) if reads_out else 0,
+        },
+        "adapter_trimming": {
+            "read1_adapter": r1,
+            "read2_adapter": r2,
+            "reads_trimmed": prepared.adapter_trimmed_reads(),
+            "bases_trimmed": prepared.adapter_trimmed_bases(),
+            "polyx_reads_trimmed": polyx_reads,
+            "polyx_bases_trimmed": polyx_bases,
+        },
+        "filtering": {
+            "passed": reads_out,
+            "low_quality": qual,
+            "too_many_n": n_base,
+            "too_short": length,
+            "adapter_dimer": dimer,
+        },
+        "duplication": {
+            "unique_sequences": uniques,
+            "duplicate_observations": dupes,
+            "rate": round(dupes / (uniques + dupes), 4) if uniques + dupes else 0.0,
+            "note": (
+                "Counted after trimming and after the --min-seq-length filter, "
+                "so these are the sequences actually stored."
+            ),
+        },
+        "length_filter": {
+            "min_seq_length": min_length,
+            "reads_after_trimming": reads_out,
+            "below_floor": sum(lengths[:min_length]),
+            "reads_stored": uniques + dupes,
+            "histogram": lengths,
+        },
+    }
+    if insert_block is not None:
+        report["insert_size"] = insert_block
+    return report
+
+
+def _write_report_json(report: dict, path: Path) -> None:
+    try:
+        # `json` here is msgspec's, already imported for the rest of prepare.
+        path.write_bytes(json.format(json.encode(report), indent=1))
+        logv(f"Wrote report to {path}")
+    except OSError as e:
+        logv(f"WARNING: could not write report to {path}: {e}", level=0)
+
+
+def _svg_histogram(counts: list[int], marker: int | None, marker_label: str) -> str:
+    """A bar chart over every bucket, as inline SVG so the page stays offline."""
+    if not counts or not any(counts):
+        return "<p class='empty'>No data.</p>"
+    width, height, pad = 720, 160, 24
+    top = max(counts)
+    n = len(counts)
+    step = width / n
+    bars = []
+    for i, c in enumerate(counts):
+        if not c:
+            continue
+        h = max(1.0, (c / top) * (height - pad))
+        bars.append(
+            f"<rect x='{i * step:.2f}' y='{height - pad - h:.2f}' "
+            f"width='{max(step, 0.8):.2f}' height='{h:.2f}'/>"
+        )
+    mark = ""
+    if marker is not None and 0 <= marker < n:
+        x = marker * step
+        mark = (
+            f"<line class='mark' x1='{x:.2f}' y1='0' x2='{x:.2f}' y2='{height - pad}'/>"
+            f"<text class='marktext' x='{min(x + 4, width - 90):.2f}' y='12'>"
+            f"{marker_label}</text>"
+        )
+    ticks = "".join(
+        f"<text class='tick' x='{(n * f) * step:.2f}' y='{height - 8}'>{int(n * f)}</text>"
+        for f in (0, 0.25, 0.5, 0.75)
+    )
+    return (
+        f"<svg viewBox='0 0 {width} {height}' preserveAspectRatio='none' "
+        f"role='img'><g class='bars'>{''.join(bars)}</g>{mark}{ticks}</svg>"
+    )
+
+
+def _nsplit_note(lf: dict) -> str:
+    """Explain the gap when the three rows do not subtract exactly.
+
+    A read containing N is stored as its N-free runs, so one read can become
+    several records or none. That makes `stored` differ slightly from
+    `after trimming - below the floor`, and a reader who subtracts will notice.
+    """
+    expected = lf["reads_after_trimming"] - lf["below_floor"]
+    gap = lf["reads_stored"] - expected
+    if gap == 0:
+        return ""
+    direction = "more" if gap > 0 else "fewer"
+    return (
+        f"<p class='note'>{abs(gap):,} {direction} than the subtraction implies: "
+        "reads containing N are stored as their N-free runs, so one read can "
+        "become several records or none.</p>"
+    )
+
+
+def _write_report_html(report: dict, path: Path) -> None:
+    """Render the same numbers as a self-contained page.
+
+    No external assets: this has to open from a results directory on a machine
+    with no network.
+    """
+
+    def num(x):
+        return f"{x:,}" if isinstance(x, int) else x
+
+    def pct(part, whole):
+        return f"{100 * part / whole:.1f}%" if whole else "-"
+
+    s = report["summary"]
+    a = report["adapter_trimming"]
+    f = report["filtering"]
+    d = report["duplication"]
+    lf = report["length_filter"]
+    ins = report.get("insert_size")
+    reads_in = s["reads_before"]
+
+    rows = lambda pairs: "".join(
+        f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in pairs
+    )
+
+    filter_rows = "".join(
+        f"<tr><th>{label}</th><td>{num(f[key])}</td><td>{pct(f[key], reads_in)}</td></tr>"
+        for label, key in (
+            ("passed", "passed"),
+            ("low quality", "low_quality"),
+            ("too short", "too_short"),
+            ("adapter dimer", "adapter_dimer"),
+            ("too many N", "too_many_n"),
+        )
+    )
+
+    insert_section = ""
+    if ins:
+        insert_section = f"""
+    <section>
+      <h2>Insert size</h2>
+      <table>{rows([
+        ("peak", f"{ins['peak']} bp"),
+        ("pairs unplaced", f"{num(ins['unplaced'])} ({pct(ins['unplaced'], reads_in // 2)})"),
+      ])}</table>
+      <figure>{_svg_histogram(ins["histogram"][:-1], ins["peak"], f"peak {ins['peak']} bp")}
+      <figcaption>Fragment length, one bar per bp. Pairs whose overlap could not
+      be placed are excluded.</figcaption></figure>
+    </section>"""
+
+    body = f"""<h1>SAPPHYRE prepare</h1>
+    <p class="sub">{"<br>".join(report["inputs"])}</p>
+
+    <section>
+      <h2>Summary</h2>
+      <table>{rows([
+        ("reads in", num(s["reads_before"])),
+        ("reads out", f'{num(s["reads_after"])} ({pct(s["reads_after"], reads_in)})'),
+        ("bases in", num(s["bases_before"])),
+        ("bases out", f'{num(s["bases_after"])} ({pct(s["bases_after"], s["bases_before"])})'),
+        ("mean length", f'{s["mean_length_before"]} &rarr; {s["mean_length_after"]} bp'),
+      ])}</table>
+    </section>
+
+    <section>
+      <h2>Adapter trimming</h2>
+      <table>{rows([
+        ("read 1 adapter", f'<code>{a["read1_adapter"] or "none detected"}</code>'),
+        ("read 2 adapter", f'<code>{a["read2_adapter"] or "none detected"}</code>'),
+        ("reads trimmed", f'{num(a["reads_trimmed"])} ({pct(a["reads_trimmed"], reads_in)})'),
+        ("bases removed", f'{num(a["bases_trimmed"])} ({pct(a["bases_trimmed"], s["bases_before"])} of input)'),
+        ("polyG / polyX", f'{num(a["polyx_reads_trimmed"])} reads, {num(a["polyx_bases_trimmed"])} bases'),
+      ])}</table>
+    </section>
+
+    <section>
+      <h2>Filtering</h2>
+      <table class="wide">{filter_rows}</table>
+    </section>
+
+    <section>
+      <h2>Length filter</h2>
+      <table class="wide">
+        <tr><th>reads after trimming</th><td>{num(lf["reads_after_trimming"])}</td><td></td></tr>
+        <tr><th>below the floor ({lf["min_seq_length"]} bp)</th>
+            <td>{num(lf["below_floor"])}</td>
+            <td>{pct(lf["below_floor"], lf["reads_after_trimming"])}</td></tr>
+        <tr><th>stored</th><td>{num(lf["reads_stored"])}</td>
+            <td>{pct(lf["reads_stored"], lf["reads_after_trimming"])}</td></tr>
+      </table>
+      {_nsplit_note(lf)}
+      <figure>{_svg_histogram(lf["histogram"], lf["min_seq_length"], f"floor {lf['min_seq_length']} bp")}
+      <figcaption>One bar per read length. Everything left of the marker is
+      discarded before the sequences database.</figcaption></figure>
+    </section>
+{insert_section}
+    <section>
+      <h2>Duplication</h2>
+      <table>{rows([
+        ("unique sequences", num(d["unique_sequences"])),
+        ("duplicate observations", num(d["duplicate_observations"])),
+        ("rate", f'{100 * d["rate"]:.1f}%'),
+      ])}</table>
+      <p class="note">{d["note"]}</p>
+    </section>"""
+
+    html = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>prepare report</title>
+<style>
+ :root {{ --ink:#16202a; --soft:#5b6a78; --line:#d8e0e6; --bg:#fbfcfd;
+          --panel:#fff; --bar:#2f7f8a; --mark:#b4502c; }}
+ * {{ box-sizing:border-box }}
+ body {{ margin:0; padding:2rem 1.25rem 4rem; background:var(--bg); color:var(--ink);
+        font:15px/1.55 ui-sans-serif,system-ui,"Segoe UI",Helvetica,sans-serif; }}
+ .wrap {{ max-width:820px; margin:0 auto; }}
+ h1 {{ font-size:1.5rem; margin:0 0 .25rem; letter-spacing:-.01em }}
+ h2 {{ font-size:1rem; margin:0 0 .6rem; text-transform:uppercase;
+       letter-spacing:.08em; color:var(--soft); font-weight:600 }}
+ .sub {{ margin:0 0 2rem; color:var(--soft); font-size:.85rem;
+         font-family:ui-monospace,Menlo,Consolas,monospace; word-break:break-all }}
+ section {{ background:var(--panel); border:1px solid var(--line); border-radius:6px;
+            padding:1.1rem 1.25rem; margin-bottom:1rem }}
+ table {{ border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums }}
+ th {{ text-align:left; font-weight:500; color:var(--soft); padding:.3rem .75rem .3rem 0;
+       white-space:nowrap; width:1%; }}
+ td {{ padding:.3rem 0; text-align:right }}
+ table.wide td {{ text-align:right; padding-left:1.5rem }}
+ table.wide td:last-child {{ color:var(--soft); width:5rem }}
+ code {{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.85em }}
+ figure {{ margin:1rem 0 0 }}
+ svg {{ width:100%; height:160px; display:block }}
+ .bars rect {{ fill:var(--bar) }}
+ .mark {{ stroke:var(--mark); stroke-width:1.5; stroke-dasharray:3 3 }}
+ .marktext {{ fill:var(--mark); font-size:11px }}
+ .tick {{ fill:var(--soft); font-size:10px }}
+ figcaption, .note {{ color:var(--soft); font-size:.82rem; margin-top:.5rem }}
+ .empty {{ color:var(--soft) }}
+</style></head><body><div class="wrap">
+{body}
+</div></body></html>"""
+    try:
+        path.write_text(html)
+        logv(f"Wrote report to {path}")
+    except OSError as e:
+        logv(f"WARNING: could not write report to {path}: {e}", level=0)
 
 
 def _log_trim_summary(prepared) -> None:
@@ -354,6 +647,7 @@ class PrepareTaxaJob:
     input_type: str
     force_overwrite: bool
     trim: bool = True
+    reports: bool = False
     first_iteration: bool = True
     never_overwrite: bool = False
     nt_compression: str = NT_COMPRESSION_DEFAULT
@@ -521,6 +815,10 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             recipe,
             nt_db,
             job.trim,
+            # <taxa>_qual.json / .html, beside the sequences database.
+            taxa_destination_directory
+            / f"{Path(job.formatted_taxa_out).stem}_qual",
+            job.reports,
         )
 
     log_step("Done!", "Inserting sequences into database.", lap=True)
@@ -607,6 +905,7 @@ def main(args):
                 input_type=args.input_type,
                 force_overwrite=args.overwrite,
                 trim=not getattr(args, "no_trim", False),
+                reports=getattr(args, "reports", False),
                 first_iteration=getattr(args, "first_iteration", True),
                 never_overwrite=getattr(args, "never_overwrite", False),
                 nt_compression=getattr(args, "nt_compression", NT_COMPRESSION_DEFAULT),
