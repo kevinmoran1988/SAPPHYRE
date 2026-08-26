@@ -328,6 +328,13 @@ def prepare_args(par):
         help="Force re-build of existing sequences DB.",
     )
     par.add_argument(
+        "-nrf",
+        "--no-repeat-filter",
+        action="store_true",
+        help="Keep tandem-repeat sequences. They are dropped by default: "
+        "microsatellites and satellite DNA that align poorly and add noise.",
+    )
+    par.add_argument(
         "-nrep",
         "--no-reports",
         action="store_true",

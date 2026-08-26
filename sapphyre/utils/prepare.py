@@ -268,6 +268,7 @@ def process_as_reads(
     recipe: list[str],
     nt_db: wrap_rocks.RocksDB,
     trim: bool,
+    repeat_filter: bool = True,
     report_prefix: Path | None = None,
     html_report: bool = True,
 ) -> tuple[int, int, bytes]:
@@ -282,12 +283,14 @@ def process_as_reads(
     """
     logv("Running fast dedupe on sequences...")
     prepared = sapphyre_tools.dedupe_reads(
-        list(map(str, components)), minimum_sequence_length, BATCH_SIZE, trim
+        list(map(str, components)), minimum_sequence_length, BATCH_SIZE, trim, repeat_filter
     )
     if trim:
         _log_trim_summary(prepared)
         if report_prefix is not None:
-            report = _build_report(prepared, components, minimum_sequence_length)
+            report = _build_report(
+                prepared, components, minimum_sequence_length, repeat_filter
+            )
             _write_report_json(report, report_prefix.with_suffix(".json"))
             if html_report:
                 _write_report_html(report, report_prefix.with_suffix(".html"))
@@ -306,7 +309,9 @@ def process_as_reads(
     return prepared.record_count(), prepared.total_dupes(), prepared.packed_dupes()
 
 
-def _build_report(prepared, components, min_length: int) -> dict:
+def _build_report(
+    prepared, components, min_length: int, repeat_filter: bool = True
+) -> dict:
     """Collect what prepare did to the reads.
 
     Everything here is already counted during the single pass over the input,
@@ -318,9 +323,13 @@ def _build_report(prepared, components, min_length: int) -> dict:
     r1, r2 = prepared.detected_adapters()
     bases_in, bases_out = prepared.base_counts()
     polyx_reads, polyx_bases = prepared.polyx_trimmed()
+    rep_seqs, rep_reads, rep_bases = prepared.repeats_removed()
+    rep_units, rep_distinct = prepared.repeat_units()
     reads_in = prepared.reads_in()
     reads_out = prepared.reads_passed()
     uniques = prepared.record_count()
+    # Removals are gone from the record count, so add them back.
+    seqs_seen = uniques + rep_seqs
     dupes = prepared.total_dupes()
 
     insert = prepared.insert_size_histogram()
@@ -350,6 +359,36 @@ def _build_report(prepared, components, min_length: int) -> dict:
             "bases_trimmed": prepared.adapter_trimmed_bases(),
             "polyx_reads_trimmed": polyx_reads,
             "polyx_bases_trimmed": polyx_bases,
+        },
+        "repeat_filter": {
+            "enabled": repeat_filter,
+            "sequences_removed": rep_seqs,
+            "sequences_removed_pct": round(100 * rep_seqs / seqs_seen, 2)
+            if seqs_seen
+            else 0.0,
+            "reads_removed": rep_reads,
+            "reads_removed_pct": round(100 * rep_reads / reads_out, 2)
+            if reads_out
+            else 0.0,
+            "bases_removed": rep_bases,
+            "distinct_units": rep_distinct,
+            "units": [
+                {
+                    "unit": u,
+                    "sequences": n,
+                    "share_pct": round(100 * n / rep_seqs, 2) if rep_seqs else 0.0,
+                }
+                for u, n in rep_units
+            ],
+            "note": (
+                "Tandem repeats, dropped after dedup and after the length "
+                "floor. Detected by composition-normalised self-similarity, so "
+                "base-biased but aperiodic sequence is kept. A unit is the "
+                "consensus over its copies, folded across rotation and strand, "
+                "so (AG)n, (GA)n and (CT)n are one satellite rather than three."
+            )
+            if repeat_filter
+            else "Disabled with --no-repeat-filter; no sequences were tested.",
         },
         "filtering": {
             "passed": reads_out,
@@ -493,6 +532,41 @@ def _write_report_html(report: dict, path: Path) -> None:
       be placed are excluded.</figcaption></figure>
     </section>"""
 
+    rf = report["repeat_filter"]
+    if not rf["enabled"]:
+        repeat_body = f"<table>{rows([('status', 'disabled')])}</table>"
+    else:
+        rep_seqs = rf["sequences_removed"]
+        # Fold the truncated tail back in so the shares add to the whole.
+        listed = sum(u["sequences"] for u in rf["units"])
+        unit_rows = "".join(
+            f"<tr><th>({u['unit']})n</th><td>{num(u['sequences'])}</td>"
+            f"<td>{u['share_pct']:.1f}%</td></tr>"
+            for u in rf["units"][:10]
+        )
+        if rep_seqs > listed or len(rf["units"]) > 10:
+            rest = rep_seqs - sum(u["sequences"] for u in rf["units"][:10])
+            unit_rows += (
+                f"<tr><th>other ({num(rf['distinct_units'] - 10)} units)</th>"
+                f"<td>{num(rest)}</td><td>{pct(rest, rep_seqs)}</td></tr>"
+            )
+
+        repeat_body = f"""<table>{rows([
+        ("sequences removed", f'{num(rep_seqs)} ({rf["sequences_removed_pct"]:.1f}% of unique)'),
+        ("reads they represented", f'{num(rf["reads_removed"])} ({rf["reads_removed_pct"]:.1f}% of surviving)'),
+        ("bases removed", num(rf["bases_removed"])),
+        ("distinct repeat units", num(rf["distinct_units"])),
+      ])}</table>
+
+      <h3>Repeat units</h3>
+      <table><tr><th>unit</th><th>sequences</th><th>share</th></tr>{unit_rows}</table>"""
+
+    repeat_section = f"""    <section>
+      <h2>Repeat filter</h2>
+      {repeat_body}
+      <p class="note">{rf["note"]}</p>
+    </section>"""
+
     body = f"""<h1>SAPPHYRE prepare</h1>
     <p class="sub">{"<br>".join(report["inputs"])}</p>
 
@@ -539,6 +613,8 @@ def _write_report_html(report: dict, path: Path) -> None:
       discarded before the sequences database.</figcaption></figure>
     </section>
 {insert_section}
+{repeat_section}
+
     <section>
       <h2>Duplication</h2>
       <table>{rows([
@@ -602,6 +678,9 @@ def _log_trim_summary(prepared) -> None:
         logv("No adapter detected; the library looks clean.")
 
     qual, n_base, length, dimer = prepared.filtered_counts()
+    rep_seqs, rep_reads, _ = prepared.repeats_removed()
+    if rep_seqs:
+        logv(f"Dropped {rep_seqs:,} tandem-repeat sequences ({rep_reads:,} reads).")
     dropped = qual + n_base + length + dimer
     logv(
         f"Trimmed {prepared.adapter_trimmed_reads():,} reads "
@@ -647,6 +726,7 @@ class PrepareTaxaJob:
     input_type: str
     force_overwrite: bool
     trim: bool = True
+    repeat_filter: bool = True
     reports: bool = True
     first_iteration: bool = True
     never_overwrite: bool = False
@@ -815,6 +895,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             recipe,
             nt_db,
             job.trim,
+            job.repeat_filter,
             # <taxa>_qual.json / .html, beside the sequences database.
             taxa_destination_directory
             / f"{Path(job.formatted_taxa_out).stem}_qual",
@@ -905,6 +986,7 @@ def main(args):
                 input_type=args.input_type,
                 force_overwrite=args.overwrite,
                 trim=not getattr(args, "no_trim", False),
+                repeat_filter=not getattr(args, "no_repeat_filter", False),
                 reports=not getattr(args, "no_reports", False),
                 first_iteration=getattr(args, "first_iteration", True),
                 never_overwrite=getattr(args, "never_overwrite", False),
