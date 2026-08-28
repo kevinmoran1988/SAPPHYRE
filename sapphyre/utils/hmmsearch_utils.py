@@ -1,7 +1,8 @@
+import re
 import subprocess
 from tempfile import NamedTemporaryFile
 
-from .core import logv
+from .core import logv, logerr
 from .common import run_tool
 from isal import igzip
 from collections import defaultdict
@@ -148,33 +149,36 @@ def write_hmm_debug_logs(orthoset_root, gene_based_results, klog, kick_log, all_
 def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output_folder, temp_dir):
     """Build a per-gene HMM and run BATH bathsearch against ``nt_input_path``.
 
-    Writes hits to ``tbl_output``. bathbuild v2.0.0-rc1 misreads a single-MSA
-    aligned FASTA as multi-MSA, so we build with HMMER3 ``hmmbuild`` (which has
-    no codon-table option of its own) then ``bathconvert`` to BATH's ``.bhmm``,
-    where the table is applied. Cleans up its temp ``.bhmm``/``.hmm`` files.
+    Writes hits to ``tbl_output``. Builds the ``.bhmm`` with ``bathbuild`` and
+    cleans up its temp file afterwards.
 
-    The codon table (global ``-t/--table``) must be given to ``bathsearch`` as
-    well: it defaults to ``--ct 1`` and aborts outright when that disagrees with
-    the ``CODON TABLE`` baked into the model, so both flags come off the same
-    ``ct`` local and cannot drift apart.
+    ``--informat afa`` is required: BATH will not autodetect an aligned FASTA
+    and errors out asking to be told. bathbuild takes no ``--amino`` -- BATH
+    profiles are amino by definition.
 
-    TODO: BATH >= 2.0 fixes the single-MSA misread, so once the cluster has rc4
-    the hmmbuild + bathconvert pair collapses to a single
-    ``bathbuild --informat afa --ct <ct>`` call (``--informat afa`` is required;
-    BATH 2.0 will not autodetect aligned FASTA, and bathbuild has no ``--amino``).
+    The codon table (global ``-t/--table``) goes to both tools. bathbuild bakes
+    it into the model as ``CODON TABLE``; bathsearch defaults to ``--ct 1`` and
+    aborts outright when that disagrees with the model, so both flags come off
+    the same ``ct`` local and cannot drift apart.
     """
     ct = str(table or 1)
     with NamedTemporaryFile(dir=temp_dir, suffix=".bhmm", delete=False) as bhmm_temp_file:
         bhmm_path = bhmm_temp_file.name
-    with NamedTemporaryFile(dir=temp_dir, suffix=".hmm", delete=False) as hmm_temp_file:
-        hmm_path = hmm_temp_file.name
     try:
-        hbuild = ["hmmbuild", "--amino", "-n", gene, hmm_path, aln_file]
-        run_tool(hbuild, "hmmbuild", context=f"for {gene}",
-                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-
-        bconvert = ["bathconvert", "--ct", ct, bhmm_path, hmm_path]
-        run_tool(bconvert, "bathconvert", context=f"for {gene}",
+        bbuild = [
+            "bathbuild",
+            "--informat",
+            "afa",
+            "--cpu",
+            "1",
+            "--ct",
+            ct,
+            "-n",
+            gene,
+            bhmm_path,
+            aln_file,
+        ]
+        run_tool(bbuild, "bathbuild", context=f"for {gene}",
                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
         main_out = devnull
@@ -198,16 +202,66 @@ def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output
     finally:
         if path.exists(bhmm_path):
             remove(bhmm_path)
-        if path.exists(hmm_path):
-            remove(hmm_path)
+
+
+# The header labels BATH prints for the columns we consume, lowercased.
+_BATH_COLUMN_LABELS = {
+    "target": "target name",
+    "hmm_from": "hmm from",
+    "hmm_to": "hmm to",
+    "ali_from": "ali from",
+    "ali_to": "ali to",
+    "evalue": "e-value",
+    "score": "score",
+}
+
+
+def _bath_column_indices(file_content, tbl_output=""):
+    """Map our field names to --tblout column positions for this file.
+
+    Reads the '#' header, whose labels are separated by runs of two or more
+    spaces (individual labels contain single spaces, e.g. 'ali from').
+
+    Raises ValueError when no header carries every label we need. Guessing at
+    positions is what produced the bias-as-E-value bug this replaced: fixed
+    offsets read plausible numbers out of the wrong columns and corrupted
+    scores silently for months. A file we cannot map is a file we refuse.
+    """
+    for line in file_content:
+        if not line.startswith("#"):
+            break
+        if line.startswith("#-"):
+            continue
+        labels = [
+            label.lower()
+            for label in re.split(r"\s{2,}", line.lstrip("#").strip())
+            if label
+        ]
+        if not labels:
+            continue
+        found = {}
+        for name, label in _BATH_COLUMN_LABELS.items():
+            if label in labels:
+                found[name] = labels.index(label)
+        if len(found) == len(_BATH_COLUMN_LABELS):
+            return found
+
+    where = f" in {tbl_output}" if tbl_output else ""
+    logerr(
+        f"Could not find the bathsearch --tblout column header{where}. "
+        f"Expected labels: {sorted(_BATH_COLUMN_LABELS.values())}. "
+        "SAPPHYRE requires BATH >= 2.0.0-rc4; check the installed version."
+    )
+    raise ValueError(f"unrecognised bathsearch --tblout header{where}")
 
 
 def get_bath_results(tbl_output):
     """Parse a BATH bathsearch --tblout file and group hits by target.
 
-    v2 prepends a 'hit ID' column to v1's layout, shifting every field by +1.
-    We autodetect by scanning the comment header for that label and applying
-    the offset uniformly. ali_from > ali_to means reverse strand.
+    Requires BATH >= 2.0.0-rc4. Columns are located by the labels in the '#'
+    header rather than by fixed positions: BATH has reordered this table in a
+    way no single offset describes, so a header we cannot map raises instead
+    of being guessed at. ali_from > ali_to means reverse strand.
     """
     data = defaultdict(list)
 
@@ -234,28 +288,15 @@ def get_bath_results(tbl_output):
         with igzip.open(tbl_output + ".gz", "wt") as f:
             f.writelines(file_content)
 
-    # Detect v2 layout: the header line lists 'hit ID' as the first column.
-    # When detected, every column we care about is shifted by +1 relative to
-    # the v1.0.4 layout.
-    layout_offset = 0
-    for line in file_content:
-        if line.startswith("#"):
-            # Header lines vary in spacing; just look for the hit-ID label.
-            if "hit id" in line.lower():
-                layout_offset = 1
-                break
-            # Stop scanning once we hit the dashed separator (`#---...`).
-            if line.startswith("#---"):
-                break
-
-    target_idx = 0 + layout_offset
-    hmm_from_idx = 5 + layout_offset
-    hmm_to_idx = 6 + layout_offset
-    ali_from_idx = 8 + layout_offset
-    ali_to_idx = 9 + layout_offset
-    evalue_idx = 12 + layout_offset
-    score_idx = 13 + layout_offset
-    min_fields = score_idx + 1
+    idx = _bath_column_indices(file_content, tbl_output)
+    target_idx = idx["target"]
+    hmm_from_idx = idx["hmm_from"]
+    hmm_to_idx = idx["hmm_to"]
+    ali_from_idx = idx["ali_from"]
+    ali_to_idx = idx["ali_to"]
+    evalue_idx = idx["evalue"]
+    score_idx = idx["score"]
+    min_fields = max(idx.values()) + 1
 
     for line in file_content:
         if line.startswith("#"):

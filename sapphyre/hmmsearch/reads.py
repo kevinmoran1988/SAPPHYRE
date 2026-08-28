@@ -183,7 +183,7 @@ class Hmmsearch:
             verbose (Any): Verbosity level.
             evalue_threshold (Any): Threshold used for evalue threshold.
             force (Any): Whether to force rerun even when cached output exists.
-            table (int): NCBI translation table ID, applied at ``bathconvert`` and passed to ``bathsearch`` as ``--ct``.
+            table (int): NCBI translation table ID, passed to ``bathbuild`` and ``bathsearch`` as ``--ct``.
         Returns:
         -------
             None: None.
