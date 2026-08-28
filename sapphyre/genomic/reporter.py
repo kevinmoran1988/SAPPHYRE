@@ -1317,6 +1317,12 @@ def cluster_correct_hits(
     }
     _pn = lambda h: primary_node_cache[id(h)]
 
+    # Family of every hit as it arrived. apply_winner rewrites hit.gene as it
+    # goes, so reading it back mid-loop makes the result depend on visit order.
+    original_norm: dict[int, str] = {
+        id(h): normalize_gene_name(h.gene) for h in hits
+    }
+
     # Cache get_raw_nodes results per hit. With heavily-merged hits this
     # list can be large (>1k entries) and is consulted at multiple call
     # sites below. Use the same id(hit) keying as primary_node_cache.
@@ -1324,6 +1330,63 @@ def cluster_correct_hits(
         id(h): get_raw_nodes(h) for h in hits
     }
     _rn = lambda h: raw_nodes_cache[id(h)]
+
+    # Recorded before any relabel runs; the cluster loop overwrites hit.gene.
+    node_span: dict[int, tuple] = {}
+    node_family: dict[int, dict] = defaultdict(dict)
+    for hit in hits:
+        if hit.chomp_start is None or hit.chomp_end is None:
+            continue
+        n = _pn(hit)
+        prev = node_span.get(n)
+        if prev is None:
+            node_span[n] = (hit.chomp_start, hit.chomp_end)
+        else:
+            node_span[n] = (min(prev[0], hit.chomp_start), max(prev[1], hit.chomp_end))
+        fam = node_family[n]
+        norm = normalize_gene_name(hit.gene)
+        best = fam.get(norm)
+        if best is None or hit.score > best[0]:
+            fam[norm] = (hit.score, hit.gene, hit.query)
+
+    def _node_rank(node_id: int):
+        """Return (top score, runner-up score, margin) for a node's own evidence."""
+        fam = node_family.get(node_id)
+        if not fam:
+            return 0.0, 0.0, 1.0
+        ordered = sorted((v[0] for v in fam.values()), reverse=True)
+        top = ordered[0]
+        runner = ordered[1] if len(ordered) > 1 else 0.0
+        return top, runner, ((top - runner) / top if top else 1.0)
+
+    # An anchor's own call is trustworthy; anything weaker is a follower that
+    # takes its gene from the nearest anchor.
+    anchor_nodes = {
+        n for n in node_span if _node_rank(n)[0] >= dominant_protect_floor
+    }
+
+    def _follower_holds(node_id: int) -> bool:
+        """True when a follower's own call is clear enough to keep."""
+        top, _runner, margin = _node_rank(node_id)
+        return top >= NO_EVIDENCE_BLOCK_SCORE and margin >= dominant_protect_margin_frac
+
+    def _relabel_node(node_id: int, norm: str) -> None:
+        """Move every hit on a node onto the named family's best gene/query."""
+        donor = node_family.get(node_id, {}).get(norm)
+        if donor is None:
+            return
+        _score, gene, query = donor
+        for h in hits_by_node.get(node_id, ()):
+            if h.gene == gene:
+                continue
+            old_gene = h.gene
+            h.gene, h.query = gene, query
+            _build_hit_header(h, taxa_id)
+            if change_log is not None:
+                change_log.append(
+                    f"cluster_correct_hits: {h.node} {old_gene}->{gene} "
+                    f"(synteny: node follows its neighbours)"
+                )
 
     hits_by_node = defaultdict(list)
     raw_node_to_hits = defaultdict(list)
@@ -1912,7 +1975,9 @@ def cluster_correct_hits(
                 and target_hit.chomp_end is not None
             ):
                 fp_max = 0.0
-                fp_winner = 0.0
+                # Summed per node: the winner may cover this footprint with
+                # several exons where the target spans it with one hit.
+                fp_winner_by_node: dict[int, float] = {}
                 for other in cluster:
                     if other.chomp_start is None or other.chomp_end is None:
                         continue
@@ -1921,9 +1986,11 @@ def cluster_correct_hits(
                         continue
                     if other.score > fp_max:
                         fp_max = other.score
-                    if (normalize_gene_name(other.gene) == winning_norm
-                            and other.score > fp_winner):
-                        fp_winner = other.score
+                    if original_norm.get(id(other)) == winning_norm:
+                        other_node = _pn(other)
+                        if other.score > fp_winner_by_node.get(other_node, 0.0):
+                            fp_winner_by_node[other_node] = other.score
+                fp_winner = sum(fp_winner_by_node.values())
                 lead = target_hit.score - fp_winner
                 if (target_hit.score >= fp_max
                         and lead >= dominant_protect_margin_frac * target_hit.score):
@@ -1970,6 +2037,100 @@ def cluster_correct_hits(
                         continue
                     apply_winner(sibling)
                     applied.add(id(sibling))
+
+    # An anchor whose top and runner-up sit within noise takes the family of the
+    # clean anchors around it. Keyed on its own margin, not its cluster's.
+    if anchor_nodes:
+        top_hit_for: dict[int, Hit] = {}
+        for hit in hits:
+            n = _pn(hit)
+            if n not in anchor_nodes or hit.chomp_start is None:
+                continue
+            prev = top_hit_for.get(n)
+            if prev is None or hit.score > prev.score:
+                top_hit_for[n] = hit
+        anchors_by_ps: dict[tuple, list] = defaultdict(list)
+        for n, hit in top_hit_for.items():
+            anchors_by_ps[(hit.parent, hit.strand)].append(
+                (node_span[n][0], n, _node_rank(n)[2], hit)
+            )
+        for entries in anchors_by_ps.values():
+            entries.sort(key=lambda e: e[0])
+            clean = [
+                (pos, normalize_gene_name(h.gene))
+                for pos, _n, margin, h in entries
+                if margin >= flanking_near_tie_frac
+            ]
+            if not clean:
+                continue
+            for pos, n, margin, hit in entries:
+                if margin >= flanking_near_tie_frac:
+                    continue
+                nearest = heapq.nsmallest(
+                    flanking_consensus_k, clean, key=lambda c: abs(c[0] - pos)
+                )
+                dom = Counter(g for _p, g in nearest).most_common(1)[0][0]
+                if dom == normalize_gene_name(hit.gene):
+                    continue
+                fam = node_family.get(n, {})
+                top = _node_rank(n)[0]
+                # Only adopt a neighbour's call this locus could plausibly make.
+                if not top or dom not in fam:
+                    continue
+                if (top - fam[dom][0]) / top >= flanking_near_tie_frac:
+                    continue
+                _relabel_node(n, dom)
+
+    # A fragment's own maximum is noise and the cluster winner may belong to a
+    # locus it does not sit in; the nearest anchor is the better evidence.
+    if anchor_nodes:
+        anchor_calls: dict[tuple, list] = defaultdict(list)
+        follower_hits: dict[tuple, list] = defaultdict(list)
+        best_anchor_hit: dict[int, Hit] = {}
+        for hit in hits:
+            if hit.chomp_start is None or hit.chomp_end is None:
+                continue
+            n = _pn(hit)
+            if n in anchor_nodes:
+                prev = best_anchor_hit.get(n)
+                if prev is None or hit.score > prev.score:
+                    best_anchor_hit[n] = hit
+            elif not _follower_holds(n):
+                follower_hits[(hit.parent, hit.strand)].append(hit)
+        for n, hit in best_anchor_hit.items():
+            lo, hi = node_span[n]
+            anchor_calls[(hit.parent, hit.strand)].append((lo, hi, hit.gene, hit.query))
+        for key, followers in follower_hits.items():
+            pool = anchor_calls.get(key)
+            if not pool:
+                continue
+            pool.sort()
+            starts = [a[0] for a in pool]
+            for hit in followers:
+                # Bisect to the flanking entries instead of scanning the pool.
+                pos = bisect.bisect_left(starts, hit.chomp_start)
+                best = None
+                best_gap = None
+                for j in (pos - 1, pos, pos + 1):
+                    if 0 <= j < len(pool):
+                        lo, hi, gene, query = pool[j]
+                        gap = max(lo - hit.chomp_end, hit.chomp_start - hi, 0)
+                        if best_gap is None or gap < best_gap:
+                            best_gap, best = gap, (gene, query)
+                if best is None or hit.gene == best[0]:
+                    continue
+                # Never move a follower onto a gene with no support at its own
+                # locus; divergent families do not cross-hit the way paralogs do.
+                if normalize_gene_name(best[0]) not in node_family.get(_pn(hit), {}):
+                    continue
+                old_gene = hit.gene
+                hit.gene, hit.query = best
+                _build_hit_header(hit, taxa_id)
+                if change_log is not None:
+                    change_log.append(
+                        f"cluster_correct_hits: {hit.node} {old_gene}->{hit.gene} "
+                        f"(synteny: follower inherits nearest anchor)"
+                    )
 
     if cluster_meta_by_id is not None and raw_node_meta:
         for hit in hits:
