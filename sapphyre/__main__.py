@@ -19,6 +19,7 @@ import sys
 from wrap_rocks import RocksDB
 
 from . import rocky
+from . import __version__
 from .utils.core import (
     logv, start_log, configure_logging, close_log_file, reset_elapsed,
 )
@@ -2502,7 +2503,8 @@ def main():
     parser = CaseInsensitiveArgumentParser(
         prog="sapphyre",
         # TODO write me
-        description="Order: Prepare, Diamond, Hmmsearch, Reporter, "
+        description=f"sapphyre {__version__}\n\n"
+        "Order: Prepare, Diamond, Hmmsearch, Reporter, "
         "Align, FlexCull (optional), Outlier, Merge, Reconcile, Finalize",
         epilog="sapphyre  Copyright (C) 2024  Sapphyre Team\n"
         "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
@@ -2510,6 +2512,13 @@ def main():
         "This is free software, and you are welcome to redistribute it "
         "under certain conditions.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"sapphyre {__version__}",
+        help="Show the sapphyre version and exit.",
     )
     parser.add_argument(
         "-c",

@@ -10,7 +10,7 @@ Sapphyre is an assembly-less solution for processing high-throughput sequencing 
 	sra-toolkit - sudo apt install sra-toolkit
 	clustalo - sudo apt install clustalo
 	
-	Python - 3.9+ (Recommended 3.11)
+	Python - 3.10+ (Recommended 3.11)
 		Python Modules
 			beautifulsoup4>=4.12.3
 			Bio>=1.7.0
@@ -305,11 +305,11 @@ For regular python:
 
 	~$ virtualenv venv
 	~$ source venv/bin/activate
-	~$ pip install -r requirements.txt
+	~$ pip install -e .
 
 For pypy:
 
 	~$ virtualenv -p $(command -v pypy) venv
 	~$ source venv/bin/activate
-	~$ pip install -r requirements.txt
+	~$ pip install -e .
   
