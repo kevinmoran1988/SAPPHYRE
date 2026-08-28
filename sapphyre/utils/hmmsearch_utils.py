@@ -149,10 +149,21 @@ def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output
     """Build a per-gene HMM and run BATH bathsearch against ``nt_input_path``.
 
     Writes hits to ``tbl_output``. bathbuild v2.0.0-rc1 misreads a single-MSA
-    aligned FASTA as multi-MSA, so we build with HMMER3 ``hmmbuild`` then
-    ``bathconvert`` to BATH's ``.bhmm`` (codon table applied at convert). Cleans
-    up its temp ``.bhmm``/``.hmm`` files.
+    aligned FASTA as multi-MSA, so we build with HMMER3 ``hmmbuild`` (which has
+    no codon-table option of its own) then ``bathconvert`` to BATH's ``.bhmm``,
+    where the table is applied. Cleans up its temp ``.bhmm``/``.hmm`` files.
+
+    The codon table (global ``-t/--table``) must be given to ``bathsearch`` as
+    well: it defaults to ``--ct 1`` and aborts outright when that disagrees with
+    the ``CODON TABLE`` baked into the model, so both flags come off the same
+    ``ct`` local and cannot drift apart.
+
+    TODO: BATH >= 2.0 fixes the single-MSA misread, so once the cluster has rc4
+    the hmmbuild + bathconvert pair collapses to a single
+    ``bathbuild --informat afa --ct <ct>`` call (``--informat afa`` is required;
+    BATH 2.0 will not autodetect aligned FASTA, and bathbuild has no ``--amino``).
     """
+    ct = str(table or 1)
     with NamedTemporaryFile(dir=temp_dir, suffix=".bhmm", delete=False) as bhmm_temp_file:
         bhmm_path = bhmm_temp_file.name
     with NamedTemporaryFile(dir=temp_dir, suffix=".hmm", delete=False) as hmm_temp_file:
@@ -162,10 +173,7 @@ def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output
         run_tool(hbuild, "hmmbuild", context=f"for {gene}",
                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
-        bconvert = ["bathconvert"]
-        if table and table != 1:
-            bconvert += ["--ct", str(table)]
-        bconvert += [bhmm_path, hmm_path]
+        bconvert = ["bathconvert", "--ct", ct, bhmm_path, hmm_path]
         run_tool(bconvert, "bathconvert", context=f"for {gene}",
                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
@@ -176,6 +184,8 @@ def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output
             "bathsearch",
             "--cpu",
             "1",
+            "--ct",
+            ct,
             "--tblout",
             tbl_output,
             "-o",
