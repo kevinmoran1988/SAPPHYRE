@@ -610,11 +610,25 @@ def iter_reconstructed_windows(nt_db):
         yield int(node), seq[start : start + clen + 1]
 
 
+def _load_touched_chunks(nt_db, sid, items, nchunks):
+    """Fetch only the ``pseq`` chunks that ``items`` windows overlap.
+
+    ``items`` is ``[(node, start, clen), ...]``; returns ``{block: bytes}``.
+    """
+    blocks = set()
+    for _, start, clen in items:
+        first = start // PARENT_CHUNK_SIZE
+        last = min((start + clen) // PARENT_CHUNK_SIZE, nchunks - 1)
+        blocks.update(range(first, last + 1))
+    return {b: nt_db.get_bytes(f"pseq:{sid}:{b}") for b in sorted(blocks)}
+
+
 def reconstruct_seqs(nt_db, needed):
     """Return ``{node:int -> window:bytes}`` for the ``needed`` node ids.
 
-    Groups the requested nodes by scaffold and loads each needed scaffold once,
-    so memory is the returned windows plus one scaffold -- not the whole genome.
+    Groups the requested nodes by scaffold and reads only the chunks their
+    windows touch, so memory and IO are the returned windows -- not the
+    scaffolds they sit on, and not the whole genome.
     """
     oc, meta = _recon_meta(nt_db)
     by_scaffold = defaultdict(list)
@@ -625,9 +639,16 @@ def reconstruct_seqs(nt_db, needed):
     out = {}
     for scaffold, items in by_scaffold.items():
         sid, nchunks = meta[scaffold]
-        seq = _load_scaffold(nt_db, sid, nchunks)
+        chunks = _load_touched_chunks(nt_db, sid, items, nchunks)
         for n, start, clen in items:
-            out[n] = seq[start : start + clen + 1]
+            first = start // PARENT_CHUNK_SIZE
+            last = min((start + clen) // PARENT_CHUNK_SIZE, nchunks - 1)
+            offset = start - first * PARENT_CHUNK_SIZE
+            if first == last:
+                seq = chunks[first]
+            else:
+                seq = b"".join(chunks[b] for b in range(first, last + 1))
+            out[n] = seq[offset : offset + clen + 1]
     return out
 
 
