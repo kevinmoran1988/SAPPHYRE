@@ -50,6 +50,11 @@ RETRAVERSAL_SPAN_FRACTION = 0.30
 # per hit fragments one gene into kept and flipped exons.
 NO_EVIDENCE_BLOCK_SCORE = 50.0
 
+# Margin below which an anchor's own scores cannot settle its subfamily, and the
+# minimum clean neighbours whose consensus may then override it.
+ANCHOR_NEAR_TIE_FRAC = 0.08
+ANCHOR_CONSENSUS_MIN = 3
+
 
 # Extend hit with new functions
 class Hit(HmmHit):  # , frozen=True):
@@ -432,8 +437,20 @@ def merge_hits(
                             hit_a.query = hit_b.query
                         hit_a.score = max(hit_a.score, hit_b.score)
 
-                        hit_a.children.append(hit_b.node)
-                        hit_a.raw_children.append(hit_b.raw_node)
+                        # A rescued hit has no HMM envelope. When one merges
+                        # with an enveloped hit, the enveloped hit's node and
+                        # envelope survive, so the locus keeps its identity.
+                        if (getattr(hit_a, "hmm_start", None) is None
+                                and getattr(hit_b, "hmm_start", None) is not None):
+                            prev_node, prev_raw = hit_a.node, hit_a.raw_node
+                            hit_a.node, hit_a.raw_node = hit_b.node, hit_b.raw_node
+                            hit_a.hmm_start = hit_b.hmm_start
+                            hit_a.hmm_end = hit_b.hmm_end
+                            hit_a.children.append(prev_node)
+                            hit_a.raw_children.append(prev_raw)
+                        else:
+                            hit_a.children.append(hit_b.node)
+                            hit_a.raw_children.append(hit_b.raw_node)
 
                         hit_a.children.extend(hit_b.children)
                         hit_a.raw_children.extend(hit_b.raw_children)
@@ -2059,17 +2076,23 @@ def cluster_correct_hits(
             clean = [
                 (pos, normalize_gene_name(h.gene))
                 for pos, _n, margin, h in entries
-                if margin >= flanking_near_tie_frac
+                if margin >= ANCHOR_NEAR_TIE_FRAC
             ]
-            if not clean:
+            # Too few neighbours to speak for the block; one stray anchor must
+            # not overturn a locus that scored a different family highest.
+            if len(clean) < ANCHOR_CONSENSUS_MIN:
                 continue
             for pos, n, margin, hit in entries:
-                if margin >= flanking_near_tie_frac:
+                if margin >= ANCHOR_NEAR_TIE_FRAC:
                     continue
                 nearest = heapq.nsmallest(
                     flanking_consensus_k, clean, key=lambda c: abs(c[0] - pos)
                 )
-                dom = Counter(g for _p, g in nearest).most_common(1)[0][0]
+                if len(nearest) < ANCHOR_CONSENSUS_MIN:
+                    continue
+                dom, dom_votes = Counter(g for _p, g in nearest).most_common(1)[0]
+                if dom_votes * 2 <= len(nearest):
+                    continue
                 if dom == normalize_gene_name(hit.gene):
                     continue
                 fam = node_family.get(n, {})
@@ -2077,7 +2100,7 @@ def cluster_correct_hits(
                 # Only adopt a neighbour's call this locus could plausibly make.
                 if not top or dom not in fam:
                     continue
-                if (top - fam[dom][0]) / top >= flanking_near_tie_frac:
+                if (top - fam[dom][0]) / top >= ANCHOR_NEAR_TIE_FRAC:
                     continue
                 _relabel_node(n, dom)
 
