@@ -318,8 +318,6 @@ class Aligner:
                 header = targets[header]
                 references.append((header, seq))
                 continue
-            
-            
 
             if header in original_headers:
                 header = original_headers[header]
@@ -791,10 +789,7 @@ class Aligner:
             self.taxa or None,
         )
 
-        # Pass 2 (reconcile only): rebuild the HMM from the pass-1 alignment and
-        # re-align the ORIGINAL candidates against it. References are preserved
-        # exactly as pass 1 placed them; only the candidates are re-aligned.
-        if self.is_second_run:
+        if self.is_second_run and self.gene_finding_mode == "multi":
             aligned_sequences = _hmm_rebuild_align(
                 aligned_sequences, candidates, self.tmpdir, gene, self.taxa or None,
             )
