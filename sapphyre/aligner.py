@@ -813,7 +813,7 @@ class Aligner:
 # ---------------------------------------------------------------------------
 
 def main(args, is_genome, is_second_run):
-    overwrite = args.overwrite or is_genome
+    overwrite = args.overwrite or is_genome or is_second_run
     input_folder = args.INPUT
 
     orthoset_input = args.orthoset_input
