@@ -375,6 +375,7 @@ def main(args):
                 ("required_coverage_percent", "required_coverage_percent", None),
                 ("merge_log", "cluster_log_output", None),
                 ("famsa_threads", "famsa_threads", None),
+                ("dedupe_threads", "dedupe_threads", None),
                 ("disable_column_cull", "disable_column_cull", True),
                 ("blacklist", "blacklist", None),
                 ("whitelist", "whitelist", None),
