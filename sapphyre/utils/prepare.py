@@ -42,8 +42,12 @@ ALLOWED_FILETYPES_NORMAL = [
 ALLOWED_FILETYPES_GZ = [f"{ft}.gz" for ft in ALLOWED_FILETYPES_NORMAL]
 ALLOWED_FILETYPES = ALLOWED_FILETYPES_NORMAL + ALLOWED_FILETYPES_GZ
 
+# A trailing mate/lane marker, optionally followed by the segment index
+# bcl2fastq appends to every file it writes ("_001", bumped per chunk once a
+# library outgrows one file). Both come off, so R1_002/R2_002/R1_003/... of one
+# library land on a single taxa name.
 _TRUNCATE_TAXA_RE = re.compile(
-    r"_(?:\d{1,2}|R\d{1,2}|I\d{1,2}|part\d{1,2}|L00\d{1,2})\.(?:fa|fq)"
+    r"_(?:\d{1,2}|R\d{1,2}|I\d{1,2}|part\d{1,2}|L00\d{1,2})(?:_\d{1,3})?\.(?:fa|fq)"
 )
 
 # Residues accepted in a stored nucleotide sequence: the four bases, U, N, and
