@@ -89,6 +89,55 @@ def full_sequence_override(raw, strand_sign):
     return full_seq, 0, len(full_seq)
 
 
+def build_window_index(original_coords):
+    """Group the per-window coords by scaffold, sorted by start, for lookup."""
+    from collections import defaultdict
+
+    index = defaultdict(list)
+    for node, meta in original_coords.items():
+        index[meta[0]].append((meta[1], meta[2], int(node)))
+    # prepare chomps each scaffold front to back, so the lists usually arrive
+    # sorted; only pay for a sort when they did not.
+    for parent, entries in index.items():
+        if any(entries[i][0] < entries[i - 1][0] for i in range(1, len(entries))):
+            entries.sort()
+    return index
+
+
+def attribute_to_window(index, parent, chomp_start, chomp_end):
+    """Resolve genomic coords back to the window holding the hit's start.
+
+    Whole-scaffold and per-locus records carry no node identity, so the hit is
+    attributed to the window containing its start; every other window it covers
+    is returned as children. Returns ``(node, children, win_start, win_len)``
+    or ``(None, [], 0, 0)`` -- the window extent lets the caller rebase
+    record-relative coords onto that window.
+    """
+    import bisect
+
+    entries = index.get(parent)
+    if not entries:
+        return None, [], 0, 0
+    pos = bisect.bisect_right(entries, (chomp_start, float("inf"), 0))
+    node = None
+    win_start = win_len = 0
+    for i in range(min(pos, len(entries) - 1), -1, -1):
+        start, end, nid = entries[i]
+        if start <= chomp_start <= end:
+            node, win_start, win_len = nid, start, end - start
+            break
+        if end < chomp_start - 2000:
+            break
+    if node is None:
+        return None, [], 0, 0
+    children = [
+        nid
+        for start, end, nid in entries[max(0, pos - 1):]
+        if nid != node and start <= chomp_end and end >= chomp_start
+    ]
+    return node, children, win_start, win_len
+
+
 def assign_genomic_coords(all_hits, original_coords, gene_based_results, klog, kick_log, all_rescued_uids):
     """Assign genomic chomp coords to each hit and collect per-gene results.
 

@@ -10,11 +10,13 @@ from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from os import makedirs, path, remove
 from multiprocessing.pool import ThreadPool
+from threading import Lock
 from wrap_rocks import RocksDB
 from msgspec import json
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 from ..utils.packed_coords import decode_coords
 from ..utils.common import (
+    PARENT_CHUNK_SIZE,
     HITS_COMPRESSION_DEFAULT,
     decode_db,
     get_node_to_seq,
@@ -46,6 +48,101 @@ def _build_all_nodes_nt(out_path, seq_source):
 
 
 
+class _ScaffoldSeqs:
+    """Lazy scaffold lookup holding one scaffold at a time, not the genome."""
+
+    def __init__(self, seq_db):
+        from ..utils.diamond_utils import _load_scaffold
+
+        self._db = seq_db
+        self._load = _load_scaffold
+        self._meta = {}
+        for row in (seq_db.get("scaffold_index") or "").splitlines():
+            parts = row.split("\t")
+            if len(parts) == 4:
+                length = int(parts[3])
+                self._meta[parts[0]] = (int(parts[1]), -(-length // PARENT_CHUNK_SIZE))
+        self._name = None
+        self._seq = None
+
+    def get_slice(self, name, start, end):
+        """Return scaffold[start:end+1] by loading only the chunks it spans."""
+        meta = self._meta.get(name)
+        if meta is None:
+            return None
+        sid, nchunks = meta
+        first = max(0, start // PARENT_CHUNK_SIZE)
+        last = min(end // PARENT_CHUNK_SIZE, nchunks - 1)
+        if first > last:
+            return None
+        buf = b"".join(
+            self._db.get_bytes(f"pseq:{sid}:{b}") or b""
+            for b in range(first, last + 1)
+        )
+        off = start - first * PARENT_CHUNK_SIZE
+        out = buf[off:off + (end - start + 1)]
+        return out.decode() if isinstance(out, bytes) else out
+
+    def get(self, name):
+        if name == self._name:
+            return self._seq
+        meta = self._meta.get(name)
+        if meta is None:
+            return None
+        seq = self._load(self._db, meta[0], meta[1])
+        if isinstance(seq, bytes):
+            seq = seq.decode()
+        self._name, self._seq = name, seq
+        return seq
+
+
+def build_scaffold_nt(out_path, seq_db, scaffolds=None, coords_only=False):
+    """Write one NT FASTA record per scaffold, read straight from the pseq chunks.
+
+    Exhaustive mode searches everything, so the whole scaffold goes to BATH in
+    one piece rather than as overlapping windows -- an exon can then never fall
+    across a record boundary. Returns the ``original_coords`` entries the
+    records need, keyed by scaffold name, so the existing genomic-coord math
+    applies unchanged.
+    """
+    index = seq_db.get("scaffold_index")
+    if not index:
+        return {}
+    coords = {}
+    if coords_only:
+        for row in index.splitlines():
+            parts = row.split("\t")
+            if len(parts) != 4:
+                continue
+            name, length = parts[0], int(parts[3])
+            if scaffolds is not None and name not in scaffolds:
+                continue
+            coords[name] = (name, 0, length - 1, length, length - 1)
+        return coords
+    with open(out_path, "wb") as out_fp:
+        for row in index.splitlines():
+            parts = row.split("\t")
+            if len(parts) != 4:
+                continue
+            name, sid, length = parts[0], int(parts[1]), int(parts[3])
+            if scaffolds is not None and name not in scaffolds:
+                continue
+            nchunks = -(-length // PARENT_CHUNK_SIZE)
+            out_fp.write(f">{name}\n".encode())
+            written = 0
+            for b in range(nchunks):
+                chunk = seq_db.get_bytes(f"pseq:{sid}:{b}")
+                if not chunk:
+                    continue
+                out_fp.write(chunk)
+                written += len(chunk)
+            out_fp.write(b"\n")
+            if not written:
+                continue
+            coords[name] = (name, 0, written - 1, length, written - 1)
+    return coords
+
+
 def add_new_result(
     map_full_sequence,
     gene,
@@ -59,29 +156,81 @@ def add_new_result(
     hmm_log,
     hmm_log_template,
     debug,
+    scaffold_coords=None,
+    window_index=None,
 ):
     """Convert BATH bathsearch results into HmmHit records.
 
     BATH ali_from/ali_to are 1-based forward-strand coordinates; ali_from
     greater than ali_to indicates a reverse-strand hit.
     """
-    try:
-        target_node = int(target_name)
-    except ValueError:
-        return
-
-    raw = source_seqs.get(target_node)
-    if raw is None:
-        return
-    if isinstance(raw, bytes):
-        raw = raw.decode()
-    chomp_len = len(raw)
+    # A scaffold record carries no node identity: resolve each hit back to the
+    # window holding its start, so everything below keys on a node as before.
+    scaffold_meta = None
+    if scaffold_coords is not None and target_name in scaffold_coords:
+        scaffold_meta = scaffold_coords[target_name]
+        raw = None
+        target_node = None
+    else:
+        try:
+            target_node = int(target_name)
+        except ValueError:
+            return
+        raw = source_seqs.get(target_node)
+    if scaffold_meta is None:
+        if raw is None:
+            return
+        if isinstance(raw, bytes):
+            raw = raw.decode()
+    chomp_len = len(raw) if scaffold_meta is None else scaffold_meta[4]
 
     for ali_from, ali_to, score, hmm_start, hmm_end, evalue in results:
-        decoded = decode_bath_alignment(ali_from, ali_to, raw, chomp_len)
-        if decoded is None:
-            continue
-        strand_sign, sequence, qstart, qend = decoded
+        if scaffold_meta is None:
+            decoded = decode_bath_alignment(ali_from, ali_to, raw, chomp_len)
+            if decoded is None:
+                continue
+            strand_sign, sequence, qstart, qend = decoded
+        else:
+            # Same arithmetic as decode_bath_alignment, but the sequence is
+            # fetched for the hit alone -- the scaffold is far too large to hold.
+            if ali_from > ali_to:
+                strand_sign, fwd_lo, fwd_hi = -1, ali_to - 1, ali_from
+                qstart = chomp_len - ali_from - 2
+                qend = chomp_len - ali_to - 1
+            else:
+                strand_sign, fwd_lo, fwd_hi = 1, ali_from - 1, ali_to
+                qstart = ali_from
+                qend = ali_to + 1
+            if fwd_lo < 0 or fwd_hi > chomp_len or fwd_lo >= fwd_hi:
+                continue
+            sequence = source_seqs.get_slice(
+                target_name, scaffold_meta[1] + fwd_lo, scaffold_meta[1] + fwd_hi - 1
+            )
+            if not sequence:
+                continue
+            if strand_sign < 0:
+                sequence = bio_revcomp(sequence)
+        if scaffold_meta is not None:
+            parent, rec_start, _rec_end, _plen, _clen = scaffold_meta
+            if strand_sign < 0:
+                g_start = (chomp_len - qend) + rec_start
+                g_end = (chomp_len - qstart) + rec_start - 1
+            else:
+                g_start = qstart + rec_start
+                g_end = qend + rec_start - 1
+            target_node, _kids, win_start, win_len = attribute_to_window(
+                window_index, parent, g_start, g_end
+            )
+            if target_node is None:
+                continue
+            # Rebase onto that window so assign_genomic_coords recovers the
+            # same genomic coords it would from a per-window search.
+            if strand_sign < 0:
+                qend = win_len - (g_start - win_start)
+                qstart = win_len - (g_end + 1 - win_start)
+            else:
+                qstart = g_start - win_start
+                qend = g_end + 1 - win_start
         parent_key = (target_node, strand_sign)
         parent_hit = parents.get(parent_key)
         if parent_hit is not None:
@@ -133,7 +282,16 @@ class Hmmsearch:
         force,
         nt_fasta_path=None,
         table=1,
+        scaffold_coords=None,
+        window_index=None,
+        node_coords=None,
     ):
+        self._nt_builder = None
+        self._nt_lock = Lock()
+        self._nt_built = False
+        self.scaffold_coords = scaffold_coords
+        self.window_index = window_index
+        self.node_coords = node_coords or {}
         self.source_seqs = source_seqs
         self.map_full_sequence = map_full_sequence
         self.hmm_output_folder = hmm_output_folder
@@ -148,6 +306,15 @@ class Hmmsearch:
         self.table = table
 
     @log_worker_errors
+    def _ensure_nt_fasta(self):
+        """Write the search input on first use; a fully cached run never pays."""
+        if self._nt_built or self._nt_builder is None:
+            return
+        with self._nt_lock:
+            if not self._nt_built:
+                self._nt_builder()
+                self._nt_built = True
+
     def search(self, gene, raw_hits):
         """Run bathsearch for one gene against ALL nodes (raw NT)."""
         diamond_hits = decode_db(raw_hits, list[Hit], f"gethits:{gene}", "Diamond")
@@ -182,8 +349,14 @@ class Hmmsearch:
             and (path.exists(this_tbl_output + ".gz") or path.exists(this_tbl_output))
         ):
             queries = get_bath_results(this_tbl_output)
+            # A cached table from the per-window search names nodes, not
+            # scaffolds; its coords would be read against the wrong record.
+            if queries and self.scaffold_coords is not None:
+                if not any(t in self.scaffold_coords for t, _r in queries):
+                    queries = None
 
         if queries is None:
+            self._ensure_nt_fasta()
             run_bath(gene, aln_file, self.nt_fasta_path, this_tbl_output, self.table,
                      self.debug, self.hmm_output_folder, get_temp_dir())
 
@@ -207,6 +380,8 @@ class Hmmsearch:
                 hmm_log,
                 hmm_log_template,
                 self.debug,
+                self.scaffold_coords,
+                self.window_index,
             )
 
         # Build the sorted view once for the rescue-loop bisect, instead of
@@ -245,7 +420,11 @@ class Hmmsearch:
 
                         if hit.frame < 0:
                             new_start = hit.qend
-                            new_start = len(self.source_seqs[hit.node]) - 2 - new_start
+                            # window length, not the scaffold the search ran on
+                            _meta = self.node_coords.get(str(hit.node))
+                            if _meta is None:
+                                continue
+                            new_start = (_meta[4] + 1) - 2 - new_start
                             new_end = new_start + len(hit.seq)
                         else:
                             new_start = hit.qstart
@@ -365,10 +544,19 @@ def main(args):
     nt_tmp_path = nt_tmp.name
     nt_tmp.close()
     try:
-        _build_all_nodes_nt(nt_tmp_path, seq_source)
+        # Search whole scaffolds so an exon can never fall across a record
+        # boundary; hits are attributed back to their window afterwards.
+        scaffold_coords = build_scaffold_nt(nt_tmp_path, seq_db, coords_only=True)
+        scaffold_seqs = _ScaffoldSeqs(seq_db)
+        node_coords = decode_coords(
+            seq_db.get_bytes("getall:original_coords"),
+            dict[str, tuple[str, int, int, int, int]],
+            "getall:original_coords",
+        )
+        window_index = build_window_index(node_coords)
 
         hmmsearch_wrapper = Hmmsearch(
-            seq_source,
+            scaffold_seqs,
             map_full_sequence,
             hmm_output_folder,
             aln_ref_location,
@@ -380,6 +568,12 @@ def main(args):
             args.force_rescue,
             nt_fasta_path=nt_tmp_path,
             table=args.table,
+            scaffold_coords=scaffold_coords,
+            window_index=window_index,
+            node_coords=node_coords,
+        )
+        hmmsearch_wrapper._nt_builder = lambda: build_scaffold_nt(
+            nt_tmp_path, seq_db
         )
 
         logv("Running bathsearch")
@@ -409,6 +603,8 @@ def main(args):
 
     seq_db.close()  # release the read-only handle
 
+    # scaffold_coords are not merged here: add_new_result already attributed
+    # every hit to a window and rebased its coords onto it.
     assign_genomic_coords(all_hits, original_coords, gene_based_results, klog, kick_log, all_rescued_uids)
 
     logv("Writing results to db")
