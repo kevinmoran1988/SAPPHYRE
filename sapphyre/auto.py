@@ -324,13 +324,18 @@ def main(args):
     failure_tracebacks = {}  # taxon path -> formatted traceback (crash failures only)
 
     def _record_failure(ip, script, reason, taxa=None, tb=None):
-        """Record a failure: ``ip`` excludes later stages, ``taxa`` are counted."""
+        """Record a failure and decide how much of the run it excludes.
+        """
+        if taxa:
+            for _t in taxa:
+                failed_taxa.setdefault(str(_t), (script, reason))
+                if tb:
+                    failure_tracebacks.setdefault(str(_t), tb)
+            return
         failed_inputs.setdefault(ip, (script, reason))
-        for _t in (taxa if taxa else [ip]):
-            _key = str(_t)
-            failed_taxa.setdefault(_key, (script, reason))
-            if tb:
-                failure_tracebacks.setdefault(_key, tb)
+        failed_taxa.setdefault(str(ip), (script, reason))
+        if tb:
+            failure_tracebacks.setdefault(str(ip), tb)
     for iteration_i in range(iteration_count):
         is_final_iteration = iteration_i >= iteration_rounds
         if iteration_remaining is None or is_final_iteration:
@@ -440,6 +445,13 @@ def main(args):
                             ),
                         ),
                     )
+
+                if not args.solo and script != "prepare":
+                    this_args.INPUT = [
+                        t for t in this_args.INPUT if str(t) not in failed_taxa
+                    ]
+                    if not this_args.INPUT:
+                        continue
 
                 try:
                     if script == "prepare":

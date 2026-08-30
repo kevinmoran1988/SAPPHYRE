@@ -419,10 +419,9 @@ def main(args: Namespace) -> bool:
             nt_db, recipe, diamond_db_path, out_path, extension_found,
             sensitivity, precise_diamond_threshold, top_amount,
             num_threads, gfm, args.verbose,
-            input_path, move_dir,
         )
         if df is None:
-            return False
+            return empty_file(None, nt_db, input_path, move_dir)
     else:
         log_step("Found existing Diamond output.", "Calculating targets.", elapsed=True)
 
@@ -618,7 +617,6 @@ def _run_and_load_diamond(
     nt_db, recipe, diamond_db_path, out_path, extension_found,
     sensitivity, precise_diamond_threshold, top_amount,
     num_threads, gfm, verbose,
-    input_path, move_dir,
 ) -> tuple[str, DataFrame | None]:
     """Invoke Diamond and load its output. Returns (out_path, df_or_None)."""
     with (
@@ -648,7 +646,6 @@ def _run_and_load_diamond(
     df = parse_csv(out_path)
     if df is None:
         logv("Diamond returned zero hits.", level=0)
-        empty_file(None, nt_db, input_path, move_dir)
         return out_path, None
 
     return out_path, df
