@@ -42,52 +42,6 @@ def nodes_within_range(scaffold_index, scaffold_id, start_bp, end_bp):
     return [node_id for _, node_id in nodes[lo:hi]]
 
 
-def stitch_locus_records(node_ids, original_coords, seq_cache):
-    """Splice consecutive chomps back into contiguous per-locus sequences.
-
-    Windows overlap by a fixed stride, so each successive one is appended from
-    its own genomic offset; the result is the exact scaffold slice. Yields
-    ``(nodes, sequence, (parent, start, end, parent_len, len - 1))`` per run,
-    where ``nodes`` are the windows it was built from, in genomic order.
-    """
-    placed = []
-    for node in node_ids:
-        meta = original_coords.get(str(node))
-        seq = seq_cache.get(str(node))
-        if meta is None or not seq:
-            continue
-        parent, start, end, parent_len, _child = meta
-        placed.append((parent, start, end, parent_len, node, seq))
-    placed.sort(key=lambda x: (x[0], x[1]))
-
-    runs = []
-    cur = None
-    for parent, start, end, parent_len, node, seq in placed:
-        if cur is not None and parent == cur["parent"] and start <= cur["end"] + 1:
-            overlap = cur["end"] - start + 1
-            if overlap < 0:
-                overlap = 0
-            if overlap < len(seq):
-                cur["seq"].append(seq[overlap:])
-                cur["end"] = end
-            cur["nodes"].append(node)
-            continue
-        if cur is not None:
-            runs.append(cur)
-        cur = {"parent": parent, "start": start, "end": end, "parent_len": parent_len,
-               "nodes": [node], "seq": [seq]}
-    if cur is not None:
-        runs.append(cur)
-
-    out = []
-    for r in runs:
-        seq = "".join(r["seq"])
-        out.append((r["nodes"], seq,
-                    (r["parent"], r["start"], r["start"] + len(seq) - 1,
-                     r["parent_len"], len(seq) - 1)))
-    return out
-
-
 def _locus_qualifies_for_expansion(locus_hits):
     """Return True if a locus has enough evidence to warrant flanking expansion."""
     # Multiple exons/fragments strongly suggest a real gene locus.
