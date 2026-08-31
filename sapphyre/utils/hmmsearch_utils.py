@@ -138,6 +138,51 @@ def attribute_to_window(index, parent, chomp_start, chomp_end):
     return node, children, win_start, win_len
 
 
+# Fraction of a diamond hit's span this gene's own HMM hits must already
+# cover before the rescue is treated as redundant.
+RESCUE_COVERED_FRAC = 0.5
+
+
+def window_to_genomic(meta, frame, qstart, qend):
+    """Genomic span of a window-relative hit, matching assign_genomic_coords."""
+    _parent, win_start, _win_end, _plen, chomp_len = meta
+    if frame < 0:
+        return (chomp_len - qend) + win_start, (chomp_len - qstart) + win_start - 1
+    return qstart + win_start, qend + win_start - 1
+
+
+def rescue_is_covered(coords, node, frame, qstart, qend, covered):
+    """True when this gene's own HMM hits already describe the rescue's span.
+
+    A node id is a window ordinal, so 'this node has no hit for this gene' is
+    not 'this region has none': neighbouring windows overlap, and under a
+    whole-scaffold search every hit at a locus lands on one window while its
+    neighbours look empty. Rescuing there duplicates the locus on a second
+    node, with no HMM envelope to tie the two together.
+    """
+    meta = coords.get(str(node))
+    if meta is None:
+        return False
+    lo, hi = window_to_genomic(meta, frame, qstart, qend)
+    span = max(hi - lo + 1, 1)
+    seen = 0
+    for c_lo, c_hi in covered.get((meta[0], 1 if frame > 0 else -1), ()):
+        seen += max(0, min(hi, c_hi) - max(lo, c_lo) + 1)
+    return seen / span >= RESCUE_COVERED_FRAC
+
+
+def covered_by_gene(output, coords):
+    """Genomic spans this gene's HMM hits already cover, keyed by parent/sign."""
+    covered = {}
+    for done in output:
+        meta = coords.get(str(done.node))
+        if meta is None:
+            continue
+        lo, hi = window_to_genomic(meta, done.frame, done.qstart, done.qend)
+        covered.setdefault((meta[0], 1 if done.frame > 0 else -1), []).append((lo, hi))
+    return covered
+
+
 def assign_genomic_coords(all_hits, original_coords, gene_based_results, klog, kick_log, all_rescued_uids):
     """Assign genomic chomp coords to each hit and collect per-gene results.
 
