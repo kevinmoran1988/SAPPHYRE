@@ -40,20 +40,10 @@ from openpyxl.utils.cell import (
 
 HEADER_TEMPLATE = "{}|{}|{}|{}|{}|{}"
 
-# Fraction of a walk's span a hit must rewind to count as the next gene copy.
-# Scaled, not fixed: a gene array restarts the whole profile, an MXE exon array
-# re-enters a small window of a long walk and is still one gene.
-RETRAVERSAL_SPAN_FRACTION = 0.30
-
 # Score one hit in a no-evidence run must reach before the whole run is spared
 # the relabel. Per run, not per hit: scoring varies with exon length, so asking
 # per hit fragments one gene into kept and flipped exons.
 NO_EVIDENCE_BLOCK_SCORE = 50.0
-
-# Margin below which an anchor's own scores cannot settle its subfamily, and the
-# minimum clean neighbours whose consensus may then override it.
-ANCHOR_NEAR_TIE_FRAC = 0.08
-ANCHOR_CONSENSUS_MIN = 3
 
 
 # Extend hit with new functions
@@ -102,7 +92,16 @@ def get_merge_header(hit):
     Returns:
         str: Merged header node string.
     """
-    nodes = [hit.node] + hit.children
+    # Children sharing a base id are one window described by several families'
+    # profiles, not separate segments; name each window once.
+    nodes = []
+    seen_base = set()
+    for node in [hit.node] + list(hit.children):
+        base = str(node).split("_")[0]
+        if base in seen_base:
+            continue
+        seen_base.add(base)
+        nodes.append(node)
     nodes = dedupe_preserve_order(nodes)
     nodes.sort(key=lambda x: x if type(x) is int else int(x.split("_")[0]))
     return "&&".join(map(str, nodes))
@@ -1161,6 +1160,90 @@ def filter_multi_overlaps(
     return survivors
 
 
+def split_clusters_on_family_runs(
+    clusters: list[list[Hit]],
+    smooth_k: int = 3,
+    vote_frac: float = 0.30,
+) -> list[list[Hit]]:
+    """Cut a cluster where the family its own nodes call changes along the scaffold.
+
+    Proximity clustering joins co-linear exons, but in a tandem paralog array
+    the copies are co-linear too, so one cluster can span several genes and the
+    single cluster-wide bitscore vote then names all of them after the loudest.
+
+    Each node votes once for the family it scores highest. The vote is
+    score-blind, so a strong exon carries no more weight than its neighbours;
+    votes are median-smoothed over the nearest ``smooth_k`` on each side, and
+    the cluster is cut midway between nodes whose smoothed call differs. A node
+    scoring under ``vote_frac`` of the cluster's best is background: it neither
+    votes nor opens a run, and joins whichever run it falls inside.
+
+    Args:
+    ----
+        clusters (list[list[Hit]]): Clusters after walk splitting.
+        smooth_k (int): Voters polled on each side when smoothing a node's call.
+        vote_frac (float): Fraction of the cluster's best score a node must
+            reach to vote.
+    Returns:
+        list[list[Hit]]: Clusters, with over-merged ones cut into family runs.
+    """
+    out: list[list[Hit]] = []
+    for cluster in clusters:
+        if len(cluster) < 2:
+            out.append(cluster)
+            continue
+        by_node = defaultdict(list)
+        for hit in cluster:
+            by_node[get_primary_node_int(hit)].append(hit)
+        pos_of: dict[int, int] = {}
+        call_of: dict[int, str] = {}
+        top_of: dict[int, float] = {}
+        for node, node_hits in by_node.items():
+            starts = [h.chomp_start for h in node_hits if h.chomp_start is not None]
+            if not starts:
+                continue
+            pos_of[node] = min(starts)
+            score: dict[str, float] = defaultdict(float)
+            for h in node_hits:
+                norm = normalize_gene_name(h.gene)
+                score[norm] = max(score[norm], h.score)
+            call_of[node] = max(score, key=score.get)
+            top_of[node] = score[call_of[node]]
+        if len(pos_of) < 2:
+            out.append(cluster)
+            continue
+        floor = vote_frac * max(top_of.values())
+        voters = sorted(
+            (p, n) for n, p in pos_of.items() if top_of[n] >= floor
+        )
+        if len(voters) < 2:
+            out.append(cluster)
+            continue
+        smoothed = []
+        for i, (_pos, node) in enumerate(voters):
+            lo = max(0, i - smooth_k)
+            hi = min(len(voters), i + smooth_k + 1)
+            votes = Counter(call_of[m] for _p, m in voters[lo:hi])
+            top, count = votes.most_common(1)[0]
+            # A tie leaves the node its own call rather than the first counted.
+            smoothed.append(call_of[node] if votes[call_of[node]] == count else top)
+        cuts = [
+            (voters[i][0] + voters[i + 1][0]) // 2
+            for i in range(len(voters) - 1)
+            if smoothed[i] != smoothed[i + 1]
+        ]
+        if not cuts:
+            out.append(cluster)
+            continue
+        parts: list[list[Hit]] = [[] for _ in range(len(cuts) + 1)]
+        for hit in cluster:
+            pos = pos_of.get(get_primary_node_int(hit))
+            index = bisect.bisect_right(cuts, pos) if pos is not None else 0
+            parts[index].append(hit)
+        out.extend(part for part in parts if part)
+    return out
+
+
 def flanking_consensus_overrides(
     clusters: list[list[Hit]],
     near_tie_frac: float = 0.05,
@@ -1287,12 +1370,12 @@ def cluster_correct_hits(
     cluster_meta_by_id: dict[int, dict] | None = None,
     decision_trace_sink: list[dict] | None = None,
     cluster_summary_sink: list[dict] | None = None,
-    dominant_protect_floor: float = 400.0,
-    dominant_protect_margin_frac: float = 0.10,
     flanking_near_tie_frac: float = 0.05,
     flanking_consensus_k: int = 6,
     flanking_tie_frac: float = 0.03,
     flank_debug_sink: list[dict] | None = None,
+    family_run_smooth_k: int = 3,
+    family_run_vote_frac: float = 0.30,
 ) -> list[Hit]:
     """Cluster hits by proximity and reconcile gene labels within clusters.
 
@@ -1307,17 +1390,16 @@ def cluster_correct_hits(
         cluster_meta_by_id (dict[int, dict] | None): Optional cluster metadata output.
         decision_trace_sink (list[dict] | None): Optional per-split decision log.
         cluster_summary_sink (list[dict] | None): Optional per-output-cluster summary.
-        dominant_protect_floor (float): Min score for a hit to be shielded from
-            relabel when it dominates its own genomic footprint.
-        dominant_protect_margin_frac (float): Min lead over the winner, as a
-            fraction of the hit's score, for that shield to apply. A thin lead
-            is treated as a tie and follows the consensus.
         flanking_near_tie_frac (float): Top-vs-runner-up margin below which a
             lone cluster defers to its flanking-exon consensus.
         flanking_consensus_k (int): Nearest clean clusters polled for that
             consensus.
         flanking_tie_frac (float): Tighter margin below which a multi-node
             cluster's win is a true tie and also defers to the flank.
+        family_run_smooth_k (int): Voters polled on each side when smoothing a
+            node's own family call before cutting a cluster into runs.
+        family_run_vote_frac (float): Fraction of a cluster's best score a node
+            must reach to vote on where those cuts fall.
     Returns:
         list[Hit]: Updated hits.
     """
@@ -1334,12 +1416,6 @@ def cluster_correct_hits(
     }
     _pn = lambda h: primary_node_cache[id(h)]
 
-    # Family of every hit as it arrived. apply_winner rewrites hit.gene as it
-    # goes, so reading it back mid-loop makes the result depend on visit order.
-    original_norm: dict[int, str] = {
-        id(h): normalize_gene_name(h.gene) for h in hits
-    }
-
     # Cache get_raw_nodes results per hit. With heavily-merged hits this
     # list can be large (>1k entries) and is consulted at multiple call
     # sites below. Use the same id(hit) keying as primary_node_cache.
@@ -1347,63 +1423,6 @@ def cluster_correct_hits(
         id(h): get_raw_nodes(h) for h in hits
     }
     _rn = lambda h: raw_nodes_cache[id(h)]
-
-    # Recorded before any relabel runs; the cluster loop overwrites hit.gene.
-    node_span: dict[int, tuple] = {}
-    node_family: dict[int, dict] = defaultdict(dict)
-    for hit in hits:
-        if hit.chomp_start is None or hit.chomp_end is None:
-            continue
-        n = _pn(hit)
-        prev = node_span.get(n)
-        if prev is None:
-            node_span[n] = (hit.chomp_start, hit.chomp_end)
-        else:
-            node_span[n] = (min(prev[0], hit.chomp_start), max(prev[1], hit.chomp_end))
-        fam = node_family[n]
-        norm = normalize_gene_name(hit.gene)
-        best = fam.get(norm)
-        if best is None or hit.score > best[0]:
-            fam[norm] = (hit.score, hit.gene, hit.query)
-
-    def _node_rank(node_id: int):
-        """Return (top score, runner-up score, margin) for a node's own evidence."""
-        fam = node_family.get(node_id)
-        if not fam:
-            return 0.0, 0.0, 1.0
-        ordered = sorted((v[0] for v in fam.values()), reverse=True)
-        top = ordered[0]
-        runner = ordered[1] if len(ordered) > 1 else 0.0
-        return top, runner, ((top - runner) / top if top else 1.0)
-
-    # An anchor's own call is trustworthy; anything weaker is a follower that
-    # takes its gene from the nearest anchor.
-    anchor_nodes = {
-        n for n in node_span if _node_rank(n)[0] >= dominant_protect_floor
-    }
-
-    def _follower_holds(node_id: int) -> bool:
-        """True when a follower's own call is clear enough to keep."""
-        top, _runner, margin = _node_rank(node_id)
-        return top >= NO_EVIDENCE_BLOCK_SCORE and margin >= dominant_protect_margin_frac
-
-    def _relabel_node(node_id: int, norm: str) -> None:
-        """Move every hit on a node onto the named family's best gene/query."""
-        donor = node_family.get(node_id, {}).get(norm)
-        if donor is None:
-            return
-        _score, gene, query = donor
-        for h in hits_by_node.get(node_id, ()):
-            if h.gene == gene:
-                continue
-            old_gene = h.gene
-            h.gene, h.query = gene, query
-            _build_hit_header(h, taxa_id)
-            if change_log is not None:
-                change_log.append(
-                    f"cluster_correct_hits: {h.node} {old_gene}->{gene} "
-                    f"(synteny: node follows its neighbours)"
-                )
 
     hits_by_node = defaultdict(list)
     raw_node_to_hits = defaultdict(list)
@@ -1460,10 +1479,6 @@ def cluster_correct_hits(
     def _get_hmm_start(h: Hit) -> int | None:
         """Return the HMM start coordinate, or None if absent."""
         return getattr(h, "hmm_start", None)
-
-    def _get_hmm_end(h: Hit) -> int | None:
-        """Return the HMM end coordinate, or None if absent."""
-        return getattr(h, "hmm_end", None)
 
     def _is_hmm_backtrack(
         new_hmm_start: int | None,
@@ -1667,11 +1682,6 @@ def cluster_correct_hits(
         walks: list[list[Hit]] = []
         current: list[Hit] = []
         running_max: int | None = None
-        # Walk extent. Copies all start at hmm ~0, so max(hmm_start) never
-        # rises and cannot see a copy boundary; re-entering covered profile
-        # can, once it rewinds enough of the span (RETRAVERSAL_SPAN_FRACTION).
-        running_end: int | None = None
-        walk_start: int | None = None
         # Count coord-bearing non-spike hits absorbed in the current walk.
         # Spike-skip only fires once the walk has 3+ established hits; below
         # that the walk has no trajectory worth defending and spikes can join
@@ -1686,31 +1696,16 @@ def cluster_correct_hits(
                 continue
             # Spike treatment only activates once the walk is established.
             effective_spike = is_spike[i] and walk_size >= spike_active_threshold
-            he = _get_hmm_end(h)
-            retraversal = False
-            if running_end is not None and walk_start is not None:
-                backtrack = running_end - hs
-                span = running_end - walk_start
-                retraversal = backtrack > max(
-                    100, int(RETRAVERSAL_SPAN_FRACTION * span)
-                )
-            if running_max is None or not (
-                _is_hmm_backtrack(hs, running_max) or retraversal
-            ):
+            if running_max is None or not _is_hmm_backtrack(hs, running_max):
                 current.append(h)
                 if not effective_spike:
                     running_max = hs if running_max is None else max(running_max, hs)
-                    if he is not None:
-                        running_end = he if running_end is None else max(running_end, he)
-                    walk_start = hs if walk_start is None else min(walk_start, hs)
                     walk_size += 1
             else:
                 if current:
                     walks.append(current)
                 current = [h]
                 running_max = hs if not effective_spike else None
-                running_end = None if effective_spike else he
-                walk_start = None if effective_spike else hs
                 walk_size = 0 if effective_spike else 1
         if current:
             walks.append(current)
@@ -1806,7 +1801,13 @@ def cluster_correct_hits(
                     "score": sum(h.score for h in w),
                 })
 
-    clusters = split_clusters
+    # A cluster can span several copies of a tandem array; cut it where its own
+    # nodes stop agreeing on a family, so each gene gets its own vote.
+    clusters = split_clusters_on_family_runs(
+        split_clusters,
+        smooth_k=family_run_smooth_k,
+        vote_frac=family_run_vote_frac,
+    )
 
     # Flanking-consensus overrides for thin near-tie lone exons (computed on
     # provisional winners before any relabel).
@@ -1979,39 +1980,6 @@ def cluster_correct_hits(
 
         def apply_winner(target_hit: Hit) -> None:
             """Relabel target_hit to the cluster's winning gene if appropriate."""
-            # Shield a strong hit that dominates its own genomic footprint by a
-            # clear margin. If it tops the hits it overlaps and leads the winner
-            # there by more than a fraction of its own score, it is a real copy
-            # at its locus, not a cross-hit, so its call stands. A thin lead is a
-            # near-tie and defers to the cluster consensus. The score/gene tests
-            # gate the footprint scan so it runs rarely.
-            if (
-                target_hit.score >= dominant_protect_floor
-                and normalize_gene_name(target_hit.gene) != winning_norm
-                and target_hit.chomp_start is not None
-                and target_hit.chomp_end is not None
-            ):
-                fp_max = 0.0
-                # Summed per node: the winner may cover this footprint with
-                # several exons where the target spans it with one hit.
-                fp_winner_by_node: dict[int, float] = {}
-                for other in cluster:
-                    if other.chomp_start is None or other.chomp_end is None:
-                        continue
-                    if (other.chomp_end <= target_hit.chomp_start
-                            or other.chomp_start >= target_hit.chomp_end):
-                        continue
-                    if other.score > fp_max:
-                        fp_max = other.score
-                    if original_norm.get(id(other)) == winning_norm:
-                        other_node = _pn(other)
-                        if other.score > fp_winner_by_node.get(other_node, 0.0):
-                            fp_winner_by_node[other_node] = other.score
-                fp_winner = sum(fp_winner_by_node.values())
-                lead = target_hit.score - fp_winner
-                if (target_hit.score >= fp_max
-                        and lead >= dominant_protect_margin_frac * target_hit.score):
-                    return
             _blocked = blocked_nodes.get(_pn(target_hit))
             if _blocked is not None:
                 _own_gene, _own_query = _blocked
@@ -2054,106 +2022,6 @@ def cluster_correct_hits(
                         continue
                     apply_winner(sibling)
                     applied.add(id(sibling))
-
-    # An anchor whose top and runner-up sit within noise takes the family of the
-    # clean anchors around it. Keyed on its own margin, not its cluster's.
-    if anchor_nodes:
-        top_hit_for: dict[int, Hit] = {}
-        for hit in hits:
-            n = _pn(hit)
-            if n not in anchor_nodes or hit.chomp_start is None:
-                continue
-            prev = top_hit_for.get(n)
-            if prev is None or hit.score > prev.score:
-                top_hit_for[n] = hit
-        anchors_by_ps: dict[tuple, list] = defaultdict(list)
-        for n, hit in top_hit_for.items():
-            anchors_by_ps[(hit.parent, hit.strand)].append(
-                (node_span[n][0], n, _node_rank(n)[2], hit)
-            )
-        for entries in anchors_by_ps.values():
-            entries.sort(key=lambda e: e[0])
-            clean = [
-                (pos, normalize_gene_name(h.gene))
-                for pos, _n, margin, h in entries
-                if margin >= ANCHOR_NEAR_TIE_FRAC
-            ]
-            # Too few neighbours to speak for the block; one stray anchor must
-            # not overturn a locus that scored a different family highest.
-            if len(clean) < ANCHOR_CONSENSUS_MIN:
-                continue
-            for pos, n, margin, hit in entries:
-                if margin >= ANCHOR_NEAR_TIE_FRAC:
-                    continue
-                nearest = heapq.nsmallest(
-                    flanking_consensus_k, clean, key=lambda c: abs(c[0] - pos)
-                )
-                if len(nearest) < ANCHOR_CONSENSUS_MIN:
-                    continue
-                dom, dom_votes = Counter(g for _p, g in nearest).most_common(1)[0]
-                if dom_votes * 2 <= len(nearest):
-                    continue
-                if dom == normalize_gene_name(hit.gene):
-                    continue
-                fam = node_family.get(n, {})
-                top = _node_rank(n)[0]
-                # Only adopt a neighbour's call this locus could plausibly make.
-                if not top or dom not in fam:
-                    continue
-                if (top - fam[dom][0]) / top >= ANCHOR_NEAR_TIE_FRAC:
-                    continue
-                _relabel_node(n, dom)
-
-    # A fragment's own maximum is noise and the cluster winner may belong to a
-    # locus it does not sit in; the nearest anchor is the better evidence.
-    if anchor_nodes:
-        anchor_calls: dict[tuple, list] = defaultdict(list)
-        follower_hits: dict[tuple, list] = defaultdict(list)
-        best_anchor_hit: dict[int, Hit] = {}
-        for hit in hits:
-            if hit.chomp_start is None or hit.chomp_end is None:
-                continue
-            n = _pn(hit)
-            if n in anchor_nodes:
-                prev = best_anchor_hit.get(n)
-                if prev is None or hit.score > prev.score:
-                    best_anchor_hit[n] = hit
-            elif not _follower_holds(n):
-                follower_hits[(hit.parent, hit.strand)].append(hit)
-        for n, hit in best_anchor_hit.items():
-            lo, hi = node_span[n]
-            anchor_calls[(hit.parent, hit.strand)].append((lo, hi, hit.gene, hit.query))
-        for key, followers in follower_hits.items():
-            pool = anchor_calls.get(key)
-            if not pool:
-                continue
-            pool.sort()
-            starts = [a[0] for a in pool]
-            for hit in followers:
-                # Bisect to the flanking entries instead of scanning the pool.
-                pos = bisect.bisect_left(starts, hit.chomp_start)
-                best = None
-                best_gap = None
-                for j in (pos - 1, pos, pos + 1):
-                    if 0 <= j < len(pool):
-                        lo, hi, gene, query = pool[j]
-                        gap = max(lo - hit.chomp_end, hit.chomp_start - hi, 0)
-                        if best_gap is None or gap < best_gap:
-                            best_gap, best = gap, (gene, query)
-                if best is None or hit.gene == best[0]:
-                    continue
-                # Never move a follower onto a gene with no support at its own
-                # locus; divergent families do not cross-hit the way paralogs do.
-                if normalize_gene_name(best[0]) not in node_family.get(_pn(hit), {}):
-                    continue
-                old_gene = hit.gene
-                hit.gene, hit.query = best
-                _build_hit_header(hit, taxa_id)
-                if change_log is not None:
-                    change_log.append(
-                        f"cluster_correct_hits: {hit.node} {old_gene}->{hit.gene} "
-                        f"(synteny: follower inherits nearest anchor)"
-                    )
 
     if cluster_meta_by_id is not None and raw_node_meta:
         for hit in hits:
