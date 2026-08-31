@@ -12,6 +12,12 @@ from tempfile import NamedTemporaryFile
 from isal import igzip
 
 from .utils.core import log_step, logerr, logv
+from .utils.checkpoint import (
+    ensure_available,
+    ensure_flat_available,
+    seal,
+    seal_flat,
+)
 from .utils.common import (
     current_iteration_index,
     is_genome_by_flag,
@@ -157,6 +163,10 @@ def iterate(folder, args):
     # iteration's spec, which now lands in iteration<N+1>/iterate so the
     # iteration that consumes it owns its own spec folder.
     orthoset_root = run_root(folder, args.orthoset)
+    merge_root = os.path.join(orthoset_root, "merge")
+    top_root = os.path.join(orthoset_root, "top")
+    ensure_available(merge_root)
+    ensure_flat_available(top_root)
     if is_genome:
         # Genomes: write directly into iteration<N+1>/iterate so the spec
         # is co-located with the iteration that will consume it.
@@ -798,6 +808,9 @@ def iterate(folder, args):
     }
 
     makeref.main(argparse.Namespace(**makeref_args))
+
+    seal(merge_root, args.archive_checkpoints)
+    seal_flat(top_root, args.archive_checkpoints)
 
     if is_genome:
         # Genomes: each run lives in its own iteration<N>/ folder, so

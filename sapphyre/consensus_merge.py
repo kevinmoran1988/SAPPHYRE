@@ -954,6 +954,9 @@ def do_folder(input_folder, args):
     if consumed_outlier is not None:
         seal(consumed_outlier, args.archive_checkpoints)
 
+    # Terminal stage: no consumer to seal it.
+    seal(merge_root, args.archive_checkpoints)
+
 
 def main(args):
     """Entry point for consensus merge."""

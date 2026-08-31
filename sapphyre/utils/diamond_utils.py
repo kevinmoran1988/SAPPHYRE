@@ -28,6 +28,7 @@ from numpy import (
 )
 from isal import igzip as isal_gzip
 
+from .checkpoint import clear_flat_seal
 from .common import (
     get_overlap_amount,
     get_score_difference,
@@ -1076,6 +1077,7 @@ def _do_top_reference(
     if args.regen_top and path.exists(top_path):
         shutil.rmtree(top_path)
     makedirs(top_path, exist_ok=True)
+    clear_flat_seal(top_path)
 
     # Build per-gene target-to-taxa lookup
     gene_target_to_taxa = defaultdict(dict)

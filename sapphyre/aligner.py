@@ -10,7 +10,13 @@ from tempfile import NamedTemporaryFile
 from pyfamsa import Aligner as FamsaEngine, Sequence as FamsaSequence
 
 from .utils.common import get_orthoset, has_non_refrence_entry, run_root
-from .utils.checkpoint import clear_seal, ensure_available, seal
+from .utils.checkpoint import (
+    clear_seal,
+    ensure_available,
+    ensure_flat_available,
+    seal,
+    seal_flat,
+)
 from xxhash import xxh3_64
 from .utils.core import get_temp_dir, log_step, logerr, logv
 from .utils.parsers import parse_fasta, write_fasta
@@ -849,6 +855,7 @@ def main(args, is_genome, is_second_run):
 
     reference_input = None
     top_path = path.join(orthoset_root, "top")
+    ensure_flat_available(top_path)
     if path.exists(top_path):
         reference_input = path.join(top_path, "{}.aln.fa")
     elif orthoset_path is not None:
@@ -1002,6 +1009,7 @@ def main(args, is_genome, is_second_run):
 
     if success and not is_second_run:
         seal(input_seq_root, args.archive_checkpoints)
+        seal_flat(top_path, args.archive_checkpoints)
 
     log_step("Done!", elapsed=True)
     return success

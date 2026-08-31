@@ -492,6 +492,7 @@ def main(args):
         makedirs(hmm_output_folder, exist_ok=True)
 
     aln_ref_location = top_dir(input_folder, args.orthoset)
+    ensure_flat_available(aln_ref_location)
     if not path.exists(aln_ref_location):
         orthoset_path = path.join(args.orthoset_input, args.orthoset)
         aln_ref_location = None
