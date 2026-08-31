@@ -1005,17 +1005,22 @@ def main(args):
     # for 32: it becomes 8 x 4. --dedupe-threads pins the second factor and
     # lets the pool size fall out of it.
     #
-    # Note each taxon also runs two reader threads and a consumer alongside
+    # Only read input spends the second factor. Genomic taxa go through
+    # GenomicProcessor and never reach dedupe_reads, so they spawn no worker
+    # threads and their pool must not be divided on dedupe's behalf.
+    #
+    # Note a read taxon also runs two reader threads and a consumer alongside
     # its workers. Those are support threads, not workers, and are mostly
     # blocked on I/O or on the workers; the budget counts workers.
     requested = max(1, args.processes)
-    dedupe_threads = max(0, getattr(args, "dedupe_threads", 0))
+    reads_present = any(job.input_type != "genomic" for job in jobs)
+    dedupe_threads = max(0, getattr(args, "dedupe_threads", 0)) if reads_present else 0
     if dedupe_threads:
         pool_size = max(1, requested // dedupe_threads)
     else:
         pool_size = requested
     pool_size = min(pool_size, len(jobs), MAX_PARALLEL_TAXA)
-    if not dedupe_threads:
+    if reads_present and not dedupe_threads:
         dedupe_threads = max(1, requested // pool_size)
 
     if requested > MAX_PARALLEL_TAXA and len(jobs) > MAX_PARALLEL_TAXA:
@@ -1024,12 +1029,16 @@ def main(args):
             f"(--processes {args.processes}); the remaining taxa queue.",
             level=0,
         )
-    logv(
-        f"Budget: {pool_size} taxa in parallel x {dedupe_threads} dedupe "
-        f"worker threads = {pool_size * dedupe_threads} of --processes "
-        f"{requested} (plus {pool_size * 3} reader/consumer support threads).",
-    )
-    os.environ.setdefault("SAPPHYRE_THREADS", str(dedupe_threads))
+    if reads_present:
+        logv(
+            f"Budget: {pool_size} taxa in parallel x {dedupe_threads} dedupe "
+            f"worker threads = {pool_size * dedupe_threads} of --processes "
+            f"{requested} (plus {pool_size * 3} reader/consumer support threads).",
+        )
+    else:
+        logv(f"Genomic input: {pool_size} taxa in parallel, dedupe not used.")
+    if reads_present:
+        os.environ.setdefault("SAPPHYRE_THREADS", str(dedupe_threads))
 
     if pool_size > 1:
         logv(f"Preparing {len(jobs)} taxa in parallel using {pool_size} processes.")
