@@ -871,7 +871,18 @@ def outlier_args(par):
         "--threshold",
         type=float,
         default=200,
-        help="IQR multiplier, as a percent, for the blosum outlier upper bound. 200 = 2x IQR. {DEFAULT: 200}",
+        help="Multiplier, as a percent, on the blosum fence width. 200 = 2x. "
+        "Multiplies with --spread-fraction -- tune one, not both. {DEFAULT: 200}",
+    )
+    blosum_args.add_argument(
+        "-spf",
+        "--spread-fraction",
+        type=float,
+        default=0.55,
+        help="Blosum fence width, as a fraction of how far the references sit "
+        "from each other in each window. Lower is stricter: 0.35 removes more "
+        "contamination but kicks ~5x as many borderline sequences. Multiplies "
+        "with --threshold -- tune one, not both. {DEFAULT: 0.55}",
     )
     blosum_args.add_argument(
         "-tct",

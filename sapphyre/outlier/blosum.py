@@ -33,7 +33,7 @@ class Record(Struct):
     end: int
     sequence: str = None
     upper_bound: float16 = None
-    iqr: float16 = None
+    fence_width: float16 = None
     mean_distance: float16 = None
     grade: str = None
 
@@ -42,14 +42,14 @@ class Record(Struct):
 
     def get_result(self):
         """Return a CSV line of this record's outlier results."""
-        return f"{self.id}, {self.mean_distance}, {self.upper_bound}, {self.grade}, {self.iqr}\n"
+        return f"{self.id}, {self.mean_distance}, {self.upper_bound}, {self.grade}, {self.fence_width}\n"
 
 
 def _midpoint_percentile(values, q) -> float:
     """nanpercentile(values, q, method="midpoint") for a small Python list.
 
     numpy's dispatch dominates at these sizes -- the arrays here hold one entry
-    per reference pair. Bit-exact against numpy over randomised inputs.
+    per reference. Bit-exact against numpy over randomised inputs.
     """
     clean = sorted(value for value in values if not scalar_isnan(value))
     length = len(clean)
@@ -158,9 +158,9 @@ def calc_ref_distance(ref1, ref2, start, stop) -> float:
 def compare_means(
     references, regulars, candidates_dict, threshold, refs_in_file,
     rejected_indices, index_group_min_bp, ref_gap_percent, ref_min_percent,
-    top_refs, filename, debug,
+    top_refs, filename, debug, spread_fraction,
 ) -> tuple:
-    """Score each candidate against references using BLOSUM62 IQR thresholding.
+    """Score each candidate against references using a BLOSUM62 distance fence.
 
     Returns (regulars, passing, failing).
     """
@@ -219,7 +219,7 @@ def compare_means(
                 candidate.mean_distance = "No refs"
                 candidate.upper_bound = "N/A"
                 candidate.grade = "Fail"
-                candidate.iqr = "min_candidate_bp"
+                candidate.fence_width = "min_candidate_bp"
                 failing.append(candidate)
             continue
 
@@ -261,17 +261,26 @@ def compare_means(
                     dist_matrix[j][i] = d
                     all_pairs.append(d)
 
-            if dist_log:
-                for i, ref1 in enumerate(ref_alignments):
-                    rd = [
-                        dist_matrix[i][j]
-                        for j, ref2 in enumerate(ref_alignments)
-                        if j != i and not is_same_variant(ref1.id, ref2.id)
-                    ]
+            # Reduce each row of the matrix before summarising: reference i's
+            # median distance to the other references. That is the same
+            # "distance from one sequence to the set" the candidate is scored
+            # on below, so the two are directly comparable. Summarising the
+            # flattened pairs instead measures separation between individual
+            # reference pairs -- a different quantity, and one no sequence's
+            # score can be read against.
+            ref_distances = []
+            for i, ref1 in enumerate(ref_alignments):
+                rd = [
+                    dist_matrix[i][j]
+                    for j, ref2 in enumerate(ref_alignments)
+                    if j != i and not is_same_variant(ref1.id, ref2.id)
+                ]
+                ref_distances.append(_median_ignoring_nan(rd) if rd else nan)
+                if dist_log:
                     rd_copy = list(rd)
                     rd_copy.insert(i, "Self")
                     dist_log.write(f"{i}, {ref1.id}, {','.join(str(d) for d in rd_copy)}\n")
-            has_ref_distances = bool(all_pairs) and nan_check(all_pairs)
+            has_ref_distances = bool(all_pairs) and nan_check(ref_distances)
 
         if dist_log:
             dist_log.close()
@@ -279,25 +288,37 @@ def compare_means(
         if has_ref_distances:
             gene_label = ref_alignments[0].id.split("|")[0]
             try:
-                Q1 = _midpoint_percentile(all_pairs, 25)
+                Q1 = _midpoint_percentile(ref_distances, 25)
             except (IndexError, RuntimeError):
                 Q1 = 0.0
                 print(f"Q1 error caused by references in {gene_label}")
             try:
-                Q3 = _midpoint_percentile(all_pairs, 75)
+                Q3 = _midpoint_percentile(ref_distances, 75)
             except (IndexError, RuntimeError):
                 Q3 = 0.0
                 print(f"Q3 error caused by references in {gene_label}")
 
-            IQR = max(Q3 - Q1, 0.02)
-            upper_bound = Q3 + (threshold * IQR)
+            # Location comes from the rows above; scale cannot. Each reference
+            # sees the same cloud, so their row medians bunch together and
+            # Q3 - Q1 collapses toward zero -- not because the references agree,
+            # but because averaging flattened them. Scale is therefore taken
+            # from the pairwise distances, which stay spread out, as a fraction
+            # of how far apart the references sit in THIS window. That keeps the
+            # fence proportional to local diversity: tight clouds get a tight
+            # fence, divergent ones get room. Q3 - Q1 still wins where the
+            # references genuinely differ in their distance to the set, and
+            # 0.02 is a last backstop for near-identical clouds.
+            cloud_spread = _median_ignoring_nan(all_pairs)
+            scale = spread_fraction * cloud_spread if cloud_spread == cloud_spread else 0.0
+            fence_width = max(Q3 - Q1, scale, 0.02)
+            upper_bound = Q3 + (threshold * fence_width)
         else:
             upper_bound = "N/A"
-            IQR = "N/A"
+            fence_width = "N/A"
 
         for candidate in candidates_at_index:
             candidate.grade = "Ref Fail"
-            candidate.iqr = IQR
+            candidate.fence_width = fence_width
             candidate.upper_bound = upper_bound
 
             if has_ref_distances:
@@ -369,7 +390,7 @@ class Blosum:
     def __init__(
         self, nt_input, output, threshold, nt_output, debug, verbose,
         compress, true_cluster_threshold, col_cull_percent, index_group_min_bp,
-        ref_gap_percent, ref_min_percent, is_genome, top_refs,
+        ref_gap_percent, ref_min_percent, is_genome, top_refs, spread_fraction,
         passing_rescue_percent, node_to_gff_data=None,
     ):
         self.nt_input = nt_input
@@ -384,6 +405,7 @@ class Blosum:
         self.index_group_min_bp = index_group_min_bp
         self.ref_gap_percent = ref_gap_percent
         self.ref_min_percent = ref_min_percent
+        self.spread_fraction = spread_fraction
         self.is_genome = is_genome
         self.top_refs = top_refs
         self.passing_rescue_percent = passing_rescue_percent
@@ -420,7 +442,7 @@ class Blosum:
             reference_records, regulars, candidates_dict, self.threshold,
             refs_in_file, rejected_indices, self.index_group_min_bp,
             self.ref_gap_percent, self.ref_min_percent, self.top_refs,
-            filename, self.debug,
+            filename, self.debug, self.spread_fraction,
         )
 
         logs = []
@@ -804,7 +826,7 @@ def do_folder(folder, args, is_genome, gene_source):
     nt_output_path = path.join(output_path, "nt")
     folder_check(output_path, args.debug)
 
-    upper_threshold = to_percent(args.threshold, "upper bound iqr threshold")
+    upper_threshold = to_percent(args.threshold, "fence width multiplier")
     col_cull_percent = to_percent(args.col_cull_percent, "column cull percent")
     ref_gap_percent = to_percent(args.ref_gap_percent, "ref gap percent")
     ref_min_percent = to_percent(args.ref_min_percent, "ref min percent")
@@ -820,7 +842,8 @@ def do_folder(folder, args, is_genome, gene_source):
         nt_input, output_path, upper_threshold, nt_output_path,
         args.debug, args.verbose, args.compress, args.true_cluster_threshold,
         col_cull_percent, args.index_group_min_bp, ref_gap_percent,
-        ref_min_percent, is_genome, top_refs, args.rescue_passing_cluster,
+        ref_min_percent, is_genome, top_refs, args.spread_fraction,
+        args.rescue_passing_cluster,
         node_to_gff_data,
     )
 
@@ -850,7 +873,7 @@ def do_folder(folder, args, is_genome, gene_source):
         rescue_log_path = path.join(log_folder_path, "blosum_rescue.log")
         rescue_lines_all: list = []
         with open(global_csv_path, "w", encoding="UTF-8") as global_csv:
-            global_csv.write("Header,Candidate_Median,Upper_Bound, Grade, IQR\n")
+            global_csv.write("Header,Candidate_Median,Upper_Bound, Grade, Fence_Width\n")
             cluster_data = []
             for log_data, cluster_line, rescue_lines in process_data:
                 cluster_data.append(cluster_line)
