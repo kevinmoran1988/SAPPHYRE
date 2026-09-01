@@ -878,7 +878,7 @@ def outlier_args(par):
         "-spf",
         "--spread-fraction",
         type=float,
-        default=0.55,
+        default=0.40,
         help="Blosum fence width, as a fraction of how far the references sit "
         "from each other in each window. Lower is stricter: 0.35 removes more "
         "contamination but kicks ~5x as many borderline sequences. Multiplies "
