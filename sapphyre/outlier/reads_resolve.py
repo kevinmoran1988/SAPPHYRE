@@ -19,6 +19,12 @@ from ..utils.core import log_step, logv
 from ..utils.common import get_score_difference, log_worker_errors, make_duped_consensus, run_root, to_percent
 
 
+# Mismatches tolerated when joining two overlapping reads, as a fraction of the
+# overlap. A flat budget held long overlaps to a far stricter standard than short
+# ones; 2 stays the floor so short overlaps behave as before.
+MERGE_MISMATCH_RATE = 0.02
+
+
 class NODE(Struct):
     header: str
     sequence: str
@@ -148,12 +154,13 @@ def extend_contigs_with_flanks(contigs, flanking_reads, log_output=None, debug=0
                     if idx in used_local or r is None:
                         continue
 
-                    # side filter
+                    # Keep flanks that extend the contig outward on this side.
+                    # They must still overlap it: can_merge needs shared nt.
                     if side == "left":
-                        if not (r.end <= contig.start):
+                        if r.start >= contig.start:
                             continue
                     else:  # "right"
-                        if not (r.start >= contig.end):
+                        if r.end <= contig.end:
                             continue
 
                     # same nt-overlap convention as scan_extend()
@@ -216,7 +223,7 @@ def check_covered_bad_regions(
     current_group = []
     regions = []
 
-    start, stop = find_index_pair(consensus, "X")
+    start, stop = find_index_pair(consensus, ambig_char)
 
     for i, base in enumerate(consensus[start:stop], start):
         if base == ambig_char:
@@ -294,7 +301,7 @@ def can_merge(overlap_nt: int, a: str, b: str) -> tuple[bool, int, int]:
     if overlap_nt > 15:
         # Compute Hamming-like constrained distance already used elsewhere
         dist = constrained_distance(a, b)
-        allowed = 2
+        allowed = max(2, round(MERGE_MISMATCH_RATE * overlap_nt))
         if dist <= allowed:
             return True, dist, allowed
 
@@ -400,15 +407,17 @@ def _kick_contributors(
     -------
         None: None.
     """
+    kicked_any = False
     for c in contigs:
         for h in [c.header, *c.children]:
-            if h in protected_headers:
+            if h in protected_headers or h in kicked_nodes:
                 continue
             kicked_nodes.add(h)
+            kicked_any = True
             if log_output is not None and debug:
                 log_output.append(f"Kicked >{h} ({reason})")
-    # flip the caller's flag
-    changes_made_ref[0] = True
+    if kicked_any:
+        changes_made_ref[0] = True
 
 
 def simple_assembly(nodes):
@@ -508,8 +517,8 @@ def get_regions(
             nodes, consensus_seq, minimum_ambig, minimum_distance, ambig_char
         )
     else:
-        rstart, rend = find_index_pair(consensus_seq, "X")
-        return consensus_seq[rstart:rend].find("X") != -1
+        rstart, rend = find_index_pair(consensus_seq, ambig_char)
+        return consensus_seq[rstart:rend].find(ambig_char) != -1
 
 
 def get_score(
@@ -920,7 +929,11 @@ def do_gene(
                 ]
                 distance = constrained_distance(kmer_node, kmer_best)
 
-                allowed = 2 if overlap_amount > 15 else 0
+                allowed = (
+                    max(2, round(MERGE_MISMATCH_RATE * overlap_amount))
+                    if overlap_amount > 15
+                    else 0
+                )
                 if distance <= allowed:
                     if debug > 1:
                         log_output.append(
@@ -967,12 +980,13 @@ def do_gene(
     nt_out = [(header, seq) for header, seq in raw_nodes if header not in kicked_nodes]
 
     aa_out = []
-    if nt_out:
-        for header, seq in raw_aa:
-            if header in kicked_nodes:
-                kicks += 1
-                continue
-            aa_out.append((header, seq))
+    for header, seq in raw_aa:
+        if header in kicked_nodes:
+            kicks += 1
+            continue
+        aa_out.append((header, seq))
+    if not nt_out:
+        aa_out = []
 
     return aa_out, nt_out, log_output, had_region, kicks, unresolved
 
