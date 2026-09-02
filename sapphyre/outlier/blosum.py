@@ -26,6 +26,11 @@ from ..utils.core import log_step, logerr, logv
 from ..utils.parsers import parse_fasta, write_two_line_fasta
 
 
+# A cloud estimate from one or two pairs is not an estimate. Three pairs is
+# the fewest that can disagree, so it is the floor for trusting the fence.
+MIN_REF_PAIRS = 3
+
+
 class Record(Struct):
     id: str
     raw: str
@@ -135,12 +140,23 @@ def find_index_groups(candidates: list) -> dict:
     return candidate_dict
 
 
-def candidate_pairwise_calls(candidate: Record, refs: list) -> list:
-    """Compute BLOSUM62 distances between a candidate and each reference."""
-    return [
-        blosum62_candidate_to_reference(candidate.sequence, ref.sequence)
-        for ref in refs
-    ]
+def candidate_pairwise_calls(candidate: Record, refs: list, start: int, stop: int) -> list:
+    """Compute BLOSUM62 distances between a candidate and each reference.
+
+    Clamped to each reference's own occupied range exactly as calc_ref_distance
+    is. Both sides of the fence must be measured over the same columns or the
+    candidate's distance is not comparable to the reference distances it is
+    scored against.
+    """
+    out = []
+    for ref in refs:
+        lo = max(start, ref.start, candidate.start)
+        hi = min(stop, ref.end, candidate.end)
+        if hi - lo < 1:
+            out.append(nan)
+            continue
+        out.append(blosum62_candidate_to_reference(candidate.raw[lo:hi], ref.raw[lo:hi]))
+    return out
 
 
 def is_same_variant(header1, header2) -> bool:
@@ -236,12 +252,14 @@ def compare_means(
         if dist_log:
             dist_log.write(f"index, header, {','.join(ref.id for ref in ref_alignments)}\n")
 
-        # Count unique ref variants remaining
+        # Count unique ref variants remaining. Counts ref_alignments, not
+        # references: the gap filter above decides which refs actually carry
+        # data in this window, and those are the ones the distances use.
         colon_pos = references[0].id.rfind(":")
         if colon_pos != -1 and len(references[0].id) - colon_pos == 9:
-            found = len({ref.id[:ref.id.rfind(":")] for ref in references})
+            found = len({ref.id[:ref.id.rfind(":")] for ref in ref_alignments})
         else:
-            found = len(references)
+            found = len(ref_alignments)
 
         refs_needed = max(2, refs_in_file * ref_min_percent)
         all_pairs: list = []
@@ -280,7 +298,9 @@ def compare_means(
                     rd_copy = list(rd)
                     rd_copy.insert(i, "Self")
                     dist_log.write(f"{i}, {ref1.id}, {','.join(str(d) for d in rd_copy)}\n")
-            has_ref_distances = bool(all_pairs) and nan_check(ref_distances)
+            has_ref_distances = (
+                len(all_pairs) >= MIN_REF_PAIRS and nan_check(ref_distances)
+            )
 
         if dist_log:
             dist_log.close()
@@ -302,8 +322,12 @@ def compare_means(
             # as references diverge the metric saturates, so a foreign sequence
             # has progressively less room to look far away. min_fence_width
             # supplies the intercept, spread_fraction the slope.
-            cloud_spread = _median_ignoring_nan(all_pairs)
-            scale = spread_fraction * cloud_spread if cloud_spread == cloud_spread else 0.0
+            cloud_separation = _median_ignoring_nan(all_pairs)
+            scale = (
+                spread_fraction * cloud_separation
+                if cloud_separation == cloud_separation
+                else 0.0
+            )
             fence_width = max(scale, min_fence_width)
             upper_bound = Q3 + fence_width
         else:
@@ -316,7 +340,9 @@ def compare_means(
             candidate.upper_bound = upper_bound
 
             if has_ref_distances:
-                candidate_distances = candidate_pairwise_calls(candidate, ref_alignments)
+                candidate_distances = candidate_pairwise_calls(
+                    candidate, ref_alignments, index_pair[0], index_pair[1]
+                )
                 if not candidate_distances:
                     print("Cand")
                 candidate.mean_distance = _median_ignoring_nan(candidate_distances)
@@ -580,12 +606,21 @@ class Blosum:
             else:
                 valid_nodes = set()
 
-            passing = [
-                c for c in passing
-                if c.id.endswith(".")
-                or (_node := c.id.split("|")[3]) not in all_cluster_nodes
-                or _node in valid_nodes
-            ]
+            # Nodes evicted here passed the fence but lost their component, so
+            # they must land in `failing` to appear in the outlier log. Dropping
+            # them from `passing` alone removed them from the output silently.
+            kept = []
+            for c in passing:
+                if (
+                    c.id.endswith(".")
+                    or (_node := c.id.split("|")[3]) not in all_cluster_nodes
+                    or _node in valid_nodes
+                ):
+                    kept.append(c)
+                else:
+                    c.grade = "Reverse Kicked"
+                    failing.append(c)
+            passing = kept
 
         rescue_log: list = []
         if self.is_genome and self.debug:
