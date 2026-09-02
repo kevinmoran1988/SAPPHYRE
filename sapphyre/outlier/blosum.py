@@ -156,9 +156,9 @@ def calc_ref_distance(ref1, ref2, start, stop) -> float:
 
 
 def compare_means(
-    references, regulars, candidates_dict, threshold, refs_in_file,
+    references, regulars, candidates_dict, refs_in_file,
     rejected_indices, index_group_min_bp, ref_gap_percent, ref_min_percent,
-    top_refs, filename, debug, spread_fraction,
+    top_refs, filename, debug, spread_fraction, min_fence_width,
 ) -> tuple:
     """Score each candidate against references using a BLOSUM62 distance fence.
 
@@ -288,11 +288,6 @@ def compare_means(
         if has_ref_distances:
             gene_label = ref_alignments[0].id.split("|")[0]
             try:
-                Q1 = _midpoint_percentile(ref_distances, 25)
-            except (IndexError, RuntimeError):
-                Q1 = 0.0
-                print(f"Q1 error caused by references in {gene_label}")
-            try:
                 Q3 = _midpoint_percentile(ref_distances, 75)
             except (IndexError, RuntimeError):
                 Q3 = 0.0
@@ -301,17 +296,16 @@ def compare_means(
             # Location comes from the rows above; scale cannot. Each reference
             # sees the same cloud, so their row medians bunch together and
             # Q3 - Q1 collapses toward zero -- not because the references agree,
-            # but because averaging flattened them. Scale is therefore taken
-            # from the pairwise distances, which stay spread out, as a fraction
-            # of how far apart the references sit in THIS window. That keeps the
-            # fence proportional to local diversity: tight clouds get a tight
-            # fence, divergent ones get room. Q3 - Q1 still wins where the
-            # references genuinely differ in their distance to the set, and
-            # 0.02 is a last backstop for near-identical clouds.
+            # but because averaging flattened them. Scale comes instead from the
+            # pairwise distances, which stay spread out.
+            # Contaminant distance is affine in cloud width, not proportional:
+            # as references diverge the metric saturates, so a foreign sequence
+            # has progressively less room to look far away. min_fence_width
+            # supplies the intercept, spread_fraction the slope.
             cloud_spread = _median_ignoring_nan(all_pairs)
             scale = spread_fraction * cloud_spread if cloud_spread == cloud_spread else 0.0
-            fence_width = max(Q3 - Q1, scale, 0.02)
-            upper_bound = Q3 + (threshold * fence_width)
+            fence_width = max(scale, min_fence_width)
+            upper_bound = Q3 + fence_width
         else:
             upper_bound = "N/A"
             fence_width = "N/A"
@@ -388,14 +382,13 @@ def _blosum_job(index):
 
 class Blosum:
     def __init__(
-        self, nt_input, output, threshold, nt_output, debug, verbose,
+        self, nt_input, output, nt_output, debug, verbose,
         compress, true_cluster_threshold, col_cull_percent, index_group_min_bp,
-        ref_gap_percent, ref_min_percent, is_genome, top_refs, spread_fraction,
+        ref_gap_percent, ref_min_percent, is_genome, top_refs, spread_fraction, min_fence_width,
         passing_rescue_percent, node_to_gff_data=None,
     ):
         self.nt_input = nt_input
         self.output = output
-        self.threshold = threshold
         self.nt_output_folder = nt_output
         self.debug = debug
         self.verbose = verbose
@@ -406,6 +399,7 @@ class Blosum:
         self.ref_gap_percent = ref_gap_percent
         self.ref_min_percent = ref_min_percent
         self.spread_fraction = spread_fraction
+        self.min_fence_width = min_fence_width
         self.is_genome = is_genome
         self.top_refs = top_refs
         self.passing_rescue_percent = passing_rescue_percent
@@ -439,10 +433,10 @@ class Blosum:
             regulars.append(ref.raw)
 
         raw_regulars, passing, failing = compare_means(
-            reference_records, regulars, candidates_dict, self.threshold,
+            reference_records, regulars, candidates_dict,
             refs_in_file, rejected_indices, self.index_group_min_bp,
             self.ref_gap_percent, self.ref_min_percent, self.top_refs,
-            filename, self.debug, self.spread_fraction,
+            filename, self.debug, self.spread_fraction, self.min_fence_width,
         )
 
         logs = []
@@ -826,7 +820,6 @@ def do_folder(folder, args, is_genome, gene_source):
     nt_output_path = path.join(output_path, "nt")
     folder_check(output_path, args.debug)
 
-    upper_threshold = to_percent(args.threshold, "fence width multiplier")
     col_cull_percent = to_percent(args.col_cull_percent, "column cull percent")
     ref_gap_percent = to_percent(args.ref_gap_percent, "ref gap percent")
     ref_min_percent = to_percent(args.ref_min_percent, "ref min percent")
@@ -839,10 +832,10 @@ def do_folder(folder, args, is_genome, gene_source):
             node_to_gff_data = _parse_gff(str(source_gff))
 
     blosum = Blosum(
-        nt_input, output_path, upper_threshold, nt_output_path,
+        nt_input, output_path, nt_output_path,
         args.debug, args.verbose, args.compress, args.true_cluster_threshold,
         col_cull_percent, args.index_group_min_bp, ref_gap_percent,
-        ref_min_percent, is_genome, top_refs, args.spread_fraction,
+        ref_min_percent, is_genome, top_refs, args.spread_fraction, args.min_fence_width,
         args.rescue_passing_cluster,
         node_to_gff_data,
     )

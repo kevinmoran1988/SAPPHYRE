@@ -867,22 +867,22 @@ def outlier_args(par):
         help="Min percent of matching columns of a sequence to the candidate consensus to rescue. {DEFAULT: 0.8}",
     )
     blosum_args.add_argument(
-        "-thr",
-        "--threshold",
-        type=float,
-        default=200,
-        help="Multiplier, as a percent, on the blosum fence width. 200 = 2x. "
-        "Multiplies with --spread-fraction -- tune one, not both. {DEFAULT: 200}",
-    )
-    blosum_args.add_argument(
         "-spf",
         "--spread-fraction",
         type=float,
-        default=0.40,
-        help="Blosum fence width, as a fraction of how far the references sit "
-        "from each other in each window. Lower is stricter: 0.35 removes more "
-        "contamination but kicks ~5x as many borderline sequences. Multiplies "
-        "with --threshold -- tune one, not both. {DEFAULT: 0.55}",
+        default=0.60,
+        help="Slope of the blosum outlier fence: the bound sits this fraction "
+        "of the reference cloud's width above Q3. Lower is stricter. "
+        "{DEFAULT: 0.60}",
+    )
+    blosum_args.add_argument(
+        "-mfw",
+        "--min-fence-width",
+        type=float,
+        default=0.050,
+        help="Intercept of the blosum outlier fence: its minimum width, used "
+        "where the references are near-identical and the proportional term "
+        "collapses. {DEFAULT: 0.050}",
     )
     blosum_args.add_argument(
         "-tct",
