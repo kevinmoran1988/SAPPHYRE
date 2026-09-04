@@ -20,7 +20,7 @@ from __future__ import annotations
 import csv
 import re
 from collections import defaultdict
-from multiprocessing import Pool
+from multiprocessing import get_context
 from os import listdir, makedirs, path
 from pathlib import Path
 from shutil import rmtree
@@ -1216,7 +1216,7 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
         results = [post_process_gene(job) for job in jobs]
     else:
         chunksize = max(1, len(jobs) // (args.processes * 4))
-        with Pool(
+        with get_context("fork").Pool(
             args.processes,
             initializer=init_pool_worker,
             initargs=(gff_nodes, tmpdir, clusters_by_gene, gene_to_flank, gene_to_gap),
