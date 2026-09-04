@@ -603,7 +603,7 @@ def main(args):
         # Keep one in-process seq_source shared across workers.
         # Threaded fanout avoids process-level duplication of sequence memory.
         with ThreadPool(args.processes) as p:
-            all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to)
+            all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to, chunksize=1)
     klog = ["Gene,Node,Frame,Info"]
     kick_log = ["Gene,Node,Frame,Info"]
     gene_based_results = {gene: [] for gene in diamond_genes}

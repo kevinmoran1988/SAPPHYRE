@@ -584,7 +584,7 @@ def main(args):
                 all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
         else:
             with ThreadPool(args.processes) as p:
-                all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to)
+                all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to, chunksize=1)
     finally:
         if path.exists(nt_tmp_path):
             remove(nt_tmp_path)
