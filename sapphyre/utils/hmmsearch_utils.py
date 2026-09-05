@@ -104,6 +104,34 @@ def build_window_index(original_coords):
     return index
 
 
+def merge_node_runs(node_ids, original_coords):
+    """Group nodes into contiguous per-scaffold runs.
+
+    Overlapping windows join; a gap in the layout (an N-run prepare skipped)
+    starts a new run. Returns ``{scaffold: [(start, end, spans), ...]}``, each
+    run with the windows it covers, for attributing a hit back to a node.
+    """
+    from collections import defaultdict
+
+    by_scaffold = defaultdict(list)
+    for node in node_ids:
+        meta = original_coords.get(str(node)) or original_coords.get(node)
+        if meta is not None:
+            by_scaffold[meta[0]].append((meta[1], meta[2], int(node)))
+
+    out = {}
+    for scaffold, spans in by_scaffold.items():
+        runs = []
+        for start, end, node in sorted(spans):
+            if runs and start <= runs[-1][1] + 1:
+                runs[-1][1] = max(runs[-1][1], end)
+                runs[-1][2].append((start, end, node))
+            else:
+                runs.append([start, end, [(start, end, node)]])
+        out[scaffold] = [(a, b, sp) for a, b, sp in runs]
+    return out
+
+
 def attribute_to_window(index, parent, chomp_start, chomp_end):
     """Resolve genomic coords back to the window holding the hit's start.
 
@@ -149,38 +177,6 @@ def window_to_genomic(meta, frame, qstart, qend):
     if frame < 0:
         return (chomp_len - qend) + win_start, (chomp_len - qstart) + win_start - 1
     return qstart + win_start, qend + win_start - 1
-
-
-def rescue_is_covered(coords, node, frame, qstart, qend, covered):
-    """True when this gene's own HMM hits already describe the rescue's span.
-
-    A node id is a window ordinal, so 'this node has no hit for this gene' is
-    not 'this region has none': neighbouring windows overlap, and under a
-    whole-scaffold search every hit at a locus lands on one window while its
-    neighbours look empty. Rescuing there duplicates the locus on a second
-    node, with no HMM envelope to tie the two together.
-    """
-    meta = coords.get(str(node))
-    if meta is None:
-        return False
-    lo, hi = window_to_genomic(meta, frame, qstart, qend)
-    span = max(hi - lo + 1, 1)
-    seen = 0
-    for c_lo, c_hi in covered.get((meta[0], 1 if frame > 0 else -1), ()):
-        seen += max(0, min(hi, c_hi) - max(lo, c_lo) + 1)
-    return seen / span >= RESCUE_COVERED_FRAC
-
-
-def covered_by_gene(output, coords):
-    """Genomic spans this gene's HMM hits already cover, keyed by parent/sign."""
-    covered = {}
-    for done in output:
-        meta = coords.get(str(done.node))
-        if meta is None:
-            continue
-        lo, hi = window_to_genomic(meta, done.frame, done.qstart, done.qend)
-        covered.setdefault((meta[0], 1 if done.frame > 0 else -1), []).append((lo, hi))
-    return covered
 
 
 def assign_genomic_coords(all_hits, original_coords, gene_based_results, klog, kick_log, all_rescued_uids):

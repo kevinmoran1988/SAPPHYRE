@@ -19,7 +19,6 @@ from ..utils.common import (
     PARENT_CHUNK_SIZE,
     HITS_COMPRESSION_DEFAULT,
     decode_db,
-    get_node_to_seq,
     get_orthoset,
     hits_db_path,
     log_worker_errors,
@@ -30,22 +29,6 @@ from ..utils.common import (
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.checkpoint import ensure_flat_available
-
-
-def _build_all_nodes_nt(out_path, seq_source):
-    """Write a single NT FASTA with one record per node, named by node id.
-
-    BATH performs its own 6-frame translation internally, so we no longer
-    enumerate frames here. The sequence name is the bare node id; downstream
-    we recover the node by parsing that name.
-    """
-    with open(out_path, "wb") as out_fp:
-        for node, seq in seq_source.items():
-            if isinstance(seq, bytes):
-                seq = seq.decode()
-            out_fp.write(f">{node}\n{seq}\n".encode())
-
-
 
 
 class _ScaffoldSeqs:
@@ -349,10 +332,10 @@ class Hmmsearch:
             and (path.exists(this_tbl_output + ".gz") or path.exists(this_tbl_output))
         ):
             queries = get_bath_results(this_tbl_output)
-            # A cached table from the per-window search names nodes, not
-            # scaffolds; its coords would be read against the wrong record.
+            # A table from another mode names records this search lacks.
+            # Names collide across modes, so every target must resolve.
             if queries and self.scaffold_coords is not None:
-                if not any(t in self.scaffold_coords for t, _r in queries):
+                if not all(t in self.scaffold_coords for t, _r in queries):
                     queries = None
 
         if queries is None:
@@ -509,9 +492,6 @@ def main(args):
         sequences_db_path(input_folder), read_only=True
     )
     map_full_sequence = args.map_full_seq
-    seq_source = get_node_to_seq(hits_db, seq_db)
-    if seq_source is None:
-        return False
 
     hmm_output_folder = path.join(orthoset_root, "hmmsearch")
 

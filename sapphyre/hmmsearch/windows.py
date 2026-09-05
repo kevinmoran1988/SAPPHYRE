@@ -19,7 +19,6 @@ import wrap_rocks
 from ..utils.common import (
     HITS_COMPRESSION_DEFAULT,
     decode_db,
-    get_node_to_seq,
     get_orthoset,
     hits_db_path,
     log_worker_errors,
@@ -30,6 +29,7 @@ from ..utils.common import (
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.checkpoint import ensure_flat_available
+from .exhaustive import _ScaffoldSeqs
 
 
 
@@ -61,6 +61,14 @@ def _locus_qualifies_for_expansion(locus_hits):
     return False
 
 
+def node_seq(scaffold_seqs, original_coords, node):
+    """One window's own sequence, read from its scaffold."""
+    meta = original_coords.get(str(node))
+    if meta is None:
+        return None
+    return scaffold_seqs.get_slice(meta[0], meta[1], meta[2])
+
+
 def add_new_result(
     map_full_sequence,
     gene,
@@ -69,7 +77,8 @@ def add_new_result(
     cluster_full,
     cluster_queries,
     source_clusters,
-    nt_seq_cache,
+    scaffold_seqs,
+    original_coords,
     parents,
     parents_done,
     passed_ids,
@@ -77,29 +86,76 @@ def add_new_result(
     hmm_log,
     hmm_log_template,
     debug,
+    slice_meta=None,
 ):
     """Convert BATH bathsearch results into HmmHit records (windowed mode).
 
     BATH ali_from/ali_to are 1-based forward-strand coordinates; ali_from
     greater than ali_to indicates a reverse-strand hit.
     """
-    try:
-        target_node = int(target_name)
-    except ValueError:
-        return
-
-    raw = nt_seq_cache.get(str(target_node))
-    if raw is None:
-        return
-    chomp_len = len(raw)
-
-    in_cluster_full = target_node in cluster_full
+    # A locus record carries no node identity: resolve each hit back to the
+    # window holding its start so everything below still keys on a node.
+    meta = None if slice_meta is None else slice_meta.get(target_name)
+    if meta is None:
+        try:
+            target_node = int(target_name)
+        except ValueError:
+            return
+        raw = node_seq(scaffold_seqs, original_coords, target_node)
+        if raw is None:
+            return
+        chomp_len = len(raw)
+        in_cluster_full = target_node in cluster_full
+    else:
+        raw, coords, win_index = meta
+        parent = coords[0]
+        rec_start = coords[1]
+        chomp_len = coords[4]
+        target_node = None
+        in_cluster_full = False
 
     for ali_from, ali_to, score, hmm_start, hmm_end, evalue in results:
-        decoded = decode_bath_alignment(ali_from, ali_to, raw, chomp_len)
-        if decoded is None:
-            continue
-        strand_sign, sequence, qstart, qend = decoded
+        if meta is None:
+            decoded = decode_bath_alignment(ali_from, ali_to, raw, chomp_len)
+            if decoded is None:
+                continue
+            strand_sign, sequence, qstart, qend = decoded
+        else:
+            # Same arithmetic as decode_bath_alignment, then the record-relative
+            # coords are rebased onto the window that owns the hit's start.
+            if ali_from > ali_to:
+                strand_sign, fwd_lo, fwd_hi = -1, ali_to - 1, ali_from
+                qstart = chomp_len - ali_from - 2
+                qend = chomp_len - ali_to - 1
+            else:
+                strand_sign, fwd_lo, fwd_hi = 1, ali_from - 1, ali_to
+                qstart = ali_from
+                qend = ali_to + 1
+            if fwd_lo < 0 or fwd_hi > chomp_len or fwd_lo >= fwd_hi:
+                continue
+            sequence = raw[fwd_lo:fwd_hi]
+            if not sequence:
+                continue
+            if strand_sign < 0:
+                sequence = bio_revcomp(sequence)
+            if strand_sign < 0:
+                g_start = (chomp_len - qend) + rec_start
+                g_end = (chomp_len - qstart) + rec_start - 1
+            else:
+                g_start = qstart + rec_start
+                g_end = qend + rec_start - 1
+            target_node, _kids, win_start, win_len = attribute_to_window(
+                win_index, parent, g_start, g_end
+            )
+            if target_node is None:
+                continue
+            if strand_sign < 0:
+                qend = win_len - (g_start - win_start)
+                qstart = win_len - (g_end + 1 - win_start)
+            else:
+                qstart = g_start - win_start
+                qend = g_end + 1 - win_start
+            in_cluster_full = target_node in cluster_full
 
         key = (target_node, strand_sign)
 
@@ -139,7 +195,11 @@ def add_new_result(
                 log_this = False
 
         if map_full_sequence:
-            sequence, qstart, qend = full_sequence_override(raw, strand_sign)
+            node_raw = raw if meta is None else node_seq(
+                scaffold_seqs, original_coords, target_node
+            )
+            if node_raw:
+                sequence, qstart, qend = full_sequence_override(node_raw, strand_sign)
 
         passed_ids.add(attributed_node)
         parents_done.add(key)
@@ -185,7 +245,7 @@ class Hmmsearch:
         max_intron_bp,
         flank_bp,
         max_loci_per_gene,
-        seq_source,
+        scaffold_seqs=None,
     ):
         """Initialize a search runner with configuration and dependencies.
 
@@ -225,7 +285,7 @@ class Hmmsearch:
         self.max_intron_bp = max_intron_bp
         self.flank_bp = flank_bp
         self.max_loci_per_gene = max_loci_per_gene
-        self.seq_source = seq_source
+        self.scaffold_seqs = scaffold_seqs
         self.temp_dir = get_temp_dir()
 
     @log_worker_errors
@@ -317,13 +377,18 @@ class Hmmsearch:
                 cluster_full[node_id] = locus_strands
                 nodes_in_gene.add(node_id)
 
-        # Look up all node sequences from preloaded seq_source (decoded once).
-        nt_seq_cache = {}
-        for node in nodes_in_gene:
-            seq = self.seq_source.get(node)
-            if seq is not None and isinstance(seq, bytes):
-                seq = seq.decode()
-            nt_seq_cache[str(node)] = seq
+
+        # One record per locus: separate windows cut any alignment longer
+        # than the 249bp overlap, leaving merge_hits to rebuild it.
+        slice_meta = {}
+        for scaffold, runs in merge_node_runs(nodes_in_gene, self.original_coords).items():
+            for start, end, spans in runs:
+                seq = self.scaffold_seqs.get_slice(scaffold, start, end)
+                if not seq:
+                    continue
+                coords = (scaffold, start, start + len(seq) - 1,
+                          self.original_coords[str(spans[0][2])][3], len(seq) - 1)
+                slice_meta[f"{scaffold}|{start}"] = (seq, coords, {scaffold: spans})
 
         aln_file = path.join(self.aln_ref_location, f"{gene}.aln.fa")
         if not path.exists(aln_file):
@@ -341,6 +406,9 @@ class Hmmsearch:
             and (path.exists(this_tbl_output + ".gz") or path.exists(this_tbl_output))
         ):
             queries = get_bath_results(this_tbl_output)
+            # A table from another mode names records this search lacks.
+            if queries and not all(t in slice_meta for t, _r in queries):
+                queries = None
 
         if queries is None:
             # Build the per-gene NT FASTA: one record per candidate node,
@@ -358,11 +426,8 @@ class Hmmsearch:
             wrote_any = False
             try:
                 with open(nt_in_path, "wb") as fp:
-                    for node in nodes_in_gene:
-                        seq = nt_seq_cache.get(str(node))
-                        if not seq:
-                            continue
-                        fp.write(f">{node}\n{seq}\n".encode())
+                    for name, (seq, _coords, _spans) in slice_meta.items():
+                        fp.write(f">{name}\n{seq}\n".encode())
                         wrote_any = True
 
                 if not wrote_any:
@@ -389,7 +454,8 @@ class Hmmsearch:
                 cluster_full,
                 cluster_queries,
                 source_clusters,
-                nt_seq_cache,
+                self.scaffold_seqs,
+                self.original_coords,
                 parents,
                 parents_done,
                 passed_ids,
@@ -397,6 +463,7 @@ class Hmmsearch:
                 hmm_log,
                 hmm_log_template,
                 self.debug,
+                slice_meta,
             )
 
         diamond_kicks = []
@@ -426,7 +493,9 @@ class Hmmsearch:
                     if has_neighbour:
                         logv(f"Rescued {hit.node}", level=2)
 
-                        seq = nt_seq_cache.get(str(hit.node))
+                        seq = node_seq(
+                            self.scaffold_seqs, self.original_coords, hit.node
+                        )
                         if seq is None:
                             continue
 
@@ -526,12 +595,6 @@ def main(args):
 
     map_full_sequence = args.map_full_seq
 
-    # Preload the filtered sequence map by re-reading nt_db and filtering
-    # against the header list persisted by Diamond.
-    seq_source = get_node_to_seq(hits_db, nt_db)
-    if seq_source is None:
-        return False
-
     # Load original_coords first — needed for scaffold index and coordinate assignment
     original_coords = {}
     raw_data = nt_db.get_bytes("getall:original_coords")
@@ -540,7 +603,8 @@ def main(args):
             raw_data, dict[str, tuple[str, int, int, int, int]],
             "getall:original_coords",
         )
-    nt_db.close()
+    # Loci are read from the scaffold lazily, so the handle stays open.
+    scaffold_seqs = _ScaffoldSeqs(nt_db)
 
     # Build scaffold index: scaffold_id -> sorted list of (start_bp, node_id)
     scaffold_index = defaultdict(list)
@@ -591,7 +655,7 @@ def main(args):
         args.max_intron_bp,
         args.flank_bp,
         args.max_loci_per_gene,
-        seq_source,
+        scaffold_seqs,
     )
 
     logv("Running bathsearch")
@@ -604,6 +668,7 @@ def main(args):
         # Threaded fanout avoids process-level duplication of sequence memory.
         with ThreadPool(args.processes) as p:
             all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to, chunksize=1)
+    nt_db.close()
     klog = ["Gene,Node,Frame,Info"]
     kick_log = ["Gene,Node,Frame,Info"]
     gene_based_results = {gene: [] for gene in diamond_genes}

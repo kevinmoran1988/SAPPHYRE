@@ -1,14 +1,9 @@
 """Global windowed hmmsearch: search contiguous slices of the diamond region.
 
-Exhaustive mode hands BATH every scaffold, so a whole genome is rescanned once
-per gene. Normal mode hands it the diamond-surviving nodes as separate 1494bp
-records, which is cheap but cuts alignments at every record boundary.
-
-This mode takes the region normal mode searches and extracts it as contiguous
-slices -- one record per merged run of surviving nodes -- so nothing is cut,
-at normal mode's cost.
+Exhaustive searches every scaffold once per gene. This searches the union of
+every gene's diamond region instead, as contiguous slices -- one record per
+merged run of surviving nodes.
 """
-from collections import defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from os import makedirs, path, remove
@@ -30,7 +25,7 @@ from ..utils.common import (
 )
 from ..utils.hmmsearch_utils import (
     assign_genomic_coords,
-    build_window_index,
+    merge_node_runs,
     get_diamondhits,
     write_hmm_debug_logs,
 )
@@ -49,12 +44,10 @@ def _scaffold_lengths(seq_db):
 
 
 def build_locus_slices(hits_db, node_coords):
-    """Merge the diamond-surviving nodes into contiguous per-scaffold spans.
+    """Merge the diamond-surviving nodes into contiguous per-scaffold runs.
 
-    ``getall:filtered_headers`` is every node within ``cluster_max_distance`` of
-    a diamond hit, so the merged spans already carry that flank; adjacent nodes
-    overlap, so merging them yields whole loci rather than window fragments.
-    Returns ``{scaffold: [(start, end), ...]}`` with the spans sorted.
+    ``getall:filtered_headers`` is every node within ``cluster_max_distance``
+    of a diamond hit, so the runs already carry that flank.
     """
     raw = require_db_bytes(hits_db, "getall:filtered_headers", "Diamond")
     if raw is None:
@@ -62,75 +55,50 @@ def build_locus_slices(hits_db, node_coords):
     headers = decode_db(raw, set[int], "getall:filtered_headers", "Diamond")
     if headers is None:
         return None
-
-    by_scaffold = defaultdict(list)
-    for node in headers:
-        meta = node_coords.get(str(node)) or node_coords.get(node)
-        if meta is not None:
-            by_scaffold[meta[0]].append((meta[1], meta[2]))
-
-    merged = {}
-    for scaffold, spans in by_scaffold.items():
-        runs = []
-        for start, end in sorted(spans):
-            if runs and start <= runs[-1][1] + 1:
-                runs[-1][1] = max(runs[-1][1], end)
-            else:
-                runs.append([start, end])
-        merged[scaffold] = [(a, b) for a, b in runs]
-    return merged
+    return merge_node_runs(headers, node_coords)
 
 
 def write_slice_nt(out_path, seq_db, slices, coords_only=False):
     """Write one NT FASTA record per slice, named ``<scaffold>|<start>``.
 
     Returns the ``original_coords``-shaped entry each record needs, keyed by
-    record name: ``(parent, rec_start, rec_end, parent_len, chomp_len)``. The
-    record name carries its own offset so a hit rebases onto the scaffold
-    without a second lookup.
+    record name: ``(parent, rec_start, rec_end, parent_len, chomp_len)``.
     """
     lengths = _scaffold_lengths(seq_db)
+    reader = None if coords_only else _ScaffoldSeqs(seq_db)
+    out_fp = None if coords_only else open(out_path, "wb")
     coords = {}
-    if coords_only:
+    try:
         for scaffold, runs in slices.items():
             plen = lengths.get(scaffold)
             if plen is None:
                 continue
-            for start, end in runs:
+            for start, end, _spans in runs:
                 end = min(end, plen - 1)
                 if end < start:
                     continue
+                if coords_only:
+                    length = end - start + 1
+                else:
+                    chunk = reader.get_slice(scaffold, start, end)
+                    if not chunk:
+                        continue
+                    out_fp.write(f">{scaffold}|{start}\n{chunk}\n".encode())
+                    length = len(chunk)
                 coords[f"{scaffold}|{start}"] = (
-                    scaffold, start, end, plen, end - start,
+                    scaffold, start, start + length - 1, plen, length - 1,
                 )
-        return coords
-
-    reader = _ScaffoldSeqs(seq_db)
-    with open(out_path, "wb") as out_fp:
-        for scaffold, runs in slices.items():
-            plen = lengths.get(scaffold)
-            if plen is None:
-                continue
-            for start, end in runs:
-                end = min(end, plen - 1)
-                if end < start:
-                    continue
-                chunk = reader.get_slice(scaffold, start, end)
-                if not chunk:
-                    continue
-                out_fp.write(f">{scaffold}|{start}\n{chunk}\n".encode())
-                coords[f"{scaffold}|{start}"] = (
-                    scaffold, start, start + len(chunk) - 1, plen, len(chunk) - 1,
-                )
+    finally:
+        if out_fp is not None:
+            out_fp.close()
     return coords
 
 
 class _SliceSeqs:
     """Scaffold reader keyed by slice record name.
 
-    ``add_new_result`` asks for ``get_slice(record_name, ...)`` with coordinates
-    already rebased onto the parent, so the name only has to resolve back to its
-    scaffold.
+    Coordinates arrive already rebased onto the parent, so the name only has
+    to resolve back to its scaffold.
     """
 
     def __init__(self, seq_db):
@@ -216,7 +184,11 @@ def main(args):
             return False
 
         slice_coords = write_slice_nt(nt_tmp_path, seq_db, slices, coords_only=True)
-        window_index = build_window_index(node_coords)
+        # Hits only ever resolve inside a slice; skip indexing the genome.
+        window_index = {
+            scaffold: sorted(sp for _a, _b, spans in runs for sp in spans)
+            for scaffold, runs in slices.items()
+        }
         genome_mb = sum(_scaffold_lengths(seq_db).values()) / 1e6
         searched_mb = sum(m[4] + 1 for m in slice_coords.values()) / 1e6
         logv(f"Searching {searched_mb:.1f}Mbp in {len(slice_coords)} slices "
