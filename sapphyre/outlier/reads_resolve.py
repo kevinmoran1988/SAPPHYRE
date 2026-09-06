@@ -5,6 +5,7 @@ from multiprocessing import Pool
 from os import listdir, makedirs, path
 from pathlib import Path
 import copy
+from difflib import SequenceMatcher
 from msgspec import Struct
 from sapphyre_tools import (
     convert_consensus,
@@ -15,14 +16,48 @@ from sapphyre_tools import (
     constrained_distance,
 )
 from ..utils.parsers import parse_fasta, write_fasta
+from ._report import (
+    HETEROZYGOUS_IDENTITY,
+    MIN_COMPARABLE_OVERLAP_NT,
+    PARALOG_LENGTH_RATIO,
+    summary_list,
+    table,
+    write_html,
+    write_json,
+)
 from ..utils.core import log_step, logv
-from ..utils.common import get_score_difference, log_worker_errors, make_duped_consensus, run_root, to_percent
+from ..utils.common import (
+    _overlap_identity,
+    get_score_difference,
+    log_worker_errors,
+    make_duped_consensus,
+    run_root,
+    to_percent,
+)
 
 
 # Mismatches tolerated when joining two overlapping reads, as a fraction of the
 # overlap. A flat budget held long overlaps to a far stricter standard than short
 # ones; 2 stays the floor so short overlaps behave as before.
-MERGE_MISMATCH_RATE = 0.02
+MERGE_MISMATCH_RATE = 0.03
+
+# Distinct decision from MERGE_MISMATCH_RATE: that one asks whether two reads
+# are the same molecule, this asks whether a read belongs to the winning contig.
+# They shared a constant, so tuning either moved both.
+READ_KICK_MISMATCH_RATE = 0.02
+
+# Two contigs are only alternatives if they cover the same ground. Scoring is
+# against the reference, so without this a contig sitting on a different stretch
+# of the gene loses on score and is kicked with every read that built it.
+MIN_RIVAL_OVERLAP = 0.25
+
+# Two contigs this alike, compared as sequence rather than by column, are one
+# molecule. Substring containment demands they match exactly, and NODE.extend
+# splices rather than votes -- a contig carries whichever single read supplied
+# each segment, so one bad read is one mismatch in the contig. Tolerating a few
+# finds roughly a third again as many. Absorbing only keeps the reads; the depth
+# checks downstream still have to be satisfied.
+CONTIG_ALIGN_IDENTITY = 0.95
 
 
 class NODE(Struct):
@@ -301,7 +336,9 @@ def can_merge(overlap_nt: int, a: str, b: str) -> tuple[bool, int, int]:
     if overlap_nt > 15:
         # Compute Hamming-like constrained distance already used elsewhere
         dist = constrained_distance(a, b)
-        allowed = max(2, round(MERGE_MISMATCH_RATE * overlap_nt))
+        # Floored, not max(2, ...): a floor of 2 let a 16nt overlap carry 12.5%
+        # mismatch, loosening the rule exactly where the evidence is thinnest.
+        allowed = int(MERGE_MISMATCH_RATE * overlap_nt)
         if dist <= allowed:
             return True, dist, allowed
 
@@ -391,6 +428,7 @@ def _kick_contributors(
     log_output=None,
     debug=0,
     reason="",
+    tally=None,
 ):
     """Remove contributors.
 
@@ -414,6 +452,8 @@ def _kick_contributors(
                 continue
             kicked_nodes.add(h)
             kicked_any = True
+            if tally is not None:
+                tally[reason] += 1
             if log_output is not None and debug:
                 log_output.append(f"Kicked >{h} ({reason})")
     if kicked_any:
@@ -440,6 +480,83 @@ def simple_assembly(nodes):
     nodes = [node for node in nodes if node is not None]
 
     return nodes
+
+
+def _same_molecule(a, b, threshold=CONTIG_ALIGN_IDENTITY):
+    """Do these two contigs carry the same sequence, wherever the MSA put it?
+
+    The contest compares contigs column by column, which measures layout, not
+    sequence: a rival whose residues ARE the winner's can score as low as 0.50
+    simply for sitting in different columns. Comparing the gap-collapsed
+    sequences answers the question actually being asked.
+    """
+    if not a or not b:
+        return False
+    if a in b or b in a:
+        return True
+    matcher = SequenceMatcher(None, a, b, autojunk=False)
+    matched = sum(block.size for block in matcher.get_matching_blocks())
+    return matched / min(len(a), len(b)) >= threshold
+
+
+def _column_map(winner, rival):
+    """Map the rival contig's columns onto the winner's, residue by residue.
+
+    _same_molecule already aligns the two gap-collapsed contigs to decide they
+    are one molecule; its matching blocks ARE the correspondence. The winner is
+    already placed, so mapping rival column to winner column needs nothing more
+    than reading that alignment back out.
+
+    Only matched residues get a target. An unmatched one has no column anyone
+    has vouched for, so the read carrying it is left where it is rather than
+    guessed at.
+    """
+    win_res = winner.sequence.replace("-", "")
+    riv_res = rival.sequence.replace("-", "")
+    win_cols = [c for c, ch in enumerate(winner.sequence) if ch != "-"]
+    riv_cols = [c for c, ch in enumerate(rival.sequence) if ch != "-"]
+    mapping = {}
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, win_res, riv_res,
+                                               autojunk=False).get_opcodes():
+        # A substitution is still a correspondence: the residue differs, the
+        # position does not. Taking only exact matches refuses a whole read over
+        # one mismatching residue, and one mismatch is what a spliced contig is
+        # expected to carry.
+        if tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1):
+            for k in range(j2 - j1):
+                mapping[riv_cols[j1 + k]] = win_cols[i1 + k]
+        # insert / unequal replace: the rival has residues the winner has no
+        # column for. Nothing to map, so the read stays where it is.
+    return mapping
+
+
+def _remap(aa_seq, nt_seq, mapping):
+    """Move a read onto the winner's columns. Returns None if it cannot be.
+
+    A pure column permutation: residue order and count never change, and the
+    codon moves with its residue, so the AA-to-NT correspondence is preserved by
+    construction. Refuses rather than approximates: a residue the winner has no
+    column for leaves its read where it was, which is what happened before.
+    """
+    aa_out = ["-"] * len(aa_seq)
+    nt_out = ["-"] * len(nt_seq)
+    for col, char in enumerate(aa_seq):
+        if char == "-":
+            continue
+        target = mapping.get(col)
+        if target is None:
+            return None
+        aa_out[target] = char
+        codon = nt_seq[col * 3:col * 3 + 3]
+        if len(codon) != 3:
+            return None
+        nt_out[target * 3:target * 3 + 3] = codon
+    aa_new, nt_new = "".join(aa_out), "".join(nt_out)
+    if aa_new.replace("-", "") != aa_seq.replace("-", ""):
+        return None
+    if nt_new.replace("-", "") != nt_seq.replace("-", ""):
+        return None
+    return aa_new, nt_new
 
 
 def contigs_that_resolve(possible_contigs, nodes_out_of_region, min_overlap=0.25):
@@ -600,8 +717,8 @@ def do_gene(
         debug (Any): Debug level.
     Returns:
     -------
-        Any: (aa_out, nt_out, log_output, had_region, kicks, unresolved) -- the
-            surviving (header, seq) pairs plus per-gene stats; no longer writes.
+        Any: (aa_out, nt_out, log_output, had_region, kicks, unresolved,
+            contig_records) -- surviving (header, seq) pairs plus per-gene stats.
     """
     kicks = 0
     max_score = 8  # scoring cap per column
@@ -623,6 +740,12 @@ def do_gene(
     )  # anything added here will never be kicked later (throughout recursion)
     unresolved = []
     log_output = []
+    # What resolve did, so the report can say it rather than infer it.
+    stats = Counter()
+    kick_reasons = Counter()
+    # Contig competition per resolve pass: the winner and every alternative it
+    # beat. A long loser is a paralog; a short one is a fragment.
+    contig_records = []
 
     # --- Load inputs ---
     aa_gene = path.join(aa_input, gene)
@@ -634,7 +757,8 @@ def do_gene(
         raw_nodes, None, resolve_consensus, use_dupes, region_min_ambig, False
     )
     if not gene_has_mismatch:
-        return list(parse_fasta(aa_gene)), raw_nodes, log_output, False, kicks, unresolved
+        return (list(parse_fasta(aa_gene)), raw_nodes, log_output, False,
+                kicks, unresolved, contig_records, {})
 
     if debug:
         log_output.append(f"Log output for {gene}\n")
@@ -665,6 +789,9 @@ def do_gene(
             parent.start, parent.end = find_index_pair(sequence, "-")
 
     nodes = list(nodes.values())
+    header_to_node = {node.header: node for node in nodes}
+    # Reads re-placed onto a winner's columns, applied to the output at the end.
+    remapped = {}
 
     # --- Recursive ambiguous-region resolution ---
     recursion_limit = 5
@@ -745,6 +872,7 @@ def do_gene(
                             )
                         continue
                     kicked_nodes.add(read.header)
+                    kick_reasons["no contig resolved the region"] += 1
                     if debug:
                         log_output.append(
                             f"Kicked >{read.header} due to no contig resolution in gene\n"
@@ -765,11 +893,145 @@ def do_gene(
             )  # :contentReference[oaicite:2]{index=2}
             with_identity.sort(key=lambda x: x[1], reverse=True)
             best_contig, best_score, _ = with_identity[0]
+            import os as _os
+            if _os.environ.get("DUMP_CONTIGS") and gene.startswith(_os.environ["DUMP_CONTIGS"]):
+                import json as _j
+                with open("/tmp/contigs.json", "a") as _f:
+                    _f.write(_j.dumps([
+                        {"header": c.header, "score": sc, "start": c.start,
+                         "end": c.end, "children": len(c.children),
+                         "aa": c.sequence, "nt": c.nt_sequence}
+                        for c, sc, _m in with_identity]) + "\n")
+
+            # Only contigs contesting the winner's territory may be judged
+            # against it; the rest are different parts of the gene, not rivals.
+            win_span = best_contig.end - best_contig.start
+            rivals = [with_identity[0]]
+            for entry in with_identity[1:]:
+                other = entry[0]
+                shared = min(best_contig.end, other.end) - max(
+                    best_contig.start, other.start
+                )
+                shorter = min(win_span, other.end - other.start)
+                if shorter > 0 and shared / shorter >= MIN_RIVAL_OVERLAP:
+                    rivals.append(entry)
+
+            # A rival carrying the winner's sequence carries no conflicting
+            # residue, so the region was split by MSA layout rather than by
+            # sequence. Absorb it into the winner -- retaining its reads --
+            # instead of kicking it.
+            if len(rivals) > 1:
+                win_res = best_contig.sequence.replace("-", "")
+                keep, absorbed = [rivals[0]], []
+                for entry in rivals[1:]:
+                    oth = entry[0].sequence.replace("-", "")
+                    if _same_molecule(oth, win_res):
+                        absorbed.append(entry)
+                    else:
+                        keep.append(entry)
+                stats["contigs_absorbed"] += len(absorbed)
+                for contig, _s, _m in absorbed:
+                    # Keeping the reads is not the same as resolving the region:
+                    # left where they are they still carry the disagreement, and
+                    # get_regions goes on finding it. Move them onto the columns
+                    # the winner already occupies.
+                    mapping = _column_map(best_contig, contig)
+                    moved = 0
+                    for child in [contig.header, *contig.children]:
+                        node = header_to_node.get(child)
+                        result = None
+                        if node is not None and node.sequence is not None:
+                            result = _remap(node.sequence, node.nt_sequence, mapping)
+                        if result is None:
+                            # The winner has no column for one of this read's
+                            # residues, so it cannot be put right. Keeping it
+                            # would carry a placement we know to be wrong into
+                            # the output, so drop it rather than absorb it.
+                            if child not in protected_headers:
+                                kicked_nodes.add(child)
+                                kick_reasons["not placed and dropped"] += 1
+                                stats["reads_not_placed_and_dropped"] += 1
+                                changes_made = True
+                            continue
+                        node.sequence, node.nt_sequence = result
+                        node.start, node.end = find_index_pair(node.sequence, "-")
+                        remapped[child] = result
+                        protected_headers.add(child)
+                        moved += 1
+                        stats["reads_replaced"] += 1
+                        stats["reads_kept_by_absorption"] += 1
+                    if debug:
+                        log_output.append(
+                            f"Absorbed >{contig.header} into the winner "
+                            f"({len(contig.children)} reads retained, {moved} re-placed)"
+                        )
+                rivals = keep
+
+            win_len = best_contig.end - best_contig.start
+            if win_len > 0 and len(rivals) > 1:
+                for contig, score, _meta in rivals[1:]:
+                    alt_len = contig.end - contig.start
+                    # Identity over the columns both contigs cover. Score is
+                    # each contig against the REFERENCE, so a tie says nothing
+                    # about how alike the two are: near-identical reads as
+                    # heterozygosity, divergent as a collapsed paralog.
+                    ov_start = max(best_contig.start, contig.start)
+                    ov_end = min(best_contig.end, contig.end)
+                    identity = (
+                        round(_overlap_identity(
+                            best_contig.sequence, contig.sequence, ov_start, ov_end
+                        ), 4)
+                        if ov_end > ov_start else None
+                    )
+                    # can_merge works on nucleotides, so AA-identical contigs can
+                    # still be too divergent to join. Record both to tell an
+                    # assembly failure apart from a real difference.
+                    nt_identity = (
+                        round(_overlap_identity(
+                            best_contig.nt_sequence, contig.nt_sequence,
+                            ov_start * 3, ov_end * 3,
+                        ), 4)
+                        if ov_end > ov_start else None
+                    )
+                    overlap_cols = max(0, ov_end - ov_start)
+                    gap_frac = would_merge = None
+                    if ov_end > ov_start:
+                        ka = best_contig.nt_sequence[ov_start * 3:ov_end * 3]
+                        kb = contig.nt_sequence[ov_start * 3:ov_end * 3]
+                        gaps = sum(1 for x, y in zip(ka, kb) if x == "-" or y == "-")
+                        gap_frac = round(gaps / max(1, len(ka)), 4)
+                        would_merge = can_merge(len(ka), ka, kb)[0]
+                    contig_records.append({
+                        "identity": identity,
+                        "nt_identity": nt_identity,
+                        # Gaps aside, is this rival literally the winner's
+                        # residues? Then it is one molecule the MSA laid out
+                        # two ways, not a competitor.
+                        "contained": (
+                            contig.sequence.replace("-", "")
+                            in best_contig.sequence.replace("-", "")
+                        ),
+                        "gap_frac": gap_frac,
+                        "would_merge": would_merge,
+                        "overlap_cols": overlap_cols,
+                        "score_ratio": round(best_score / score, 3) if score else None,
+                        # Below can_merge's minimum the two never had a chance to
+                        # join, so this is fragmentation, not a rival sequence.
+                        "comparable": overlap_cols * 3 > MIN_COMPARABLE_OVERLAP_NT,
+                        "winner_len": win_len,
+                        "winner_score": round(best_score, 3),
+                        "winner_reads": len(best_contig.children),
+                        "alt_len": alt_len,
+                        "alt_score": round(score, 3),
+                        "alt_reads": len(contig.children),
+                        "length_ratio": round(alt_len / win_len, 3),
+                        "tied": get_score_difference(best_score, score) < tie_breaker_percent,
+                    })
 
             # 1) Build the tie cohort by PERCENT ONLY (no floor yet)
             tiebreak_cohort = [
                 (contig, score, meta)
-                for (contig, score, meta) in with_identity
+                for (contig, score, meta) in rivals
                 if get_score_difference(best_score, score) < tie_breaker_percent
             ]
 
@@ -779,7 +1041,7 @@ def do_gene(
                 # (A) Kick anything outside the tie window immediately
                 inside_headers = {c.header for (c, _, _) in tiebreak_cohort}
                 outside_headers = set()
-                for contig, _, _ in with_identity:
+                for contig, _, _ in rivals:
                     if contig.header not in inside_headers:
                         outside_headers.add(contig.header)
                         outside_headers.update(contig.children)
@@ -787,6 +1049,7 @@ def do_gene(
                 for h in outside_headers:
                     if h not in protected_headers:
                         kicked_nodes.add(h)
+                        kick_reasons["outside the tie window"] += 1
                         changes_made = True
                         if debug:
                             log_output.append(
@@ -803,12 +1066,15 @@ def do_gene(
                 if not best_set:
                     # Best < floor ⇒ everyone < floor → nuke all contig contributors for this region
                     contributed_headers = set()
-                    for contig, _, _ in with_identity:
+                    for contig, _, _ in rivals:
                         contributed_headers.add(contig.header)
                         contributed_headers.update(contig.children)
 
                     for h in contributed_headers:
                         kicked_nodes.add(h)
+                    kick_reasons["every contig below the score floor"] += len(
+                        contributed_headers
+                    )
                     changes_made = True
 
                     if debug:
@@ -856,6 +1122,7 @@ def do_gene(
                         log_output=log_output,
                         debug=debug,
                         reason=f"failed tiebreak floor < {tiebreak_min_score}",
+                        tally=kick_reasons,
                     )
                     changes_made = changes_made_box[0]
                 # Choose representative = highest-scoring among winners
@@ -876,7 +1143,7 @@ def do_gene(
                 protected_headers.add(best_contig.header)
                 protected_headers.update(best_contig.children)
                 # Kick contributors to non-winning contigs (so merged flanks don’t survive)
-                other_contigs = [c for (c, _, _) in with_identity[1:]]
+                other_contigs = [c for (c, _, _) in rivals[1:]]
                 if other_contigs:
                     changes_made_box = [changes_made]
                     _kick_contributors(
@@ -887,6 +1154,7 @@ def do_gene(
                         log_output=log_output,
                         debug=debug,
                         reason="non-winning contig (no-tie)",
+                        tally=kick_reasons,
                     )
                     changes_made = changes_made_box[0]
 
@@ -930,7 +1198,7 @@ def do_gene(
                 distance = constrained_distance(kmer_node, kmer_best)
 
                 allowed = (
-                    max(2, round(MERGE_MISMATCH_RATE * overlap_amount))
+                    max(2, round(READ_KICK_MISMATCH_RATE * overlap_amount))
                     if overlap_amount > 15
                     else 0
                 )
@@ -951,6 +1219,7 @@ def do_gene(
                 else:
                     changes_made = True
                     kicked_nodes.add(read.header)
+                    kick_reasons["too far from the winning contig"] += 1
                     if debug:
                         log_output.append(
                             f"Kicked >{read.header} due to distance from best contig "
@@ -972,26 +1241,49 @@ def do_gene(
             region_min_ambig,
             True,
         )
-
     if regions[0][0] is not None:
         unresolved.append(f"Unresolved region in {gene} - {regions}")
 
     # --- Collect surviving reads, excluding kicked; return for the fold ---
-    nt_out = [(header, seq) for header, seq in raw_nodes if header not in kicked_nodes]
+    nt_out = [(header, remapped[header][1] if header in remapped else seq)
+              for header, seq in raw_nodes if header not in kicked_nodes]
 
     aa_out = []
     for header, seq in raw_aa:
         if header in kicked_nodes:
             kicks += 1
             continue
-        aa_out.append((header, seq))
+        aa_out.append((header, remapped[header][0] if header in remapped else seq))
     if not nt_out:
         aa_out = []
 
-    return aa_out, nt_out, log_output, had_region, kicks, unresolved
+    stats.update({f"kick: {reason}": n for reason, n in kick_reasons.items()})
+    return aa_out, nt_out, log_output, had_region, kicks, unresolved, contig_records, dict(stats)
 
 
 @log_worker_errors
+def _output_regions(aa_pairs, nt_pairs, threshold, use_dupes, min_ambig):
+    """Ambiguous regions left in the sequences actually written out."""
+    if not aa_pairs or not nt_pairs:
+        return 0
+    aa_by_header = {h: s for h, s in aa_pairs if not h.endswith(".")}
+    nodes = []
+    for header, nt_seq in nt_pairs:
+        seq = aa_by_header.get(header)
+        if seq is None:
+            continue
+        node = NODE(header, seq, 0, nt_seq, 0, 0, [], None, False)
+        node.start, node.end = find_index_pair(seq, "-")
+        nodes.append(node)
+    if len(nodes) < 2:
+        return 0
+    regions, _consensus = get_regions(
+        [(n.header, n.nt_sequence) for n in nodes], nodes,
+        threshold, use_dupes, min_ambig, True,
+    )
+    return sum(1 for start, _end in regions if start is not None)
+
+
 def process_gene(
     gene,
     aa_input,
@@ -1026,7 +1318,8 @@ def process_gene(
     from . import internal, recover
 
     # 1. Resolve: assemble contigs, cull disagreeing reads.
-    aa_out, nt_out, log_output, had_region, kicks, unresolved = do_gene(
+    (aa_out, nt_out, log_output, had_region, kicks, unresolved, contig_records,
+     stats) = do_gene(
         gene, aa_input, nt_input, use_dupes, resolve_consensus, region_min_ambig, debug,
     )
     recovered = 0
@@ -1053,7 +1346,15 @@ def process_gene(
         write_fasta(path.join(aa_output, gene), aa_out, compress)
         write_fasta(path.join(nt_output, gene.replace(".aa.", ".nt.")), nt_out, compress)
 
-    return log_output, had_region, kicks, unresolved, recovered
+    # Ask the ambiguity detector about what is actually being written out. The
+    # count kept inside do_gene is resolve's own view of its own loop; it says
+    # nothing about what internal and recover then did, and a report that only
+    # ever reads it cannot notice when resolve leaves the disagreement in place.
+    stats["output_regions"] = _output_regions(aa_out, nt_out, resolve_consensus,
+                                              use_dupes, region_min_ambig)
+
+    return (log_output, had_region, kicks, unresolved, recovered, contig_records,
+            stats)
 
 
 def main(args, sub_dir):
@@ -1147,20 +1448,38 @@ def main(args, sub_dir):
     total_kicks = 0
     total_recovered = 0
     total_unresolved = []
-    for log, has_ambig, kicks, unresolved, recovered in results:
+    per_gene = []
+    totals = Counter()
+    for (log, has_ambig, kicks, unresolved, recovered, contigs, stats), arg in zip(
+        results, arguments
+    ):
         total_unresolved.extend(unresolved)
         ambig_count += 1 if has_ambig else 0
         total_kicks += kicks
         total_recovered += recovered
+        totals.update(stats)
         if len(log) > 1:
             log_final.extend(log)
+        per_gene.append({
+            "gene": arg[0].split(".")[0],
+            "ambiguous": bool(has_ambig),
+            "kicks": kicks,
+            "recovered": recovered,
+            "unresolved": len(unresolved),
+            "output_regions": stats.get("output_regions", 0),
+            "contests": contigs,
+        })
 
     recovered_msg = (
-        f" Recovered {total_recovered} sequences." if trimmed_folder is not None else ""
+        f" Recovered {total_recovered} reads." if trimmed_folder is not None else ""
     )
     logv(f"{folder}: {ambig_count} ambiguous loci found. Kicked {total_kicks} "
-         f"sequences total. {len(total_unresolved)} unresolved ambiguous."
+         f"reads total. {len(total_unresolved)} loci left ambiguous."
          f"{recovered_msg}")
+
+    _write_reads_report(per_gene, ambig_count, total_kicks, total_recovered,
+                        len(total_unresolved), Path(orthoset_root, "logs"),
+                        dict(totals), bool(args.debug))
 
     if args.debug:
         resolve_log_dir = Path(orthoset_root, "logs")
@@ -1175,6 +1494,127 @@ def main(args, sub_dir):
     log_step("Done!", elapsed=True)
 
     return True
+
+
+def _classify(contest):
+    """What kind of alternative is this: artifact, allele, or another copy?"""
+    if not contest.get("comparable"):
+        return "too little overlap to judge"
+    identity = contest.get("identity")
+    if identity is None:
+        return "too little overlap to judge"
+    if contest.get("contained") or identity >= HETEROZYGOUS_IDENTITY:
+        return "same sequence, laid out differently"
+    return "conflicting sequence"
+
+
+def _write_reads_report(per_gene, ambig_count, kicks, recovered, unresolved, log_dir,
+                        totals=None, advanced=False):
+    """Write the resolve report: a short account by default, the workings under -d.
+
+    Two audiences. Someone judging whether a taxon's data can be trusted wants a
+    handful of numbers and the genes worth a second look. Someone changing this
+    code wants to know which of six kick paths fired, and how much of the
+    ambiguity resolve removed as opposed to stopped counting. The second is a
+    superset, so it is the same report with more sections rather than a
+    different one.
+    """
+    totals = totals or {}
+    contested = [(e["gene"], e["contests"]) for e in per_gene if e["contests"]]
+
+    # Alternatives that conflict by SEQUENCE are the ones a human should see.
+    # Column identity cannot tell them from an alternative that merely sits in
+    # different columns, and those are an alignment artifact, not a second copy.
+    candidates = []
+    for gene, contests in contested:
+        conflicting = [c for c in contests if _classify(c) == "conflicting sequence"]
+        if conflicting:
+            worst = min(conflicting, key=lambda c: c["identity"])
+            candidates.append((gene, worst, len(conflicting)))
+    candidates.sort(key=lambda r: r[1]["identity"])
+
+    output_regions = sum(e.get("output_regions", 0) for e in per_gene)
+    genes_left_ambiguous = sum(1 for e in per_gene if e.get("output_regions", 0))
+
+    summary = {
+        "genes_examined": len(per_gene),
+        "genes_with_ambiguous_region": ambig_count,
+        # Measured on the sequences actually written out, not on resolve's own
+        # view of its loop -- those disagree whenever resolve stops short.
+        "genes_still_ambiguous_in_output": genes_left_ambiguous,
+        "ambiguous_regions_in_output": output_regions,
+        "reads_kicked": kicks,
+        "reads_recovered": recovered,
+        "reads_kept_by_absorption": totals.get("reads_kept_by_absorption", 0),
+        "reads_moved_onto_the_winner": totals.get("reads_replaced", 0),
+        "reads_not_placed_and_dropped": totals.get("reads_not_placed_and_dropped", 0),
+        "genes_with_a_second_copy_candidate": len(candidates),
+    }
+
+    report = {
+        "tool": "sapphyre outlier (reads)",
+        "heterozygous_identity": HETEROZYGOUS_IDENTITY,
+        "contig_align_identity": CONTIG_ALIGN_IDENTITY,
+        "summary": summary,
+        "second_copy_candidates": [
+            {"gene": g, "alternatives": n, **c} for g, c, n in candidates
+        ],
+    }
+
+    sections = [
+        ("Summary", summary_list(list(summary.items()))),
+        ("Genes with a second-copy candidate -- an alternative that conflicts by "
+         "sequence, not just by placement",
+         table(
+             ["gene", "alternatives", "identity", "winner len", "winner reads",
+              "alt len", "alt reads"],
+             [[g, n, f"{c['identity']:.3f}", c["winner_len"], c["winner_reads"],
+               c["alt_len"], c["alt_reads"]] for g, c, n in candidates[:200]],
+         )),
+    ]
+
+    if advanced:
+        kick_rows = sorted(
+            ((k[len("kick: "):], v) for k, v in totals.items() if k.startswith("kick: ")),
+            key=lambda kv: -kv[1],
+        )
+        shapes = Counter()
+        for _gene, contests in contested:
+            for contest in contests:
+                shapes[_classify(contest)] += 1
+        still = [(e["gene"], e["output_regions"]) for e in per_gene
+                 if e.get("output_regions", 0)]
+        still.sort(key=lambda r: -r[1])
+
+        report["kicks_by_reason"] = dict(kick_rows)
+        report["alternative_shapes"] = dict(shapes)
+        report["genes_still_ambiguous"] = [
+            {"gene": g, "regions": n} for g, n in still
+        ]
+        sections += [
+            ("Why reads were kicked", table(
+                ["reason", "reads"], [[r, n] for r, n in kick_rows])),
+            ("What the alternatives were", table(
+                ["shape", "contests"],
+                [[k, v] for k, v in shapes.most_common()])),
+            ("Absorption", summary_list([
+                ("contigs absorbed into the winner", totals.get("contigs_absorbed", 0)),
+                ("their reads, kept instead of kicked",
+                 totals.get("reads_kept_by_absorption", 0)),
+                ("moved onto the winner's columns", totals.get("reads_replaced", 0)),
+                ("not placed and dropped",
+                 totals.get("reads_not_placed_and_dropped", 0)),
+                ("regions examined", totals.get("regions_examined", 0)),
+            ])),
+            ("Genes still ambiguous in the output", table(
+                ["gene", "regions"], [[g, n] for g, n in still[:200]])),
+        ]
+
+    log_dir.mkdir(parents=True, exist_ok=True)
+    write_json(report, log_dir / "outlier_report.json")
+    write_html(report, log_dir / "outlier_report.html",
+               "sapphyre outlier (reads)", sections)
+
 
 
 if __name__ == "__main__":
