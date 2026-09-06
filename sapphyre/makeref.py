@@ -21,7 +21,6 @@ from tempfile import NamedTemporaryFile
 from json import dumps
 
 import numpy as np
-import pyfamsa
 import wrap_rocks
 import xxhash
 from Bio import SeqIO
@@ -36,7 +35,7 @@ from sapphyre_tools import (
 )
 
 from .utils.core import get_temp_dir, log_step, logerr, logv
-from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_tool
+from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, famsa_align, log_worker_errors, run_tool
 from .utils.parsers import parse_fasta, write_fasta
 
 # ---------------------------------------------------------------------------
@@ -1039,13 +1038,7 @@ def aln_function(
             # exist and crashed at parse_fasta below.
             aligned_seqs = raw_seqs
         elif args.align_method == "famsa":
-            famsa_seqs = [
-                pyfamsa.Sequence(h.encode(), s.encode()) for h, s in raw_seqs
-            ]
-            msa = pyfamsa.Aligner(threads=args.align_threads).align(famsa_seqs)
-            aligned_seqs = [
-                (seq.id.decode(), seq.sequence.decode()) for seq in msa
-            ]
+            aligned_seqs = famsa_align(raw_seqs, args.align_threads)
         else:
             _run_aligner(args.align_method, raw_fa, aln_file, args.align_threads)
             existing_aln = aln_file
@@ -1163,11 +1156,7 @@ def aln_function(
         if len(passed) == 1:
             realigned = {r.header: r.seq for r in passed}
         elif args.align_method == "famsa":
-            pf_seqs = [
-                pyfamsa.Sequence(r.header.encode(), r.seq.encode()) for r in passed
-            ]
-            msa = pyfamsa.Aligner(threads=1).align(pf_seqs)
-            realigned = {s.id.decode(): s.sequence.decode() for s in msa}
+            realigned = dict(famsa_align([(r.header, r.seq) for r in passed]))
         else:
             with (
                 NamedTemporaryFile(dir=get_temp_dir()) as tmp_in,

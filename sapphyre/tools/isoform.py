@@ -5,9 +5,8 @@ import subprocess
 from tempfile import NamedTemporaryFile
 from sapphyre_tools import translate
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.common import log_worker_errors, run_tool, trim_to_codon
+from ..utils.common import famsa_align, log_worker_errors, run_tool, trim_to_codon
 from multiprocessing import Pool
-from pyfamsa import Aligner, Sequence
 
 
 def dedupe(sequences):
@@ -79,15 +78,7 @@ def worker(
                 )
             )
     if align_method == "famsa":
-        sequences = [
-            Sequence(header.encode(), seq.encode()) for header, seq in sequences
-        ]
-        aligner = Aligner(threads=1)
-        msa = aligner.align(sequences)
-
-        aligned_sequences = [
-            (sequence.id.decode(), sequence.sequence.decode()) for sequence in msa
-        ]
+        aligned_sequences = famsa_align(sequences)
     else:
         with (
             NamedTemporaryFile(mode="w") as raw_fa_file,

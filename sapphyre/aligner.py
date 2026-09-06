@@ -7,9 +7,8 @@ import subprocess
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 
-from pyfamsa import Aligner as FamsaEngine, Sequence as FamsaSequence
 
-from .utils.common import get_orthoset, has_non_refrence_entry, run_root
+from .utils.common import famsa_align, get_orthoset, has_non_refrence_entry, run_root
 from .utils.checkpoint import (
     clear_seal,
     ensure_available,
@@ -41,19 +40,6 @@ def _references_are_aligned(references):
         return True
     lengths = {len(seq) for _, seq in references}
     return len(lengths) == 1
-
-
-def _famsa_align(sequences, threads=1):
-    """Align sequences using FAMSA. Strips gaps before aligning."""
-    raw_seqs = [(header, seq.replace("-", "")) for header, seq in sequences]
-    if len(raw_seqs) < 2:
-        return raw_seqs
-    famsa_sequences = [
-        FamsaSequence(header.encode(), seq.encode()) for header, seq in raw_seqs
-    ]
-    engine = FamsaEngine(threads=threads)
-    msa = engine.align(famsa_sequences)
-    return [(seq.id.decode(), seq.sequence.decode()) for seq in msa]
 
 
 def _run_hmmer(cmd, name):
@@ -148,7 +134,7 @@ def align(path_to_candidates, path_to_references, realign=False, famsa_threads=1
     references = list(parse_fasta(path_to_references, True))
 
     if realign or not _references_are_aligned(references):
-        references = _famsa_align(references, famsa_threads)
+        references = famsa_align(references, famsa_threads)
 
     references = delete_empty_columns(references)
 
@@ -780,7 +766,7 @@ class Aligner:
 
         # Align references with FAMSA if they aren't already aligned.
         if force_realign or not _references_are_aligned(references):
-            references = _famsa_align(references, self.famsa_threads)
+            references = famsa_align(references, self.famsa_threads)
         else:
             references = delete_empty_columns(references)
 

@@ -4,6 +4,8 @@ from functools import wraps
 from shutil import rmtree
 from msgspec import json, DecodeError, ValidationError
 
+from pyfamsa import Aligner as FamsaAligner, Sequence as FamsaSequence
+
 from .core import logerr
 from sapphyre_tools import dumb_consensus_dupe, get_overlap
 
@@ -47,6 +49,77 @@ NTBATCH_ABSENT_KEY = "get:ntbatch_absent"
 # written data; existing DBs stay readable.
 NT_COMPRESSION_DEFAULT = "zstd"
 HITS_COMPRESSION_DEFAULT = "lz4"
+
+
+# FAMSA's alphabet (src/core/sequence.cpp mapping_table). Anything else --
+# selenocysteine 'U', pyrrolysine 'O', 'J', '.' -- is an "extra symbol" that
+# pyfamsa refuses to align, so mask those to X for the alignment and put them
+# back afterwards (FAMSA itself does the same internally).
+FAMSA_ALPHABET = frozenset("ARNDCQEGHILKMFPSTWYVBZX*")
+
+
+def _mask_for_famsa(seq: str) -> tuple[str, dict]:
+    """Return (masked seq, {ungapped index: original char}) for one sequence."""
+    if FAMSA_ALPHABET.issuperset(seq):
+        return seq, {}
+
+    masked = []
+    extra = {}
+    for index, char in enumerate(seq):
+        # FAMSA uppercases as it reads, so lowercase residues are standard too.
+        if char.upper() in FAMSA_ALPHABET:
+            masked.append(char)
+        else:
+            masked.append("X")
+            extra[index] = char
+
+    return "".join(masked), extra
+
+
+def _restore_masked(aligned: str, extra: dict) -> str:
+    """Write the masked characters back into an aligned sequence."""
+    if not extra:
+        return aligned
+
+    out = list(aligned)
+    index = -1
+    for column, char in enumerate(out):
+        if char == "-":
+            continue
+        index += 1
+        if index in extra:
+            out[column] = extra[index]
+
+    return "".join(out)
+
+
+def famsa_align(sequences: list, threads: int = 1) -> list:
+    """Align (header, sequence) pairs with FAMSA. Strips gaps before aligning.
+
+    Sequences carrying residues outside FAMSA's alphabet are aligned masked and
+    restored on the way out, so unusual characters survive the round trip
+    instead of crashing pyfamsa.
+    """
+    raw_seqs = [(header, seq.replace("-", "")) for header, seq in sequences]
+    if len(raw_seqs) < 2:
+        return raw_seqs
+
+    extras = {}
+    famsa_seqs = []
+    for header, seq in raw_seqs:
+        masked, extra = _mask_for_famsa(seq)
+        if extra:
+            extras[header] = extra
+        famsa_seqs.append(FamsaSequence(header.encode(), masked.encode()))
+
+    msa = FamsaAligner(threads=threads).align(famsa_seqs)
+
+    result = []
+    for seq in msa:
+        header = seq.id.decode()
+        result.append((header, _restore_masked(seq.sequence.decode(), extras.get(header))))
+
+    return result
 
 
 def make_duped_consensus(raw_sequences: list, threshold: float) -> str:

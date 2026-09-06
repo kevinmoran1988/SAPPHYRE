@@ -11,7 +11,6 @@ from tempfile import NamedTemporaryFile
 
 from msgspec import Struct
 from pandas import DataFrame, read_csv
-from pyfamsa import Aligner, Sequence
 from sapphyre_tools import bio_revcomp, NtBatchScanner
 from wrap_rocks import RocksDB
 from numpy import (
@@ -30,6 +29,7 @@ from isal import igzip as isal_gzip
 
 from .checkpoint import clear_flat_seal
 from .common import (
+    famsa_align,
     get_overlap_amount,
     get_score_difference,
     log_worker_errors,
@@ -321,11 +321,7 @@ def top_reference_realign(
                 return gene, top_chosen
 
     if method == "famsa":
-        sequences = [Sequence(header.encode(), seq.encode()) for header, seq in out]
-        aligner = Aligner(threads=1)
-        msa = aligner.align(sequences)
-
-        recs = [(sequence.id.decode(), sequence.sequence.decode()) for sequence in msa]
+        recs = famsa_align(out)
     else:
         with (
             NamedTemporaryFile(dir=get_temp_dir(), prefix=f"{gene}_") as tmp_prealign,
