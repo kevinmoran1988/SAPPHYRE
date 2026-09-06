@@ -459,19 +459,27 @@ def verify_and_clean_broken_iteration(taxa_dir, orthoset):
     while KEEPING its valid ``iterate/`` spec (written by the previous, complete
     iteration), so stages rebuild it cleanly.
 
-    Only acts when the latest iteration has pipeline data, did NOT reach
-    ``merge/``, and has not already been consumed by iterate (no successor
-    spec) -- i.e. a genuine crash, not a finished iteration awaiting iterate or
-    a legitimate resume. Genome inputs only. Returns True if it cleaned.
+    Scoped to iteration2+ whose own ``iterate/`` spec finished building (its
+    ``<orthoset>/`` subfolder is there -- makeref writes that last): iteration1
+    is the base run with no spec of its own, and an iteration whose spec never
+    finished is iterate's to rebuild, not ours -- in both cases partial output
+    is not evidence of a crashed pipeline run.
+    Beyond that, only acts when the iteration this run targets has pipeline
+    data, did NOT reach ``merge/``, and has not already been consumed by
+    iterate (no successor spec) -- i.e. a genuine crash, not a finished
+    iteration awaiting iterate or a legitimate resume. Genome inputs only.
+    Returns True if it cleaned.
     """
     if not is_genome_by_flag(taxa_dir):
         return False
-    n = latest_iteration(taxa_dir, orthoset)
-    if n == 0:
-        return False
+    n = current_iteration_index(taxa_dir, orthoset)
+    if n < 2:
+        return False  # base run -- nothing built it, so nothing to verify against
     iter_dir = iteration_dir(taxa_dir, orthoset, n)
+    if not _spec_is_complete(iter_dir, orthoset):
+        return False  # spec is half-built; iterate rebuilds this iteration
     if not _iteration_has_pipeline_data(iter_dir):
-        return False  # only a spec present -- nothing half-built to clear
+        return False  # only the spec present -- nothing half-built to clear
     if iteration_is_complete(iter_dir):
         return False  # finished the pipeline
     if _spec_is_complete(iteration_dir(taxa_dir, orthoset, n + 1), orthoset):
