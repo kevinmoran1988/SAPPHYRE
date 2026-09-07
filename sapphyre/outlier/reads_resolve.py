@@ -41,22 +41,22 @@ from ..utils.common import (
 # ones; 2 stays the floor so short overlaps behave as before.
 MERGE_MISMATCH_RATE = 0.03
 
-# Distinct decision from MERGE_MISMATCH_RATE: that one asks whether two reads
-# are the same molecule, this asks whether a read belongs to the winning contig.
-# They shared a constant, so tuning either moved both.
+# Not MERGE_MISMATCH_RATE: that asks if two reads are the same molecule, this
+# asks if a read belongs to the winning contig. Shared, tuning either moved both.
 READ_KICK_MISMATCH_RATE = 0.02
 
-# Two contigs are only alternatives if they cover the same ground. Scoring is
-# against the reference, so without this a contig sitting on a different stretch
-# of the gene loses on score and is kicked with every read that built it.
+# Contigs are only alternatives if they cover the same ground. Scoring is against
+# the reference, so one sitting elsewhere loses on extent alone and is kicked.
 MIN_RIVAL_OVERLAP = 0.25
 
-# Two contigs this alike, compared as sequence rather than by column, are one
-# molecule. Substring containment demands they match exactly, and NODE.extend
-# splices rather than votes -- a contig carries whichever single read supplied
-# each segment, so one bad read is one mismatch in the contig. Tolerating a few
-# finds roughly a third again as many. Absorbing only keeps the reads; the depth
-# checks downstream still have to be satisfied.
+# Above this many reads, sweep instead of restarting the scan per merge. The
+# restart earns its keep (see sweep_extend) but is quadratic at this depth.
+ASSEMBLY_SWEEP_READS = 4000
+
+# Contigs this alike, as sequence rather than by column, are one molecule.
+# NODE.extend splices rather than votes, so one bad read is one mismatch in the
+# contig -- exact containment is too strict. Absorbing only keeps the reads;
+# the depth checks downstream still apply.
 CONTIG_ALIGN_IDENTITY = 0.95
 
 
@@ -336,8 +336,7 @@ def can_merge(overlap_nt: int, a: str, b: str) -> tuple[bool, int, int]:
     if overlap_nt > 15:
         # Compute Hamming-like constrained distance already used elsewhere
         dist = constrained_distance(a, b)
-        # Floored, not max(2, ...): a floor of 2 let a 16nt overlap carry 12.5%
-        # mismatch, loosening the rule exactly where the evidence is thinnest.
+        # Floored, not max(2, ...): that floor let a 16nt overlap carry 12.5%.
         allowed = int(MERGE_MISMATCH_RATE * overlap_nt)
         if dist <= allowed:
             return True, dist, allowed
@@ -364,56 +363,135 @@ def scan_extend(node, nodes, i, merged, log_output=None, debug=0, record_merges=
     merge_occured = True
     merged_count = 0
 
+    # Reads already rejected against this contig. The restart re-tests them all,
+    # but a rejection only stops holding where the contig changed -- and it
+    # changes only over the merged read's span. Scan order is unaffected.
+    rejected = set()
+
     # To avoid noisy logs, collect a few lines then dump once per call
     local_logs = []
     while merge_occured:
         merge_occured = False
+        # Constant across the pass: the contig only changes as the pass ends.
+        node_seq = node.nt_sequence
+        node_start, node_end = node.start * 3, node.end * 3
 
         for j, node_b in enumerate(
             nodes
         ):  # When merge occurs start again at the beginning with highest count
-            if j in merged:
+            if j in merged or j in rejected:
                 continue
             if i == j:
                 continue
             overlap_coords = get_overlap(
-                node.start * 3, node.end * 3, node_b.start * 3, node_b.end * 3, 1
+                node_start, node_end, node_b.start * 3, node_b.end * 3, 1
             )
 
             if overlap_coords:
-                overlap_amount = overlap_coords[1] - overlap_coords[0]
+                start, stop = overlap_coords
+                overlap_amount = stop - start
 
-                kmer_a = node.nt_sequence[overlap_coords[0] : overlap_coords[1]]
-                kmer_b = node_b.nt_sequence[overlap_coords[0] : overlap_coords[1]]
+                kmer_a = node_seq[start:stop]
+                kmer_b = node_b.nt_sequence[start:stop]
 
                 ok_merge, _, _ = can_merge(overlap_amount, kmer_a, kmer_b)
                 if not ok_merge:
+                    rejected.add(j)
                     continue
+            else:
+                rejected.add(j)
+                continue
 
-                merged.add(j)
-                merged_count += 1
+            merged.add(j)
+            merged_count += 1
 
-                overlap_coord = overlap_coords[0]
-                merge_occured = True
-                node.extend(node_b, overlap_coord)
+            overlap_coord = overlap_coords[0]
+            merge_occured = True
+            node.extend(node_b, overlap_coord)
 
-                nodes[j] = None
-                if record_merges and log_output is not None:
-                    tag = (
-                        node.codename
-                        if getattr(node, "codename", None)
-                        else node.header
-                    )
-                    local_logs.append(
-                        f"   - merged {node_b.header} into {tag} "
-                        f"(overlap {overlap_amount} nt; perfect k-mer)"
-                    )
-                break  # restart scanning from beginning after a merge
+            nodes[j] = None
+            # Contig changed over this span; overlapping rejections are stale.
+            if rejected:
+                b_start, b_end = node_b.start, node_b.end
+                rejected.difference_update({
+                    k for k in rejected
+                    if nodes[k] is not None
+                    and nodes[k].start < b_end and nodes[k].end > b_start
+                })
+            if record_merges and log_output is not None:
+                tag = (
+                    node.codename
+                    if getattr(node, "codename", None)
+                    else node.header
+                )
+                local_logs.append(
+                    f"   - merged {node_b.header} into {tag} "
+                    f"(overlap {overlap_amount} nt; perfect k-mer)"
+                )
+            break  # restart scanning from beginning after a merge
 
     # Emit a compact summary for this scan
     if record_merges and log_output is not None and merged_count > 0 and debug:
         tag = node.codename if getattr(node, "codename", None) else node.header
         log_output.append(f"scan_extend(): {tag} grew by {merged_count} read(s)")
+        for line in local_logs:
+            log_output.append(line)
+
+    return node
+
+
+def sweep_extend(node, nodes, i, merged, log_output=None, debug=0, record_merges=False):
+    """Assemble by sweeping: merge as the scan finds, without restarting.
+
+    scan_extend restarts after every merge so the contig can reach back for
+    reads it could not take before. That reach-back is real -- it produces
+    larger contigs -- but it costs a pass over the gene per merge. Where a gene
+    holds tens of thousands of reads that is quadratic and the stage stops
+    finishing, so above ASSEMBLY_SWEEP_READS this trades those joins for one
+    pass per round: merge what fits as the scan reaches it, then rescan until a
+    pass merges nothing.
+    """
+    merged_count = 0
+    local_logs = []
+
+    merge_occured = True
+    while merge_occured:
+        merge_occured = False
+        node_seq = node.nt_sequence
+        node_start, node_end = node.start * 3, node.end * 3
+
+        for j, node_b in enumerate(nodes):
+            if j in merged or i == j or node_b is None:
+                continue
+            coords = get_overlap(
+                node_start, node_end, node_b.start * 3, node_b.end * 3, 1
+            )
+            if not coords:
+                continue
+            begin, stop = coords
+            overlap_amount = stop - begin
+            if not can_merge(overlap_amount, node_seq[begin:stop],
+                             node_b.nt_sequence[begin:stop])[0]:
+                continue
+
+            merged.add(j)
+            merged_count += 1
+            merge_occured = True
+            node.extend(node_b, begin)
+            nodes[j] = None
+            # Contig grew; compare the rest of the pass against what it is now.
+            node_seq = node.nt_sequence
+            node_start, node_end = node.start * 3, node.end * 3
+            if record_merges and log_output is not None:
+                tag = node.codename if getattr(node, "codename", None) else node.header
+                local_logs.append(
+                    f"   - merged {node_b.header} into {tag} "
+                    f"(overlap {overlap_amount} nt; perfect k-mer)"
+                )
+
+    if record_merges and log_output is not None and merged_count > 0 and debug:
+        tag = node.codename if getattr(node, "codename", None) else node.header
+        log_output.append(f"sweep_extend(): {tag} grew by {merged_count} read(s)")
         for line in local_logs:
             log_output.append(line)
 
@@ -471,11 +549,12 @@ def simple_assembly(nodes):
         Any: Computed result for simple assembly.
     """
     nodes.sort(key=lambda x: x.count, reverse=True)
+    extend = sweep_extend if len(nodes) > ASSEMBLY_SWEEP_READS else scan_extend
     merged = set()
     for i, node in enumerate(nodes):
         if i in merged:
             continue
-        nodes[i] = scan_extend(node, nodes, i, merged)
+        nodes[i] = extend(node, nodes, i, merged)
 
     nodes = [node for node in nodes if node is not None]
 
@@ -518,15 +597,12 @@ def _column_map(winner, rival):
     mapping = {}
     for tag, i1, i2, j1, j2 in SequenceMatcher(None, win_res, riv_res,
                                                autojunk=False).get_opcodes():
-        # A substitution is still a correspondence: the residue differs, the
-        # position does not. Taking only exact matches refuses a whole read over
-        # one mismatching residue, and one mismatch is what a spliced contig is
-        # expected to carry.
+        # A substitution is still a correspondence -- the residue differs, the
+        # position does not. Exact matches only would refuse a read over one.
         if tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1):
             for k in range(j2 - j1):
                 mapping[riv_cols[j1 + k]] = win_cols[i1 + k]
-        # insert / unequal replace: the rival has residues the winner has no
-        # column for. Nothing to map, so the read stays where it is.
+        # insert / unequal replace: no winner column exists, so nothing to map.
     return mapping
 
 
@@ -916,10 +992,8 @@ def do_gene(
                 if shorter > 0 and shared / shorter >= MIN_RIVAL_OVERLAP:
                     rivals.append(entry)
 
-            # A rival carrying the winner's sequence carries no conflicting
-            # residue, so the region was split by MSA layout rather than by
-            # sequence. Absorb it into the winner -- retaining its reads --
-            # instead of kicking it.
+            # A rival carrying the winner's sequence conflicts in nothing: the
+            # split was MSA layout. Absorb it and keep its reads.
             if len(rivals) > 1:
                 win_res = best_contig.sequence.replace("-", "")
                 keep, absorbed = [rivals[0]], []
@@ -931,10 +1005,8 @@ def do_gene(
                         keep.append(entry)
                 stats["contigs_absorbed"] += len(absorbed)
                 for contig, _s, _m in absorbed:
-                    # Keeping the reads is not the same as resolving the region:
-                    # left where they are they still carry the disagreement, and
-                    # get_regions goes on finding it. Move them onto the columns
-                    # the winner already occupies.
+                    # Keeping a read is not placing it: left where it is, it
+                    # still carries the disagreement. Move it onto the winner.
                     mapping = _column_map(best_contig, contig)
                     moved = 0
                     for child in [contig.header, *contig.children]:
@@ -943,10 +1015,8 @@ def do_gene(
                         if node is not None and node.sequence is not None:
                             result = _remap(node.sequence, node.nt_sequence, mapping)
                         if result is None:
-                            # The winner has no column for one of this read's
-                            # residues, so it cannot be put right. Keeping it
-                            # would carry a placement we know to be wrong into
-                            # the output, so drop it rather than absorb it.
+                            # No winner column for some residue, so it cannot
+                            # be put right. Drop it rather than keep it wrong.
                             if child not in protected_headers:
                                 kicked_nodes.add(child)
                                 kick_reasons["not placed and dropped"] += 1
@@ -971,10 +1041,9 @@ def do_gene(
             if win_len > 0 and len(rivals) > 1:
                 for contig, score, _meta in rivals[1:]:
                     alt_len = contig.end - contig.start
-                    # Identity over the columns both contigs cover. Score is
-                    # each contig against the REFERENCE, so a tie says nothing
-                    # about how alike the two are: near-identical reads as
-                    # heterozygosity, divergent as a collapsed paralog.
+                    # Identity over the shared columns. Score is against the
+                    # REFERENCE, so a tie says nothing about how alike two
+                    # contigs are: allele-like, or a collapsed paralog.
                     ov_start = max(best_contig.start, contig.start)
                     ov_end = min(best_contig.end, contig.end)
                     identity = (
@@ -1346,10 +1415,8 @@ def process_gene(
         write_fasta(path.join(aa_output, gene), aa_out, compress)
         write_fasta(path.join(nt_output, gene.replace(".aa.", ".nt.")), nt_out, compress)
 
-    # Ask the ambiguity detector about what is actually being written out. The
-    # count kept inside do_gene is resolve's own view of its own loop; it says
-    # nothing about what internal and recover then did, and a report that only
-    # ever reads it cannot notice when resolve leaves the disagreement in place.
+    # Ask the detector about what is actually written out. do_gene's own count
+    # is its view of its own loop, and says nothing about internal or recover.
     stats["output_regions"] = _output_regions(aa_out, nt_out, resolve_consensus,
                                               use_dupes, region_min_ambig)
 
