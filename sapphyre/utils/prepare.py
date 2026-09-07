@@ -29,7 +29,10 @@ from .parsers import parse_fasta
 SEQUENCE_TEMPLATE = ">{}\n{}\n"
 BATCH_SIZE = 500_000
 
-MAX_PARALLEL_TAXA = 8
+MAX_PARALLEL_TAXA = 4
+# One worker: the main thread that drains them is already saturated, so more
+# producers only add threads a cluster allocation still counts.
+DEDUPE_THREADS = 1
 ALLOWED_FILETYPES_NORMAL = [
     ".fa",
     ".fna",
@@ -999,29 +1002,22 @@ def main(args):
             )
         )
 
-    # --processes is a total budget, spent as (taxa in parallel) x (dedupe
-    # worker threads). Splitting it rather than handing every taxon the whole
-    # machine is what keeps `-p 32` from becoming 32 taxa each sizing itself
-    # for 32: it becomes 8 x 4. --dedupe-threads pins the second factor and
-    # lets the pool size fall out of it.
-    #
-    # Only read input spends the second factor. Genomic taxa go through
-    # GenomicProcessor and never reach dedupe_reads, so they spawn no worker
-    # threads and their pool must not be divided on dedupe's behalf.
-    #
-    # Note a read taxon also runs two reader threads and a consumer alongside
-    # its workers. Those are support threads, not workers, and are mostly
-    # blocked on I/O or on the workers; the budget counts workers.
+    # --processes is a total budget. A read taxon costs three threads, a genomic
+    # one costs one: it never reaches dedupe_reads and decompresses inline.
+    # Peak memory scales with taxa, so the budget buys taxa up to
+    # MAX_PARALLEL_TAXA and nothing else.
     requested = max(1, args.processes)
     reads_present = any(job.input_type != "genomic" for job in jobs)
-    dedupe_threads = max(0, getattr(args, "dedupe_threads", 0)) if reads_present else 0
-    if dedupe_threads:
-        pool_size = max(1, requested // dedupe_threads)
+    ceiling = min(len(jobs), MAX_PARALLEL_TAXA)
+
+    if not reads_present:
+        dedupe_threads, per_taxon = 0, 1
+        pool_size = min(requested, ceiling)
     else:
-        pool_size = requested
-    pool_size = min(pool_size, len(jobs), MAX_PARALLEL_TAXA)
-    if reads_present and not dedupe_threads:
-        dedupe_threads = max(1, requested // pool_size)
+        # The dedupe worker, the reader, and the main thread doing the insert.
+        dedupe_threads = DEDUPE_THREADS
+        per_taxon = dedupe_threads + 2
+        pool_size = max(1, min(ceiling, requested // per_taxon))
 
     if requested > MAX_PARALLEL_TAXA and len(jobs) > MAX_PARALLEL_TAXA:
         logv(
@@ -1030,15 +1026,21 @@ def main(args):
             level=0,
         )
     if reads_present:
+        used = pool_size * per_taxon
         logv(
-            f"Budget: {pool_size} taxa in parallel x {dedupe_threads} dedupe "
-            f"worker threads = {pool_size * dedupe_threads} of --processes "
-            f"{requested} (plus {pool_size * 3} reader/consumer support threads).",
+            f"Budget: {pool_size} taxa x ({dedupe_threads} dedupe "
+            f"{'worker' if dedupe_threads == 1 else 'workers'} + reader + "
+            f"insert) = {used} threads of --processes {requested}."
         )
+        if used > requested:
+            logv(
+                f"--processes {requested} cannot seat one read taxon; "
+                f"running {used} threads.",
+                level=0,
+            )
+        os.environ.setdefault("SAPPHYRE_THREADS", str(dedupe_threads))
     else:
         logv(f"Genomic input: {pool_size} taxa in parallel, dedupe not used.")
-    if reads_present:
-        os.environ.setdefault("SAPPHYRE_THREADS", str(dedupe_threads))
 
     if pool_size > 1:
         logv(f"Preparing {len(jobs)} taxa in parallel using {pool_size} processes.")

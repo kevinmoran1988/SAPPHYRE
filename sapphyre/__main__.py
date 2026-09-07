@@ -349,18 +349,6 @@ def prepare_args(par):
         help="Disable adapter trimming and quality filtering of reads. "
         "Trimming is on by default and never runs on genomic input.",
     )
-    par.add_argument(
-        "--dedupe-threads",
-        dest="dedupe_threads",
-        type=int,
-        default=0,
-        help="Dedupe worker threads per taxon. --processes is a total budget "
-        "spent as (taxa in parallel) x (these threads), so -p 32 runs 8 taxa "
-        "of 4 by default; setting this pins the second factor and the taxa "
-        "count falls out of it. Peak memory scales with taxa in parallel, not "
-        "with threads, so prefer fewer taxa with more threads each on large "
-        "libraries. {DEFAULT: 0 (derive from --processes)}",
-    )
 
 
 def prepare(args):
