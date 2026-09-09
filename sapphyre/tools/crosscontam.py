@@ -309,9 +309,8 @@ def _write_similarity_results(outfile, log_format, filtered_results, csv_writer=
         outfile.write(_format_filtered_result_txt(filtered_result))
 
 
-# Read-only lookups shared by every gene. Set before the pool forks so workers
-# inherit them once; carrying them on each job copied the whole taxonomy per
-# gene (~45 KB x gene count).
+# Whitelisted taxa, exempt from the screen. Published to workers through the
+# pool initializer rather than copied onto every job.
 _CC_EXTERNAL = frozenset()
 
 

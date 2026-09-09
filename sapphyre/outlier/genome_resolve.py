@@ -1,7 +1,7 @@
 import time
 from collections import defaultdict
 from itertools import combinations
-from multiprocessing import Pool
+from multiprocessing import get_context
 from os import listdir, makedirs, path
 from pathlib import Path
 import os
@@ -741,11 +741,12 @@ def main(args, sub_dir):
     ]
 
     # Publish the shared GFF map once: the serial path reads this global, and
-    # each pool worker gets its own copy via the initializer (one pickle per
-    # worker instead of one per gene).
+    # forked workers inherit it through the initializer rather than pickling a
+    # copy per job. Pinned to fork -- the bare constructor is forkserver from
+    # Python 3.14 on, which would pickle the map into every worker.
     _resolve_pool_init(node_to_gff_data)
     if args.processes > 1:
-        with Pool(
+        with get_context("fork").Pool(
             args.processes,
             initializer=_resolve_pool_init,
             initargs=(node_to_gff_data,),
