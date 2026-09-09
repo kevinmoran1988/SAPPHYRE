@@ -1,6 +1,6 @@
 import sys
 from datetime import datetime
-from os import environ, makedirs, path
+from os import environ, getpid, makedirs, path
 from time import time
 from traceback import format_exc
 
@@ -18,7 +18,10 @@ from traceback import format_exc
 # multiprocessing workers (which re-import this module with fresh globals)
 # inherit it and gate their own logv() output correctly -- no per-worker
 # start_log() needed.  The file sink stays main-process only on purpose: a
-# shared handle across processes would interleave/corrupt the log.
+# shared handle across processes would interleave/corrupt the log.  _LOG_PID
+# enforces that rather than leaving it to the start method: fork workers
+# inherit the handle and would otherwise write through it, so the behaviour
+# would differ between fork (<=3.13) and forkserver (3.14+).
 _VERBOSITY_ENV = "SAPPHYRE_VERBOSITY"
 
 
@@ -30,6 +33,7 @@ def _read_env_verbosity():
 
 
 _LOG_FH = None
+_LOG_PID = None  # process that opened _LOG_FH; only it may write
 _LOG_VERBOSITY = _read_env_verbosity()
 # Timer tiers: individual (_LOG_START, per taxa), module (_LOG_MODULE_START),
 # total (owned by auto).
@@ -53,9 +57,10 @@ def set_log_file(log_path):
     ``========== <cmdline> <timestamp>`` run header is written, so each run is
     delimited in the appended log even though the sink reopens once per stage.
     """
-    global _LOG_FH
+    global _LOG_FH, _LOG_PID
     close_log_file()
     if log_path:
+        _LOG_PID = getpid()
         parent = path.dirname(log_path)
         if parent:
             makedirs(parent, exist_ok=True)
@@ -70,10 +75,11 @@ def set_log_file(log_path):
 
 def close_log_file():
     """Close the active ``logv`` log sink, if any."""
-    global _LOG_FH
+    global _LOG_FH, _LOG_PID
     if _LOG_FH is not None:
         _LOG_FH.close()
         _LOG_FH = None
+    _LOG_PID = None
 
 
 def configure_logging(args, log_dir=None):
@@ -104,14 +110,19 @@ def start_log(verbosity=0):
     _LOG_START = _LOG_LAST_LAP = _LOG_MODULE_START = time()
 
 
+def _write_log(line):
+    """Append to the file sink, from the process that opened it only."""
+    if _LOG_FH is not None and _LOG_PID == getpid():
+        _LOG_FH.write(line + "\n")
+        _LOG_FH.flush()
+
+
 def _emit(line, level):
     """Print ``line`` when the session verbosity allows, and mirror it to the
     log file when a sink is active."""
     if _LOG_VERBOSITY >= level:
         print(line)
-    if _LOG_FH is not None:
-        _LOG_FH.write(line + "\n")
-        _LOG_FH.flush()
+    _write_log(line)
 
 
 def reset_lap():
@@ -157,9 +168,7 @@ def logerr(msg=""):
         parts.append(format_exc().rstrip("\n"))
     line = "\n".join(parts)
     print(line)
-    if _LOG_FH is not None:
-        _LOG_FH.write(line + "\n")
-        _LOG_FH.flush()
+    _write_log(line)
 
 
 def log_step(a=None, b=None, *, lap=False, elapsed=False, module=False, level=1):

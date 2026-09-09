@@ -15,17 +15,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.12 is the reference interpreter and the version every native
-        # dependency ships wheels for. 3.10/3.11 are omitted because pr2codon
-        # currently has no wheels for them (pip would fall back to a source
-        # build). Add versions here once the wheels exist.
-        python-version: ["3.12"]
+        # The supported range is 3.10-3.14 and every native dependency now
+        # ships wheels across it (pr2codon 1.1.22 added 3.10/3.11; pyfamsa
+        # covers 3.11+ via cp311-abi3). Both ends matter: 3.10-3.13 default to
+        # the fork start method, 3.14 to forkserver.
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
