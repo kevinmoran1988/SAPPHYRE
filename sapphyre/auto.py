@@ -7,7 +7,7 @@ import gc
 import traceback
 
 from .utils.common import get_orthoset, orthoset_dir, set_iteration_target_cap, is_taxon_path
-from .utils.core import configure_logging, logerr, logv, reset_elapsed, reset_module
+from .utils.core import configure_logging, logerr, reset_elapsed, reset_module
 
 from . import rocky
 from .__main__ import (

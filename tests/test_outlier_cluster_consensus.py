@@ -5,6 +5,7 @@ and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
 from collections import Counter, defaultdict, OrderedDict
+from numpy import array, uint32, zeros
 import math
 
 from sapphyre.outlier.cluster_consensus import _overlap_percent
@@ -19,9 +20,13 @@ def test__overlap_percent():
 
 
 def test__consensus_ref_match():
-    assert (_consensus_ref_match({0:{'A'},1:{'B'}}, {0:{'A'},1:{'X'}})) == (0.5)
-    assert (_consensus_ref_match({}, {})) == (0)
-    assert (_consensus_ref_match({0:{'A'},1:{'B'},2:{'C'}}, {0:{'A'},1:{'B'},2:{'C'}})) == (1.0)
+    # Columns are uint32 bitmasks, so a match is a non-zero bitwise AND.
+    assert (_consensus_ref_match(array([1, 2], uint32), array([1, 4], uint32))) == (0.5)
+    assert (_consensus_ref_match(array([1, 2, 4], uint32), array([1, 2, 4], uint32))) == (1.0)
+    assert (_consensus_ref_match(array([1, 2], uint32), array([4, 8], uint32))) == (0.0)
+    assert (_consensus_ref_match(zeros(0, uint32), zeros(0, uint32))) == (0)
+    # A consensus of all-empty columns has nothing to match against.
+    assert (_consensus_ref_match(zeros(3, uint32), array([1, 2, 4], uint32))) == (0)
 
 
 def test_within_highest_coverage():

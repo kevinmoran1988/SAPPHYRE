@@ -115,25 +115,6 @@ def _subtar_path(folder, sub):
     return os.path.join(str(folder), sub + ".tar")
 
 
-def is_sealed(folder):
-    """True when at least one per-gene subdir has been packed into an in-folder tar.
-
-    Args:
-    ----
-        folder (Any): Path to a stage output folder.
-    Returns:
-    -------
-        bool: True if a checkpoint tar exists and its loose subfolder is absent
-            (i.e. the folder needs extracting before use).
-    """
-    folder = str(folder)
-    return any(
-        os.path.isfile(_subtar_path(folder, sub))
-        and not os.path.isdir(os.path.join(folder, sub))
-        for sub in CHECKPOINT_SUBDIRS
-    )
-
-
 def seal(folder, enabled=False):
     """Pack ``folder``'s aa/nt subfolders into store-only in-folder tars.
 

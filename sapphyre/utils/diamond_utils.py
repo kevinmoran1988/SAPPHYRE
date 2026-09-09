@@ -5,7 +5,6 @@ from itertools import combinations
 import math
 from os import listdir, makedirs, path, remove, sep, stat
 import shutil
-import subprocess
 from multiprocessing import get_context
 from tempfile import NamedTemporaryFile
 
@@ -655,7 +654,7 @@ def get_hit_seqs_and_headers(nt_db, recipe, nodes_present, hit_nodes):
     Returns ``(head_to_seq, present_headers)``:
       * ``present_headers`` -- every header within the window (``nodes_present``).
         ``getall:filtered_headers`` must stay equal to this set because the
-        reporter re-reads those exact headers' sequences via ``get_node_to_seq``.
+        reporter re-reads those exact headers' sequences from the same store.
       * ``head_to_seq`` -- sequence bytes for ONLY the hit nodes (``hit_nodes``),
         whose sole consumer is ``_extract_hit_sequence(head_to_seq[hit.node])``.
 

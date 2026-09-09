@@ -6,12 +6,11 @@ from math import ceil
 from multiprocessing import get_context
 from multiprocessing.pool import Pool
 from os import makedirs, path, stat
-import subprocess
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from msgspec import json
 from numpy import array
-from pandas import Categorical, DataFrame
+from pandas import Categorical
 
 from ..utils.common import (
     HITS_COMPRESSION_DEFAULT,

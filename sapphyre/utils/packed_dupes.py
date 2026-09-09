@@ -40,14 +40,6 @@ def _columns(counts):
     return keys[order], vals[order]
 
 
-def pack_dupes(counts):
-    """Pack ``{node: count}`` into the columnar layout, dropping zero counts."""
-    keys, vals = _columns(counts)
-    return b"".join(
-        (_MAGIC, _HDR.pack(len(keys)), keys.tobytes(), vals.tobytes())
-    )
-
-
 def is_packed(raw):
     """Return whether *raw* carries the packed magic prefix."""
     return raw[: len(_MAGIC)] == _MAGIC

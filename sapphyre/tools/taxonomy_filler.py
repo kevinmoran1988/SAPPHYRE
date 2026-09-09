@@ -2,7 +2,6 @@ import csv
 from math import ceil
 import time
 import openpyxl
-import requests
 from bs4 import BeautifulSoup
 from multiprocessing.pool import ThreadPool as Pool
 from ..utils.core import logerr, logv

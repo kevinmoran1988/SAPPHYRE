@@ -1,5 +1,5 @@
 from multiprocessing import Pool
-from os import listdir, makedirs, path
+from os import listdir, makedirs
 from pathlib import Path
 from sapphyre_tools import (
     convert_consensus,

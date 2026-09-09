@@ -13,7 +13,6 @@ from pathlib import Path
 from shutil import rmtree
 from typing import Literal
 
-from Bio.Seq import Seq
 from msgspec import Struct
 from numpy import int32
 from sapphyre_tools import find_index_pair, get_overlap

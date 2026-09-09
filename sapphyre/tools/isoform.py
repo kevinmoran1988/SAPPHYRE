@@ -1,7 +1,6 @@
 from collections import defaultdict
 import json
 import os
-import subprocess
 from tempfile import NamedTemporaryFile
 from sapphyre_tools import translate
 from ..utils.parsers import parse_fasta, write_fasta

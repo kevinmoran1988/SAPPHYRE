@@ -14,7 +14,6 @@ from sapphyre_tools import find_index_pair
 from openpyxl import Workbook
 from openpyxl.styles import PatternFill
 
-import requests
 from bs4 import BeautifulSoup
 
 from numpy import arange, flatnonzero, frombuffer, uint8

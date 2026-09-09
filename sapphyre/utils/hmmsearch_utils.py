@@ -166,19 +166,6 @@ def attribute_to_window(index, parent, chomp_start, chomp_end):
     return node, children, win_start, win_len
 
 
-# Fraction of a diamond hit's span this gene's own HMM hits must already
-# cover before the rescue is treated as redundant.
-RESCUE_COVERED_FRAC = 0.5
-
-
-def window_to_genomic(meta, frame, qstart, qend):
-    """Genomic span of a window-relative hit, matching assign_genomic_coords."""
-    _parent, win_start, _win_end, _plen, chomp_len = meta
-    if frame < 0:
-        return (chomp_len - qend) + win_start, (chomp_len - qstart) + win_start - 1
-    return qstart + win_start, qend + win_start - 1
-
-
 def assign_genomic_coords(all_hits, original_coords, gene_based_results, klog, kick_log, all_rescued_uids):
     """Assign genomic chomp coords to each hit and collect per-gene results.
 

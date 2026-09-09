@@ -1,7 +1,6 @@
 from argparse import Namespace
 from collections import Counter, defaultdict
 from multiprocessing import get_context
-from multiprocessing.pool import Pool
 from os import makedirs, path
 from shutil import rmtree
 from msgspec import json

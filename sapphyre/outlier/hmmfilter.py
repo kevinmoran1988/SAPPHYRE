@@ -4,7 +4,7 @@ from math import ceil
 from multiprocessing import Pool
 from os import listdir, makedirs, mkdir, path
 
-from msgspec import Struct, json
+from msgspec import Struct
 from sapphyre_tools import (
     convert_consensus,
     dumb_consensus,

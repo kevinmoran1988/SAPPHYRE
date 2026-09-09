@@ -10,11 +10,6 @@ from msgspec import json
 
 from ..utils.core import logv
 
-# A losing contig at least this fraction of the winner's length is a paralog
-# alternative rather than noise: it competed over comparable extent and lost on
-# sequence, not on being a fragment.
-PARALOG_LENGTH_RATIO = 0.8
-
 # Two contigs at least this identical over the columns they share are alleles
 # of one locus, not separate genes. Matches reads_resolve's MERGE_MISMATCH_RATE
 # so the report calls "same sequence" what the pipeline itself would have

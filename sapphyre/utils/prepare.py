@@ -14,7 +14,7 @@ from msgspec import json
 from needletail import NeedletailError
 from tqdm import tqdm
 
-from .core import get_temp_dir, log_step, logv, reset_lap
+from .core import log_step, logv, reset_lap
 from .packed_coords import pack_original_coords, pack_n_coords
 from .common import (
     log_worker_errors,
@@ -857,7 +857,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
 
         # Windows aren't stored -- rebuilt from pseq + original_coords
         # downstream -- so there is no ntbatch and no batches recipe. The flag
-        # tells consumers (diamond, get_node_to_seq) to reconstruct.
+        # is read by ntbatch_absent, which tells diamond to reconstruct.
         nt_db.put(NTBATCH_ABSENT_KEY, "True")
 
         # Store each parent scaffold uppercased, split into fixed-size chunks

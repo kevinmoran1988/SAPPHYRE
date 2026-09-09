@@ -719,39 +719,6 @@ def run_tool(cmd, tool=None, *, context="", **kwargs):
         raise
 
 
-def get_node_to_seq(hits_db, nt_db):
-    """Get a dictionary of headers to sequences for the filtered nodes.
-
-    Diamond persists only the surviving header IDs in the per-orthoset hits
-    DB (orthoset-specific filter result). The actual sequences are reread
-    from the per-taxa nt DB on demand and dropped down to the stored list.
-
-    Args:
-    ----
-        hits_db (RocksDB): The per-orthoset hits rocksdb database.
-        nt_db (RocksDB): The per-taxa nt rocksdb database.
-    Returns:
-    -------
-        dict[int, bytes]: A dictionary of headers to sequences.
-    """
-    from .diamond_utils import get_head_to_seq, ntbatch_absent
-
-    raw_headers = require_db_bytes(hits_db, "getall:filtered_headers", "Diamond")
-    if raw_headers is None:
-        return None
-    if ntbatch_absent(nt_db):
-        recipe = []  # windows rebuilt from pseq + original_coords; recipe unused
-    else:
-        recipe_raw = require_db_value(nt_db, "getall:batches", "Prepare")
-        if recipe_raw is None:
-            return None
-        recipe = recipe_raw.split(",")
-    headers = decode_db(raw_headers, set[int], "getall:filtered_headers", "Diamond")
-    if headers is None:
-        return None
-    return get_head_to_seq(nt_db, recipe, headers)
-
-
 def is_genome_by_flag(path):
     """Return whether genome by flag.
 

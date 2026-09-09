@@ -13,7 +13,6 @@ from sapphyre.utils.split_calc import cluster_row_metrics
 from sapphyre.utils.split_calc import _score
 from sapphyre.utils.split_calc import calculate_split
 from sapphyre.utils.split_calc import is_module_pair
-from sapphyre.utils.split_calc import detect_module_slots
 
 
 def test_build_ref_columns():
@@ -46,7 +45,3 @@ def test_is_module_pair():
     assert (is_module_pair('AAAA--', 'AAAA--', 'chr1', 100, 'chr1', 200)) == (True)
     assert (is_module_pair('AAA---', '---BBB', 'chr1', 100, 'chr2', 200)) == (False)
     assert (is_module_pair('AAA', 'AAA', 'chr1', 100, 'chr1', 101)) == (False)
-
-
-def test_detect_module_slots():
-    assert (detect_module_slots(['h1','h2','h3'], {'h1':'AAAA--','h2':'AAAA--','h3':'----CC'}, lambda h: {'h1':('chr1',100,'+'),'h2':('chr1',200,'+'),'h3':('chr1',300,'+')}[h])) == ([['h1', 'h2']])

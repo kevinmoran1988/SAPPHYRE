@@ -9,7 +9,6 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
-import subprocess
 from collections import Counter, defaultdict, namedtuple
 from itertools import combinations
 from math import ceil, floor as math_floor
@@ -34,7 +33,7 @@ from sapphyre_tools import (
     get_overlap,
 )
 
-from .utils.core import get_temp_dir, log_step, logerr, logv
+from .utils.core import get_temp_dir, log_step, logv
 from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, famsa_align, log_worker_errors, run_tool
 from .utils.parsers import parse_fasta, write_fasta
 

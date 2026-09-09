@@ -16,15 +16,7 @@ from sapphyre_tools import (
     constrained_distance,
 )
 from ..utils.parsers import parse_fasta, write_fasta
-from ._report import (
-    HETEROZYGOUS_IDENTITY,
-    MIN_COMPARABLE_OVERLAP_NT,
-    PARALOG_LENGTH_RATIO,
-    summary_list,
-    table,
-    write_html,
-    write_json,
-)
+from ._report import HETEROZYGOUS_IDENTITY, MIN_COMPARABLE_OVERLAP_NT, summary_list, table, write_html, write_json
 from ..utils.core import log_step, logv
 from ..utils.common import (
     _overlap_identity,

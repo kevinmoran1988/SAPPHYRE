@@ -11,7 +11,7 @@ from sapphyre_tools import (
 )
 from ..utils.common import log_worker_errors, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import log_step, logerr, logv
+from ..utils.core import log_step, logerr
 
 ALLOWED_EXTENSIONS = (".fa", ".fas", ".fasta", ".gz", ".fq", ".fastq")
 

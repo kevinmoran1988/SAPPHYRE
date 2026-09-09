@@ -10,7 +10,7 @@ from os import makedirs, path
 import re
 from shutil import rmtree
 
-from msgspec import field, json
+from msgspec import field
 from ..utils.common import (
     decode_db,
     has_non_refrence_entry,
@@ -24,7 +24,6 @@ from ..utils.common import (
 )
 from ..utils.checkpoint import clear_seal, seal_flat
 from ..utils.packed_coords import decode_coords
-from wrap_rocks import RocksDB
 from sapphyre_tools import bio_revcomp, get_overlap
 from ..utils.directional_cluster import determine_direction, node_to_ids
 from .. import rocky

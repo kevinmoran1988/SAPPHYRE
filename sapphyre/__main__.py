@@ -23,15 +23,7 @@ from . import __version__
 from .utils.core import (
     logv, start_log, configure_logging, close_log_file, reset_elapsed,
 )
-from .utils.common import (
-    get_orthoset,
-    is_genome_by_flag,
-    sequences_db_path,
-    is_taxon_path,
-    expand_input_taxa,
-    NT_COMPRESSION_DEFAULT,
-    HITS_COMPRESSION_DEFAULT,
-)
+from .utils.common import get_orthoset, is_genome_by_flag, sequences_db_path, expand_input_taxa, NT_COMPRESSION_DEFAULT, HITS_COMPRESSION_DEFAULT
 
 _ITERATE_ARG_EXCLUDE = {"func", "formathelp", "INPUT", "is_genome"}
 
