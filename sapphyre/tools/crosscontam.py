@@ -168,7 +168,6 @@ PAIR_REPORT_FIELDS = [
 # contamination in the mechanistic sense: the two libraries shared a flowcell,
 # so a molecule could physically move between them. Everything else is a
 # finding to read, not a licence to delete data.
-CLASS_EXTERNAL = "external_reference"
 CLASS_SPARSE = "too_few_loci"
 CLASS_NORMAL = "normal_divergence"
 CLASS_SAME_ENTITY = "same_entity"
@@ -183,6 +182,12 @@ MAX_TARGET_SEQS = 5000
 _CACHE_HEADER = "#crosscontam-hits-v1"
 # Shortest hit worth believing.
 MIN_HIT_BP = 100
+
+# A hit shorter than MIN_HIT_BP still counts when it spans this much of the
+# sequence being judged. The floor is there to stop a conserved stretch
+# condemning a long contig; a contig shorter than the floor can never clear it,
+# however completely it matches somebody else.
+MIN_HIT_COVERAGE = 0.7
 # Two different taxa at or above this on one locus are holding the same
 # molecule. Measured on a contaminated panel, cross-taxon per-locus identity
 # tapers off below 99.5 and spikes at exactly 100, with a near-empty trough
@@ -202,11 +207,10 @@ MIN_LOCI = 15
 # runs to ~100. Congeners have the opposite shape: many shared loci at their own
 # divergence, a few of them conserved to identity.
 CONTAM_MEDIAN = 97.0
-# A sequence matching its own group below this, while matching another group at
-# IDENTICAL, is holding a molecule that is not its own. Only asked where the
-# group is actually represented at that locus -- against a group of one there
-# is nothing to be an outlier from.
-OWN_GROUP_MAX = 97.0
+# Identity at which a group-mate counts as recognising a sequence. Congeners
+# diverge, so this sits well below IDENTICAL: the question is whether a mate
+# knows the sequence at all, not whether it is the same molecule.
+OWN_GROUP_IDENTITY = 97.0
 # Share of a library's loci that can hold an outlier before the library itself
 # is the problem. Contamination lands on some loci; a mislabelled or swapped
 # library is wrong at all of them, and deleting it locus by locus would destroy
@@ -220,7 +224,7 @@ MISLABEL_FRACTION = 0.33
 OUTLIER_COVERAGE = 0.5
 
 # Share of a sequence's group-mates that must still recognise it, at
-# OWN_GROUP_MAX, for it to be its own. Asking only whether the best mate
+# OWN_GROUP_IDENTITY, for it to be its own. Asking only whether the best mate
 # recognises it lets a contaminant be vouched for by the one or two libraries
 # that took the same contaminant.
 OWN_GROUP_SUPPORT = 0.34
@@ -238,6 +242,13 @@ def _extract_taxa(header):
     """Extract taxa id from FASTA header."""
     parts = header.split("|")
     return parts[2] if len(parts) > 2 else ""
+
+
+def _carries(span, length):
+    """Is this hit long enough to say anything about a sequence of this length?"""
+    return span >= MIN_HIT_BP or (
+        length > 0 and span / length >= MIN_HIT_COVERAGE
+    )
 
 
 def _seq_depth(header):
@@ -391,7 +402,7 @@ def _drop_stale_artifacts(blast_db_path, gene_file):
 def _write_cache(blast_path, sequences, hits_path):
     """Write the queried ids and then the hits, gzipped.
 
-    A companion holds just the hits at or above OWN_GROUP_MAX. Pass 1 needs
+    A companion holds just the hits at or above OWN_GROUP_IDENTITY. Pass 1 needs
     every hit to find a pair's ordinary divergence, but pass 2 never looks
     below that bar, and on a divergent set the strong hits are a few percent
     of the table.
@@ -407,7 +418,7 @@ def _write_cache(blast_path, sequences, hits_path):
                 cols = line.split("\t", 3)
                 if len(cols) > 2:
                     try:
-                        if float(cols[2]) >= OWN_GROUP_MAX:
+                        if float(cols[2]) >= OWN_GROUP_IDENTITY:
                             strong.write(line)
                     except ValueError:
                         pass
@@ -428,7 +439,7 @@ def _ensure_strong(blast_path):
             cols = line.split("\t", 3)
             if len(cols) > 2:
                 try:
-                    if float(cols[2]) >= OWN_GROUP_MAX:
+                    if float(cols[2]) >= OWN_GROUP_IDENTITY:
                         strong.write(line)
                 except ValueError:
                     pass
@@ -670,21 +681,26 @@ def outlier_gene(gene_file, sources, blast_db_path, groups, depth_floor):
         start_a, end_a = int(cols[3]), int(cols[4])
         start_b, end_b = int(cols[5]), int(cols[6])
         span_a, span_b = abs(end_a - start_a) + 1, abs(end_b - start_b) + 1
-        if min(span_a, span_b) < MIN_HIT_BP:
-            continue
+        len_a, len_b = len(seqs[cols[0]]), len(seqs[cols[1]])
+
         group_a, group_b = groups.get(taxa_a), groups.get(taxa_b)
         if group_a is None or group_b is None:
             continue
         identity = float(cols[2])
-        side_a = (header_a, taxa_a, len(seqs[cols[0]]), start_a, end_a, span_a)
-        side_b = (header_b, taxa_b, len(seqs[cols[1]]), start_b, end_b, span_b)
+        side_a = (header_a, taxa_a, len_a, start_a, end_a, span_a)
+        side_b = (header_b, taxa_b, len_b, start_b, end_b, span_b)
         for group, other_group, mine, theirs in (
             (group_a, group_b, side_a, side_b),
             (group_b, group_a, side_b, side_a),
         ):
             header = mine[0]
+            if not _carries(mine[5], mine[2]):
+                # Long enough to say something about this sequence, which is
+                # not the same question as whether it says anything about the
+                # one it matched.
+                continue
             if group == other_group:
-                if identity >= OWN_GROUP_MAX:
+                if identity >= OWN_GROUP_IDENTITY:
                     own_support[header].add(theirs[1])
             elif mine[2] and mine[5] / mine[2] >= OUTLIER_COVERAGE:
                 if identity > other[header]:
