@@ -238,7 +238,7 @@ def calculate_split(
 
 
 # Defaults for module detection, matching genome_resolve / directional_cluster
-# (see sapphyre/utils/directional_cluster.py _MIN_MODULE_OVERLAP / _MIN_INTRON_BP).
+# (see directional_cluster/core.py _MIN_MODULE_OVERLAP / _MIN_INTRON_BP).
 _MODULE_MIN_SIZE_RATIO = 0.75
 _MODULE_MIN_INTRON_BP = 15
 _MODULE_MIN_OVERLAP = 0.80

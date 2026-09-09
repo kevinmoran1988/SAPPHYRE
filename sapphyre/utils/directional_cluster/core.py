@@ -372,7 +372,7 @@ def _edge_touches(contained_rec, container_rec):
 
 def _reverse_contained_union_size(rec, members_meta):
     """Total unique data cols across all cluster members the candidate
-    reverse-contains.  See main directional_cluster.py for details.
+    reverse-contains.  See main directional_cluster for details.
     """
     rec_cols = rec.seq_data_coords
     if not rec_cols:

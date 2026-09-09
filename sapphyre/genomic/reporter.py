@@ -482,7 +482,7 @@ def merge_hits(
     hits = [i for i in hits if i is not None]
     # S7: rebuild the merged header once per surviving hit, now that each has its
     # final children/coords. _build_hit_header no-ops when the header is unchanged
-    # (never-merged hits keep the header canonicalize() already gave them).
+    # (never-merged hits keep the header they were first given).
     for hit in hits:
         if hit.children:
             _build_hit_header(hit, taxa_id)

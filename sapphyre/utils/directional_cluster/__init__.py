@@ -75,7 +75,7 @@ from .loop import cluster_ids
 
 # Public API of the clustering package. These are the only names other
 # modules import from here; the rest of the implementation stays private
-# to ``directional_cluster_parts`` -- import it from the relevant submodule
+# to this package -- import it from the relevant submodule
 # directly if you ever need an internal helper.
 __all__ = [
     # data types
