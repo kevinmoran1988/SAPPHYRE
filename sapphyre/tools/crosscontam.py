@@ -1,7 +1,12 @@
 from collections import defaultdict, Counter
+import statistics
 import csv
+import gzip
+from hashlib import blake2b
 from multiprocessing import Pool
 import os
+import re
+from glob import glob
 from shutil import rmtree
 import subprocess
 from tempfile import NamedTemporaryFile
@@ -11,7 +16,7 @@ from ..utils.common import log_worker_errors, run_tool
 
 
 def _load_whitelist(whitelist_file):
-    """Load whitelist.
+    """Load a flat list of taxa IDs, one per line.
 
     Args:
     ----
@@ -25,45 +30,73 @@ def _load_whitelist(whitelist_file):
         with open(whitelist_file, "r") as bf:
             whitelist = {line.strip() for line in bf if line.strip()}
     return whitelist
+# Illumina-style library ids of the shape
+# ``<sample>_<libprep>_<flowcell>_<lane>`` -- e.g.
+# ``DDM8654_CKDL240015142-1A_H3TNNDSXC_L1``. Index hopping is a property of the
+# flowcell (one pool spread across its lanes), so the flowcell is the batch.
+_FLOWCELL_RE = re.compile(
+    r"^.+_[A-Za-z0-9]+-\d+[A-Za-z]?_(?P<flowcell>[A-Z0-9]{5,12})_L\d+$"
+)
+
+
+def _infer_batch(taxa_id):
+    """Return the sequencing batch encoded in ``taxa_id``, else the id itself.
+
+    A taxon whose batch cannot be inferred becomes its own batch, so it is
+    never treated as sharing a flowcell with anything -- the conservative
+    reading, since same-batch is what licenses an automatic kick.
+    """
+    match = _FLOWCELL_RE.match(taxa_id)
+    return match.group("flowcell") if match else taxa_id
+
+
+def _batch_of(taxa_id, batch_map):
+    """Resolve a taxon's batch: explicit mapping first, then inference."""
+    return batch_map.get(taxa_id) or _infer_batch(taxa_id)
 
 
 def _load_taxonomy(names_file):
-    """Load taxonomy mapping TaxID -> SynName from CSV or Excel.
+    """Load ``id, name, group, batch`` from CSV or Excel.
 
-    Args:
-    ----
-        names_file (Any): File path for names.
-    Returns:
-    -------
-        Any: Tuple containing computed output values.
+    ``group`` is the entity -- a genus, typically. Two libraries sharing one
+    are the same organism as far as this check is concerned and are never
+    kicked against each other; it is also the group a sequence is judged
+    against in the outlier pass. ``name`` labels reports and decides nothing.
+    ``batch`` is the sequencing batch, reported so a flagged pair can be seen
+    to have been run together.
+
+    A two-column file is the older form, where the one label served as both
+    name and group, and is still read that way.
     """
-    taxonomy_data = {}
+    names, groups, batches = {}, {}, {}
     generate_names = False
     if names_file is None:
-        return taxonomy_data, generate_names
+        return names, groups, batches, generate_names
+    if not os.path.exists(names_file):
+        return names, groups, batches, True
 
-    if os.path.exists(names_file) is False:
-        generate_names = True
-        return taxonomy_data, generate_names
+    def take(row):
+        cells = [("" if c is None else str(c)).strip() for c in row]
+        if not cells or not cells[0]:
+            return
+        if cells[0].lower() in ("taxid", "id", "sample"):
+            return
+        tax_id = cells[0]
+        name = cells[1] if len(cells) > 1 and cells[1] else tax_id
+        group = cells[2] if len(cells) > 2 and cells[2] else name
+        names[tax_id] = name
+        groups[tax_id] = group
+        if len(cells) > 3 and cells[3]:
+            batches[tax_id] = cells[3]
 
     if names_file.endswith(".csv"):
-        with open(names_file, "r") as infile:
-            for line in infile:
-                cols = line.strip().split(",")
-                if not cols or cols[0] == "TaxID":
-                    continue
-                if len(cols) >= 2:
-                    taxonomy_data[cols[0]] = cols[1]
+        with open(names_file, "r", encoding="utf-8-sig") as infile:
+            for row in csv.reader(infile):
+                take(row)
     else:
-        wb_full = load_workbook(names_file)
-        ws_full = wb_full.active
-        for row in ws_full.iter_rows(min_row=2, values_only=True):
-            tax_id = row[0]
-            SynName = row[1]
-            if tax_id is None:
-                continue
-            taxonomy_data[str(tax_id)] = SynName
-    return taxonomy_data, generate_names
+        for row in load_workbook(names_file).active.iter_rows(values_only=True):
+            take(row)
+    return names, groups, batches, generate_names
 
 
 def _prepare_output_dirs(input_folder):
@@ -110,6 +143,96 @@ SIMILARITY_LOG_FIELDS = [
     "length_delta_bp",
 ]
 
+PAIR_REPORT_FIELDS = [
+    "taxa_a",
+    "name_a",
+    "batch_a",
+    "taxa_b",
+    "name_b",
+    "batch_b",
+    "same_batch",
+    "loci_shared",
+    "loci_a",
+    "loci_b",
+    "coverage",
+    "identical_loci",
+    "median_identity",
+    "min_identity",
+    "frac_loci_at_100",
+    "max_hit_bp",
+    "classification",
+    "action",
+]
+
+# Why a pair was or was not acted on. Only SAME_BATCH is evidence of
+# contamination in the mechanistic sense: the two libraries shared a flowcell,
+# so a molecule could physically move between them. Everything else is a
+# finding to read, not a licence to delete data.
+CLASS_EXTERNAL = "external_reference"
+CLASS_SPARSE = "too_few_loci"
+CLASS_NORMAL = "normal_divergence"
+CLASS_SAME_ENTITY = "same_entity"
+# Reported, not acted on: the pair looks heavily contaminated, but what gets
+# removed is decided per sequence in the outlier pass.
+CLASS_CONTAMINATION = "contamination"
+
+# blastn floor. Low on purpose: a pair's ordinary divergence has to be visible,
+# and a 99 floor leaves only the 100% tail that conservation produces too.
+BLAST_IDENTITY = 85.0
+MAX_TARGET_SEQS = 5000
+_CACHE_HEADER = "#crosscontam-hits-v1"
+# Shortest hit worth believing.
+MIN_HIT_BP = 100
+# Two different taxa at or above this on one locus are holding the same
+# molecule. Measured on a contaminated panel, cross-taxon per-locus identity
+# tapers off below 99.5 and spikes at exactly 100, with a near-empty trough
+# between; this sits in the trough.
+IDENTICAL = 99.0
+# Fraction of the smaller taxon's loci a pair must share to be two related
+# organisms rather than contamination. Related taxa share most of their loci
+# whatever their divergence; contamination shares only where it landed. On a
+# 210-library panel the two are cleanly separated, with nothing at all between
+# 0.3 and 0.6.
+SAME_ENTITY_COVERAGE = 0.5
+# Loci below which a pair's median is not worth reporting on. Labels only.
+MIN_LOCI = 15
+# Median identity a pair needs before its identical loci read as contamination.
+# When two diverged taxa hold the same molecule, the loci they genuinely share
+# mostly fail the BLAST floor, so what is left is the contaminant and the median
+# runs to ~100. Congeners have the opposite shape: many shared loci at their own
+# divergence, a few of them conserved to identity.
+CONTAM_MEDIAN = 97.0
+# A sequence matching its own group below this, while matching another group at
+# IDENTICAL, is holding a molecule that is not its own. Only asked where the
+# group is actually represented at that locus -- against a group of one there
+# is nothing to be an outlier from.
+OWN_GROUP_MAX = 97.0
+# Share of a library's loci that can hold an outlier before the library itself
+# is the problem. Contamination lands on some loci; a mislabelled or swapped
+# library is wrong at all of them, and deleting it locus by locus would destroy
+# the data while leaving the label wrong.
+MISLABEL_FRACTION = 0.33
+
+# Share of a sequence the foreign match must span before it is that sequence's
+# own story. A conserved stretch is the same ~140 bp whatever it sits in, so
+# without this a long genuine contig is removed for the one region it shares
+# with everything.
+OUTLIER_COVERAGE = 0.5
+
+# Share of a sequence's group-mates that must still recognise it, at
+# OWN_GROUP_MAX, for it to be its own. Asking only whether the best mate
+# recognises it lets a contaminant be vouched for by the one or two libraries
+# that took the same contaminant.
+OWN_GROUP_SUPPORT = 0.34
+
+# Depth a sequence may carry, against its library's median, and still be that
+# library's own. Contamination arrives as a small amount of foreign material,
+# so it assembles shallow where the library's real sequence is deep.
+OUTLIER_DEPTH = 0.5
+
+ACTION_REPORT = "report_only"
+ACTION_INVESTIGATE = "investigate"
+
 
 def _extract_taxa(header):
     """Extract taxa id from FASTA header."""
@@ -117,64 +240,33 @@ def _extract_taxa(header):
     return parts[2] if len(parts) > 2 else ""
 
 
-def _build_filtered_result(
-    gene_file,
-    kept_header,
-    kept_seq,
-    kept_start,
-    kept_end,
-    kicked_header,
-    kicked_seq,
-    kicked_start,
-    kicked_end,
-    identity,
-):
-    """Build one structured kick entry.
+def _seq_depth(header):
+    """Node count from the header, the stand-in for read depth.
 
-    Args:
-    ----
-        gene_file (Any): File path for gene.
-        kept_header (Any): Header for the retained sequence.
-        kept_seq (Any): Sequence retained after comparison.
-        kept_start (Any): Match start on retained sequence.
-        kept_end (Any): Match end on retained sequence.
-        kicked_header (Any): Header for the removed sequence.
-        kicked_seq (Any): Sequence removed after comparison.
-        kicked_start (Any): Match start on removed sequence.
-        kicked_end (Any): Match end on removed sequence.
-        identity (Any): BLAST percent identity.
-    Returns:
-    -------
-        Any: Computed result for  build filtered result.
+    Genome-derived headers carry no count; those return None and are exempt.
     """
-    kept_len = len(kept_seq)
-    kicked_len = len(kicked_seq)
-    kept_span = abs(kept_end - kept_start) + 1
-    kicked_span = abs(kicked_end - kicked_start) + 1
-    kept_coverage = (kept_span / kept_len * 100) if kept_len else 0.0
-    kicked_coverage = (kicked_span / kicked_len * 100) if kicked_len else 0.0
-
-    return {
-        "gene": gene_file,
-        "identity_pct": round(identity, 2),
-        "kept_header": kept_header,
-        "kept_taxa": _extract_taxa(kept_header),
-        "kept_length_bp": kept_len,
-        "kept_match_start": kept_start,
-        "kept_match_end": kept_end,
-        "kept_match_span_bp": kept_span,
-        "kept_match_coverage_pct": round(kept_coverage, 2),
-        "kicked_header": kicked_header,
-        "kicked_taxa": _extract_taxa(kicked_header),
-        "kicked_length_bp": kicked_len,
-        "kicked_match_start": kicked_start,
-        "kicked_match_end": kicked_end,
-        "kicked_match_span_bp": kicked_span,
-        "kicked_match_coverage_pct": round(kicked_coverage, 2),
-        "length_delta_bp": kept_len - kicked_len,
-    }
+    parts = header.split("|")
+    if len(parts) < 5:
+        return None
+    try:
+        return int(parts[4])
+    except ValueError:
+        return None
 
 
+def _seq_key(header):
+    """Stable BLAST id for one sequence: its taxa plus a digest of its nodes.
+
+    Numbering by position instead makes every id depend on every sequence
+    ahead of it, so one kick upstream silently re-points a cached hit table at
+    the wrong sequences. Keyed this way an id follows its own sequence, and a
+    cached hit for a sequence that no longer exists simply finds no match.
+    Nodes are unique within a gene; the digest only has to stay unique there.
+    """
+    parts = header.split("|")
+    taxa = parts[2] if len(parts) > 2 else ""
+    nodes = "|".join(parts[3:])
+    return f"{taxa}_{blake2b(nodes.encode(), digest_size=4).hexdigest()}"
 def _format_filtered_result_txt(filtered_result):
     """Build a readable txt log entry for one kick decision."""
     return (
@@ -209,21 +301,673 @@ def _write_similarity_results(outfile, log_format, filtered_results, csv_writer=
 # Read-only lookups shared by every gene. Set before the pool forks so workers
 # inherit them once; carrying them on each job copied the whole taxonomy per
 # gene (~45 KB x gene count).
-_CC_TAXONOMY = {}
-_CC_WHITELIST = frozenset()
+_CC_EXTERNAL = frozenset()
 
 
-def _init_cc_worker(full_data, whitelist):
-    global _CC_TAXONOMY, _CC_WHITELIST
-    _CC_TAXONOMY = full_data
-    _CC_WHITELIST = whitelist
+def _init_cc_worker(external):
+    global _CC_EXTERNAL
+    _CC_EXTERNAL = external
+
+
+def _run_blast(gene_file, blast_db_path, sequences, overwrite):
+    """Build the per-gene BLAST db and run the all-vs-all search, with cache.
+
+    blastn is asked for a low identity floor on purpose. The signal here is a
+    taxon pair's *median* identity across loci, so the ordinary divergence
+    between the pair has to be visible; a 99% floor truncates the distribution
+    exactly where the baseline lives and leaves only its 100% tail, which
+    conservation and contamination both produce. ``overwrite`` forces a rebuild
+    when the blastn command changes.
+    """
+    gene_db_path = os.path.join(blast_db_path, gene_file)
+    os.makedirs(gene_db_path, exist_ok=True)
+    db_path = os.path.join(gene_db_path, "current_db")
+    blast_path = os.path.join(gene_db_path, f"{gene_file}_blast_results.tsv.gz")
+
+    if not overwrite and _cache_covers(blast_path, sequences):
+        _ensure_strong(blast_path)
+        _drop_stale_artifacts(blast_db_path, gene_file)
+        return blast_path
+
+    with NamedTemporaryFile() as tmp_seqs, NamedTemporaryFile() as tmp_hits:
+        write_fasta(tmp_seqs.name, sequences.items())
+
+        run_tool(
+            [
+                "makeblastdb",
+                "-in",
+                tmp_seqs.name,
+                "-dbtype",
+                "nucl",
+                "-out",
+                db_path,
+            ],
+            stdout=subprocess.DEVNULL,
+        )
+        run_tool(
+            [
+                "blastn",
+                "-query",
+                tmp_seqs.name,
+                "-db",
+                db_path,
+                "-out",
+                tmp_hits.name,
+                "-outfmt",
+                "6 qseqid sseqid pident qstart qend sstart send",
+                "-perc_identity",
+                str(BLAST_IDENTITY),
+                # blastn defaults to 500, which silently truncates hits in the
+                # densest genes. Every sequence in the gene is a legitimate
+                # target here, so raise the ceiling above any realistic count.
+                "-max_target_seqs",
+                str(MAX_TARGET_SEQS),
+                "-num_threads",
+                "1",
+            ],
+            stdout=subprocess.DEVNULL,
+        )
+        _write_cache(blast_path, sequences, tmp_hits.name)
+
+    _drop_stale_artifacts(blast_db_path, gene_file)
+    return blast_path
+
+
+def _drop_stale_artifacts(blast_db_path, gene_file):
+    """Clear what an earlier run left beside this gene's cache.
+
+    The db is only the means of producing the hits, and a rerun of an earlier
+    stage invalidates it anyway. Called from every path that settles a gene,
+    including the ones too small to search, so nothing is stranded.
+    """
+    gene_db_path = os.path.join(blast_db_path, gene_file)
+    for leftover in glob(os.path.join(gene_db_path, "current_db.*")):
+        os.remove(leftover)
+    old_txt = os.path.join(gene_db_path, f"{gene_file}_blast_results.txt")
+    if os.path.exists(old_txt):
+        os.remove(old_txt)
+
+
+def _write_cache(blast_path, sequences, hits_path):
+    """Write the queried ids and then the hits, gzipped.
+
+    A companion holds just the hits at or above OWN_GROUP_MAX. Pass 1 needs
+    every hit to find a pair's ordinary divergence, but pass 2 never looks
+    below that bar, and on a divergent set the strong hits are a few percent
+    of the table.
+    """
+    strong_path = _strong_path(blast_path)
+    with gzip.open(blast_path, "wt") as out, gzip.open(strong_path, "wt") as strong:
+        out.write(f"{_CACHE_HEADER}\t{len(sequences)}\n")
+        for key in sequences:
+            out.write(f"#\t{key}\n")
+        with open(hits_path, "r") as hits:
+            for line in hits:
+                out.write(line)
+                cols = line.split("\t", 3)
+                if len(cols) > 2:
+                    try:
+                        if float(cols[2]) >= OWN_GROUP_MAX:
+                            strong.write(line)
+                    except ValueError:
+                        pass
+
+
+def _strong_path(blast_path):
+    """Companion holding only the hits pass 2 can act on."""
+    return blast_path[: -len(".tsv.gz")] + "_strong.tsv.gz"
+
+
+def _ensure_strong(blast_path):
+    """Build the companion from a cache that predates it, without searching again."""
+    strong_path = _strong_path(blast_path)
+    if os.path.exists(strong_path):
+        return
+    with gzip.open(strong_path, "wt") as strong:
+        for line in _read_hits(blast_path):
+            cols = line.split("\t", 3)
+            if len(cols) > 2:
+                try:
+                    if float(cols[2]) >= OWN_GROUP_MAX:
+                        strong.write(line)
+                except ValueError:
+                    pass
+
+
+def _cache_covers(blast_path, sequences):
+    """Is every sequence we are about to query already in this cache?
+
+    The ids name their own sequences, so a cache holding all of them is
+    answering about the same molecules whatever else has changed around it.
+    Anything missing means the locus gained sequence and has to be rerun.
+    """
+    if not os.path.exists(blast_path):
+        return False
+    wanted = set(sequences)
+    try:
+        with gzip.open(blast_path, "rt") as infile:
+            first = infile.readline()
+            if not first.startswith(_CACHE_HEADER):
+                return False
+            for line in infile:
+                if not line.startswith("#\t"):
+                    break
+                wanted.discard(line[2:].rstrip("\n"))
+    except (OSError, EOFError):
+        return False
+    return not wanted
+
+
+def _read_hits(blast_path):
+    """Yield the hit rows, skipping the id manifest."""
+    with gzip.open(blast_path, "rt") as infile:
+        for line in infile:
+            if line.startswith("#"):
+                continue
+            yield line
+
+
+def _read_strong_hits(blast_path):
+    """Yield only the hits pass 2 can act on, from the companion if written."""
+    strong_path = _strong_path(blast_path)
+    if os.path.exists(strong_path):
+        with gzip.open(strong_path, "rt") as infile:
+            for line in infile:
+                yield line
+        return
+    yield from _read_hits(blast_path)
+
+
+def _scan_blast_results(gene_file, blast_path, sequences, original_seq_names):
+    """Record the best hit per taxon pair for this locus. Nothing is judged here.
+
+    A single hit carries almost no information: two congeners share long exact
+    stretches by descent all the time, so neither identity nor alignment length
+    separates contamination from conservation on its own. What does separate
+    them is the pair's own baseline -- the median identity across every locus
+    the two taxa share. Ordinary congeners sit well below 100%; a pair that is
+    the same sample, or heavily cross-contaminated, sits at 100% everywhere.
+
+    So this collects, and :func:`_aggregate_pairs` decides.
+    """
+    best = {}
+
+    for line in _read_hits(blast_path):
+        cols = line.rstrip("\n").split("\t")
+        if len(cols) < 7:
+            continue
+        id_a, id_b = cols[0], cols[1]
+        if id_a == id_b:
+            continue
+        if id_a not in original_seq_names or id_b not in original_seq_names:
+            continue
+
+        header_a, header_b = original_seq_names[id_a], original_seq_names[id_b]
+        taxa_a, taxa_b = _extract_taxa(header_a), _extract_taxa(header_b)
+        if taxa_a == taxa_b:
+            continue
+
+        start_a, end_a = int(cols[3]), int(cols[4])
+        start_b, end_b = int(cols[5]), int(cols[6])
+        span_a = abs(end_a - start_a) + 1
+        span_b = abs(end_b - start_b) + 1
+        if min(span_a, span_b) < MIN_HIT_BP:
+            continue
+
+        len_a, len_b = len(sequences[id_a]), len(sequences[id_b])
+        if not len_a or not len_b:
+            continue
+        identity = float(cols[2])
+
+        key = tuple(sorted((taxa_a, taxa_b)))
+        prev = best.get(key)
+        if prev is not None and prev["identity"] >= identity:
+            continue
+        best[key] = {
+            "gene": gene_file,
+            "identity": identity,
+            "a_header": header_a, "a_taxa": taxa_a, "a_len": len_a,
+            "a_start": start_a, "a_end": end_a, "a_span": span_a,
+            "a_cov": span_a / len_a,
+            "b_header": header_b, "b_taxa": taxa_b, "b_len": len_b,
+            "b_start": start_b, "b_end": end_b, "b_span": span_b,
+            "b_cov": span_b / len_b,
+        }
+    return list(best.values())
 
 
 @log_worker_errors
-def filter_gene(
+def scan_gene(gene_file, blast_db_path, nt_raw_input, overwrite=False):
+    """Pass 1 (per-folder mode): gather identity evidence for one gene."""
+    gene_path = os.path.join(nt_raw_input, gene_file)
+
+    sequences = {}
+    original_seq_names = {}
+    tax_ids = set()
+    tax_bp = Counter()
+    tax_depth = defaultdict(Counter)
+    for header, seq in parse_fasta(gene_path):
+        key = _seq_key(header)
+        sequences[key] = seq
+        original_seq_names[key] = header
+        taxa = _extract_taxa(header)
+        tax_ids.add(taxa)
+        tax_bp[taxa] += len(seq)
+        d = _seq_depth(header)
+        if d is not None:
+            tax_depth[taxa][d] += 1
+
+    if len(sequences) < 2:
+        _drop_stale_artifacts(blast_db_path, gene_file)
+        return gene_file, [], tax_bp, tax_ids, tax_depth
+
+    blast_path = _run_blast(gene_file, blast_db_path, sequences, overwrite)
+    events = _scan_blast_results(
+        gene_file, blast_path, sequences, original_seq_names
+    )
+    return gene_file, events, tax_bp, tax_ids, tax_depth
+
+
+@log_worker_errors
+def scan_gene_global(gene_file, input_folders, blast_db_path, overwrite=False):
+    """Pass 1 (global mode): one BLAST for this gene across all folders."""
+    sequences = {}
+    original_seq_names = {}
+    tax_ids = set()
+    tax_bp = Counter()
+    tax_depth = defaultdict(Counter)
+
+    for folder in input_folders:
+        gene_path = os.path.join(folder, "nt", gene_file)
+        if not os.path.exists(gene_path):
+            continue
+        for header, seq in parse_fasta(gene_path):
+            key = _seq_key(header)
+            sequences[key] = seq
+            original_seq_names[key] = header
+            taxa = _extract_taxa(header)
+            tax_ids.add(taxa)
+            tax_bp[taxa] += len(seq)
+            d = _seq_depth(header)
+            if d is not None:
+                tax_depth[taxa][d] += 1
+
+    if len(sequences) < 2:
+        _drop_stale_artifacts(blast_db_path, gene_file)
+        return gene_file, [], tax_bp, tax_ids, tax_depth
+
+    blast_path = _run_blast(gene_file, blast_db_path, sequences, overwrite)
+    events = _scan_blast_results(
+        gene_file, blast_path, sequences, original_seq_names
+    )
+    return gene_file, events, tax_bp, tax_ids, tax_depth
+
+
+def _entity_groups(pair_rows, group_data, all_tax_ids):
+    """Map each taxon to its entity.
+
+    The group column of ``--names`` when given, otherwise the connected
+    components of the coverage graph, so the outlier pass has a group to
+    compare against either way. A taxon with no partner is its own group and is
+    never judged below.
+    """
+    if group_data:
+        return {t: group_data.get(t, t) for t in all_tax_ids}
+    parent = {t: t for t in all_tax_ids}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for row in pair_rows:
+        if float(row["coverage"]) < SAME_ENTITY_COVERAGE:
+            continue
+        a, b = find(row["taxa_a"]), find(row["taxa_b"])
+        if a != b:
+            parent[a] = b
+    return {t: find(t) for t in parent}
+
+
+@log_worker_errors
+def outlier_gene(gene_file, sources, blast_db_path, groups, depth_floor):
+    """Pass 2: sequences at this locus that belong to somebody else.
+
+    Asks of each sequence whether it resembles its own group or another one.
+    Unlike the pairwise view this needs no median and no minimum locus count: a
+    single sequence sitting inside another group's cluster is the whole signal.
+    """
+    seqs, names = _load_gene(gene_file, sources)
+    blast_path = os.path.join(blast_db_path, gene_file, f"{gene_file}_blast_results.tsv.gz")
+    if len(seqs) < 2 or not os.path.exists(blast_path):
+        return []
+
+    present = defaultdict(set)
+    for header in names.values():
+        taxa = _extract_taxa(header)
+        if taxa in _CC_EXTERNAL:
+            continue
+        group = groups.get(taxa)
+        if group is not None:
+            present[group].add(taxa)
+
+    other = defaultdict(float)
+    own_support = defaultdict(set)
+    donor = {}
+    for line in _read_strong_hits(blast_path):
+        cols = line.rstrip("\n").split("\t")
+        if len(cols) < 7 or cols[0] == cols[1]:
+            continue
+        header_a, header_b = names.get(cols[0]), names.get(cols[1])
+        if header_a is None or header_b is None:
+            continue
+        taxa_a, taxa_b = _extract_taxa(header_a), _extract_taxa(header_b)
+        if taxa_a == taxa_b:
+            continue
+        if taxa_a in _CC_EXTERNAL or taxa_b in _CC_EXTERNAL:
+            continue
+        start_a, end_a = int(cols[3]), int(cols[4])
+        start_b, end_b = int(cols[5]), int(cols[6])
+        span_a, span_b = abs(end_a - start_a) + 1, abs(end_b - start_b) + 1
+        if min(span_a, span_b) < MIN_HIT_BP:
+            continue
+        group_a, group_b = groups.get(taxa_a), groups.get(taxa_b)
+        if group_a is None or group_b is None:
+            continue
+        identity = float(cols[2])
+        side_a = (header_a, taxa_a, len(seqs[cols[0]]), start_a, end_a, span_a)
+        side_b = (header_b, taxa_b, len(seqs[cols[1]]), start_b, end_b, span_b)
+        for group, other_group, mine, theirs in (
+            (group_a, group_b, side_a, side_b),
+            (group_b, group_a, side_b, side_a),
+        ):
+            header = mine[0]
+            if group == other_group:
+                if identity >= OWN_GROUP_MAX:
+                    own_support[header].add(theirs[1])
+            elif mine[2] and mine[5] / mine[2] >= OUTLIER_COVERAGE:
+                if identity > other[header]:
+                    other[header] = identity
+                    donor[header] = (mine, theirs)
+
+    out = []
+    for header, best_other in other.items():
+        if best_other < IDENTICAL:
+            continue
+        taxa = _extract_taxa(header)
+        floor = depth_floor.get(taxa)
+        seq_depth = _seq_depth(header)
+        measured = floor is not None and seq_depth is not None
+        deep = measured and seq_depth >= floor
+        mates = len(present.get(groups.get(taxa), ())) - 1
+        if mates > 0:
+            # Its own group can speak for it, so both have to agree: the
+            # group no longer recognises it, and it is too shallow to be the
+            # library's own. A sequence carrying no depth is judged on the
+            # group alone.
+            if len(own_support[header]) >= OWN_GROUP_SUPPORT * mates:
+                continue
+            if deep:
+                continue
+        elif deep:
+            # One library per organism, so nothing of its own to compare
+            # against. Depth decides where the library is deep enough for the
+            # ratio to mean anything; where it is not, identity and span are
+            # all there is, and a lone library is the case contamination is
+            # least likely to be caught any other way.
+            continue
+        mine, theirs = donor[header]
+        out.append({
+            "gene": gene_file,
+            "header": header,
+            "taxa": taxa,
+            "donor": theirs[1],
+            "identity": best_other,
+            "kicked": mine,
+            "kept": theirs,
+        })
+    return out
+
+
+def _load_gene(gene_file, sources):
+    """Read one gene from every source folder, numbered as the BLAST db was."""
+    seqs, names = {}, {}
+    for source in sources:
+        path = os.path.join(source, gene_file)
+        if not os.path.exists(path):
+            continue
+        for header, seq in parse_fasta(path):
+            key = _seq_key(header)
+            seqs[key] = seq
+            names[key] = header
+    return seqs, names
+
+
+def _depth_floors(gene_results):
+    """Per-library depth below which a sequence is too shallow to be its own.
+
+    A library with no depths -- genome input -- gets no floor and is exempt.
+    """
+    per = defaultdict(Counter)
+    for result in gene_results:
+        for taxa, depths in result[4].items():
+            per[taxa].update(depths)
+    floors = {}
+    for taxa, counts in per.items():
+        total = sum(counts.values())
+        if not total:
+            continue
+        seen = 0
+        for depth in sorted(counts):
+            seen += counts[depth]
+            if seen * 2 >= total:
+                floors[taxa] = depth * OUTLIER_DEPTH
+                break
+    return floors
+
+
+def _judge_outliers(records, total_by_taxa):
+    """Pass 3: is the library wrong, or only some of its loci?
+
+    A library whose loci are mostly outliers is not contaminated, it is
+    mislabelled -- kicking it locus by locus would delete it and leave the label
+    standing. Those are reported; everything else is kicked.
+
+    Counted in loci on both sides. Counting outlier contigs against loci
+    present rates a library by how fragmented its assembly is: several short
+    contaminated contigs at one locus score several times over, and the share
+    can pass 1.0.
+    """
+    by_taxa = defaultdict(list)
+    for rec in records:
+        by_taxa[rec["taxa"]].append(rec)
+
+    kicks_by_gene = defaultdict(set)
+    taxa_kicks = Counter()
+    kick_stats = defaultdict(Counter)
+    suspect = []
+    for taxa, recs in by_taxa.items():
+        total = total_by_taxa.get(taxa, 0)
+        hit_loci = {rec["gene"] for rec in recs}
+        share = len(hit_loci) / total if total else 0.0
+        if share >= MISLABEL_FRACTION:
+            suspect.append((taxa, len(hit_loci), total, share))
+            continue
+        for rec in recs:
+            kicks_by_gene[rec["gene"]].add(rec["header"])
+            taxa_kicks[taxa] += 1
+            kick_stats[taxa][rec["donor"]] += 1
+    return kicks_by_gene, taxa_kicks, kick_stats, sorted(suspect, key=lambda x: -x[3])
+
+
+def _outlier_log(records, kicks_by_gene):
+    """Similarity-log rows for the sequences actually removed."""
+    rows = []
+    for rec in records:
+        if rec["header"] not in kicks_by_gene.get(rec["gene"], ()):
+            continue
+        (kh, kt, klen, kstart, kend, kspan) = rec["kicked"]
+        (ph, pt, plen, pstart, pend, pspan) = rec["kept"]
+        rows.append({
+            "gene": rec["gene"],
+            "identity_pct": round(rec["identity"], 2),
+            "kept_header": ph,
+            "kept_taxa": pt,
+            "kept_length_bp": plen,
+            "kept_match_start": pstart,
+            "kept_match_end": pend,
+            "kept_match_span_bp": pspan,
+            "kept_match_coverage_pct": round(100 * pspan / plen, 2) if plen else 0.0,
+            "kicked_header": kh,
+            "kicked_taxa": kt,
+            "kicked_length_bp": klen,
+            "kicked_match_start": kstart,
+            "kicked_match_end": kend,
+            "kicked_match_span_bp": kspan,
+            "kicked_match_coverage_pct": round(100 * kspan / klen, 2) if klen else 0.0,
+            "length_delta_bp": plen - klen,
+        })
+    return rows
+
+
+def _summarise_outliers(records, kicks_by_gene, suspect):
+    """Console summary of pass 2: what was removed, and what needs a human."""
+    kicked = sum(len(v) for v in kicks_by_gene.values())
+    libs = len({r["taxa"] for r in records})
+    print(f"\nOutlier sequences: {len(records)} across {libs} libraries; "
+          f"{kicked} removed")
+    flows = Counter((r["taxa"], r["donor"]) for r in records
+                    if r["header"] in kicks_by_gene.get(r["gene"], ()))
+    for (a, b), n in flows.most_common(10):
+        print(f"   {n:>5}  {a} <- {b}")
+    if suspect:
+        print("\nLibraries that are mostly outliers -- mislabelled, not "
+              "contaminated; nothing removed:")
+        for taxa, n, total, share in suspect[:20]:
+            print(f"   {100*share:>5.1f}%  {n}/{total}  {taxa}")
+
+
+def _aggregate_pairs(gene_results, external, batch_map, taxonomy_data, group_data):
+    """Judge each taxon pair, then remove the loci that carry foreign molecules.
+
+    One sample under two names matches its twin at nearly every locus it has;
+    contamination matches only where the stray molecules landed. So the
+    discriminator is locus coverage, not identity, which puts both at 100%.
+
+    Coverage needs no ``--names`` and works on ungrouped input; names, where
+    given, declare entities outright.
+    """
+    per_pair = defaultdict(list)
+    total_bp = Counter()
+    all_tax_ids = set()
+    loci_per_taxon = Counter()
+
+    for _gene_file, events, tax_bp, tax_ids, _depth in gene_results:
+        total_bp.update(tax_bp)
+        all_tax_ids.update(tax_ids)
+        for taxa in tax_ids:
+            loci_per_taxon[taxa] += 1
+        for event in events:
+            per_pair[tuple(sorted((event["a_taxa"], event["b_taxa"])))].append(event)
+
+    pair_rows = []
+
+    for key in sorted(per_pair):
+        taxa_a, taxa_b = key
+        events = per_pair[key]
+        ids = sorted(e["identity"] for e in events)
+        median_id = statistics.median(ids)
+        frac100 = sum(1 for x in ids if x >= 99.9) / len(ids)
+        batch_a, batch_b = _batch_of(taxa_a, batch_map), _batch_of(taxa_b, batch_map)
+
+        name_a = taxonomy_data.get(taxa_a, "")
+        name_b = taxonomy_data.get(taxa_b, "")
+        # The group declares an entity; coverage detects one, and where the two
+        # disagree the labels have been the coarser of the pair.
+        group_a = group_data.get(taxa_a, "")
+        group_b = group_data.get(taxa_b, "")
+        declared_same = bool(group_a) and group_a == group_b
+
+        loci_a = loci_per_taxon.get(taxa_a, 0)
+        loci_b = loci_per_taxon.get(taxa_b, 0)
+        smaller = min(loci_a, loci_b)
+        coverage = len(events) / smaller if smaller else 0.0
+        identical = [e for e in events if e["identity"] >= IDENTICAL]
+
+        # Either side is enough: a whitelisted taxon is never kicked and never
+        # kicks, which is what --whitelist promises.
+        if taxa_a in external or taxa_b in external:
+            # Whitelisted: never kicked, and not worth a report row either --
+            # a panel with 160 reference genomes buries the findings in them.
+            continue
+        elif declared_same:
+            classification = CLASS_SAME_ENTITY
+        elif coverage >= SAME_ENTITY_COVERAGE:
+            classification = CLASS_SAME_ENTITY
+        elif len(events) < MIN_LOCI:
+            # Before the median can say anything it has to be a median. Pairs
+            # sharing a handful of loci are where the noise lives.
+            classification = CLASS_SPARSE
+        elif median_id >= CONTAM_MEDIAN and identical:
+            classification = CLASS_CONTAMINATION
+        else:
+            classification = CLASS_NORMAL
+
+        action = ACTION_REPORT
+        if classification == CLASS_SAME_ENTITY and not declared_same:
+            # Relabel, drop or re-extract: sequence cannot say which.
+            action = ACTION_INVESTIGATE
+
+        pair_rows.append(
+            {
+                "taxa_a": taxa_a,
+                "name_a": name_a,
+                "batch_a": batch_a,
+                "taxa_b": taxa_b,
+                "name_b": name_b,
+                "batch_b": batch_b,
+                "same_batch": "yes" if batch_a == batch_b else "no",
+                "loci_shared": len(events),
+                "loci_a": loci_a,
+                "loci_b": loci_b,
+                "coverage": round(coverage, 4),
+                "identical_loci": len(identical),
+                "median_identity": round(median_id, 3),
+                "min_identity": round(ids[0], 3),
+                "frac_loci_at_100": round(frac100, 4),
+                "max_hit_bp": max(min(e["a_span"], e["b_span"]) for e in events),
+                "classification": classification,
+                "action": action,
+            }
+        )
+
+    pair_rows.sort(key=lambda r: (-r["median_identity"], -r["loci_shared"]))
+    return pair_rows, all_tax_ids
+def _filter_to(in_path, out_path, kicked_headers, compress):
+    """Write ``in_path`` minus ``kicked_headers``; drop the output if empty."""
+    if not os.path.exists(in_path):
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        return False
+    records = [
+        (header, seq)
+        for header, seq in parse_fasta(in_path)
+        if header not in kicked_headers
+    ]
+    if not records:
+        # Avoid empty output file (breaks merge)
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        return False
+    write_fasta(out_path, records, compress)
+    return True
+
+
+@log_worker_errors
+def apply_gene(
     gene_file,
-    blast_db_path,
-    nt_raw_input,
+    kicked_headers,
     nt_input,
     aa_input,
     aa_align_input,
@@ -232,195 +976,157 @@ def filter_gene(
     aa_output,
     compress,
 ):
-    """Filter gene.
-
-    Args:
-    ----
-        gene_file (Any): File path for gene.
-        blast_db_path (Any): Path to blast db.
-        nt_raw_input (Any): Value for nt raw input.
-        nt_input (Any): Value for nt input.
-        aa_input (Any): Value for aa input.
-        aa_align_input (Any): Value for aa align input.
-        nt_align_input (Any): Value for nt align input.
-        nt_output (Any): Value for nt output.
-        aa_output (Any): Value for aa output.
-        compress (Any): Whether to gzip-compress output files.
-    Returns:
-    -------
-        Any: Tuple containing computed output values.
-    """
-    to_kick = set()
-    taxa_kicks = Counter()
-    filtered_results = []
-    print(f"Processing {gene_file}")
-    gene_path = os.path.join(nt_raw_input, gene_file)
-    gene_db_path = os.path.join(blast_db_path, gene_file)
-    os.makedirs(gene_db_path, exist_ok=True)
-    kick_stats = defaultdict(Counter)
-
-    tax_ids = set()
-
-    with NamedTemporaryFile() as tmp_seqs:
-        db_path = os.path.join(gene_db_path, "current_db")
-        blast_path = os.path.join(gene_db_path, f"{gene_file}_blast_results.txt")
-
-        sequences = {}
-        original_seq_names = {}
-
-        # Read gene file. Whitelisted taxa are kept in the BLAST set (so the
-        # cache stays whitelist-independent); their hits are skipped at parse
-        # time instead.
-        for i, (header, seq) in enumerate(parse_fasta(gene_path)):
-            third_pipe = header.split("|")[2]
-            tax_ids.add(third_pipe)
-            sequences[str(i)] = seq
-            original_seq_names[str(i)] = header
-
-        if not os.path.exists(blast_path) or os.path.getsize(blast_path) == 0:
-            # Write temporary sequences
-            write_fasta(tmp_seqs.name, sequences.items())
-
-            # Run makeblastdb and blastn commands
-            makeblastdb_command = [
-                "makeblastdb",
-                "-in",
-                tmp_seqs.name,
-                "-dbtype",
-                "nucl",
-                "-out",
-                db_path,
-            ]
-            run_tool(makeblastdb_command, stdout=subprocess.DEVNULL)
-
-            blastp_command = [
-                "blastn",
-                "-query",
-                tmp_seqs.name,
-                "-db",
-                db_path,
-                "-out",
-                blast_path,
-                "-outfmt",
-                "6 qseqid sseqid pident qstart qend sstart send",
-                "-perc_identity",
-                "99",
-                "-num_threads",
-                "1",
-            ]
-            run_tool(blastp_command, stdout=subprocess.DEVNULL)
-
-        # Parse BLAST results
-        with open(blast_path, "r") as infile:
-            for line in infile:
-                cols = line.strip().split("\t")
-                id_a, id_b = cols[0], cols[1]
-                identity = float(cols[2])
-                start_a, end_a = int(cols[3]), int(cols[4])
-                start_b, end_b = int(cols[5]), int(cols[6])
-
-                if id_a == id_b:  # Skip self-hits
-                    continue
-
-                header_a, header_b = original_seq_names[id_a], original_seq_names[id_b]
-                taxa_a, taxa_b = header_a.split("|")[2], header_b.split("|")[2]
-
-                # Whitelisted taxa are exempt: ignore any hit they're part of
-                # so they're never kicked and never kick another sequence.
-                if taxa_a in _CC_WHITELIST or taxa_b in _CC_WHITELIST:
-                    continue
-
-                if header_a in to_kick or header_b in to_kick:
-                    continue
-
-                highest_taxonomy_a = _CC_TAXONOMY.get(taxa_a, None)
-                highest_taxonomy_b = _CC_TAXONOMY.get(taxa_b, None)
-
-                if highest_taxonomy_a is not None and highest_taxonomy_b is not None:
-                    if highest_taxonomy_a == highest_taxonomy_b:
-                        continue
-
-                len_a = len(sequences[id_a])
-                len_b = len(sequences[id_b])
-
-                if len_a > len_b:
-                    kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
-                    to_kick.add(header_b)
-                    taxa_kicks[taxa_b] += 1
-                    filtered_results.append(
-                        _build_filtered_result(
-                            gene_file,
-                            header_a,
-                            sequences[id_a],
-                            start_a,
-                            end_a,
-                            header_b,
-                            sequences[id_b],
-                            start_b,
-                            end_b,
-                            identity,
-                        )
-                    )
-                else:
-                    kick_stats[taxa_a][taxa_b] = kick_stats[taxa_a].get(taxa_b, 0) + 1
-                    to_kick.add(header_a)
-                    taxa_kicks[taxa_a] += 1
-                    filtered_results.append(
-                        _build_filtered_result(
-                            gene_file,
-                            header_b,
-                            sequences[id_b],
-                            start_b,
-                            end_b,
-                            header_a,
-                            sequences[id_a],
-                            start_a,
-                            end_a,
-                            identity,
-                        )
-                    )
-
-    # Write filtered NT output
-    nt_out_path = os.path.join(nt_output, gene_file)
+    """Pass 2 (per-folder mode): write one gene's outputs minus the kicks."""
     nt_final_path = (
         os.path.join(nt_align_input, gene_file)
         if os.path.exists(os.path.join(nt_align_input, gene_file))
         else os.path.join(nt_input, gene_file)
     )
+    _filter_to(
+        nt_final_path,
+        os.path.join(nt_output, gene_file),
+        kicked_headers,
+        compress,
+    )
 
-    nt_records = [
-        (header, seq)
-        for header, seq in parse_fasta(nt_final_path)
-        if header not in to_kick
-    ]
-    if nt_records:
-        write_fasta(nt_out_path, nt_records, compress)
-    else:
-        # Avoid empty output file (breaks merge)
-        if os.path.exists(nt_out_path):
-            os.remove(nt_out_path)
-
-    # Write filtered AA output
     aa_gene_file = gene_file.replace(".nt.", ".aa.")
-    aa_out_path = os.path.join(aa_output, aa_gene_file)
     aa_in_path = (
         os.path.join(aa_align_input, aa_gene_file)
         if os.path.exists(os.path.join(aa_align_input, aa_gene_file))
         else os.path.join(aa_input, aa_gene_file)
     )
+    _filter_to(
+        aa_in_path,
+        os.path.join(aa_output, aa_gene_file),
+        kicked_headers,
+        compress,
+    )
+    return True
 
-    aa_records = [
-        (header, seq)
-        for header, seq in parse_fasta(aa_in_path)
-        if header not in to_kick
-    ]
-    if aa_records:
-        write_fasta(aa_out_path, aa_records, compress)
-    else:
-        if os.path.exists(aa_out_path):
-            os.remove(aa_out_path)
 
-    return filtered_results, taxa_kicks, kick_stats, tax_ids
+@log_worker_errors
+def apply_gene_global(gene_file, input_folders, kicked_headers, compress):
+    """Pass 2 (global mode): write the gene back into every folder holding it."""
+    for folder in input_folders:
+        nt_input = os.path.join(folder, "nt")
+        if not os.path.exists(os.path.join(nt_input, gene_file)):
+            continue
+
+        nt_output = os.path.join(folder, "nt_blasted")
+        aa_output = os.path.join(folder, "aa_blasted")
+        aa_input = os.path.join(folder, "aa")
+        aa_align_input = os.path.join(folder, "align", "aa")
+        nt_align_input = os.path.join(folder, "align", "nt")
+
+        nt_out_path = os.path.join(nt_output, gene_file)
+        nt_final_path = (
+            os.path.join(nt_align_input, gene_file)
+            if os.path.exists(os.path.join(nt_align_input, gene_file))
+            else os.path.join(nt_input, gene_file)
+        )
+        aa_gene_file = gene_file.replace(".nt.", ".aa.")
+        aa_out_path = os.path.join(aa_output, aa_gene_file)
+        aa_in_path = (
+            os.path.join(aa_align_input, aa_gene_file)
+            if os.path.exists(os.path.join(aa_align_input, aa_gene_file))
+            else os.path.join(aa_input, aa_gene_file)
+        )
+
+        # If no NT survived for this folder+gene, remove BOTH outputs
+        if not _filter_to(nt_final_path, nt_out_path, kicked_headers, compress):
+            if os.path.exists(aa_out_path):
+                os.remove(aa_out_path)
+            continue
+        _filter_to(aa_in_path, aa_out_path, kicked_headers, compress)
+    return True
+
+
+def _write_reports(
+    out_root,
+    suffix,
+    similarity_log_format,
+    pair_rows,
+    filtered_results,
+    taxa_kicks,
+    kick_stats,
+):
+    """Emit the pair report, the per-event kick log, and the kick summaries."""
+    with open(
+        os.path.join(out_root, f"contam_pairs{suffix}.csv"), "w", newline=""
+    ) as outfile:
+        writer = csv.DictWriter(outfile, fieldnames=PAIR_REPORT_FIELDS)
+        writer.writeheader()
+        writer.writerows(pair_rows)
+
+    similarity_log_path = os.path.join(
+        out_root, f"99perc_similarity{suffix}.{similarity_log_format}"
+    )
+    open_kwargs = {"newline": ""} if similarity_log_format == "csv" else {}
+    with open(similarity_log_path, "w", **open_kwargs) as outfile:
+        csv_writer = None
+        if similarity_log_format == "csv":
+            csv_writer = csv.DictWriter(outfile, fieldnames=SIMILARITY_LOG_FIELDS)
+            csv_writer.writeheader()
+        _write_similarity_results(
+            outfile, similarity_log_format, filtered_results, csv_writer=csv_writer
+        )
+
+    with open(os.path.join(out_root, f"kick_stats{suffix}.csv"), "w") as outfile:
+        outfile.write("Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n")
+        for kicked_taxa, kicked_counter in kick_stats.items():
+            most_frequently_kicked = (
+                kicked_counter.most_common(1)[0] if kicked_counter else ("", 0)
+            )
+            total = sum(kicked_counter.values())
+            outfile.write(
+                f"{kicked_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n"
+            )
+
+    with open(os.path.join(out_root, f"99perc_kicks{suffix}.txt"), "w") as outfile:
+        for taxa, count in taxa_kicks.most_common():
+            outfile.write(f"{taxa},{count}\n")
+
+
+def _write_names_template(names_file, all_tax_ids):
+    """Create the label template when --names points at a missing file."""
+    with open(names_file, "w") as nf:
+        nf.write("id,name,group,batch\n")
+        for tax_id in sorted(all_tax_ids):
+            nf.write(f"{tax_id},,,\n")
+
+
+def _cc_settings(args):
+    """Resolve the shared taxa lists, thresholds and policy from args."""
+    external = _load_whitelist(getattr(args, "whitelist", None))
+    return external
+
+
+def _summarise(pair_rows):
+    """Console summary: the run's own identity distribution, then the outliers."""
+    by_class = Counter(row["classification"] for row in pair_rows)
+    scored = sorted(
+        r["median_identity"] for r in pair_rows
+        if r["classification"] != CLASS_SPARSE
+    )
+    print(f"Taxon pairs compared: {len(pair_rows)}")
+    if scored:
+        print(
+            "Per-pair median identity across the run: "
+            f"median {statistics.median(scored):.2f}%, "
+            f"90th {scored[int(0.9 * (len(scored) - 1))]:.2f}%, "
+            f"99th {scored[int(0.99 * (len(scored) - 1))]:.2f}%"
+        )
+    for classification, count in by_class.most_common():
+        print(f"  {classification}: {count}")
+    flagged = [r for r in pair_rows if r["action"] == ACTION_INVESTIGATE]
+    if flagged:
+        print("\nOne sample under two names -- investigate:")
+        for r in flagged[:20]:
+            print(
+                f"  {r['median_identity']:7.2f}%  cov {r['coverage']:.2f}  "
+                f"{r['loci_shared']:4d} loci  "
+                f"{r['name_a'] or r['taxa_a']} ~ {r['name_b'] or r['taxa_b']}"
+            )
 
 
 def main(args):
@@ -433,17 +1139,19 @@ def main(args):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    whitelist = _load_whitelist(args.whitelist)
-    taxonomy_data, generate_names = _load_taxonomy(args.names)
+    external = _cc_settings(args)
+    taxonomy_data, group_data, batch_map, generate_names = _load_taxonomy(
+        args.names
+    )
     names_file = args.names
     similarity_log_format = getattr(args, "similarity_log_format", "txt")
+    overwrite = getattr(args, "overwrite", False)
+    initargs = (external,)
 
     # Define the input folder
     for input_folder in args.INPUT:
-        nt_raw_input = os.path.join(input_folder, "nt")
-        aa_input = os.path.join(input_folder, "aa")
         nt_input = os.path.join(input_folder, "nt")
-
+        aa_input = os.path.join(input_folder, "aa")
         aa_align_input = os.path.join(input_folder, "align", "aa")
         nt_align_input = os.path.join(input_folder, "align", "nt")
 
@@ -456,314 +1164,88 @@ def main(args):
         blast_db_path = os.path.join(input_folder, "blast_dbs")
         os.makedirs(blast_db_path, exist_ok=True)
 
-        _init_cc_worker(taxonomy_data, whitelist)
+        # Pass 1 -- gather evidence. No sequence is removed here, because the
+        # direction of a kick depends on totals that are only known once every
+        # gene has been scanned.
+        _init_cc_worker(*initargs)
+        scan_jobs = [(gene, blast_db_path, nt_input, overwrite) for gene in genes]
         if args.processes <= 1:
-            thread_results = [
-                filter_gene(
-                    gene,
-                    blast_db_path,
-                    nt_raw_input,
-                    nt_input,
-                    aa_input,
-                    aa_align_input,
-                    nt_align_input,
-                    nt_output,
-                    aa_output,
-                    args.compress,
-                )
-                for gene in genes
-            ]
+            gene_results = [scan_gene(*job) for job in scan_jobs]
         else:
             with Pool(
-                args.processes,
-                initializer=_init_cc_worker,
-                initargs=(taxonomy_data, whitelist),
+                args.processes, initializer=_init_cc_worker, initargs=initargs
             ) as pool:
-                thread_results = pool.starmap(
-                    filter_gene,
-                    [
-                        (
-                            gene,
-                            blast_db_path,
-                            nt_raw_input,
-                            nt_input,
-                            aa_input,
-                            aa_align_input,
-                            nt_align_input,
-                            nt_output,
-                            aa_output,
-                            args.compress,
-                        )
-                        for gene in genes
-                    ],
-                )
+                gene_results = pool.starmap(scan_gene, scan_jobs)
+        gene_results = [r for r in gene_results if r is not None]
 
-        all_taxa_kicks = Counter()
-        total_kick_stats = defaultdict(Counter)
-        all_tax_ids = set()
-        similarity_log_path = os.path.join(
-            input_folder, f"99perc_similarity.{similarity_log_format}"
+        pair_rows, all_tax_ids = _aggregate_pairs(
+            gene_results,
+            external,
+            batch_map,
+            taxonomy_data,
+            group_data,
         )
-        open_kwargs = {"newline": ""} if similarity_log_format == "csv" else {}
-        with open(similarity_log_path, "w", **open_kwargs) as outfile:
-            csv_writer = None
-            if similarity_log_format == "csv":
-                csv_writer = csv.DictWriter(outfile, fieldnames=SIMILARITY_LOG_FIELDS)
-                csv_writer.writeheader()
-            for filtered_results, kick_counts, kick_stats, tax_ids in thread_results:
-                for taxa, count in kick_counts.items():
-                    all_taxa_kicks[taxa] += count
 
-                all_tax_ids.update(tax_ids)
+        # Pass 2 -- what to remove. The pairwise pass only settled who is the
+        # same organism; a sequence is removed for looking like somebody else.
+        groups = _entity_groups(pair_rows, group_data, all_tax_ids)
+        depth_floor = _depth_floors(gene_results)
+        out_jobs = [(gene, [nt_input], blast_db_path, groups, depth_floor) for gene in genes]
+        if args.processes <= 1:
+            records = [r for job in out_jobs for r in outlier_gene(*job)]
+        else:
+            with Pool(
+                args.processes, initializer=_init_cc_worker, initargs=initargs
+            ) as pool:
+                records = [r for b in pool.starmap(outlier_gene, out_jobs) for r in b]
 
-                for kicked_taxa, kicked_counter in kick_stats.items():
-                    for kicking_taxa, count in kicked_counter.items():
-                        total_kick_stats[kicked_taxa][kicking_taxa] += count
+        total_by_taxa = Counter()
+        for _gene, _events, _bp, tax_ids, _d in gene_results:
+            for taxa in tax_ids:
+                total_by_taxa[taxa] += 1
+        kicks_by_gene, taxa_kicks, kick_stats, suspect = _judge_outliers(
+            records, total_by_taxa
+        )
+        filtered_results = _outlier_log(records, kicks_by_gene)
+        _summarise(pair_rows)
+        _summarise_outliers(records, kicks_by_gene, suspect)
 
-                _write_similarity_results(
-                    outfile,
-                    similarity_log_format,
-                    filtered_results,
-                    csv_writer=csv_writer,
-                )
+        # Pass 3 -- apply the decisions.
+        apply_jobs = [
+            (
+                gene,
+                kicks_by_gene.get(gene, frozenset()),
+                nt_input,
+                aa_input,
+                aa_align_input,
+                nt_align_input,
+                nt_output,
+                aa_output,
+                args.compress,
+            )
+            for gene in genes
+        ]
+        if args.processes <= 1:
+            for job in apply_jobs:
+                apply_gene(*job)
+        else:
+            with Pool(args.processes) as pool:
+                pool.starmap(apply_gene, apply_jobs)
 
         if generate_names and names_file is not None:
-            with open(names_file, "w") as nf:
-                nf.write("TaxID,SynName\n")
-                for tax_id in sorted(all_tax_ids):
-                    nf.write(f"{tax_id},\n")
+            _write_names_template(names_file, all_tax_ids)
 
-        with open(os.path.join(input_folder, "kick_stats.csv"), "w") as outfile2:
-            outfile2.write(
-                "Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n"
-            )
-            for kicking_taxa, kicked_counter in total_kick_stats.items():
-                most_frequently_kicked = (
-                    kicked_counter.most_common(1)[0] if kicked_counter else ("", 0)
-                )
-                total = sum(kicked_counter.values())
-                outfile2.write(
-                    f"{kicking_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n"
-                )
-
-        with open(os.path.join(input_folder, "99perc_kicks.txt"), "w") as outfile:
-            for taxa, count in all_taxa_kicks.most_common():
-                outfile.write(f"{taxa},{count}\n")
+        _write_reports(
+            input_folder,
+            "",
+            similarity_log_format,
+            pair_rows,
+            filtered_results,
+            taxa_kicks,
+            kick_stats,
+        )
 
     return True
-
-
-@log_worker_errors
-def filter_gene_global(
-    gene_file, input_folders, blast_db_path, compress
-):
-    """Global mode worker: run one BLAST for this gene across all folders.
-
-    Args:
-    ----
-        gene_file (Any): File path for gene.
-        input_folders (Any): Value for input folders.
-        blast_db_path (Any): Path to blast db.
-        compress (Any): Whether to gzip-compress output files.
-    Returns:
-    -------
-        Any: Tuple containing computed output values.
-    """
-    to_kick = set()
-    taxa_kicks = Counter()
-    filtered_results = []
-    kick_stats = defaultdict(Counter)
-    tax_ids = set()
-
-    sequences = {}
-    original_seq_names = {}
-    folders_with_gene = []
-
-    gid = 0
-    for folder in input_folders:
-        gene_path = os.path.join(folder, "nt", gene_file)
-        if not os.path.exists(gene_path):
-            continue
-        folders_with_gene.append(folder)
-
-        for header, seq in parse_fasta(gene_path):
-            third_pipe = header.split("|")[2]
-            tax_ids.add(third_pipe)
-            # Whitelisted taxa stay in the BLAST set (cache is whitelist-
-            # independent); their hits are skipped at parse time instead.
-            sequences[str(gid)] = seq
-            original_seq_names[str(gid)] = header
-            gid += 1
-
-    if len(sequences) < 2:
-        return filtered_results, taxa_kicks, kick_stats, tax_ids
-
-    gene_db_path = os.path.join(blast_db_path, gene_file)
-    os.makedirs(gene_db_path, exist_ok=True)
-
-    with NamedTemporaryFile() as tmp_seqs:
-        db_path = os.path.join(gene_db_path, "current_db")
-        blast_path = os.path.join(gene_db_path, f"{gene_file}_blast_results.txt")
-
-        if not os.path.exists(blast_path) or os.path.getsize(blast_path) == 0:
-            write_fasta(tmp_seqs.name, sequences.items())
-
-            makeblastdb_command = [
-                "makeblastdb",
-                "-in",
-                tmp_seqs.name,
-                "-dbtype",
-                "nucl",
-                "-out",
-                db_path,
-            ]
-            run_tool(makeblastdb_command, stdout=subprocess.DEVNULL)
-
-            blastp_command = [
-                "blastn",
-                "-query",
-                tmp_seqs.name,
-                "-db",
-                db_path,
-                "-out",
-                blast_path,
-                "-outfmt",
-                "6 qseqid sseqid pident qstart qend sstart send",
-                "-perc_identity",
-                "99",
-                "-num_threads",
-                "1",
-            ]
-            run_tool(blastp_command, stdout=subprocess.DEVNULL)
-
-        with open(blast_path, "r") as infile:
-            for line in infile:
-                cols = line.strip().split("\t")
-                id_a, id_b = cols[0], cols[1]
-                identity = float(cols[2])
-                start_a, end_a = int(cols[3]), int(cols[4])
-                start_b, end_b = int(cols[5]), int(cols[6])
-
-                if id_a == id_b:
-                    continue
-
-                header_a, header_b = original_seq_names[id_a], original_seq_names[id_b]
-                taxa_a, taxa_b = header_a.split("|")[2], header_b.split("|")[2]
-
-                # Whitelisted taxa are exempt: ignore any hit they're part of
-                # so they're never kicked and never kick another sequence.
-                if taxa_a in _CC_WHITELIST or taxa_b in _CC_WHITELIST:
-                    continue
-
-                if header_a in to_kick or header_b in to_kick:
-                    continue
-
-                highest_taxonomy_a = _CC_TAXONOMY.get(taxa_a, None)
-                highest_taxonomy_b = _CC_TAXONOMY.get(taxa_b, None)
-
-                if highest_taxonomy_a is not None and highest_taxonomy_b is not None:
-                    if highest_taxonomy_a == highest_taxonomy_b:
-                        continue
-
-                len_a = len(sequences[id_a])
-                len_b = len(sequences[id_b])
-
-                if len_a > len_b:
-                    kick_stats[taxa_b][taxa_a] = kick_stats[taxa_b].get(taxa_a, 0) + 1
-                    to_kick.add(header_b)
-                    taxa_kicks[taxa_b] += 1
-                    filtered_results.append(
-                        _build_filtered_result(
-                            gene_file,
-                            header_a,
-                            sequences[id_a],
-                            start_a,
-                            end_a,
-                            header_b,
-                            sequences[id_b],
-                            start_b,
-                            end_b,
-                            identity,
-                        )
-                    )
-                else:
-                    kick_stats[taxa_a][taxa_b] = kick_stats[taxa_a].get(taxa_b, 0) + 1
-                    to_kick.add(header_a)
-                    taxa_kicks[taxa_a] += 1
-                    filtered_results.append(
-                        _build_filtered_result(
-                            gene_file,
-                            header_b,
-                            sequences[id_b],
-                            start_b,
-                            end_b,
-                            header_a,
-                            sequences[id_a],
-                            start_a,
-                            end_a,
-                            identity,
-                        )
-                    )
-
-    # Write filtered outputs back into each folder
-    for folder in folders_with_gene:
-        nt_output = os.path.join(folder, "nt_blasted")
-        aa_output = os.path.join(folder, "aa_blasted")
-
-        nt_input = os.path.join(folder, "nt")
-        aa_input = os.path.join(folder, "aa")
-        aa_align_input = os.path.join(folder, "align", "aa")
-        nt_align_input = os.path.join(folder, "align", "nt")
-
-        nt_out_path = os.path.join(nt_output, gene_file)
-        nt_final_path = (
-            os.path.join(nt_align_input, gene_file)
-            if os.path.exists(os.path.join(nt_align_input, gene_file))
-            else os.path.join(nt_input, gene_file)
-        )
-
-        nt_records = [
-            (header, seq)
-            for header, seq in parse_fasta(nt_final_path)
-            if header not in to_kick
-        ]
-
-        aa_gene_file = gene_file.replace(".nt.", ".aa.")
-        aa_out_path = os.path.join(aa_output, aa_gene_file)
-        aa_in_path = (
-            os.path.join(aa_align_input, aa_gene_file)
-            if os.path.exists(os.path.join(aa_align_input, aa_gene_file))
-            else os.path.join(aa_input, aa_gene_file)
-        )
-
-        # If no NT survived for this folder+gene, remove BOTH outputs
-        if not nt_records:
-            if os.path.exists(nt_out_path):
-                os.remove(nt_out_path)
-            if os.path.exists(aa_out_path):
-                os.remove(aa_out_path)
-            continue
-
-        # Write NT
-        write_fasta(nt_out_path, nt_records, compress)
-
-        # Write AA only if present and non-empty after kicks
-        if os.path.exists(aa_in_path):
-            aa_records = [
-                (header, seq)
-                for header, seq in parse_fasta(aa_in_path)
-                if header not in to_kick
-            ]
-            if aa_records:
-                write_fasta(aa_out_path, aa_records, compress)
-            else:
-                if os.path.exists(aa_out_path):
-                    os.remove(aa_out_path)
-        else:
-            if os.path.exists(aa_out_path):
-                os.remove(aa_out_path)
-
-    return filtered_results, taxa_kicks, kick_stats, tax_ids
 
 
 def global_main(args):
@@ -776,10 +1258,14 @@ def global_main(args):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
-    whitelist = _load_whitelist(args.whitelist)
-    taxonomy_data, generate_names = _load_taxonomy(args.names)
+    external = _cc_settings(args)
+    taxonomy_data, group_data, batch_map, generate_names = _load_taxonomy(
+        args.names
+    )
     names_file = args.names
     similarity_log_format = getattr(args, "similarity_log_format", "txt")
+    overwrite = getattr(args, "overwrite", False)
+    initargs = (external,)
 
     # Prepare output dirs in all folders
     for folder in args.INPUT:
@@ -787,7 +1273,6 @@ def global_main(args):
 
     # Union of genes across folders
     all_genes = set()
-    all_tax_ids = set()
     for folder in args.INPUT:
         nt_dir = os.path.join(folder, "nt")
         if not os.path.isdir(nt_dir):
@@ -795,91 +1280,80 @@ def global_main(args):
         for gene_file in os.listdir(nt_dir):
             if gene_file.endswith(".fa") or gene_file.endswith(".fa.gz"):
                 all_genes.add(gene_file)
-                # collect tax ids for template creation
-                if generate_names:
-                    gene_path = os.path.join(nt_dir, gene_file)
-                    for header, _seq in parse_fasta(gene_path):
-                        try:
-                            all_tax_ids.add(header.split("|")[2])
-                        except (ValueError, IndexError):
-                            continue
+    genes = sorted(all_genes)
 
     # Global blast db cache (shared)
     blast_db_path = os.path.join(args.INPUT[0], "blast_dbs_global")
     os.makedirs(blast_db_path, exist_ok=True)
 
-    _init_cc_worker(taxonomy_data, whitelist)
+    _init_cc_worker(*initargs)
+    scan_jobs = [(gene, args.INPUT, blast_db_path, overwrite) for gene in genes]
     if args.processes <= 1:
-        thread_results = [
-            filter_gene_global(
-                gene,
-                args.INPUT,
-                blast_db_path,
-                args.compress,
-            )
-            for gene in sorted(all_genes)
-        ]
+        gene_results = [scan_gene_global(*job) for job in scan_jobs]
     else:
         with Pool(
-            args.processes,
-            initializer=_init_cc_worker,
-            initargs=(taxonomy_data, whitelist),
+            args.processes, initializer=_init_cc_worker, initargs=initargs
         ) as pool:
-            thread_results = pool.starmap(
-                filter_gene_global,
-                [
-                    (gene, args.INPUT, blast_db_path, args.compress)
-                    for gene in sorted(all_genes)
-                ],
-            )
+            gene_results = pool.starmap(scan_gene_global, scan_jobs)
+    gene_results = [r for r in gene_results if r is not None]
 
-    # Aggregate stats once globally and write to first folder
-    out_root = args.INPUT[0]
-    all_taxa_kicks = Counter()
-    total_kick_stats = defaultdict(Counter)
-    similarity_log_path = os.path.join(
-        out_root, f"99perc_similarity.global.{similarity_log_format}"
+    pair_rows, all_tax_ids = _aggregate_pairs(
+        gene_results,
+        external,
+        batch_map,
+        taxonomy_data,
+        group_data,
     )
-    open_kwargs = {"newline": ""} if similarity_log_format == "csv" else {}
-    with open(similarity_log_path, "w", **open_kwargs) as outfile:
-        csv_writer = None
-        if similarity_log_format == "csv":
-            csv_writer = csv.DictWriter(outfile, fieldnames=SIMILARITY_LOG_FIELDS)
-            csv_writer.writeheader()
-        for filtered_results, kick_counts, kick_stats, tax_ids in thread_results:
-            for taxa, count in kick_counts.items():
-                all_taxa_kicks[taxa] += count
 
-            for kicked_taxa, kicked_counter in kick_stats.items():
-                for kicking_taxa, count in kicked_counter.items():
-                    total_kick_stats[kicked_taxa][kicking_taxa] += count
+    # Pass 2 decides what to remove; the pairwise pass above only decided who
+    # is the same organism. Rereading the cached blast output is cheap next to
+    # producing it, and the groups it needs do not exist until pass 1 is done.
+    groups = _entity_groups(pair_rows, group_data, all_tax_ids)
+    sources = [os.path.join(folder, "nt") for folder in args.INPUT]
+    depth_floor = _depth_floors(gene_results)
+    out_jobs = [(gene, sources, blast_db_path, groups, depth_floor) for gene in genes]
+    if args.processes <= 1:
+        records = [r for job in out_jobs for r in outlier_gene(*job)]
+    else:
+        with Pool(
+            args.processes, initializer=_init_cc_worker, initargs=initargs
+        ) as pool:
+            records = [r for batch in pool.starmap(outlier_gene, out_jobs) for r in batch]
 
-            _write_similarity_results(
-                outfile,
-                similarity_log_format,
-                filtered_results,
-                csv_writer=csv_writer,
-            )
+    total_by_taxa = Counter()
+    for _gene, _events, _bp, tax_ids, _d in gene_results:
+        for taxa in tax_ids:
+            total_by_taxa[taxa] += 1
+    kicks_by_gene, taxa_kicks, kick_stats, suspect = _judge_outliers(
+        records, total_by_taxa
+    )
+    filtered_results = _outlier_log(records, kicks_by_gene)
+    _summarise(pair_rows)
+    _summarise_outliers(records, kicks_by_gene, suspect)
 
+    apply_jobs = [
+        (gene, args.INPUT, kicks_by_gene.get(gene, frozenset()), args.compress)
+        for gene in genes
+    ]
+    if args.processes <= 1:
+        for job in apply_jobs:
+            apply_gene_global(*job)
+    else:
+        with Pool(args.processes) as pool:
+            pool.starmap(apply_gene_global, apply_jobs)
+
+    out_root = args.INPUT[0]
     if generate_names and names_file is not None:
-        with open(names_file, "w") as nf:
-            nf.write("TaxID,SynName\n")
-            for tax_id in sorted(all_tax_ids):
-                nf.write(f"{tax_id},\n")
+        _write_names_template(names_file, all_tax_ids)
 
-    with open(os.path.join(out_root, "kick_stats.global.csv"), "w") as outfile2:
-        outfile2.write("Kicked Taxa,Most Kicked By,Kicked By Count,Total Kicks Count\n")
-        for kicking_taxa, kicked_counter in total_kick_stats.items():
-            most_frequently_kicked = (
-                kicked_counter.most_common(1)[0] if kicked_counter else ("", 0)
-            )
-            total = sum(kicked_counter.values())
-            outfile2.write(
-                f"{kicking_taxa},{most_frequently_kicked[0]},{most_frequently_kicked[1]},{total}\n"
-            )
-
-    with open(os.path.join(out_root, "99perc_kicks.global.txt"), "w") as outfile:
-        for taxa, count in all_taxa_kicks.most_common():
-            outfile.write(f"{taxa},{count}\n")
+    _write_reports(
+        out_root,
+        ".global",
+        similarity_log_format,
+        pair_rows,
+        filtered_results,
+        taxa_kicks,
+        kick_stats,
+    )
 
     return True

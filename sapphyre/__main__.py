@@ -526,7 +526,8 @@ def reporter_args(par):
         "--min-bp",
         type=int,
         default=30,
-        help="Amount of bp required after trim to retain sequence. {DEFAULT: 30}",
+        help="Minimum nucleotides required after trim to retain a sequence. "
+        "{DEFAULT: 30}",
     )
     par.add_argument(
         "-w",
@@ -835,10 +836,13 @@ def outlier_args(par):
     )
     blosum_args.add_argument(
         "-imp",
+        "--index-group-min-aa",
         "--index-group-min-bp",
+        dest="index_group_min_bp",
         type=int,
         default=10,
-        help="Min bp for index group after column cull. {DEFAULT: 10}",
+        help="Minimum non-gap amino acids for an index group after column "
+        "cull. {DEFAULT: 10}",
     )
     blosum_args.add_argument(
         "-rpc",
@@ -1433,10 +1437,13 @@ def flexcull_args(par):
     )
     par.add_argument(
         "-bp",
+        "--min-aa",
         "--base-pair",
+        dest="base_pair",
         type=int,
         default=15,
-        help="Minimum bp after cull to retain sequence. {DEFAULT: 15}",
+        help="Minimum non-gap amino acids after cull to retain a sequence. "
+        "{DEFAULT: 15}",
     )
     par.add_argument(
         "-kc",
@@ -1576,11 +1583,14 @@ def subcmd_finalize(subparsers):
         help="Maximum percentage of ambiguities allowed in a sequence. {DEFAULT: 0.5}",
     )
     par.add_argument(
+        "--min-aa",
         "-mb",
         "--min-bp",
+        dest="min_bp",
         type=int,
         default=30,
-        help="Min non-gap characters a sequence must retain to be kept. {DEFAULT: 30}",
+        help="Minimum non-gap amino acids a sequence must retain to be kept. "
+        "{DEFAULT: 30}",
     )
     par.add_argument(
         "-kr",
@@ -1642,9 +1652,8 @@ def subcmd_finalize(subparsers):
         "--append",
         action="store_true",
         help="Append every surviving sequence from every gene into a single "
-        "fasta per type, with gap characters stripped. The inverse of "
-        "--concat: concat lays genes side by side into one row per taxon, "
-        "append stacks every record vertically as its own entry.",
+        "fasta per type, with gap characters stripped, one record per "
+        "sequence.",
     )
     par.add_argument(
         "-cov",
@@ -1658,10 +1667,9 @@ def subcmd_finalize(subparsers):
         "--ref-coverage",
         type=int,
         default=0,
-        help="Minimum percent of the REFERENCE gene a cluster must recover, "
-        "taken from cluster_coverage in the combined cluster CSV. --coverage "
-        "measures against the surviving alignment columns; this measures "
-        "against the reference length. Needs the combined cluster CSV. {DEFAULT: 0 (off)}",
+        help="Minimum percent of the reference gene length a cluster must "
+        "recover, from cluster_coverage in the combined cluster CSV. "
+        "{DEFAULT: 0 (off)}",
     )
     par.add_argument(
         "-nec",
@@ -2299,7 +2307,9 @@ def subcmd_crosscontam(subparser):
         "-n",
         "--names",
         default=None,
-        help="Path to the Excel/CSV file containing the subfamily names. If file provided does not exist, a template will be created.",
+        help="Path to an Excel/CSV of id,name,group,batch. Libraries sharing a "
+        "group are never kicked against each other. A two-column file is read "
+        "as id,group; a template is written if the file does not exist.",
         type=str,
     )
     parser.add_argument(
@@ -2307,13 +2317,15 @@ def subcmd_crosscontam(subparser):
         "--whitelist",
         type=str,
         default=None,
-        help="Path to whitelist file. Every taxa ID in this file is excluded from kick logic and forced to pass.",
+        help="Path to a list of external/reference taxa IDs, one per line. "
+        "Left out of the check entirely: never removed, never the reason "
+        "another sequence is removed, and absent from the reports.",
     )
     parser.add_argument(
         "-ovw",
         "--overwrite",
         action="store_true",
-        help="Force-regenerate the per-gene BLAST databases/results instead of reusing the cached ones.",
+        help="Force-regenerate the per-gene BLAST databases and results instead of reusing the cached ones.",
     )
     parser.add_argument(
         "-smr", "--skip-merge-rerun", action="store_true", help="Skip rerunning merge"
