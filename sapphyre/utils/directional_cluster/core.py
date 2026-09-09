@@ -130,16 +130,44 @@ def node_to_ids(node):
     return [int(x.split("_")[0]) for x in node_to_components(node)]
 
 
+# Below this many pairs the sort costs more than the pairwise scan it saves.
+_MIN_DISTANCE_PAIR_CUTOFF = 64
+
+
 def get_min_distance(a, b) -> int:
     """Return the minimum absolute distance between any element of a and any element of b."""
+    if not a or not b:
+        return float("inf")
+    if len(a) * len(b) <= _MIN_DISTANCE_PAIR_CUTOFF:
+        min_distance = float("inf")
+        for a_obj in a:
+            for b_obj in b:
+                distance = abs(a_obj - b_obj)
+                if distance == 0:
+                    return 0
+                if distance < min_distance:
+                    min_distance = distance
+        return min_distance
+
+    # Sorted merge: the pairwise scan is quadratic, and a cluster carrying
+    # thousands of node ids meets a candidate for every host it is tested
+    # against.
+    xs = sorted(a)
+    ys = sorted(b)
+    i = j = 0
     min_distance = float("inf")
-    for a_obj in a:
-        for b_obj in b:
-            distance = abs(a_obj - b_obj)
-            if distance == 0:
-                return 0
+    while i < len(xs) and j < len(ys):
+        distance = xs[i] - ys[j]
+        if distance == 0:
+            return 0
+        if distance < 0:
+            if -distance < min_distance:
+                min_distance = -distance
+            i += 1
+        else:
             if distance < min_distance:
                 min_distance = distance
+            j += 1
     return min_distance
 
 

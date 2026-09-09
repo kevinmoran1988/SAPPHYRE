@@ -279,12 +279,49 @@ def _direction_ok(anchor_mems, cand_gpos, module_strand, c_anchored, di):
     return True
 
 
+def _id_distance(cand_lo, cand_hi, cand_ids, bounds, ids):
+    """Minimum node-ID distance, skipping the pairwise scan when the two id
+    ranges do not overlap -- then the gap between them is the answer. Most
+    hosts sit elsewhere in the assembly, so most comparisons are disjoint.
+    """
+    if bounds is None:
+        return float("inf")
+    lo, hi = bounds
+    if cand_hi < lo:
+        return lo - cand_hi
+    if hi < cand_lo:
+        return cand_lo - hi
+    return get_min_distance(cand_ids, ids)
+
+
+def _build_host_index(info, median_ref_length, large_thresh):
+    """Per-cluster sets derived from info, which is fixed for the gene.
+
+    The candidate loop rebuilt each of these on every call, so a gene with
+    tens of thousands of candidates paid for them that many times over.
+    """
+    return (
+        [({id(s) for s in ci.anchor_exons} if ci is not None else None)
+         for ci in info],
+        [({s.strand for s in ci.anchor_exons} if ci is not None else frozenset())
+         for ci in info],
+        [({m.parent for m in ci.members} if ci is not None else frozenset())
+         for ci in info],
+        [({m.strand for m in ci.members} if ci is not None else frozenset())
+         for ci in info],
+        [(_is_body_array(ci, median_ref_length, large_thresh)
+          if ci is not None else False) for ci in info],
+        [((min(ci.ids), max(ci.ids)) if ci is not None and ci.ids else None)
+         for ci in info],
+    )
+
+
 def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                      hosts, info, ref_coords, median_ref_length,
                      max_id_distance, cand_parents, wall_positions=None,
                      is_kicked=False, cand_cluster_idx=None,
                      cand_multiexon=False, apply_mono_gate=True,
-                     frontier=None):
+                     frontier=None, host_index=None):
     """Find the closest same-strand host for a candidate. is_kicked restricts to
     the nearest eligible host; cand_cluster_idx is excluded from the contiguity
     guard; cand_multiexon enables the C-terminal alternative path."""
@@ -300,24 +337,27 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
     cand_gpos = cand_rec.genomic_start
     # Body-size threshold for the contiguity guard (matches _pass2).
     large_thresh = median_ref_length * 0.40
-    # Contiguity-guard acceptor id-sets depend only on info (constant across
-    # the host loop), so build them once instead of per (host, cluster) pass.
-    acceptor_ids = [({id(s) for s in _ci.anchor_exons} if _ci is not None
-                     else None) for _ci in info]
+    # Built once per gene by the caller; only a direct call rebuilds them.
+    if host_index is None:
+        host_index = _build_host_index(info, median_ref_length, large_thresh)
+    (acceptor_ids, host_strands, host_parents,
+     _member_strands, body_arrays, host_bounds) = host_index
+    cand_lo_id = min(cand_ids) if cand_ids else 0
+    cand_hi_id = max(cand_ids) if cand_ids else 0
 
     for di in hosts:
         ci = info[di]
 
-        if not any(s.strand == module_strand for s in ci.anchor_exons):
+        if module_strand not in host_strands[di]:
             continue
 
-        dist = get_min_distance(cand_ids, ci.ids)
+        dist = _id_distance(cand_lo_id, cand_hi_id, cand_ids,
+                            host_bounds[di], ci.ids)
         if dist > max_id_distance:
             # Tandem-array tail: intervening siblings inflate the node-ID gap,
             # hiding a far member behind the cutoff. Only complete-gene module
             # hosts (not body arrays) qualify.
-            if not (ci.is_module and ci.anchor_exons and not _is_body_array(
-                    ci, median_ref_length, large_thresh)):
+            if not (ci.is_module and ci.anchor_exons and not body_arrays[di]):
                 continue
             # ...and only if the frontier (host core + modules folded in so far)
             # bridges the gap: candidates walk nearest-first, so a real array
@@ -331,7 +371,7 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                          di, dist, fdist, max_id_distance)
                     continue
 
-        if not (cand_parents & {m.parent for m in ci.members}):
+        if not (cand_parents & host_parents[di]):
             continue
 
         # MSA-overlap tested against the full span; N-anchoring (below) against
@@ -824,14 +864,24 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
     # a lone far fragment stays rejected.
     frontier = {}
 
+    # info is fixed for the gene, so every per-cluster set the candidate loop
+    # needs is built once here and shared by the sort key and _find_best_host.
+    host_index = _build_host_index(info, median_ref_length, large_thresh)
+    _host_parent_sets = host_index[2]
+    host_parents = [(di, _host_parent_sets[di]) for di in hosts]
+
+    host_bounds = host_index[5]
+
     def _nearest_host_dist(cand):
         parents = cand["parents"]
+        ids = cand["ids"]
+        lo = min(ids) if ids else 0
+        hi = max(ids) if ids else 0
         best = float("inf")
-        for di in hosts:
-            ci = info[di]
-            if not (parents & {m.parent for m in ci.members}):
+        for di, di_parents in host_parents:
+            if not (parents & di_parents):
                 continue
-            d = get_min_distance(cand["ids"], ci.ids)
+            d = _id_distance(lo, hi, ids, host_bounds[di], info[di].ids)
             if d < best:
                 best = d
         return best
@@ -860,6 +910,8 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
         # avoid sibling-lock with tandem modules.
         if cand.get("is_tiling"):
             cand_ids_set = cand["ids"]
+            cand_ids_lo = min(cand_ids_set) if cand_ids_set else 0
+            cand_ids_hi = max(cand_ids_set) if cand_ids_set else 0
             cand_strand = rec.strand
             cand_parents = cand["parents"]
             cand_idx_local = cand["cluster_idx"]
@@ -875,11 +927,12 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                     continue
                 if cluster_results[ci_other].coverage < 0.50:
                     continue
-                if not (cand_parents & {m.parent for m in c_other.members}):
+                if not (cand_parents & host_index[2][ci_other]):
                     continue
-                if not any(m.strand == cand_strand for m in c_other.members):
+                if cand_strand not in host_index[3][ci_other]:
                     continue
-                d = get_min_distance(cand_ids_set, c_other.ids)
+                d = _id_distance(cand_ids_lo, cand_ids_hi, cand_ids_set,
+                                 host_bounds[ci_other], c_other.ids)
                 if d < nearest_dist:
                     nearest_dist = d
                     nearest_ci = ci_other
@@ -904,6 +957,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 cand_cluster_idx=cand.get("cluster_idx"),
                 cand_multiexon=len(cand.get("original_nodes") or ()) >= 2,
                 frontier=frontier,
+                host_index=host_index,
             )
         )
 
@@ -920,6 +974,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 cand_multiexon=len(cand.get("original_nodes") or ()) >= 2,
                 apply_mono_gate=False,
                 frontier=frontier,
+                host_index=host_index,
             )[0]
             if nogate_host != best_host:
                 if best_host is None:
