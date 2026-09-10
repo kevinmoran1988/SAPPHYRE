@@ -55,12 +55,10 @@ def decode_bath_alignment(ali_from, ali_to, raw, chomp_len):
         if fwd_lo < 0 or fwd_hi > chomp_len or fwd_lo >= fwd_hi:
             return None
         sequence = bio_revcomp(raw[fwd_lo:fwd_hi])
-        # Reporter's reverse chomp math (chomp_len - q + offset) bakes in
-        # a shift that the OLD hmmsearch pipeline compensated for; without
-        # it, BATH GFFs land 4 nt low on both endpoints. Subtract 2 from
-        # the raw revcomp coords to push reporter's chomp_X up by 2 each.
-        qstart = chomp_len - ali_from - 2
-        qend = chomp_len - ali_to - 1
+        # assign_genomic_coords maps reverse q back as chomp_len - q, so these
+        # put the chomp span on exactly the bases the sequence came from.
+        qstart = chomp_len - ali_from - 1
+        qend = chomp_len - ali_to
     else:
         strand_sign = 1
         fwd_lo = ali_from - 1

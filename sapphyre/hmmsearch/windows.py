@@ -125,8 +125,8 @@ def add_new_result(
             # coords are rebased onto the window that owns the hit's start.
             if ali_from > ali_to:
                 strand_sign, fwd_lo, fwd_hi = -1, ali_to - 1, ali_from
-                qstart = chomp_len - ali_from - 2
-                qend = chomp_len - ali_to - 1
+                qstart = chomp_len - ali_from - 1
+                qend = chomp_len - ali_to
             else:
                 strand_sign, fwd_lo, fwd_hi = 1, ali_from - 1, ali_to
                 qstart = ali_from

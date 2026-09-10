@@ -2375,7 +2375,7 @@ def _hmm_overlap_frac(a: tuple, b: tuple):
     return ov / shorter if shorter > 0 else 1.0
 
 
-def _calibrate_offset(parent_seq: str, hit: Hit, strand: str, search: int = 3):
+def _calibrate_offset(parent_seq: str, hit: Hit, strand: str, search: int = 0):
     """Find the delta where the parent slice at hit coords reproduces hit.seq.
 
     Forward hits store their forward genomic substring; reverse hits store
@@ -2392,12 +2392,17 @@ def _calibrate_offset(parent_seq: str, hit: Hit, strand: str, search: int = 3):
     target = hit.seq if strand == "+" else bio_revcomp(hit.seq)
     if len(target) != ce - cs + 1:
         return None
+    # Slice once over every candidate shift and compare inside it: each
+    # parent_seq slice is a chunk walk plus a decode.
+    n = len(parent_seq)
+    win_lo = max(0, cs - 1 - search)
+    window = parent_seq[win_lo:min(n, ce + search)]
     for delta in range(-search, search + 1):
         lo = cs - 1 + delta
         hi = ce + delta
-        if lo < 0 or hi > len(parent_seq):
+        if lo < 0 or hi > n:
             continue
-        if parent_seq[lo:hi] == target:
+        if window[lo - win_lo:hi - win_lo] == target:
             return delta
     return None
 
