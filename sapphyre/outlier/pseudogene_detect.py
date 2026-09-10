@@ -12,6 +12,8 @@ Detection features:
      real intron) -- DISABLED (unreliable on its own; no longer scored)
   4. Truncation (contiguous run of ref columns the group's best copy has
      and a member lacks)
+  5. Dead-end C-terminal alternatives (exonfinder recovers a flank past the
+     base's end but not the alternative's) -- dropped, not tagged
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ import os
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 from ..utils.core import logv
+from .exonfinder.core import _is_recovered_token
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -179,6 +182,10 @@ def _clusters_from_rows(rows) -> Dict[str, ClusterInfo]:
             pass2_group=(row.get("pass2_group") or "").strip(),
         )
     return clusters
+
+
+def _row_cluster_id(row) -> str:
+    return f"{row['gene'].replace('.aa.fa', '')}_clus_{row['cluster_index']}"
 
 
 def parse_clusters(csv_path: str) -> Dict[str, ClusterInfo]:
@@ -438,6 +445,63 @@ def detect_truncated_copies(results: List[PseudoResult]) -> Set[str]:
     return truncated
 
 
+def _flank_past(seqs, node_names, col: int) -> bool:
+    """True when node_names holds a recovered flank starting past MSA column col."""
+    return any(
+        n.startswith("FLANK_") and n in seqs and seqs[n][1] and min(seqs[n][1]) > col
+        for n in node_names
+    )
+
+
+def detect_dead_end_c_terminal(
+    clusters: Dict[str, ClusterInfo],
+    node_seqs: Dict[str, Dict[str, Tuple[str, frozenset, str]]],
+) -> Set[str]:
+    """Return cluster_ids of C-terminal alternatives that exonfinder rules out.
+
+    The alternative swaps the base's last exon(s) for its own. When the base has
+    a recovered flank past the exons it gives up and the alternative has none
+    past its own, the base continues where the alternative stops, so the
+    alternative's exon is not a second end of this gene. IMX rows built on the
+    same exons go with it. N-terminal alternatives are exempt: an alternative
+    first-exon array looks the same.
+    """
+    groups: Dict[Tuple[str, str], List[Tuple[str, ClusterInfo]]] = {}
+    for cid, ci in clusters.items():
+        groups.setdefault((ci.family, ci.cluster_idx.split("_")[0]), []).append((cid, ci))
+
+    dropped: Set[str] = set()
+    for members in groups.values():
+        bases = [ci for _cid, ci in members if ci.isoform_type == "BASE"]
+        if len(bases) != 1:
+            continue
+        base = bases[0]
+        seqs = node_seqs.get(base.family, {})
+        for cid, ci in members:
+            if ci.isoform_type != "C-terminal" or ci.pass2_group != base.pass2_group:
+                continue
+            given_up = [n for n in base.node_names
+                        if n not in ci.node_names and not _is_recovered_token(n)]
+            swapped_in = [n for n in ci.node_names
+                          if n not in base.node_names and not _is_recovered_token(n)]
+            if not given_up or not swapped_in or not all(
+                n in seqs and seqs[n][1] for n in given_up + swapped_in
+            ):
+                continue
+            base_end = max(max(seqs[n][1]) for n in given_up)
+            alt_end = max(max(seqs[n][1]) for n in swapped_in)
+            if (not _flank_past(seqs, base.node_names, base_end)
+                    or _flank_past(seqs, ci.node_names, alt_end)):
+                continue
+            dropped.add(cid)
+            dropped.update(
+                ocid for ocid, oci in members
+                if oci.isoform_type == "IMX"
+                and all(n in oci.node_names for n in swapped_in)
+            )
+    return dropped
+
+
 def detect_contained_isoforms(results: List[PseudoResult]) -> Dict[str, str]:
     """Map cluster_id -> container cluster_idx for isoforms wholly contained
     in another isoform of the same base cluster.
@@ -503,7 +567,8 @@ def run(
 
     File mode (rows is None): reads and rewrites csv_path in place; returns True.
     In-memory mode (rows/fieldnames given): rebases cluster_index and sets the
-    pseudogenic tag on the row dicts, extends fieldnames, and returns
+    pseudogenic tag on the row dicts, removes dead-end C-terminal rows from the
+    list, extends fieldnames, and returns
     (rows, fieldnames) without touching csv_path -- lets consensus_merge annotate
     without an on-disk copy.
 
@@ -537,10 +602,16 @@ def run(
             all_node_seqs[family] = node_seqs
             all_ref_columns[family] = ref_cols
 
+    # Dead-end C-terminal alternatives are dropped outright, before truncation
+    # and containment can use one as a yardstick or container.
+    dead_end_cids = detect_dead_end_c_terminal(clusters, all_node_seqs)
+
     # Analyze each cluster.
     results: List[PseudoResult] = []
 
     for cid, cinfo in sorted(clusters.items()):
+        if cid in dead_end_cids:
+            continue
         family_node_seqs = all_node_seqs.get(cinfo.family, {})
         node_infos = []
 
@@ -599,9 +670,10 @@ def run(
         fieldnames.append("isoform_type")
     if "contained_in" not in fieldnames:
         fieldnames.append("contained_in")
+    # Sliced in place so an in-memory caller's list loses the rows too.
+    target_rows[:] = [r for r in target_rows if _row_cluster_id(r) not in dead_end_cids]
     for row in target_rows:
-        family = row["gene"].replace(".aa.fa", "")
-        cid = f"{family}_clus_{row['cluster_index']}"
+        cid = _row_cluster_id(row)
         row["contained_in"] = contained_map.get(cid, "")
         # Truncated supersedes the flag string. isoform_type is left alone so
         # the MXE/N-terminal call survives and re-runs agree.
@@ -619,6 +691,7 @@ def run(
             writer.writerows(target_rows)
 
     logv(f"Pseudogene detect: {len(results)} clusters analyzed, "
-        f"{tagged_count} tagged pseudogenic (truncated + premature-stop flags).")
+        f"{tagged_count} tagged pseudogenic (truncated + premature-stop flags), "
+        f"{len(dead_end_cids)} dead-end C-terminal isoforms dropped.")
 
     return (target_rows, fieldnames) if in_memory else True

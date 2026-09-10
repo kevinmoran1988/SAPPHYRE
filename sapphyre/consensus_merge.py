@@ -711,6 +711,7 @@ def do_folder(input_folder, args):
         # resolve columns by name, so the source may be exonfinder_clusters.csv or
         # the row-filtered cluster_clusters.csv. The mxm debug log lands in merge.
         from .outlier import mxm_label, pseudogene_detect
+        from .outlier.exonfinder.core import _is_recovered_token
         _exon_dir = path.join(orthoset_root, "outlier", "exonfinder")
         _exon_gff = path.join(_exon_dir, f"{args.orthoset}_exonfinder_coords.gff")
         _exon_aa = path.join(_exon_dir, "aa")
@@ -718,6 +719,7 @@ def do_folder(input_folder, args):
             _dr = DictReader(csv_fp)
             resolve_header = list(_dr.fieldnames)
             _rows = list(_dr)
+        _nodes_in = {n.strip() for row in _rows for n in row["nodes_in_cluster"].split("; ")}
         _rows, resolve_header = pseudogene_detect.run(
             gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
             verbose=getattr(args, "verbose", 1),
@@ -729,6 +731,18 @@ def do_folder(input_folder, args):
             verbose=getattr(args, "verbose", 1),
             rows=_rows, fieldnames=resolve_header,
         )
+        # pseudogene_detect drops dead-end isoforms outright. Recoveries only they
+        # used go with them, not left behind as exons and unclustered fragments.
+        _nodes_out = {n.strip() for row in _rows for n in row["nodes_in_cluster"].split("; ")}
+        _orphans = {n for n in _nodes_in - _nodes_out if _is_recovered_token(n)}
+        if _orphans:
+            for node in _orphans:
+                gff_data.pop(node, None)
+            for parent, lines in gff_result.items():
+                gff_result[parent] = [
+                    (start, line) for start, line in lines
+                    if line.split("Name=")[1].split(";")[0] not in _orphans
+                ]
         for row in _rows:
             node_set = [n.strip() for n in row["nodes_in_cluster"].split("; ") if n.strip()]
             pseudo_tag = row["pseudogenic"].strip()
