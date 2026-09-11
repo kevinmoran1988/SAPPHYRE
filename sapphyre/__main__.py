@@ -1829,18 +1829,14 @@ def subcmd_makeref(sp):
         help="Skip checking for duplicate headers and appending _# to them.",
     )
     par.add_argument(
-        "-nh",
-        "--no-halves",
-        default=False,
-        action="store_true",
-        help="Skip distance checks on the first half and last half of each sequence.",
-    )
-    par.add_argument(
         "-sf",
         "--skip-deviation-filter",
         default=False,
         action="store_true",
-        help="Skip reference deviation filter. (Also skips half checks).",
+        help="Skip the reference distance filter (the local check). The local check flags sequences "
+        "with a stretch that matches their closest relatives from other species much worse than those "
+        "relatives match each other, e.g. a wrong exon, start or end. Low-complexity residues (SEG) "
+        "are not scored.",
     )
     par.add_argument(
         "-sv",
@@ -1848,6 +1844,22 @@ def subcmd_makeref(sp):
         default=False,
         action="store_true",
         help="Skip reference violation filter.",
+    )
+    par.add_argument(
+        "-lcd",
+        "--local-check-drop",
+        type=float,
+        default=0.4,
+        help="Local check: flag a 30-residue stretch whose BLOSUM62 similarity to its relatives falls "
+        "this far below their agreement with each other, beyond the sequence's usual shortfall. {DEFAULT: 0.4}",
+    )
+    par.add_argument(
+        "-lcw",
+        "--local-check-whole-gap",
+        type=float,
+        default=0.5,
+        help="Local check: flag a whole sequence whose usual shortfall against its relatives' agreement "
+        "is at least this. {DEFAULT: 0.5}",
     )
     par.add_argument(
         "-nt",
@@ -1871,13 +1883,6 @@ def subcmd_makeref(sp):
         default=False,
     )
     par.add_argument(
-        "-kg",
-        "--kick-genes",
-        help="Percentage of taxa required after outlier. {DEFAULT: 0.5}",
-        type=float,
-        default=0.5,
-    )
-    par.add_argument(
         "-cp",
         "--cull-percent",
         help="Percentage of non-gap characters required for edge trim (percent of non gap characters >= this arg). {DEFAULT: 0}",
@@ -1887,7 +1892,8 @@ def subcmd_makeref(sp):
     par.add_argument(
         "-ci",
         "--cull-internal",
-        help="Max percentage of gap characters allowed internally (pass if percent of gap characters <= this arg). {DEFAULT: 100}",
+        help="Max percentage of gap characters allowed internally (pass if percent of gap characters <= this arg). "
+        "Applied to cleaned output after the violation filter and local check, so gaps are counted over the kept sequences. {DEFAULT: 100}",
         type=float,
         default=100,
     )

@@ -25,9 +25,8 @@ import xxhash
 from Bio import SeqIO
 from isal import igzip as isal_gzip
 from msgspec import DecodeError, json
-from numpy import arange, array, flatnonzero, frombuffer, uint8
+from numpy import frombuffer, uint8
 from sapphyre_tools import (
-    blosum62_distance,
     constrained_distance,
     find_index_pair,
     get_overlap,
@@ -35,6 +34,7 @@ from sapphyre_tools import (
 
 from .utils.core import get_temp_dir, log_step, logv
 from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, famsa_align, log_worker_errors, run_tool
+from .utils.local_check import local_check
 from .utils.parsers import parse_fasta, write_fasta
 
 # ---------------------------------------------------------------------------
@@ -42,15 +42,6 @@ from .utils.parsers import parse_fasta, write_fasta
 # ---------------------------------------------------------------------------
 
 VALID_CHARACTERS = set("STJGNWMERFVPYBKIQCZLOD.HXA*")
-
-# Deviation filter defaults
-FULLSEQ_IQR_COEFFICIENT = 2.0
-FULLSEQ_CUTOFF_FLOOR = 0.03
-FULLSEQ_REPEATS = 2
-HALFSEQ_IQR_COEFFICIENT = 2.0
-HALFSEQ_CUTOFF_FLOOR = 0.05
-HALFSEQ_REPEATS = 1
-MIN_AA = 15
 
 # Splice defaults
 DEFAULT_ALLOWED_ADJACENCY = 3
@@ -78,20 +69,18 @@ AlnArgs = namedtuple(
         "cleaned_nt_path",
         "align_method",
         "align_threads",
-        "overwrite",
-        "verbosity",
         "do_cull",
         "do_internal",
         "cull_percent",
         "cull_internal",
         "has_nt",
-        "no_halves",
         "skip_deviation_filter",
         "skip_violation_filter",
         "realign",
-        "debug_halves",
         "skip_splice",
         "compress",
+        "local_check_drop",
+        "local_check_whole_gap",
     ],
 )
 
@@ -109,15 +98,9 @@ class AlignedRecord:
         "seq",
         "start",
         "end",
-        "distances",
         "mean",
         "all_mean",
-        "half",
         "gene",
-        "first_start",
-        "first_end",
-        "second_start",
-        "second_end",
         "fail",
     )
 
@@ -126,25 +109,14 @@ class AlignedRecord:
         self.raw_header = header
         self.seq = seq
         self.gene = gene
-        self.distances: list = []
         self.mean = None
         self.all_mean = None
         self.fail = None
-        self._compute_indices()
-
-    def _compute_indices(self):
-        """(Re)compute alignment boundary indices from current seq."""
-        self.start, self.end = find_index_pair(self.seq, "-")
-        self.half = len(self.seq) // 2
-        self.first_start, self.first_end = find_index_pair(
-            self.seq[: self.half], "-"
-        )
-        s_start, s_end = find_index_pair(self.seq[self.half : self.end], "-")
-        self.second_start = s_start + self.half
-        self.second_end = s_end + self.half
+        self.remake_indices()
 
     def remake_indices(self):
-        self._compute_indices()
+        """(Re)compute alignment boundary indices from current seq."""
+        self.start, self.end = find_index_pair(self.seq, "-")
 
 
 class Sequence:
@@ -173,11 +145,6 @@ class Sequence:
         self.taxon = taxon
         self.gene = gene
 
-    def raw_seq(self) -> str:
-        """Return the unaligned AA sequence (gaps already removed at init)."""
-        return self.aa_sequence
-
-
     def seq_with_regen_data(self, nt: bool = False) -> tuple[str, str]:
         """Return (header_with_metadata, sequence) for raw file output."""
         sequence = self.nt_sequence if nt else self.aa_sequence
@@ -188,9 +155,6 @@ class Sequence:
             f'"pub_og_id": "{self.gene}"}}'
         )
         return meta_header, sequence
-
-    def __str__(self) -> str:
-        return f">{self.header}\n{self.aa_sequence}\n"
 
 
 class SequenceSet:
@@ -208,28 +172,19 @@ class SequenceSet:
             self.has_nt = True
         self.sequences.append(seq)
 
-    def get_taxon_present(self) -> set[str]:
-        return {s.taxon for s in self.sequences}
-
     def get_gene_taxon_count(self) -> Counter:
         data: dict[str, set] = defaultdict(set)
         for seq in self.sequences:
             data[seq.taxon].add(seq.gene)
         return Counter({taxon: len(genes) for taxon, genes in data.items()})
 
-    def kick_dupes(self, headers: set[str]):
-        self.sequences = [s for s in self.sequences if s.header not in headers]
-
     def get_taxon_in_set(self) -> list[str]:
         return list({s.taxon for s in self.sequences})
 
-    def get_genes(self) -> list[str]:
-        return list({s.gene for s in self.sequences})
-
-    def get_gene_dict(self, raw: bool = False) -> dict[str, list]:
-        data: dict[str, list] = {}
+    def get_gene_dict(self) -> dict[str, list[Sequence]]:
+        data: dict[str, list[Sequence]] = {}
         for seq in self.sequences:
-            data.setdefault(seq.gene, []).append(seq if raw else str(seq))
+            data.setdefault(seq.gene, []).append(seq)
         return data
 
     def _flat_sequences(self) -> list[Sequence]:
@@ -241,9 +196,8 @@ class SequenceSet:
     def get_core_sequences(self) -> dict:
         core: dict = {}
         for seq in self._flat_sequences():
-            aa = seq.raw_seq() if self.has_aligned else seq.aa_sequence
             entry = core.setdefault(seq.gene, {"aa": [], "nt": []})
-            entry["aa"].append((seq.taxon, seq.header, aa))
+            entry["aa"].append((seq.taxon, seq.header, seq.aa_sequence))
             if seq.nt_sequence:
                 entry["nt"].append((seq.taxon, seq.header, seq.nt_sequence))
         return core
@@ -252,7 +206,7 @@ class SequenceSet:
         parts = []
         target_to_taxon = {}
         for seq in self._flat_sequences():
-            aa = seq.raw_seq() if self.has_aligned else seq.aa_sequence
+            aa = seq.aa_sequence
             key = f"{seq.gene}|{seq.header}"
             parts.append(f">{key}\n{aa}\n")
             target_to_taxon[key] = (seq.gene, seq.taxon, len(aa))
@@ -266,24 +220,6 @@ class SequenceSet:
             self.has_nt = True
         self.sequences.extend(other.sequences)
         self.aligned_sequences.update(other.aligned_sequences)
-
-    def separate(self, n_subsets: int) -> list[tuple[SequenceSet, list[str]]]:
-        """Split into *n_subsets* by gene."""
-        genes = self.get_genes()
-        per = ceil(len(genes) / n_subsets)
-        by_gene = self.get_gene_dict(raw=True)
-        subsets = []
-        for i in range(n_subsets):
-            chunk = genes[per * i : per * (i + 1)]
-            sub = SequenceSet(f"{self.name}_{i}")
-            sub.sequences = [s for g in chunk for s in by_gene.get(g, [])]
-            sub.has_nt = self.has_nt
-            sub.has_aligned = self.has_aligned
-            subsets.append((sub, chunk))
-        return subsets
-
-    def __str__(self) -> str:
-        return "".join(map(str, self.sequences))
 
 
 # ---------------------------------------------------------------------------
@@ -318,39 +254,35 @@ def _run_aligner(method: str, input_path, output_path, threads: int = 1):
 # ---------------------------------------------------------------------------
 
 
+DASH_ORD = ord("-")
+
+
+def _alignment_matrix(records: list[AlignedRecord]) -> np.ndarray:
+    """The records' aligned sequences as an (n, columns) uint8 array."""
+    return frombuffer("".join(r.seq for r in records).encode(), dtype=uint8).reshape(len(records), -1)
+
+
 def internal_cull(
     records: list[AlignedRecord], cull_internal: float, has_nt: bool
 ) -> tuple[dict, list[AlignedRecord]]:
     """Remove highly-gapped internal columns (gap fraction > cull_internal)."""
-    msa_length = len(records[0].seq)
-    n = len(records)
-
-    # Positions to KEEP: those where gap fraction does NOT exceed the threshold
-    keep_positions = {
-        i
-        for i in range(msa_length)
-        if sum(r.seq[i] == "-" for r in records) / n <= cull_internal
-    }
+    block = _alignment_matrix(records)
+    keep = (block == DASH_ORD).sum(0) / len(records) <= cull_internal
+    if keep.all():
+        return ({rec.header: set() for rec in records} if has_nt else {}), records
 
     cull_result: dict = {}
-    out = []
-    for rec in records:
-        if has_nt:
-            actual_i = 0
-            nt_culls: set[int] = set()
-            for i, let in enumerate(rec.seq[rec.start : rec.end], rec.start):
-                if let == "-":
-                    continue
-                if i not in keep_positions:
-                    nt_culls.add(actual_i * 3)
-                actual_i += 1
-            cull_result[rec.header] = nt_culls
+    if has_nt:
+        # NT culls are codon offsets of the dropped residues in each ungapped sequence.
+        residue = block != DASH_ORD
+        residue_index = np.cumsum(residue, 1) - 1
+        for rec, index_row, dropped_row in zip(records, residue_index, residue & ~keep):
+            cull_result[rec.header] = set((index_row[dropped_row] * 3).tolist())
 
-        rec.seq = "".join(rec.seq[i] for i in range(msa_length) if i in keep_positions)
+    for rec, row in zip(records, block[:, keep]):
+        rec.seq = row.tobytes().decode()
         rec.remake_indices()
-        out.append(rec)
-
-    return cull_result, out
+    return cull_result, records
 
 
 def cull(
@@ -360,30 +292,20 @@ def cull(
     if not records:
         return {}, []
 
-    msa_length = len(records[0].seq)
-    n = len(records)
-
-    cull_start = 0
-    for i in range(msa_length):
-        if sum(r.seq[i] != "-" for r in records) / n >= percent:
-            cull_start = i
-            break
-    else:
+    block = _alignment_matrix(records)
+    passing = np.flatnonzero((block != DASH_ORD).sum(0) / len(records) >= percent)
+    if len(passing) == 0:
         # No column meets the threshold
         return {}, []
-
-    cull_end = msa_length
-    for i in range(msa_length - 1, cull_start - 1, -1):
-        if sum(r.seq[i] != "-" for r in records) / n >= percent:
-            cull_end = i + 1
-            break
+    cull_start, cull_end = int(passing[0]), int(passing[-1]) + 1
+    has_residues = (block[:, cull_start:cull_end] != DASH_ORD).any(1)
 
     cull_result: dict = {}
     out = []
-    for rec in records:
-        trimmed = rec.seq[cull_start:cull_end]
-        if cull_start >= cull_end or not any(c != "-" for c in trimmed):
+    for rec, keep in zip(records, has_residues):
+        if not keep:
             continue
+        trimmed = rec.seq[cull_start:cull_end]
         new_rec = AlignedRecord(rec.header, trimmed, rec.gene)
         if has_nt:
             left_flank = rec.seq[:cull_start]
@@ -397,34 +319,26 @@ def cull(
     return cull_result, out
 
 
-DASH_ORD = ord("-")
-
-
-def delete_empty_columns(
-    references: list[AlignedRecord], verbose: bool = False, gene_file: str = ""
-) -> list[int]:
-    """Remove all-gap columns from alignment, return kept positions.
+def delete_empty_columns(references: list[AlignedRecord]) -> None:
+    """Remove all-gap columns from alignment.
 
     WARNING: mutates records in place. Records with mismatched length are
     removed from the list to avoid downstream corruption.
     """
     if not references:
-        return []
+        return
     seq_len = len(references[0].seq)
 
     # Rectangular alignments transpose into uint8; occupancy and the rebuild
     # become column operations. No record can raise IndexError in that case,
     # so nothing is dropped. Ragged input keeps the original path.
     if len({len(r.seq) for r in references}) == 1:
-        block = frombuffer(
-            "".join(r.seq for r in references).encode(), dtype=uint8,
-        ).reshape(len(references), seq_len)
+        block = _alignment_matrix(references)
         occupied = (block != DASH_ORD).any(axis=0)
-        to_keep = flatnonzero(occupied).tolist()
         for ref, row in zip(references, block[:, occupied]):
             ref.seq = row.tobytes().decode()
             ref.remake_indices()
-        return to_keep
+        return
 
     to_keep = [i for i in range(seq_len) if any(r.seq[i] != "-" for r in references)]
 
@@ -434,173 +348,15 @@ def delete_empty_columns(
             ref.seq = "".join(ref.seq[x] for x in to_keep)
             ref.remake_indices()
         except IndexError:
-            if verbose:
-                loc = f" in {gene_file}" if gene_file else ""
-                print(f"WARNING: Length mismatch{loc} for {ref.header}, dropping from alignment")
             bad_indices.add(idx)
 
-    if bad_indices:
-        for idx in sorted(bad_indices, reverse=True):
-            references.pop(idx)
-
-    return to_keep
-
-
-def delete_nt_columns(
-    references: list[tuple[str, str]], to_keep: list[int]
-) -> list[tuple[str, str]]:
-    """Keep only NT codons at positions in *to_keep*."""
-    if not references or not to_keep:
-        return [(header, "") for header, _ in references]
-
-    nt_len = len(references[0][1])
-    if len({len(seq) for _h, seq in references}) == 1 and to_keep[-1] * 3 + 3 <= nt_len:
-        block = frombuffer(
-            "".join(seq for _h, seq in references).encode(), dtype=uint8,
-        ).reshape(len(references), nt_len)
-        codon_index = (array(to_keep)[:, None] * 3 + arange(3)).ravel()
-        return [
-            (header, row.tobytes().decode())
-            for (header, _), row in zip(references, block[:, codon_index])
-        ]
-
-    return [
-        (header, "".join(seq[x * 3 : x * 3 + 3] for x in to_keep))
-        for header, seq in references
-    ]
-
-
-def del_cols(sequence: str, columns: set[int], nt: bool = False) -> str:
-    """Mask selected columns with gap characters."""
-    if nt:
-        codons = [sequence[i : i + 3] for i in range(0, len(sequence), 3)]
-        for i in columns:
-            codons[i] = "---"
-        return "".join(codons)
-    chars = list(sequence)
-    for i in columns:
-        chars[i] = "-"
-    return "".join(chars)
+    for idx in sorted(bad_indices, reverse=True):
+        references.pop(idx)
 
 
 # ---------------------------------------------------------------------------
-# Deviation / violation filtering
+# Violation filtering
 # ---------------------------------------------------------------------------
-
-
-def short_seq_check(
-    records: list[AlignedRecord], min_aa: int
-) -> tuple[list[AlignedRecord], list[AlignedRecord]]:
-    """Partition records into those meeting *min_aa* and those below it."""
-    regular, too_short = [], []
-    for rec in records:
-        span = rec.seq[rec.start : rec.end]
-        if len(span) - span.count("-") >= min_aa:
-            regular.append(rec)
-        else:
-            too_short.append(rec)
-    return regular, too_short
-
-
-def filter_deviation(
-    records: list[AlignedRecord],
-    repeats: int,
-    iqr_coefficient: float = 1.0,
-    cutoff_floor: float = 0.03,
-    min_aa: int = 0,
-) -> tuple[list[AlignedRecord], list[AlignedRecord]]:
-    """Iteratively remove outlier sequences by BLOSUM62 distance from median.
-
-    Pairwise distances are computed once and cached.  When a record is
-    removed, its entries are purged from the cache and per-record medians
-    are recomputed from the surviving pairs -- no new distance calls.
-    """
-    failed: list[AlignedRecord] = []
-    too_short: list[AlignedRecord] = []
-
-    if min_aa:
-        records, too_short = short_seq_check(records, min_aa)
-        if not records:
-            return too_short, failed
-
-    # --- Build pairwise distance cache (one-time O(n^2) pass) ---
-    # dist_cache[(ha, hb)] = distance  (symmetric: store both directions)
-    # per_record[ha] = [list of distances to all overlapping partners]
-    dist_cache: dict[tuple[str, str], float] = {}
-    per_record: dict[str, list[float]] = defaultdict(list)
-
-    for i, rec1 in enumerate(records):
-        for j in range(i + 1, len(records)):
-            rec2 = records[j]
-            # Overlap check
-            ov_start = max(rec1.start, rec2.start)
-            ov_end = min(rec1.end, rec2.end)
-            if ov_end <= ov_start:
-                continue
-            dist = blosum62_distance(
-                rec1.seq[ov_start:ov_end],
-                rec2.seq[ov_start:ov_end],
-            )
-            ha, hb = rec1.header, rec2.header
-            dist_cache[(ha, hb)] = dist
-            dist_cache[(hb, ha)] = dist
-            per_record[ha].append(dist)
-            per_record[hb].append(dist)
-
-    # --- Iterative outlier removal using cached distances ---
-    alive = {r.header for r in records}
-    record_map = {r.header: r for r in records}
-
-    has_changed = True
-    while has_changed and repeats > 0:
-        repeats -= 1
-        has_changed = False
-
-        all_medians = [
-            median(per_record[h]) for h in alive if per_record[h]
-        ]
-        if not all_medians:
-            break
-
-        q3, med, q1 = np.percentile(all_medians, [75, 50, 25])
-        cutoff = max(med + iqr_coefficient * (q3 - q1), cutoff_floor)
-
-        to_remove: list[str] = []
-        for h in list(alive):
-            record = record_map[h]
-            dists = per_record[h]
-            if not dists:
-                too_short.append(record)
-                to_remove.append(h)
-                continue
-            avg = np.median(dists)
-            record.mean = avg
-            record.all_mean = cutoff
-            record.distances = []
-            if avg > cutoff:
-                failed.append(record)
-                to_remove.append(h)
-                has_changed = True
-
-        # Purge removed records from cache and per-record lists
-        if to_remove:
-            removed_set = set(to_remove)
-            alive -= removed_set
-
-            # Rebuild per_record for surviving records by removing
-            # distances that involved any kicked record
-            for h in alive:
-                per_record[h] = [
-                    dist_cache[(h, partner)]
-                    for partner in alive
-                    if partner != h and (h, partner) in dist_cache
-                ]
-
-    records = [record_map[h] for h in alive]
-
-    if min_aa:
-        records.extend(too_short)
-    return records, failed
 
 
 def severe_violation(
@@ -610,20 +366,28 @@ def severe_violation(
 ) -> tuple[list[AlignedRecord], list[str]]:
     """Drop records whose consensus distance exceeds an IQR-based bound."""
     violations: list[str] = []
+    if not aligned_result:
+        return [], violations
 
-    node_matrix: dict[int, list[str]] = defaultdict(list)
-    for node in aligned_result:
-        for i, let in enumerate(node.seq):
-            node_matrix[i].append(let if node.start <= i < node.end else "?")
-
-    consensus = "".join(
-        Counter(node_matrix[i]).most_common(1)[0][0] for i in range(len(node_matrix))
-    )
+    # Per-column consensus over residues and gaps, with "?" outside a record's span.
+    block = _alignment_matrix(aligned_result)
+    columns = np.arange(block.shape[1])
+    starts = np.array([node.start for node in aligned_result])
+    ends = np.array([node.end for node in aligned_result])
+    in_span = (columns >= starts[:, None]) & (columns < ends[:, None])
+    chars = np.where(in_span, block, ord("?"))
+    counts = np.bincount(
+        (chars.astype(np.int64) + columns * 256).ravel(), minlength=256 * block.shape[1]
+    ).reshape(block.shape[1], 256)
+    # Of equally common characters, keep the one held by the first record, as
+    # Counter.most_common(1) did.
+    is_top = counts[columns, chars] == counts.max(1)
+    consensus = chars[is_top.argmax(0), columns].tobytes().decode()
 
     differences = []
     for i, node in enumerate(aligned_result):
         kmer = node.seq[node.start : node.end]
-        dist = constrained_distance(kmer, consensus[node.start : node.end])
+        dist = constrained_distance(consensus[node.start : node.end], kmer)
         if dist > 0:
             differences.append((i, dist / len(kmer)))
 
@@ -708,7 +472,7 @@ def splice_overlap(
     for rec in records:
         component_dict[rec.header.split(":")[0]].append(rec)
 
-    for component, comp_records in component_dict.items():
+    for comp_records in component_dict.values():
         if len(comp_records) < 2:
             continue
 
@@ -865,66 +629,42 @@ def splice_overlap(
 
 
 # ---------------------------------------------------------------------------
-# Half-sequence checking
+# Local check (distance filter)
 # ---------------------------------------------------------------------------
 
 
-def check_halves(
-    references: list[AlignedRecord],
-    repeats: int,
-    iqr_coefficient: float,
-    cutoff_floor: float,
-    min_aa: int,
-    out_dir,
-    fasta_name: str,
-    debug_halves: bool,
-) -> tuple[list[AlignedRecord], list[AlignedRecord], list[AlignedRecord]]:
-    """Run deviation filtering on each half of the alignment independently."""
-    # -- First half --
-    for ref in references:
-        ref.start, ref.end = ref.first_start, ref.first_end
+def _species_key(taxon: str) -> str:
+    """OrthoDB taxa are ``<taxid>_<assembly>``; assemblies of one species share the taxid."""
+    taxid, _, assembly = taxon.partition("_")
+    return taxid if taxid.isdigit() and assembly.isdigit() else taxon
 
-    if debug_halves:
-        first_dir = Path(out_dir, "first")
-        first_dir.mkdir(exist_ok=True)
-        with open(first_dir / fasta_name, "w") as f:
-            for rec in references:
-                f.write(f">{rec.header}\n{rec.seq[:rec.half]}\n")
 
-    references, first_failing = filter_deviation(
-        references, repeats, iqr_coefficient, cutoff_floor, min_aa
+def run_local_check(
+    records: list[AlignedRecord],
+    sequences: list[Sequence],
+    drop: float,
+    whole_gap: float,
+) -> tuple[list[AlignedRecord], list[AlignedRecord]]:
+    """Split *records* into (passed, failed) with the local reference check."""
+    taxon = {seq.header: seq.taxon for seq in sequences}
+    failures = local_check(
+        [r.header for r in records],
+        [r.seq for r in records],
+        [_species_key(taxon.get(r.header, r.header)) for r in records],
+        drop,
+        whole_gap,
     )
-    for ref in references:
-        ref.start, ref.end = ref.first_start, ref.first_end
-    for fail in first_failing:
-        fail.fail = "first half"
-
-    # -- Second half --
-    for ref in references:
-        ref.start, ref.end, ref.second_start, ref.second_end = (
-            ref.second_start, ref.second_end, ref.start, ref.end,
-        )
-
-    if debug_halves:
-        second_dir = Path(out_dir, "second")
-        second_dir.mkdir(exist_ok=True)
-        with open(second_dir / fasta_name, "w") as f:
-            for rec in references:
-                f.write(f">{rec.header}\n{rec.seq[rec.half:]}\n")
-
-    references, second_failing = filter_deviation(
-        references, repeats, iqr_coefficient, cutoff_floor, min_aa
-    )
-    for fail in second_failing:
-        fail.fail = "second half"
-
-    # Restore original start/end
-    for ref in references:
-        ref.start, ref.end, ref.second_start, ref.second_end = (
-            ref.second_start, ref.second_end, ref.start, ref.end,
-        )
-
-    return references, first_failing, second_failing
+    passed, failed = [], []
+    for rec in records:
+        result = failures.get(rec.header)
+        if result is None:
+            passed.append(rec)
+            continue
+        rec.fail = f"{result.kind}:{result.res_from}-{result.res_to}"
+        rec.mean = result.value
+        rec.all_mean = drop if result.kind == "local" else whole_gap
+        failed.append(rec)
+    return passed, failed
 
 
 # ---------------------------------------------------------------------------
@@ -933,7 +673,7 @@ def check_halves(
 
 
 @log_worker_errors
-def _write_raw_gene(gene, sequences, raw_path, raw_nt_path, verbosity, compress):
+def _write_raw_gene(gene, sequences, raw_path, raw_nt_path, compress):
     """Write raw AA (and optionally NT) FASTA for a single gene."""
     aa_file = raw_path / f"{gene}.fa"
     if not aa_file.exists():
@@ -951,13 +691,12 @@ def generate_raw(
     seq_set: SequenceSet,
     overwrite: bool,
     processes: int,
-    verbosity: int,
     raw_path: Path,
     raw_nt_path: Path | None,
     compress: bool,
 ):
     """Write raw FASTA files for every gene in the set."""
-    sequences = seq_set.get_gene_dict(raw=True)
+    sequences = seq_set.get_gene_dict()
 
     if overwrite:
         rmtree(raw_path, ignore_errors=True)
@@ -969,7 +708,7 @@ def generate_raw(
         raw_nt_path.mkdir(exist_ok=True)
 
     args_list = [
-        (gene, fasta, raw_path, raw_nt_path, verbosity, compress)
+        (gene, fasta, raw_path, raw_nt_path, compress)
         for gene, fasta in sequences.items()
     ]
 
@@ -1108,13 +847,6 @@ def aln_function(
     if not args.skip_violation_filter:
         aligned_result, violation_log = severe_violation(aligned_result)
 
-    # Internal culling
-    internal_result: dict = {}
-    if args.do_internal:
-        internal_result, aligned_result = internal_cull(
-            aligned_result, args.cull_internal, args.has_nt
-        )
-
     # Drop extremely short (<10 non-gap AA)
     aligned_result = [
         r for r in aligned_result
@@ -1122,35 +854,31 @@ def aln_function(
     ]
 
     # Build first trimmed output
-    aligned_dict = {r.header: r.seq for r in aligned_result}
     nt_result = []
-    for seq in sequences:
-        if seq.header in aligned_dict:
-            seq.aa_sequence = aligned_dict[seq.header]
-            if args.has_nt:
-                _apply_nt_culling(seq, cull_result, internal_result)
+    if args.has_nt:
+        trimmed_headers = {r.header for r in aligned_result}
+        for seq in sequences:
+            if seq.header in trimmed_headers:
+                _apply_nt_culling(seq, cull_result, {})
                 nt_result.append((seq.header, seq.nt_sequence))
 
     write_fasta(trimmed_path, [(r.header, r.seq) for r in aligned_result], args.compress)
     if nt_result:
         write_fasta(nt_trimmed_path, nt_result, args.compress)
 
-    # Deviation filter (full sequence)
+    # Distance filter (local check)
     passed = aligned_result
     failed: list[AlignedRecord] = []
-    to_keep = None
-    to_keep2 = None
 
     if not args.skip_deviation_filter:
-        passed, failed = filter_deviation(
-            aligned_result, FULLSEQ_REPEATS,
-            FULLSEQ_IQR_COEFFICIENT, FULLSEQ_CUTOFF_FLOOR, MIN_AA,
+        passed, failed = run_local_check(
+            aligned_result, sequences, args.local_check_drop, args.local_check_whole_gap,
         )
-        for f in failed:
-            f.fail = "full"
-        to_keep = delete_empty_columns(passed)
+        # NT is stored ungapped and an all-gap column holds no residues, so NT needs no matching change.
+        delete_empty_columns(passed)
 
     # Optional realignment of passing sequences
+    realign_cull: dict = {}
     if args.realign:
         if len(passed) == 1:
             realigned = {r.header: r.seq for r in passed}
@@ -1169,25 +897,21 @@ def aln_function(
                 _run_aligner(args.align_method, tmp_in.name, tmp_out.name, threads=1)
                 realigned = dict(parse_fasta(tmp_out.name, True))
 
-        cull_result = {}
-        if args.do_cull:
-            cull_result, passed = cull(passed, args.cull_percent, args.has_nt)
         for rec in passed:
             rec.seq = realigned[rec.header]
             rec.remake_indices()
+        # Realignment makes new columns, so edge-cull the new alignment.
+        if args.do_cull:
+            realign_cull, passed = cull(passed, args.cull_percent, args.has_nt)
 
-    # Half-sequence deviation filter
-    if not args.skip_deviation_filter and not args.no_halves:
-        passed, former, latter = check_halves(
-            passed, HALFSEQ_REPEATS,
-            HALFSEQ_IQR_COEFFICIENT, HALFSEQ_CUTOFF_FLOOR, MIN_AA,
-            args.cleaned_path, f"{args.gene}.fa", args.debug_halves,
-        )
-        failed.extend(former)
-        failed.extend(latter)
-        to_keep2 = delete_empty_columns(passed)
+    # Internal culling runs after the kicks and any realignment, so each column's
+    # gap fraction is judged on the sequences that are kept.
+    internal_result: dict = {}
+    if args.do_internal and passed:
+        internal_result, passed = internal_cull(passed, args.cull_internal, args.has_nt)
+    passed = [r for r in passed if len(r.seq) - r.seq.count("-") >= 10]
 
-    # Final cleaned output
+    # Final cleaned output: sequences in input order, carrying their cleaned alignment
     clean_dict = {r.header: r.seq for r in passed}
     output: list[Sequence] = []
     nt_result = []
@@ -1195,14 +919,9 @@ def aln_function(
         if seq.header in clean_dict:
             seq.aa_sequence = clean_dict[seq.header]
             if args.has_nt:
+                _apply_nt_culling(seq, realign_cull, internal_result)
                 nt_result.append((seq.header, seq.nt_sequence))
             output.append(seq)
-
-    if nt_result:
-        if to_keep is not None:
-            nt_result = delete_nt_columns(nt_result, to_keep)
-        if not args.no_halves and to_keep2 is not None:
-            nt_result = delete_nt_columns(nt_result, to_keep2)
 
     clean_file = args.cleaned_path / f"{args.gene}.aln.fa"
     clean_nt_file = args.cleaned_nt_path / f"{args.gene}.nt.aln.fa"
@@ -1216,24 +935,7 @@ def aln_function(
         for r in failed
     ]
 
-    # Final pass: map cleaned sequences back
-    final_dict = {r.header: r.seq for r in passed}
-    final_output = [s for s in sequences if s.header in final_dict]
-    for s in final_output:
-        s.aa_sequence = final_dict[s.header]
-
-    return args.gene, final_output, duped_headers, log, violation_log, splice_log
-
-
-@log_worker_errors
-def _mine_aln(subset, genes, aligned_sequence_dict, dupes_in_genes):
-    """Assign aligned sequences to a subset, kicking duplicates."""
-    for gene in genes:
-        dupe_headers = dupes_in_genes.get(gene)
-        if dupe_headers:
-            subset.kick_dupes(dupe_headers)
-        subset.aligned_sequences[gene] = aligned_sequence_dict.get(gene)
-    return subset, []
+    return args.gene, output, duped_headers, log, violation_log, splice_log
 
 
 def generate_aln(
@@ -1242,7 +944,6 @@ def generate_aln(
     align_threads: int,
     overwrite: bool,
     processes: int,
-    verbosity: int,
     set_path: Path,
     raw_path: Path,
     do_cull: bool,
@@ -1250,18 +951,16 @@ def generate_aln(
     cull_internal: float,
     cull_percent: float,
     has_nt: bool,
-    no_halves: bool,
     skip_deviation_filter: bool,
     skip_violation_filter: bool,
     realign: bool,
-    taxon_set: set,
-    kick_genes_percent: float,
-    debug_halves: bool,
     skip_splice: bool,
     compress: bool,
+    local_check_drop: float,
+    local_check_whole_gap: float,
 ) -> SequenceSet:
     """Align, filter, and clean all genes. Returns updated SequenceSet."""
-    sequences = seq_set.get_gene_dict(raw=True)
+    sequences = seq_set.get_gene_dict()
 
     aln_path = set_path / "aln"
     if overwrite:
@@ -1279,8 +978,6 @@ def generate_aln(
             rmtree(p)
     trimmed_path.mkdir(exist_ok=True)
     cleaned_path.mkdir(exist_ok=True)
-    Path(cleaned_path, "first").mkdir(exist_ok=True)
-    Path(cleaned_path, "second").mkdir(exist_ok=True)
 
     if has_nt:
         cleaned_nt_path.mkdir(exist_ok=True)
@@ -1294,10 +991,10 @@ def generate_aln(
             AlnArgs(
                 gene, raw_path, aln_path, trimmed_path, nt_trimmed_path,
                 cleaned_path, cleaned_nt_path, align_method, align_threads,
-                overwrite, verbosity, do_cull, do_internal, cull_percent,
-                cull_internal, has_nt, no_halves, skip_deviation_filter,
-                skip_violation_filter, realign, debug_halves, skip_splice,
-                compress,
+                do_cull, do_internal, cull_percent,
+                cull_internal, has_nt, skip_deviation_filter,
+                skip_violation_filter, realign, skip_splice,
+                compress, local_check_drop, local_check_whole_gap,
             ),
             fasta,
         ))
@@ -1308,8 +1005,6 @@ def generate_aln(
     else:
         components = [aln_function(*a) for a in aln_args_list]
 
-    seq_set.has_aligned = True
-
     clean_log_out, splice_log_out, violation_log_out = [], [], []
     aligned_genes, dupes_in_genes = {}, {}
     for gene, aligned_seqs, dupe_headers, dist_log, viol_log, spl_log in components:
@@ -1319,32 +1014,15 @@ def generate_aln(
         splice_log_out.extend(spl_log)
         violation_log_out.extend(viol_log)
 
-    # Distribute aligned data back to subsets
-    subsets = seq_set.separate(processes)
-    mine_args = [
-        (sub, genes, {g: aligned_genes[g] for g in genes}, {g: dupes_in_genes[g] for g in genes})
-        for sub, genes in subsets
-    ]
-
-    if processes > 1:
-        with Pool(processes) as pool:
-            results = pool.starmap(_mine_aln, mine_args)
-    else:
-        results = [_mine_aln(*a) for a in mine_args]
-
+    # Attach the aligned sequences and drop each gene's duplicate records. This is
+    # bookkeeping only, so it runs here rather than round-tripping through a pool.
     merged = SequenceSet(seq_set.name)
-    for subset, genes_to_kick in results:
-        merged.absorb(subset)
-        for gene in genes_to_kick:
-            print(f"Kicking {gene}")
-            for d in [aln_path, trimmed_path, cleaned_path]:
-                f = d / f"{gene}.aln.fa"
-                if f.exists():
-                    f.unlink()
-            for d in [nt_trimmed_path, cleaned_nt_path]:
-                f = d / f"{gene}.nt.aln.fa"
-                if f.exists():
-                    f.unlink()
+    merged.has_nt = seq_set.has_nt
+    merged.has_aligned = True
+    for gene, gene_sequences in sequences.items():
+        dupes = dupes_in_genes[gene]
+        merged.sequences.extend(s for s in gene_sequences if s.header not in dupes)
+        merged.aligned_sequences[gene] = aligned_genes[gene]
 
     logv("Writing Aln to RocksDB")
 
@@ -1352,7 +1030,7 @@ def generate_aln(
         (set_path / "cleaned.log").write_text("".join(clean_log_out))
     (set_path / "splice.log").write_text("".join(splice_log_out))
     (set_path / "violations.log").write_text(
-        "Gene,Header,Upper Bound,Difference\n" + "\n".join(violation_log_out)
+        "Gene,Upper Bound,Header,Difference\n" + "\n".join(violation_log_out)
     )
 
     return merged
@@ -1605,8 +1283,6 @@ def main(args) -> bool:
     global SETS_DIR
     SETS_DIR = Path(args.orthoset_dir)
 
-    verbosity = args.verbose
-
     set_name = args.set
     if not set_name:
         logv("Fatal: Missing set name (-s)", level=0)
@@ -1652,7 +1328,6 @@ def main(args) -> bool:
     do_align = args.align or args.all
     do_count = args.count or args.all
     do_diamond = args.diamond or args.all
-    no_halves = args.no_halves
     skip_deviation_filter = args.skip_deviation_filter
     skip_violation_filter = args.skip_violation_filter
     realign = args.realign
@@ -1750,21 +1425,20 @@ def main(args) -> bool:
 
     logv("Got input!")
 
-    taxon_set = this_set.get_taxon_present()
     raw_path = set_path / "raw"
     raw_nt_path = (set_path / "raw_nt") if this_set.has_nt else None
 
     logv("Generating raw")
-    generate_raw(this_set, overwrite, processes, verbosity, raw_path, raw_nt_path, args.compress)
+    generate_raw(this_set, overwrite, processes, raw_path, raw_nt_path, args.compress)
 
     if do_align or do_cull:
         logv("Generating aln")
         this_set = generate_aln(
             this_set, align_method, align_threads, overwrite, processes,
-            verbosity, set_path, raw_path, do_cull, do_internal, cull_internal,
-            cull_percent, this_set.has_nt, no_halves, skip_deviation_filter,
-            skip_violation_filter, realign, taxon_set, args.kick_genes,
-            args.debug, args.skip_splice, args.compress,
+            set_path, raw_path, do_cull, do_internal, cull_internal,
+            cull_percent, this_set.has_nt, skip_deviation_filter,
+            skip_violation_filter, realign, args.skip_splice, args.compress,
+            args.local_check_drop, args.local_check_whole_gap,
         )
 
     target_to_taxon = None
