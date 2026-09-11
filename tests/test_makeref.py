@@ -8,27 +8,18 @@ from collections import Counter, defaultdict, OrderedDict
 import math
 
 from sapphyre.makeref import _is_fasta_file
-from sapphyre.makeref import del_cols
-from sapphyre.makeref import delete_nt_columns
 from sapphyre.makeref import calculate_splice
 from sapphyre.makeref import cull, AlignedRecord
 from sapphyre.makeref import internal_cull, AlignedRecord
 from sapphyre.makeref import delete_empty_columns, AlignedRecord
-from sapphyre.makeref import short_seq_check, AlignedRecord
+from sapphyre.makeref import severe_violation, AlignedRecord
+from sapphyre.makeref import _species_key
+from sapphyre.makeref import run_local_check, Sequence
 
 
 def test__is_fasta_file():
     assert (_is_fasta_file('x.fa.gz')) == (True)
     assert (_is_fasta_file('x.txt')) == (False)
-
-
-def test_del_cols():
-    assert (del_cols('ABCDE', {1,3})) == ('A-C-E')
-    assert (del_cols('AAATTTCCC', {1}, True)) == ('AAA---CCC')
-
-
-def test_delete_nt_columns():
-    assert (delete_nt_columns([('h','AAATTTCCC')], [0,2])) == ([('h', 'AAACCC')])
 
 
 def test_calculate_splice():
@@ -39,13 +30,86 @@ def test_cull():
     assert ([(r.header, r.seq) for r in cull([AlignedRecord('a','--ABC--','g'), AlignedRecord('b','--ABD--','g')], 0.5, False)[1]]) == ([('a', 'ABC'), ('b', 'ABD')])
 
 
+def test_cull_reports_nt_flanks():
+    nt_flanks, kept = cull([AlignedRecord('a', '-AB-C-', 'g'), AlignedRecord('b', 'XAB-CY', 'g')], 0.6, True)
+    assert nt_flanks == {'a': (0, 0), 'b': (1, 1)}
+    assert [(r.header, r.seq) for r in kept] == [('a', 'AB-C'), ('b', 'AB-C')]
+
+
+def test_cull_no_column_meets_threshold():
+    assert cull([AlignedRecord('a', 'A--', 'g'), AlignedRecord('b', '--C', 'g')], 0.9, False) == ({}, [])
+
+
 def test_internal_cull():
     assert ([(r.header, r.seq) for r in internal_cull([AlignedRecord('a','A-C','g'), AlignedRecord('b','A-C','g')], 0.4, False)[1]]) == ([('a', 'AC'), ('b', 'AC')])
 
 
+def test_internal_cull_reports_nt_codon_offsets():
+    nt_culls, kept = internal_cull(
+        [AlignedRecord('a', 'AB-CD', 'g'), AlignedRecord('b', 'A--CD', 'g'), AlignedRecord('c', 'ABX-D', 'g')],
+        0.4, True,
+    )
+    # Column 2 is two-thirds gaps; only 'c' has a residue there, its third (codon offset 6).
+    assert nt_culls == {'a': set(), 'b': set(), 'c': {6}}
+    assert [(r.header, r.seq, r.start, r.end) for r in kept] == [('a', 'ABCD', 0, 4), ('b', 'A-CD', 0, 4), ('c', 'AB-D', 0, 4)]
+
+
+def test_internal_cull_at_full_threshold_keeps_everything():
+    records = [AlignedRecord('a', 'A-C', 'g'), AlignedRecord('b', 'A-T', 'g')]
+    nt_culls, kept = internal_cull(records, 1.0, True)
+    assert nt_culls == {'a': set(), 'b': set()}
+    assert kept is records
+    assert [(r.header, r.seq) for r in kept] == [('a', 'A-C'), ('b', 'A-T')]
+
+
 def test_delete_empty_columns():
-    assert (delete_empty_columns([AlignedRecord('a','A-C','g'), AlignedRecord('b','A-T','g')])) == ([0, 2])
+    records = [AlignedRecord('a','A-C','g'), AlignedRecord('b','A-T','g')]
+    assert (delete_empty_columns(records)) == (None)
+    assert ([(r.header, r.seq, r.start, r.end) for r in records]) == ([('a', 'AC', 0, 2), ('b', 'AT', 0, 2)])
 
 
-def test_short_seq_check():
-    assert (([r.header for r in short_seq_check([AlignedRecord('a','AAAAA','g'), AlignedRecord('b','A','g')], 3)[0]], [r.header for r in short_seq_check([AlignedRecord('a','AAAAA','g'), AlignedRecord('b','A','g')], 3)[1]])) == ((['a'], ['b']))
+def test_severe_violation_drops_outlier():
+    base = 'ACDEFGHIKLMNPQRSTVWY'
+    records = [AlignedRecord(f't{k}_0:00000{k}', base[:k] + ('A' if base[k] != 'A' else 'C') + base[k + 1:], 'g1') for k in range(5)]
+    records.append(AlignedRecord('t9_0:000009', 'WWPPWWPPWWPPWWPPWWPP', 'g1'))
+    kept, violations = severe_violation(records)
+    assert [r.header for r in kept] == ['t0_0:000000', 't1_0:000001', 't2_0:000002', 't3_0:000003', 't4_0:000004']
+    # Rows are gene, upper bound, header, difference (the violations.log header order).
+    assert violations == ['g1,0.2,t9_0:000009,1.0']
+
+
+def test_severe_violation_empty():
+    assert severe_violation([]) == ([], [])
+
+
+def test__species_key():
+    assert _species_key('7539_0') == '7539'
+    assert _species_key('7539_12') == '7539'
+    assert _species_key('Drosophila_melanogaster') == 'Drosophila_melanogaster'
+    assert _species_key('10090') == '10090'
+    assert _species_key('abc_1') == 'abc_1'
+
+
+_UBIQUITIN = 'MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG'
+_GFP = 'MSKGEELFTGVVPILVELDGDVNGHKFSVSGEGEGDATYGKLTLKFICTTGKLPVPWPTLVTTFSYGVQCFSRYPDHMKQHD'
+_AA = 'ARNDCQEGHILKMFPSTWYV'
+
+
+def _variant(k):
+    seq = list(_UBIQUITIN)
+    for pos in (5 + 9 * k, 40 + 7 * k):
+        pos %= len(seq)
+        seq[pos] = _AA[(_AA.index(seq[pos]) + 7) % 20]
+    return ''.join(seq)
+
+
+def test_run_local_check_marks_failed_records():
+    seqs = [_variant(k) for k in range(7)] + [_GFP[:30] + _variant(7)[30:]]
+    taxa = [f'{1001 + k}_0' for k in range(8)]
+    headers = [f'{taxon}:{k:06d}' for k, taxon in enumerate(taxa)]
+    records = [AlignedRecord(h, s, 'g') for h, s in zip(headers, seqs)]
+    sequences = [Sequence(h, h, s, None, taxon, 'g') for h, s, taxon in zip(headers, seqs, taxa)]
+    passed, failed = run_local_check(records, sequences, 0.4, 0.5)
+    assert [r.header for r in passed] == headers[:7]
+    assert [(r.header, r.fail, r.all_mean) for r in failed] == [('1008_0:000007', 'local:1-30', 0.4)]
+    assert math.isclose(failed[0].mean, 0.8461392847333482, abs_tol=1e-9)
