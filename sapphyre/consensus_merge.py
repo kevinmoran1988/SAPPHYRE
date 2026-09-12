@@ -340,7 +340,7 @@ class ConsensusMerge:
                     aa_candidates.append(
                         Node(header, fields[3], seq, count, *find_index_pair(seq, "-"))
                     )
-        except (ValueError, OSError) as e:
+        except (ValueError, OSError):
             logerr(f"Error parsing AA FASTA for {raw_gene} ({aa_gene_path})")
             return raw_gene, [], [], [], set(), []
 
@@ -367,7 +367,7 @@ class ConsensusMerge:
                     candidates.append(
                         Node(header, fields[3], seq, count, *find_index_pair(seq, "-"))
                     )
-        except (ValueError, OSError) as e:
+        except (ValueError, OSError):
             logerr(f"Error parsing NT FASTA for {raw_gene} ({nt_gene_path})")
             return raw_gene, [], [], [], set(), []
 

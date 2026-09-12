@@ -81,26 +81,18 @@ def parse_fasta(
                 yield header, "".join(sequence_lines)
 
 
-def parse_fasta_headers(path: str, has_interleave=False) -> Generator[str, None, None]:
+def parse_fasta_headers(path: str) -> Generator[str, None, None]:
     """Iterate over a Fasta file returning only headers.
 
     Args:
     ----
         path (str): Filesystem path.
-        has_interleave (Any): Boolean flag controlling whether to interleave.
     Returns:
     -------
         Generator[str, None, None]: Generator yielding processed items.
     """
-    if has_interleave or str(path).rsplit(".", maxsplit=1)[-1] in {"fastq", "fq", "gz"}:
-        fa = parse_fastx_file(str(path))
-        for entry in fa:
-            yield entry.id
-    else:
-        with open(path) as fp:
-            for line in fp:
-                if line.startswith(">"):
-                    yield line.lstrip(">").strip()
+    for entry in parse_fastx_file(str(path)):
+        yield entry.id
 
 
 

@@ -230,7 +230,6 @@ def propagate_iso_gaps(
                     gap_rec.iso_applies.append(IsoApply(
                         iso_key=c_key_csv,
                         anchor_node=anchor,
-                        slot_kind=SlotKind.EMPTY,
                     ))
 
     return iso_gap_log
@@ -995,7 +994,6 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     gene_to_gap: Dict[str, List[Recovery]] = defaultdict(list)
     gap_total_hits = 0
     total_gaps = 0
-    total_hits = 0
     _debug_level = args.debug
     # Per-window rows; consumed at end to build exonfinder_search.csv.
     search_window_rows: List[Dict[str, Any]] = []
@@ -1004,10 +1002,8 @@ def do_folder(folder: str, args, sub_dir: str) -> bool:
     for gi, result in enumerate(rust_output["results"]):
         gene_name = genes[gi] if gi < len(genes) else "?"
         gaps = result["gaps"]
-        hits = result["hits"]
         all_log.extend(result["log"])
         total_gaps += gaps
-        total_hits += hits
 
         # Process gap candidates from this gene's result
         gap_cands = result.get("gap_candidates", [])

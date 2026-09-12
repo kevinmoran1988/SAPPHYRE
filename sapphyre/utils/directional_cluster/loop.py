@@ -173,7 +173,7 @@ def cluster_ids(
             nonlocal cluster_index, held_stray
             released = []
             cluster_index = finalize_cluster(
-                cluster_index, members_meta, current_indices, ref_coords,
+                cluster_index, members_meta, ref_coords,
                 cluster_results, kicks, req_seq_coverage,
                 median_ref_length, gene, released_out=released,
             )
@@ -1048,7 +1048,7 @@ def cluster_ids(
         if members_meta is not None:
             released = []
             cluster_index = finalize_cluster(
-                cluster_index, members_meta, current_indices, ref_coords,
+                cluster_index, members_meta, ref_coords,
                 cluster_results, kicks, req_seq_coverage,
                 median_ref_length, gene, released_out=released,
             )
@@ -1067,7 +1067,7 @@ def cluster_ids(
         for spike in held_seeds:
             start(spike)
             cluster_index = finalize_cluster(
-                cluster_index, members_meta, current_indices, ref_coords,
+                cluster_index, members_meta, ref_coords,
                 cluster_results, kicks, req_seq_coverage,
                 median_ref_length, gene,
             )

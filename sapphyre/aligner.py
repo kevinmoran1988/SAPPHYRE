@@ -235,7 +235,7 @@ def _init_pool_worker(aligner_instance):
 def _pool_align_gene(gene):
     try:
         return _pool_aligner.align(gene)
-    except Exception as e:
+    except Exception:
         logerr(f"Error aligning {gene}")
         return False
 

@@ -304,7 +304,7 @@ def log_resolved_consensus(
     consensus_seq = ""
     _t_resolve_start = time.perf_counter()
 
-    for cluster_i, cluster_set in enumerate(cluster_sets):
+    for cluster_set in cluster_sets:
         # Exclude non-representative module members; only the
         # rep participates in resolve pairwise comparisons.
         # Sort cluster_set before iteration: it's a Python set, whose

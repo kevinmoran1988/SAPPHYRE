@@ -641,7 +641,7 @@ def _compute_ambiguity(members_meta, cluster_data_cols):
 
 
 def finalize_cluster(
-    cluster_index, members_meta, current_indices, ref_coords,
+    cluster_index, members_meta, ref_coords,
     cluster_results, kicks, req_seq_coverage, median_ref_length, gene,
     released_out=None,
 ):
@@ -680,7 +680,6 @@ def finalize_cluster(
                 return cluster_index
             return finalize_cluster(
                 cluster_index, members_meta,
-                {i for m in members_meta for i in m.rec.ids},
                 ref_coords, cluster_results, kicks, req_seq_coverage,
                 median_ref_length, gene, released_out=released_out,
             )
@@ -699,8 +698,6 @@ def finalize_cluster(
         cluster_coverage = (
             len(cluster_data_cols.intersection(ref_coords)) / median_ref_length
         )
-        id_min = min(current_indices)
-        id_max = max(current_indices)
 
         module_slots = _build_module_slots(members_meta)
 
@@ -736,7 +733,6 @@ def finalize_cluster(
 
         cluster_results.append(ClusterResult(
             members=members_meta,
-            id_range=(id_min, id_max),
             coverage=cluster_coverage,
             module_slots=module_slot_names,
             isoform_rows=isoform_rows,
@@ -753,8 +749,6 @@ def finalize_cluster(
     if cluster_coverage > req_seq_coverage:
         _dbg("  singleton %s: coverage=%.4f > %.2f -> KEEP",
              only_name, cluster_coverage, req_seq_coverage)
-        id_min = min(current_indices)
-        id_max = max(current_indices)
         isoform_rows = [IsoformRow(
             gene=gene,
             cluster_index=cluster_index,
@@ -767,7 +761,6 @@ def finalize_cluster(
         )]
         cluster_results.append(ClusterResult(
             members=members_meta,
-            id_range=(id_min, id_max),
             coverage=cluster_coverage,
             module_slots=[],
             isoform_rows=isoform_rows,

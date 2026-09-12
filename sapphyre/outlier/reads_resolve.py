@@ -1271,23 +1271,17 @@ def do_gene(
                         )
                     continue
 
-                # Kick only if not protected
-                if read.header in protected_headers:
-                    if debug:
-                        log_output.append(
-                            f"Skipped kick of >{read.header} (protected; would have kicked on distance)"
-                        )
-                else:
-                    changes_made = True
-                    kicked_nodes.add(read.header)
-                    kick_reasons["too far from the winning contig"] += 1
-                    if debug:
-                        log_output.append(
-                            f"Kicked >{read.header} due to distance from best contig "
-                            f"({distance} mismatches > {allowed} over {overlap_amount} overlap)\n"
-                        )
-                    if debug > 1:
-                        log_output.append(f"{read.nt_sequence}\n")
+                # Protected reads already skipped at the top of the loop.
+                changes_made = True
+                kicked_nodes.add(read.header)
+                kick_reasons["too far from the winning contig"] += 1
+                if debug:
+                    log_output.append(
+                        f"Kicked >{read.header} due to distance from best contig "
+                        f"({distance} mismatches > {allowed} over {overlap_amount} overlap)\n"
+                    )
+                if debug > 1:
+                    log_output.append(f"{read.nt_sequence}\n")
 
             # Refresh nodes/regions for next recursion pass
         nodes = [node for node in nodes if node.header not in kicked_nodes]

@@ -669,7 +669,6 @@ def log_count_change(
     stage: str,
     before: int,
     after: int,
-    extra: str | None = None,
 ) -> None:
     """Append a count-change entry to the log.
 
@@ -680,16 +679,14 @@ def log_count_change(
         stage (str): Stage label.
         before (int): Count before change.
         after (int): Count after change.
-        extra (str | None): Optional trailing info.
     Returns:
         None
     """
-    if before == after and not extra:
+    if before == after:
         return
     removed = before - after
     note = f" ({removed} removed)" if removed else ""
-    trailer = f" {extra}" if extra else ""
-    log.append(f"{gene}: {stage}: {before} -> {after}{note}{trailer}")
+    log.append(f"{gene}: {stage}: {before} -> {after}{note}")
 
 
 def _format_change_log(entries: list[str]) -> str:
@@ -1004,7 +1001,7 @@ def filter_multi_overlaps(
         grouped[(hit.parent, hit.strand, base_node)].append(hit)
 
     survivors = []
-    for group_key, group_hits in grouped.items():
+    for group_hits in grouped.values():
         # Collect per-gene hit lists and total scores.
         by_gene: dict[str, list] = defaultdict(list)
         for hit in group_hits:

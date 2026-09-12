@@ -610,10 +610,7 @@ def do_protein(
                                 already_calculated_splits[split_key] = split_position
 
                         elif protein == "nt":
-                            # try:
                             split_position = already_calculated_splits[split_key] * 3
-                            # except KeyError:
-                            #     pass
                         if cursor >= split_position:
                             next_character = sequence_b[cursor]
                             break
@@ -929,8 +926,6 @@ def do_folder(folder: Path, args):
     for item in aa_input.iterdir():
         if item.suffix in [".fa", ".gz", ".fq", ".fastq", ".fasta"]:
             target_genes.append(item.name)
-
-    # target_genes.sort(key=lambda x: Path(aa_input, x).stat().st_size, reverse=True)
 
     if args.processes > 1:
         arguments = []

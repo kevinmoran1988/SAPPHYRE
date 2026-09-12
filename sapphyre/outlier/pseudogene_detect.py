@@ -72,7 +72,6 @@ class ClusterInfo(NamedTuple):
     cluster_idx: str
     pseudo_label: str
     csv_coverage: float
-    total_nodes: int
     isoform_type: str
     node_names: List[str]
     # Pass-2 fold group: blank for a cluster's own (native) rows, else a
@@ -93,10 +92,8 @@ class PseudoResult(NamedTuple):
     deletions: int
     intron_violations: int
     csv_coverage: float
-    missing_internal_cols: int
     covered_cols: frozenset
     ref_columns: frozenset
-    total_exons: int
     pseudo_score: float
     nodes_in_cluster: str
     pass2_group: str = ""
@@ -176,7 +173,6 @@ def _clusters_from_rows(rows) -> Dict[str, ClusterInfo]:
             cluster_idx=idx,
             pseudo_label=(row.get("pseudogenic") or "").strip(),
             csv_coverage=float(row["cluster_coverage"]),
-            total_nodes=int(row["total_nodes_in_cluster"]),
             isoform_type=(row.get("isoform_type") or "").strip(),
             node_names=[n.strip() for n in row["nodes_in_cluster"].split("; ") if n.strip()],
             pass2_group=(row.get("pass2_group") or "").strip(),
@@ -290,8 +286,6 @@ def analyze_cluster(
     # "*" in the ungapped AA is an internal (premature) stop. ---
     total_stops = sum(n.aa_seq.count("*") for n in nodes if n.aa_seq)
 
-    # --- Missing internal ref columns ---
-    missing_internal = 0
     all_covered = frozenset().union(*(n.covered_cols for n in nodes))
 
     # Deletion detection is intentionally disabled: it can't tell a real
@@ -347,10 +341,8 @@ def analyze_cluster(
         deletions=deletions,
         intron_violations=intron_violations,
         csv_coverage=round(cluster_info.csv_coverage, 4),
-        missing_internal_cols=missing_internal,
         covered_cols=all_covered,
         ref_columns=ref_columns,
-        total_exons=len(nodes),
         pseudo_score=round(pseudo_score, 4),
         nodes_in_cluster="; ".join(cluster_info.node_names),
         pass2_group=cluster_info.pass2_group,
@@ -370,10 +362,8 @@ def _empty_result(cluster_id, cluster_info):
         gff_end=0,
         stops=0, deletions=0, intron_violations=0,
         csv_coverage=round(cluster_info.csv_coverage, 4),
-        missing_internal_cols=0,
         covered_cols=frozenset(),
         ref_columns=frozenset(),
-        total_exons=0,
         pseudo_score=0.0,
         nodes_in_cluster="; ".join(cluster_info.node_names),
         pass2_group=cluster_info.pass2_group,

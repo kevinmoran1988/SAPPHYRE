@@ -241,7 +241,7 @@ def top_reference_realign(
 
     try:
         source = list(parse_fasta(gene_path, True))
-    except Exception as e:
+    except Exception:
         logerr(f"Warning: Failed to parse fasta for {gene}")
         return gene, []
     top_chosen = []
@@ -312,14 +312,14 @@ def top_reference_realign(
         return gene, top_chosen
 
     if path.exists(out_path):
-        if header_set == set(parse_fasta_headers(out_path, True)):
+        if header_set == set(parse_fasta_headers(out_path)):
             if compress:
                 write_fasta(out_path, out, compress)
             return gene, top_chosen
     else:
         compressed_path = out_path + ".gz"
         if path.exists(compressed_path):
-            if header_set == set(parse_fasta_headers(compressed_path, True)):
+            if header_set == set(parse_fasta_headers(compressed_path)):
                 return gene, top_chosen
 
     if method == "famsa":
@@ -811,7 +811,7 @@ def empty_file(db, nt_db, input_folder, move_dir):
         to = sep.join(to)
         try:
             shutil.move(input_folder, to)
-        except OSError as e:
+        except OSError:
             logerr(f"Warning: Failed to move {input_folder} to {to}")
 
     return True

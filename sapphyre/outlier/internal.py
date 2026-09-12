@@ -71,8 +71,6 @@ def folder_check(taxa_path: Path) -> Path:
     with open(nt_log_path, "w") as log:
         log.write("id\tdistance\tthreshold\n")
     return aa_log_path, nt_log_path
-    # else:
-    #     return None
 
 
 def bundle_seqs_and_dupes(sequences: list):
@@ -161,7 +159,6 @@ def do_internal(
     # compare the hamming distance between each candidate and the appropriate slice of the consensus
     # divides by length of the candidate's data region to adjust for length
     for i, candidate in enumerate(candidates):
-        # start, stop = find_index_pair(candidate.seq, "-")
         total_distance, total_length = consensus_distance(
             consensus, candidate.seq, minimum_length, minimum_overlap
         )
@@ -284,7 +281,6 @@ def run_internal(
     )
 
     aa_passing = [rec for rec in aa_passing if rec.id not in nt_failing]
-    # log_path = Path(log_folder_path, "fail.log")
     if debug:
         if aa_fail_dict:
             with open(aa_log_path, "a+") as f:

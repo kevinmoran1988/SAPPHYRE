@@ -35,7 +35,7 @@ def delete_all_files(path: str) -> None:
     for fasta in fastas:
         try:
             os.remove(fasta)
-        except OSError as e:
+        except OSError:
             logerr(f"Warning: Failed to remove {fasta}")
 
 

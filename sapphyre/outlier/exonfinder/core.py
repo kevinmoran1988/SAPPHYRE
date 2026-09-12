@@ -63,19 +63,6 @@ class Locus(NamedTuple):
     msa_cols: frozenset
     frame: int
 
-    def trim_aa(self, left_aa: int, right_aa: int) -> "Locus":
-        if left_aa == 0 and right_aa == 0:
-            return self
-        if self.strand == "-":
-            return self._replace(
-                bp_start=self.bp_start + right_aa * 3,
-                bp_end=self.bp_end - left_aa * 3,
-            )
-        return self._replace(
-            bp_start=self.bp_start + left_aa * 3,
-            bp_end=self.bp_end - right_aa * 3,
-        )
-
 
 class ScoreInfo(NamedTuple):
     full_blosum: float
@@ -111,7 +98,6 @@ class ModuleRel(NamedTuple):
 class IsoApply(NamedTuple):
     iso_key: str
     anchor_node: Optional[str]
-    slot_kind: str
 
 
 @dataclass
@@ -143,7 +129,6 @@ class SlotKind:
     OUT_OF_SCAN_SCOPE = "out_of_scan_scope"
     AUTHORITATIVE_FILL = "authoritative_fill"
     PARTIAL = "partial"
-    MODULE_PARTNER = "module_partner"
 
 
 class SlotState(NamedTuple):

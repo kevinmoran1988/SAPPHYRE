@@ -319,7 +319,6 @@ def _process_all_chunks(
     post_threads,
     target_to_taxon,
     top_ref_picked,
-    pool,
     verbose,
     debug,
 ):
@@ -790,7 +789,6 @@ def main(args: Namespace) -> bool:
             post_threads,
             target_to_taxon,
             top_ref_picked,
-            pool,
             args.verbose,
             args.debug,
         )

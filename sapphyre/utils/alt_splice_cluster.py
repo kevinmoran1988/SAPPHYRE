@@ -995,15 +995,12 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
 
         cand_nodes = cand.get("original_nodes", {rec.node})
         new_nodes = cand_nodes | best_anchor_nodes
-        new_ids = set()
         cand_members = []
         for n in cand_nodes:
             nr = node_to_rec.get(n)
             if nr is not None:
-                new_ids.update(nr.ids)
                 cand_members.append(ClusterMember(nr, "extending"))
         for s in best_anchor_members:
-            new_ids.update(s.ids)
             cand_members.append(ClusterMember(s, "extending"))
 
         iso_num = host_iso_count.get(best_host, 0) + 1
@@ -1030,7 +1027,6 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
 
         alt_results.append(ClusterResult(
             members=cand_members,
-            id_range=(min(new_ids), max(new_ids)),
             coverage=best_cov,
             module_slots=[],
             isoform_rows=[iso_row],

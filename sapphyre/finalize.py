@@ -1077,7 +1077,7 @@ def clean_gene(gene_config: GeneConfig):
                 for pair in parse_fasta(str(gene_config.nt_file))
                 if not pair[0].endswith(".")
             ]
-    except (ValueError, OSError) as e:
+    except (ValueError, OSError):
         logerr(f"Error parsing FASTA for gene {gene_config.gene}")
         return None
 
@@ -1853,8 +1853,7 @@ def process_folder(args, input_path):
         if args.strip_gaps:
             aa_write, nt_write = strip_gap_columns(aa_write, nt_write)
         write_fasta(aa_path, aa_write, args.compress)
-        if nt_content:
-            write_fasta(nt_path, nt_write, args.compress)
+        write_fasta(nt_path, nt_write, args.compress)
 
         if append_handles:
             # Idempotent, so a no-op when --strip-gaps already ran above.

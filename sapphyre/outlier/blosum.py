@@ -121,10 +121,10 @@ def split_sequences(gene_path: str) -> tuple:
 
             if end_of_references:
                 candidates.append(Record(header, sequence, start, end))
-    except ValueError as e:
+    except ValueError:
         logerr(f"Error in {gene_path}, sequence {header}")
         return references, candidates, ref_check
-    except TypeError as e:
+    except TypeError:
         logerr(f"Wrong IO type in {gene_path}")
         return references, candidates, ref_check
     return references, candidates, ref_check
@@ -174,7 +174,7 @@ def calc_ref_distance(ref1, ref2, start, stop) -> float:
 def compare_means(
     references, regulars, candidates_dict, refs_in_file,
     rejected_indices, index_group_min_bp, ref_gap_percent, ref_min_percent,
-    top_refs, filename, debug, spread_fraction, min_fence_width,
+    filename, debug, spread_fraction, min_fence_width,
 ) -> tuple:
     """Score each candidate against references using a BLOSUM62 distance fence.
 
@@ -461,7 +461,7 @@ class Blosum:
         raw_regulars, passing, failing = compare_means(
             reference_records, regulars, candidates_dict,
             refs_in_file, rejected_indices, self.index_group_min_bp,
-            self.ref_gap_percent, self.ref_min_percent, self.top_refs,
+            self.ref_gap_percent, self.ref_min_percent,
             filename, self.debug, self.spread_fraction, self.min_fence_width,
         )
 

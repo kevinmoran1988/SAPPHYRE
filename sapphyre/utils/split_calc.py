@@ -24,7 +24,7 @@ legitimately scores for.
 """
 
 from collections import Counter, defaultdict
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Dict, List
 
 from sapphyre_tools import find_index_pair
 

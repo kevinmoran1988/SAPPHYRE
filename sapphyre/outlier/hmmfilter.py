@@ -57,8 +57,6 @@ class NODE(Struct):
     end: int
     index: int
     kicks: list
-    saves: list
-    has_been_saved: bool
 
 
 def do_consensus(nodes, threshold, dupes):
@@ -305,14 +303,11 @@ def process_batch(
         this_gene_scores = batch_args.gene_scores.get(gene, {})
 
         # make nodes out of the non reference sequences for processing
-        aa_count = 0
         base_to_id = {}
         for header, sequence in aa_sequences:
             aa_output.append((header, sequence))
             if header.endswith("."):
                 continue
-
-            aa_count += 1
 
             start, end = find_index_pair(sequence, "-")
             try:
@@ -331,8 +326,6 @@ def process_batch(
                     end=end,
                     index=0,
                     kicks=[],
-                    saves=[],
-                    has_been_saved=False,
                 )
             )
 

@@ -296,7 +296,6 @@ class ClusterResult:
     in reading order.  ``isoform_rows`` are the emitted CSV rows.
     """
     members: list
-    id_range: tuple
     coverage: float
     module_slots: list = field(default_factory=list)
     isoform_rows: list = field(default_factory=list)

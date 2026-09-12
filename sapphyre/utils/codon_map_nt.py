@@ -220,7 +220,7 @@ def align_nt(
 
     try:
         seqs, order = _read_and_convert_fasta_files(gene, aa_file, nt_file, verbose)
-    except FileNotFoundError as exc:
+    except FileNotFoundError:
         logerr(f"ERROR CAUGHT in {gene}: file not found")
         return False
 
@@ -240,7 +240,7 @@ def align_nt(
             specified_dna_table,
             seqs,
         )
-    except ValueError as exc:
+    except ValueError:
         # pn2codon now raises ValueError with a formatted error block.
         logerr(f"ERROR in {gene}")
         return False
@@ -323,7 +323,7 @@ def align_nt_from_records(
         aligned_result = pn2codon(
             outfile_stem, gene, gene, specified_dna_table, seqs,
         )
-    except ValueError as exc:
+    except ValueError:
         logerr(f"ERROR in {gene}")
         return False
 

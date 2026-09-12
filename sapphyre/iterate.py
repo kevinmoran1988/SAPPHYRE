@@ -641,7 +641,7 @@ def iterate(folder, args):
         gene_path = os.path.join(orthoset_raw_path, gene)
         try:
             shutil.copy(gene_path, os.path.join(new_orthoset_input, gene))
-        except OSError as e:
+        except OSError:
             logerr(f"Warning: Failed to copy {gene}")
 
     SMALL_GROUP_THRESHOLD = 10
@@ -830,7 +830,7 @@ def iterate(folder, args):
     if os.path.exists(iterate_src):
         try:
             shutil.move(iterate_src, iterate_dst)
-        except OSError as e:
+        except OSError:
             logerr(f"Warning: Failed to move {iterate_src} -> {iterate_dst}")
 
     for item in os.listdir(orthoset_root):
@@ -840,7 +840,7 @@ def iterate(folder, args):
         dst = os.path.join(pipeline_folder, item)
         try:
             shutil.move(src, dst)
-        except OSError as e:
+        except OSError:
             logerr(f"Warning: Failed to move {src} -> {dst}")
 
     return True

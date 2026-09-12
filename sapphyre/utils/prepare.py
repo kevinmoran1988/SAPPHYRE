@@ -95,9 +95,6 @@ class Counter1:
         self.x += 1
         return self.x
 
-    def reset(self) -> None:
-        self.x = 1
-
 
 def truncate_taxa(taxa: str, extension: str = "") -> str:
     """Given a fasta header, checks the end for problematic tails."""
