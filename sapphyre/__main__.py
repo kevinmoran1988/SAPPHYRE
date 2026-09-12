@@ -48,7 +48,7 @@ def _log_cli_history(args):
     lands in the same iteration the pipeline will write to, even when a
     higher iteration<M> already exists on disk.
 
-    Bug-diagnostic trail: lets us see which CLI args (gfm, --alt-splice,
+    Bug-diagnostic trail: lets us see which CLI args (gfm, --no-alt-splice,
     subcommand-specific flags, etc.) were used to produce a given taxa's
     output without having to ask.
     """
@@ -2289,7 +2289,8 @@ def subcmd_crosscontam(subparser):
         None: None.
     """
     parser = subparser.add_parser(
-        "crosscontam", help="TODO Cross Contamination filtering script."
+        "crosscontam",
+        help="Remove cross-contaminated sequences shared near-identically across taxa, then rerun merge.",
     )
 
     parser.add_argument(
@@ -2670,11 +2671,11 @@ def main():
         help="Max node-ID distance for merging clusters in directional clustering. The hmmsearch subcommand has its own --cluster-max-distance for rescue proximity. {DEFAULT: 200}",
     )
     parser.add_argument(
-        "--alt-splice",
+        "--no-alt-splice",
         dest="alt_splice",
         action="store_false",
         default=True,
-        help="Pass-2 alt-splice clustering runs by default; pass --alt-splice to disable it (Pass-1 only).",
+        help="Disable Pass-2 alt-splice clustering (Pass-1 only). {DEFAULT: Pass-2 on}",
     )
     parser.add_argument(
         "-ol",
