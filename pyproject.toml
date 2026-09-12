@@ -82,3 +82,9 @@ version = {attr = "sapphyre.__version__"}
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["sapphyre*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Put the repo root ahead of site-packages so a stale installed copy of
+# sapphyre cannot shadow the working tree under a bare `pytest`.
+pythonpath = ["."]
