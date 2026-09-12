@@ -592,7 +592,7 @@ def subcmd_hmmsearch(subparsers):
     """
     par = subparsers.add_parser(
         "hmmsearch",
-        help="Uses HMMER to scores Diamond hits against a HMM produced from top references.",
+        help="Scores Diamond hits against a profile built from top references.",
     )
     par.add_argument(
         "INPUT",
@@ -641,7 +641,7 @@ def hmmsearch_args(par):
         "-fr",
         "--force-rescue",
         action="store_true",
-        help="Force rescue all diamond hits with no passing hmmer hits.",
+        help="Force rescue all diamond hits with no passing profile hits.",
     )
     par.add_argument(
         "-et",
@@ -1691,11 +1691,13 @@ def subcmd_download(sp):
     """
     par = sp.add_parser(
         "download",
-        help="Download fastq files from www.ncbi.nlm.nih.gov",
+        help="Download fastq or genome assembly files from www.ncbi.nlm.nih.gov",
     )
     par.add_argument(
         "INPUT",
-        help="Path to the CSV file input",
+        help="Path to the .csv, .tsv or .xlsx accession list. Uses the "
+             "'Assembly Accession' column when the header names one, else the "
+             "first column. GCA_/GCF_ accessions download as genome FASTA.",
     )
     par.add_argument(
         "-b",
@@ -2496,6 +2498,31 @@ def subcmd_toolset(subparser):
     subcmd_crosscontam(sub_sub_parser)
 
 
+# Binaries the search stages shell out to. bathbuild/bathsearch are BATH: the
+# hmmsearch stage runs BATH, not HMMER's hmmsearch, which only iterate calls.
+_REQUIRED_BINARIES = ("diamond", "hmmsearch", "bathbuild", "bathsearch")
+
+# finalize only rewrites output that earlier stages already produced, so a
+# dataset can be finalised on a machine with none of the search tools.
+_BINARY_CHECK_EXEMPT = frozenset({"finalize"})
+
+
+def _check_required_binaries(command):
+    """Raise when a binary the pipeline needs is missing from PATH.
+
+    Reports every missing binary at once rather than failing on the first, so
+    one run tells the user everything they have to install.
+    """
+    if command in _BINARY_CHECK_EXEMPT:
+        return
+    missing = [binary for binary in _REQUIRED_BINARIES if not which(binary)]
+    if missing:
+        raise FileNotFoundError(
+            f"Binary not found in PATH: {', '.join(missing)}. "
+            "Verify installation or permissions."
+        )
+
+
 def main():
     """Run the top-level CLI entry point.
 
@@ -2506,17 +2533,6 @@ def main():
     -------
         None: None.
     """
-    # Check diamond exists
-    if not which("diamond"):
-        raise FileNotFoundError(
-            "Diamond binary not found in PATH. Verify installation or permissions."
-        )
-    # Check hmmsearch exist
-    if not which("hmmsearch"):
-        raise FileNotFoundError(
-            "Hmmsearch binary not found in PATH. Verify installation or permissions."
-        )
-
     parser = CaseInsensitiveArgumentParser(
         prog="sapphyre",
         # TODO write me
@@ -2703,6 +2719,7 @@ def main():
     if not hasattr(args, "func"):
         parser.print_help()
         parser.exit()
+    _check_required_binaries(args.func.__name__)
     _OPTIONAL_ALIGNERS = {"mafft": "mafft", "clustal": "clustalo"}
     selected_aligner = getattr(args, "align_method", None)
     aligner_binary = _OPTIONAL_ALIGNERS.get(selected_aligner)
