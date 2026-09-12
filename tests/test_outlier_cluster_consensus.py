@@ -4,9 +4,7 @@ Each assertion records the function's real output, captured by importing
 and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
-from collections import Counter, defaultdict, OrderedDict
 from numpy import array, uint32, zeros
-import math
 
 from sapphyre.outlier.cluster_consensus import _overlap_percent
 from sapphyre.outlier.cluster_consensus import _consensus_ref_match

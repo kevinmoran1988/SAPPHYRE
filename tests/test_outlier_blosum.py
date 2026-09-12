@@ -4,14 +4,12 @@ Each assertion records the function's real output, captured by importing
 and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
-from collections import Counter, defaultdict, OrderedDict
-import math
 
 from sapphyre.outlier.blosum import is_same_variant
 from sapphyre.outlier.blosum import remove_excluded_sequences
 from sapphyre.outlier.blosum import nan_check
 from sapphyre.outlier.blosum import find_index_groups, Record
-from sapphyre.outlier.blosum import original_order_sort, Record
+from sapphyre.outlier.blosum import original_order_sort
 
 
 def test_is_same_variant():

@@ -4,8 +4,6 @@ Each assertion records the function's real output, captured by importing
 and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
-from collections import Counter, defaultdict, OrderedDict
-import math
 
 from sapphyre.utils.common import _extract_gff_name
 from sapphyre.utils.common import _ungapped_len

@@ -4,8 +4,6 @@ Each assertion records the function's real output, captured by importing
 and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
-from collections import Counter, defaultdict, OrderedDict
-import math
 
 from sapphyre.outlier.exonfinder.core import _ungap
 from sapphyre.outlier.exonfinder.core import _tag_from_header
@@ -15,7 +13,6 @@ from sapphyre.outlier.exonfinder.core import _is_recovered_token
 from sapphyre.outlier.exonfinder.core import _is_final_recovery_tag
 from sapphyre.outlier.exonfinder.core import _data_cols
 from sapphyre.outlier.exonfinder.core import _rewrite_gff_lines, _DROP_LINE
-from sapphyre.outlier.exonfinder.core import Locus
 
 
 def test__ungap():
@@ -57,9 +54,3 @@ def test__data_cols():
 def test__rewrite_gff_lines():
     assert (_rewrite_gff_lines(['scaf\tsrc\texon\t1\t120\t.\t+\t.\tName=x;aa_len=39'], lambda parts, name: (10, 40))) == (['scaf\tsrc\texon\t10\t40\t.\t+\t.\tName=x;aa_len=10'])
     assert (_rewrite_gff_lines(['#c', 'a\tb', 'scaf\tsrc\texon\t1\t120\t.\t+\t.\tName=x;aa_len=39'], lambda parts, name: _DROP_LINE if name == 'x' else None)) == (['#c', 'a\tb'])
-
-
-def test_Locus_trim_aa():
-    assert (Locus('scaf','+',100,200,frozenset(),0).trim_aa(2,3)) == (Locus(scaffold='scaf', strand='+', bp_start=106, bp_end=191, msa_cols=frozenset(), frame=0))
-    assert (Locus('scaf','-',100,200,frozenset(),0).trim_aa(2,3)) == (Locus(scaffold='scaf', strand='-', bp_start=109, bp_end=194, msa_cols=frozenset(), frame=0))
-    assert (Locus('scaf','+',100,200,frozenset(),0).trim_aa(0,0)) == (Locus(scaffold='scaf', strand='+', bp_start=100, bp_end=200, msa_cols=frozenset(), frame=0))

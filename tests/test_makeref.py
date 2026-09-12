@@ -4,15 +4,14 @@ Each assertion records the function's real output, captured by importing
 and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
-from collections import Counter, defaultdict, OrderedDict
 import math
 
 from sapphyre.makeref import _is_fasta_file
 from sapphyre.makeref import calculate_splice
 from sapphyre.makeref import cull, AlignedRecord
-from sapphyre.makeref import internal_cull, AlignedRecord
-from sapphyre.makeref import delete_empty_columns, AlignedRecord
-from sapphyre.makeref import severe_violation, AlignedRecord
+from sapphyre.makeref import internal_cull
+from sapphyre.makeref import delete_empty_columns
+from sapphyre.makeref import severe_violation
 from sapphyre.makeref import _species_key
 from sapphyre.makeref import run_local_check, Sequence
 

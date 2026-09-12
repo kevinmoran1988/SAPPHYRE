@@ -4,17 +4,15 @@ Each assertion records the function's real output, captured by importing
 and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
-from collections import Counter, defaultdict, OrderedDict
-import math
 
 from sapphyre.merge import _is_coord_span
 from sapphyre.merge import candidate_header_fields
 from sapphyre.merge import expand_region
 from sapphyre.merge import Sequence
-from sapphyre.merge import grab_merge_start_end, Sequence
-from sapphyre.merge import make_seq_dict, Sequence
-from sapphyre.merge import disperse_into_overlap_groups, Sequence
-from sapphyre.merge import non_overlap_chunks, Sequence
+from sapphyre.merge import grab_merge_start_end
+from sapphyre.merge import make_seq_dict
+from sapphyre.merge import disperse_into_overlap_groups
+from sapphyre.merge import non_overlap_chunks
 from sapphyre.merge import calculate_split
 
 

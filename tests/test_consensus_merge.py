@@ -4,18 +4,16 @@ Each assertion records the function's real output, captured by importing
 and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
-from collections import Counter, defaultdict, OrderedDict
-import math
 
 from sapphyre.consensus_merge import get_IUPAC
 from sapphyre.consensus_merge import expand_region
 from sapphyre.consensus_merge import get_header_parts, Node
-from sapphyre.consensus_merge import build_weighted_columns, Node
-from sapphyre.consensus_merge import do_consensus, Node
+from sapphyre.consensus_merge import build_weighted_columns
+from sapphyre.consensus_merge import do_consensus
 from sapphyre.consensus_merge import get_node_gff_info
-from sapphyre.consensus_merge import get_group_gff_coords_and_strand, Node
-from sapphyre.consensus_merge import _build_merge_header, Node
-from sapphyre.consensus_merge import detect_ambig_with_gaps, Node
+from sapphyre.consensus_merge import get_group_gff_coords_and_strand
+from sapphyre.consensus_merge import _build_merge_header
+from sapphyre.consensus_merge import detect_ambig_with_gaps
 
 
 def test_get_IUPAC():

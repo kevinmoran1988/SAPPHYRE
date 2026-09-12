@@ -4,8 +4,6 @@ Each assertion records the function's real output, captured by importing
 and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
-from collections import Counter, defaultdict, OrderedDict
-import math
 
 from sapphyre.utils.directional_cluster.core import node_to_components
 from sapphyre.utils.directional_cluster.core import node_to_ids
@@ -14,12 +12,12 @@ from sapphyre.utils.directional_cluster.core import _bare
 from sapphyre.utils.directional_cluster.core import _has_wall_between
 from sapphyre.utils.directional_cluster.core import determine_direction
 from sapphyre.utils.directional_cluster.core import quick_rec, _data_block_summary
-from sapphyre.utils.directional_cluster.core import quick_rec, _container_overhang
-from sapphyre.utils.directional_cluster.core import quick_rec, _edge_touches
-from sapphyre.utils.directional_cluster.core import quick_rec, _is_contained_fragment
-from sapphyre.utils.directional_cluster.core import quick_rec, _chain_step_ok
-from sapphyre.utils.directional_cluster.core import quick_rec, _paralog_check
-from sapphyre.utils.directional_cluster.core import quick_rec, compute_wall_positions
+from sapphyre.utils.directional_cluster.core import _container_overhang
+from sapphyre.utils.directional_cluster.core import _edge_touches
+from sapphyre.utils.directional_cluster.core import _is_contained_fragment
+from sapphyre.utils.directional_cluster.core import _chain_step_ok
+from sapphyre.utils.directional_cluster.core import _paralog_check
+from sapphyre.utils.directional_cluster.core import compute_wall_positions
 
 
 def test_node_to_components():

@@ -4,8 +4,6 @@ Each assertion records the function's real output, captured by importing
 and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
-from collections import Counter, defaultdict, OrderedDict
-import math
 
 from sapphyre.utils.codon_map_nt import _reconcile_pair_lengths
 from sapphyre.utils.codon_map_nt import _sort_records_by_original_order

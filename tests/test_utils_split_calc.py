@@ -4,8 +4,7 @@ Each assertion records the function's real output, captured by importing
 and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
-from collections import Counter, defaultdict, OrderedDict
-import math
+from collections import Counter
 
 from sapphyre.utils.split_calc import build_ref_columns
 from sapphyre.utils.split_calc import conserved_ref_columns
