@@ -14,8 +14,8 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from msgspec import DecodeError, ValidationError, json
 from struct import error as struct_error
-from numpy import array, flatnonzero, partition
-from pandas import Categorical, DataFrame
+from numpy import flatnonzero, partition
+from pandas import DataFrame
 from wrap_rocks import RocksDB
 
 from ..utils.common import (
@@ -48,10 +48,14 @@ from ..utils.diamond_utils import (
     _run_diamond,
     _run_internal_filters,
     _try_load_existing_results,
+    rewrite_legacy_diamond_tsv,
     empty_file,
     get_head_to_seq,
     get_valid_variants,
     multi_filter,
+    attach_ref_taxa,
+    build_target_category_maps,
+    hit_columns,
     parse_csv,
 )
 
@@ -99,57 +103,47 @@ def process_lines(pargs: ProcessingArgs) -> tuple[str, int, dict[str, list[Hit]]
     # Header rows are contiguous, so bounds come from one pass, not a groupby.
     # Column slices + .tolist() give the same objects .values did, far cheaper.
     starts, ends = header_run_bounds(df)
-    col = [df[name].to_numpy() for name in df.columns]
-    # 10 cols + merged ref_taxa; legacy TSVs lack scovhsp and put ref_taxa at 9.
-    has_scovhsp = len(col) >= 11
+    # target/gene/ref and the gene_taxons test depend only on the target, so
+    # resolve them per category and index by code inside the loop.
+    categories = df["target"].cat.categories
+    cat_target, cat_gene, cat_ref, cat_valid = (
+        pargs.category_maps
+        if pargs.category_maps is not None
+        else build_target_category_maps(df, pargs.target_to_taxon, pargs.gene_taxons)
+    )
+    node_a, code_a, frame_a, evalue_a, score_a, qstart_a, qend_a = hit_columns(df)
 
     for group_start, group_end in zip(starts, ends):
         stop = group_end + 1
-        node_c = col[0][group_start:stop].tolist()
-        target_c = col[1][group_start:stop].tolist()
-        frame_c = col[2][group_start:stop].tolist()
-        evalue_c = col[3][group_start:stop].tolist()
-        score_c = col[4][group_start:stop].tolist()
-        qstart_c = col[5][group_start:stop].tolist()
-        qend_c = col[6][group_start:stop].tolist()
-        sstart_c = col[7][group_start:stop].tolist()
-        send_c = col[8][group_start:stop].tolist()
-        if has_scovhsp:
-            match_c = col[9][group_start:stop].tolist()
-            ref_taxa_c = col[10][group_start:stop].tolist()
-        else:
-            match_c = [None] * len(node_c)
-            ref_taxa_c = col[9][group_start:stop].tolist()
+        node_c = node_a[group_start:stop].tolist()
+        code_c = code_a[group_start:stop].tolist()
+        frame_c = frame_a[group_start:stop].tolist()
+        evalue_c = evalue_a[group_start:stop].tolist()
+        score_c = score_a[group_start:stop].tolist()
+        qstart_c = qstart_a[group_start:stop].tolist()
+        qend_c = qend_a[group_start:stop].tolist()
 
         target_to_hits: dict[str, list[int]] = defaultdict(list)
         pool_scores: dict[str, float] = {}
         hits: list[Hit] = []
 
-        has_gene_key = False
         for i in range(len(node_c)):
-            key = target_c[i]
-            sstart = sstart_c[i]
-            send = send_c[i]
+            code = code_c[i]
+            if not cat_valid[code]:
+                if cat_gene[code] is None:
+                    # Matches the bare lookup this replaced.
+                    raise KeyError(categories[code])
+                continue
+
             frame = frame_c[i]
             qstart = qstart_c[i]
             qend = qend_c[i]
-
-            ref_taxa = ref_taxa_c[i]
-            match = match_c[i]
-
-            if i == 0:
-                has_gene_key = "|" in key
 
             # Negative frames have reversed coords
             if frame < 0:
                 qend, qstart = qstart, qend
 
-            target = key.split("|", 1)[1] if has_gene_key else key
-            gene, ref, _ = pargs.target_to_taxon[key]
-
-            if ref_taxa not in pargs.gene_taxons[gene]:
-                continue
-
+            target = cat_target[code]
             node = node_c[i]
             this_hit = Hit(
                 node,
@@ -159,12 +153,9 @@ def process_lines(pargs: ProcessingArgs) -> tuple[str, int, dict[str, list[Hit]]
                 score_c[i],
                 qstart,
                 qend,
-                sstart,
-                send,
-                gene,
+                cat_gene[code],
                 f"{node}{target}{qstart}",
-                ref,
-                match,
+                cat_ref[code],
             )
 
             pool_scores[target] = pool_scores.get(target, 0) + this_hit.score
@@ -409,7 +400,17 @@ def main(args: Namespace) -> bool:
             extension_found = True
             break
 
-    log_step("Got NT sequences.", "Running Diamond", lap=True, elapsed=True)
+    if extension_found and getattr(args, "trim_diamond_cache", False):
+        rewrite_legacy_diamond_tsv(out_path, args.verbose)
+
+    # Loading a cached TSV can take longer than the Diamond run did; say which
+    # one is actually happening.
+    log_step(
+        "Got NT sequences.",
+        "Loading cached Diamond output" if extension_found else "Running Diamond",
+        lap=True,
+        elapsed=True,
+    )
 
     df = _try_load_existing_results(out_path, args.verbose)
 
@@ -422,7 +423,10 @@ def main(args: Namespace) -> bool:
         if df is None:
             return empty_file(None, nt_db, input_path, move_dir)
     else:
-        log_step("Found existing Diamond output.", "Calculating targets.", elapsed=True)
+        log_step(
+            "Found existing Diamond output.", "Calculating targets.",
+            lap=True, elapsed=True,
+        )
 
     # ---- Taxon counting and variant filtering ----
     db = RocksDB(
@@ -437,17 +441,7 @@ def main(args: Namespace) -> bool:
     global_log: list[str] = []
     dupe_divy_headers: dict[str, set] = defaultdict(set)
 
-    # Attach ref_taxa: one lookup per distinct target, no whole-frame copy.
-    # Trailing None maps code -1 (absent target) to None, as the merge gave NaN.
-    ref_taxa_lookup = array(
-        [
-            target_to_taxon[t][1] if t in target_to_taxon else None
-            for t in df["target"].cat.categories
-        ]
-        + [None],
-        dtype=object,
-    )
-    df["ref_taxa"] = Categorical(ref_taxa_lookup[df["target"].cat.codes.to_numpy()])
+    attach_ref_taxa(df, target_to_taxon)
 
     logv(f"Total hits: {len(df)}")
     most_common = count_taxa(df)
@@ -659,10 +653,10 @@ _CHUNK_CONTEXT = None
 def _process_range(arg):
     """Run process_lines over one chunk of the inherited frame."""
     index, start, end = arg
-    target_to_taxon, gene_taxons, debug = _CHUNK_CONTEXT
+    target_to_taxon, gene_taxons, debug, category_maps = _CHUNK_CONTEXT
     return process_lines(ProcessingArgs(
         index, _CHUNK_FRAME.iloc[start: end + 1],
-        target_to_taxon, gene_taxons, debug,
+        target_to_taxon, gene_taxons, debug, category_maps,
     ))
 
 
@@ -690,7 +684,10 @@ def _process_all_chunks(
     ranges = [(i, s, e) for i, (s, e) in enumerate(indices)]
 
     _CHUNK_FRAME = df
-    _CHUNK_CONTEXT = (target_to_taxon, top_ref_picked, args.debug)
+    _CHUNK_CONTEXT = (
+        target_to_taxon, top_ref_picked, args.debug,
+        build_target_category_maps(df, target_to_taxon, top_ref_picked),
+    )
     try:
         if post_threads > 1:
             with get_context("fork").Pool(post_threads) as chunk_pool:

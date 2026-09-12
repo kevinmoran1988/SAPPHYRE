@@ -3,26 +3,29 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from itertools import combinations
 import math
-from os import listdir, makedirs, path, remove, sep, stat
+import gzip
+from os import chmod, listdir, makedirs, path, remove, replace as os_replace, sep, stat
 import shutil
 from multiprocessing import get_context
 from tempfile import NamedTemporaryFile
 
+import pyarrow as pa
+from pyarrow import csv as pa_csv
 from msgspec import Struct
-from pandas import DataFrame, read_csv
+from pandas import Categorical, DataFrame
 from sapphyre_tools import bio_revcomp, NtBatchScanner
 from wrap_rocks import RocksDB
 from numpy import (
+    append,
+    arange,
     array,
     concatenate,
     empty,
     flatnonzero,
-    float32,
-    float64,
+    full,
     int32,
-    int8,
     int64,
-    uint32,
+    unique,
 )
 from isal import igzip as isal_gzip
 
@@ -59,6 +62,10 @@ class ProcessingArgs(Struct, frozen=True):
     target_to_taxon: dict[str, tuple[str, str, int]]
     gene_taxons: dict[str, set[str]]
     debug: bool
+    # Built once by the caller and inherited by forked workers; a chunk's
+    # categories are the whole frame's, so rebuilding it per chunk repeats
+    # every target once per chunk.
+    category_maps: tuple | None = None
 
 
 class Hit(Struct, frozen=True):
@@ -69,12 +76,9 @@ class Hit(Struct, frozen=True):
     score: float
     qstart: int
     qend: int
-    sstart: int
-    send: int
     gene: str
     uid: str | int
     ref: str
-    match: float | None
 
 
 class ReporterHit(Struct):
@@ -88,7 +92,6 @@ class ReporterHit(Struct):
     score: float | None
     uid: str | int
     seq: str | None
-    match: float | None = None
 
 
 class InternalArgs(Struct, frozen=True):
@@ -814,91 +817,180 @@ def empty_file(db, nt_db, input_folder, move_dir):
     return True
 
 
-def parse_csv(out_path: str) -> DataFrame:
+# Columns Diamond is asked for, in emit order. Legacy caches also carry
+# sstart/send (+ scovhsp); both are dropped at read time, so a stale file
+# parses to the same frame a fresh one does.
+DIAMOND_COLUMNS = [
+    "header",
+    "target",
+    "frame",
+    "evalue",
+    "score",
+    "qstart",
+    "qend",
+]
+LEGACY_EXTRA_COLUMNS = ["sstart", "send", "coverage"]
 
-    # Get amount of tabs in the first line
-    """Parse CSV.
+_ARROW_TYPES = {
+    "header": pa.uint32(),
+    # Dictionary straight out of the reader: a few thousand distinct targets
+    # over ~1e9 rows, and to_pandas gives a Categorical without ever
+    # materialising a string per row.
+    "target": pa.dictionary(pa.int32(), pa.string()),
+    "frame": pa.int8(),
+    "evalue": pa.float64(),
+    "score": pa.float32(),
+    "qstart": pa.int32(),
+    "qend": pa.int32(),
+    "sstart": pa.uint32(),
+    "send": pa.uint32(),
+    "coverage": pa.float32(),
+}
+
+
+def diamond_column_count(out_path: str) -> int:
+    """Return the number of tab-separated fields in the file's first line."""
+    opener = isal_gzip.open if out_path.endswith(".gz") else open
+    with opener(out_path, "rt") as f:
+        first = f.readline()
+    return first.count("\t") + 1 if first else 0
+
+
+def _column_names(field_count: int) -> list[str] | None:
+    """Map a file's field count onto its column names, newest layout first."""
+    if field_count == len(DIAMOND_COLUMNS):
+        return list(DIAMOND_COLUMNS)
+    # Legacy: 9 adds sstart/send, 10 adds scovhsp on top.
+    if field_count == 9:
+        return DIAMOND_COLUMNS + LEGACY_EXTRA_COLUMNS[:2]
+    if field_count == 10:
+        return DIAMOND_COLUMNS + LEGACY_EXTRA_COLUMNS
+    return None
+
+
+def parse_csv(out_path: str) -> DataFrame:
+    """Parse a Diamond TSV into the hits frame.
 
     Args:
     ----
         out_path (str): Path to output file.
     Returns:
     -------
-        DataFrame: Computed result for parse csv.
+        DataFrame: Hits frame with exactly ``DIAMOND_COLUMNS``, or None when the
+        file has no usable columns.
     """
-    if out_path.endswith(".gz"):
-        with isal_gzip.open(out_path, "rt") as f:
-            tabs = f.readline().count("\t") + 1
-    else:
-        with open(out_path, "r") as f:
-            tabs = f.readline().count("\t") + 1
-
-    if tabs == 1:
+    field_count = diamond_column_count(out_path)
+    if field_count <= 1:
         return None
 
-    if tabs == 10:
-        names = [
-            "header",
-            "target",
-            "frame",
-            "evalue",
-            "score",
-            "qstart",
-            "qend",
-            "sstart",
-            "send",
-            "coverage",
-        ]
-        dtype = {
-            "header": uint32,
-            "target": str,
-            "frame": int8,
-            "evalue": float64,
-            "score": float32,
-            "qstart": int32,
-            "qend": int32,
-            "sstart": uint32,
-            "send": uint32,
-            "coverage": float32,
-        }
-    else:
-        names = [
-            "header",
-            "target",
-            "frame",
-            "evalue",
-            "score",
-            "qstart",
-            "qend",
-            "sstart",
-            "send",
-        ]
-        dtype = {
-            "header": uint32,
-            "target": str,
-            "frame": int8,
-            "evalue": float64,
-            "score": float32,
-            "qstart": int32,
-            "qend": int32,
-            "sstart": uint32,
-            "send": uint32,
-        }
+    names = _column_names(field_count)
+    if names is None:
+        return None
 
-    df = read_csv(
+    table = pa_csv.read_csv(
         out_path,
-        engine="pyarrow",
-        delimiter="\t",
-        header=None,
-        names=names,
-        dtype=dtype,
+        read_options=pa_csv.ReadOptions(column_names=names),
+        parse_options=pa_csv.ParseOptions(delimiter="\t"),
+        convert_options=pa_csv.ConvertOptions(
+            column_types={k: v for k, v in _ARROW_TYPES.items() if k in names},
+            # Legacy columns are never read downstream, so skip them here
+            # rather than paying ~17% of the file in memory to drop later.
+            include_columns=DIAMOND_COLUMNS,
+        ),
     )
 
-    # Dictionary-encode target: few distinct values, tens of millions of rows.
-    # .values, .unique() and merge() still yield the same str objects.
-    df["target"] = df["target"].astype("category")
+    # self_destruct frees each Arrow column as it is converted instead of
+    # holding the table and the frame at once; split_blocks keeps pandas from
+    # consolidating them straight back into one allocation. Costs ~17% of peak
+    # at 1e8 rows. The table must not be touched afterwards.
+    return table.to_pandas(self_destruct=True, split_blocks=True)
 
-    return df
+
+def attach_ref_taxa(df, target_to_taxon):
+    """Set ``df["ref_taxa"]``, the reference taxon of each hit's target.
+
+    ref_taxa is a function of target alone, and target is already
+    dictionary-encoded, so the taxon is resolved once per CATEGORY and the rows
+    get an int32 gather.  Building an object array holding one taxon string per
+    row and letting Categorical factorise it costs ~35x as much at 1e8 rows.
+    """
+    categories = df["target"].cat.categories
+    # "" marks a target with no taxon; it never becomes a category.
+    per_category = [
+        target_to_taxon[t][1] if t in target_to_taxon else ""
+        for t in categories
+    ]
+    taxa, inverse = unique(per_category, return_inverse=True)
+    known = taxa != ""
+
+    remap = full(len(taxa), -1, dtype=int32)
+    remap[known] = arange(int(known.sum()), dtype=int32)
+    # Trailing -1 maps target code -1 (absent target) to NaN, as the object
+    # lookup's trailing None did.
+    category_to_taxon = append(remap[inverse].astype(int32), int32(-1))
+
+    df["ref_taxa"] = Categorical.from_codes(
+        category_to_taxon[df["target"].cat.codes.to_numpy()],
+        categories=list(taxa[known]),
+    )
+
+
+def build_target_category_maps(df, target_to_taxon, gene_taxons):
+    """Resolve the hot loop's per-target facts once per CATEGORY.
+
+    ``target``, ``gene``, ``ref`` and the ``gene_taxons`` membership test are
+    functions of the target alone, but the loop evaluated them per ROW -- with
+    ~5e5 targets over ~1e8 rows that repeats identical work ~300x, and the
+    membership test scans a list each time.
+
+    Returns four lists indexed by the frame's target codes.  ``genes[c] is
+    None`` marks a target missing from the orthoset; callers raise against the
+    offending row so the error still names a header.
+    """
+    categories = df["target"].cat.categories
+    size = len(categories)
+    targets = [None] * size
+    genes = [None] * size
+    refs = [None] * size
+    valid = [False] * size
+
+    # Filtering rows does not prune categories, so the frame still carries
+    # every target in the orthoset (2.4e6 for endopterygota) while the rows
+    # reference far fewer. Resolve only the codes actually present.
+    for code in unique(df["target"].cat.codes.to_numpy()).tolist():
+        key = categories[code]
+        entry = target_to_taxon.get(key)
+        if entry is None:
+            continue
+        gene, ref = entry[0], entry[1]
+        targets[code] = key.split("|", 1)[1] if "|" in key else key
+        genes[code] = gene
+        refs[code] = ref
+        # Membership is per gene/ref, so the list scan happens once per target.
+        valid[code] = ref in gene_taxons.get(gene, ())
+    return targets, genes, refs, valid
+
+
+def hit_columns(df):
+    """Column arrays for the hot loop, target as CODES not strings.
+
+    ``df["target"].to_numpy()`` would materialise one Python string per row;
+    the codes index the maps from ``build_target_category_maps`` instead.
+    """
+    codes = df["target"].cat.codes.to_numpy()
+    if codes.size and codes.min() < 0:
+        # Would silently index the maps from the end. Not reachable from a
+        # Diamond TSV (every row carries a target), so fail loudly if it is.
+        raise ValueError("target column contains nulls")
+    return (
+        df["header"].to_numpy(),
+        codes,
+        df["frame"].to_numpy(),
+        df["evalue"].to_numpy(),
+        df["score"].to_numpy(),
+        df["qstart"].to_numpy(),
+        df["qend"].to_numpy(),
+    )
 
 
 def header_run_bounds(df):
@@ -946,8 +1038,7 @@ def _run_diamond(
         "-e", str(precise_diamond_threshold),
         "--compress", "1",
         "--outfmt", "6",
-        "qseqid", "sseqid", "qframe", "evalue", "bitscore",
-        "qstart", "qend", "sstart", "send", "scovhsp",
+        "qseqid", "sseqid", "qframe", "evalue", "bitscore", "qstart", "qend",
         *quiet_flag,
         *top_args,
         "--min-orf", "15",
@@ -987,6 +1078,89 @@ def _extract_hit_sequence(
     if hit.frame < 0:
         seq = bio_revcomp(seq)
     return seq
+
+
+# Decompressed text pulled through per pass when rewriting a cache in place.
+_REWRITE_CHUNK = 64 << 20
+
+
+def rewrite_legacy_diamond_tsv(out_path: str, verbose: int = 0) -> bool:
+    """Strip the unused trailing columns from a cached Diamond TSV, in place.
+
+    Older runs emitted sstart/send (+ scovhsp), which nothing downstream reads,
+    so a cached file spends ~17% of its bytes on columns the parse discards.
+    Streams rather than loading the file, and swaps the result in atomically so
+    an interrupted rewrite leaves the original cache untouched.
+
+    Returns True when a rewrite happened.
+    """
+    field_count = diamond_column_count(out_path)
+    keep = len(DIAMOND_COLUMNS)
+    if field_count <= keep or _column_names(field_count) is None:
+        return False
+
+    drop = field_count - keep
+    is_gz = out_path.endswith(".gz")
+    read_open = isal_gzip.open if is_gz else open
+    before = stat(out_path).st_size
+    mode = stat(out_path).st_mode & 0o777
+    logv(
+        f"Trimming {drop} unused column(s) from cached Diamond output "
+        f"({before / 1e9:.1f} GB). One-time migration.",
+        level=0,
+    )
+
+    tmp_path = None
+    try:
+        with NamedTemporaryFile(
+            dir=path.dirname(out_path) or ".",
+            prefix=path.basename(out_path) + ".trim",
+            delete=False,
+        ) as tmp:
+            tmp_path = tmp.name
+
+        # isal reads ~5x faster, but only compresses to level 3 -- which would
+        # leave the trimmed file BIGGER than the one it replaces. Write stdlib.
+        write_open = (
+            (lambda f, m: gzip.open(f, m, compresslevel=6)) if is_gz else open
+        )
+        with read_open(out_path, "rt") as src, write_open(tmp_path, "wt") as dst:
+            carry = ""
+            while True:
+                block = src.read(_REWRITE_CHUNK)
+                if not block:
+                    break
+                block = carry + block
+                # Hold back a partial trailing line for the next pass.
+                cut = block.rfind("\n")
+                if cut == -1:
+                    carry = block
+                    continue
+                carry = block[cut + 1:]
+                dst.write(
+                    "\n".join(
+                        line.rsplit("\t", drop)[0] for line in block[:cut].split("\n")
+                    )
+                )
+                dst.write("\n")
+            if carry.strip():
+                dst.write(carry.rsplit("\t", drop)[0] + "\n")
+
+        after = stat(tmp_path).st_size
+        chmod(tmp_path, mode)
+        os_replace(tmp_path, out_path)
+        tmp_path = None
+    except BaseException:
+        if tmp_path and path.exists(tmp_path):
+            remove(tmp_path)
+        raise
+
+    logv(
+        f"Trimmed cached Diamond output: {before / 1e9:.1f} GB -> "
+        f"{after / 1e9:.1f} GB ({100 * (1 - after / before):.0f}% smaller).",
+        level=0,
+    )
+    return True
 
 
 def _try_load_existing_results(out_path: str, verbose: int) -> DataFrame | None:

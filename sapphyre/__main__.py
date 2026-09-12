@@ -427,6 +427,12 @@ def diamond_args(par):
         help="Hit evalue threshold applied during hit processing. GFM allows hits that fail this threshold to pass as long as they don't fail diamond threshold. {DEFAULT: 4}",
     )
     par.add_argument(
+        "--trim-diamond-cache",
+        action="store_true",
+        default=False,
+        help="Rewrite a cached Diamond TSV that still carries the unused sstart/send/scovhsp columns. Reclaims ~3%% of the file; the parse skips them either way. {DEFAULT: off}",
+    )
+    par.add_argument(
         "-de",
         "--diamond-evalue",
         type=int,

@@ -121,7 +121,9 @@ def _emit(line, level):
     """Print ``line`` when the session verbosity allows, and mirror it to the
     log file when a sink is active."""
     if _LOG_VERBOSITY >= level:
-        print(line)
+        # Redirected stdout is block-buffered, which hides stage progress for
+        # minutes at a time and makes a long step look hung.
+        print(line, flush=True)
     _write_log(line)
 
 
@@ -167,7 +169,7 @@ def logerr(msg=""):
     if sys.exc_info()[0] is not None:
         parts.append(format_exc().rstrip("\n"))
     line = "\n".join(parts)
-    print(line)
+    print(line, flush=True)
     _write_log(line)
 
 

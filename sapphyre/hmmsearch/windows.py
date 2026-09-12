@@ -51,13 +51,6 @@ def _locus_qualifies_for_expansion(locus_hits):
         # A single very significant hit is sufficient.
         if hit.evalue > 0 and hit.evalue < 1e-20:
             return True
-        # A substantial hit covering at least 50% of the reference protein.
-        if (
-            hit.match is not None
-            and hit.match >= 50.0
-            and (hit.qend - hit.qstart) * 3 > 500
-        ):
-            return True
     return False
 
 

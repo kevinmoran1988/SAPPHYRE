@@ -9,8 +9,6 @@ from os import makedirs, path, stat
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from msgspec import json
-from numpy import array
-from pandas import Categorical
 
 from ..utils.common import (
     HITS_COMPRESSION_DEFAULT,
@@ -50,6 +48,9 @@ from ..utils.diamond_utils import (
     iter_reconstructed_windows,
     multi_filter,
     ntbatch_absent,
+    attach_ref_taxa,
+    build_target_category_maps,
+    hit_columns,
     parse_csv,
 )
 
@@ -81,73 +82,57 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
     # Header rows are contiguous, so bounds come from one pass, not a groupby.
     # Column slices + .tolist() give the same objects .values did, far cheaper.
     starts, ends = header_run_bounds(df)
-    col = [df[name].to_numpy() for name in df.columns]
-    # 10 cols + merged ref_taxa; legacy TSVs lack scovhsp and put ref_taxa at 9.
-    has_scovhsp = len(col) >= 11
+    # target/gene/ref and the gene_taxons test depend only on the target, so
+    # resolve them per category and index by code inside the loop.
+    categories = df["target"].cat.categories
+    cat_target, cat_gene, cat_ref, cat_valid = (
+        pargs.category_maps
+        if pargs.category_maps is not None
+        else build_target_category_maps(df, target_to_taxon, gene_taxons)
+    )
+    node_a, code_a, frame_a, evalue_a, score_a, qstart_a, qend_a = hit_columns(df)
 
     for group_start, group_end in zip(starts, ends):
         stop = group_end + 1
-        node_c = col[0][group_start:stop].tolist()
-        target_c = col[1][group_start:stop].tolist()
-        frame_c = col[2][group_start:stop].tolist()
-        evalue_c = col[3][group_start:stop].tolist()
-        score_c = col[4][group_start:stop].tolist()
-        qstart_c = col[5][group_start:stop].tolist()
-        qend_c = col[6][group_start:stop].tolist()
-        sstart_c = col[7][group_start:stop].tolist()
-        send_c = col[8][group_start:stop].tolist()
-        if has_scovhsp:
-            match_c = col[9][group_start:stop].tolist()
-            ref_taxa_c = col[10][group_start:stop].tolist()
-        else:
-            match_c = [None] * len(node_c)
-            ref_taxa_c = col[9][group_start:stop].tolist()
+        node_c = node_a[group_start:stop].tolist()
+        code_c = code_a[group_start:stop].tolist()
+        frame_c = frame_a[group_start:stop].tolist()
+        evalue_c = evalue_a[group_start:stop].tolist()
+        score_c = score_a[group_start:stop].tolist()
+        qstart_c = qstart_a[group_start:stop].tolist()
+        qend_c = qend_a[group_start:stop].tolist()
 
         frame_to_hits = defaultdict(list)
         target_to_hits = defaultdict(list)
         pool_scores = defaultdict(float)
 
         hits = []
-        has_gene_key = False
         for i in range(len(node_c)):
+            code = code_c[i]
+            if not cat_valid[code]:
+                if cat_gene[code] is None:
+                    key = categories[code]
+                    print(
+                        f"Diamond hit references unknown target {key!r} (header {node_c[i]!r}). "
+                        f"This usually means the cached Diamond output at 'diamond/<sensitivity>.tsv[.gz]' "
+                        f"is stale relative to the current orthoset. Delete the cached file and rerun, "
+                        f"or regenerate the orthoset with Makeref --diamond."
+                    )
+                    raise RuntimeError(
+                        f"Diamond hit references unknown target {key!r}"
+                    ) from None
+                continue
+
             # These values are referenced multiple times
-            key = target_c[i]
-            sstart = sstart_c[i]
-            send = send_c[i]
             frame = frame_c[i]
             qstart = qstart_c[i]
             qend = qend_c[i]
-            ref_taxa = ref_taxa_c[i]
-            match = match_c[i]
-            if i == 0:
-                has_gene_key = "|" in key
 
             # Negative frames coords are in reverse order.
             if frame < 0:
                 qend, qstart = qstart, qend
 
-            # Get the gene and taxon from the target orthoset data
-            if has_gene_key:
-                target = key.split("|", 1)[1]
-            else:
-                target = key
-
-            try:
-                gene, ref, _ = target_to_taxon[key]
-            except KeyError:
-                print(
-                    f"Diamond hit references unknown target {key!r} (header {node_c[i]!r}). "
-                    f"This usually means the cached Diamond output at 'diamond/<sensitivity>.tsv[.gz]' "
-                    f"is stale relative to the current orthoset. Delete the cached file and rerun, "
-                    f"or regenerate the orthoset with Makeref --diamond."
-                )
-                raise RuntimeError(
-                    f"Diamond hit references unknown target {key!r}"
-                ) from None
-
-            if ref_taxa not in gene_taxons[gene]:
-                continue
-
+            target = cat_target[code]
             node = node_c[i]
             this_hit = Hit(
                 node,
@@ -157,12 +142,9 @@ def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]
                 score_c[i],
                 qstart,
                 qend,
-                sstart,
-                send,
-                gene,
+                cat_gene[code],
                 f"{node}{target}{qstart}",
-                ref,
-                match,
+                cat_ref[code],
             )
 
             # Used to calculate the sum of each targets' individual scores
@@ -324,10 +306,10 @@ _CHUNK_CONTEXT = None
 def _process_range(arg):
     """Run process_lines over one chunk of the inherited frame."""
     index, start, end = arg
-    target_to_taxon, gene_taxons, debug = _CHUNK_CONTEXT
+    target_to_taxon, gene_taxons, debug, category_maps = _CHUNK_CONTEXT
     return process_lines(ProcessingArgs(
         index, _CHUNK_FRAME.iloc[start: end + 1],
-        target_to_taxon, gene_taxons, debug,
+        target_to_taxon, gene_taxons, debug, category_maps,
     ))
 
 
@@ -376,7 +358,10 @@ def _process_all_chunks(
 
     ranges = [(i, lo, hi) for i, (lo, hi) in enumerate(indices)]
     _CHUNK_FRAME = df
-    _CHUNK_CONTEXT = (target_to_taxon, top_ref_picked, debug)
+    _CHUNK_CONTEXT = (
+        target_to_taxon, top_ref_picked, debug,
+        build_target_category_maps(df, target_to_taxon, top_ref_picked),
+    )
     try:
         if post_threads > 1:
             # Forked here rather than reusing main()'s pool: that one predates
@@ -428,7 +413,10 @@ def _run_and_load_diamond(
     """
     df = _try_load_existing_results(out_path, verbose)
     if df is not None:
-        log_step("Found existing Diamond output.", "Calculating targets.", elapsed=True)
+        log_step(
+            "Found existing Diamond output.", "Calculating targets.",
+            lap=True, elapsed=True,
+        )
         return df
 
     with (
@@ -711,7 +699,14 @@ def main(args: Namespace) -> bool:
             extension_found = True
             break
 
-    log_step("Got NT sequences.", "Running Diamond", lap=True, elapsed=True)
+    # Loading a cached TSV can take longer than the Diamond run did; say which
+    # one is actually happening.
+    log_step(
+        "Got NT sequences.",
+        "Loading cached Diamond output" if extension_found else "Running Diamond",
+        lap=True,
+        elapsed=True,
+    )
 
     df = _run_and_load_diamond(
         nt_db,
@@ -740,17 +735,7 @@ def main(args: Namespace) -> bool:
     global_log = []
     genome_score_filter = 200  # Default value for genome score filter
 
-    # Attach ref_taxa: one lookup per distinct target, no whole-frame copy.
-    # Trailing None maps code -1 (absent target) to None, as the merge gave NaN.
-    ref_taxa_lookup = array(
-        [
-            target_to_taxon[t][1] if t in target_to_taxon else None
-            for t in df["target"].cat.categories
-        ]
-        + [None],
-        dtype=object,
-    )
-    df["ref_taxa"] = Categorical(ref_taxa_lookup[df["target"].cat.codes.to_numpy()])
+    attach_ref_taxa(df, target_to_taxon)
 
     # Total Hits
     logv(f"Total hits: {len(df)}")
