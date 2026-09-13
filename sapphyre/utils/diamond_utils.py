@@ -870,15 +870,18 @@ def count_headers_per_taxon(df, taxon_index, rows=None):
     if not taxa:
         return []
     n_taxa = len(taxa)
-    # One int64 key per (header, taxon): hashing one column is cheaper than a
-    # two-column row hash. Only the per-taxon counts are used.
+    # One int64 key per (header, taxon). Sorting and keeping the first of each
+    # run of equal keys dedups without a hash table. Only the per-taxon counts
+    # are used.
+    key = pl.col("key")
     distinct = (
         pl.DataFrame({"header": header, "taxon": category_to_taxon[codes]})
         .lazy()
         .filter(pl.col("taxon") >= 0)
         .select(key=pl.col("header").cast(pl.Int64) * n_taxa + pl.col("taxon"))
-        .unique()
-        .select(pl.col("key") % n_taxa)
+        .sort("key")
+        .filter((key != key.shift()).fill_null(True))
+        .select(key % n_taxa)
         .collect()
     )
     counts = bincount(distinct["key"].to_numpy(), minlength=n_taxa)
