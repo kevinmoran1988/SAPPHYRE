@@ -1188,10 +1188,12 @@ def clean_gene(gene_config: GeneConfig):
                     candidate_count += 1
                 raw_seqs.append(sequence)
 
-            # Coverage normalization only. replace is per-character
-            # independent, so normalising the whole sequence once matches the
-            # old per-character form at two calls instead of 2N.
-            norm_seqs = [s.replace("X", "-").replace("?", "-") for s in raw_seqs]
+            # Coverage normalization only: X, ? and N are missing, as Dietz et
+            # al. count them. replace is per-character independent, so
+            # normalising the whole sequence once matches the per-character form.
+            norm_seqs = [
+                s.replace("X", "-").replace("?", "-").replace("N", "-") for s in raw_seqs
+            ]
 
             # zip transposes in C but truncates to the shortest input, so it
             # only applies when every record shares a length.
