@@ -9,23 +9,23 @@ import shutil
 from multiprocessing import get_context
 from tempfile import NamedTemporaryFile
 
-import pyarrow as pa
-from pyarrow import csv as pa_csv
+import polars as pl
 from msgspec import Struct
-from pandas import Categorical, DataFrame
 from sapphyre_tools import bio_revcomp, NtBatchScanner
 from wrap_rocks import RocksDB
 from numpy import (
     append,
     arange,
+    argsort,
     array,
-    concatenate,
-    empty,
+    bincount,
     flatnonzero,
     full,
     int32,
     int64,
+    isin,
     unique,
+    zeros,
 )
 from isal import igzip as isal_gzip
 
@@ -33,7 +33,6 @@ from .checkpoint import clear_flat_seal
 from .common import (
     famsa_align,
     get_overlap_amount,
-    get_score_difference,
     log_worker_errors,
     NTBATCH_ABSENT_KEY,
     PARENT_CHUNK_SIZE,
@@ -50,22 +49,8 @@ from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 
 # Due to the thread bottleneck of chunking a ceiling is set on the threads post reporter
 THREAD_CAP = 32
-# Minimum amount of hits to delegate to a process
-MINIMUM_CHUNKSIZE = 5000
 MAP_MODES = frozenset({"map", "mapmulti"})
 DIAMOND_EXTENSIONS = [".tsv.gz", ".tsv.tar.gz", ".tsv"]
-
-
-class ProcessingArgs(Struct, frozen=True):
-    i: int
-    grouped_data: DataFrame
-    target_to_taxon: dict[str, tuple[str, str, int]]
-    gene_taxons: dict[str, set[str]]
-    debug: bool
-    # Built once by the caller and inherited by forked workers; a chunk's
-    # categories are the whole frame's, so rebuilding it per chunk repeats
-    # every target once per chunk.
-    category_maps: tuple | None = None
 
 
 class Hit(Struct, frozen=True):
@@ -102,17 +87,6 @@ class InternalArgs(Struct, frozen=True):
 
 class InternalReturn(Struct, frozen=True):
     gene: str
-    kick_count: int
-    log: list[str]
-    this_kicks: set
-
-
-class MultiArgs(Struct, frozen=True):
-    hits: list[Hit]
-    debug: bool
-
-
-class MultiReturn(Struct, frozen=True):
     kick_count: int
     log: list[str]
     this_kicks: set
@@ -348,80 +322,6 @@ def top_reference_realign(
     return gene, top_chosen
 
 
-def multi_filter(this_args: MultiArgs) -> tuple[list, int, list]:
-    """Filter out hits that imprecisely map to multiple genes.
-
-    Args:
-    ----
-        this_args (MultiArgs): The arguments for the multi_filter function.
-
-    Returns:
-    -------
-        tuple[list, int, list]: A tuple containing a list of filtered hits, the number of hits filtered, and a list of debug rows.
-    """
-    # Global variables for the multi_filter function.
-    MULTI_PERCENTAGE_OF_OVERLAP = 0.3
-    MULTI_SCORE_DIFFERENCE = 1.1
-
-    log = []
-
-    # Assign the highest scoring hit as the 'master'
-    master = this_args.hits[0]
-
-    # Assign all the lower scoring hits as 'candidates'
-    candidates = this_args.hits[1:]
-    kicks = set()
-    passes = len(this_args.hits)
-
-    for i, candidate in enumerate(candidates, 1):
-        # Skip if the candidate has been kicked already or if master and candidate are internal hits:
-        if not candidate or master.gene == candidate.gene:
-            continue
-
-        # Get the distance between the master and candidate
-        distance = master.qend - master.qstart
-        if distance == 0:
-            continue
-
-        # Get the amount and percentage overlap between the master and candidate
-        amount_of_overlap = get_overlap_amount(
-            master.qstart,
-            master.qend,
-            candidate.qstart,
-            candidate.qend,
-        )
-        percentage_of_overlap = amount_of_overlap / distance
-        # If the overlap is greater than 30% and the score difference is greater than 5%
-        if percentage_of_overlap >= MULTI_PERCENTAGE_OF_OVERLAP:
-            score_difference = get_score_difference(master.score, candidate.score)
-            if score_difference >= MULTI_SCORE_DIFFERENCE:
-                # Kick the candidate
-                passes -= 1
-                kicks.add(candidate.uid)
-                if this_args.debug:
-                    if candidate.frame != master.frame:
-                        log.append(
-                            (
-                                candidate.gene,
-                                candidate.node,
-                                candidate.frame,
-                                candidate.ref,
-                                candidate.score,
-                                candidate.qstart,
-                                candidate.qend,
-                                "Kicked out by",
-                                master.gene,
-                                master.node,
-                                master.frame,
-                                master.ref,
-                                master.score,
-                                master.qstart,
-                                master.qend,
-                            ),
-                        )
-    return MultiReturn(len(this_args.hits) - passes, log, kicks)
-
-
 @log_worker_errors
 def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
     """Filters out overlapping hits who map to the same gene.
@@ -527,9 +427,7 @@ class NodeWindow:
 def f64_le_threshold(d):
     """Largest float ``t`` with ``(a <= t) == (a <= d)`` for every float ``a``.
 
-    A pandas ``float64`` column compared against a ``Decimal`` scalar is
-    evaluated element-by-element in object dtype (~1000x slower than a
-    float-vs-float vectorised compare).  Casting the Decimal to float is not
+    Column filters need a float threshold, but casting the Decimal is not
     safe on its own: ``float(Decimal('1e-5')) > Decimal('1e-5')``, so the
     nearest double would wrongly KEEP a row the Decimal comparison rejects.
     Step down one ULP when the nearest double overshoots, giving a plain float
@@ -833,20 +731,16 @@ DIAMOND_COLUMNS = [
 ]
 LEGACY_EXTRA_COLUMNS = ["sstart", "send", "coverage"]
 
-_ARROW_TYPES = {
-    "header": pa.uint32(),
-    # Dictionary straight out of the reader: a few thousand distinct targets
-    # over ~1e9 rows, and to_pandas gives a Categorical without ever
-    # materialising a string per row.
-    "target": pa.dictionary(pa.int32(), pa.string()),
-    "frame": pa.int8(),
-    "evalue": pa.float64(),
-    "score": pa.float32(),
-    "qstart": pa.int32(),
-    "qend": pa.int32(),
-    "sstart": pa.uint32(),
-    "send": pa.uint32(),
-    "coverage": pa.float32(),
+_POLARS_TYPES = {
+    "header": pl.UInt32,
+    "frame": pl.Int8,
+    "evalue": pl.Float64,
+    "score": pl.Float32,
+    "qstart": pl.Int32,
+    "qend": pl.Int32,
+    "sstart": pl.UInt32,
+    "send": pl.UInt32,
+    "coverage": pl.Float32,
 }
 
 
@@ -870,7 +764,7 @@ def _column_names(field_count: int) -> list[str] | None:
     return None
 
 
-def parse_csv(out_path: str) -> DataFrame:
+def parse_csv(out_path: str) -> pl.DataFrame:
     """Parse a Diamond TSV into the hits frame.
 
     Args:
@@ -878,8 +772,8 @@ def parse_csv(out_path: str) -> DataFrame:
         out_path (str): Path to output file.
     Returns:
     -------
-        DataFrame: Hits frame with exactly ``DIAMOND_COLUMNS``, or None when the
-        file has no usable columns.
+        pl.DataFrame: Hits frame with exactly ``DIAMOND_COLUMNS``, or None when
+        the file has no usable columns.
     """
     field_count = diamond_column_count(out_path)
     if field_count <= 1:
@@ -889,61 +783,106 @@ def parse_csv(out_path: str) -> DataFrame:
     if names is None:
         return None
 
-    table = pa_csv.read_csv(
-        out_path,
-        read_options=pa_csv.ReadOptions(column_names=names),
-        parse_options=pa_csv.ParseOptions(delimiter="\t"),
-        convert_options=pa_csv.ConvertOptions(
-            column_types={k: v for k, v in _ARROW_TYPES.items() if k in names},
-            # Legacy columns are never read downstream, so skip them here
-            # rather than paying ~17% of the file in memory to drop later.
-            include_columns=DIAMOND_COLUMNS,
-        ),
-    )
+    schema = {k: v for k, v in _POLARS_TYPES.items() if k in names}
+    # A fresh category mapping per file: the global one would keep every
+    # target from every taxon of an auto run.
+    schema["target"] = pl.Categorical(pl.Categories.random())
+    try:
+        # scan_csv streams the gzip; read_csv decompresses the whole file into
+        # memory first (18GB against 6GB at 1.5e8 rows). Selecting before
+        # collect skips the legacy columns while parsing.
+        frame = pl.scan_csv(
+            out_path,
+            separator="\t",
+            has_header=False,
+            new_columns=names,
+            schema_overrides=schema,
+        ).select(DIAMOND_COLUMNS).collect()
+    except OSError as e:
+        # A truncated gzip. The caller regenerates on EOFError, which is what
+        # Python's gzip module raises for a truncated stream.
+        raise EOFError(str(e)) from e
 
-    # self_destruct frees each Arrow column as it is converted instead of
-    # holding the table and the frame at once; split_blocks keeps pandas from
-    # consolidating them straight back into one allocation. Costs ~17% of peak
-    # at 1e8 rows. The table must not be touched afterwards.
-    return table.to_pandas(self_destruct=True, split_blocks=True)
+    # The streaming scan leaves thousands of chunks per column. Only these
+    # three are pulled into numpy over the whole frame; the rest stay in polars
+    # expressions, which read chunked columns directly.
+    return frame.with_columns(pl.col("header", "target", "score").rechunk())
+
+
+def target_codes(df):
+    """Physical category codes of ``df["target"]`` as a numpy array."""
+    return df["target"].to_physical().to_numpy()
 
 
 def ref_taxa_index(df, target_to_taxon):
-    """Map each target CATEGORY to a reference-taxon code.
+    """Resolve every target category once: its reference taxon, and presence.
 
     ref_taxa is a function of target alone, so it is never stored per row:
-    consumers gather taxon codes for just the rows they touch.  At 9e8 rows a
-    materialised column cost a ~3.5GB int32 gather plus the column itself.
+    consumers gather taxon codes for just the rows they touch.
 
-    Returns ``(category_to_taxon, taxa)``.  ``category_to_taxon`` is int32 with
-    a trailing -1, so target code -1 gathers taxon -1 (NaN).
+    Returns ``(taxon_index, target_has_hit, present_genes, missing)``:
+      * ``taxon_index`` is ``(category_to_taxon, taxa)``; ``category_to_taxon``
+        is int32 with a trailing -1, so target code -1 gathers taxon -1 (NaN);
+      * ``target_has_hit`` and ``present_genes`` cover targets with a hit;
+      * ``missing`` is a hit target absent from the orthoset, or None.
     """
-    categories = df["target"].cat.categories
-    # "" marks a target with no taxon; it never becomes a taxon.
-    per_category = [
-        target_to_taxon[t][1] if t in target_to_taxon else ""
-        for t in categories
-    ]
+    categories = df["target"].cat.get_categories().to_list()
+    # Marking codes replaces a hash scan of the whole target column.
+    seen = zeros(len(categories), dtype=bool)
+    seen[target_codes(df)] = True
+
+    per_category = []
+    target_has_hit, present_genes, missing = set(), set(), None
+    for target, hit in zip(categories, seen.tolist()):
+        entry = target_to_taxon.get(target)
+        # "" marks a target with no taxon; it never becomes a taxon.
+        per_category.append("" if entry is None else entry[1])
+        if hit:
+            target_has_hit.add(target)
+            if entry is not None:
+                present_genes.add(entry[0])
+            elif missing is None:
+                missing = target
+
     taxa, inverse = unique(per_category, return_inverse=True)
     known = taxa != ""
 
     remap = full(len(taxa), -1, dtype=int32)
     remap[known] = arange(int(known.sum()), dtype=int32)
     category_to_taxon = append(remap[inverse].astype(int32), int32(-1))
-    return category_to_taxon, list(taxa[known])
+    return (category_to_taxon, list(taxa[known])), target_has_hit, present_genes, missing
 
 
-def ref_taxa_of(df, taxon_index, rows=None):
-    """ref_taxa as a Categorical for ``rows`` of ``df`` (a boolean mask, or all).
+def count_headers_per_taxon(df, taxon_index, rows=None):
+    """Distinct headers per reference taxon, over ``rows`` (boolean mask) or all.
 
-    Categories are always the full ``taxa`` list, so value_counts orders ties
-    exactly as it did on the materialised column.
+    Deduplication runs in polars.
+    Ordered by count descending, ties in taxon order, zero-count taxa
+    included: the diamond_top_ref.csv order.
     """
     category_to_taxon, taxa = taxon_index
-    codes = df["target"].cat.codes.to_numpy()
+    codes = target_codes(df)
+    header = df["header"].to_numpy()
     if rows is not None:
         codes = codes[rows]
-    return Categorical.from_codes(category_to_taxon[codes], categories=taxa)
+        header = header[rows]
+
+    if not taxa:
+        return []
+    n_taxa = len(taxa)
+    # One int64 key per (header, taxon): hashing one column is cheaper than a
+    # two-column row hash. Only the per-taxon counts are used.
+    distinct = (
+        pl.DataFrame({"header": header, "taxon": category_to_taxon[codes]})
+        .lazy()
+        .filter(pl.col("taxon") >= 0)
+        .select(key=pl.col("header").cast(pl.Int64) * n_taxa + pl.col("taxon"))
+        .unique()
+        .select(pl.col("key") % n_taxa)
+        .collect()
+    )
+    counts = bincount(distinct["key"].to_numpy(), minlength=n_taxa)
+    return [(str(taxa[i]), counts[i]) for i in argsort(-counts, kind="stable")]
 
 
 def top_ref_row_mask(df, taxon_index, top_refs):
@@ -956,100 +895,243 @@ def top_ref_row_mask(df, taxon_index, top_refs):
     # Trailing False catches taxon code -1 (target with no taxon).
     taxon_is_top = array([t in top_refs for t in taxa] + [False], dtype=bool)
     category_is_top = taxon_is_top[category_to_taxon]
-    return category_is_top[df["target"].cat.codes.to_numpy()]
+    return category_is_top[target_codes(df)]
 
 
-def build_target_category_maps(df, target_to_taxon, gene_taxons):
-    """Resolve the hot loop's per-target facts once per CATEGORY.
+def select_hits(df, target_to_taxon, gene_taxons, *, genome, debug):
+    """Apply the per-header hit filters to every header at once.
 
-    ``target``, ``gene``, ``ref`` and the ``gene_taxons`` membership test are
-    functions of the target alone, but the loop evaluated them per ROW -- with
-    ~5e5 targets over ~1e8 rows that repeats identical work ~300x, and the
-    membership test scans a list each time.
+    For each run of rows sharing a header:
+      * pool: keep targets whose summed score is >= 90% of the best target's;
+      * multi: where hits span several genes, kick each candidate that overlaps
+        the top hit by >= 30% with a >= 1.1x score gap, and drop every hit
+        sharing a kicked uid;
+      * emit: reads keep the first survivor per frame; genome runs the multi
+        step per frame and keeps the first survivor per gene, or only the top
+        hit when the frame has one gene.
 
-    Returns four lists indexed by the frame's target codes.  ``genes[c] is
-    None`` marks a target missing from the orthoset; callers raise against the
-    offending row so the error still names a header.
+    A row only counts when its taxon is a top ref (``gene_taxons``) for its
+    target's own gene.
+
+    The Python loop this replaces fixed the tie orders, which are kept: a
+    header's hits are visited by first appearance of their target and then
+    row, and genome frames in the order that visit first meets them; each sort
+    is stable descending by score over that visit order.
+
+    Returns ``(output, multi_kicks, log_lines)``; ``output`` maps gene to hits
+    in emission order.
     """
-    categories = df["target"].cat.categories
-    size = len(categories)
-    targets = [None] * size
-    genes = [None] * size
-    refs = [None] * size
-    valid = [False] * size
+    output = defaultdict(list)
+    if df["target"].null_count():
+        # Not reachable from a Diamond TSV (every row carries a target).
+        raise ValueError("target column contains nulls")
+    codes = target_codes(df)
+    if codes.size == 0:
+        return output, 0, []
 
-    # Filtering rows does not prune categories, so the frame still carries
-    # every target in the orthoset (2.4e6 for endopterygota) while the rows
-    # reference far fewer. Resolve only the codes actually present.
-    for code in unique(df["target"].cat.codes.to_numpy()).tolist():
-        key = categories[code]
+    # target, gene, ref and top-ref validity depend only on the target, so they
+    # are resolved once per category actually present (filtering rows does not
+    # prune categories).
+    categories = df["target"].cat.get_categories()
+    size = categories.len()
+    cat_target, cat_gene, cat_ref = [None] * size, [None] * size, [None] * size
+    valid = zeros(size, dtype=bool)
+    gene_id = full(size, -1, dtype=int32)
+    target_id = full(size, -1, dtype=int32)
+    gene_ids, target_ids, unknown = {}, {}, []
+    # Codes are bounded integers: mark them, rather than unique()'s sort.
+    seen = zeros(size, dtype=bool)
+    seen[codes] = True
+    present = flatnonzero(seen)
+    for code, key in zip(present.tolist(), categories.gather(present).to_list()):
         entry = target_to_taxon.get(key)
         if entry is None:
+            unknown.append(code)
             continue
         gene, ref = entry[0], entry[1]
-        targets[code] = key.split("|", 1)[1] if "|" in key else key
-        genes[code] = gene
-        refs[code] = ref
-        # Membership is per gene/ref, so the list scan happens once per target.
+        target = key.split("|", 1)[1] if "|" in key else key
+        cat_target[code], cat_gene[code], cat_ref[code] = target, gene, ref
         valid[code] = ref in gene_taxons.get(gene, ())
-    return targets, genes, refs, valid
+        gene_id[code] = gene_ids.setdefault(gene, len(gene_ids))
+        target_id[code] = target_ids.setdefault(target, len(target_ids))
 
+    if unknown:
+        first = int(flatnonzero(isin(codes, unknown))[0])
+        key = categories[int(codes[first])]
+        if not genome:
+            raise KeyError(key)
+        print(
+            f"Diamond hit references unknown target {key!r} (header {df['header'][first]!r}). "
+            f"This usually means the cached Diamond output at 'diamond/<sensitivity>.tsv[.gz]' "
+            f"is stale relative to the current orthoset. Delete the cached file and rerun, "
+            f"or regenerate the orthoset with Makeref --diamond."
+        )
+        raise RuntimeError(f"Diamond hit references unknown target {key!r}")
 
-def drop_unmatchable_rows(df, category_maps):
-    """Drop rows whose target can never yield a hit for its own gene.
-
-    The top-ref filter keeps a row when its taxon is a top ref of ANY gene;
-    process_lines then skips it unless the taxon is a top ref of the target's
-    gene. Dropping those here keeps them out of the workers and the result
-    pickling. Rows whose target is missing from the orthoset are kept so
-    process_lines still raises on them.
-    """
-    _, cat_gene, _, cat_valid = category_maps
-    # Trailing True keeps a null target code so hit_columns still rejects it.
-    keep = array(
-        [valid or gene is None for valid, gene in zip(cat_valid, cat_gene)] + [True],
-        dtype=bool,
+    group = ["run", "frame"] if genome else ["run"]
+    reverse = pl.col("frame") < 0
+    ranked = (
+        df.select(
+            "header", "frame", "evalue", "qstart", "qend",
+            score32=pl.col("score"),
+            code=pl.col("target").to_physical(),
+        )
+        .with_columns(
+            pl.Series("keep", valid[codes]),
+            pl.Series("gene", gene_id[codes]),
+            pl.Series("target", target_id[codes]),
+        )
+        .lazy()
+        .filter(pl.col("keep"))
+        .with_columns(
+            row=pl.int_range(pl.len(), dtype=pl.Int64),
+            # Header rows are contiguous; a run is one header's block.
+            run=(pl.col("header") != pl.col("header").shift()).fill_null(True).cum_sum(),
+            # Float64 like the loop's Python sums; float32 scores of similar
+            # magnitude add exactly in float64, so summation order is moot.
+            score=pl.col("score32").cast(pl.Float64),
+            qs=pl.when(reverse).then(pl.col("qend")).otherwise(pl.col("qstart")).cast(pl.Int64),
+            qe=pl.when(reverse).then(pl.col("qstart")).otherwise(pl.col("qend")).cast(pl.Int64),
+        )
+        .with_columns(
+            pool=pl.col("score").sum().over("run", "target"),
+            visit=pl.col("row").min().over("run", "target") * pl.len() + pl.col("row"),
+        )
+        .filter(pl.col("pool") >= pl.col("pool").max().over("run") * 0.9)
     )
-    rows = keep[df["target"].cat.codes.to_numpy()]
-    return df if rows.all() else df[rows]
+    if genome:
+        ranked = ranked.with_columns(first_visit=pl.col("visit").min().over(group)).sort(
+            ["run", "first_visit", "score", "visit"], descending=[False, False, True, False]
+        )
+    else:
+        ranked = ranked.sort(["run", "score", "visit"], descending=[False, True, False])
 
-
-def hit_columns(df):
-    """Column arrays for the hot loop, target as CODES not strings.
-
-    ``df["target"].to_numpy()`` would materialise one Python string per row;
-    the codes index the maps from ``build_target_category_maps`` instead.
-    """
-    codes = df["target"].cat.codes.to_numpy()
-    if codes.size and codes.min() < 0:
-        # Would silently index the maps from the end. Not reachable from a
-        # Diamond TSV (every row carries a target), so fail loudly if it is.
-        raise ValueError("target column contains nulls")
-    return (
-        df["header"].to_numpy(),
-        codes,
-        df["frame"].to_numpy(),
-        df["evalue"].to_numpy(),
-        df["score"].to_numpy(),
-        df["qstart"].to_numpy(),
-        df["qend"].to_numpy(),
+    first = lambda c: pl.col(c).first().over(group)
+    master_score = first("score")
+    ranked = (
+        ranked.with_columns(
+            pos=pl.int_range(pl.len()).over(group),
+            genes=pl.col("gene").n_unique().over(group),
+        )
+        .with_columns(
+            kick=(pl.col("genes") > 1)
+            & (pl.col("pos") > 0)
+            & (pl.col("gene") != first("gene"))
+            & ((first("qe") - first("qs")) != 0)
+            & (
+                (pl.min_horizontal(first("qe"), pl.col("qe")) - pl.max_horizontal(first("qs"), pl.col("qs")))
+                .clip(lower_bound=0)
+                / (first("qe") - first("qs"))
+                >= 0.3
+            )
+            & (
+                pl.when((master_score == 0) | (pl.col("score") == 0))
+                .then(0.0)
+                .otherwise(
+                    pl.max_horizontal(master_score, pl.col("score"))
+                    / pl.min_horizontal(master_score, pl.col("score"))
+                )
+                >= 1.1
+            )
+        )
+        .collect()
     )
+    multi_kicks = int(ranked["kick"].sum())
 
+    # Kicks match on the uid string, so a kick also drops other hits that share
+    # the uid. Only groups with a kick need uids; they are few, so this runs in
+    # Python and mirrors the loop's string sets directly.
+    names = list(target_ids)
+    genes = list(gene_ids)
+    skipped, log_lines = [], []
+    kicked_groups = ranked.filter(pl.col("kick").any().over(group))
+    if kicked_groups.height:
+        cols = kicked_groups.select(
+            "row", "run", "frame", "header", "target", "gene", "code", "qs", "qe", "kick", "score32"
+        )
+        rows_l, run_l, frame_l, node_l, tid_l, gid_l, code_l, qs_l, qe_l, kick_l, score_l = (
+            cols[c].to_list() for c in cols.columns
+        )
+        start = 0
+        total = len(rows_l)
+        while start < total:
+            end = start + 1
+            key = (run_l[start], frame_l[start]) if genome else run_l[start]
+            while end < total and ((run_l[end], frame_l[end]) if genome else run_l[end]) == key:
+                end += 1
+            members = range(start, end)
+            uids = [f"{node_l[i]}{names[tid_l[i]]}{qs_l[i]}" for i in members]
+            kicked = {uids[i - start] for i in members if kick_l[i]}
+            dropped = [uids[i - start] in kicked for i in members]
+            skipped.extend(rows_l[i] for i in members if dropped[i - start])
 
-def header_run_bounds(df):
-    """Return ``(starts, ends)`` positional bounds of each header run.
+            if debug and not genome:
+                m = start
+                for i in members:
+                    if kick_l[i] and frame_l[i] != frame_l[m]:
+                        log_lines.append(",".join(str(f) for f in (
+                            genes[gid_l[i]], node_l[i], frame_l[i], cat_ref[code_l[i]], score_l[i], qs_l[i], qe_l[i],
+                            "Kicked out by",
+                            genes[gid_l[m]], node_l[m], frame_l[m], cat_ref[code_l[m]], score_l[m], qs_l[m], qe_l[m],
+                        )))
+            elif debug:
+                kept = {}
+                for i in members:
+                    if not dropped[i - start] and gid_l[i] not in kept:
+                        kept[gid_l[i]] = i
+                for i in members:
+                    if not dropped[i - start]:
+                        continue
+                    winner = None
+                    for g, k in kept.items():
+                        if g != gid_l[i] and (winner is None or score_l[k] > score_l[winner]):
+                            winner = k
+                    line = f"{genes[gid_l[i]]}, {node_l[i]}, {score_l[i]}, {qs_l[i]}, {qe_l[i]}"
+                    if winner is not None:
+                        w = winner
+                        line += (f" Multi kicked out by {genes[gid_l[w]]}, {node_l[w]}, "
+                                 f"{score_l[w]}, {qs_l[w]}, {qe_l[w]}")
+                    else:
+                        line += " Multi kicked"
+                    log_lines.append(line)
+            start = end
 
-    Diamond emits a query's HSPs together, so header rows are contiguous.
-    ``ends`` is inclusive: run ``i`` is ``df.iloc[starts[i]:ends[i] + 1]``.
-    """
-    hdr = df["header"].to_numpy()
-    if len(hdr) == 0:
-        return empty(0, dtype=int64), empty(0, dtype=int64)
+    live = ranked.filter(~pl.col("row").is_in(skipped)) if skipped else ranked
+    if genome:
+        emitted = live.filter(
+            pl.when(pl.col("genes") > 1)
+            .then(pl.struct("run", "frame", "gene").is_first_distinct())
+            .otherwise(pl.col("pos") == 0)
+        )
+    else:
+        emitted = live.filter(pl.struct("run", "frame").is_first_distinct())
 
-    changes = flatnonzero(hdr[1:] != hdr[:-1]) + 1
-    starts = concatenate((array([0], dtype=int64), changes))
-    ends = concatenate((changes - 1, array([len(hdr) - 1], dtype=int64)))
-    return starts, ends
+    # Group by gene before building, keeping emission order inside each gene
+    # and genes in order of first emission: one comprehension, then a slice
+    # per gene instead of a dict append per hit.
+    # The position must be global: int_range inside over() counts per group.
+    emitted = (
+        emitted.with_columns(position=pl.int_range(pl.len()))
+        .with_columns(first=pl.col("position").min().over("gene"))
+        .sort("first", maintain_order=True)
+    )
+    hits = [
+        Hit(node, (t := cat_target[c]), fr, ev, sc, qs, qe, cat_gene[c], f"{node}{t}{qs}", cat_ref[c])
+        for node, c, fr, ev, sc, qs, qe in zip(
+            *(emitted[col].to_list() for col in ("header", "code", "frame", "evalue", "score32", "qs", "qe"))
+        )
+    ]
+    start = 0
+    for code, count in zip(*(
+        emitted.group_by("first", maintain_order=True)
+        .agg(pl.col("code").first(), count=pl.len())
+        .select("code", "count")
+        .get_columns()
+    )):
+        count = int(count)
+        output[cat_gene[int(code)]] = hits[start:start + count]
+        start += count
+    return output, multi_kicks, log_lines
 
 
 def _run_diamond(
@@ -1206,7 +1288,7 @@ def rewrite_legacy_diamond_tsv(out_path: str, verbose: int = 0) -> bool:
     return True
 
 
-def _try_load_existing_results(out_path: str, verbose: int) -> DataFrame | None:
+def _try_load_existing_results(out_path: str, verbose: int) -> pl.DataFrame | None:
     """Try to load a pre-existing Diamond TSV; return None on failure."""
     if not path.exists(out_path) or stat(out_path).st_size == 0:
         return None

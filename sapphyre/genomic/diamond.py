@@ -2,13 +2,12 @@ from argparse import Namespace
 from collections import Counter, defaultdict
 from decimal import Decimal
 
-from math import ceil
 from multiprocessing import get_context
-from multiprocessing.pool import Pool
 from os import makedirs, path, stat
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from msgspec import json
+import polars as pl
 
 from ..utils.common import (
     HITS_COMPRESSION_DEFAULT,
@@ -29,10 +28,7 @@ from ..utils.diamond_utils import (
     DIAMOND_EXTENSIONS,
     Hit,
     MAP_MODES,
-    MINIMUM_CHUNKSIZE,
-    MultiArgs,
     NodeWindow,
-    ProcessingArgs,
     ReporterHit,
     THREAD_CAP,
     _do_top_reference,
@@ -44,187 +40,17 @@ from ..utils.diamond_utils import (
     f64_le_threshold,
     get_hit_seqs_and_headers,
     get_valid_variants,
-    header_run_bounds,
     iter_reconstructed_windows,
-    multi_filter,
     ntbatch_absent,
-    attach_ref_taxa,
-    build_target_category_maps,
-    hit_columns,
+    ref_taxa_index,
+    count_headers_per_taxon,
+    top_ref_row_mask,
+    select_hits,
     parse_csv,
 )
 
 
-@log_worker_errors
-def process_lines(pargs: ProcessingArgs) -> tuple[dict[str, Hit], int, list[str]]:
-    """Process a subset of lines from the Diamond tsv result.
-
-    Args:
-    ----
-        pargs (ProcessingArgs): The arguments for processing the lines.
-
-    Returns:
-    -------
-        tuple[dict[str, Hit], int, list[str]]:
-            A tuple containing the dictionary of hits grouped by header,
-            the number of hits kicked, and the list of kicked hits.
-    """
-    output = defaultdict(list)
-    multi_kicks = 0
-    this_log = []
-
-    df = pargs.grouped_data
-
-    # Hoist hot-loop attribute lookups to local names
-    target_to_taxon = pargs.target_to_taxon
-    gene_taxons = pargs.gene_taxons
-
-    # Header rows are contiguous, so bounds come from one pass, not a groupby.
-    # Column slices + .tolist() give the same objects .values did, far cheaper.
-    starts, ends = header_run_bounds(df)
-    # target/gene/ref and the gene_taxons test depend only on the target, so
-    # resolve them per category and index by code inside the loop.
-    categories = df["target"].cat.categories
-    cat_target, cat_gene, cat_ref, cat_valid = (
-        pargs.category_maps
-        if pargs.category_maps is not None
-        else build_target_category_maps(df, target_to_taxon, gene_taxons)
-    )
-    node_a, code_a, frame_a, evalue_a, score_a, qstart_a, qend_a = hit_columns(df)
-
-    for group_start, group_end in zip(starts, ends):
-        stop = group_end + 1
-        node_c = node_a[group_start:stop].tolist()
-        code_c = code_a[group_start:stop].tolist()
-        frame_c = frame_a[group_start:stop].tolist()
-        evalue_c = evalue_a[group_start:stop].tolist()
-        score_c = score_a[group_start:stop].tolist()
-        qstart_c = qstart_a[group_start:stop].tolist()
-        qend_c = qend_a[group_start:stop].tolist()
-
-        frame_to_hits = defaultdict(list)
-        target_to_hits = defaultdict(list)
-        pool_scores = defaultdict(float)
-
-        hits = []
-        for i in range(len(node_c)):
-            code = code_c[i]
-            if not cat_valid[code]:
-                if cat_gene[code] is None:
-                    key = categories[code]
-                    print(
-                        f"Diamond hit references unknown target {key!r} (header {node_c[i]!r}). "
-                        f"This usually means the cached Diamond output at 'diamond/<sensitivity>.tsv[.gz]' "
-                        f"is stale relative to the current orthoset. Delete the cached file and rerun, "
-                        f"or regenerate the orthoset with Makeref --diamond."
-                    )
-                    raise RuntimeError(
-                        f"Diamond hit references unknown target {key!r}"
-                    ) from None
-                continue
-
-            # These values are referenced multiple times
-            frame = frame_c[i]
-            qstart = qstart_c[i]
-            qend = qend_c[i]
-
-            # Negative frames coords are in reverse order.
-            if frame < 0:
-                qend, qstart = qstart, qend
-
-            target = cat_target[code]
-            node = node_c[i]
-            this_hit = Hit(
-                node,
-                target,
-                frame,
-                evalue_c[i],
-                score_c[i],
-                qstart,
-                qend,
-                cat_gene[code],
-                f"{node}{target}{qstart}",
-                cat_ref[code],
-            )
-
-            # Used to calculate the sum of each targets' individual scores
-            pool_scores[target] += this_hit.score
-
-            # Add the hit to a dict based on target
-            target_to_hits[target].append(len(hits))
-            hits.append(this_hit)
-
-        if pool_scores:
-            top_score = max(pool_scores.values())
-            top_score *= 0.9
-
-            # Filter hits based on target where the sum of scores is not greater than 90% of
-            # the highest targets' sum.
-            for target, indices in target_to_hits.items():
-                if pool_scores[target] >= top_score:
-                    for i in indices:
-                        frame_to_hits[hits[i].frame].append(i)
-
-        for indices in frame_to_hits.values():
-            indices.sort(key=lambda x: hits[x].score, reverse=True)
-            genes_present = {hits[i].gene for i in indices}
-
-            # Run multi filter if hits map to multiple genes
-            kicks = set()
-            if len(genes_present) > 1:
-                result = multi_filter(
-                    MultiArgs([hits[i] for i in indices], pargs.debug)
-                )
-                kicks = result.this_kicks
-                multi_kicks += result.kick_count
-
-                if pargs.debug and kicks:
-                    # Build a lookup of the top kept hit per gene for logging
-                    kept = {}
-                    for i in indices:
-                        hit = hits[i]
-                        if hit.uid not in kicks and hit.gene not in kept:
-                            kept[hit.gene] = hit
-
-                    for i in indices:
-                        hit = hits[i]
-                        if hit.uid not in kicks:
-                            continue
-                        # Find the top winner from a different gene
-                        winner = None
-                        for g, k in kept.items():
-                            if g != hit.gene:
-                                if winner is None or k.score > winner.score:
-                                    winner = k
-                        if winner:
-                            this_log.append(
-                                f"{hit.gene}, {hit.node}, {hit.score}, {hit.qstart}, {hit.qend}"
-                                f" Multi kicked out by"
-                                f" {winner.gene}, {winner.node}, {winner.score}, {winner.qstart}, {winner.qend}"
-                            )
-                        else:
-                            this_log.append(
-                                f"{hit.gene}, {hit.node}, {hit.score}, {hit.qstart}, {hit.qend}"
-                                f" Multi kicked"
-                            )
-
-                gene_done = set()
-                for i in indices:
-                    hit = hits[i]
-                    if hit.uid in kicks:
-                        continue
-                    if hit.gene in gene_done:
-                        continue
-                    gene_done.add(hit.gene)
-                    output[hit.gene].append(hit)
-            else:
-                top_hit = hits[indices[0]]
-                output[top_hit.gene].append(top_hit)
-
-    return this_log, multi_kicks, output
-
-
-def count_taxa(df, gfm, genome_score_filter, evalue_thresh):
+def count_taxa(df, taxon_index, gfm, genome_score_filter, evalue_thresh):
     """Count unique (header, ref_taxa) pairs after applying score/evalue filters.
 
     Filters the DataFrame according to the gene-finding-mode:
@@ -239,27 +65,24 @@ def count_taxa(df, gfm, genome_score_filter, evalue_thresh):
     # Initialize structures
     combined_count = Counter()
 
-    # Apply score filters
+    # Apply score filters as a row mask; None keeps every row.
     if gfm != "normal":
         if gfm in {"mapmulti", "map"}:
-            filtered_df = df[df["evalue"] <= evalue_thresh]
+            rows = df["evalue"].to_numpy() <= evalue_thresh
         else:
-            filtered_df = df
+            rows = None
     else:
-        filtered_df = df[df["score"] > genome_score_filter]
+        rows = df["score"].to_numpy() > genome_score_filter
 
-    logv(f"Hits after filter: {len(filtered_df)}")
+    logv(f"Hits after filter: {len(df) if rows is None else int(rows.sum())}")
 
-    # 2. Drop duplicates to keep only unique (header, ref_taxa) pairs
-    unique_pairs = filtered_df[["header", "ref_taxa"]].drop_duplicates()
+    # 2. Distinct headers per ref_taxa, by count descending.
+    ref_taxa_counts = count_headers_per_taxon(df, taxon_index, rows)
 
-    # 3. Efficiently count occurrences of each 'ref_taxa'
-    ref_taxa_counts = unique_pairs["ref_taxa"].value_counts()
+    # 3. Update the combined count dictionary
+    combined_count.update(dict(ref_taxa_counts))
 
-    # 4. Update the combined count dictionary
-    combined_count.update(ref_taxa_counts.to_dict())
-
-    # 5. Get the most common taxa
+    # 4. Get the most common taxa
     most_common = combined_count.most_common()
     return most_common
 
@@ -297,99 +120,20 @@ def convert_and_cull(this_args: ConvertArgs) -> ConvertReturn:
     return ConvertReturn(this_args.gene, output)
 
 
-# Set before the chunk pool is forked so workers inherit the frame instead of
-# having every chunk pickled across a boundary that already existed.
-_CHUNK_FRAME = None
-_CHUNK_CONTEXT = None
+def _process_hits(df, target_to_taxon, top_ref_picked, debug):
+    """Run the per-header hit filters over the whole frame.
 
-
-def _process_range(arg):
-    """Run process_lines over one chunk of the inherited frame."""
-    index, start, end = arg
-    target_to_taxon, gene_taxons, debug, category_maps = _CHUNK_CONTEXT
-    return process_lines(ProcessingArgs(
-        index, _CHUNK_FRAME.iloc[start: end + 1],
-        target_to_taxon, gene_taxons, debug, category_maps,
-    ))
-
-
-def _process_all_chunks(
-    df,
-    headers,
-    post_threads,
-    target_to_taxon,
-    top_ref_picked,
-    verbose,
-    debug,
-):
-    """Chunk the hits frame by header span and run process_lines in parallel.
+    Vectorised in polars; the per-chunk process pool this replaced spent more
+    time pickling results back than filtering.
 
     Returns ``(output, multi_kicks, log_lines)`` where ``output`` maps
     gene -> list of hits.
     """
-    per_thread = ceil(len(headers) / post_threads)
-    if per_thread <= MINIMUM_CHUNKSIZE:
-        per_thread = MINIMUM_CHUNKSIZE
-        chunks = ceil(len(headers) / per_thread)
-    else:
-        chunks = post_threads
-
-    # Header runs are contiguous, so the n-th unique header ends at ends[n].
-    # Chunks must end on a header boundary: process_lines pools scores per
-    # header, so a split header would have two workers decide on partial data.
-    _, ends = header_run_bounds(df)
-
-    indices = []
-    end_index = 0  # Defensive init so the x>1 branch can never see an unbound name
-    for x, i in enumerate(range(0, len(headers), per_thread), 1):
-        start_index = 0 if x == 1 else end_index + 1
-
-        if x != chunks:
-            # Clamp to avoid IndexError if chunks/per_thread ever
-            # desync from the actual loop count in a future refactor.
-            end_index = int(ends[min(i + per_thread - 1, len(ends) - 1)])
-        else:
-            end_index = len(df) - 1
-
-        indices.append((start_index, end_index))
-
-    global _CHUNK_FRAME, _CHUNK_CONTEXT
-
-    ranges = [(i, lo, hi) for i, (lo, hi) in enumerate(indices)]
-    _CHUNK_FRAME = df
-    _CHUNK_CONTEXT = (
-        target_to_taxon, top_ref_picked, debug,
-        build_target_category_maps(df, target_to_taxon, top_ref_picked),
+    output, multi_kicks, log_lines = select_hits(
+        df, target_to_taxon, top_ref_picked, genome=True, debug=debug,
     )
-    try:
-        if post_threads > 1:
-            # Forked here rather than reusing main()'s pool: that one predates
-            # the frame, so feeding it pickled every chunk out and every result
-            # back. Workers now inherit the frame copy-on-write and the
-            # dispatch carries an index and two offsets.
-            with get_context("fork").Pool(post_threads) as chunk_pool:
-                encoded_data = list(
-                    chunk_pool.imap(_process_range, ranges, chunksize=1)
-                )
-        else:
-            encoded_data = [_process_range(r) for r in ranges]
-    finally:
-        _CHUNK_FRAME = None
-        _CHUNK_CONTEXT = None
-
-    log_step("Data processed.", "Consolidating threads", lap=True, elapsed=True)
-
-    output = defaultdict(list)
-    multi_kicks = 0
-    log_lines = []
-    for this_log, mkicks, this_output in encoded_data:
-        for gene, hits in this_output.items():
-            output[gene].extend(hits)
-        multi_kicks += mkicks
-        if debug:
-            log_lines.extend(this_log)
-
-    return output, multi_kicks, log_lines
+    log_step("Data processed.", "Doing internal filters", lap=True, elapsed=True)
+    return output, multi_kicks, log_lines if debug else []
 
 
 def _run_and_load_diamond(
@@ -480,7 +224,7 @@ def _write_hits_to_db(
     """
     arguments = []
     # Convert the Decimal threshold to float once here so convert_and_cull's
-    # hot-loop comparison is float-vs-float (hit.evalue is a pandas float).
+    # hot-loop comparison is float-vs-float (hit.evalue is a Python float).
     # Decimal<->float comparisons go through float conversion per element,
     # which is correct but ~10-100x slower than a native float compare.
     hit_evalue_cutoff = float(precise_hit_threshold)
@@ -564,7 +308,10 @@ def main(args: Namespace) -> bool:
     post_threads = args.processes if args.processes < THREAD_CAP else THREAD_CAP
     pool = None
     if post_threads > 1:
-        pool = Pool(post_threads)
+        # fork, not 3.14's forkserver default: forkserver workers re-import
+        # sapphyre and its dependencies. Created before the frame exists, so
+        # the fork is cheap.
+        pool = get_context("fork").Pool(post_threads)
     orthoset_db_path = path.join(orthoset_path, "rocksdb")
     diamond_db_path = path.join(
         orthoset_path,
@@ -670,9 +417,8 @@ def main(args: Namespace) -> bool:
     precise_diamond_threshold = Decimal("0.1") ** Decimal(
         args.diamond_evalue,
     )
-    # Float equivalents for the vectorised DataFrame filters below. Comparing a
-    # float64 column against a Decimal forces a per-element object-dtype loop;
-    # f64_le_threshold reproduces `col <= <Decimal>` bit-for-bit as float<=float.
+    # Float thresholds so the evalue filters below compare float to float;
+    # f64_le_threshold reproduces `col <= <Decimal>` bit-for-bit.
     hit_threshold_f = f64_le_threshold(precise_hit_threshold)
     diamond_threshold_f = f64_le_threshold(precise_diamond_threshold)
 
@@ -734,7 +480,9 @@ def main(args: Namespace) -> bool:
     global_log = []
     genome_score_filter = 200  # Default value for genome score filter
 
-    attach_ref_taxa(df, target_to_taxon)
+    taxon_index, target_has_hit, present_genes, missing = ref_taxa_index(
+        df, target_to_taxon,
+    )
 
     # Total Hits
     logv(f"Total hits: {len(df)}")
@@ -742,7 +490,7 @@ def main(args: Namespace) -> bool:
     logv(f"Average score: {df['score'].mean()}")
     # Average evalue
     logv(f"Average evalue: {df['evalue'].mean()}")
-    most_common = count_taxa(df, gfm, genome_score_filter, hit_threshold_f)
+    most_common = count_taxa(df, taxon_index, gfm, genome_score_filter, hit_threshold_f)
 
     with open(path.join(orthoset_root, "diamond_top_ref.csv"), "w") as fp:
         fp.write("Global count\n")
@@ -750,9 +498,9 @@ def main(args: Namespace) -> bool:
             fp.write(f"{k},{v}\n")
 
     # DOING VARIANT FILTER
-    # One pass; get_valid_variants would otherwise rescan for the same set.
-    target_has_hit = set(df["target"].unique())
-    present_genes = {target_to_taxon[target][0] for target in target_has_hit}
+    if missing is not None:
+        # The per-target orthoset lookup raised here before.
+        raise KeyError(missing)
     valid_variants = get_valid_variants(
         df, gfm, target_to_taxon, present_genes, target_has_hit,
     )
@@ -774,29 +522,21 @@ def main(args: Namespace) -> bool:
 
     log_step("Wrote top refs.", "Processing data.", lap=True, elapsed=True)
     if not gfm == "multi":
-        df = df[df["evalue"] <= hit_threshold_f]
+        df = df.filter(pl.col("evalue") <= hit_threshold_f)
     else:
-        df = df[df["evalue"] <= diamond_threshold_f]
-    df = df[
-        df["ref_taxa"].isin(quick_top_ref)
-    ]  # Quickly filter out hits that are not in the top refs
-    headers = df["header"].unique()
-
-    if len(headers) > 0:
-        output, multi_kicks, chunk_log = _process_all_chunks(
+        df = df.filter(pl.col("evalue") <= diamond_threshold_f)
+    # Quickly filter out hits that are not in the top refs
+    df = df.filter(pl.Series(top_ref_row_mask(df, taxon_index, quick_top_ref)))
+    if len(df) > 0:
+        output, multi_kicks, chunk_log = _process_hits(
             df,
-            headers,
-            post_threads,
             target_to_taxon,
             top_ref_picked,
-            args.verbose,
             args.debug,
         )
         del df
         if args.debug:
             global_log.extend(chunk_log)
-
-        log_step("Done!", "Doing internal filters", lap=True, elapsed=True)
 
         internal_kicks, node_list, internal_log = _run_internal_filters(
             output, pool, args.debug

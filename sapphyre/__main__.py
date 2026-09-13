@@ -2720,6 +2720,9 @@ def main():
     if not hasattr(args, "func"):
         parser.print_help()
         parser.exit()
+    # Polars sizes its thread pool once, at import, and otherwise takes every
+    # core. Pin it to -p before any stage imports it.
+    os.environ["POLARS_MAX_THREADS"] = str(max(1, args.processes))
     _check_required_binaries(args.func.__name__)
     _OPTIONAL_ALIGNERS = {"mafft": "mafft", "clustal": "clustalo"}
     selected_aligner = getattr(args, "align_method", None)
