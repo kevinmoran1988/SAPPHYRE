@@ -7,7 +7,6 @@ from collections import defaultdict
 from decimal import Decimal
 from math import ceil
 from multiprocessing import get_context
-from multiprocessing.pool import Pool
 from os import makedirs, path, stat
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -53,8 +52,11 @@ from ..utils.diamond_utils import (
     get_head_to_seq,
     get_valid_variants,
     multi_filter,
-    attach_ref_taxa,
+    ref_taxa_index,
+    ref_taxa_of,
+    top_ref_row_mask,
     build_target_category_maps,
+    drop_unmatchable_rows,
     hit_columns,
     parse_csv,
 )
@@ -64,7 +66,7 @@ from ..utils.diamond_utils import (
 # ---------------------------------------------------------------------------
 
 
-def count_taxa(df: DataFrame) -> list[tuple[str, int]]:
+def count_taxa(df: DataFrame, taxon_index) -> list[tuple[str, int]]:
     """Return taxa ranked by unique-header frequency in the top 25% by score.
 
     The cut is taken by partitioning rather than nlargest, which sorts the whole
@@ -82,7 +84,11 @@ def count_taxa(df: DataFrame) -> list[tuple[str, int]]:
     if shortfall > 0:
         selected[flatnonzero(scores == threshold)[:shortfall]] = True
 
-    unique_pairs = df[selected][["header", "ref_taxa"]].drop_duplicates()
+    # ref_taxa is gathered for the selected quarter only, never the whole frame.
+    unique_pairs = DataFrame({
+        "header": df["header"].to_numpy()[selected],
+        "ref_taxa": ref_taxa_of(df, taxon_index, selected),
+    }).drop_duplicates()
     # value_counts is already ordered by descending count; the Counter round
     # trip this replaces re-sorted it to reach the same order.
     return list(unique_pairs["ref_taxa"].value_counts().items())
@@ -296,7 +302,10 @@ def main(args: Namespace) -> bool:
 
     num_threads = args.processes
     post_threads = min(args.processes, THREAD_CAP)
-    pool = Pool(post_threads) if post_threads > 1 else None
+    # fork, not 3.14's forkserver default: forkserver workers re-import
+    # sapphyre, pandas and pyarrow. Created before the frame exists, so the
+    # fork is cheap.
+    pool = get_context("fork").Pool(post_threads) if post_threads > 1 else None
 
     orthoset_db_path = path.join(orthoset_path, "rocksdb")
     diamond_db_path = path.join(orthoset_path, "diamond", f"{orthoset}.dmnd")
@@ -441,10 +450,10 @@ def main(args: Namespace) -> bool:
     global_log: list[str] = []
     dupe_divy_headers: dict[str, set] = defaultdict(set)
 
-    attach_ref_taxa(df, target_to_taxon)
+    taxon_index = ref_taxa_index(df, target_to_taxon)
 
     logv(f"Total hits: {len(df)}")
-    most_common = count_taxa(df)
+    most_common = count_taxa(df, taxon_index)
 
     with open(path.join(orthoset_root, "diamond_top_ref.csv"), "w") as fp:
         fp.write("Global count\n")
@@ -474,7 +483,7 @@ def main(args: Namespace) -> bool:
         df = df[df["evalue"] <= hit_threshold_f]
     else:
         df = df[df["evalue"] <= diamond_threshold_f]
-    df = df[df["ref_taxa"].isin(quick_top_ref)]
+    df = df[top_ref_row_mask(df, taxon_index, quick_top_ref)]
 
     headers = df["header"].unique()
 
@@ -673,6 +682,10 @@ def _process_all_chunks(
     """
     global _CHUNK_FRAME, _CHUNK_CONTEXT
 
+    category_maps = build_target_category_maps(df, target_to_taxon, top_ref_picked)
+    df = drop_unmatchable_rows(df, category_maps)
+    headers = df["header"].unique()
+
     per_thread = ceil(len(headers) / post_threads)
     if per_thread <= MINIMUM_CHUNKSIZE:
         per_thread = MINIMUM_CHUNKSIZE
@@ -684,12 +697,11 @@ def _process_all_chunks(
     ranges = [(i, s, e) for i, (s, e) in enumerate(indices)]
 
     _CHUNK_FRAME = df
-    _CHUNK_CONTEXT = (
-        target_to_taxon, top_ref_picked, args.debug,
-        build_target_category_maps(df, target_to_taxon, top_ref_picked),
-    )
+    _CHUNK_CONTEXT = (target_to_taxon, top_ref_picked, args.debug, category_maps)
     try:
-        if post_threads > 1:
+        if not ranges:
+            encoded_data = []
+        elif post_threads > 1:
             with get_context("fork").Pool(post_threads) as chunk_pool:
                 encoded_data = list(
                     chunk_pool.imap(_process_range, ranges, chunksize=1)

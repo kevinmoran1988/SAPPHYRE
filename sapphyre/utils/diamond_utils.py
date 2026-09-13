@@ -716,7 +716,7 @@ def get_hit_seqs_and_headers(nt_db, recipe, nodes_present, hit_nodes):
 # Set before the read pool is forked so workers inherit them instead of
 # pickling a million-entry node set to every one of them.
 _SCAN_DB_PATH = None
-_SCAN_NODES = None
+_SCAN_SCANNER = None
 _SCAN_STATE = {}
 
 
@@ -724,13 +724,13 @@ def _scan_batches(batch_ids):
     """Read and scan a slice of the recipe. Runs in a forked read worker."""
     state = _SCAN_STATE
     if not state:
+        # A RocksDB handle cannot cross the fork, so each worker opens its own.
         state["db"] = RocksDB(_SCAN_DB_PATH, read_only=True)
-        state["scanner"] = NtBatchScanner(list(_SCAN_NODES))
-    db, scanner = state["db"], state["scanner"]
+    db = state["db"]
 
     out = {}
     for i in batch_ids:
-        scanner.scan_into(db.get_bytes(f"ntbatch:{i}"), out)
+        _SCAN_SCANNER.scan_into(db.get_bytes(f"ntbatch:{i}"), out)
     return out
 
 
@@ -757,9 +757,11 @@ def get_head_to_seq(nt_db, recipe, nodes_present, nt_db_path=None, threads=1):
     # cost of scanning them and wrap_rocks holds the GIL, so the batches go to
     # processes when there are enough to be worth the fork.
     if threads > 1 and nt_db_path is not None and len(recipe) > 1:
-        global _SCAN_DB_PATH, _SCAN_NODES
+        global _SCAN_DB_PATH, _SCAN_SCANNER
         _SCAN_DB_PATH = nt_db_path
-        _SCAN_NODES = nodes_present
+        # Built once before the fork and inherited. Each worker rebuilding it
+        # from the node set cost more CPU than the scan itself.
+        _SCAN_SCANNER = NtBatchScanner(list(nodes_present))
         workers = min(threads, len(recipe))
         stride = math.ceil(len(recipe) / workers)
         chunks = [recipe[i:i + stride] for i in range(0, len(recipe), stride)]
@@ -771,7 +773,7 @@ def get_head_to_seq(nt_db, recipe, nodes_present, nt_db_path=None, threads=1):
             return head_to_seq
         finally:
             _SCAN_DB_PATH = None
-            _SCAN_NODES = None
+            _SCAN_SCANNER = None
 
     head_to_seq = {}
     scanner = NtBatchScanner(list(nodes_present))
@@ -906,16 +908,18 @@ def parse_csv(out_path: str) -> DataFrame:
     return table.to_pandas(self_destruct=True, split_blocks=True)
 
 
-def attach_ref_taxa(df, target_to_taxon):
-    """Set ``df["ref_taxa"]``, the reference taxon of each hit's target.
+def ref_taxa_index(df, target_to_taxon):
+    """Map each target CATEGORY to a reference-taxon code.
 
-    ref_taxa is a function of target alone, and target is already
-    dictionary-encoded, so the taxon is resolved once per CATEGORY and the rows
-    get an int32 gather.  Building an object array holding one taxon string per
-    row and letting Categorical factorise it costs ~35x as much at 1e8 rows.
+    ref_taxa is a function of target alone, so it is never stored per row:
+    consumers gather taxon codes for just the rows they touch.  At 9e8 rows a
+    materialised column cost a ~3.5GB int32 gather plus the column itself.
+
+    Returns ``(category_to_taxon, taxa)``.  ``category_to_taxon`` is int32 with
+    a trailing -1, so target code -1 gathers taxon -1 (NaN).
     """
     categories = df["target"].cat.categories
-    # "" marks a target with no taxon; it never becomes a category.
+    # "" marks a target with no taxon; it never becomes a taxon.
     per_category = [
         target_to_taxon[t][1] if t in target_to_taxon else ""
         for t in categories
@@ -925,14 +929,34 @@ def attach_ref_taxa(df, target_to_taxon):
 
     remap = full(len(taxa), -1, dtype=int32)
     remap[known] = arange(int(known.sum()), dtype=int32)
-    # Trailing -1 maps target code -1 (absent target) to NaN, as the object
-    # lookup's trailing None did.
     category_to_taxon = append(remap[inverse].astype(int32), int32(-1))
+    return category_to_taxon, list(taxa[known])
 
-    df["ref_taxa"] = Categorical.from_codes(
-        category_to_taxon[df["target"].cat.codes.to_numpy()],
-        categories=list(taxa[known]),
-    )
+
+def ref_taxa_of(df, taxon_index, rows=None):
+    """ref_taxa as a Categorical for ``rows`` of ``df`` (a boolean mask, or all).
+
+    Categories are always the full ``taxa`` list, so value_counts orders ties
+    exactly as it did on the materialised column.
+    """
+    category_to_taxon, taxa = taxon_index
+    codes = df["target"].cat.codes.to_numpy()
+    if rows is not None:
+        codes = codes[rows]
+    return Categorical.from_codes(category_to_taxon[codes], categories=taxa)
+
+
+def top_ref_row_mask(df, taxon_index, top_refs):
+    """Boolean row mask: the hit's reference taxon is in ``top_refs``.
+
+    Resolved per category first, so the rows need one bool gather rather than
+    a string ``isin`` over the whole frame.
+    """
+    category_to_taxon, taxa = taxon_index
+    # Trailing False catches taxon code -1 (target with no taxon).
+    taxon_is_top = array([t in top_refs for t in taxa] + [False], dtype=bool)
+    category_is_top = taxon_is_top[category_to_taxon]
+    return category_is_top[df["target"].cat.codes.to_numpy()]
 
 
 def build_target_category_maps(df, target_to_taxon, gene_taxons):
@@ -969,6 +993,25 @@ def build_target_category_maps(df, target_to_taxon, gene_taxons):
         # Membership is per gene/ref, so the list scan happens once per target.
         valid[code] = ref in gene_taxons.get(gene, ())
     return targets, genes, refs, valid
+
+
+def drop_unmatchable_rows(df, category_maps):
+    """Drop rows whose target can never yield a hit for its own gene.
+
+    The top-ref filter keeps a row when its taxon is a top ref of ANY gene;
+    process_lines then skips it unless the taxon is a top ref of the target's
+    gene. Dropping those here keeps them out of the workers and the result
+    pickling. Rows whose target is missing from the orthoset are kept so
+    process_lines still raises on them.
+    """
+    _, cat_gene, _, cat_valid = category_maps
+    # Trailing True keeps a null target code so hit_columns still rejects it.
+    keep = array(
+        [valid or gene is None for valid, gene in zip(cat_valid, cat_gene)] + [True],
+        dtype=bool,
+    )
+    rows = keep[df["target"].cat.codes.to_numpy()]
+    return df if rows.all() else df[rows]
 
 
 def hit_columns(df):
