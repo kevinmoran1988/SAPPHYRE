@@ -11,6 +11,7 @@ import openpyxl
 import requests
 from bs4 import BeautifulSoup
 from isal import igzip as isal_gzip
+from isal import isal_zlib
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -18,6 +19,13 @@ from ..utils.core import logv, logerr
 from ..utils.common import log_worker_errors, run_tool
 
 _DOWNLOAD_BUFFER = 1 << 20  # 1 MiB
+
+# SRA and WGS downloads are written here and moved into place once complete, so
+# a file under its final name is never partial. Prepare ignores directories.
+_STAGING = ".download"
+
+# fastq-dump --split-3 outputs: unpaired reads, then mates 1 and 2.
+_SRR_OUTPUTS = ("{}.fastq.gz", "{}_1.fastq.gz", "{}_2.fastq.gz")
 
 # Assembly accessions (GCA_ = GenBank, GCF_ = RefSeq) name a genome, not a run,
 # so they go to the Datasets API instead of the SRA/WGS scrapers.
@@ -47,6 +55,20 @@ def _make_retrying_session() -> requests.Session:
 _HTTP = _make_retrying_session()
 
 
+def _gzip_complete(path):
+    """Whether ``path`` decompresses to its end with a valid CRC.
+
+    Catches files left truncated by a download interrupted before staging existed.
+    """
+    try:
+        with isal_gzip.open(path, "rb") as fp:
+            while fp.read(_DOWNLOAD_BUFFER):
+                pass
+    except (OSError, EOFError, isal_zlib.error):
+        return False
+    return True
+
+
 def download_parallel_srr(arguments):
     """Download parallel srr.
 
@@ -58,15 +80,38 @@ def download_parallel_srr(arguments):
         None: None.
     """
     command, srr_acession, path_to_download, verbose = arguments
+    outputs = [Path(path_to_download, name.format(srr_acession)) for name in _SRR_OUTPUTS]
+    existing = [path for path in outputs if path.is_file()]
+    staging = Path(path_to_download, _STAGING, srr_acession)
+    # Staged files mean an earlier run was interrupted, possibly mid-move.
+    if existing and not (staging.is_dir() and any(staging.iterdir())):
+        if all(_gzip_complete(path) for path in existing):
+            logv(f"{srr_acession} already present, skipping.")
+            return
+        logv(f"{srr_acession} is incomplete, downloading again.")
+
     logv(f"Attempting to download: {srr_acession}")
     logv(f"Download {srr_acession} to {path_to_download}...")
 
-    result = run_tool(
-        f"{command} {srr_acession} -O {path_to_download}",
-        context=f"for {srr_acession}",
-        shell=True,
-        stdout=PIPE,
-    )
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    try:
+        result = run_tool(
+            f"{command} {srr_acession} -O {staging}",
+            context=f"for {srr_acession}",
+            shell=True,
+            stdout=PIPE,
+        )
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    for path in outputs:
+        path.unlink(missing_ok=True)
+    for part in staging.iterdir():
+        part.replace(Path(path_to_download, part.name))
+    staging.rmdir()
+
     try:
         print(result.stdout.decode())
     except UnicodeDecodeError:
@@ -87,18 +132,29 @@ def download_parallel_wgs(arguments):
         None: None.
     """
     download_link, prefix, path_to_download, verbose = arguments
-    logv(f"Attempting to download: {prefix}")
-
     file_name = download_link.split("/")[-1]
+    path = Path(path_to_download, file_name)
+    if path.is_file():
+        if not file_name.endswith(".gz") or _gzip_complete(path):
+            logv(f"{file_name} already present, skipping.")
+            return
+        logv(f"{file_name} is incomplete, downloading again.")
 
+    logv(f"Attempting to download: {prefix}")
     logv(f"Download {file_name} to {path_to_download}...")
-    path = os.path.join(path_to_download, file_name)
 
-    with _HTTP.get(download_link, timeout=(30, None), stream=True) as resp:
-        resp.raise_for_status()
-        resp.raw.decode_content = True
-        with open(path, "wb") as fp:
-            shutil.copyfileobj(resp.raw, fp, length=_DOWNLOAD_BUFFER)
+    part = Path(path_to_download, _STAGING, file_name)
+    part.parent.mkdir(exist_ok=True)
+    try:
+        with _HTTP.get(download_link, timeout=(30, None), stream=True) as resp:
+            resp.raise_for_status()
+            resp.raw.decode_content = True
+            with open(part, "wb") as fp:
+                shutil.copyfileobj(resp.raw, fp, length=_DOWNLOAD_BUFFER)
+    except Exception:
+        part.unlink(missing_ok=True)
+        raise
+    part.replace(path)
 
 
 def download_genome(accession, path_to_download, verbose):
@@ -284,6 +340,12 @@ def main(args):
                     future.result()
                 except Exception:
                     failed += 1
+
+    # Only removed once empty, so staged files from a failed move are kept.
+    try:
+        Path(path_to_download, _STAGING).rmdir()
+    except OSError:
+        pass
 
     if failed:
         logerr(
