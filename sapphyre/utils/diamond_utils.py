@@ -6,6 +6,7 @@ import math
 import gzip
 from os import chmod, listdir, makedirs, path, remove, replace as os_replace, sep, stat
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import get_context
 from tempfile import NamedTemporaryFile
 
@@ -736,8 +737,11 @@ _POLARS_TYPES = {
     "frame": pl.Int8,
     "evalue": pl.Float64,
     "score": pl.Float32,
-    "qstart": pl.Int32,
-    "qend": pl.Int32,
+    # Query coordinates: genome windows are 1494nt and reads nearly always fit
+    # 16 bits, which halves two of the widest columns. parse_csv falls back to
+    # Int32 for a file that does not fit.
+    "qstart": pl.UInt16,
+    "qend": pl.UInt16,
     "sstart": pl.UInt32,
     "send": pl.UInt32,
     "coverage": pl.Float32,
@@ -764,6 +768,23 @@ def _column_names(field_count: int) -> list[str] | None:
     return None
 
 
+def _scan_diamond_tsv(out_path, names, schema):
+    """Read the Diamond columns of ``out_path`` with the given dtypes."""
+    # A fresh category mapping per file: the global one would keep every
+    # target from every taxon of an auto run.
+    schema = {**schema, "target": pl.Categorical(pl.Categories.random())}
+    # scan_csv streams the gzip; read_csv decompresses the whole file into
+    # memory first (18GB against 6GB at 1.5e8 rows). Selecting before collect
+    # skips the legacy columns while parsing.
+    return pl.scan_csv(
+        out_path,
+        separator="\t",
+        has_header=False,
+        new_columns=names,
+        schema_overrides=schema,
+    ).select(DIAMOND_COLUMNS).collect()
+
+
 def parse_csv(out_path: str) -> pl.DataFrame:
     """Parse a Diamond TSV into the hits frame.
 
@@ -784,20 +805,16 @@ def parse_csv(out_path: str) -> pl.DataFrame:
         return None
 
     schema = {k: v for k, v in _POLARS_TYPES.items() if k in names}
-    # A fresh category mapping per file: the global one would keep every
-    # target from every taxon of an auto run.
-    schema["target"] = pl.Categorical(pl.Categories.random())
     try:
-        # scan_csv streams the gzip; read_csv decompresses the whole file into
-        # memory first (18GB against 6GB at 1.5e8 rows). Selecting before
-        # collect skips the legacy columns while parsing.
-        frame = pl.scan_csv(
-            out_path,
-            separator="\t",
-            has_header=False,
-            new_columns=names,
-            schema_overrides=schema,
-        ).select(DIAMOND_COLUMNS).collect()
+        try:
+            frame = _scan_diamond_tsv(out_path, names, schema)
+        except pl.exceptions.ComputeError as e:
+            # A query longer than 65535nt overflows the UInt16 coordinates.
+            if "as dtype `u16`" not in str(e):
+                raise
+            logv("Query coordinates exceed 16 bits; parsing them as Int32.")
+            schema.update(qstart=pl.Int32, qend=pl.Int32)
+            frame = _scan_diamond_tsv(out_path, names, schema)
     except OSError as e:
         # A truncated gzip. The caller regenerates on EOFError, which is what
         # Python's gzip module raises for a truncated stream.
@@ -805,8 +822,13 @@ def parse_csv(out_path: str) -> pl.DataFrame:
 
     # The streaming scan leaves thousands of chunks per column. Only these
     # three are pulled into numpy over the whole frame; the rest stay in polars
-    # expressions, which read chunked columns directly.
-    return frame.with_columns(pl.col("header", "target", "score").rechunk())
+    # expressions, which read chunked columns directly. Polars releases the GIL
+    # while copying, so threads rechunk them in parallel.
+    with ThreadPoolExecutor(3) as pool:
+        columns = list(pool.map(
+            lambda name: frame.get_column(name).rechunk(), ("header", "target", "score"),
+        ))
+    return frame.with_columns(columns)
 
 
 def target_codes(df):
