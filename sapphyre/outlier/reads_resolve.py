@@ -664,13 +664,22 @@ def contigs_that_resolve(possible_contigs, nodes_out_of_region, min_overlap=0.25
     return contigs
 
 
+def _region_consensus(pairs, threshold, use_dupes):
+    """NT consensus of ``(header, sequence)`` pairs, as get_regions scans it."""
+    sequences = [x[1] for x in pairs]
+    if use_dupes:
+        consensus_seq = make_duped_consensus(pairs, threshold)
+    else:
+        consensus_seq = dumb_consensus(sequences, threshold, 0)
+    return convert_consensus(sequences, consensus_seq)
+
+
 def get_regions(
     seqeunces,
     nodes,
     threshold,
     use_dupes,
     minimum_ambig,
-    return_regions,
     minimum_distance=15,
     ambig_char="X",
 ):
@@ -683,27 +692,16 @@ def get_regions(
         threshold (Any): Threshold used for threshold.
         use_dupes (Any): Boolean flag controlling whether to use duplicate counts.
         minimum_ambig (Any): Value for minimum ambig.
-        return_regions (Any): Value for return regions.
         minimum_distance (Any): Value for minimum distance.
         ambig_char (Any): Value for ambig char.
     Returns:
     -------
         Any: Computed result for get regions.
     """
-    sequences = [x[1] for x in seqeunces]
-    if use_dupes:
-        consensus_seq = make_duped_consensus(seqeunces, threshold)
-    else:
-        consensus_seq = dumb_consensus(sequences, threshold, 0)
-
-    consensus_seq = convert_consensus(sequences, consensus_seq)
-    if return_regions:
-        return check_covered_bad_regions(
-            nodes, consensus_seq, minimum_ambig, minimum_distance, ambig_char
-        )
-    else:
-        rstart, rend = find_index_pair(consensus_seq, ambig_char)
-        return consensus_seq[rstart:rend].find(ambig_char) != -1
+    consensus_seq = _region_consensus(seqeunces, threshold, use_dupes)
+    return check_covered_bad_regions(
+        nodes, consensus_seq, minimum_ambig, minimum_distance, ambig_char
+    )
 
 
 def get_score(
@@ -821,9 +819,10 @@ def do_gene(
     raw_nodes = list(parse_fasta(path.join(nt_input, nt_gene)))
 
     # --- Early exit if no ambiguous region in consensus ---
-    gene_has_mismatch = get_regions(
-        raw_nodes, None, resolve_consensus, use_dupes, region_min_ambig, False
-    )
+    # Kept for the region scan below, which usually runs on the same input.
+    raw_consensus = _region_consensus(raw_nodes, resolve_consensus, use_dupes)
+    rstart, rend = find_index_pair(raw_consensus, "X")
+    gene_has_mismatch = raw_consensus[rstart:rend].find("X") != -1
     if not gene_has_mismatch:
         return (list(parse_fasta(aa_gene)), raw_nodes, log_output, False,
                 kicks, unresolved, contig_records, {})
@@ -863,14 +862,20 @@ def do_gene(
 
     # --- Recursive ambiguous-region resolution ---
     recursion_limit = 5
-    regions, consensus_seq = get_regions(
-        [(i.header, i.nt_sequence) for i in nodes],
-        nodes,
-        resolve_consensus,
-        use_dupes,
-        region_min_ambig,
-        True,
-    )
+    region_pairs = [(i.header, i.nt_sequence) for i in nodes]
+    if region_pairs == raw_nodes:
+        # Same headers and sequences in the same order: reuse the consensus.
+        regions, consensus_seq = check_covered_bad_regions(
+            nodes, raw_consensus, region_min_ambig, 15, "X"
+        )
+    else:
+        regions, consensus_seq = get_regions(
+            region_pairs,
+            nodes,
+            resolve_consensus,
+            use_dupes,
+            region_min_ambig,
+        )
     changes_made = True
     had_region = False
 
@@ -1294,7 +1299,6 @@ def do_gene(
             resolve_consensus,
             use_dupes,
             region_min_ambig,
-            True,
         )
     if regions[0][0] is not None:
         unresolved.append(f"Unresolved region in {gene} - {regions}")
@@ -1334,7 +1338,7 @@ def _output_regions(aa_pairs, nt_pairs, threshold, use_dupes, min_ambig):
         return 0
     regions, _consensus = get_regions(
         [(n.header, n.nt_sequence) for n in nodes], nodes,
-        threshold, use_dupes, min_ambig, True,
+        threshold, use_dupes, min_ambig,
     )
     return sum(1 for start, _end in regions if start is not None)
 

@@ -12,9 +12,9 @@ from shutil import rmtree
 from blosum import BLOSUM
 from numpy import flatnonzero, frombuffer, uint8
 from sapphyre_tools import (
+    CullTables,
     find_index_pair,
-    join_by_tripled_index,
-    join_triplets_with_exclusions,
+    join_triplets_with_exclusions_many,
     join_with_exclusions,
 )
 from .utils.common import get_orthoset, log_worker_errors, run_root
@@ -60,8 +60,18 @@ def _extract_node_id(header):
 
 def align_col_removal(raw_fed_sequences, positions_to_keep):
     """Remove columns from NT sequences based on AA positions to keep."""
+    # Kept columns come in long consecutive runs (only all-gap columns are
+    # dropped), so each row is a few slices rather than a join per position.
+    slices = []
+    for position in positions_to_keep:
+        start = position * 3
+        if slices and slices[-1][1] == start:
+            slices[-1][1] = start + 3
+        else:
+            slices.append([start, start + 3])
+    slices = [slice(start, end) for start, end in slices]
     return [
-        (header, join_by_tripled_index(sequence, positions_to_keep))
+        (header, "".join([sequence[part] for part in slices]))
         for header, sequence in raw_fed_sequences
     ]
 
@@ -258,142 +268,6 @@ def get_data_difference(trim, ref):
     if ref == 0:
         return 1.0
     return trim / ref
-
-
-def do_cull(
-    sequence, sequence_length, offset, amt_matches, mismatches,
-    all_dashes_by_index, character_at_each_pos, blosum_max_percent,
-    blosum_at_each_pos, gap_present_threshold,
-):
-    """Cull leading and trailing residues based on reference matching.
-
-    Returns (cull_start, cull_end, kick).
-    """
-    cull_start = None
-    cull_end = None
-    kick = False
-    seq = sequence
-    seq_len = sequence_length
-    all_dashes = all_dashes_by_index
-    char_at = character_at_each_pos
-    blosum_at = blosum_at_each_pos
-    gap_thresh = gap_present_threshold
-
-    # Forward scan for cull_start
-    for i, char in enumerate(seq):
-        mismatch = mismatches
-        skip_first = 0
-
-        if i == seq_len - offset:
-            kick = True
-            break
-        if char == "-":
-            continue
-
-        window_start = i
-        if all_dashes[i]:
-            continue
-
-        if char not in char_at[i]:
-            skip_first = 1
-            if window_start == i:
-                continue
-            mismatch -= 1
-        if mismatch < 0:
-            continue
-
-        blosum_matches = 1 if char in blosum_at[i] else 0
-        pass_all = True
-        checks = amt_matches - 1
-        match_i = 1
-
-        while checks > 0:
-            if i + match_i + 1 >= seq_len:
-                pass_all = False
-                break
-            if seq[i + match_i] == "-":
-                if gap_thresh[i + match_i] and gap_thresh[i + match_i + 1]:
-                    pass_all = False
-                    break
-                match_i += 1
-            elif seq[i + match_i] not in char_at[i + match_i]:
-                mismatch -= 1
-                if mismatch < 0 or seq[i + match_i] == "*":
-                    pass_all = False
-                    break
-                match_i += 1
-                checks -= 1
-            else:
-                if seq[i + match_i] in blosum_at[i + match_i]:
-                    blosum_matches += 1
-                match_i += 1
-                checks -= 1
-
-        if pass_all:
-            if blosum_max_percent != -1 and blosum_matches / match_i > blosum_max_percent:
-                continue
-            cull_start = i + skip_first
-            break
-
-    if not kick and cull_start is not None:
-        # Reverse scan for cull_end
-        window_end = -1
-        for i in range(seq_len - 1, -1, -1):
-            mismatch = mismatches
-            skip_last = 0
-            char = seq[i]
-
-            if i < cull_start + offset:
-                kick = True
-                break
-            if char == "-":
-                continue
-            window_end = i
-
-            if all_dashes[i]:
-                continue
-            if char not in char_at[i]:
-                skip_last += 1
-                if window_end == i:
-                    continue
-                mismatch -= 1
-            if mismatch < 0:
-                continue
-
-            blosum_matches = 1 if char in blosum_at[i] else 0
-            pass_all = True
-            checks = amt_matches - 1
-            match_i = 1
-
-            while checks > 0:
-                if i - match_i < 0:
-                    pass_all = False
-                    break
-                if seq[i - match_i] == "-":
-                    if gap_thresh[i - match_i] and (i - match_i - 1 < 0 or gap_thresh[i - match_i - 1]):
-                        pass_all = False
-                        break
-                    match_i += 1
-                elif seq[i - match_i] not in char_at[i - match_i]:
-                    mismatch -= 1
-                    if mismatch < 0 or seq[i - match_i] == "*":
-                        pass_all = False
-                        break
-                    match_i += 1
-                    checks -= 1
-                else:
-                    if seq[i - match_i] in blosum_at[i - match_i]:
-                        blosum_matches += 1
-                    match_i += 1
-                    checks -= 1
-
-            if pass_all:
-                if blosum_max_percent != -1 and blosum_matches / match_i > blosum_max_percent:
-                    continue
-                cull_end = i - skip_last + 1
-                break
-
-    return cull_start, cull_end, kick
 
 
 def process_refs(references, gap_threshold, column_cull_percent, mat):
@@ -746,8 +620,17 @@ class Flexcull:
                 cluster_sets = [set(range(s, e + 1)) for s, e in clusters]
                 flattened_set = set.union(*cluster_sets) if cluster_sets else set()
 
-        for header, raw_sequence in candidates:
-            sequence = list(raw_sequence)
+        culls = CullTables(
+            character_at_each_pos, blosum_at_each_pos,
+            all_dashes_by_index, gap_present_threshold,
+        ).cull_many(
+            [raw_sequence for _, raw_sequence in candidates], offset,
+            self.amt_matches, self.mismatches, self.blosum_max_percent,
+        )
+
+        codon_cull = not self.is_genome and not is_ncg and not self.keep_codons
+
+        for (header, raw_sequence), (cull_start, cull_end, kick) in zip(candidates, culls):
             node_id = _extract_node_id(header)
             if self.is_genome:
                 # Match do_cluster's parse so the flattened_set membership test
@@ -756,28 +639,23 @@ class Flexcull:
                 # raise here; in reads mode flattened_set is empty and node_id
                 # is only used in that membership test, so leave it untouched.
                 node_id = int(node_id.split("&&")[0].split("_")[0])
-            sequence_length = len(sequence)
-
-            cull_start, cull_end, kick = do_cull(
-                sequence, sequence_length, offset, self.amt_matches,
-                self.mismatches, all_dashes_by_index, character_at_each_pos,
-                self.blosum_max_percent, blosum_at_each_pos, gap_present_threshold,
-            )
+            sequence_length = len(raw_sequence)
 
             if not kick:
-                out_line = ["-"] * cull_start + sequence[cull_start:cull_end]
-                out_line += ["-"] * (sequence_length - len(out_line))
+                out_line = "-" * cull_start + raw_sequence[cull_start:cull_end]
+                out_line += "-" * (sequence_length - len(out_line))
 
                 positions_to_trim = set()
-                if not self.is_genome and not is_ncg and not self.keep_codons:
+                # cull_codons only changes a line with a stop inside the cull,
+                # so the rest skip its list round trip.
+                if codon_cull and "*" in raw_sequence[cull_start:cull_end]:
                     out_line, positions_to_trim, kick = cull_codons(
-                        out_line, cull_start, cull_end, self.amt_matches,
+                        list(out_line), cull_start, cull_end, self.amt_matches,
                         self.mismatches, all_dashes_by_index,
                         character_at_each_pos, gap_present_threshold,
                         gpt_prefix,
                     )
-
-                out_line = "".join(out_line)
+                    out_line = "".join(out_line)
                 data_length = cull_end - cull_start
                 bp_after_cull = len(out_line) - out_line.count("-")
 
@@ -787,7 +665,7 @@ class Flexcull:
 
                     if self.debug:
                         rescued = " - Rescued" if node_id in flattened_set and bp_after_cull < self.bp else ""
-                        removed_section = sequence[:cull_start] + sequence[cull_end:]
+                        removed_section = raw_sequence[:cull_start] + raw_sequence[cull_end:]
                         data_removed = len(removed_section) - removed_section.count("-")
                         log.append(
                             f"{this_gene},{header}{rescued},{cull_start},{cull_end},{data_length},{data_removed}\n"
@@ -826,6 +704,7 @@ class Flexcull:
             nt_out_path = path.join(self.output, "nt", nt_file_name.rstrip(".gz"))
             nt_out = references_nt.copy()
 
+            kept_headers, kept_lines, kept_trims = [], [], []
             for header, sequence in candidates_nt:
                 kick, cull_start, cull_end, positions_to_trim = follow_through[header]
                 if not kick:
@@ -833,10 +712,13 @@ class Flexcull:
                     cull_end_adj = cull_end * 3
                     out_line = ("-" * cull_start_adj) + sequence[cull_start_adj:cull_end_adj]
                     out_line += "-" * (len(sequence) - len(out_line))
-                    out_line = join_triplets_with_exclusions(
-                        out_line, positions_to_trim, this_column_cull
-                    )
-                    nt_out.append((header, out_line))
+                    kept_headers.append(header)
+                    kept_lines.append(out_line)
+                    kept_trims.append(positions_to_trim)
+            nt_out.extend(zip(
+                kept_headers,
+                join_triplets_with_exclusions_many(kept_lines, kept_trims, this_column_cull),
+            ))
 
             nt_out = align_col_removal(nt_out, aa_positions_to_keep)
             out_nt = list(align_to_aa_order(nt_out, aa_out))
