@@ -1467,6 +1467,14 @@ def main(args) -> bool:
 
     for gene, data in this_set.get_core_sequences().items():
         rocksdb.put_bytes(f"getcore:{gene}", encoder.encode(data))
+    # The core sequences land as a pile of overlapping L0 SSTs, and close()
+    # cancels the background compaction that would merge them. Left that way,
+    # every getcore lookup in the reporter probes each L0 file (decompressing
+    # a ~600 KB block per file, no bloom filter on older sets): ~7 ms a gene
+    # instead of ~0.5 ms, ~20 s per taxa. Compact once here, while we still
+    # hold the handle read-write.
+    logv("Compacting RocksDB")
+    rocksdb.compact_range()
     rocksdb.close()  # flushes then releases the handle
 
     log_step("Done!", elapsed=True)
