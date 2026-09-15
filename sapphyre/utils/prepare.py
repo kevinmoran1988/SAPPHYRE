@@ -15,7 +15,7 @@ from needletail import NeedletailError
 from tqdm import tqdm
 
 from .core import log_step, logv, reset_lap
-from .packed_coords import pack_original_coords, pack_n_coords
+from .packed_coords import CoordColumns, pack_original_coords, pack_n_coords
 from .common import (
     log_worker_errors,
     NT_COMPRESSION_DEFAULT,
@@ -158,11 +158,14 @@ class GenomicProcessor:
         rename: bool,
         prepared_output,
         map_mode: bool,
+        nt_db: wrap_rocks.RocksDB,
     ) -> None:
-        self.original_coords: dict = {}
-        self.n_coords: dict = {}
+        self.coords = CoordColumns()
         self.input_tags: dict = {}
-        self.parent_sequences: dict[str, str] = {}
+        self.scaffold_names: set[str] = set()
+        # "name\tsid\t0\tlength" per stored scaffold; sid is the list position.
+        self.scaffold_index: list[str] = []
+        self.nt_db = nt_db
         self.prepared_output = prepared_output
         self.minimum_sequence_length = minimum_sequence_length
         self.verbose = verbose
@@ -176,96 +179,169 @@ class GenomicProcessor:
         """Chomp a genomic FASTA into overlapping windows recorded in coords.
 
         The windows themselves are never stored -- they are rebuilt on demand
-        from the pseq chunks + original_coords downstream (the genome would
-        otherwise be held twice). So this only fills original_coords / n_coords /
-        input_tags / parent_sequences and counts windows for the summary log.
+        from the pseq chunks + original_coords downstream. Each scaffold's
+        chunks are written as soon as it is parsed, so the genome is never held
+        whole; this fills coords / input_tags / scaffold_index and counts windows
+        for the summary log.
         """
-        CHOMP_LEN = 1494
+        # A malformed record skips the whole file (map runs raise instead), so
+        # what the file stored before it is rolled back to this point.
+        first_sid = len(self.scaffold_index)
+        first_window = len(self.coords)
+        first_node = self.this_index.x
+        first_final = self.final
+        prepared_pos = None if self.prepared_output is None else self.prepared_output.tell()
+        file_names: list[str] = []
 
-        # Parse the file exactly once. Materializing here (instead of a separate
-        # validate-only pass followed by a second real parse) still fails before
-        # any DB write: list() consumes the whole file, so a malformed record
-        # raises NeedletailError up front, before the write loop below. Non-map
-        # runs downgrade that to a skip+log; map runs let it propagate, matching
-        # the previous behaviour.
+        records = parse_fasta(fa_file_path, True)
         try:
-            records = list(parse_fasta(fa_file_path, True))
+            try:
+                for raw_header, parent_seq in tqdm(records) if self.verbose > 1 else records:
+                    self._chomp(raw_header, parent_seq, fa_file_path, file_names)
+            except ValueError:
+                # A bad scaffold (duplicate name, illegal residue) used to be
+                # found only after the whole file parsed, so a parse error later
+                # in the file still wins: finish parsing before raising.
+                for _ in records:
+                    pass
+                raise
         except NeedletailError as e:
             if self.map_mode:
                 raise
+            self._roll_back(first_sid, first_window, first_node, first_final, prepared_pos, file_names)
             logv(f"Failed to parse {fa_file_path} with error:\n\t{e}\n", level=0)
             return False
-
-        for_loop = tqdm(records) if self.verbose > 1 else records
-
-        for raw_header, parent_seq in for_loop:
-            this_chromosome = "chromosome:" in raw_header
-            this_mitochondria = "organelle: mitochondrion" in raw_header
-            this_plasmid = "organelle: plasmid" in raw_header
-
-            delimiter = "|" if "|" in raw_header else " "
-
-            trimmed_header = raw_header.replace("\t", " ").split(delimiter)[0]
-            check_nt_residues(trimmed_header, parent_seq)
-            self.input_tags[trimmed_header] = (
-                this_chromosome,
-                this_mitochondria,
-                this_plasmid,
-            )
-            if trimmed_header in self.parent_sequences:
-                raise ValueError(
-                    f"Duplicate scaffold name '{trimmed_header}' found in "
-                    f"{fa_file_path}. Cannot store parent sequences with "
-                    f"colliding names."
-                )
-            self.parent_sequences[trimmed_header] = parent_seq
-
-            if len(parent_seq) < self.minimum_sequence_length:
-                continue
-
-            parent_len = len(parent_seq)
-
-            # Windows are tracked as offsets into parent_seq; a sequence is only
-            # sliced out when -k writes it.
-            if self.map_mode or "N" not in parent_seq:
-                n_sequences = [(0, parent_len)]
-            else:
-                n_sequences = [
-                    run.span()
-                    for run in _NON_N_RUN.finditer(parent_seq)
-                    if run.end() - run.start() >= self.minimum_sequence_length
-                ]
-
-            for start, end in n_sequences:
-                for i in range(0, end - start, CHOMP_LEN - self.overlap_length):
-                    this_header = self.this_index.x
-
-                    this_child_len = min(CHOMP_LEN, end - start - i)
-                    if this_child_len < self.minimum_sequence_length:
-                        continue
-
-                    self.original_coords[this_header] = (
-                        trimmed_header,
-                        start + i,
-                        start + i + this_child_len - 1,
-                        parent_len,
-                        this_child_len - 1,
-                    )
-                    self.n_coords[this_header] = start, end
-
-                    self.final += 1  # window count for the summary log
-
-                    if self.prepared_output is not None:
-                        window_start = start + i
-                        self.prepared_output.write(
-                            SEQUENCE_TEMPLATE.format(
-                                this_header,
-                                parent_seq[window_start : window_start + this_child_len],
-                            )
-                        )
-                    self.this_index.increment()
-
         return True
+
+    def _roll_back(self, first_sid, first_window, first_node, first_final, prepared_pos, file_names):
+        """Undo what one file stored before its parse failed."""
+        for sid, entry in enumerate(self.scaffold_index[first_sid:], first_sid):
+            for blk in range(-(-int(entry.rsplit("\t", 1)[1]) // PARENT_CHUNK_SIZE)):
+                self.nt_db.delete(f"pseq:{sid}:{blk}")
+        del self.scaffold_index[first_sid:]
+        coords = self.coords
+        for column in (
+            coords.nodes, coords.scaffold_idx, coords.starts, coords.ends,
+            coords.parent_lens, coords.child_lens, coords.n_starts, coords.n_ends,
+        ):
+            del column[first_window:]
+        for name in file_names:
+            self.scaffold_names.discard(name)
+            self.input_tags.pop(name, None)
+            coords.scaffolds.pop(name, None)
+        self.this_index.x = first_node
+        self.final = first_final
+        if prepared_pos is not None:
+            self.prepared_output.seek(prepared_pos)
+            self.prepared_output.truncate()
+
+    def _store_scaffold(self, name: str, parent_seq: str) -> None:
+        """Write one scaffold as pseq chunks and add it to the scaffold index.
+
+        Stored in its ORIGINAL case (softmask preserved), matching the old
+        parentbatch blobs so the native exon_dp reader sees identical bytes; the
+        genome reporter uppercases on read. Chunks are keyed "pseq:{sid}:{blk}"
+        so the genome reporter can random-access a hit-region window instead of
+        decompressing a whole (up to chromosome-scale) blob. Sequences are
+        validated ASCII IUPAC (check_nt_residues), so character and byte offsets
+        agree and encode("ascii") fails loud on corruption.
+        """
+        sid = len(self.scaffold_index)
+        parent_len = len(parent_seq)
+        self.scaffold_index.append(f"{name}\t{sid}\t0\t{parent_len}")
+        for blk, start in enumerate(range(0, parent_len, PARENT_CHUNK_SIZE)):
+            self.nt_db.put_bytes(
+                f"pseq:{sid}:{blk}",
+                parent_seq[start : start + PARENT_CHUNK_SIZE].encode("ascii"),
+            )
+
+    def _chomp(self, raw_header: str, parent_seq: str, fa_file_path: Path, file_names: list[str]) -> None:
+        """Store one scaffold and record its windows."""
+        CHOMP_LEN = 1494
+
+        this_chromosome = "chromosome:" in raw_header
+        this_mitochondria = "organelle: mitochondrion" in raw_header
+        this_plasmid = "organelle: plasmid" in raw_header
+
+        delimiter = "|" if "|" in raw_header else " "
+
+        trimmed_header = raw_header.replace("\t", " ").split(delimiter)[0]
+        check_nt_residues(trimmed_header, parent_seq)
+        self.input_tags[trimmed_header] = (
+            this_chromosome,
+            this_mitochondria,
+            this_plasmid,
+        )
+        if trimmed_header in self.scaffold_names:
+            raise ValueError(
+                f"Duplicate scaffold name '{trimmed_header}' found in "
+                f"{fa_file_path}. Cannot store parent sequences with "
+                f"colliding names."
+            )
+        self.scaffold_names.add(trimmed_header)
+        file_names.append(trimmed_header)
+        self._store_scaffold(trimmed_header, parent_seq)
+
+        if len(parent_seq) < self.minimum_sequence_length:
+            return
+
+        parent_len = len(parent_seq)
+
+        # Windows are tracked as offsets into parent_seq; a sequence is only
+        # sliced out when -k writes it.
+        if self.map_mode or "N" not in parent_seq:
+            n_sequences = [(0, parent_len)]
+        else:
+            n_sequences = [
+                run.span()
+                for run in _NON_N_RUN.finditer(parent_seq)
+                if run.end() - run.start() >= self.minimum_sequence_length
+            ]
+
+        coords = self.coords
+        add_node = coords.nodes.append
+        add_scaffold_idx = coords.scaffold_idx.append
+        add_start = coords.starts.append
+        add_end = coords.ends.append
+        add_parent_len = coords.parent_lens.append
+        add_child_len = coords.child_lens.append
+        add_n_start = coords.n_starts.append
+        add_n_end = coords.n_ends.append
+
+        # Entered in the scaffold table at its first window, not before.
+        scaffold_id = None
+        for start, end in n_sequences:
+            for i in range(0, end - start, CHOMP_LEN - self.overlap_length):
+                this_header = self.this_index.x
+
+                this_child_len = min(CHOMP_LEN, end - start - i)
+                if this_child_len < self.minimum_sequence_length:
+                    continue
+
+                if scaffold_id is None:
+                    scaffold_id = coords.scaffolds.setdefault(
+                        trimmed_header, len(coords.scaffolds)
+                    )
+                add_node(this_header)
+                add_scaffold_idx(scaffold_id)
+                add_start(start + i)
+                add_end(start + i + this_child_len - 1)
+                add_parent_len(parent_len)
+                add_child_len(this_child_len - 1)
+                add_n_start(start)
+                add_n_end(end)
+
+                self.final += 1  # window count for the summary log
+
+                if self.prepared_output is not None:
+                    window_start = start + i
+                    self.prepared_output.write(
+                        SEQUENCE_TEMPLATE.format(
+                            this_header,
+                            parent_seq[window_start : window_start + this_child_len],
+                        )
+                    )
+                self.this_index.increment()
 
 
 def process_as_reads(
@@ -837,8 +913,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     recipe: list[str] = []
     recipe_index = Counter1()
 
-    original_coords: dict = {}
-    n_coords: dict = {}
+    coords = None
     input_tags: dict = {}
 
     type_here = "Genomic" if this_is_genome else "Reads"
@@ -854,8 +929,10 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             job.rename,
             prepared_file,
             job.map_mode,
+            nt_db,
         )
 
+        # Writes every scaffold's pseq chunks as it goes.
         for file in job.components:
             processor.process_as_genomic(file)
 
@@ -866,40 +943,15 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
         # is read by ntbatch_absent, which tells diamond to reconstruct.
         nt_db.put(NTBATCH_ABSENT_KEY, "True")
 
-        # Store each parent scaffold uppercased, split into fixed-size chunks
-        # keyed "pseq:{sid}:{blk}", so the genome reporter can random-access a
-        # hit-region window (a handful of chunks) instead of decompressing and
-        # UTF-8-decoding a whole (up to chromosome-scale) blob. `sid` is the
-        # scaffold's 0-based enumeration index. The scaffold_index stays
-        # 4-column -- name, sid, 0 (unused), bp_length -- so _load_parent_lens
-        # (which reads only column 0 and 3) keeps working unchanged.
-        scaffold_index: list[str] = []
-        # Accumulate chunks and flush them in bounded batches so the re-key
-        # doesn't turn one big blob-put into thousands of tiny per-key puts.
-        for sid, (parent_name, parent_seq) in enumerate(
-            processor.parent_sequences.items()
-        ):
-            # Store the scaffold in its ORIGINAL case (softmask preserved),
-            # matching the old parentbatch blobs so the native exon_dp reader
-            # sees identical bytes; the genome reporter uppercases on read.
-            # Sequences are validated ASCII IUPAC upstream (check_nt_residues),
-            # so character and byte offsets agree and encode("ascii") fails loud
-            # on corruption. Encoding per chunk avoids a copy of the scaffold.
-            parent_len = len(parent_seq)
-            scaffold_index.append(f"{parent_name}\t{sid}\t0\t{parent_len}")
-            for blk, start in enumerate(range(0, parent_len, PARENT_CHUNK_SIZE)):
-                nt_db.put_bytes(
-                    f"pseq:{sid}:{blk}",
-                    parent_seq[start : start + PARENT_CHUNK_SIZE].encode("ascii"),
-                )
-        # scaffold_index then the format flag are the commit markers, written
-        # last (after every pseq chunk) so a half-written store never routes
-        # as chunk-v1.
-        nt_db.put("scaffold_index", "\n".join(scaffold_index))
+        # The scaffold_index stays 4-column -- name, sid, 0 (unused), bp_length
+        # -- so _load_parent_lens (which reads only column 0 and 3) keeps working
+        # unchanged. It and the format flag are the commit markers, written last
+        # (after every pseq chunk) so a half-written store never routes as
+        # chunk-v1.
+        nt_db.put("scaffold_index", "\n".join(processor.scaffold_index))
         nt_db.put(PARENT_SEQ_FORMAT_KEY, PARENT_SEQ_FORMAT_CHUNKED)
 
-        original_coords = processor.original_coords
-        n_coords = processor.n_coords
+        coords = processor.coords
         input_tags = processor.input_tags
 
     else:
@@ -936,10 +988,10 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     # (utils/packed_coords) so consumers skip the ~1s JSON dict rebuild on load;
     # input_tags stays JSON (tiny). Legacy JSON blobs still decode via the
     # magic-prefix sniff in decode_coords.
-    if original_coords:
-        nt_db.put_bytes("getall:original_coords", pack_original_coords(original_coords))
+    if coords:
+        nt_db.put_bytes("getall:original_coords", pack_original_coords(coords))
         nt_db.put_bytes("getall:input_tags", json.encode(input_tags))
-        nt_db.put_bytes("getall:n_coords", pack_n_coords(n_coords))
+        nt_db.put_bytes("getall:n_coords", pack_n_coords(coords))
 
     nt_db.close()  # flushes then releases the handle
 

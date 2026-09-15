@@ -18,6 +18,7 @@ A magic prefix distinguishes packed bytes from the legacy JSON blob, so
 """
 
 import struct
+from array import array
 
 import numpy as np
 
@@ -26,50 +27,62 @@ _HDR = struct.Struct("<qQBB")           # min_id (i64), n (u64), has_scaffold (u
 _LEN = struct.Struct("<I")              # scaffold-table byte length
 
 
-def _pack(items, has_scaffold, n_int):
-    """Pack ``items`` (list of ``(int_node, value_tuple)``, sorted by node) into
-    the columnar byte layout. When ``has_scaffold`` the value tuple is
-    ``(scaffold, *ints)``; otherwise it is ``(*ints,)``."""
-    n = len(items)
-    node_ids = np.empty(n, np.int64)
-    scaf_idx = np.empty(n, np.int32) if has_scaffold else None
-    cols = [np.empty(n, np.int64) for _ in range(n_int)]
-    scafs = {}
-    for i, (k, v) in enumerate(items):
-        node_ids[i] = k
-        if has_scaffold:
-            scaf_idx[i] = scafs.setdefault(v[0], len(scafs))
-            for j in range(n_int):
-                cols[j][i] = v[j + 1]
-        else:
-            for j in range(n_int):
-                cols[j][i] = v[j]
+class CoordColumns:
+    """Both coordinate maps as columns, appended one window at a time in node
+    order. ~60 bytes a window, where the dicts of tuples they replace took ~500.
 
-    min_id = int(node_ids[0]) if n else 0
-    scaf_bytes = ("\n".join(scafs)).encode() if has_scaffold else b""
+    ``scaffolds`` maps a name to its table index in order of first window, the
+    order the scaffold table is written in.
+    """
+
+    __slots__ = (
+        "nodes", "scaffold_idx", "scaffolds", "starts", "ends", "parent_lens",
+        "child_lens", "n_starts", "n_ends",
+    )
+
+    def __init__(self):
+        self.nodes = array("q")
+        self.scaffold_idx = array("i")
+        self.scaffolds = {}
+        self.starts = array("q")
+        self.ends = array("q")
+        self.parent_lens = array("q")
+        self.child_lens = array("q")
+        self.n_starts = array("q")
+        self.n_ends = array("q")
+
+    def __len__(self):
+        return len(self.nodes)
+
+
+def _pack(nodes, int_cols, scaffolds=None, scaffold_idx=None):
+    """Columnar byte layout: header, scaffold table, node ids, scaffold index
+    (when there is a table), then each int column."""
+    scaf_bytes = "\n".join(scaffolds).encode() if scaffolds is not None else b""
     out = [
         _MAGIC,
-        _HDR.pack(min_id, n, 1 if has_scaffold else 0, n_int),
+        _HDR.pack(nodes[0] if nodes else 0, len(nodes), int(scaffolds is not None), len(int_cols)),
         _LEN.pack(len(scaf_bytes)),
         scaf_bytes,
-        node_ids.tobytes(),
+        nodes,
     ]
-    if has_scaffold:
-        out.append(scaf_idx.tobytes())
-    out.extend(c.tobytes() for c in cols)
+    if scaffolds is not None:
+        out.append(scaffold_idx)
+    out.extend(int_cols)
     return b"".join(out)
 
 
-def pack_original_coords(oc):
+def pack_original_coords(cols):
     """Pack ``{node: (scaffold, start, end, parent_len, child_len)}``."""
-    items = sorted(((int(k), v) for k, v in oc.items()), key=lambda kv: kv[0])
-    return _pack(items, has_scaffold=True, n_int=4)
+    return _pack(
+        cols.nodes, (cols.starts, cols.ends, cols.parent_lens, cols.child_lens),
+        cols.scaffolds, cols.scaffold_idx,
+    )
 
 
-def pack_n_coords(nc):
+def pack_n_coords(cols):
     """Pack ``{node: (n_start, n_end)}``."""
-    items = sorted(((int(k), v) for k, v in nc.items()), key=lambda kv: kv[0])
-    return _pack(items, has_scaffold=False, n_int=2)
+    return _pack(cols.nodes, (cols.n_starts, cols.n_ends))
 
 
 def is_packed(raw):
