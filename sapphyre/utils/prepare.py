@@ -28,6 +28,8 @@ from .parsers import parse_fasta
 
 SEQUENCE_TEMPLATE = ">{}\n{}\n"
 BATCH_SIZE = 500_000
+# About six read batches per memtable flush.
+READS_WRITE_BUFFER_MB = 512
 
 MAX_PARALLEL_TAXA = 4
 # One worker: the main thread that drains them is already saturated, so more
@@ -61,6 +63,9 @@ _TRUNCATE_TAXA_RE = re.compile(
 # offset can be named.
 _VALID_NT_CHARS = "ACGTUNRYSWKMBDHVacgtunryswkmbdhv"
 _STRIP_VALID_NT = str.maketrans("", "", _VALID_NT_CHARS)
+
+# A maximal N-free stretch of a scaffold: the pieces str.split("N") would give.
+_NON_N_RUN = re.compile(r"[^N]+")
 
 
 def check_nt_residues(name, seq):
@@ -220,31 +225,25 @@ class GenomicProcessor:
 
             parent_len = len(parent_seq)
 
-            current_position = 0
-            n_sequences = []
+            # Windows are tracked as offsets into parent_seq; a sequence is only
+            # sliced out when -k writes it.
             if self.map_mode or "N" not in parent_seq:
-                n_sequences.append((0, len(parent_seq)))
+                n_sequences = [(0, parent_len)]
             else:
-                # Split the parent sequence by 'N' and process each chunk
-                for chunk in parent_seq.split("N"):
-                    if len(chunk) >= self.minimum_sequence_length:
-                        start_position = current_position
-                        end_position = current_position + len(chunk)
-                        n_sequences.append((start_position, end_position))
-                    # +1 to account for the 'N' removed by split
-                    current_position += len(chunk) + 1
+                n_sequences = [
+                    run.span()
+                    for run in _NON_N_RUN.finditer(parent_seq)
+                    if run.end() - run.start() >= self.minimum_sequence_length
+                ]
 
             for start, end in n_sequences:
-                seq = parent_seq[start:end]
-
-                for i in range(0, len(seq), CHOMP_LEN - self.overlap_length):
+                for i in range(0, end - start, CHOMP_LEN - self.overlap_length):
                     this_header = self.this_index.x
 
-                    this_chomp_seq = seq[i : i + CHOMP_LEN]
-                    if len(this_chomp_seq) < self.minimum_sequence_length:
+                    this_child_len = min(CHOMP_LEN, end - start - i)
+                    if this_child_len < self.minimum_sequence_length:
                         continue
 
-                    this_child_len = len(this_chomp_seq)
                     self.original_coords[this_header] = (
                         trimmed_header,
                         start + i,
@@ -257,8 +256,12 @@ class GenomicProcessor:
                     self.final += 1  # window count for the summary log
 
                     if self.prepared_output is not None:
+                        window_start = start + i
                         self.prepared_output.write(
-                            SEQUENCE_TEMPLATE.format(this_header, this_chomp_seq)
+                            SEQUENCE_TEMPLATE.format(
+                                this_header,
+                                parent_seq[window_start : window_start + this_child_len],
+                            )
                         )
                     self.this_index.increment()
 
@@ -809,7 +812,13 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     # faster genomic prepare, byte-identical output, no read-side penalty
     # (close() still flushes the memtable to SST). Requires wrap_rocks>=0.6.10.
     nt_db = wrap_rocks.RocksDB(
-        str(nt_db_path), compression=job.nt_compression, bulk_load=True
+        str(nt_db_path),
+        compression=job.nt_compression,
+        bulk_load=True,
+        # Read batches are ~80 MB, past the 64 MB default memtable, so each one
+        # flushed alone. Genomes keep the default: the whole genome is still in
+        # memory while its chunks are written.
+        write_buffer_mb=None if this_is_genome else READS_WRITE_BUFFER_MB,
     )
     # Prepare rebuilds this DB from scratch on every run, so the WAL buys
     # nothing: skipping it makes the per-key writes ~3x faster. close() still
@@ -874,12 +883,14 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             # matching the old parentbatch blobs so the native exon_dp reader
             # sees identical bytes; the genome reporter uppercases on read.
             # Sequences are validated ASCII IUPAC upstream (check_nt_residues),
-            # so encode("ascii") is exact and fails loud on corruption.
-            blob = parent_seq.encode("ascii")
-            scaffold_index.append(f"{parent_name}\t{sid}\t0\t{len(blob)}")
-            for blk, start in enumerate(range(0, len(blob), PARENT_CHUNK_SIZE)):
+            # so character and byte offsets agree and encode("ascii") fails loud
+            # on corruption. Encoding per chunk avoids a copy of the scaffold.
+            parent_len = len(parent_seq)
+            scaffold_index.append(f"{parent_name}\t{sid}\t0\t{parent_len}")
+            for blk, start in enumerate(range(0, parent_len, PARENT_CHUNK_SIZE)):
                 nt_db.put_bytes(
-                    f"pseq:{sid}:{blk}", blob[start : start + PARENT_CHUNK_SIZE]
+                    f"pseq:{sid}:{blk}",
+                    parent_seq[start : start + PARENT_CHUNK_SIZE].encode("ascii"),
                 )
         # scaffold_index then the format flag are the commit markers, written
         # last (after every pseq chunk) so a half-written store never routes
