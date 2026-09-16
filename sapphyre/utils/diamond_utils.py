@@ -1183,6 +1183,7 @@ def _run_diamond(
         "-d", diamond_db_path,
         "-q", input_file_name,
         "-o", out_path,
+        "-c", "1",
         f"--{sensitivity}",
         "--masking", "0",
         "-e", str(precise_diamond_threshold),
