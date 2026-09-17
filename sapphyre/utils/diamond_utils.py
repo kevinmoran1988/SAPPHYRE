@@ -4,11 +4,12 @@ from decimal import Decimal
 from itertools import combinations
 import math
 import gzip
-from os import chmod, listdir, makedirs, path, remove, replace as os_replace, sep, stat
+from io import BytesIO
+from os import chmod, fstat, listdir, makedirs, path, remove, replace as os_replace, sendfile, sep, stat
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import get_context
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import polars as pl
 from msgspec import Struct
@@ -477,12 +478,17 @@ def _recon_meta(nt_db):
         dict[str, tuple[str, int, int, int, int]],
         "original_coords",
     )
-    meta = {}
-    for row in nt_db.get("scaffold_index").splitlines():
-        p = row.split("\t")
-        if len(p) == 4:
-            length = int(p[3])
-            meta[p[0]] = (int(p[1]), -(-length // PARENT_CHUNK_SIZE))
+    # One row per scaffold: name, sid, nchunks.
+    schema = {"name": pl.String, "sid": pl.Int64, "_": pl.Int64, "len": pl.Int64}
+    raw = nt_db.get_bytes("scaffold_index")
+    index = (
+        pl.read_csv(BytesIO(raw), separator="\t", has_header=False, quote_char=None, schema=schema)
+        if raw
+        else pl.DataFrame(schema=schema)
+    )
+    meta = index.unique("name", keep="last", maintain_order=True).select(
+        "name", "sid", nchunks=(pl.col("len") + PARENT_CHUNK_SIZE - 1) // PARENT_CHUNK_SIZE
+    )
     st = (oc, meta)
     _recon_meta_slot["db"] = nt_db
     _recon_meta_slot["st"] = st
@@ -493,10 +499,16 @@ def _load_scaffold(nt_db, sid, nchunks):
     return b"".join(nt_db.get_bytes(f"pseq:{sid}:{b}") for b in range(nchunks))
 
 
+def _meta_lookup(meta, names):
+    """``{name: (sid, nchunks)}`` for ``names``."""
+    sub = meta.filter(pl.col("name").is_in(list(names)))
+    return dict(zip(sub["name"].to_list(), zip(sub["sid"].to_list(), sub["nchunks"].to_list())))
+
+
 # Task size in bytes; each scaffold's pseq Get counts as _RECON_GET_COST.
 _RECON_GET_COST = 32 << 10
-_RECON_TASK_COST = 4 << 20
-# Tasks queued per worker at once; bounds output buffered behind a slow task.
+_RECON_TASK_COST = 16 << 20
+# Tasks queued per worker at once; bounds part files waiting on a slow task.
 _RECON_WAVE_PER_WORKER = 4
 # Each worker's own nt DB handle (can't cross the fork).
 _RECON_STATE = {}
@@ -507,22 +519,27 @@ def _window_columns(oc, meta):
     from .packed_coords import PackedCoords
 
     if isinstance(oc, PackedCoords) and oc._scaf_tbl is not None:
+        tbl = pl.DataFrame({"name": oc._scaf_tbl}).join(
+            meta, on="name", how="left", maintain_order="left"
+        )
         scaf = oc._scaf_idx
-        sid_tbl = full(len(oc._scaf_tbl), -1, int64)
-        nch_tbl = zeros(len(oc._scaf_tbl), int64)
-        for i in unique(scaf).tolist():
-            sid_tbl[i], nch_tbl[i] = meta[oc._scaf_tbl[i]]
-        return oc._node_ids, sid_tbl[scaf], nch_tbl[scaf], oc._cols[0], oc._cols[3]
+        sids = tbl["sid"].fill_null(-1).to_numpy()[scaf]
+        missing = flatnonzero(sids < 0)
+        if len(missing):
+            raise KeyError(oc._scaf_tbl[int(scaf[missing[0]])])
+        nchunks = tbl["nchunks"].fill_null(0).to_numpy()[scaf]
+        return oc._node_ids, sids, nchunks, oc._cols[0], oc._cols[3]
+    lookup = _meta_lookup(meta, {v[0] for v in oc.values()})
     rows = [
-        (int(node), *meta[scaffold], start, clen)
+        (int(node), *lookup[scaffold], start, clen)
         for node, (scaffold, start, _end, _plen, clen) in oc.items()
     ]
     cols = array(rows, int64).reshape(-1, 5)
     return tuple(cols[:, i] for i in range(5))
 
 
-def _render_windows(nt_db, cols):
-    """FASTA bytes for a slice of windows, reading only the chunks they touch."""
+def _render_windows(nt_db, cols, out):
+    """Write a slice of windows as FASTA, reading only the chunks they touch."""
     nodes, sids, nchunks, starts, clens = cols
     n = len(nodes)
     bounds = [0, *(flatnonzero(sids[1:] != sids[:-1]) + 1).tolist(), n]
@@ -531,7 +548,7 @@ def _render_windows(nt_db, cols):
     nchunks = nchunks.tolist()
     starts = starts.tolist()
     clens = clens.tolist()
-    out = []
+    lines = []
     for a, b in zip(bounds, bounds[1:]):
         first = min(starts[a:b]) // PARENT_CHUNK_SIZE
         last = min(
@@ -545,20 +562,32 @@ def _render_windows(nt_db, cols):
         base = first * PARENT_CHUNK_SIZE
         for k in range(a, b):
             s = starts[k] - base
-            out.append(b">%d\n%b\n" % (nodes[k], seq[s : s + clens[k] + 1]))
-    return b"".join(out)
+            lines.append(b">%d\n%b\n" % (nodes[k], seq[s : s + clens[k] + 1]))
+    out.write(b"".join(lines))
 
 
 def _render_windows_task(task):
-    """Render one task in a pool worker."""
-    nt_db_path, cols = task
+    """Render one task in a pool worker into its part file."""
+    nt_db_path, cols, part = task
     state = _RECON_STATE
     if state.get("path") != nt_db_path:
         if state.get("db") is not None:
             state["db"].close()
         state["db"] = RocksDB(nt_db_path, read_only=True)
         state["path"] = nt_db_path
-    return _render_windows(state["db"], cols)
+    with open(part, "wb") as f:
+        _render_windows(state["db"], cols, f)
+    return part
+
+
+def _append_file(src_path, dst_fd):
+    """Append ``src_path`` to ``dst_fd`` in the kernel, then delete it."""
+    with open(src_path, "rb") as src:
+        size = fstat(src.fileno()).st_size
+        sent = 0
+        while sent < size:
+            sent += sendfile(dst_fd, src.fileno(), sent, size - sent)
+    remove(src_path)
 
 
 def write_reconstructed_windows(nt_db, nt_db_path, out, pool=None, workers=1):
@@ -579,16 +608,19 @@ def write_reconstructed_windows(nt_db, nt_db_path, out, pool=None, workers=1):
 
     if pool is None or workers <= 1:
         for a, b in slices:
-            out.write(_render_windows(nt_db, tuple(c[a:b] for c in cols)))
+            _render_windows(nt_db, tuple(c[a:b] for c in cols), out)
         return
 
+    out.flush()
     wave = workers * _RECON_WAVE_PER_WORKER
-    for w in range(0, len(slices), wave):
-        tasks = [
-            (nt_db_path, tuple(c[a:b] for c in cols)) for a, b in slices[w : w + wave]
-        ]
-        for block in pool.imap(_render_windows_task, tasks):
-            out.write(block)
+    with TemporaryDirectory(dir=get_temp_dir()) as part_dir:
+        for w in range(0, len(slices), wave):
+            tasks = [
+                (nt_db_path, tuple(c[a:b] for c in cols), path.join(part_dir, str(i)))
+                for i, (a, b) in enumerate(slices[w : w + wave], w)
+            ]
+            for part in pool.imap(_render_windows_task, tasks):
+                _append_file(part, out.fileno())
 
 
 def _load_touched_chunks(nt_db, sid, items, nchunks):
@@ -618,8 +650,9 @@ def reconstruct_seqs(nt_db, needed):
         if v:
             by_scaffold[v[0]].append((n, v[1], v[4]))
     out = {}
+    lookup = _meta_lookup(meta, by_scaffold)
     for scaffold, items in by_scaffold.items():
-        sid, nchunks = meta[scaffold]
+        sid, nchunks = lookup[scaffold]
         chunks = _load_touched_chunks(nt_db, sid, items, nchunks)
         for n, start, clen in items:
             first = start // PARENT_CHUNK_SIZE
