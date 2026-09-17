@@ -1165,9 +1165,7 @@ def _run_diamond(
     out_path: str,
     sensitivity: str,
     precise_diamond_threshold: Decimal,
-    top_amount: int,
     num_threads: int,
-    gfm: str,
     verbose: int,
 ) -> str:
     """Run diamond blastx and return the (possibly .gz) output path."""
@@ -1175,8 +1173,6 @@ def _run_diamond(
 
     if sensitivity in {"more", "very", "mid", "ultra"}:
         sensitivity += "-sensitive"
-
-    top_args = [] if gfm != "normal" else ["--top", str(top_amount)]
 
     cmd = [
         "diamond", "blastx",
@@ -1187,11 +1183,11 @@ def _run_diamond(
         f"--{sensitivity}",
         "--masking", "0",
         "-e", str(precise_diamond_threshold),
-        "--compress", "1",
+        "--compress", "isal",
         "--outfmt", "6",
         "qseqid", "sseqid", "qframe", "evalue", "bitscore", "qstart", "qend",
         *quiet_flag,
-        *top_args,
+        "-k", "25",
         "--min-orf", "15",
         "--max-hsps", "0",
         "-p", str(num_threads),
@@ -1199,7 +1195,7 @@ def _run_diamond(
 
     run_tool(cmd, "Diamond")
 
-    # Diamond --compress 1 may append .gz
+    # Diamond --compress isal may append .gz
     if not path.exists(out_path) and path.exists(out_path + ".gz"):
         out_path += ".gz"
 

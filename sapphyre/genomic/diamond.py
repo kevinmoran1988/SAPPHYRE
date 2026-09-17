@@ -144,9 +144,7 @@ def _run_and_load_diamond(
     extension_found,
     sensitivity,
     precise_diamond_threshold,
-    top_amount,
     num_threads,
-    gfm,
     verbose,
 ):
     """Load an existing Diamond TSV or run Diamond, returning the hits frame.
@@ -187,9 +185,7 @@ def _run_and_load_diamond(
             out_path,
             sensitivity,
             precise_diamond_threshold,
-            top_amount,
             num_threads,
-            gfm,
             verbose,
         )
 
@@ -299,8 +295,6 @@ def main(args: Namespace) -> bool:
     orthoset_path = get_orthoset(orthosets_dir, orthoset, input_path)
 
     sensitivity = args.sensitivity.lower()
-    top_amount = args.top
-
     taxa = path.basename(input_path)
     logv(f"Processing: {taxa}", level=0)
     logv("Grabbing necessary directories.")
@@ -461,9 +455,7 @@ def main(args: Namespace) -> bool:
         extension_found,
         sensitivity,
         precise_diamond_threshold,
-        top_amount,
         num_threads,
-        gfm,
         args.verbose,
     )
     if df is None:

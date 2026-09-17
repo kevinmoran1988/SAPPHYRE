@@ -128,7 +128,6 @@ def main(args: Namespace) -> bool:
     orthoset_path = get_orthoset(orthosets_dir, orthoset, input_path)
 
     sensitivity = args.sensitivity.lower()
-    top_amount = args.top
     taxa = path.basename(input_path)
 
     logv(f"Processing: {taxa}", level=0)
@@ -260,8 +259,8 @@ def main(args: Namespace) -> bool:
     if df is None:
         out_path, df = _run_and_load_diamond(
             nt_db, recipe, diamond_db_path, out_path, extension_found,
-            sensitivity, precise_diamond_threshold, top_amount,
-            num_threads, gfm, args.verbose,
+            sensitivity, precise_diamond_threshold,
+            num_threads, args.verbose,
         )
         if df is None:
             return empty_file(None, nt_db, input_path, move_dir)
@@ -451,8 +450,8 @@ def _handle_missing_orthoset(
 
 def _run_and_load_diamond(
     nt_db, recipe, diamond_db_path, out_path, extension_found,
-    sensitivity, precise_diamond_threshold, top_amount,
-    num_threads, gfm, verbose,
+    sensitivity, precise_diamond_threshold,
+    num_threads, verbose,
 ) -> tuple[str, pl.DataFrame | None]:
     """Invoke Diamond and load its output. Returns (out_path, df_or_None)."""
     with (
@@ -469,8 +468,8 @@ def _run_and_load_diamond(
         reset_lap()
         out_path = _run_diamond(
             diamond_db_path, input_file.name, out_path,
-            sensitivity, precise_diamond_threshold, top_amount,
-            num_threads, gfm, verbose,
+            sensitivity, precise_diamond_threshold,
+            num_threads, verbose,
         )
 
     log_step("Diamond completed successfully.", "Reading file to memory", lap=True, elapsed=True)

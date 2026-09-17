@@ -440,13 +440,6 @@ def diamond_args(par):
         help="Strict maximum evalue threshold. Applied to dataframe prior to processing. {DEFAULT: 4}",
     )
     par.add_argument(
-        "-top",
-        "--top",
-        type=int,
-        default=20,
-        help="Diamond will record hits within the set percentage of the top hit for a sequence. {DEFAULT: 20}",
-    )
-    par.add_argument(
         "-tmax",
         "--top-ref-max",
         type=int,
