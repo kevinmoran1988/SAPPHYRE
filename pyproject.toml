@@ -60,7 +60,7 @@ dependencies = [
   "requests>=2.32.3",
   "sapphyre_tools>=0.11.41",
   "tqdm>=4.66.2",
-  "wrap_rocks>=0.7.2",
+  "wrap_rocks>=0.7.6",
   "xxhash>=3.4.1",
   "isal>=1.7.0",
 ]
