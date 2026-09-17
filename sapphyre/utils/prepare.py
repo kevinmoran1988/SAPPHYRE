@@ -882,11 +882,7 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
     sequences_folder.mkdir(parents=True, exist_ok=True)
     taxa_destination_directory.mkdir(parents=True, exist_ok=True)
 
-    # bulk_load disables auto-compaction (and lifts the L0 write-stall triggers)
-    # for this write-once, rebuilt-each-run load: it skips the L0->L1 zstd
-    # re-compression that is pure write amplification here. Benchmarked ~9-11%
-    # faster genomic prepare, byte-identical output, no read-side penalty
-    # (close() still flushes the memtable to SST). Requires wrap_rocks>=0.6.10.
+    # bulk_load: no auto-compaction during the load; compacted once before close().
     nt_db = wrap_rocks.RocksDB(
         str(nt_db_path),
         compression=job.nt_compression,
@@ -993,6 +989,11 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
         nt_db.put_bytes("getall:input_tags", json.encode(input_tags))
         nt_db.put_bytes("getall:n_coords", pack_n_coords(coords))
 
+    # Merge the overlapping L0 files, or every later Get probes all of them.
+    logv("Compacting sequences database")
+    reset_lap()
+    nt_db.compact_range()
+    log_step("Compacted sequences database.", lap=True)
     nt_db.close()  # flushes then releases the handle
 
     # Dupes live in their own DB: one large blob, written here and read only by
