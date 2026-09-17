@@ -1310,7 +1310,7 @@ def _run_diamond(
         f"--{sensitivity}",
         "--masking", "0",
         "-e", str(precise_diamond_threshold),
-        "--compress", "isal",
+        "--compress", "1",
         "--outfmt", "6",
         "qseqid", "sseqid", "qframe", "evalue", "bitscore", "qstart", "qend",
         *quiet_flag,
@@ -1322,7 +1322,7 @@ def _run_diamond(
 
     run_tool(cmd, "Diamond")
 
-    # Diamond --compress isal may append .gz
+    # Diamond --compress may append .gz
     if not path.exists(out_path) and path.exists(out_path + ".gz"):
         out_path += ".gz"
 
