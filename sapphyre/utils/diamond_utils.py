@@ -1,5 +1,5 @@
 from bisect import bisect_left
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from decimal import Decimal
 from itertools import combinations
 import math
@@ -10,6 +10,7 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import get_context
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from threading import BoundedSemaphore
 
 import polars as pl
 from msgspec import Struct
@@ -508,7 +509,9 @@ def _meta_lookup(meta, names):
 # Task size in bytes; each scaffold's pseq Get counts as _RECON_GET_COST.
 _RECON_GET_COST = 32 << 10
 _RECON_TASK_COST = 16 << 20
-# Tasks queued per worker at once; bounds part files waiting on a slow task.
+# Rebuild speedup flattens past 16 workers.
+_RECON_MAX_WORKERS = 16
+# Parts queued per worker before waiting on the oldest; bounds files on disk.
 _RECON_WAVE_PER_WORKER = 4
 # Each worker's own nt DB handle (can't cross the fork).
 _RECON_STATE = {}
@@ -592,6 +595,7 @@ def _append_file(src_path, dst_fd):
 
 def write_reconstructed_windows(nt_db, nt_db_path, out, pool=None, workers=1):
     """Write every window to ``out`` as FASTA in node order, rendered in ``pool``."""
+    workers = min(workers, _RECON_MAX_WORKERS)
     oc, meta = _recon_meta(nt_db)
     cols = _window_columns(oc, meta)
     n = len(cols[0])
@@ -613,14 +617,21 @@ def write_reconstructed_windows(nt_db, nt_db_path, out, pool=None, workers=1):
 
     out.flush()
     wave = workers * _RECON_WAVE_PER_WORKER
-    with TemporaryDirectory(dir=get_temp_dir()) as part_dir:
-        for w in range(0, len(slices), wave):
-            tasks = [
-                (nt_db_path, tuple(c[a:b] for c in cols), path.join(part_dir, str(i)))
-                for i, (a, b) in enumerate(slices[w : w + wave], w)
-            ]
-            for part in pool.imap(_render_windows_task, tasks):
-                _append_file(part, out.fileno())
+    # At most ``workers`` tasks run at once, however large the pool is.
+    running = BoundedSemaphore(workers)
+    release = lambda _: running.release()
+    queued = deque()
+    with TemporaryDirectory(dir=get_temp_dir(), ignore_cleanup_errors=True) as part_dir:
+        for i, (a, b) in enumerate(slices):
+            running.acquire()
+            task = (nt_db_path, tuple(c[a:b] for c in cols), path.join(part_dir, str(i)))
+            queued.append(pool.apply_async(
+                _render_windows_task, (task,), callback=release, error_callback=release
+            ))
+            while queued and (queued[0].ready() or len(queued) >= wave):
+                _append_file(queued.popleft().get(), out.fileno())
+        for result in queued:
+            _append_file(result.get(), out.fileno())
 
 
 def _load_touched_chunks(nt_db, sid, items, nchunks):
