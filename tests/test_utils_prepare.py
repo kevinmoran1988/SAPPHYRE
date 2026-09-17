@@ -7,6 +7,7 @@ extend by hand; see tests/README.md.
 
 from sapphyre.utils.prepare import truncate_taxa
 from sapphyre.utils.prepare import check_nt_residues
+from sapphyre.utils.prepare import _has_long_sequence
 
 
 def test_truncate_taxa():
@@ -25,3 +26,27 @@ def test_truncate_taxa():
 
 def test_check_nt_residues():
     assert (check_nt_residues('rec1', 'ACGTN')) == (None)
+
+
+def test_has_long_sequence(tmp_path):
+    """Genome-vs-reads detection reads blocks, so partial lines must carry."""
+    wrapped = "\n".join(("ACGT" * 15000)[i:i + 80] for i in range(0, 60000, 80))
+    long_fa = tmp_path / "long.fa"
+    long_fa.write_text(f">c1\n{wrapped}\n")
+    reads_fa = tmp_path / "reads.fa"
+    reads_fa.write_text("".join(f">r{i}\n{'ACGT' * 25}\n" for i in range(500)))
+    # A record only long enough at EOF, with no trailing newline.
+    eof_fa = tmp_path / "eof.fa"
+    eof_fa.write_text(f">c1\n{wrapped}")
+    exact_fa = tmp_path / "exact.fa"
+    exact_fa.write_text(">c1\n" + "A" * 50000 + "\n")
+
+    assert (_has_long_sequence(long_fa, 50000)) == (True)
+    assert (_has_long_sequence(reads_fa, 50000)) == (False)
+    assert (_has_long_sequence(eof_fa, 50000)) == (True)
+    # Threshold is exclusive: exactly 50000 bases is not a genome.
+    assert (_has_long_sequence(exact_fa, 50000)) == (False)
+    # A block size that splits lines gives the same answers.
+    assert (_has_long_sequence(long_fa, 50000, block=7)) == (True)
+    assert (_has_long_sequence(reads_fa, 50000, block=7)) == (False)
+    assert (_has_long_sequence(eof_fa, 50000, block=7)) == (True)

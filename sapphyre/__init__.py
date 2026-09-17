@@ -21,4 +21,4 @@ if not any(_v in os.environ for _v in _THREAD_VARS):
 
 # Single source of truth for the package version. pyproject.toml reads this
 # via [tool.setuptools.dynamic]; the CLI prints it in --help and --version.
-__version__ = "0.10.3"
+__version__ = "0.10.4"

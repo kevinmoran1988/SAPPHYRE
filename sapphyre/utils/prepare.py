@@ -817,6 +817,34 @@ class PrepareTaxaJob:
     nt_compression: str = NT_COMPRESSION_DEFAULT
 
 
+def _has_long_sequence(path: Path, threshold: int, block: int = 1 << 20) -> bool:
+    """True when any record in ``path`` holds more than ``threshold`` bases.
+
+    Stops at the first long record, so a genome costs one block instead of a
+    whole decompressed chromosome.
+    """
+    opener = isal_gzip.open if path.suffix == ".gz" else open
+    run = 0
+    in_seq = False
+    tail = b""
+    with opener(path, "rb") as fh:
+        while chunk := fh.read(block):
+            lines = (tail + chunk).split(b"\n")
+            tail = lines.pop()  # may be a partial line
+            for line in lines:
+                if line.startswith(b">"):
+                    if run > threshold:
+                        return True
+                    run, in_seq = 0, True
+                elif in_seq:
+                    run += len(line.rstrip(b"\r"))
+                    if run > threshold:
+                        return True
+    if in_seq and not tail.startswith(b">"):
+        run += len(tail.rstrip(b"\r"))
+    return run > threshold
+
+
 def _detect_is_genome(job: PrepareTaxaJob) -> bool:
     """Return whether this taxa's input is genomic (vs reads)."""
     if job.input_type == "genomic":
@@ -829,16 +857,15 @@ def _detect_is_genome(job: PrepareTaxaJob) -> bool:
     # SHORT CIRCUIT 2: single FASTQ file => reads
     if len(job.components) == 1 and looks_like_fastq(job.components[0]):
         return False
-    # FALLBACK: full sequence-length scan
+    # FALLBACK: sequence-length scan, stopping at the first long record
     if not job.map_mode:
         GENOMIC_SIZE_THRESHOLD = 50000
         for file in job.components:
             try:
-                for _, seq in parse_fasta(file, True):
-                    if len(seq) > GENOMIC_SIZE_THRESHOLD:
-                        return True
-            except NeedletailError as e:
-                logv(f"Failed to parse {file} with error:\n\t{e}\n", level=0)
+                if _has_long_sequence(file, GENOMIC_SIZE_THRESHOLD):
+                    return True
+            except OSError as e:
+                logv(f"Failed to read {file} with error:\n\t{e}\n", level=0)
     return False
 
 
