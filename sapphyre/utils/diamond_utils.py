@@ -20,11 +20,15 @@ from numpy import (
     argsort,
     array,
     bincount,
+    concatenate,
+    cumsum,
     flatnonzero,
     full,
     int32,
     int64,
     isin,
+    ones,
+    searchsorted,
     unique,
     zeros,
 )
@@ -489,23 +493,102 @@ def _load_scaffold(nt_db, sid, nchunks):
     return b"".join(nt_db.get_bytes(f"pseq:{sid}:{b}") for b in range(nchunks))
 
 
-def iter_reconstructed_windows(nt_db):
-    """Yield ``(node:int, window:bytes)`` for every window in node order.
+# Task size in bytes; each scaffold's pseq Get counts as _RECON_GET_COST.
+_RECON_GET_COST = 32 << 10
+_RECON_TASK_COST = 4 << 20
+# Tasks queued per worker at once; bounds output buffered behind a slow task.
+_RECON_WAVE_PER_WORKER = 4
+# Each worker's own nt DB handle (can't cross the fork).
+_RECON_STATE = {}
 
-    Node order equals the old ntbatch write order (prepare chomps scaffolds
-    sequentially), so consecutive nodes share a scaffold and only one scaffold
-    is held in memory at a time.
-    """
+
+def _window_columns(oc, meta):
+    """Node-ordered ``(node, sid, nchunks, start, clen)`` columns for every window."""
+    from .packed_coords import PackedCoords
+
+    if isinstance(oc, PackedCoords) and oc._scaf_tbl is not None:
+        scaf = oc._scaf_idx
+        sid_tbl = full(len(oc._scaf_tbl), -1, int64)
+        nch_tbl = zeros(len(oc._scaf_tbl), int64)
+        for i in unique(scaf).tolist():
+            sid_tbl[i], nch_tbl[i] = meta[oc._scaf_tbl[i]]
+        return oc._node_ids, sid_tbl[scaf], nch_tbl[scaf], oc._cols[0], oc._cols[3]
+    rows = [
+        (int(node), *meta[scaffold], start, clen)
+        for node, (scaffold, start, _end, _plen, clen) in oc.items()
+    ]
+    cols = array(rows, int64).reshape(-1, 5)
+    return tuple(cols[:, i] for i in range(5))
+
+
+def _render_windows(nt_db, cols):
+    """FASTA bytes for a slice of windows, reading only the chunks they touch."""
+    nodes, sids, nchunks, starts, clens = cols
+    n = len(nodes)
+    bounds = [0, *(flatnonzero(sids[1:] != sids[:-1]) + 1).tolist(), n]
+    nodes = nodes.tolist()
+    sids = sids.tolist()
+    nchunks = nchunks.tolist()
+    starts = starts.tolist()
+    clens = clens.tolist()
+    out = []
+    for a, b in zip(bounds, bounds[1:]):
+        first = min(starts[a:b]) // PARENT_CHUNK_SIZE
+        last = min(
+            max(s + c for s, c in zip(starts[a:b], clens[a:b])) // PARENT_CHUNK_SIZE,
+            nchunks[a] - 1,
+        )
+        sid = sids[a]
+        seq = b"".join(
+            nt_db.get_bytes(f"pseq:{sid}:{c}") for c in range(first, last + 1)
+        )
+        base = first * PARENT_CHUNK_SIZE
+        for k in range(a, b):
+            s = starts[k] - base
+            out.append(b">%d\n%b\n" % (nodes[k], seq[s : s + clens[k] + 1]))
+    return b"".join(out)
+
+
+def _render_windows_task(task):
+    """Render one task in a pool worker."""
+    nt_db_path, cols = task
+    state = _RECON_STATE
+    if state.get("path") != nt_db_path:
+        if state.get("db") is not None:
+            state["db"].close()
+        state["db"] = RocksDB(nt_db_path, read_only=True)
+        state["path"] = nt_db_path
+    return _render_windows(state["db"], cols)
+
+
+def write_reconstructed_windows(nt_db, nt_db_path, out, pool=None, workers=1):
+    """Write every window to ``out`` as FASTA in node order, rendered in ``pool``."""
     oc, meta = _recon_meta(nt_db)
-    cur = None
-    seq = None
-    for node in oc:
-        scaffold, start, _end, _plen, clen = oc[node]
-        if scaffold != cur:
-            sid, nchunks = meta[scaffold]
-            seq = _load_scaffold(nt_db, sid, nchunks)
-            cur = scaffold
-        yield int(node), seq[start : start + clen + 1]
+    cols = _window_columns(oc, meta)
+    n = len(cols[0])
+    if not n:
+        return
+    sids = cols[1]
+    run_start = ones(n, bool)
+    run_start[1:] = sids[1:] != sids[:-1]
+    cost = cumsum(cols[4] + 1 + _RECON_GET_COST * run_start)
+    n_tasks = max(workers, -(-int(cost[-1]) // _RECON_TASK_COST))
+    cuts = searchsorted(cost, cost[-1] * arange(1, n_tasks) // n_tasks, side="right")
+    bounds = unique(concatenate(([0], cuts, [n]))).tolist()
+    slices = list(zip(bounds, bounds[1:]))
+
+    if pool is None or workers <= 1:
+        for a, b in slices:
+            out.write(_render_windows(nt_db, tuple(c[a:b] for c in cols)))
+        return
+
+    wave = workers * _RECON_WAVE_PER_WORKER
+    for w in range(0, len(slices), wave):
+        tasks = [
+            (nt_db_path, tuple(c[a:b] for c in cols)) for a, b in slices[w : w + wave]
+        ]
+        for block in pool.imap(_render_windows_task, tasks):
+            out.write(block)
 
 
 def _load_touched_chunks(nt_db, sid, items, nchunks):

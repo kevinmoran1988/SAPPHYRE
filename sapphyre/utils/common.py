@@ -32,7 +32,7 @@ PARENT_SEQ_FORMAT_CHUNKED = "chunk-v1"
 # Genome prepares no longer store the chomped search windows (``ntbatch:{i}``)
 # -- each window is exactly a slice of its parent scaffold, so it is rebuilt
 # on demand from the ``pseq`` chunks + ``getall:original_coords`` (see
-# diamond_utils.iter_reconstructed_windows / reconstruct_seqs). That halves the
+# diamond_utils.write_reconstructed_windows / reconstruct_seqs). That halves the
 # nt DB (the genome was stored twice: as windows AND as scaffolds). This flag
 # marks such DBs; older genome DBs lack it and still carry real ntbatch blobs.
 NTBATCH_ABSENT_KEY = "get:ntbatch_absent"

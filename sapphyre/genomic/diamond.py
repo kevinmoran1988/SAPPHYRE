@@ -40,13 +40,13 @@ from ..utils.diamond_utils import (
     f64_le_threshold,
     get_hit_seqs_and_headers,
     get_valid_variants,
-    iter_reconstructed_windows,
     ntbatch_absent,
     ref_taxa_index,
     count_headers_per_taxon,
     top_ref_row_mask,
     select_hits,
     parse_csv,
+    write_reconstructed_windows,
 )
 
 
@@ -138,6 +138,7 @@ def _process_hits(df, target_to_taxon, top_ref_picked, debug):
 
 def _run_and_load_diamond(
     nt_db,
+    nt_db_path,
     recipe,
     diamond_db_path,
     out_path,
@@ -145,6 +146,8 @@ def _run_and_load_diamond(
     sensitivity,
     precise_diamond_threshold,
     num_threads,
+    pool,
+    post_threads,
     verbose,
 ):
     """Load an existing Diamond TSV or run Diamond, returning the hits frame.
@@ -168,8 +171,13 @@ def _run_and_load_diamond(
     ):
         if ntbatch_absent(nt_db):
             # Rebuild the window FASTA from pseq+coords (windows aren't stored).
-            for node, window in iter_reconstructed_windows(nt_db):
-                input_file.write(b">%d\n%b\n" % (node, window))
+            write_reconstructed_windows(
+                nt_db, nt_db_path, input_file, pool, post_threads
+            )
+            log_step(
+                "Rebuilt Diamond input windows.", "Running Diamond",
+                lap=True, elapsed=True,
+            )
         else:
             for i in recipe:
                 input_file.write(nt_db.get_bytes(f"ntbatch:{i}"))
@@ -416,7 +424,8 @@ def main(args: Namespace) -> bool:
     hit_threshold_f = f64_le_threshold(precise_hit_threshold)
     diamond_threshold_f = f64_le_threshold(precise_diamond_threshold)
 
-    if ntbatch_absent(nt_db):
+    rebuild_windows = ntbatch_absent(nt_db)
+    if rebuild_windows:
         # Windows are rebuilt from pseq + original_coords; there is no recipe,
         # and the diamond input FASTA is reconstructed (see the builder below).
         recipe = []
@@ -438,17 +447,18 @@ def main(args: Namespace) -> bool:
             extension_found = True
             break
 
-    # Loading a cached TSV can take longer than the Diamond run did; say which
-    # one is actually happening.
-    log_step(
-        "Got NT sequences.",
-        "Loading cached Diamond output" if extension_found else "Running Diamond",
-        lap=True,
-        elapsed=True,
-    )
+    # Say what actually runs next; both can take longer than Diamond.
+    if extension_found:
+        next_step = "Loading cached Diamond output"
+    elif rebuild_windows:
+        next_step = "Rebuilding Diamond input windows"
+    else:
+        next_step = "Running Diamond"
+    log_step("Got NT sequences.", next_step, lap=True, elapsed=True)
 
     df = _run_and_load_diamond(
         nt_db,
+        nt_db_path,
         recipe,
         diamond_db_path,
         out_path,
@@ -456,6 +466,8 @@ def main(args: Namespace) -> bool:
         sensitivity,
         precise_diamond_threshold,
         num_threads,
+        pool,
+        post_threads,
         args.verbose,
     )
     if df is None:
