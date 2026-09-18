@@ -766,7 +766,8 @@ def cluster_ids(
                                 m.module_slot is not None
                                 and m.rec.seq_data_coords & rec.seq_data_coords
                                 for m in members_meta):
-                            if _lookahead_extends_walk(
+                            # Only rec contained in a member is the undersized piece.
+                            if ctn_dir == "forward" and _lookahead_extends_walk(
                                     rec, idx, strand_ids, current_rec,
                                     max_id_distance):
                                 # Undersized contained fragment, but the copy
