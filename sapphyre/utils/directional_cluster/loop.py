@@ -96,11 +96,13 @@ def cluster_ids(
         accept_snapshots = []
         held_seeds = []
         held_stray = None         # the ONE stray held for the current cluster
+        held_tail = None          # undersized fragment dropped past the last accept
 
         def start(rec):
             nonlocal members_meta, current_indices, current_direction
-            nonlocal cluster_coords, last_rec, held_stray
+            nonlocal cluster_coords, last_rec, held_stray, held_tail
             held_stray = None
+            held_tail = None
             members_meta = [ClusterMember(rec, "extending")]
             current_indices = set(rec.ids)
             # Both strands iterate in protein-reading order (see sort
@@ -112,7 +114,8 @@ def cluster_ids(
             accept_snapshots.clear()
 
         def accept(rec, role, direction):
-            nonlocal current_direction, last_rec
+            nonlocal current_direction, last_rec, held_tail
+            held_tail = None
             new_member = ClusterMember(rec, role)
             # Snapshot pre-accept state so a later rewind can undo this
             # accept cleanly.  We snapshot every "extending" accept;
@@ -169,8 +172,37 @@ def cluster_ids(
             else:
                 last_rec = rec
 
+        def _is_copy_head(pending, rec):
+            """rec continues pending forward within the same locus."""
+            return (
+                pending is not None
+                and pending.parent == rec.parent
+                and pending.max_data_col is not None
+                and rec.max_data_col is not None
+                # rec continues pending forward: it ends past pending's end and
+                # tiles onto it (keeps more unique cols than shared) rather than
+                # re-covering it. A strict rec.min > pending.max -- or a fixed
+                # column tolerance -- drops an N-terminal exon whose splice
+                # boundary overlaps the seed by more than a column or two.
+                and rec.max_data_col > pending.max_data_col
+                and _tiling_pair(pending, rec)
+                and get_min_distance(pending.ids, rec.ids) <= max_id_distance
+                and not (
+                    wall_positions
+                    and pending.genomic_start is not None
+                    and rec.genomic_start is not None
+                    and _has_wall_between(
+                        wall_positions[rec.parent][rec.strand],
+                        pending.genomic_start, rec.genomic_start,
+                    )
+                )
+            )
+
         def break_and_seed(rec):
-            nonlocal cluster_index, held_stray
+            nonlocal cluster_index, held_stray, held_tail
+            # A tail held past the last accept sits after the finished cluster.
+            tail = held_tail
+            held_tail = None
             released = []
             cluster_index = finalize_cluster(
                 cluster_index, members_meta, ref_coords,
@@ -197,39 +229,28 @@ def cluster_ids(
             # the main loop's wall + id-distance gates, so re-apply both here -- a
             # stray from a walled-off locus must not glue to `rec` on MSA-column
             # adjacency alone.
-            pending = held_stray
-            stray_is_copy_head = (
-                pending is not None
-                and pending.parent == rec.parent
-                and pending.max_data_col is not None
-                and rec.max_data_col is not None
-                # rec continues pending forward: it ends past pending's end and
-                # tiles onto it (keeps more unique cols than shared) rather than
-                # re-covering it. A strict rec.min > pending.max -- or a fixed
-                # column tolerance -- drops an N-terminal exon whose splice
-                # boundary overlaps the seed by more than a column or two.
-                and rec.max_data_col > pending.max_data_col
-                and _tiling_pair(pending, rec)
-                and get_min_distance(pending.ids, rec.ids) <= max_id_distance
-                and not (
-                    wall_positions
-                    and pending.genomic_start is not None
-                    and rec.genomic_start is not None
-                    and _has_wall_between(
-                        wall_positions[rec.parent][rec.strand],
-                        pending.genomic_start, rec.genomic_start,
-                    )
-                )
-            )
-            if stray_is_copy_head:
-                start(pending)
+            # Restore the held pieces rec continues, in walk order, as the copy head.
+            heads = sorted(
+                (h for h in (tail, held_stray) if h is not None),
+                key=lambda h: (h.genomic_start or 0) * (-1 if h.strand == "-" else 1))
+            chain = []
+            for h in heads:
+                if not chain or _is_copy_head(chain[-1], h):
+                    chain.append(h)
+            while chain and not _is_copy_head(chain[-1], rec):
+                chain.pop()
+            if held_stray is not None and all(h is not held_stray for h in chain):
+                held_seeds.append(held_stray)
+            if chain:
+                start(chain[0])
+                for h in chain[1:]:
+                    accept(h, role="extending",
+                           direction=current_direction or "forward")
                 accept(rec, role="extending",
                        direction=current_direction or "forward")
-                _dbg("  RESTORE held stray %s as copy head; %s continues it",
-                     _bare(pending.node), _bare(rec.node))
+                _dbg("  RESTORE held %s as copy head; %s continues it",
+                     " + ".join(_bare(h.node) for h in chain), _bare(rec.node))
                 return
-            if pending is not None:
-                held_seeds.append(pending)
             start(rec)
             _dbg("  START new cluster with seed %s (MSA %d-%d, "
                  "gstart=%s, direction=%s)",
@@ -751,10 +772,13 @@ def cluster_ids(
                                 # Undersized contained fragment, but the copy
                                 # provably continues past the frontier within
                                 # this locus: a redundant sub-fragment. Drop it
+                                # (held as the tail in case a break follows)
                                 # -- breaking would strand the continuation.
                                 _dbg("  -> PATH B drop undersized sub-fragment "
                                      "%s vs %s (walk continues past frontier)",
                                      rec_name, _bare(container_rec.node))
+                                if held_tail is None:
+                                    held_tail = rec
                                 continue
                             _dbg("  => PATH B reject %s vs %s -- size "
                                  "mismatch (ratio=%.3f < 0.50)",
