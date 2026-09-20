@@ -2501,9 +2501,10 @@ def subcmd_toolset(subparser):
     subcmd_crosscontam(sub_sub_parser)
 
 
-# Binaries the search stages shell out to. bathbuild/bathsearch are BATH: the
-# hmmsearch stage runs BATH, not HMMER's hmmsearch, which only iterate calls.
-_REQUIRED_BINARIES = ("diamond", "hmmsearch", "bathbuild", "bathsearch")
+# Binaries the search stages shell out to. bathbuild/bathsearch/bathalign are
+# BATH: the hmmsearch stage searches with BATH and align/exonfinder align with
+# it. HMMER's hmmsearch remains for iterate.
+_REQUIRED_BINARIES = ("diamond", "hmmsearch", "bathbuild", "bathsearch", "bathalign")
 
 # finalize only rewrites output that earlier stages already produced, so a
 # dataset can be finalised on a machine with none of the search tools.

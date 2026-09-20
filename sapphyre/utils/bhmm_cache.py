@@ -1,0 +1,134 @@
+"""Per-gene BATH profile cache shared by hmmsearch and align.
+
+An entry is a pair: the ``.bhmm`` model and the exact MSA it was built from.
+``bathalign --mapali`` recomputes that MSA's checksum and dies with
+``--mapali MSA <f> isn't same as the one HMM came from (checksum mismatch)``
+when it disagrees, so the two only ever travel together.
+
+The checksum covers residue codes, gap columns and row order -- not names -- so
+the canonical template below may rewrite headers freely but must not touch
+columns or ordering.
+
+hmmsearch is the only producer: it reads ``<orthoset_root>/top/<gene>.aln.fa``,
+which is the same file align resolves its iteration-1 references from, so
+align's pass 1 gets a hit for free.  Iteration 2 merges ``iteration<N>_*_group*``
+references and realigns them, and exonfinder builds from refs+natives, so both
+build their own models and neither reads this cache.
+"""
+
+from os import getpid, makedirs, path, remove, replace
+from subprocess import DEVNULL, PIPE
+
+from sapphyre_tools import delete_empty_columns_pairs
+
+from .common import run_tool
+from .parsers import parse_fasta, write_fasta
+
+# Bump when the canonical template or the bathbuild flags change, so stale
+# entries from an older layout are ignored rather than reused.
+CACHE_VERSION = 1
+
+
+def cache_dir(orthoset_root):
+    """Return the cache folder for a run, alongside ``top`` and ``hmmsearch``."""
+    return path.join(orthoset_root, "bhmm")
+
+
+def canonical_template(records):
+    """Normalise reference records into the one template both stages build from.
+
+    Header text after the first space is dropped and repeat headers are skipped
+    (align does both), all-gap columns are removed, and ``*`` is masked to ``X``
+    because bathbuild rejects stop codons.  Column count and row order are
+    otherwise preserved -- the checksum depends on both.
+    """
+    seen = set()
+    deduped = []
+    for header, seq in records:
+        header = header.split(" ", 1)[0]
+        if header in seen:
+            continue
+        seen.add(header)
+        deduped.append((header, seq))
+    deduped = delete_empty_columns_pairs(deduped)
+    return [(header, seq.replace("*", "X")) for header, seq in deduped]
+
+
+def entry_paths(bhmm_folder, gene, table):
+    """Return ``(template_path, model_path)`` for a gene, existing or not.
+
+    The codon table is in the name: bathsearch aborts when its ``--ct``
+    disagrees with the model's baked-in ``CODON TABLE``, so a table change must
+    miss rather than reuse.
+    """
+    stem = path.join(bhmm_folder, f"{gene}.ct{table}.v{CACHE_VERSION}")
+    return f"{stem}.template.afa", f"{stem}.bhmm"
+
+
+def lookup(bhmm_folder, gene, table):
+    """Return an existing ``(template_path, model_path)`` pair, or ``None``.
+
+    A half-written entry reads as a miss -- a model without its template is
+    unusable, and vice versa.
+    """
+    if not bhmm_folder:
+        return None
+    template_path, model_path = entry_paths(bhmm_folder, gene, table)
+    if path.isfile(template_path) and path.isfile(model_path):
+        return template_path, model_path
+    return None
+
+
+def build_entry(bhmm_folder, gene, aln_file, table):
+    """Build the cache entry for ``gene`` and return ``(template, model)``.
+
+    Both files land via ``replace`` so a crashed build can't leave a torn pair
+    for the next stage to pick up.  Unlike the align-only models built inside
+    ``hmm_align``, this one keeps the full E-value fits: bathsearch reads those
+    STATS lines.
+    """
+    makedirs(bhmm_folder, exist_ok=True)
+    template_path, model_path = entry_paths(bhmm_folder, gene, table)
+
+    records = canonical_template(list(parse_fasta(aln_file, True)))
+
+    # Per-process suffix so concurrent workers can't collide on a temp name.
+    template_tmp = f"{template_path}.{getpid()}.tmp"
+    model_tmp = f"{model_path}.{getpid()}.tmp"
+    try:
+        write_fasta(template_tmp, records)
+        run_tool(
+            [
+                "bathbuild",
+                "--informat",
+                "afa",
+                "--cpu",
+                "1",
+                "--ct",
+                str(table),
+                "-n",
+                gene,
+                model_tmp,
+                template_tmp,
+            ],
+            "bathbuild",
+            context=f"for {gene}",
+            stdout=DEVNULL,
+            stderr=PIPE,
+        )
+        # Template first: a reader that sees the model must also see its pair.
+        replace(template_tmp, template_path)
+        replace(model_tmp, model_path)
+    finally:
+        for leftover in (template_tmp, model_tmp):
+            if path.exists(leftover):
+                remove(leftover)
+
+    return template_path, model_path
+
+
+def ensure_entry(bhmm_folder, gene, aln_file, table):
+    """Return the cache entry for ``gene``, building it when absent."""
+    return lookup(bhmm_folder, gene, table) or build_entry(
+        bhmm_folder, gene, aln_file, table
+    )

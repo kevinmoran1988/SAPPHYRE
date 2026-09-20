@@ -3,6 +3,7 @@ import subprocess
 from tempfile import NamedTemporaryFile
 
 from .core import logv, logerr
+from .bhmm_cache import ensure_entry
 from .common import run_tool
 from isal import igzip
 from collections import defaultdict
@@ -221,11 +222,16 @@ def write_hmm_debug_logs(orthoset_root, gene_based_results, klog, kick_log, all_
         f.write("\n".join(csv_lines))
 
 
-def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output_folder, temp_dir):
+def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output_folder,
+             temp_dir, bhmm_folder=None):
     """Build a per-gene HMM and run BATH bathsearch against ``nt_input_path``.
 
-    Writes hits to ``tbl_output``. Builds the ``.bhmm`` with ``bathbuild`` and
-    cleans up its temp file afterwards.
+    Writes hits to ``tbl_output``.
+
+    With ``bhmm_folder`` the model goes to the bhmm cache and stays there for
+    align's pass 1 to reuse; the model is rebuilt whenever hmmsearch reruns
+    against an empty cache. Without it the model is a temp file, removed after
+    the search.
 
     ``--informat afa`` is required: BATH will not autodetect an aligned FASTA
     and errors out asking to be told. bathbuild takes no ``--amino`` -- BATH
@@ -237,24 +243,29 @@ def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output
     the same ``ct`` local and cannot drift apart.
     """
     ct = str(table or 1)
-    with NamedTemporaryFile(dir=temp_dir, suffix=".bhmm", delete=False) as bhmm_temp_file:
-        bhmm_path = bhmm_temp_file.name
+    cached = bool(bhmm_folder)
+    if cached:
+        _, bhmm_path = ensure_entry(bhmm_folder, gene, aln_file, ct)
+    else:
+        with NamedTemporaryFile(dir=temp_dir, suffix=".bhmm", delete=False) as bhmm_temp_file:
+            bhmm_path = bhmm_temp_file.name
     try:
-        bbuild = [
-            "bathbuild",
-            "--informat",
-            "afa",
-            "--cpu",
-            "1",
-            "--ct",
-            ct,
-            "-n",
-            gene,
-            bhmm_path,
-            aln_file,
-        ]
-        run_tool(bbuild, "bathbuild", context=f"for {gene}",
-                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if not cached:
+            bbuild = [
+                "bathbuild",
+                "--informat",
+                "afa",
+                "--cpu",
+                "1",
+                "--ct",
+                ct,
+                "-n",
+                gene,
+                bhmm_path,
+                aln_file,
+            ]
+            run_tool(bbuild, "bathbuild", context=f"for {gene}",
+                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
         main_out = devnull
         if debug > 2:
@@ -275,7 +286,7 @@ def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output
         run_tool(bsearch, "bathsearch", context=f"for {gene}",
                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     finally:
-        if path.exists(bhmm_path):
+        if not cached and path.exists(bhmm_path):
             remove(bhmm_path)
 
 

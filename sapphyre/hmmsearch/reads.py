@@ -31,6 +31,7 @@ from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 from ..utils.hmmsearch_utils import *
 from ..utils.common import get_overlap_amount, get_score_difference
 from ..reads.diamond import ReporterHit as Hit
+from ..utils.bhmm_cache import cache_dir
 from ..utils.checkpoint import ensure_flat_available
 
 
@@ -170,6 +171,7 @@ class Hmmsearch:
         evalue_threshold,
         force,
         table,
+        bhmm_folder=None,
     ):
         """Initialize a search runner with configuration and dependencies.
 
@@ -184,6 +186,7 @@ class Hmmsearch:
             evalue_threshold (Any): Threshold used for evalue threshold.
             force (Any): Whether to force rerun even when cached output exists.
             table (int): NCBI translation table ID, passed to ``bathbuild`` and ``bathsearch`` as ``--ct``.
+            bhmm_folder (Any): bhmm cache folder; the built model is kept there for align to reuse.
         Returns:
         -------
             None: None.
@@ -197,6 +200,7 @@ class Hmmsearch:
         self.evalue_threshold = evalue_threshold
         self.force = force
         self.table = table
+        self.bhmm_folder = bhmm_folder
 
     def search(self, gene, raw_hits):
         """Run bathsearch for one gene's DIAMOND hits.
@@ -283,7 +287,8 @@ class Hmmsearch:
                     return gene, [], [], []
 
                 run_bath(gene, aln_file, nt_in_path, this_tbl_output, self.table,
-                         self.debug, self.hmm_output_folder, get_temp_dir())
+                         self.debug, self.hmm_output_folder, get_temp_dir(),
+                         self.bhmm_folder)
             finally:
                 if not keep_input and path.exists(nt_in_path):
                     remove(nt_in_path)
@@ -513,6 +518,7 @@ def main(args):
         args.evalue_threshold,
         args.force_rescue,
         args.table,
+        cache_dir(orthoset_root),
     )
 
     logv("Running bathsearch")

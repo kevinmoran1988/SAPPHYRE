@@ -18,6 +18,7 @@ from .utils.checkpoint import (
 )
 from xxhash import xxh3_64
 from .utils.core import get_temp_dir, log_step, logerr, logv
+from .utils.bhmm_cache import cache_dir, lookup
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.codon_map_nt import align_nt as codon_map_align_nt
 from sapphyre_tools import (
@@ -42,8 +43,8 @@ def _references_are_aligned(references):
     return len(lengths) == 1
 
 
-def _run_hmmer(cmd, name):
-    """Run a HMMER command, surfacing stderr on failure."""
+def _run_bath(cmd, name):
+    """Run a BATH command, surfacing stderr on failure."""
     proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     if proc.returncode != 0:
         raise RuntimeError(f"{name} failed: {proc.stderr.decode(errors='replace').strip()}")
@@ -53,9 +54,9 @@ _P2_TAG = "__p2c__"
 
 
 def _hmm_rebuild_align(pass1, candidates, tmpdir, gene=None, taxa=None):
-    """Reconcile pass 2: hmmbuild an HMM from the full pass-1 alignment (refs +
-    candidates -> candidate diversity in the model), then hmmalign the original
-    candidates against it. HMMER requires --mapali to be the exact build file
+    """Reconcile pass 2: bathbuild an HMM from the full pass-1 alignment (refs +
+    candidates -> candidate diversity in the model), then bathalign the original
+    candidates against it. BATH requires --mapali to be the exact build file
     (checksum), so it echoes the whole pass-1 back; the re-aligned candidates go
     in tagged, so we keep those + the mapali'd references and drop the echoed
     pass-1 candidate rows. Refs stay exactly as pass-1 placed them; only the
@@ -72,23 +73,27 @@ def _hmm_rebuild_align(pass1, candidates, tmpdir, gene=None, taxa=None):
         return f.name
 
     build_p, cand_p = _tmp("build", ".fa"), _tmp("cand", ".fa")
-    hmm_p, res_p = _tmp("hmm", ".hmm"), _tmp("res", ".afa")
+    hmm_p, res_p = _tmp("hmm", ".bhmm"), _tmp("res", ".afa")
     try:
-        # hmmbuild rejects '*'; mask it in the model, keep it in the candidates.
+        # bathbuild rejects '*'; mask it in the model, keep it in the candidates.
         write_fasta(build_p, [(h, s.replace("*", "X")) for h, s in pass1])
         write_fasta(cand_p, [(h + _P2_TAG, s) for h, s in candidates])
 
-        # E-value calibration only populates the STATS lines, which hmmalign
-        # never reads; trimming the fits saves ~18% of hmmbuild for identical
-        # output. 25 still fits the tails, 1 fails outright.
-        _run_hmmer(
-            ["hmmbuild", "-n", hmm_name, "--cpu", "1",
+        # --informat afa is required: bathbuild will not guess aligned vs
+        # unaligned FASTA.
+        #
+        # E-value calibration only populates the STATS lines, which bathalign
+        # never reads; trimming the fits saves ~18% of the build for identical
+        # output. 25 still fits the tails, 1 fails outright. This model is
+        # per-call and discarded, so it never reaches bathsearch.
+        _run_bath(
+            ["bathbuild", "--informat", "afa", "-n", hmm_name, "--cpu", "1",
              "--EmN", "25", "--EvN", "25", "--EfN", "25", hmm_p, build_p],
-            "hmmbuild",
+            "bathbuild",
         )
-        _run_hmmer(
-            ["hmmalign", "--mapali", build_p, "--outformat", "afa", "-o", res_p, hmm_p, cand_p],
-            "hmmalign",
+        _run_bath(
+            ["bathalign", "--mapali", build_p, "--outformat", "afa", "-o", res_p, hmm_p, cand_p],
+            "bathalign",
         )
 
         out = []
@@ -111,7 +116,7 @@ def _hmm_rebuild_align(pass1, candidates, tmpdir, gene=None, taxa=None):
 # ---------------------------------------------------------------------------
 
 def align(path_to_candidates, path_to_references, realign=False, famsa_threads=1, gene_name=None, taxa=None):
-    """Align candidate sequences against references using hmmalign.
+    """Align candidate sequences against references using bathalign.
 
     If references are not already aligned (different lengths) or *realign* is
     True, they are first aligned with FAMSA.
@@ -266,6 +271,7 @@ class Aligner:
         famsa_threads=1,
         taxa="",
         is_second_run=False,
+        bhmm_folder=None,
     ):
         self.aa_path = aa_path
         self.nt_path = nt_path
@@ -286,6 +292,7 @@ class Aligner:
         self.famsa_threads = famsa_threads
         self.taxa = taxa
         self.is_second_run = is_second_run
+        self.bhmm_folder = bhmm_folder
 
     def output_sequences(
         self,
@@ -764,14 +771,27 @@ class Aligner:
             if subgroups_merged and len(references) >= MAX_MERGED_REFS_TOTAL:
                 break
 
-        # Align references with FAMSA if they aren't already aligned.
-        if force_realign or not _references_are_aligned(references):
+        # Iteration 1 reuses the model hmmsearch built from this same
+        # top/<gene>.aln.fa, and takes its references from the template that
+        # model was built from so --mapali's checksum still matches. A merged
+        # or realigned reference set (iteration 2, --realign) has its own
+        # columns, so it always builds its own model.
+        cached_template = cached_model = None
+        cached = None if force_realign else lookup(
+            self.bhmm_folder, gene, str(self.table or 1)
+        )
+
+        if cached:
+            cached_template, cached_model = cached
+            references = list(parse_fasta(cached_template, True))
+        elif force_realign or not _references_are_aligned(references):
+            # Align references with FAMSA if they aren't already aligned.
             references = famsa_align(references, self.famsa_threads)
         else:
             references = delete_empty_columns(references)
 
-        # Pass 1: single-pass hmmalign of candidates against the reference
-        # profile -- the original reconcile alignment. Same tmpfs path so HMMER
+        # Pass 1: single-pass bathalign of candidates against the reference
+        # profile -- the original reconcile alignment. Same tmpfs path so BATH
         # scratch doesn't hit a slow disk; gene+taxa avoids scratch collisions.
         aligned_sequences = hmm_align(
             candidates,
@@ -779,6 +799,8 @@ class Aligner:
             self.tmpdir,
             gene,
             self.taxa or None,
+            cached_model,
+            cached_template,
         )
 
         if self.is_second_run and self.gene_finding_mode == "multi":
@@ -906,6 +928,7 @@ def main(args, is_genome, is_second_run):
         famsa_threads=famsa_threads,
         taxa=base,
         is_second_run=is_second_run,
+        bhmm_folder=cache_dir(orthoset_root),
     )
 
     genes = [

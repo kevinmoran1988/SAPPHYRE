@@ -29,6 +29,7 @@ from ..utils.hmmsearch_utils import (
     get_diamondhits,
     write_hmm_debug_logs,
 )
+from ..utils.bhmm_cache import cache_dir
 from ..utils.checkpoint import ensure_flat_available
 from .exhaustive import Hmmsearch, _ScaffoldSeqs
 
@@ -210,6 +211,7 @@ def main(args):
             scaffold_coords=slice_coords,
             window_index=window_index,
             node_coords=node_coords,
+            bhmm_folder=cache_dir(orthoset_root),
         )
         hmmsearch_wrapper._nt_builder = lambda: write_slice_nt(
             nt_tmp_path, seq_db, slices

@@ -20,7 +20,7 @@ dependencies:
   - pip
   # --- external tools invoked by the pipeline (see run_tool / subprocess) ---
   - diamond>=2.1.6        # Diamond translation + search stage
-  - hmmer>=3.4            # hmmbuild / hmmsearch / hmmalign
+  - hmmer>=3.4            # hmmbuild / hmmsearch, for iterate's gene scoring
   - mafft>=7.489          # alignment
   - famsa                 # alignment (the aligner uses the pyfamsa wheel by default)
   - blast                 # makeblastdb
@@ -29,7 +29,7 @@ dependencies:
   - pip:
       - -e .              # sapphyre + all Python deps (incl. pyfamsa) from PyPI
 #
-# Not covered here: the frameshift-aware genome path additionally uses BATH
-# (bathsearch / bathconvert), which is not packaged on bioconda. Install it
-# separately if you need that mode:
+# Not covered here: BATH (bathbuild / bathsearch / bathalign / bathconvert),
+# which every search and align stage needs and which is not packaged on
+# bioconda. Install it separately:
 #   https://github.com/TravisWheelerLab/BATH

@@ -28,6 +28,7 @@ from ..utils.common import (
 )
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
+from ..utils.bhmm_cache import cache_dir
 from ..utils.checkpoint import ensure_flat_available
 from .exhaustive import _ScaffoldSeqs
 
@@ -239,6 +240,7 @@ class Hmmsearch:
         flank_bp,
         max_loci_per_gene,
         scaffold_seqs=None,
+        bhmm_folder=None,
     ):
         """Initialize a search runner with configuration and dependencies.
 
@@ -259,6 +261,7 @@ class Hmmsearch:
             max_intron_bp (int): Max bp distance to merge hits into one locus.
             flank_bp (int): Bp to extend beyond outermost hits in each direction.
             max_loci_per_gene (int): Cap on candidate loci per gene.
+            bhmm_folder (Any): bhmm cache folder; the built model is kept there for align to reuse.
         Returns:
         -------
             None: None.
@@ -279,6 +282,7 @@ class Hmmsearch:
         self.flank_bp = flank_bp
         self.max_loci_per_gene = max_loci_per_gene
         self.scaffold_seqs = scaffold_seqs
+        self.bhmm_folder = bhmm_folder
         self.temp_dir = get_temp_dir()
 
     @log_worker_errors
@@ -427,7 +431,8 @@ class Hmmsearch:
                     return gene, [], [], [], set()
 
                 run_bath(gene, aln_file, nt_in_path, this_tbl_output, self.table,
-                         self.debug, self.hmm_output_folder, self.temp_dir)
+                         self.debug, self.hmm_output_folder, self.temp_dir,
+                         self.bhmm_folder)
             finally:
                 if not keep_input and path.exists(nt_in_path):
                     remove(nt_in_path)
@@ -649,6 +654,7 @@ def main(args):
         args.flank_bp,
         args.max_loci_per_gene,
         scaffold_seqs,
+        cache_dir(orthoset_root),
     )
 
     logv("Running bathsearch")

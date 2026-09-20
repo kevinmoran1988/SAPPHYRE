@@ -28,6 +28,7 @@ from ..utils.common import (
 )
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
+from ..utils.bhmm_cache import cache_dir
 from ..utils.checkpoint import ensure_flat_available
 
 
@@ -268,6 +269,7 @@ class Hmmsearch:
         scaffold_coords=None,
         window_index=None,
         node_coords=None,
+        bhmm_folder=None,
     ):
         self._nt_builder = None
         self._nt_lock = Lock()
@@ -287,6 +289,7 @@ class Hmmsearch:
         self.force = force
         self.nt_fasta_path = nt_fasta_path
         self.table = table
+        self.bhmm_folder = bhmm_folder
 
     @log_worker_errors
     def _ensure_nt_fasta(self):
@@ -341,7 +344,8 @@ class Hmmsearch:
         if queries is None:
             self._ensure_nt_fasta()
             run_bath(gene, aln_file, self.nt_fasta_path, this_tbl_output, self.table,
-                     self.debug, self.hmm_output_folder, get_temp_dir())
+                     self.debug, self.hmm_output_folder, get_temp_dir(),
+                     self.bhmm_folder)
 
         if self.debug > 2:
             return "", [], [], [], set()
@@ -552,6 +556,7 @@ def main(args):
             scaffold_coords=scaffold_coords,
             window_index=window_index,
             node_coords=node_coords,
+            bhmm_folder=cache_dir(orthoset_root),
         )
         hmmsearch_wrapper._nt_builder = lambda: build_scaffold_nt(
             nt_tmp_path, seq_db
