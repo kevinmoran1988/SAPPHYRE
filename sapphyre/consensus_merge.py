@@ -11,7 +11,7 @@ from shutil import rmtree
 
 from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
-from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand_input_taxa
+from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand_input_taxa, set_taxa_log
 from .utils.checkpoint import ensure_available, seal
 
 from .utils.core import log_step, logerr, logv, reset_elapsed
@@ -980,6 +980,7 @@ def main(args):
         return False
     for folder in inputs:
         reset_elapsed()  # taxa boundary
+        set_taxa_log(folder, args)
         do_folder(folder, args)
     log_step("", "overall.", module=True, level=0)
     return True

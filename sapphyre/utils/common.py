@@ -6,7 +6,7 @@ from msgspec import json, DecodeError, ValidationError
 
 from pyfamsa import Aligner as FamsaAligner, Sequence as FamsaSequence
 
-from .core import logerr
+from .core import log_sink_fd, log_sink_path, logerr, set_log_file
 from sapphyre_tools import dumb_consensus_dupe, get_overlap
 
 
@@ -689,6 +689,49 @@ def get_score_difference(score_a: float, score_b: float) -> float:
     return max(score_a, score_b) / min(score_a, score_b)
 
 
+def _taxa_dir_for_log(input_path):
+    """Return the taxa dir to log into: the path itself, or its sole taxa child.
+
+    ``auto`` and the stage runners are handed either a taxa dir or a container
+    of them; a container with one taxa resolves to it, anything else returns
+    None so we never write a log beside a raw input tree.
+    """
+    if not isinstance(input_path, str) or not os.path.isdir(input_path):
+        return None
+    if is_taxon_path(input_path):
+        return input_path
+    try:
+        children = [
+            os.path.join(input_path, entry)
+            for entry in sorted(os.listdir(input_path))
+            if os.path.isdir(os.path.join(input_path, entry))
+            and is_taxon_path(os.path.join(input_path, entry))
+        ]
+    except OSError:
+        return None
+    return children[0] if len(children) == 1 else None
+
+
+def set_taxa_log(input_path, args=None):
+    """Route logv and child-tool output into this taxa's own ``logs/run.log``.
+
+    Called at every taxa boundary, so each taxon's run is logged inside it --
+    ``<run_root>/logs/run.log``, beside the ``cli_history.log`` written there.
+    ``--log-file`` overrides the location; a path that isn't a taxa dir yet
+    (prepare builds them) leaves the current sink alone.
+    """
+    log_file = getattr(args, "log_file", None)
+    if log_file:
+        set_log_file(log_file)
+        return
+    taxa = _taxa_dir_for_log(input_path)
+    if taxa is None:
+        return
+    orthoset = getattr(args, "orthoset", None)
+    root = run_root(taxa, orthoset) if orthoset else taxa
+    set_log_file(os.path.join(root, "logs", "run.log"))
+
+
 def run_tool(cmd, tool=None, *, context="", **kwargs):
     """Run an external tool via ``subprocess.run(check=True)`` with a clear error.
 
@@ -698,11 +741,21 @@ def run_tool(cmd, tool=None, *, context="", **kwargs):
     and any captured stderr, then re-raise -- so a missing/failing dependency
     stops the run with context instead of a bare traceback.  Pass
     ``stderr=subprocess.PIPE`` to have the tool's stderr included in the message.
+
+    While a log sink is open (this taxa's ``logs/run.log``, or ``--log-file``)
+    the tool's output goes there instead of the terminal it would otherwise
+    inherit -- a paused or backed-up console blocks the tool, and the stall
+    lands on whatever pipeline step spans it.  Callers that set their own
+    ``stdout``/``stderr`` (or ``capture_output``) keep those.
     """
     if tool is None:
         tool = cmd.split()[0] if isinstance(cmd, str) else str(cmd[0])
     cmd_str = cmd if isinstance(cmd, str) else " ".join(map(str, cmd))
     ctx = f" {context}" if context else ""
+    sink = None if kwargs.get("capture_output") else log_sink_fd()
+    if sink is not None:
+        kwargs.setdefault("stdout", sink)
+        kwargs.setdefault("stderr", sink)
     try:
         return subprocess.run(cmd, check=True, **kwargs)
     except FileNotFoundError:
@@ -715,6 +768,8 @@ def run_tool(cmd, tool=None, *, context="", **kwargs):
         msg = f"'{tool}' failed (exit {e.returncode}){ctx}.\ncommand: {cmd_str}"
         if stderr and stderr.strip():
             msg += f"\nstderr:\n{stderr.strip()}"
+        elif kwargs.get("stderr") == sink and sink is not None:
+            msg += f"\ntool output: {log_sink_path()}"
         logerr(msg)
         raise
 

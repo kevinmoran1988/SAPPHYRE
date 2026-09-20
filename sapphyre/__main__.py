@@ -23,7 +23,7 @@ from . import __version__
 from .utils.core import (
     logv, start_log, configure_logging, close_log_file, reset_elapsed,
 )
-from .utils.common import get_orthoset, is_genome_by_flag, sequences_db_path, expand_input_taxa, NT_COMPRESSION_DEFAULT, HITS_COMPRESSION_DEFAULT
+from .utils.common import get_orthoset, is_genome_by_flag, sequences_db_path, expand_input_taxa, set_taxa_log, NT_COMPRESSION_DEFAULT, HITS_COMPRESSION_DEFAULT
 
 _ITERATE_ARG_EXCLUDE = {"func", "formathelp", "INPUT", "is_genome"}
 
@@ -209,6 +209,7 @@ def iterate_args_per_input(args):
         # so rebase it here or every taxa after the first reads as the sum of
         # the ones before it.
         reset_elapsed()
+        set_taxa_log(path, args)
 
         yield argparse.Namespace(
             **{**base, "INPUT": path, "is_genome": is_genome}
@@ -2607,15 +2608,10 @@ def main():
         help="Debug level. Repeat for increased debug.",
     )
     parser.add_argument(
-        "--log",
-        action="store_true",
-        help="Write logv output to run.log under the taxa's <orthoset>/logs/ dir.",
-    )
-    parser.add_argument(
         "--log-file",
         type=str,
         default=None,
-        help="Write logv output to this file (overrides --log).",
+        help="Write all logv output to this file instead of each taxa's logs/run.log.",
     )
     parser.add_argument(
         "-p",
@@ -2748,7 +2744,7 @@ def main():
         os.environ.pop("SAPPHYRE_ALT_SPLICE_CLUSTER", None)
     _log_cli_history(args)
     # Set session verbosity for logv, and the file sink for explicit --log-file
-    # (bare --log resolves per-taxa inside the stage runners, e.g. auto).
+    # (otherwise the sink follows each taxa; see set_taxa_log).
     start_log(args.verbose)
     configure_logging(args)
     args.func(args)

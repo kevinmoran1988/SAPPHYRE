@@ -17,7 +17,7 @@ from openpyxl.styles import PatternFill
 from bs4 import BeautifulSoup
 
 from numpy import arange, flatnonzero, frombuffer, uint8
-from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_root, to_percent
+from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_root, set_taxa_log, to_percent
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import log_step, logerr, logv, reset_elapsed
 from .utils.web import fetch_url
@@ -2198,6 +2198,7 @@ def main(args):
         return False
     for input_path in args.INPUT:
         reset_elapsed()  # taxa boundary
+        set_taxa_log(input_path, args)
         process_folder(args, input_path)
     if len(args.INPUT) > 1 or not args.verbose:
         log_step("", "overall.", module=True, level=0)

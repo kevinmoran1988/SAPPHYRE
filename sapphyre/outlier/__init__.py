@@ -12,7 +12,7 @@ from . import (
     reads_resolve,
     recover,
 )
-from ..utils.common import is_genome_by_flag, run_root, expand_input_taxa
+from ..utils.common import is_genome_by_flag, run_root, expand_input_taxa, set_taxa_log
 from ..utils.checkpoint import ensure_available, seal
 from ..utils.core import log_step, logv, logerr, reset_elapsed
 
@@ -42,6 +42,7 @@ def main(argsobj):
             return
 
         reset_elapsed()  # taxa boundary
+        set_taxa_log(folder, argsobj)
 
         this_args = vars(argsobj)
         this_args["INPUT"] = folder

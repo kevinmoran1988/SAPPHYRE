@@ -20,7 +20,7 @@ from wrap_rocks import RocksDB
 
 from .utils.parsers import make_nt_name, parse_fasta_file, write_fasta
 from .utils.core import log_step, logv, get_temp_dir, reset_elapsed
-from .utils.common import hits_db_path, log_worker_errors, require_db_value, run_root
+from .utils.common import hits_db_path, log_worker_errors, require_db_value, run_root, set_taxa_log
 
 DNA_CODONS = {
     "GCT": "A",
@@ -993,6 +993,7 @@ def main(args):
         return False
     for folder in args.INPUT:
         reset_elapsed()  # taxa boundary
+        set_taxa_log(folder, args)
         do_folder(Path(folder), args)
     if len(args.INPUT) > 1 or not args.verbose:
         log_step("", "overall.", module=True, level=0)

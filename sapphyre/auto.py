@@ -6,8 +6,8 @@ from glob import glob
 import gc
 import traceback
 
-from .utils.common import get_orthoset, orthoset_dir, set_iteration_target_cap, is_taxon_path
-from .utils.core import configure_logging, logerr, reset_elapsed, reset_module
+from .utils.common import get_orthoset, set_iteration_target_cap, is_taxon_path, set_taxa_log
+from .utils.core import logerr, reset_elapsed, reset_module
 
 from . import rocky
 from .__main__ import (
@@ -189,34 +189,6 @@ def get_current_iteration(input_path, orthoset, in_folder=None):
                 current = max(current, _scan_iteration_root(subdir, orthoset))
 
     return current
-
-
-def _resolve_log_dir(input_path, orthoset):
-    """Return the ``<taxa>/<orthoset>/logs`` dir for a bare ``--log`` run.
-
-    ``input_path`` may already be a taxa dir (one with a ``sequences/`` child,
-    e.g. reads) or a container of per-genome taxa dirs (genome assemblies nest
-    as ``<dataset>/<assembly>.fa/``).  A container holding exactly one taxa
-    resolves to that taxa so the log lands in the genome's own folder; a
-    container with no or multiple taxa falls back to ``<input>/logs``.
-    """
-    def _is_taxa_dir(directory):
-        return os.path.isdir(os.path.join(directory, "sequences"))
-
-    taxa = input_path
-    if not _is_taxa_dir(input_path):
-        try:
-            children = [
-                os.path.join(input_path, entry)
-                for entry in sorted(os.listdir(input_path))
-                if _is_taxa_dir(os.path.join(input_path, entry))
-            ]
-        except OSError:
-            children = []
-        if len(children) != 1:
-            return os.path.join(input_path, "logs")
-        taxa = children[0]
-    return os.path.join(orthoset_dir(taxa, orthoset), "logs")
 
 
 def main(args):
@@ -417,12 +389,7 @@ def main(args):
 
                 reset_elapsed()  # taxa boundary; module total untouched
 
-                # Route this taxa's logv output to its own log when --log is on.
-                if getattr(args, "log", False) or getattr(args, "log_file", None):
-                    configure_logging(
-                        args,
-                        log_dir=_resolve_log_dir(input_path, args.orthoset),
-                    )
+                set_taxa_log(input_path, args)  # log into this taxa
 
                 if args.solo:
                     this_args.INPUT = [input_path]

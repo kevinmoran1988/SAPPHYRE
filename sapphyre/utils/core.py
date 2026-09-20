@@ -82,18 +82,16 @@ def close_log_file():
     _LOG_PID = None
 
 
-def configure_logging(args, log_dir=None):
-    """Configure the ``logv`` file sink from ``--log`` / ``--log-file``.
+def configure_logging(args):
+    """Open the ``--log-file`` sink, if one was asked for.
 
-    ``--log-file PATH`` writes to that path (and takes precedence); bare
-    ``--log`` writes ``run.log`` under ``log_dir`` when one is supplied;
-    neither flag disables file logging.
+    Without it each taxa logs into its own ``logs/run.log`` (``set_taxa_log``,
+    called at every taxa boundary); ``--log-file`` overrides that with a single
+    file for the whole run.
     """
     log_file = getattr(args, "log_file", None)
     if log_file:
         set_log_file(log_file)
-    elif getattr(args, "log", False) and log_dir is not None:
-        set_log_file(path.join(log_dir, "run.log"))
 
 
 def start_log(verbosity=0):
@@ -115,6 +113,25 @@ def _write_log(line):
     if _LOG_FH is not None and _LOG_PID == getpid():
         _LOG_FH.write(line + "\n")
         _LOG_FH.flush()
+
+
+def log_sink_fd():
+    """Return the sink's fd for a child process to write to, or None.
+
+    Only the process that opened the sink hands it out (see ``_write_log``);
+    the buffer is flushed first so the parent's lines land before the child's.
+    """
+    if _LOG_FH is None or _LOG_PID != getpid():
+        return None
+    _LOG_FH.flush()
+    return _LOG_FH.fileno()
+
+
+def log_sink_path():
+    """Return the active sink's path for this process, or None."""
+    if _LOG_FH is None or _LOG_PID != getpid():
+        return None
+    return _LOG_FH.name
 
 
 def _emit(line, level):
