@@ -12,6 +12,7 @@ CSV emission operates on ``IsoformRow`` objects throughout.
 
 from __future__ import annotations
 
+import bisect
 import os
 from collections import defaultdict, namedtuple
 
@@ -1052,6 +1053,403 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
 
 
 # ---------------------------------------------------------------------------
+# Pass 2, terminal-only: one cut rule for alternative starts and ends
+# ---------------------------------------------------------------------------
+
+# Share of host columns a swap must leave in place (a copy can't borrow only
+# its neighbour's terminal exon).
+_TERM_MIN_KEPT_SHARE = 0.0
+# Reciprocal column overlap between the candidate and the run it replaces.
+_TERM_MIN_FIT = 0.50
+# Merged coverage floor relative to the host's own coverage.
+_TERM_MIN_HOST_RATIO = 0.70
+
+# Max genomic distance (bp) of a link made through earlier attachments (array growth).
+_TERM_MAX_LINK_BP = 50000
+# An established array (this many alternatives attached) earns momentum: a link may
+# reach this many times its median step between alternatives.
+_TERM_MOMENTUM_MIN = 5
+_TERM_MOMENTUM_FACTOR = 8
+
+Chain = namedtuple("Chain", "members ids coverage")
+
+
+# Pieces this close in the genome (bp) and alignment (cols) are one exon, not two.
+_EXON_SPLIT_BP = 20
+
+
+def _same_exon(up, down, strand):
+    """True if records up and down (in MSA order) are contiguous pieces of one exon."""
+    if up.genomic_start is None or down.genomic_start is None:
+        return False
+    col_gap = down.min_data_col - up.max_data_col
+    if col_gap >= _MIN_ANCHOR_MSA_GAP:
+        return False
+    # Genomic end estimated from the start and three bases per residue.
+    if strand == "-":
+        gap = up.genomic_start - (down.genomic_start + 3 * len(down.seq_data_coords))
+    else:
+        gap = down.genomic_start - (up.genomic_start + 3 * len(up.seq_data_coords))
+    # Columns both records claim are read-through past a splice site: add them back.
+    gap += 3 * max(0, -col_gap)
+    return gap <= _EXON_SPLIT_BP
+
+
+def _exon_groups(slots, strand):
+    """Host records grouped into exons: MSA-ordered runs of contiguous pieces."""
+    groups = []
+    for r in sorted(slots, key=lambda r: (r.min_data_col, r.max_data_col)):
+        if groups and _same_exon(groups[-1][-1], r, strand):
+            groups[-1].append(r)
+        else:
+            groups.append([r])
+    return groups
+
+
+def _build_chains(cluster_results):
+    """Extending members (with data) of each Pass 1 cluster, or None."""
+    chains = []
+    for cr in cluster_results:
+        recs = [m.rec for m in cr.members
+                if m.role == "extending" and m.rec.seq_data_coords]
+        if not recs:
+            chains.append(None)
+            continue
+        ids = set()
+        for r in recs:
+            ids.update(r.ids)
+        chains.append(Chain(recs, ids, cr.coverage))
+    return chains
+
+
+def _gpos_index(chains):
+    """(parent, strand) -> (sorted gpos, [(gpos, cluster, rec)]) of cluster members."""
+    rows = defaultdict(list)
+    for cj, ch in enumerate(chains):
+        if ch is None:
+            continue
+        for r in ch.members:
+            if r.genomic_start is not None:
+                rows[(r.parent, r.strand)].append((r.genomic_start, cj, r))
+    out = {}
+    for key, v in rows.items():
+        v.sort(key=lambda t: t[0])
+        out[key] = ([t[0] for t in v], v)
+    return out
+
+
+def _cols_past(s, cut, mode):
+    """Columns of slot s past the cut, on the host's side of it."""
+    if mode == "N":
+        if s.min_data_col > cut:
+            return len(s.seq_data_coords)
+        if s.max_data_col <= cut:
+            return 0
+        return sum(1 for c in s.seq_data_coords if c > cut)
+    if s.max_data_col < cut:
+        return len(s.seq_data_coords)
+    if s.min_data_col >= cut:
+        return 0
+    return sum(1 for c in s.seq_data_coords if c < cut)
+
+
+def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
+               strand_walls, gpos_idx):
+    """Test one host in one mode: (True, (gap, cov, kept, replaced, cut)) or (False, reason)."""
+    cand_cols = cand["cols"]
+    lo, hi = min(cand_cols), max(cand_cols)
+    cut = hi if mode == "N" else lo
+    # Split whole exons, never a piece of one: a swap splices at an intron.
+    replaced, kept = [], []
+    for grp in _exon_groups(slots, cand["strand"]):
+        past = sum(_cols_past(s, cut, mode) for s in grp)
+        tol = max(_ANCHOR_SEAM_TOL,
+                  int(_ANCHOR_SEAM_FRAC * sum(len(s.seq_data_coords) for s in grp)))
+        (kept if past > tol else replaced).extend(grp)
+    if not kept:
+        return False, "nothing kept (cut=%d)" % cut
+    # A candidate record lying mostly inside the host's outermost kept exon means the
+    # candidate already has that terminal exon: a separate copy, not an alternative.
+    outer = (max(kept, key=lambda k: k.max_data_col) if mode == "N"
+             else min(kept, key=lambda k: k.min_data_col))
+    for r in cand["recs"]:
+        ov = len(r.seq_data_coords & outer.seq_data_coords)
+        # Slop scales with the candidate record, not the (often much larger) kept exon.
+        if ov > _seam_tol(r) and ov >= 0.5 * len(r.seq_data_coords):
+            return False, "candidate has its own %s (%s)" % (outer.node, r.node)
+    host_cols = set().union(*(s.seq_data_coords for s in slots))
+    if not replaced:
+        # Completion: the candidate supplies a terminus the host lacks.
+        new_frac = len(cand_cols - host_cols) / len(cand_cols)
+        if new_frac < _TERM_MIN_FIT:
+            return False, "completion re-covers host (new=%.2f)" % new_frac
+    else:
+        # Terminal only: a replaced slot wholly beyond the candidate's far end is interior.
+        for s in replaced:
+            if len(s.seq_data_coords & cand_cols) > _seam_tol(s):
+                continue
+            if (mode == "N" and s.max_data_col < lo) or (mode == "C" and s.min_data_col > hi):
+                return False, "interior (%s %d-%d outside cand %d-%d)" % (
+                    s.node, s.min_data_col, s.max_data_col, lo, hi)
+        rep_cols = set().union(*(s.seq_data_coords for s in replaced))
+        ov = len(cand_cols & rep_cols)
+        # Candidate columns the host has no data in fill a gap: not counted.
+        on_host = len(cand_cols & host_cols)
+        fit_c = ov / on_host if on_host else 0.0
+        fit_r = ov / len(rep_cols)
+        if fit_c < _TERM_MIN_FIT or fit_r < _TERM_MIN_FIT:
+            return False, "fit cand=%.2f replaced=%.2f (%s)" % (
+                fit_c, fit_r, "; ".join(s.node for s in replaced))
+    kept_cols = set().union(*(s.seq_data_coords for s in kept))
+    share = len(kept_cols - cand_cols) / len(host_cols)
+    if share < _TERM_MIN_KEPT_SHARE:
+        return False, "kept share %.2f < %.2f (%s)" % (
+            share, _TERM_MIN_KEPT_SHARE, "; ".join(s.node for s in kept))
+    gap = None
+    sgn = -1 if cand["strand"] == "-" else 1
+    cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
+    kg = [s.genomic_start for s in kept if s.genomic_start is not None]
+    if cg and kg:
+        # N sits upstream of the first kept slot on the strand, C downstream of the last.
+        if mode == "N":
+            c_near = max(cg, key=lambda g: sgn * g)
+            k_near = min(kg, key=lambda g: sgn * g)
+            gap = sgn * (k_near - c_near)
+        else:
+            c_near = min(cg, key=lambda g: sgn * g)
+            k_near = max(kg, key=lambda g: sgn * g)
+            gap = sgn * (c_near - k_near)
+        if gap <= 0:
+            return False, "wrong side (cand %d, kept %d)" % (c_near, k_near)
+        # Gene end: an alternative end can't sit past the last exon of a host that
+        # already reaches the reference C-terminus.
+        if mode == "C" and replaced:
+            rg = [s.genomic_start for s in replaced if s.genomic_start is not None]
+            if rg and min(sgn * g for g in cg) > max(sgn * g for g in rg):
+                ref_lo, ref_hi = min(ref_coords), max(ref_coords)
+                host_end = max(s.max_data_col for s in replaced)
+                if host_end >= ref_hi - (ref_hi - ref_lo) * _COMPLETE_TERMINAL_FRAC:
+                    return False, "past the host's last exon (%s, ends col %d)" % (
+                        "; ".join(s.node for s in replaced), host_end)
+        if strand_walls and _has_wall_between(strand_walls, c_near, k_near):
+            return False, "wall between %d and %d" % (c_near, k_near)
+        # Another cluster's copy of the kept part in the gap claims the candidate.
+        g_lo, g_hi = min(c_near, k_near), max(c_near, k_near)
+        gl, entries = gpos_idx.get((cand["parent"], cand["strand"]), ((), ()))
+        for g, cj, r in entries[bisect.bisect_right(gl, g_lo):bisect.bisect_left(gl, g_hi)]:
+            if cj == di or cj == cand["cluster_idx"]:
+                continue
+            o = len(r.seq_data_coords & kept_cols)
+            if o / min(len(r.seq_data_coords), len(kept_cols)) >= 0.50:
+                return False, "crosses cluster[%d] %s at %d" % (cj, r.node, g)
+    combined = len((cand_cols | kept_cols) & ref_coords) / median_ref_length
+    if combined <= cand["cov"]:
+        return False, "no coverage gain (%.3f <= %.3f)" % (combined, cand["cov"])
+    if combined < host_cov * _TERM_MIN_HOST_RATIO:
+        return False, "weaker than host (%.3f < %.3f * %.2f)" % (
+            combined, host_cov, _TERM_MIN_HOST_RATIO)
+    return True, (gap, combined, kept, replaced, cut)
+
+
+def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
+                    median_ref_length, max_id_distance, gene,
+                    wall_positions=None):
+    """Attach alternative starts (mode N) and ends (mode C) to host copies.
+    Same return shape as _pass2."""
+    alt_results = []
+    alt_isoforms = []
+    merged_indices = set()
+    merged_to_host = {}
+    merged_anchor_exons = {}
+
+    chains = _build_chains(cluster_results)
+    hosts = [ci for ci, ch in enumerate(chains)
+             if ch is not None and len(ch.members) >= 2
+             and (len(ch.members) >= 3 or ch.coverage >= _HOST_MIN_COVERAGE)]
+    _log("[%s] PASS2T hosts=%d", gene, len(hosts))
+    gpos_idx = _gpos_index(chains)
+
+    # A complete gene (body-sized exon plus a separate exon past it, reaching the
+    # reference C-terminus) is never a candidate, unless its body is an array of pieces.
+    large_thresh = median_ref_length * 0.40
+    info = _build_cluster_info(cluster_results, large_thresh, ref_coords)
+    ref_lo, ref_hi = min(ref_coords), max(ref_coords)
+    c_end = ref_hi - (ref_hi - ref_lo) * _COMPLETE_TERMINAL_FRAC
+    cands = []
+    for ci, ch in enumerate(chains):
+        if ch is None:
+            continue
+        if (info[ci] is not None and info[ci].is_module and info[ci].anchor_exons
+                and not _is_body_array(info[ci], median_ref_length, large_thresh)
+                and max(r.max_data_col for r in ch.members) >= c_end):
+            _log("  SKIP cluster[%d] complete gene", ci)
+            continue
+        lead = max(ch.members, key=lambda r: len(r.seq_data_coords))
+        recs = [r for r in ch.members
+                if r.strand == lead.strand and r.parent == lead.parent]
+        ids = set()
+        for r in recs:
+            ids.update(r.ids)
+        cands.append({
+            "source": "cluster", "cluster_idx": ci, "recs": recs,
+            "nodes": {r.node for r in ch.members},
+            "cols": set().union(*(r.seq_data_coords for r in recs)),
+            "ids": ids, "cov": ch.coverage,
+            "strand": lead.strand, "parent": lead.parent,
+        })
+    for node in sorted(p1_kicks):
+        rec = node_to_rec.get(node)
+        if rec is None or not rec.seq_data_coords:
+            continue
+        cands.append({
+            "source": "kicked", "cluster_idx": None, "recs": [rec],
+            "nodes": {rec.node}, "cols": set(rec.seq_data_coords),
+            "ids": set(rec.ids),
+            "cov": len(rec.seq_data_coords & ref_coords) / median_ref_length,
+            "strand": rec.strand, "parent": rec.parent,
+        })
+    _log("  total candidates: %d", len(cands))
+
+    host_parents = {di: {r.parent for r in chains[di].members} for di in hosts}
+    host_bounds = {di: (min(chains[di].ids), max(chains[di].ids)) for di in hosts}
+
+    def _nearest_host_dist(c):
+        lo, hi = min(c["ids"]), max(c["ids"])
+        best = float("inf")
+        for di in hosts:
+            # A cluster is never its own host; counting it would sort it first.
+            if di != c["cluster_idx"] and c["parent"] in host_parents[di]:
+                best = min(best, _id_distance(lo, hi, c["ids"], host_bounds[di],
+                                              chains[di].ids))
+        return best
+
+    cands.sort(key=_nearest_host_dist)
+    frontier = {}
+    # Genomic positions in each host's family, per strand and contig.
+    frontier_pos = {}
+    # One position per attached alternative, for the array's step rhythm.
+    alt_pos = {}
+    host_iso_count = _seed_iso_counts(
+        iso for cr in cluster_results for iso in cr.isoform_rows)
+
+    # Rounds: a candidate with no host in reach waits until a frontier grows toward it.
+    pending = cands
+    while pending:
+        waiting = []
+        for cand in pending:
+            strand, parent = cand["strand"], cand["parent"]
+            label = "+".join(sorted(cand["nodes"]))
+            if cand["source"] == "kicked":
+                label += " (kicked)"
+            _log("  EVAL %s (source=%s, cluster=%s, strand=%s, cols=%d, cov=%.3f)",
+                 label, cand["source"], cand["cluster_idx"], strand,
+                 len(cand["cols"]), cand["cov"])
+            strand_walls = (wall_positions.get(parent, {}).get(strand, [])
+                            if wall_positions else [])
+            c_lo, c_hi = min(cand["ids"]), max(cand["ids"])
+            best = None
+            for di in hosts:
+                if di == cand["cluster_idx"] or parent not in host_parents[di]:
+                    continue
+                slots = [r for r in chains[di].members
+                         if r.strand == strand and r.parent == parent]
+                if len(slots) < 2:
+                    continue
+                fr = frontier.get((di, strand))
+                if fr is None:
+                    fr = frontier[(di, strand)] = {i for r in slots for i in r.ids}
+                dist = _id_distance(c_lo, c_hi, cand["ids"], (min(fr), max(fr)), fr)
+                if dist > max_id_distance:
+                    continue
+                fp = frontier_pos.get((di, strand, parent))
+                if fp is None:
+                    fp = frontier_pos[(di, strand, parent)] = [
+                        r.genomic_start for r in slots if r.genomic_start is not None]
+                # Within reach of the host itself: any distance (long introns).
+                # Reached only through earlier attachments: the link is bp-limited.
+                host_ids = {i for r in slots for i in r.ids}
+                if _id_distance(c_lo, c_hi, cand["ids"], (min(host_ids), max(host_ids)),
+                                host_ids) > max_id_distance:
+                    cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
+                    if fp and cg:
+                        link = min(abs(a - b) for a in cg for b in fp)
+                        allowed = _TERM_MAX_LINK_BP
+                        ap = sorted(alt_pos.get((di, strand, parent), ()))
+                        if len(ap) >= _TERM_MOMENTUM_MIN:
+                            steps = sorted(b - a for a, b in zip(ap, ap[1:]))
+                            allowed = max(allowed,
+                                          _TERM_MOMENTUM_FACTOR * steps[len(steps) // 2])
+                        if link > allowed:
+                            _log("    host[%d] SKIP link %d bp > %d", di, link, allowed)
+                            continue
+                for mode in ("N", "C"):
+                    ok, det = _term_eval(cand, slots, chains[di].coverage, di, mode,
+                                         ref_coords, median_ref_length,
+                                         strand_walls, gpos_idx)
+                    if not ok:
+                        _log("    host[%d] %s SKIP %s", di, mode, det)
+                        continue
+                    gap, comb, kept, replaced, cut = det
+                    _log("    host[%d] %s ACCEPT %s dist=%d gap=%s cov=%.3f cut=%d "
+                         "replaced=%s anchor_exons=%s", di, mode,
+                         "alternative" if replaced else "completion", dist, gap, comb, cut,
+                         "; ".join(s.node for s in replaced),
+                         "; ".join(s.node for s in kept))
+                    key = ((0, gap) if gap is not None else (1, dist), -comb, di)
+                    if best is None or key < best[0]:
+                        best = (key, di, mode, comb, kept)
+            if best is None:
+                _log("    -> NO DONOR FOUND")
+                waiting.append(cand)
+                continue
+
+            _, di, mode, comb, kept = best
+            frontier[(di, strand)].update(cand["ids"])
+            cand_g = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
+            frontier_pos.setdefault((di, strand, parent), []).extend(cand_g)
+            if cand_g:
+                alt_pos.setdefault((di, strand, parent), []).append(min(cand_g))
+            kept_nodes = {s.node for s in kept}
+            cand_members = [ClusterMember(node_to_rec[n], "extending")
+                            for n in sorted(cand["nodes"]) if n in node_to_rec]
+            cand_members += [ClusterMember(s, "extending") for s in kept]
+            iso_num = host_iso_count.get(di, 0) + 1
+            host_iso_count[di] = iso_num
+            iso_row = IsoformRow(
+                gene=gene,
+                cluster_index=di,
+                isoform_suffix=iso_num,
+                count=len(cand["nodes"]) + len(kept),
+                coverage=comb,
+                ambiguous_positions=0,
+                ambiguous_fraction=0.0,
+                nodes=sorted(_bare(n) for n in cand["nodes"] | kept_nodes),
+                pseudo_tag="",
+                label="N-terminal" if mode == "N" else "C-terminal",
+                source_cluster=(cand["cluster_idx"] if cand["source"] == "cluster"
+                                else f"k{cand['recs'][0].node}"),
+            )
+            alt_isoforms.append(iso_row)
+            alt_results.append(ClusterResult(
+                members=cand_members, coverage=comb,
+                module_slots=[], isoform_rows=[iso_row]))
+            if cand["source"] == "cluster":
+                merged_indices.add(cand["cluster_idx"])
+                merged_to_host[cand["cluster_idx"]] = di
+                merged_anchor_exons[cand["cluster_idx"]] = kept_nodes
+            _log("[%s] ALT_SPLICE %s + anchor_exons from cluster[%d] cov=%.3f "
+                 "iso=%d_%d mode=%s", gene, label, di, comb, di, iso_num, mode)
+
+        if len(waiting) == len(pending):
+            break
+        _log("  RETRY %d candidates", len(waiting))
+        pending = waiting
+
+    return (alt_results, alt_isoforms, merged_indices,
+            merged_to_host, merged_anchor_exons)
+
+
+# ---------------------------------------------------------------------------
 # Isoform-row post-processing (replaces former CSV string surgery)
 # ---------------------------------------------------------------------------
 
@@ -1339,7 +1737,7 @@ def cluster_ids(
     node_to_rec = {r.node: r for r in ids}
 
     (alt_results, alt_isoforms, merged_indices,
-     merged_to_host, merged_anchor_exons) = _pass2(
+     merged_to_host, merged_anchor_exons) = _pass2_terminal(
         p1_results, p1_kicks, node_to_rec, ref_coords_set,
         median_ref_length, max_id_distance, gene,
         wall_positions=kwargs.get("wall_positions"))
