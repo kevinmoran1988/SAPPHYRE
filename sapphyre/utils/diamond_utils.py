@@ -1292,7 +1292,9 @@ def _run_diamond(
     out_path: str,
     sensitivity: str,
     precise_diamond_threshold: Decimal,
+    top_amount: int,
     num_threads: int,
+    gfm: str,
     verbose: int,
 ) -> str:
     """Run diamond blastx and return the (possibly .gz) output path."""
@@ -1300,6 +1302,8 @@ def _run_diamond(
 
     if sensitivity in {"more", "very", "mid", "ultra"}:
         sensitivity += "-sensitive"
+
+    top_args = [] if gfm != "normal" else ["--top", str(top_amount)]
 
     cmd = [
         "diamond", "blastx",
@@ -1314,7 +1318,7 @@ def _run_diamond(
         "--outfmt", "6",
         "qseqid", "sseqid", "qframe", "evalue", "bitscore", "qstart", "qend",
         *quiet_flag,
-        "-k", "25",
+        *top_args,
         "--min-orf", "15",
         "--max-hsps", "0",
         "-p", str(num_threads),
