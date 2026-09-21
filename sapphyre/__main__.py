@@ -23,6 +23,7 @@ from . import __version__
 from .utils.core import (
     logv, start_log, configure_logging, close_log_file, reset_elapsed,
 )
+from .utils.worker_pool import close_shared_pool
 from .utils.common import get_orthoset, is_genome_by_flag, sequences_db_path, expand_input_taxa, set_taxa_log, NT_COMPRESSION_DEFAULT, HITS_COMPRESSION_DEFAULT
 
 _ITERATE_ARG_EXCLUDE = {"func", "formathelp", "INPUT", "is_genome"}
@@ -2748,6 +2749,7 @@ def main():
     start_log(args.verbose)
     configure_logging(args)
     args.func(args)
+    close_shared_pool()
     close_log_file()
 
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 from argparse import Namespace
 from collections import defaultdict
 from decimal import Decimal
-from multiprocessing import get_context
 from os import makedirs, path, stat
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -28,6 +27,7 @@ from ..utils.common import (
     sequences_db_path,
 )
 from ..utils.core import get_temp_dir, log_step, logv, logerr, reset_lap
+from ..utils.worker_pool import get_shared_pool
 from ..utils.packed_dupes import decode_dupes
 from ..utils.diamond_utils import (
     DIAMOND_EXTENSIONS,
@@ -136,10 +136,7 @@ def main(args: Namespace) -> bool:
 
     num_threads = args.processes
     post_threads = min(args.processes, THREAD_CAP)
-    # fork, not 3.14's forkserver default: forkserver workers re-import
-    # sapphyre and its dependencies. Created before the frame exists, so the
-    # fork is cheap.
-    pool = get_context("fork").Pool(post_threads) if post_threads > 1 else None
+    pool = get_shared_pool(post_threads)  # forked once per run, not per taxa
 
     orthoset_db_path = path.join(orthoset_path, "rocksdb")
     diamond_db_path = path.join(orthoset_path, "diamond", f"{orthoset}.dmnd")
@@ -364,10 +361,6 @@ def main(args: Namespace) -> bool:
             output_items, head_to_seq, dupe_divy_headers,
             args, db,
         )
-
-        if pool is not None:
-            pool.close()
-            pool.join()
 
         if global_log:
             with open(path.join(orthoset_root, "multi.log"), "w") as fp:

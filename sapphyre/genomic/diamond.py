@@ -2,7 +2,6 @@ from argparse import Namespace
 from collections import Counter, defaultdict
 from decimal import Decimal
 
-from multiprocessing import get_context
 from os import makedirs, path, stat
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -22,6 +21,7 @@ from ..utils.common import (
 )
 from wrap_rocks import RocksDB
 from ..utils.core import log_step, logv, logerr, get_temp_dir, reset_lap
+from ..utils.worker_pool import get_shared_pool
 from ..utils.diamond_utils import (
     ConvertArgs,
     ConvertReturn,
@@ -246,7 +246,7 @@ def _write_hits_to_db(
             ),
         )
 
-    if post_threads > 1:
+    if pool is not None:
         converted = pool.map(convert_and_cull, arguments)
     else:
         converted = [convert_and_cull(arg) for arg in arguments]
@@ -314,12 +314,7 @@ def main(args: Namespace) -> bool:
     logv("Grabbing necessary directories.")
     num_threads = args.processes
     post_threads = args.processes if args.processes < THREAD_CAP else THREAD_CAP
-    pool = None
-    if post_threads > 1:
-        # fork, not 3.14's forkserver default: forkserver workers re-import
-        # sapphyre and its dependencies. Created before the frame exists, so
-        # the fork is cheap.
-        pool = get_context("fork").Pool(post_threads)
+    pool = get_shared_pool(post_threads)  # forked once per run, not per taxa
     orthoset_db_path = path.join(orthoset_path, "rocksdb")
     diamond_db_path = path.join(
         orthoset_path,
@@ -585,10 +580,6 @@ def main(args: Namespace) -> bool:
             pool,
             args,
         )
-        if post_threads > 1:
-            pool.close()
-            pool.join()
-
         if args.debug and global_log:
             log_dir = path.join(orthoset_root, "logs")
             makedirs(log_dir, exist_ok=True)
