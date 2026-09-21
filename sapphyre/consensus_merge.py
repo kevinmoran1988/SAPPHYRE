@@ -697,6 +697,7 @@ def do_folder(input_folder, args):
     multi_exon_col = None
     pass2_group_col = None
     contained_in_col = None
+    splice_flags_col = None
     resolve_csv_path = path.join(orthoset_root, "outlier", "clusters", "cluster_clusters.csv")
     if not path.exists(resolve_csv_path):
         resolve_csv_path = path.join(orthoset_root, "outlier", "exonfinder", "exonfinder_clusters.csv")
@@ -724,6 +725,9 @@ def do_folder(input_folder, args):
             gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
             verbose=getattr(args, "verbose", 1),
             rows=_rows, fieldnames=resolve_header,
+            dataset_dir=str(input_folder), processes=getattr(args, "processes", 1),
+            splice_scan=getattr(args, "splice_pseudogene", True),
+            table=getattr(args, "table", 1),
         )
         _rows, resolve_header = mxm_label.run(
             gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
@@ -759,6 +763,7 @@ def do_folder(input_folder, args):
         multi_exon_col = resolve_header.index("multi_exon") if "multi_exon" in resolve_header else None
         pass2_group_col = resolve_header.index("pass2_group") if "pass2_group" in resolve_header else None
         contained_in_col = resolve_header.index("contained_in") if "contained_in" in resolve_header else None
+        splice_flags_col = resolve_header.index("splice_flags") if "splice_flags" in resolve_header else None
 
     consensus_merge = ConsensusMerge(
         aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
@@ -851,7 +856,7 @@ def do_folder(input_folder, args):
         with open(csv_log_output, "w", newline="\r\n") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,isoform_type,Asymmetric,module_aa_positions,multi_exon,pass2_group,contained_in\n"
+                "ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,isoform_type,Asymmetric,module_aa_positions,multi_exon,pass2_group,contained_in,splice_flags\n"
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
@@ -881,6 +886,11 @@ def do_folder(input_folder, args):
                 contained_in = (as_fields[contained_in_col].strip()
                                 if contained_in_col is not None and len(as_fields) > contained_in_col
                                 else "")
+                # Always written, blank when the splice scan is off, so combine's
+                # per-taxa concatenation keeps one column layout.
+                splice_flags = (as_fields[splice_flags_col].strip()
+                                if splice_flags_col is not None and len(as_fields) > splice_flags_col
+                                else "")
                 base_line = ",".join(as_fields[:6])
                 asymmetric = (
                     "True"
@@ -898,7 +908,7 @@ def do_folder(input_folder, args):
                         this_parent = this_parent or gff_parent
                         lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                         highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
-                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group},{contained_in}\n")
+                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group},{contained_in},{splice_flags}\n")
                     continue
 
                 lowest_start = highest_end = None
@@ -920,7 +930,7 @@ def do_folder(input_folder, args):
                     lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                     highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
 
-                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group},{contained_in}\n")
+                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group},{contained_in},{splice_flags}\n")
 
     # Emit unclustered nodes as pseudogenic_exon fragments
     if gff_data and resolve_clusters:

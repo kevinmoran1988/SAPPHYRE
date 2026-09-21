@@ -1101,6 +1101,19 @@ def merge_args(
         # `args.second_run` populated so merge.main and the Merge wrapper
         # can branch on it without an AttributeError.
         par.set_defaults(second_run=second_run_default)
+    if skip_second_run:
+        # reconcile runs merge.py, never consensus_merge, so the scan can't run there.
+        par.set_defaults(splice_pseudogene=False)
+    else:
+        par.add_argument(
+            "-sp",
+            "--splice-pseudogene",
+            action="store_false",
+            dest="splice_pseudogene",
+            help="Disable the splice-aware pseudogene scan (a forced profile-HMM-"
+                 "to-genome alignment flagging frameshifts, in-frame stops and "
+                 "non-canonical splice sites) and count internal stops instead.",
+        )
     par.add_argument(
         "-io",
         "--ignore-overlap-chunks",
@@ -2500,8 +2513,8 @@ def subcmd_toolset(subparser):
 
 # Binaries the search stages shell out to. bathbuild/bathsearch/bathalign are
 # BATH: the hmmsearch stage searches with BATH and align/exonfinder align with
-# it. HMMER's hmmsearch remains for iterate.
-_REQUIRED_BINARIES = ("diamond", "hmmsearch", "bathbuild", "bathsearch", "bathalign")
+# it. HMMER's hmmsearch/hmmbuild remain for iterate.
+_REQUIRED_BINARIES = ("diamond", "hmmsearch", "hmmbuild", "bathbuild", "bathsearch", "bathalign")
 
 # finalize only rewrites output that earlier stages already produced, so a
 # dataset can be finalised on a machine with none of the search tools.

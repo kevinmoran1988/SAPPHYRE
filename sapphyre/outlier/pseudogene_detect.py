@@ -18,8 +18,10 @@ Detection features:
 from __future__ import annotations
 
 import csv
+from collections import Counter
 from isal import igzip as isal_gzip
 import os
+import numpy as np
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 from ..utils.core import logv
@@ -50,6 +52,16 @@ _TRUNC_RUN_MAX_GAP = 3
 
 # Isoform types eligible for the truncation check (not N-terminal or BASE).
 _TRUNC_CHECK_TYPES = frozenset({"IMX", "C-terminal"})
+
+# Disablements needed before the splice scan calls a cluster pseudogenic;
+# one in-frame stop or frameshift is enough on its own.
+_SPLICE_MIN_DISABLEMENTS = 2
+
+# Kind of each pseudogenic tag part, for the summary line; a tag with several kinds is "mixed".
+_TAG_KINDS = {"truncated": "truncated", "stop": "stop", "stops": "stop", "fs": "fs",
+              "noncanonical": "noncanonical", "fragment": "fragment"}
+_TAG_ORDER = ("truncated", "stop", "fs", "mixed", "noncanonical", "fragment", "other")
+_TAG_ALWAYS = frozenset(("truncated", "stop", "fs", "mixed"))
 
 
 # ---------------------------------------------------------------------------
@@ -218,35 +230,31 @@ def parse_msa_nodes(fasta_path: str) -> Tuple[Dict[str, Tuple[str, frozenset, st
         return {}, frozenset()
 
     aln_len = len(next(iter(seqs.values())))
-    col_occupied = [0] * aln_len
-    col_spanning = [0] * aln_len
+    col_occupied = np.zeros(aln_len, dtype=np.int64)
+    col_spanning = np.zeros(aln_len, dtype=np.int64)
     node_seqs = {}
 
     for header, seq in seqs.items():
+        filled = np.frombuffer(seq.encode("ascii"), dtype=np.uint8) != ord("-")
         if header.endswith("."):
             # Reference sequence: track column occupancy.
-            first = last = None
-            for i, c in enumerate(seq):
-                if c != "-":
-                    if first is None:
-                        first = i
-                    last = i
-            if first is None:
+            cols = np.flatnonzero(filled)
+            if not len(cols):
                 continue
-            for i in range(first, last + 1):
-                col_spanning[i] += 1
-                if seq[i] != "-":
-                    col_occupied[i] += 1
+            first, last = cols[0], cols[-1] + 1
+            col_spanning[first:last] += 1
+            col_occupied[first:last] += filled[first:last]
         else:
             parts = header.split("|")
             if len(parts) >= 4:
                 node_name = parts[3].strip()
-                covered = frozenset(i for i, c in enumerate(seq) if c != "-")
+                covered = frozenset(np.flatnonzero(filled).tolist())
                 node_seqs[node_name] = (header, covered, seq.replace("-", ""))
 
+    frac = np.divide(col_occupied, col_spanning, out=np.zeros(aln_len),
+                     where=col_spanning > 0)
     ref_columns = frozenset(
-        i for i in range(aln_len)
-        if col_spanning[i] > 0 and col_occupied[i] / col_spanning[i] >= REF_COL_THRESHOLD
+        np.flatnonzero((col_spanning > 0) & (frac >= REF_COL_THRESHOLD)).tolist()
     )
 
     return node_seqs, ref_columns
@@ -541,6 +549,49 @@ def _disablement_flags(r: PseudoResult) -> str:
     return ";".join(flags)
 
 
+def _tag_kind(tag: str) -> str:
+    """truncated, stop, fs, noncanonical or fragment; mixed when a tag has more than one."""
+    kinds = {_TAG_KINDS.get(part.split(":")[0], "other") for part in tag.split(";") if part}
+    return kinds.pop() if len(kinds) == 1 else "mixed"
+
+
+def _tag_breakdown(tags) -> Tuple[int, str]:
+    """(total, '2 truncated, 5 stop, 3 fs, 1 mixed') for the summary line."""
+    counts = Counter(_tag_kind(t) for t in tags)
+    shown = [f"{counts[k]} {k}" for k in _TAG_ORDER if counts[k] or k in _TAG_ALWAYS]
+    return sum(counts.values()), ", ".join(shown)
+
+
+def _splice_called(f) -> bool:
+    """One stop or frameshift where no intron fits calls it; a lone bad splice site does not."""
+    return (f.strict >= _SPLICE_MIN_DISABLEMENTS or any(s[3] for s in f.stops)
+            or any(x[3] for x in f.frameshifts))
+
+
+def _splice_scan(results, clusters, gff_nodes, aa_dir, dataset_dir, processes, table=1):
+    """Align every analysed cluster against its gene's profile HMM.
+
+    Returns {(family, cluster_idx): Findings}.
+    """
+    from . import forced_splice
+
+    if not dataset_dir:
+        logv("Pseudogene detect: no dataset dir, skipping the splice scan.")
+        return {}
+    # Every node goes in: one missing from the GFF or MSA fails its cluster in
+    # the scan rather than leaving a hole the alignment would read as a gap.
+    jobs = {}
+    for r in results:
+        nodes = clusters[r.cluster_id].node_names
+        gene_gff = jobs.setdefault(r.family, ({}, []))
+        for n in nodes:
+            if n in gff_nodes:
+                scaffold, start, end, strand, _family = gff_nodes[n]
+                gene_gff[0][n] = (scaffold, start, end, strand)
+        gene_gff[1].append((r.cluster_idx, nodes))
+    return forced_splice.scan(jobs, aa_dir, dataset_dir, processes=processes, table=table)
+
+
 # ---------------------------------------------------------------------------
 # Pipeline entry point
 # ---------------------------------------------------------------------------
@@ -552,6 +603,10 @@ def run(
     verbose: int = 1,
     rows: Optional[list] = None,
     fieldnames: Optional[list] = None,
+    dataset_dir: Optional[str] = None,
+    processes: int = 1,
+    splice_scan: bool = False,
+    table: int = 1,
 ):
     """Run pseudogene detection and tag the cluster CSV.
 
@@ -568,6 +623,12 @@ def run(
         aa_dir: Directory containing per-node protein MSA files.
         verbose: Verbosity level.
         rows, fieldnames: pre-parsed CSV rows/header for in-memory mode.
+        dataset_dir: taxa folder holding sequences/nt; required by splice_scan.
+        processes: worker processes for the splice scan.
+        splice_scan: align each cluster against the gene's profile HMM and flag
+            what disables it (frameshifts, in-frame stops, non-canonical splice
+            sites) instead of counting '*' in the records.
+        table: NCBI translation table the splice scan translates codons with.
     """
     in_memory = rows is not None
     if not os.path.isfile(gff_path) or (not in_memory and not os.path.isfile(csv_path)):
@@ -639,14 +700,36 @@ def run(
     # contained_in column; finalize drops these under --keep-truncated.
     contained_map = detect_contained_isoforms(results)
 
-    # Flag string per cluster (currently: premature-stop count, plus any input
-    # Fragment label). A non-empty flag string tags the cluster pseudogenic;
-    # truncated supersedes it. deletions/intron detection stays disabled.
-    flags_by_cid = {r.cluster_id: _disablement_flags(r) for r in results}
+    # Flag string per cluster. With splice_scan the flags come from the forced
+    # alignment (disablements where no intron could fit); otherwise from the
+    # premature-stop count. Either way a non-empty string tags the cluster
+    # pseudogenic, and truncated supersedes it.
+    gap_by_cid = {}
+    if splice_scan:
+        found = _splice_scan(results, clusters, gff_nodes, aa_dir, dataset_dir,
+                             processes, table)
+        flags_by_cid = {}
+        for r in results:
+            f = found.get((r.family, r.cluster_idx))
+            if f is None or f.note:
+                # Not aligned: fall back to the premature-stop call.
+                flags_by_cid[r.cluster_id] = _disablement_flags(r)
+                continue
+            flags_by_cid[r.cluster_id] = (f.flags() if _splice_called(f) else "") or (
+                "fragment" if r.current_label == "Fragment" else "")
+            parts = []
+            if f.flags():
+                parts.append(f.flags())
+            if f.flags(gap=True):
+                parts.append("gap " + f.flags(gap=True))
+            if parts:
+                gap_by_cid[r.cluster_id] = " | ".join(parts)
+    else:
+        flags_by_cid = {r.cluster_id: _disablement_flags(r) for r in results}
 
     # Tag rows: set pseudogenic + contained_in. File mode re-reads the CSV;
     # in-memory mode mutates the passed rows/fieldnames.
-    tagged_count = 0
+    tags = []
     if in_memory:
         target_rows = rows
     else:
@@ -660,19 +743,23 @@ def run(
         fieldnames.append("isoform_type")
     if "contained_in" not in fieldnames:
         fieldnames.append("contained_in")
+    if splice_scan and "splice_flags" not in fieldnames:
+        fieldnames.append("splice_flags")
     # Sliced in place so an in-memory caller's list loses the rows too.
     target_rows[:] = [r for r in target_rows if _row_cluster_id(r) not in dead_end_cids]
     for row in target_rows:
         cid = _row_cluster_id(row)
         row["contained_in"] = contained_map.get(cid, "")
+        if splice_scan:
+            row["splice_flags"] = gap_by_cid.get(cid, "")
         # Truncated supersedes the flag string. isoform_type is left alone so
         # the MXE/N-terminal call survives and re-runs agree.
         if cid in truncated_cids:
             row["pseudogenic"] = "truncated"
-            tagged_count += 1
+            tags.append(row["pseudogenic"])
         elif flags_by_cid.get(cid):
             row["pseudogenic"] = flags_by_cid[cid]
-            tagged_count += 1
+            tags.append(row["pseudogenic"])
 
     if not in_memory:
         with open(csv_path, "w", newline="") as fout:
@@ -680,8 +767,10 @@ def run(
             writer.writeheader()
             writer.writerows(target_rows)
 
+    tagged, breakdown = _tag_breakdown(tags)
+    source = "splice scan" if splice_scan else "premature-stop count"
     logv(f"Pseudogene detect: {len(results)} clusters analyzed, "
-        f"{tagged_count} tagged pseudogenic (truncated + premature-stop flags), "
+        f"{tagged} tagged pseudogenic ({breakdown}; {source}), "
         f"{len(dead_end_cids)} dead-end C-terminal isoforms dropped.")
 
     return (target_rows, fieldnames) if in_memory else True
