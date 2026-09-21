@@ -1319,7 +1319,7 @@ def _run_diamond(
         "qseqid", "sseqid", "qframe", "evalue", "bitscore", "qstart", "qend",
         *quiet_flag,
         *top_args,
-        "--min-orf", "15",
+        "--min-orf", "30",
         "--max-hsps", "0",
         "-p", str(num_threads),
     ]
