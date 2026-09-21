@@ -17,7 +17,7 @@ from sapphyre_tools import (
 )
 from ..utils.parsers import parse_fasta, write_fasta
 from ._report import HETEROZYGOUS_IDENTITY, MIN_COMPARABLE_OVERLAP_NT, summary_list, table, write_html, write_json
-from ..utils.core import log_step, logv
+from ..utils.core import log_step, logv, reset_lap
 from ..utils.common import (
     _overlap_identity,
     get_score_difference,
@@ -1425,6 +1425,7 @@ def main(args, sub_dir):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
+    reset_lap()
 
     folder = args.INPUT
     orthoset_root = Path(run_root(folder, args.orthoset))
@@ -1548,7 +1549,7 @@ def main(args, sub_dir):
             for line in total_unresolved:
                 log_file.write(line + "\n")
 
-    log_step("Done!", elapsed=True)
+    log_step("Done!", lap=True)
 
     return True
 

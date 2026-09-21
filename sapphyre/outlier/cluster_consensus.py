@@ -13,7 +13,7 @@ from sapphyre_tools import find_index_pair
 
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.cluster_consensus_report import render_cluster_analysis_report
-from ..utils.core import log_step, logv
+from ..utils.core import log_step, logv, reset_lap
 from ..utils.common import _write_filtered_gff, log_worker_errors, run_root
 
 
@@ -513,8 +513,9 @@ def do_folder(args, folder, from_folder):
 
 def main(args, from_folder):
     """Run the cluster consensus entry point."""
+    reset_lap()
     success = do_folder(args, args.INPUT, from_folder)
-    log_step("Done!", elapsed=True, level=0)
+    log_step("Done!", lap=True, level=0)
     return success
 
 

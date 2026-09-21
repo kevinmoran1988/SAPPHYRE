@@ -11,7 +11,7 @@ from sapphyre_tools import (
 )
 from ..utils.common import log_worker_errors, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import log_step, logerr
+from ..utils.core import log_step, logerr, reset_lap
 
 ALLOWED_EXTENSIONS = (".fa", ".fas", ".fasta", ".gz", ".fq", ".fastq")
 
@@ -334,6 +334,7 @@ def main(args, from_folder):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
+    reset_lap()
     consensus_threshold = to_percent(args.internal_consensus_threshold, "internal_consensus_threshold")
     distance_threshold = to_percent(args.internal_distance_threshold, "internal_distance_threshold")
     consensus_threshold_nt = to_percent(args.internal_consensus_threshold_nt, "internal_consensus_threshold_nt")
@@ -388,7 +389,7 @@ def main(args, from_folder):
     else:
         with Pool(args.processes) as pool:
             pool.starmap(run_internal, arguments, chunksize=1)
-    log_step("Done!", elapsed=True)
+    log_step("Done!", lap=True)
     return True
 
 

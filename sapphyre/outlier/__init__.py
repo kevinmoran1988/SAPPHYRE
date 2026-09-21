@@ -14,7 +14,7 @@ from . import (
 )
 from ..utils.common import is_genome_by_flag, run_root, expand_input_taxa, set_taxa_log
 from ..utils.checkpoint import ensure_available, seal
-from ..utils.core import log_step, logv, logerr, reset_elapsed
+from ..utils.core import log_step, logv, logerr
 
 _PRE_INPUT_FOLDERS = {"trimmed", "align", "coverage/pass"}
 _ARCHIVABLE_FOLDERS = {
@@ -41,7 +41,6 @@ def main(argsobj):
             logv("ERROR: All folders passed as argument must exists.", level=0)
             return
 
-        reset_elapsed()  # taxa boundary
         set_taxa_log(folder, argsobj)
 
         this_args = vars(argsobj)

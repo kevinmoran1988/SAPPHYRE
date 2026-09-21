@@ -17,7 +17,7 @@ from wrap_rocks import RocksDB
 
 from ..utils.common import decode_db, hits_db_path, log_worker_errors, require_db_bytes, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import log_step, logerr, logv
+from ..utils.core import log_step, logerr, logv, reset_lap
 
 
 class HmmfilterArgs(Struct):
@@ -431,6 +431,7 @@ def do_folder(args: HmmfilterArgs, input_path: str):
     -------
         bool: True if the folder was processed successfully, False otherwise
     """
+    reset_lap()
 
     orthoset_root = run_root(input_path, args.orthoset)
     hmmfilter_path = path.join(orthoset_root, "outlier", "hmmfilter")
@@ -535,7 +536,7 @@ def do_folder(args: HmmfilterArgs, input_path: str):
             fp.write("Header,Score,Start,End,Reason,Header,Frame,Score,Start,End\n")
             fp.write("\n".join(overlap_log))
 
-    log_step("Done!", elapsed=True)
+    log_step("Done!", lap=True)
 
     return True
 

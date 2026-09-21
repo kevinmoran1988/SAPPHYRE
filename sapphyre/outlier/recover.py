@@ -7,7 +7,7 @@ from sapphyre_tools import (
     get_overlap,
     is_same_kmer,
 )
-from ..utils.core import log_step, logv
+from ..utils.core import log_step, logv, reset_lap
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.common import log_worker_errors, make_duped_consensus, run_root
 
@@ -218,6 +218,7 @@ def main(args, sub_dir):
     -------
         bool: True when the operation succeeds or condition is met; otherwise False.
     """
+    reset_lap()
 
     folder = args.INPUT
     orthoset_root = Path(run_root(folder, args.orthoset))
@@ -280,7 +281,7 @@ def main(args, sub_dir):
                     if header:
                         f.write(header + "\n")
 
-    log_step("Done!", elapsed=True)
+    log_step("Done!", lap=True)
 
     return True
 

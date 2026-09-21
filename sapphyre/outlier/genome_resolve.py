@@ -24,7 +24,7 @@ from ..utils.directional_cluster import (
 
 from ..utils.common import log_worker_errors, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
-from ..utils.core import log_step, logerr, logv
+from ..utils.core import log_step, logerr, logv, reset_lap
 from ..utils.split_calc import build_ref_columns, calculate_split, cluster_row_metrics, conserved_ref_columns, is_module_pair
 
 # ---- Debug logging for genome_resolve ----
@@ -665,6 +665,7 @@ def log_resolved_consensus(
 
 def main(args, sub_dir):
     """Run the genome resolve entry point."""
+    reset_lap()
 
     resolve_consensus = to_percent(args.resolve_consensus, "resolve_consensus")
     resolve_region_overlap = to_percent(args.resolve_region_overlap, "resolve_region_overlap")
@@ -906,7 +907,7 @@ def main(args, sub_dir):
             f.write("\n".join(no_ambig))
             f.write("\n\n")
 
-    log_step("Done!", elapsed=True)
+    log_step("Done!", lap=True)
     if not genes:
         logv("WARNING: No genes in output.", level=0)
         return True, True

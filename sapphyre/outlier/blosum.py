@@ -22,7 +22,7 @@ from wrap_rocks import RocksDB
 from ..utils.common import _write_filtered_gff, hits_db_path, log_worker_errors, require_db_value, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.split_calc import build_ref_columns, cluster_row_metrics, conserved_ref_columns
-from ..utils.core import log_step, logerr, logv
+from ..utils.core import log_step, logerr, logv, reset_lap
 from ..utils.parsers import parse_fasta, write_two_line_fasta
 
 
@@ -809,6 +809,7 @@ def _find_source_gff(coords_dir):
 
 def do_folder(folder, args, is_genome, gene_source):
     """Run BLOSUM outlier filtering for all genes in a taxa folder."""
+    reset_lap()
     ALLOWED_EXTENSIONS = {".fa", ".fas", ".fasta", ".gz", ".fq", ".fastq"}
     orthoset_root = Path(run_root(str(folder), args.orthoset))
     reference_kick_path = Path(orthoset_root, "reference_kicks.log")
@@ -958,7 +959,7 @@ def do_folder(folder, args, is_genome, gene_source):
                         logerr(f"[blosum] Failed to parse fasta '{gene_file}'")
         _write_filtered_gff(source_gff, output_path, surviving_nodes)
 
-    log_step("Done!", elapsed=True)
+    log_step("Done!", lap=True)
     return True
 
 
