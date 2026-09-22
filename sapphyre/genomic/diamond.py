@@ -42,7 +42,8 @@ from ..utils.diamond_utils import (
     get_valid_variants,
     ntbatch_absent,
     ref_taxa_index,
-    count_headers_per_taxon,
+    count_genes_per_taxon,
+    gene_index,
     top_ref_row_mask,
     select_hits,
     parse_csv,
@@ -50,8 +51,8 @@ from ..utils.diamond_utils import (
 )
 
 
-def count_taxa(df, taxon_index, gfm, genome_score_filter, evalue_thresh):
-    """Count unique (header, ref_taxa) pairs after applying score/evalue filters.
+def count_taxa(df, taxon_index, gfm, genome_score_filter, evalue_thresh, target_to_taxon):
+    """Count the genes each reference taxon hits, after applying score/evalue filters.
 
     Filters the DataFrame according to the gene-finding-mode:
       - "normal": keep hits where score > genome_score_filter
@@ -76,8 +77,11 @@ def count_taxa(df, taxon_index, gfm, genome_score_filter, evalue_thresh):
 
     logv(f"Hits after filter: {len(df) if rows is None else int(rows.sum())}")
 
-    # 2. Distinct headers per ref_taxa, by count descending.
-    ref_taxa_counts = count_headers_per_taxon(df, taxon_index, rows)
+    # 2. Distinct genes per ref_taxa, by count descending. Capped at one per
+    # gene so a repeat-like reference can't out-rank taxa that fit the gene.
+    ref_taxa_counts = count_genes_per_taxon(
+        df, taxon_index, gene_index(df, target_to_taxon), rows,
+    )
 
     # 3. Update the combined count dictionary
     combined_count.update(dict(ref_taxa_counts))
@@ -497,10 +501,12 @@ def main(args: Namespace) -> bool:
     logv(f"Average score: {df['score'].mean()}")
     # Average evalue
     logv(f"Average evalue: {df['evalue'].mean()}")
-    most_common = count_taxa(df, taxon_index, gfm, genome_score_filter, hit_threshold_f)
+    most_common = count_taxa(
+        df, taxon_index, gfm, genome_score_filter, hit_threshold_f, target_to_taxon,
+    )
 
     with open(path.join(orthoset_root, "diamond_top_ref.csv"), "w") as fp:
-        fp.write("Global count\n")
+        fp.write("Gene count\n")
         for k, v in most_common:
             fp.write(f"{k},{v}\n")
 

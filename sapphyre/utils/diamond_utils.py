@@ -1002,6 +1002,61 @@ def ref_taxa_index(df, target_to_taxon):
     return (category_to_taxon, list(taxa[known])), target_has_hit, present_genes, missing
 
 
+def gene_index(df, target_to_taxon):
+    """Per-target-category gene code, built like ``ref_taxa_index``'s taxon code.
+
+    Trailing -1 so target code -1 gathers gene -1; targets the orthoset doesn't
+    know map to -1 as well.
+    """
+    categories = df["target"].cat.get_categories().to_list()
+    per_category = []
+    for target in categories:
+        entry = target_to_taxon.get(target)
+        per_category.append("" if entry is None else entry[0])
+
+    genes, inverse = unique(per_category, return_inverse=True)
+    known = genes != ""
+    remap = full(len(genes), -1, dtype=int32)
+    remap[known] = arange(int(known.sum()), dtype=int32)
+    return append(remap[inverse].astype(int32), int32(-1))
+
+
+def count_genes_per_taxon(df, taxon_index, category_to_gene, rows=None):
+    """Distinct genes per reference taxon, over ``rows`` (boolean mask) or all.
+
+    One contribution per (gene, taxon), variants included, because the key is
+    the taxon rather than its sequences. Counting query headers instead lets a
+    single promiscuous reference contribute one per genomic chunk it lands on:
+    an ant reference hitting 870 chunks of one gene took the top slot of every
+    gene in a caddisfly run, and it was that gene's worst reference in 69%.
+
+    Same shape as count_headers_per_taxon: ordered by count descending, ties in
+    taxon order, zero-count taxa included.
+    """
+    category_to_taxon, taxa = taxon_index
+    codes = target_codes(df)
+    if rows is not None:
+        codes = codes[rows]
+
+    if not taxa:
+        return []
+    n_taxa = len(taxa)
+    # One int64 key per (gene, taxon), deduped by sorting as above.
+    key = pl.col("key")
+    distinct = (
+        pl.DataFrame({"gene": category_to_gene[codes], "taxon": category_to_taxon[codes]})
+        .lazy()
+        .filter((pl.col("taxon") >= 0) & (pl.col("gene") >= 0))
+        .select(key=pl.col("gene").cast(pl.Int64) * n_taxa + pl.col("taxon"))
+        .sort("key")
+        .filter((key != key.shift()).fill_null(True))
+        .select(key % n_taxa)
+        .collect()
+    )
+    counts = bincount(distinct["key"].to_numpy(), minlength=n_taxa)
+    return [(str(taxa[i]), counts[i]) for i in argsort(-counts, kind="stable")]
+
+
 def count_headers_per_taxon(df, taxon_index, rows=None):
     """Distinct headers per reference taxon, over ``rows`` (boolean mask) or all.
 
