@@ -11,6 +11,7 @@ from statistics import median
 
 from msgspec import Struct
 from math import isnan as scalar_isnan
+from random import Random
 from numpy import float16, isnan, nan
 from sapphyre_tools import (
     blosum62_candidate_to_reference,
@@ -29,6 +30,12 @@ from ..utils.parsers import parse_fasta, write_two_line_fasta
 # A cloud estimate from one or two pairs is not an estimate. Three pairs is
 # the fewest that can disagree, so it is the floor for trusting the fence.
 MIN_REF_PAIRS = 3
+
+# Fewest windows a taxon calibration may be fitted on; below it the Tukey fence runs.
+MIN_CALIBRATION_WINDOWS = 50
+
+# Scales a median absolute deviation to a normal standard deviation.
+MAD_TO_SIGMA = 1.4826
 
 
 class Record(Struct):
@@ -171,17 +178,167 @@ def calc_ref_distance(ref1, ref2, start, stop) -> float:
     return blosum62_distance(ref1.raw[start:stop], ref2.raw[start:stop])
 
 
+def _column_prefixes(references, rejected_indices) -> tuple:
+    """Prefix sums of kept columns, and of each reference's data within them.
+
+    Reduces the per-(reference, window) data check to O(1); the aligned columns
+    and rejected_indices are fixed for the gene, so they are counted once.
+    """
+    aln_len = len(references[0].raw) if references else 0
+    kept_prefix = [0] * (aln_len + 1)
+    for j in range(aln_len):
+        kept_prefix[j + 1] = kept_prefix[j] + (0 if j in rejected_indices else 1)
+    ref_nz_prefix = []
+    for ref in references:
+        raw = ref.raw
+        pnz = [0] * (aln_len + 1)
+        acc = 0
+        for j in range(aln_len):
+            if j not in rejected_indices and raw[j] != "-":
+                acc += 1
+            pnz[j + 1] = acc
+        ref_nz_prefix.append(pnz)
+    return aln_len, kept_prefix, ref_nz_prefix
+
+
+def _iter_windows(
+    references, candidates_dict, rejected_indices, index_group_min_bp,
+    ref_gap_percent, ref_min_percent, refs_in_file,
+):
+    """Yield (index_pair, candidates, ref_alignments) for each candidate window.
+
+    ref_alignments is None when the window holds too little candidate data, and
+    empty when too few references carry data in it to score against.
+    """
+    aln_len, kept_prefix, ref_nz_prefix = _column_prefixes(references, rejected_indices)
+    colon_pos = references[0].id.rfind(":") if references else -1
+    variant_ids = colon_pos != -1 and len(references[0].id) - colon_pos == 9
+    refs_needed = max(2, refs_in_file * ref_min_percent)
+
+    for index_pair, candidates_at_index in candidates_dict.items():
+        # Check bp count after column cull
+        first_candidate = str(candidates_at_index[0])
+        bp_count = 0
+        for raw_i, letter in enumerate(first_candidate):
+            if raw_i + index_pair[0] in rejected_indices:
+                continue
+            if letter != "-":
+                bp_count += 1
+            if bp_count >= index_group_min_bp:
+                break
+        if bp_count < index_group_min_bp:
+            yield index_pair, candidates_at_index, None
+            continue
+
+        lo = min(index_pair[0], aln_len)
+        hi = min(index_pair[1], aln_len)
+        kept = kept_prefix[hi] - kept_prefix[lo]
+        ref_alignments = [
+            ref for ref, pnz in zip(references, ref_nz_prefix)
+            if kept > 0 and (pnz[hi] - pnz[lo]) / kept >= ref_gap_percent
+        ]
+
+        # Count unique ref variants remaining. Counts ref_alignments, not
+        # references: the gap filter above decides which refs actually carry
+        # data in this window, and those are the ones the distances use.
+        if variant_ids:
+            found = len({ref.id[:ref.id.rfind(":")] for ref in ref_alignments})
+        else:
+            found = len(ref_alignments)
+
+        yield index_pair, candidates_at_index, ref_alignments if found >= refs_needed else []
+
+
+def _reference_cloud(ref_alignments, start, stop, with_members) -> tuple:
+    """Describe one window's reference cloud.
+
+    Returns the pairwise distances, the matrix they came from, and -- when
+    with_members is set -- each reference's median distance to the others scored
+    exactly as a candidate is, i.e. what a member of this cloud looks like.
+    """
+    n_refs_local = len(ref_alignments)
+    dist_matrix = [[None] * n_refs_local for _ in range(n_refs_local)]
+    all_pairs = []
+    for i in range(n_refs_local):
+        ref1 = ref_alignments[i]
+        for j in range(i + 1, n_refs_local):
+            ref2 = ref_alignments[j]
+            if is_same_variant(ref1.id, ref2.id):
+                continue
+            d = calc_ref_distance(ref1, ref2, start, stop)
+            dist_matrix[i][j] = d
+            dist_matrix[j][i] = d
+            all_pairs.append(d)
+
+    members = []
+    if with_members:
+        for i, ref1 in enumerate(ref_alignments):
+            others = [
+                ref2 for j, ref2 in enumerate(ref_alignments)
+                if i != j and not is_same_variant(ref1.id, ref2.id)
+            ]
+            if others:
+                members.append(_median_ignoring_nan(
+                    candidate_pairwise_calls(ref1, others, start, stop)
+                ))
+    return all_pairs, dist_matrix, members
+
+
+def _theil_sen(xs, ys, samples=4000) -> tuple:
+    """Median-of-slopes fit. Sampled pairs keep it linear in the window count."""
+    rnd = Random(0)
+    n = len(xs)
+    slopes = []
+    for _ in range(samples):
+        i, j = rnd.randrange(n), rnd.randrange(n)
+        if abs(xs[i] - xs[j]) < 1e-9:
+            continue
+        slopes.append((ys[i] - ys[j]) / (xs[i] - xs[j]))
+    if not slopes:
+        return None
+    slope = median(slopes)
+    return median([ys[i] - slope * xs[i] for i in range(n)]), slope
+
+
+def calibrate_fence(samples, k):
+    """Fit how far this taxon sits from its own reference clouds.
+
+    A reference cloud tells you what one of its members looks like, not what a
+    sequence from outside it looks like, so a taxon the references don't bracket
+    fails a fence built from within-cloud distances however wide it is drawn.
+    That offset is measurable: most candidates are real, so a robust fit of
+    candidate distance on member distance recovers it. Returns the fitted
+    (intercept, slope, slack), or None if there is too little to fit.
+    """
+    usable = [(m, d) for m, d in samples if not scalar_isnan(m) and not scalar_isnan(d)]
+    if len(usable) < MIN_CALIBRATION_WINDOWS:
+        return None
+    xs = [m for m, _ in usable]
+    ys = [d for _, d in usable]
+    fit = _theil_sen(xs, ys)
+    if fit is None:
+        return None
+    intercept, slope = fit
+    residuals = [y - (intercept + slope * x) for x, y in usable]
+    centre = median(residuals)
+    spread = median([abs(residual - centre) for residual in residuals])
+    return intercept, slope, centre + k * MAD_TO_SIGMA * spread
+
+
 def compare_means(
     references, regulars, candidates_dict, refs_in_file,
     rejected_indices, index_group_min_bp, ref_gap_percent, ref_min_percent,
-    filename, debug, threshold,
+    filename, debug, threshold, calibration=None,
 ) -> tuple:
-    """Score each candidate against a Tukey fence over reference pairwise distances.
+    """Score each candidate against the reference cloud of its own window.
+
+    With a calibration the bound is what this taxon is expected to score against
+    a cloud this tight, plus its slack. Without one it is a Tukey fence over the
+    reference pairwise distances.
 
     Returns (regulars, passing, failing).
     """
     dist_dir_path = None
-    dist_log = None
     if debug > 1:
         dist_dir_path = Path("distance_logs", filename)
         dist_dir_path.mkdir(parents=True, exist_ok=True)
@@ -189,48 +346,11 @@ def compare_means(
     passing = []
     failing = []
 
-    # S5: has_minimum_data previously re-scanned each reference's whole slice for
-    # every index_pair (O(pairs x refs x len)). The aligned reference columns and
-    # rejected_indices are fixed for the gene, so precompute per-column prefix
-    # sums once and reduce the per-(ref, index_pair) data check to O(1). Counts
-    # are integer-identical to the original scan (all refs share the aligned len).
-    _aln_len = len(references[0].raw) if references else 0
-    _kept_prefix = [0] * (_aln_len + 1)          # non-rejected columns in [0, k)
-    for _j in range(_aln_len):
-        _kept_prefix[_j + 1] = _kept_prefix[_j] + (0 if _j in rejected_indices else 1)
-    _ref_nz_prefix = []                          # per-ref: non-gap, non-rejected in [0, k)
-    for _ref in references:
-        _raw = _ref.raw
-        _pnz = [0] * (_aln_len + 1)
-        _acc = 0
-        for _j in range(_aln_len):
-            if _j not in rejected_indices and _raw[_j] != "-":
-                _acc += 1
-            _pnz[_j + 1] = _acc
-        _ref_nz_prefix.append(_pnz)
-
-    for index_pair, candidates_at_index in candidates_dict.items():
-        if dist_dir_path:
-            dist_log_path = Path(dist_dir_path, f"{index_pair[0]}-{index_pair[1]}.csv")
-            dist_log = open(dist_log_path, "w")
-
-        # Constrain refs to this index range (avoids deepcopy)
-        for ref in references:
-            ref.sequence = ref.raw[index_pair[0]:index_pair[1]]
-
-        # Check bp count after column cull
-        first_candidate = str(candidates_at_index[0])
-        bp_count = 0
-        for raw_i, _ in enumerate(first_candidate):
-            i = raw_i + index_pair[0]
-            if i in rejected_indices:
-                continue
-            if first_candidate[raw_i] != "-":
-                bp_count += 1
-            if bp_count >= index_group_min_bp:
-                break
-
-        if bp_count < index_group_min_bp:
+    for index_pair, candidates_at_index, ref_alignments in _iter_windows(
+        references, candidates_dict, rejected_indices, index_group_min_bp,
+        ref_gap_percent, ref_min_percent, refs_in_file,
+    ):
+        if ref_alignments is None:
             for candidate in candidates_at_index:
                 candidate.mean_distance = "No refs"
                 candidate.upper_bound = "N/A"
@@ -239,63 +359,31 @@ def compare_means(
                 failing.append(candidate)
             continue
 
-        # Filter refs by minimum data requirement (O(1) per ref via prefix sums;
-        # equivalent to has_minimum_data(ref.sequence, rejected_indices,
-        # ref_gap_percent, index_pair[0])). _kept is ref-independent for this pair.
-        _lo = index_pair[0] if index_pair[0] <= _aln_len else _aln_len
-        _hi = index_pair[1] if index_pair[1] <= _aln_len else _aln_len
-        _kept = _kept_prefix[_hi] - _kept_prefix[_lo]
-        ref_alignments = [
-            ref for ref, _pnz in zip(references, _ref_nz_prefix)
-            if _kept > 0 and (_pnz[_hi] - _pnz[_lo]) / _kept >= ref_gap_percent
-        ]
-        if dist_log:
+        dist_log = None
+        if dist_dir_path:
+            dist_log_path = Path(dist_dir_path, f"{index_pair[0]}-{index_pair[1]}.csv")
+            dist_log = open(dist_log_path, "w")
             dist_log.write(f"index, header, {','.join(ref.id for ref in ref_alignments)}\n")
 
-        # Count unique ref variants remaining. Counts ref_alignments, not
-        # references: the gap filter above decides which refs actually carry
-        # data in this window, and those are the ones the distances use.
-        colon_pos = references[0].id.rfind(":")
-        if colon_pos != -1 and len(references[0].id) - colon_pos == 9:
-            found = len({ref.id[:ref.id.rfind(":")] for ref in ref_alignments})
-        else:
-            found = len(ref_alignments)
-
-        refs_needed = max(2, refs_in_file * ref_min_percent)
-        all_pairs: list = []
-        if found < refs_needed:
-            has_ref_distances = False
-        else:
-            n_refs_local = len(ref_alignments)
-            dist_matrix = [[None] * n_refs_local for _ in range(n_refs_local)]
-            for i in range(n_refs_local):
-                ref1 = ref_alignments[i]
-                for j in range(i + 1, n_refs_local):
-                    ref2 = ref_alignments[j]
-                    if is_same_variant(ref1.id, ref2.id):
-                        continue
-                    d = calc_ref_distance(ref1, ref2, index_pair[0], index_pair[1])
-                    dist_matrix[i][j] = d
-                    dist_matrix[j][i] = d
-                    all_pairs.append(d)
-
-            if dist_log:
-                for i, ref1 in enumerate(ref_alignments):
-                    rd = [
-                        dist_matrix[i][j]
-                        for j, ref2 in enumerate(ref_alignments)
-                        if j != i and not is_same_variant(ref1.id, ref2.id)
-                    ]
-                    rd.insert(i, "Self")
-                    dist_log.write(f"{i}, {ref1.id}, {','.join(str(d) for d in rd)}\n")
-            has_ref_distances = (
-                len(all_pairs) >= MIN_REF_PAIRS and nan_check(all_pairs)
-            )
+        all_pairs, dist_matrix, members = _reference_cloud(
+            ref_alignments, index_pair[0], index_pair[1], calibration is not None
+        )
+        has_ref_distances = len(all_pairs) >= MIN_REF_PAIRS and nan_check(all_pairs)
 
         if dist_log:
+            for i, ref1 in enumerate(ref_alignments):
+                rd = [
+                    dist_matrix[i][j]
+                    for j, ref2 in enumerate(ref_alignments)
+                    if j != i and not is_same_variant(ref1.id, ref2.id)
+                ]
+                rd.insert(i, "Self")
+                dist_log.write(f"{i}, {ref1.id}, {','.join(str(d) for d in rd)}\n")
             dist_log.close()
 
-        if has_ref_distances:
+        upper_bound = "N/A"
+        fence_width = "N/A"
+        if has_ref_distances and calibration is None:
             gene_label = ref_alignments[0].id.split("|")[0]
             try:
                 Q1 = _midpoint_percentile(all_pairs, 25)
@@ -310,9 +398,14 @@ def compare_means(
 
             fence_width = threshold * max(Q3 - Q1, 0.02)
             upper_bound = Q3 + fence_width
-        else:
-            upper_bound = "N/A"
-            fence_width = "N/A"
+        elif has_ref_distances:
+            member_distance = _median_ignoring_nan(members) if members else nan
+            if scalar_isnan(member_distance):
+                has_ref_distances = False
+            else:
+                intercept, slope, slack = calibration
+                upper_bound = intercept + slope * member_distance + slack
+                fence_width = upper_bound - member_distance
 
         for candidate in candidates_at_index:
             candidate.grade = "Ref Fail"
@@ -386,12 +479,38 @@ def _blosum_job(index):
     return _BLOSUM.main_process(_BLOSUM_JOBS[index])
 
 
+def _blosum_stats_job(index):
+    """Measure one gene file for the fence calibration. Runs in a forked worker."""
+    return _BLOSUM.collect_stats(_BLOSUM_JOBS[index])
+
+
+def _run_blosum_pool(job, method, blosum, file_inputs, processes):
+    """Map one pass over the gene list.
+
+    Forked after the jobs exist, so workers inherit the gene list and the
+    dispatch carries only an index. imap keeps the largest-first ordering of
+    file_inputs, matching the single-process branch.
+    """
+    if processes <= 1:
+        return [method(gene) for gene in file_inputs]
+
+    global _BLOSUM_JOBS, _BLOSUM
+    _BLOSUM_JOBS = file_inputs
+    _BLOSUM = blosum
+    try:
+        with get_context("fork").Pool(processes) as pool:
+            return list(pool.imap(job, range(len(file_inputs)), chunksize=1))
+    finally:
+        _BLOSUM_JOBS = None
+        _BLOSUM = None
+
+
 class Blosum:
     def __init__(
         self, nt_input, output, nt_output, debug, verbose,
         compress, true_cluster_threshold, col_cull_percent, index_group_min_bp,
         ref_gap_percent, ref_min_percent, is_genome, top_refs, threshold,
-        passing_rescue_percent, node_to_gff_data=None,
+        calibration_k, passing_rescue_percent, node_to_gff_data=None,
     ):
         self.nt_input = nt_input
         self.output = output
@@ -405,10 +524,58 @@ class Blosum:
         self.ref_gap_percent = ref_gap_percent
         self.ref_min_percent = ref_min_percent
         self.threshold = threshold
+        self.calibration_k = calibration_k
+        self.calibration = None          # fitted by do_folder between the two passes
         self.is_genome = is_genome
         self.top_refs = top_refs
         self.passing_rescue_percent = passing_rescue_percent
         self.node_to_gff_data = node_to_gff_data or {}
+
+    def _rejected_columns(self, reference_records):
+        """Columns culled for carrying data in too few references."""
+        ref_seqs = [ref.raw for ref in reference_records]
+        n_refs = len(ref_seqs)
+        return {
+            i for i in range(len(ref_seqs[0]))
+            if sum(1 for ref in ref_seqs if ref[i] != "-") / n_refs <= self.col_cull_percent
+        }
+
+    @log_worker_errors
+    def collect_stats(self, args_input):
+        """Gather (member distance, candidate distance) per candidate for one gene.
+
+        First of the two passes: the fence is a property of the taxon, so every
+        gene has to be measured before any of them can be scored.
+        """
+        reference_records, candidate_records, ref_check = split_sequences(args_input)
+        if not reference_records or not candidate_records:
+            return []
+
+        rejected_indices = self._rejected_columns(reference_records)
+        refs_in_file = len(ref_check) if ref_check else len(reference_records)
+        samples = []
+        for index_pair, candidates_at_index, ref_alignments in _iter_windows(
+            reference_records, find_index_groups(candidate_records), rejected_indices,
+            self.index_group_min_bp, self.ref_gap_percent, self.ref_min_percent,
+            refs_in_file,
+        ):
+            if not ref_alignments:
+                continue
+            all_pairs, _dist_matrix, members = _reference_cloud(
+                ref_alignments, index_pair[0], index_pair[1], True
+            )
+            if len(all_pairs) < MIN_REF_PAIRS or not nan_check(all_pairs) or not members:
+                continue
+            member_distance = _median_ignoring_nan(members)
+            if scalar_isnan(member_distance):
+                continue
+            for candidate in candidates_at_index:
+                distance = _median_ignoring_nan(candidate_pairwise_calls(
+                    candidate, ref_alignments, index_pair[0], index_pair[1]
+                ))
+                if not scalar_isnan(distance):
+                    samples.append((member_distance, distance))
+        return samples
 
     @log_worker_errors
     def main_process(self, args_input):
@@ -422,16 +589,8 @@ class Blosum:
         original_order = [candidate.id for candidate in candidate_records]
         candidates_dict = find_index_groups(candidate_records)
 
-        # Calculate rejected column indices
-        rejected_indices = set()
-        ref_seqs = [ref.raw for ref in reference_records]
-        n_refs = len(ref_seqs)
-        for i in range(len(ref_seqs[0])):
-            non_dash = sum(1 for ref in ref_seqs if ref[i] != "-")
-            if non_dash / n_refs <= self.col_cull_percent:
-                rejected_indices.add(i)
-
-        refs_in_file = len(ref_check) if ref_check else len(ref_seqs)
+        rejected_indices = self._rejected_columns(reference_records)
+        refs_in_file = len(ref_check) if ref_check else len(reference_records)
         regulars = []
         for ref in reference_records:
             regulars.append(ref.id)
@@ -441,7 +600,7 @@ class Blosum:
             reference_records, regulars, candidates_dict,
             refs_in_file, rejected_indices, self.index_group_min_bp,
             self.ref_gap_percent, self.ref_min_percent,
-            filename, self.debug, self.threshold,
+            filename, self.debug, self.threshold, self.calibration,
         )
 
         logs = []
@@ -851,29 +1010,36 @@ def do_folder(folder, args, is_genome, gene_source):
         args.debug, args.verbose, args.compress, args.true_cluster_threshold,
         col_cull_percent, args.index_group_min_bp, ref_gap_percent,
         ref_min_percent, is_genome, top_refs, args.threshold / 100,
-        args.rescue_passing_cluster,
+        args.calibration_k, args.rescue_passing_cluster,
         node_to_gff_data,
     )
 
     file_inputs.sort(key=lambda x: x.stat().st_size, reverse=True)
-    if args.processes > 1:
-        # Forked after the jobs exist, so workers inherit the gene list and the
-        # dispatch carries only an index. imap keeps the largest-first ordering
-        # of file_inputs, matching the single-process branch; the manager queue
-        # this replaces returned results in completion order.
-        global _BLOSUM_JOBS, _BLOSUM
-        _BLOSUM_JOBS = file_inputs
-        _BLOSUM = blosum
-        try:
-            with get_context("fork").Pool(args.processes) as pool:
-                process_data = list(
-                    pool.imap(_blosum_job, range(len(file_inputs)), chunksize=1)
-                )
-        finally:
-            _BLOSUM_JOBS = None
-            _BLOSUM = None
+
+    samples = []
+    for gene_samples in _run_blosum_pool(
+        _blosum_stats_job, blosum.collect_stats, blosum, file_inputs, args.processes
+    ):
+        if gene_samples:
+            samples.extend(gene_samples)
+    blosum.calibration = calibrate_fence(samples, args.calibration_k)
+    if blosum.calibration is None:
+        logv(
+            f"Fence calibration: {len(samples)} windows is under "
+            f"{MIN_CALIBRATION_WINDOWS}; scoring against the Tukey fence instead.",
+            level=1,
+        )
     else:
-        process_data = [blosum.main_process(gene) for gene in file_inputs]
+        intercept, slope, slack = blosum.calibration
+        logv(
+            f"Fence calibration from {len(samples)} windows: bound = {intercept:.4f} + "
+            f"{slope:.4f} * member distance + {slack:.4f}",
+            level=1,
+        )
+
+    process_data = _run_blosum_pool(
+        _blosum_job, blosum.main_process, blosum, file_inputs, args.processes
+    )
 
     if args.debug:
         log_folder_path = path.join(output_path, "logs")

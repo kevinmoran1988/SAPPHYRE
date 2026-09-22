@@ -863,7 +863,15 @@ def outlier_args(par):
         "--threshold",
         type=float,
         default=200,
-        help="IQR multiplier, as a percent, for the blosum outlier upper bound. 200 = 2x IQR. {DEFAULT: 200}",
+        help="IQR multiplier, as a percent, for the blosum outlier upper bound. 200 = 2x IQR. Only used when the fence can't be calibrated. {DEFAULT: 200}",
+    )
+    blosum_args.add_argument(
+        "-ck",
+        "--calibration-k",
+        type=float,
+        default=3.0,
+        help="Robust deviations of slack allowed above a taxon's calibrated "
+        "blosum distance. Lower is stricter. {DEFAULT: 3.0}",
     )
     blosum_args.add_argument(
         "-tct",
