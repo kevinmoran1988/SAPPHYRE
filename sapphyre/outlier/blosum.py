@@ -174,9 +174,9 @@ def calc_ref_distance(ref1, ref2, start, stop) -> float:
 def compare_means(
     references, regulars, candidates_dict, refs_in_file,
     rejected_indices, index_group_min_bp, ref_gap_percent, ref_min_percent,
-    filename, debug, spread_fraction, min_fence_width,
+    filename, debug, threshold,
 ) -> tuple:
-    """Score each candidate against references using a BLOSUM62 distance fence.
+    """Score each candidate against a Tukey fence over reference pairwise distances.
 
     Returns (regulars, passing, failing).
     """
@@ -279,27 +279,17 @@ def compare_means(
                     dist_matrix[j][i] = d
                     all_pairs.append(d)
 
-            # Reduce each row of the matrix before summarising: reference i's
-            # median distance to the other references. That is the same
-            # "distance from one sequence to the set" the candidate is scored
-            # on below, so the two are directly comparable. Summarising the
-            # flattened pairs instead measures separation between individual
-            # reference pairs -- a different quantity, and one no sequence's
-            # score can be read against.
-            ref_distances = []
-            for i, ref1 in enumerate(ref_alignments):
-                rd = [
-                    dist_matrix[i][j]
-                    for j, ref2 in enumerate(ref_alignments)
-                    if j != i and not is_same_variant(ref1.id, ref2.id)
-                ]
-                ref_distances.append(_median_ignoring_nan(rd) if rd else nan)
-                if dist_log:
-                    rd_copy = list(rd)
-                    rd_copy.insert(i, "Self")
-                    dist_log.write(f"{i}, {ref1.id}, {','.join(str(d) for d in rd_copy)}\n")
+            if dist_log:
+                for i, ref1 in enumerate(ref_alignments):
+                    rd = [
+                        dist_matrix[i][j]
+                        for j, ref2 in enumerate(ref_alignments)
+                        if j != i and not is_same_variant(ref1.id, ref2.id)
+                    ]
+                    rd.insert(i, "Self")
+                    dist_log.write(f"{i}, {ref1.id}, {','.join(str(d) for d in rd)}\n")
             has_ref_distances = (
-                len(all_pairs) >= MIN_REF_PAIRS and nan_check(ref_distances)
+                len(all_pairs) >= MIN_REF_PAIRS and nan_check(all_pairs)
             )
 
         if dist_log:
@@ -308,27 +298,17 @@ def compare_means(
         if has_ref_distances:
             gene_label = ref_alignments[0].id.split("|")[0]
             try:
-                Q3 = _midpoint_percentile(ref_distances, 75)
+                Q1 = _midpoint_percentile(all_pairs, 25)
+            except (IndexError, RuntimeError):
+                Q1 = 0.0
+                print(f"Q1 error caused by references in {gene_label}")
+            try:
+                Q3 = _midpoint_percentile(all_pairs, 75)
             except (IndexError, RuntimeError):
                 Q3 = 0.0
                 print(f"Q3 error caused by references in {gene_label}")
 
-            # Location comes from the rows above; scale cannot. Each reference
-            # sees the same cloud, so their row medians bunch together and
-            # Q3 - Q1 collapses toward zero -- not because the references agree,
-            # but because averaging flattened them. Scale comes instead from the
-            # pairwise distances, which stay spread out.
-            # Contaminant distance is affine in cloud width, not proportional:
-            # as references diverge the metric saturates, so a foreign sequence
-            # has progressively less room to look far away. min_fence_width
-            # supplies the intercept, spread_fraction the slope.
-            cloud_separation = _median_ignoring_nan(all_pairs)
-            scale = (
-                spread_fraction * cloud_separation
-                if cloud_separation == cloud_separation
-                else 0.0
-            )
-            fence_width = max(scale, min_fence_width)
+            fence_width = threshold * max(Q3 - Q1, 0.02)
             upper_bound = Q3 + fence_width
         else:
             upper_bound = "N/A"
@@ -410,7 +390,7 @@ class Blosum:
     def __init__(
         self, nt_input, output, nt_output, debug, verbose,
         compress, true_cluster_threshold, col_cull_percent, index_group_min_bp,
-        ref_gap_percent, ref_min_percent, is_genome, top_refs, spread_fraction, min_fence_width,
+        ref_gap_percent, ref_min_percent, is_genome, top_refs, threshold,
         passing_rescue_percent, node_to_gff_data=None,
     ):
         self.nt_input = nt_input
@@ -424,8 +404,7 @@ class Blosum:
         self.index_group_min_bp = index_group_min_bp
         self.ref_gap_percent = ref_gap_percent
         self.ref_min_percent = ref_min_percent
-        self.spread_fraction = spread_fraction
-        self.min_fence_width = min_fence_width
+        self.threshold = threshold
         self.is_genome = is_genome
         self.top_refs = top_refs
         self.passing_rescue_percent = passing_rescue_percent
@@ -462,7 +441,7 @@ class Blosum:
             reference_records, regulars, candidates_dict,
             refs_in_file, rejected_indices, self.index_group_min_bp,
             self.ref_gap_percent, self.ref_min_percent,
-            filename, self.debug, self.spread_fraction, self.min_fence_width,
+            filename, self.debug, self.threshold,
         )
 
         logs = []
@@ -871,7 +850,7 @@ def do_folder(folder, args, is_genome, gene_source):
         nt_input, output_path, nt_output_path,
         args.debug, args.verbose, args.compress, args.true_cluster_threshold,
         col_cull_percent, args.index_group_min_bp, ref_gap_percent,
-        ref_min_percent, is_genome, top_refs, args.spread_fraction, args.min_fence_width,
+        ref_min_percent, is_genome, top_refs, args.threshold / 100,
         args.rescue_passing_cluster,
         node_to_gff_data,
     )
