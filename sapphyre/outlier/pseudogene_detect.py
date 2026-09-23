@@ -703,13 +703,14 @@ def run(
     # Flag string per cluster. With splice_scan the flags come from the forced
     # alignment (disablements where no intron could fit); otherwise from the
     # premature-stop count. Either way a non-empty string tags the cluster
-    # pseudogenic, and truncated supersedes it.
+    # pseudogenic, and truncated supersedes it, so truncated copies aren't scanned.
     gap_by_cid = {}
     if splice_scan:
-        found = _splice_scan(results, clusters, gff_nodes, aa_dir, dataset_dir,
+        scanned = [r for r in results if r.cluster_id not in truncated_cids]
+        found = _splice_scan(scanned, clusters, gff_nodes, aa_dir, dataset_dir,
                              processes, table)
         flags_by_cid = {}
-        for r in results:
+        for r in scanned:
             f = found.get((r.family, r.cluster_idx))
             if f is None or f.note:
                 # Not aligned: fall back to the premature-stop call.
