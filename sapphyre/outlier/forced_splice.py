@@ -21,7 +21,6 @@ import math
 import os
 import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import get_context
 
 import numpy as np
@@ -1074,8 +1073,8 @@ class Findings:
         return ";".join(out)
 
 
-def _init_worker(aa_dir, dataset_dir, opts, prebuilt):
-    _WORKER.update(aa_dir=aa_dir, genome=DbGenome(dataset_dir), opts=opts, prebuilt=prebuilt)
+def _init_worker(aa_dir, dataset_dir, opts):
+    _WORKER.update(aa_dir=aa_dir, genome=DbGenome(dataset_dir), opts=opts)
 
 
 def _load_gene(aa_dir, gene, table):
@@ -1084,27 +1083,11 @@ def _load_gene(aa_dir, gene, table):
     return msa, build_hmm(gene, refs, table)
 
 
-def _try_load_gene(aa_dir, gene, table):
-    try:
-        return _load_gene(aa_dir, gene, table)
-    except Exception as exc:  # noqa: BLE001
-        return exc
-
-
-def _gene_inputs(gene):
-    got = _WORKER["prebuilt"].get(gene)
-    if got is None:
-        return _load_gene(_WORKER["aa_dir"], gene, _WORKER["opts"]["table"])
-    if isinstance(got, Exception):
-        raise got
-    return got
-
-
 def _scan_chunk(job):
     gene, gff, rows = job
     out = []
     try:
-        msa, hmm = _gene_inputs(gene)
+        msa, hmm = _load_gene(_WORKER["aa_dir"], gene, _WORKER["opts"]["table"])
     except Exception as exc:  # noqa: BLE001
         return [(gene, idx, Findings(note=f"setup failed: {exc}")) for idx, _ in rows]
     o = _WORKER["opts"]
@@ -1137,9 +1120,7 @@ def scan(jobs_by_gene, aa_dir, dataset_dir, processes=1, table=1,
 
     ``jobs_by_gene`` maps gene -> (gff_nodes, [(cluster_index, [node, ...]), ...]).
     Clusters go out ``chunk`` at a time so a large family spreads over the
-    workers. A gene split over several chunks has its HMM built once, here,
-    before the pool forks; the workers inherit it. A single-chunk gene builds
-    in its worker, overlapping the alignments.
+    workers; each chunk builds its gene's HMM in its worker.
     """
     opts = dict(w_in=w_in, w_out=w_out, g_full=g_full, max_cells=max_cells, table=table)
     chunks = []
@@ -1148,20 +1129,17 @@ def scan(jobs_by_gene, aa_dir, dataset_dir, processes=1, table=1,
             chunks.append((gene, gff, rows[i:i + chunk]))
     if not chunks:
         return {}
-    split = [gene for gene, (_gff, rows) in jobs_by_gene.items() if len(rows) > chunk]
-    with ThreadPoolExecutor(max_workers=max(1, processes)) as ex:  # bathbuild is a subprocess
-        prebuilt = dict(zip(split, ex.map(lambda g: _try_load_gene(aa_dir, g, table), split)))
     results = {}
     if processes > 1 and len(chunks) > 1:
         _warm_kernel()
         ctx = get_context("fork")
         with ctx.Pool(processes, initializer=_init_worker,
-                      initargs=(aa_dir, dataset_dir, opts, prebuilt)) as pool:
+                      initargs=(aa_dir, dataset_dir, opts)) as pool:
             for batch in pool.imap_unordered(_scan_chunk, chunks):
                 for gene, idx, found in batch:
                     results[(gene, idx)] = found
     else:
-        _init_worker(aa_dir, dataset_dir, opts, prebuilt)
+        _init_worker(aa_dir, dataset_dir, opts)
         for job in chunks:
             for gene, idx, found in _scan_chunk(job):
                 results[(gene, idx)] = found
