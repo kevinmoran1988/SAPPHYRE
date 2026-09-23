@@ -206,7 +206,7 @@ class SequenceSet:
         parts = []
         target_to_taxon = {}
         for seq in self._flat_sequences():
-            aa = seq.aa_sequence
+            aa = seq.aa_sequence.replace("-", "")
             key = f"{seq.gene}|{seq.header}"
             parts.append(f">{key}\n{aa}\n")
             target_to_taxon[key] = (seq.gene, seq.taxon, len(aa))
