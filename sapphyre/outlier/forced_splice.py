@@ -363,7 +363,7 @@ _CALIBRATION = ("--EmL", "10", "--EmN", "10", "--EvL", "10", "--EvN", "10", "--E
 
 def _ln_probs(text, cols):
     """A run of '-ln p' fields ('*' is p = 0) as rows of ln p."""
-    return -np.fromstring(text.replace("*", "inf"), sep=" ").reshape(-1, cols)
+    return -np.array(text.replace("*", "inf").split(), dtype=np.float64).reshape(-1, cols)
 
 
 def parse_hmm(path):
