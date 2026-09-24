@@ -1421,19 +1421,21 @@ def cluster_correct_hits(
     _rn = lambda h: raw_nodes_cache[id(h)]
 
     hits_by_node = defaultdict(list)
-    raw_node_to_hits = defaultdict(list)
     for hit in hits:
         hits_by_node[_pn(hit)].append(hit)
-        for node in _rn(hit):
-            raw_node_to_hits[node].append(hit)
 
-    # Collapse to per-node best hits before clustering.
+    # Collapse to per-node best hits before clustering. Each collapsed-out hit
+    # follows its representative's cluster; coordless hits follow by raw node.
     target_clusters = []
+    followers: dict[int, list[Hit]] = defaultdict(list)
+    coordless_by_node: dict[int, list[Hit]] = defaultdict(list)
     for node_hits in hits_by_node.values():
         best_hits = {}
         best_tiebreak: dict[tuple, tuple] = {}
         for hit in node_hits:
             if hit.chomp_start is None or hit.chomp_end is None:
+                for node in _rn(hit):
+                    coordless_by_node[node].append(hit)
                 continue
             key = (hit.frame, hit.gene)
             prev = best_hits.get(key)
@@ -1441,6 +1443,12 @@ def cluster_correct_hits(
             if prev is None or hit_tb > best_tiebreak[key]:
                 best_hits[key] = hit
                 best_tiebreak[key] = hit_tb
+        for hit in node_hits:
+            if hit.chomp_start is None or hit.chomp_end is None:
+                continue
+            rep = best_hits[(hit.frame, hit.gene)]
+            if rep is not hit:
+                followers[id(rep)].append(hit)
         target_clusters.extend(best_hits.values())
 
     # Bucket chomp_start to a coarse window so hits at the same locus group
@@ -1816,6 +1824,7 @@ def cluster_correct_hits(
     )
 
     raw_node_meta = {} if cluster_meta_by_id is not None else None
+    decisions: list[tuple] = []
     for cluster_id, cluster in enumerate(clusters, 1):
         if not cluster:
             continue
@@ -1915,9 +1924,9 @@ def cluster_correct_hits(
         # Walk the cluster in genomic order, cut runs of such nodes wherever the
         # winner does have a hit, and spare a whole run once any member of it
         # clears NO_EVIDENCE_BLOCK_SCORE.
-        # Keyed on the primary node, because apply_winner also reaches sibling
-        # hits through the raw-node fan-out that never entered `cluster`.
-        blocked_nodes: dict[int, tuple] = {}
+        # Keyed on the primary node, because apply_winner also reaches hits
+        # collapsed into a member, which never entered `cluster`.
+        blocked_nodes: dict[int, tuple | None] = {}
         _spans = [
             (h.chomp_start, h.chomp_end, normalize_gene_name(h.gene), h.score)
             for h in cluster
@@ -1933,7 +1942,7 @@ def cluster_correct_hits(
             # best call would oscillate between sibling families -- a weak exon's
             # maximum is noise, not a second gene -- so hold a fresh vote over
             # the run's own hits, same shape as the cluster vote, and settle the
-            # whole run on that winner.
+            # nodes that winner covers on it.
             if not run or not any(
                 b.score >= NO_EVIDENCE_BLOCK_SCORE for _n, b in run
             ):
@@ -1955,8 +1964,13 @@ def cluster_correct_hits(
             }
             run_norm = max(totals, key=lambda g: (totals[g], g))
             rep_hit = max(best_by_gene[run_norm].values(), key=lambda v: v[0])
-            for n, _b in run:
-                blocked_nodes[n] = (rep_hit[1], rep_hit[2])
+            for n, b in run:
+                # Nodes the run winner doesn't cover keep their own labels.
+                covered = any(
+                    g == run_norm and not (e <= b.chomp_start or s >= b.chomp_end)
+                    for s, e, g, _sc in _spans
+                )
+                blocked_nodes[n] = (rep_hit[1], rep_hit[2]) if covered else None
 
         _run: list = []
         for _node, _hits in sorted(
@@ -1974,10 +1988,21 @@ def cluster_correct_hits(
                 _run.append((_node, _best))
         _close_run(_run)
 
+        decisions.append(
+            (cluster, winning_gene, winning_query, winning_norm, blocked_nodes)
+        )
+
+    # Relabel only after every cluster has voted, so no vote sees another
+    # cluster's relabels.
+    for cluster, winning_gene, winning_query, winning_norm, blocked_nodes in decisions:
+
         def apply_winner(target_hit: Hit) -> None:
             """Relabel target_hit to the cluster's winning gene if appropriate."""
-            _blocked = blocked_nodes.get(_pn(target_hit))
-            if _blocked is not None:
+            pn = _pn(target_hit)
+            if pn in blocked_nodes:
+                _blocked = blocked_nodes[pn]
+                if _blocked is None:
+                    return
                 _own_gene, _own_query = _blocked
                 if target_hit.gene != _own_gene:
                     _prev = target_hit.gene
@@ -2003,21 +2028,21 @@ def cluster_correct_hits(
                         f"cluster_correct_hits: {target_hit.node} {old_gene}->{winning_gene} ({old_query}->{winning_query})"
                     )
 
-        # Apply the winning gene to all hits in the cluster and to any
-        # sibling hits sharing a raw_node. Use an `applied` set so each
-        # target is only visited once per cluster (children fan-out can
-        # reach the same hit through multiple paths).
+        # Apply the winner to the cluster, the hits collapsed into its members,
+        # and coordless hits on its raw nodes and strand; never to another
+        # cluster's members.
         applied: set[int] = set()
         for hit in cluster:
-            if id(hit) not in applied:
-                apply_winner(hit)
-                applied.add(id(hit))
+            targets = [hit, *followers.get(id(hit), ())]
             for node in _rn(hit):
-                for sibling in raw_node_to_hits.get(node, []):
-                    if id(sibling) in applied:
-                        continue
-                    apply_winner(sibling)
-                    applied.add(id(sibling))
+                targets.extend(
+                    s for s in coordless_by_node.get(node, ())
+                    if s.parent in (None, hit.parent) and s.strand in (None, hit.strand)
+                )
+            for target in targets:
+                if id(target) not in applied:
+                    apply_winner(target)
+                    applied.add(id(target))
 
     if cluster_meta_by_id is not None and raw_node_meta:
         for hit in hits:
