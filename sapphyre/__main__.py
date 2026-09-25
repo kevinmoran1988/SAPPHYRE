@@ -2537,6 +2537,18 @@ def _check_required_binaries(command):
         )
 
 
+def _reexec_with_jemalloc():
+    """Restart under jemalloc when available; glibc strands long-run memory."""
+    if not sys.platform.startswith("linux") or "jemalloc" in os.environ.get("LD_PRELOAD", ""):
+        return
+    from ctypes.util import find_library
+
+    lib = find_library("jemalloc")
+    if lib:
+        env = {**os.environ, "LD_PRELOAD": " ".join(filter(None, (lib, os.environ.get("LD_PRELOAD"))))}
+        os.execve(sys.executable, sys.orig_argv, env)
+
+
 def main():
     """Run the top-level CLI entry point.
 
@@ -2547,6 +2559,7 @@ def main():
     -------
         None: None.
     """
+    _reexec_with_jemalloc()
     parser = CaseInsensitiveArgumentParser(
         prog="sapphyre",
         # TODO write me

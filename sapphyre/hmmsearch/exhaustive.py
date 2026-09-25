@@ -9,8 +9,7 @@ import math
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from os import makedirs, path, remove
-from multiprocessing.pool import ThreadPool
-from threading import Lock
+from multiprocessing import get_context
 from wrap_rocks import RocksDB
 from msgspec import json
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
@@ -272,8 +271,10 @@ class Hmmsearch:
         bhmm_folder=None,
     ):
         self._nt_builder = None
-        self._nt_lock = Lock()
-        self._nt_built = False
+        # Shared with forked workers so the input is still written once.
+        ctx = get_context("fork")
+        self._nt_lock = ctx.Lock()
+        self._nt_built = ctx.Value("b", 0, lock=False)
         self.scaffold_coords = scaffold_coords
         self.window_index = window_index
         self.node_coords = node_coords or {}
@@ -294,12 +295,12 @@ class Hmmsearch:
     @log_worker_errors
     def _ensure_nt_fasta(self):
         """Write the search input on first use; a fully cached run never pays."""
-        if self._nt_built or self._nt_builder is None:
+        if self._nt_built.value or self._nt_builder is None:
             return
         with self._nt_lock:
-            if not self._nt_built:
+            if not self._nt_built.value:
                 self._nt_builder()
-                self._nt_built = True
+                self._nt_built.value = 1
 
     def search(self, gene, raw_hits):
         """Run bathsearch for one gene against ALL nodes (raw NT)."""
@@ -464,6 +465,28 @@ class Hmmsearch:
         return gene, output, hmm_log, diamond_kicks, rescued_uids
 
 
+_WORKER = None
+_WORKER_DB_PATH = None
+_WORKER_SETUP = None
+
+
+def _init_worker():
+    """Point the forked worker's wrapper at its own read-only NT db handle."""
+    _WORKER_SETUP(_WORKER, RocksDB(_WORKER_DB_PATH, read_only=True))
+
+
+def _search_worker(gene, raw_hits):
+    return _WORKER.search(gene, raw_hits)
+
+
+def search_in_processes(wrapper, db_path, setup, jobs, processes):
+    """Run wrapper.search over jobs in a forked pool; memory leaves with the workers."""
+    global _WORKER, _WORKER_DB_PATH, _WORKER_SETUP
+    _WORKER, _WORKER_DB_PATH, _WORKER_SETUP = wrapper, db_path, setup
+    with get_context("fork").Pool(processes, initializer=_init_worker) as p:
+        return p.starmap(_search_worker, jobs, chunksize=1)
+
+
 def main(args):
     """Entry point for HMM-based hit refinement and clustering."""
     input_folder = args.INPUT
@@ -568,8 +591,14 @@ def main(args):
             for gene, transcripts in transcripts_mapped_to:
                 all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
         else:
-            with ThreadPool(args.processes) as p:
-                all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to, chunksize=1)
+            def worker_setup(wrapper, db):
+                wrapper.source_seqs = _ScaffoldSeqs(db)
+                wrapper._nt_builder = lambda: build_scaffold_nt(nt_tmp_path, db)
+
+            all_hits = search_in_processes(
+                hmmsearch_wrapper, sequences_db_path(input_folder), worker_setup,
+                transcripts_mapped_to, args.processes,
+            )
     finally:
         if path.exists(nt_tmp_path):
             remove(nt_tmp_path)

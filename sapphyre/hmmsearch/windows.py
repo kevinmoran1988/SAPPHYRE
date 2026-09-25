@@ -11,7 +11,6 @@ from collections import defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from os import makedirs, path, remove
-from multiprocessing.pool import ThreadPool
 from msgspec import json
 from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 from ..utils.packed_coords import decode_coords
@@ -30,7 +29,7 @@ from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.bhmm_cache import cache_dir
 from ..utils.checkpoint import ensure_flat_available
-from .exhaustive import _ScaffoldSeqs
+from .exhaustive import _ScaffoldSeqs, search_in_processes
 
 
 
@@ -663,10 +662,13 @@ def main(args):
         for gene, transcripts in transcripts_mapped_to:
             all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
     else:
-        # Keep one in-process seq_source shared across workers.
-        # Threaded fanout avoids process-level duplication of sequence memory.
-        with ThreadPool(args.processes) as p:
-            all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to, chunksize=1)
+        def worker_setup(wrapper, db):
+            wrapper.scaffold_seqs = _ScaffoldSeqs(db)
+
+        all_hits = search_in_processes(
+            hmmsearch_wrapper, nt_db_path, worker_setup,
+            transcripts_mapped_to, args.processes,
+        )
     nt_db.close()
     klog = ["Gene,Node,Frame,Info"]
     kick_log = ["Gene,Node,Frame,Info"]

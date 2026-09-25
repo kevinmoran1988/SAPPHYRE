@@ -7,7 +7,6 @@ merged run of surviving nodes.
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from os import makedirs, path, remove
-from multiprocessing.pool import ThreadPool
 from wrap_rocks import RocksDB
 from msgspec import json
 
@@ -31,7 +30,7 @@ from ..utils.hmmsearch_utils import (
 )
 from ..utils.bhmm_cache import cache_dir
 from ..utils.checkpoint import ensure_flat_available
-from .exhaustive import Hmmsearch, _ScaffoldSeqs
+from .exhaustive import Hmmsearch, _ScaffoldSeqs, search_in_processes
 
 
 def _scaffold_lengths(seq_db):
@@ -223,8 +222,14 @@ def main(args):
             for gene, transcripts in transcripts_mapped_to:
                 all_hits.append(hmmsearch_wrapper.search(gene, transcripts))
         else:
-            with ThreadPool(args.processes) as p:
-                all_hits = p.starmap(hmmsearch_wrapper.search, transcripts_mapped_to, chunksize=1)
+            def worker_setup(wrapper, db):
+                wrapper.source_seqs = _SliceSeqs(db)
+                wrapper._nt_builder = lambda: write_slice_nt(nt_tmp_path, db, slices)
+
+            all_hits = search_in_processes(
+                hmmsearch_wrapper, sequences_db_path(input_folder), worker_setup,
+                transcripts_mapped_to, args.processes,
+            )
     finally:
         if path.exists(nt_tmp_path):
             remove(nt_tmp_path)
