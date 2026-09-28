@@ -778,13 +778,28 @@ def _has_wall_between(wall_positions, left, right) -> bool:
     i = bisect.bisect_right(wall_positions, left)
     return i < len(wall_positions) and wall_positions[i] < right
 
-def compute_wall_positions(cluster_recs, node_to_gff_data):
+# node -> (gene, best hit score or None), from the GFF; set once per run by the
+# caller (see set_wall_info). Without it every record outside cluster_recs is a wall.
+_WALL_INFO = {}
+MIN_WALL_SCORE = 20.0
+
+
+def set_wall_info(info):
+    """Publish node -> (gene, score) for wall filtering (before forking workers)."""
+    global _WALL_INFO
+    _WALL_INFO = info or {}
+
+
+def compute_wall_positions(cluster_recs, node_to_gff_data, gene=None):
     """Compute wall positions from GFF data, excluding nodes in cluster_recs.
 
     Walls are gpos of nodes from *other* genes on the same contig/strand;
-    they act as hard breaks in ``cluster_ids``. Returns
+    they act as hard breaks in ``cluster_ids``. With wall info published, a
+    record of *gene* itself (one an earlier stage dropped) is not a wall, nor
+    is another gene's hit scoring under MIN_WALL_SCORE. Returns
     ``defaultdict({parent: {strand: sorted_list_of_positions}})``.
     """
+    base = gene.split(".")[0] if gene else None
     joining_nodes_by_strand = {"+": set(), "-": set()}
     for rec in cluster_recs:
         bare = rec.node.replace("NODE_", "")
@@ -793,6 +808,9 @@ def compute_wall_positions(cluster_recs, node_to_gff_data):
 
     wall_positions = defaultdict(lambda: {"+": [], "-": []})
     for node, (parent, start, gff_strand) in node_to_gff_data.items():
+        info = _WALL_INFO.get(node)
+        if info is not None and (info[0] == base or (info[1] is not None and info[1] < MIN_WALL_SCORE)):
+            continue
         if gff_strand == "+" and node not in joining_nodes_by_strand["+"]:
             wall_positions[parent]["+"].append(start)
         elif gff_strand == "-" and node not in joining_nodes_by_strand["-"]:

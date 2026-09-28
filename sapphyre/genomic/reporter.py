@@ -3169,6 +3169,9 @@ def main(args: Namespace):
                     if tags[2]:
                         note.append("Plasmid")
                 note_str = ",".join(note)
+                # column 6: the record's best hit score (clustering reads it for walls)
+                sc = gff_score_by_key.get((gene, node, str(frame)))
+                score_col = f"{sc:.1f}" if sc is not None and sc != float("-inf") else "."
 
                 if len(coords) > 1:
                     for i, (act_start, act_end) in enumerate(coords, 1):
@@ -3177,7 +3180,7 @@ def main(args: Namespace):
                             (
                                 act_start,
                                 act_end,
-                                f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node} Exon {let};Parent={gene};Note={note_str};LargsetNlen={nlen};",
+                                f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t{score_col}\t{strand}\t.\tName={node} Exon {let};Parent={gene};Note={note_str};LargsetNlen={nlen};",
                             )
                         )
                 else:
@@ -3186,7 +3189,7 @@ def main(args: Namespace):
                         (
                             act_start,
                             act_end,
-                            f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t.\t{strand}\t.\tName={node};Parent={gene};Note={note_str};LargsetNlen={nlen};",
+                            f"{parent}\tSapphyre\texon\t{act_start}\t{act_end}\t{score_col}\t{strand}\t.\tName={node};Parent={gene};Note={note_str};LargsetNlen={nlen};",
                         )
                     )
 

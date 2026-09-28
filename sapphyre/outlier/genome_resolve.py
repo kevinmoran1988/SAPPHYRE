@@ -16,6 +16,7 @@ from sapphyre_tools import (
     find_index_pair,
     is_same_kmer,
 )
+from ..utils.directional_cluster.core import set_wall_info
 from ..utils.directional_cluster import (
     cluster_gene,
     enable_cluster_debug,
@@ -688,6 +689,7 @@ def main(args, sub_dir):
 
     # Find the best upstream GFF: input folder > blosum > column_cull > base coords
     node_to_gff_data = {}
+    wall_info = {}
     coords_dir = Path(orthoset_root, "coords")
     expected_gff_path = None
     for search_dir, pattern in [
@@ -713,7 +715,14 @@ def main(args, sub_dir):
                 strand = fields[6]
                 name = re.search(r"Name=([^;]+);", fields[8]).group(1)
                 node_to_gff_data[name] = parent, start, strand
+                g = re.search(r"Parent=([^;]+)", fields[8])
+                try:
+                    sc = float(fields[5])
+                except ValueError:
+                    sc = None
+                wall_info[name] = (g.group(1) if g else None, sc)
 
+    set_wall_info(wall_info)
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 
     _debug = getattr(args, "debug", False)

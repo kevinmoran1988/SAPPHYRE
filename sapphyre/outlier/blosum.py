@@ -20,6 +20,7 @@ from sapphyre_tools import (
 )
 from wrap_rocks import RocksDB
 
+from ..utils.directional_cluster.core import set_wall_info
 from ..utils.common import _write_filtered_gff, hits_db_path, log_worker_errors, require_db_value, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.split_calc import build_ref_columns, cluster_row_metrics, conserved_ref_columns
@@ -450,8 +451,10 @@ def original_order_sort(original: list, candidate_records: list) -> list:
 
 
 def _parse_gff(gff_path):
-    """Parse a GFF file into a {node_name: (parent, genomic_start)} dict."""
+    """Parse a GFF file into a {node_name: (parent, genomic_start)} dict; also
+    publishes node -> (gene, score) for cluster walls."""
     node_to_gff_data = {}
+    _wall_info = {}
     with open(gff_path) as fp:
         for line in fp:
             if line.startswith("#"):
@@ -465,6 +468,13 @@ def _parse_gff(gff_path):
             match = re.search(r"Name=([^;]+);", fields[8])
             if match:
                 node_to_gff_data[match.group(1)] = parent, start, strand
+                g = re.search(r"Parent=([^;]+)", fields[8])
+                try:
+                    sc = float(fields[5])
+                except ValueError:
+                    sc = None
+                _wall_info[match.group(1)] = (g.group(1) if g else None, sc)
+    set_wall_info(_wall_info)
     return node_to_gff_data
 
 
