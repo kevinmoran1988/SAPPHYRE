@@ -71,11 +71,16 @@ def _parse_resolve_clusters(
 def _build_gene_metrics_ctx(
     aa_path: str,
 ) -> Tuple[Dict[str, Tuple[set, str]], set, float]:
+    return _gene_metrics_ctx(parse_fasta(aa_path))
+
+
+def _gene_metrics_ctx(records) -> Tuple[Dict[str, Tuple[set, str]], set, float]:
+    """_build_gene_metrics_ctx from (header, seq) records already in memory."""
     node_data: Dict[str, Tuple[set, str]] = {}
     ref_only_seqs: List[str] = []
     ref_lens: List[int] = []
 
-    for header, seq in parse_fasta(aa_path):
+    for header, seq in records:
         if header.endswith("."):
             ref_lens.append(sum(1 for c in seq if c != "-"))
             ref_only_seqs.append(seq)

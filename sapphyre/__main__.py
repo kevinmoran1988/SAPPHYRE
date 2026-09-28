@@ -785,6 +785,7 @@ def outlier_args(par):
             "hmmfilter",
             "resolve",
             "exonfinder",
+            "exonfill",
             "clusters",
             "assembly",
             "internal",

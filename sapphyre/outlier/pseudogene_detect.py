@@ -592,6 +592,72 @@ def _splice_scan(results, clusters, gff_nodes, aa_dir, dataset_dir, processes, t
     return forced_splice.scan(jobs, aa_dir, dataset_dir, processes=processes, table=table)
 
 
+def _exonfill_findings(results, exonfill_dir):
+    """Findings per (family, cluster_idx) from exonfill's alignments, in place of
+    the forced-splice scan: frameshifts, stops and non-canonical introns on the
+    refined junction paths (disablements.tsv), plus in-frame stops inside each
+    exon (exonscores.tsv, always tight). A disablement belongs to the rows of
+    the chain it was found on; an alternative chain's row is in alt_rows.tsv."""
+    from .forced_splice import Findings
+
+    want = {(r.family, r.cluster_idx) for r in results}
+    alt_row = {}
+    path = os.path.join(exonfill_dir, "exonfill.alt_rows.tsv")
+    if os.path.exists(path):
+        with open(path) as fp:
+            alt_row = dict(line.rstrip("\n").split("\t") for line in fp if "\t" in line)
+    exon_stops = {}   # chain -> [positions]
+    row_chains = {}   # (family, idx) -> [chains]
+    with open(os.path.join(exonfill_dir, "exonfill.exonscores.tsv")) as fp:
+        for line in fp:
+            if line.startswith("#"):
+                continue
+            f = line.rstrip("\n").split("\t")
+            cid = f[0]
+            if "#" not in cid or "#r" in cid:
+                continue
+            fam, rest = cid.split("#", 1)
+            key = (fam, alt_row.get(cid, rest.split("@")[0]))
+            if key not in want:
+                continue
+            if cid not in exon_stops:
+                exon_stops[cid] = []
+                row_chains.setdefault(key, []).append(cid)
+            if len(f) > 14 and f[14]:
+                exon_stops[cid] += [int(x) for x in f[14].split(",")]
+    by_chain = {}     # chain -> [(pos, kind, n, tight)]
+    path = os.path.join(exonfill_dir, "exonfill.disablements.tsv")
+    if os.path.exists(path):
+        with open(path) as fp:
+            for line in fp:
+                f = line.rstrip("\n").split("\t")
+                if len(f) < 8:
+                    continue
+                by_chain.setdefault(f[0], []).append((int(f[5]), f[4], int(f[6]), f[7] == "1"))
+    out = {}
+    for key, chains in row_chains.items():
+        fs_, stops, nonc, seen = [], [], 0, set()
+        for cid in chains:
+            for pos, kind, n, tight in by_chain.get(cid, ()):
+                if (pos, kind) in seen:
+                    continue
+                seen.add((pos, kind))
+                if kind == "fs":
+                    fs_.append((pos, n, 0, tight))
+                elif kind == "stop":
+                    stops.append((pos, 0, 0, tight))
+                else:
+                    nonc += 1
+        have = [p for p, *_ in stops]
+        for cid in chains:
+            for pos in exon_stops[cid]:
+                if all(abs(pos - q) > 2 for q in have):
+                    stops.append((pos, 0, 0, True))
+                    have.append(pos)
+        out[key] = Findings(frameshifts=fs_, stops=stops, noncanonical=nonc)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Pipeline entry point
 # ---------------------------------------------------------------------------
@@ -705,10 +771,20 @@ def run(
     # premature-stop count. Either way a non-empty string tags the cluster
     # pseudogenic, and truncated supersedes it, so truncated copies aren't scanned.
     gap_by_cid = {}
+    source = "splice scan" if splice_scan else "premature-stop count"
     if splice_scan:
         scanned = [r for r in results if r.cluster_id not in truncated_cids]
-        found = _splice_scan(scanned, clusters, gff_nodes, aa_dir, dataset_dir,
-                             processes, table)
+        # exonfill has already aligned every junction; its paths replace the
+        # forced-splice scan unless SAPPHYRE_PSEUDO=forced asks for the scan
+        exonfill_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(gff_path))), "exonfill")
+        if (os.environ.get("SAPPHYRE_PSEUDO") != "forced"
+                and os.path.exists(os.path.join(exonfill_dir, "exonfill.exonscores.tsv"))):
+            found = _exonfill_findings(scanned, exonfill_dir)
+            logv(f"  exonfill alignments: {len(found)} clusters")
+            source = "exonfill alignments"
+        else:
+            found = _splice_scan(scanned, clusters, gff_nodes, aa_dir, dataset_dir,
+                                 processes, table)
         flags_by_cid = {}
         for r in scanned:
             f = found.get((r.family, r.cluster_idx))
@@ -769,7 +845,6 @@ def run(
             writer.writerows(target_rows)
 
     tagged, breakdown = _tag_breakdown(tags)
-    source = "splice scan" if splice_scan else "premature-stop count"
     logv(f"Pseudogene detect: {len(results)} clusters analyzed, "
         f"{tagged} tagged pseudogenic ({breakdown}; {source}), "
         f"{len(dead_end_cids)} dead-end C-terminal isoforms dropped.")

@@ -3,6 +3,7 @@ import os
 from shutil import rmtree
 
 from . import (
+    exonfill_stage,
     blosum,
     cluster_consensus,
     exonfinder,
@@ -70,6 +71,7 @@ def main(argsobj):
                     genome_resolve.main,
                 ),
                 "exonfinder": ("resolve", exonfinder.main),
+                "exonfill": ("resolve", exonfill_stage.main),
                 "clusters": ("exonfinder", cluster_consensus.main),
                 "assembly": ("blosum", reads_resolve.main),
                 "internal": ("resolve", internal.main),
@@ -156,8 +158,15 @@ def main(argsobj):
                 _mark_consumed(from_folder)
                 from_folder = "resolve"
 
-                logv("Recovering Missing Exons (ExonFinder).")
-                if not exonfinder.main(this_args, from_folder):
+                # exonfill recovers exons by default; SAPPHYRE_FILL=exonfinder restores exonfinder
+                use_exonfill = os.environ.get("SAPPHYRE_FILL", "exonfill") != "exonfinder"
+                if use_exonfill:
+                    logv("Recovering Missing Exons (exonfill).")
+                    recovered = exonfill_stage.main(this_args, from_folder, replace=True)
+                else:
+                    logv("Recovering Missing Exons (ExonFinder).")
+                    recovered = exonfinder.main(this_args, from_folder)
+                if not recovered:
                     print()
                     print(argsobj.formathelp())
                     return
