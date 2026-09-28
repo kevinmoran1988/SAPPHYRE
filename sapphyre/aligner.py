@@ -1,7 +1,6 @@
 from collections import defaultdict
 from multiprocessing import Pool
 from os import listdir, makedirs, path, unlink
-import glob
 import re
 import subprocess
 from shutil import rmtree
@@ -293,6 +292,24 @@ class Aligner:
         self.taxa = taxa
         self.is_second_run = is_second_run
         self.bhmm_folder = bhmm_folder
+        self._group_refs = None  # per-process index of iteration<N>_<gene>_group<k> reference files
+
+    def _group_ref_paths(self, gene, ref_dir, suffix):
+        """Sorted ``iteration<N>_<gene>_group<k><suffix>[.gz]`` paths in ``ref_dir``.
+
+        The directory is listed once per process rather than globbed per gene.
+        The pattern is anchored at both ends, so each name maps to one gene.
+        """
+        if self._group_refs is None:
+            group_name_re = re.compile(
+                rf"^iteration\d+_(.*)_group\d+{re.escape(suffix)}(?:\.gz)?$"
+            )
+            self._group_refs = defaultdict(list)
+            for name in sorted(listdir(ref_dir or ".")):
+                m = group_name_re.match(name)
+                if m:
+                    self._group_refs[m.group(1)].append(path.join(ref_dir, name))
+        return self._group_refs.get(gene, [])
 
     def output_sequences(
         self,
@@ -724,11 +741,8 @@ class Aligner:
         ref_paths = [reference_gene_path]
         base_variants = {reference_gene_path, reference_gene_path + ".gz",
                          reference_gene_path.removesuffix(".gz")}
-        group_re = re.compile(
-            rf"^iteration\d+_{re.escape(gene)}_group\d+{re.escape(suffix)}(?:\.gz)?$"
-        )
-        for p in sorted(glob.glob(path.join(ref_dir, f"*{gene}*{suffix}*"))):
-            if p not in base_variants and group_re.match(path.basename(p)):
+        for p in self._group_ref_paths(gene, ref_dir, suffix):
+            if p not in base_variants:
                 ref_paths.append(p)
         subgroups_merged = len(ref_paths) > 1
         force_realign = self.realign or subgroups_merged
