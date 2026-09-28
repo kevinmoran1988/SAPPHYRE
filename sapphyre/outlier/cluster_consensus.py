@@ -411,7 +411,7 @@ def do_gene(
 
 
 def _find_source_gff(folder):
-    """Find the best upstream GFF: exonfinder > resolve > blosum > column_cull > base coords."""
+    """Find the best upstream GFF: exonfinder > resolve > blosum > flexcull > column_cull > base coords."""
     for search_dir, pattern in [
         (path.join(folder, "outlier", "exonfinder"), "*_coords.gff"),
         (path.join(folder, "outlier", "resolve"), "*_coords.gff"),
@@ -424,9 +424,10 @@ def _find_source_gff(folder):
 
     coords_dir = path.join(folder, "coords")
     if path.isdir(coords_dir):
-        col_cull = glob(path.join(coords_dir, "*_column_cull_coords.gff"))
-        if col_cull:
-            return col_cull[0]
+        for tag in ("flexcull", "column_cull"):
+            found = glob(path.join(coords_dir, f"*_{tag}_coords.gff"))
+            if found:
+                return found[0]
         base = glob(path.join(coords_dir, "*_coords.gff"))
         if base:
             return base[0]

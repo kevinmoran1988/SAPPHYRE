@@ -695,6 +695,7 @@ def main(args, sub_dir):
     for search_dir, pattern in [
         (input_folder, "*_coords.gff"),
         (Path(orthoset_root, "outlier", "blosum"), "*_coords.gff"),
+        (coords_dir, f"{args.orthoset}_flexcull_coords.gff"),
         (coords_dir, f"{args.orthoset}_column_cull_coords.gff"),
         (coords_dir, f"{args.orthoset}_coords.gff"),
     ]:

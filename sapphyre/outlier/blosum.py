@@ -944,14 +944,16 @@ class Blosum:
 def _find_source_gff(coords_dir):
     """Find the best upstream GFF in the coords directory.
 
-    Prefers column_cull variant over the base coords GFF.
+    Prefers the flexcull variant (spans of the trimmed rows), then column_cull,
+    over the base coords GFF.
     """
     if not coords_dir.exists():
         return None
     gff_candidates = sorted(coords_dir.glob("*_coords.gff"))
-    for gff in gff_candidates:
-        if "column_cull" in gff.name:
-            return gff
+    for tag in ("flexcull", "column_cull"):
+        for gff in gff_candidates:
+            if tag in gff.name:
+                return gff
     return gff_candidates[0] if gff_candidates else None
 
 

@@ -571,7 +571,7 @@ class Flexcull:
 
         if not references:
             logv(f"No references for {this_gene} after cull")
-            return [], culled_references, []
+            return [], culled_references, [], {}
 
         (
             blosum_at_each_pos, character_at_each_pos,
@@ -591,6 +591,7 @@ class Flexcull:
 
         log = []
         codon_log = []
+        ends = {}
         follow_through = {}
         offset = self.amt_matches + 1
 
@@ -690,7 +691,7 @@ class Flexcull:
 
             aa_out, aa_positions_to_keep = delete_empty_columns(aa_out + this_seqs, False)
             if len(aa_out) == len(references):
-                return log, culled_references, codon_log
+                return log, culled_references, codon_log, {}
 
             for kick_header in kicks:
                 follow_through[kick_header] = True, 0, 0, []
@@ -723,8 +724,50 @@ class Flexcull:
             nt_out = align_col_removal(nt_out, aa_positions_to_keep)
             out_nt = list(align_to_aa_order(nt_out, aa_out))
             write_fasta(nt_out_path, out_nt, self.compress)
+            if self.is_genome:
+                ends = _trimmed_ends(candidates_nt, out_nt, this_gene)
 
-        return log, culled_references, codon_log
+        return log, culled_references, codon_log, ends
+
+
+def _trimmed_ends(before, after, gene):
+    """{(gene, node): (nt cut from the 5' end, nt cut from the 3' end)} of each
+    candidate whose row lost bases at its ends."""
+    ends = {}
+    old = {h: s.replace("-", "") for h, s in before if not h.endswith(".")}
+    for h, s in after:
+        if h.endswith(".") or h not in old:
+            continue
+        a, b = old[h], s.replace("-", "")
+        if not b or a == b:
+            continue
+        k = min(len(b), 30)
+        lead = a.find(b[:k])
+        tail = a.rfind(b[-k:])
+        if lead < 0 or tail < lead:
+            continue
+        trail = len(a) - tail - k
+        if lead or trail:
+            ends[(gene, h.split("|")[3])] = (lead, trail)
+    return ends
+
+
+def write_trimmed_gff(source, dest, ends):
+    """source GFF with each trimmed exon's span shrunk by the bases its row lost."""
+    with open(source) as fin, open(dest, "w") as fout:
+        for line in fin:
+            f = line.rstrip("\n").split("\t")
+            if len(f) > 8 and f[2] == "exon":
+                a = dict(x.split("=", 1) for x in f[8].split(";") if "=" in x)
+                cut = ends.get((a.get("Parent"), a.get("Name", "").replace("%26%26", "&&")))
+                if cut:
+                    lead, trail = cut
+                    s, e = int(f[3]), int(f[4])
+                    s, e = (s + trail, e - lead) if f[6] == "-" else (s + lead, e - trail)
+                    if s <= e:
+                        f[3], f[4] = str(s), str(e)
+                        line = "\t".join(f) + "\n"
+            fout.write(line)
 
 
 def main(args, is_genome):
@@ -793,11 +836,23 @@ def main(args, is_genome):
             flexcull.do_gene(gene, gene in non_coding_gene) for gene in file_inputs
         ]
 
+    if is_genome:
+        # coordinates follow the trimmed rows
+        coords = path.join(orthoset_root, "coords")
+        source = path.join(coords, f"{args.orthoset}_column_cull_coords.gff")
+        if not path.exists(source):
+            source = path.join(coords, f"{args.orthoset}_coords.gff")
+        if path.exists(source):
+            ends = {}
+            for *_, e in log_components:
+                ends.update(e)
+            write_trimmed_gff(source, path.join(coords, f"{args.orthoset}_flexcull_coords.gff"), ends)
+
     if args.debug:
         log_global = []
         ref_log_global = []
         codon_log_global = []
-        for component, ref_kicks, codon_kicks in log_components:
+        for component, ref_kicks, codon_kicks, _ in log_components:
             log_global.extend(component)
             ref_log_global.extend(ref_kicks)
             codon_log_global.extend(codon_kicks)

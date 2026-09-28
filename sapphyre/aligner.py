@@ -983,6 +983,10 @@ def main(args, is_genome, is_second_run):
             success = success and bool(result)
 
     can_write_gff = overwrite or len(ran_genes) == len(genes)
+    # flexcull's GFF describes the previous alignment's rows
+    stale = path.join(orthoset_root, "coords", f"{args.orthoset}_flexcull_coords.gff")
+    if can_write_gff and path.exists(stale):
+        unlink(stale)
     if (gff_culls or gff_intron_culls) and can_write_gff:
         source_gff = path.join(orthoset_root, "coords", f"{args.orthoset}_coords.gff")
         output_gff = path.join(

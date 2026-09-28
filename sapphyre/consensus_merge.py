@@ -646,9 +646,10 @@ def do_folder(input_folder, args):
         makedirs(d)
 
     expected_gff_path = path.join(orthoset_root, "coords", args.orthoset + "_coords.gff")
-    column_cull_gff = path.join(orthoset_root, "coords", args.orthoset + "_column_cull_coords.gff")
-    if path.exists(column_cull_gff):
-        expected_gff_path = column_cull_gff
+    for tag in ("column_cull", "flexcull"):
+        trimmed_gff = path.join(orthoset_root, "coords", f"{args.orthoset}_{tag}_coords.gff")
+        if path.exists(trimmed_gff):
+            expected_gff_path = trimmed_gff
     for gff_candidate in [
         path.join(orthoset_root, "outlier", "exonfinder", f"{args.orthoset}_exonfinder_coords.gff"),
         path.join(orthoset_root, "outlier", "resolve", f"{args.orthoset}_resolve_coords.gff"),
