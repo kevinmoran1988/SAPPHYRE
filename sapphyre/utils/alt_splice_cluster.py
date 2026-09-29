@@ -1154,18 +1154,26 @@ def _cols_past(s, cut, mode):
 
 
 def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
-               strand_walls, gpos_idx):
+               strand_walls, gpos_idx, array_span=None):
     """Test one host in one mode: (True, (gap, cov, kept, replaced, cut)) or (False, reason)."""
     cand_cols = cand["cols"]
     lo, hi = min(cand_cols), max(cand_cols)
     cut = hi if mode == "N" else lo
     # Split whole exons, never a piece of one: a swap splices at an intron.
     replaced, kept = [], []
+    # A truncated alternative must sit inside the host's module array, between its
+    # own modules; one outside it is more likely a separate (pseudogenic) copy.
+    cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
+    inside_array = bool(array_span and cg and array_span[0] < min(cg) and max(cg) < array_span[1])
     for grp in _exon_groups(slots, cand["strand"]):
         past = sum(_cols_past(s, cut, mode) for s in grp)
-        tol = max(_ANCHOR_SEAM_TOL,
-                  int(_ANCHOR_SEAM_FRAC * sum(len(s.seq_data_coords) for s in grp)))
-        (kept if past > tol else replaced).extend(grp)
+        cols = sum(len(s.seq_data_coords) for s in grp)
+        tol = max(_ANCHOR_SEAM_TOL, int(_ANCHOR_SEAM_FRAC * cols))
+        # A truncated alternative (a pseudogenic module ending mid-exon) still
+        # replaces the host exon it covers at least half of.
+        covered = sum(len(s.seq_data_coords & cand_cols) for s in grp)
+        truncated_swap = past > tol and covered >= _TERM_MIN_FIT * cols and inside_array
+        (kept if past > tol and not truncated_swap else replaced).extend(grp)
     if not kept:
         return False, "nothing kept (cut=%d)" % cut
     # A candidate record lying mostly inside the host's outermost kept exon means the
@@ -1324,6 +1332,11 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
         return best
 
     cands.sort(key=_nearest_host_dist)
+    # Nodes of each host's existing module rows, for its module-array span.
+    iso_nodes = {}
+    for cr in cluster_results:
+        for iso in cr.isoform_rows:
+            iso_nodes.setdefault(iso.cluster_index, set()).update(iso.nodes)
     frontier = {}
     # Genomic positions in each host's family, per strand and contig.
     frontier_pos = {}
@@ -1382,10 +1395,17 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                         if link > allowed:
                             _log("    host[%d] SKIP link %d bp > %d", di, link, allowed)
                             continue
+                span_pos = [r.genomic_start for r in slots if r.genomic_start is not None]
+                for n in iso_nodes.get(di, ()):
+                    r = _resolve_node(node_to_rec, n)
+                    if r is not None and r.strand == strand and r.parent == parent and r.genomic_start is not None:
+                        span_pos.append(r.genomic_start)
+                span_pos += frontier_pos.get((di, strand, parent), [])
+                array_span = (min(span_pos), max(span_pos)) if span_pos else None
                 for mode in ("N", "C"):
                     ok, det = _term_eval(cand, slots, chains[di].coverage, di, mode,
                                          ref_coords, median_ref_length,
-                                         strand_walls, gpos_idx)
+                                         strand_walls, gpos_idx, array_span)
                     if not ok:
                         _log("    host[%d] %s SKIP %s", di, mode, det)
                         continue
