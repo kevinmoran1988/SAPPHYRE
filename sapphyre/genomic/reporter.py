@@ -1156,6 +1156,26 @@ def filter_multi_overlaps(
     return survivors
 
 
+# Model positions a node may reach back before it counts as a new gene copy
+# (as the walk splitter's backtrack).
+_GENE_START_DROP = 100
+
+
+def _gene_starts(order, pos_of, spans_of):
+    """Positions midway between consecutive nodes where a new gene begins. The
+    next node continues the gene when, in the model of some family both nodes
+    hit, it starts no more than _GENE_START_DROP positions before the previous
+    node ends; model positions of different families are not comparable.
+    ``order`` is the nodes in model order; ``spans_of`` maps node -> family ->
+    (first, last) model position."""
+    starts = []
+    for u, v in zip(order, order[1:]):
+        su, sv = spans_of.get(u, {}), spans_of.get(v, {})
+        if not any(sv[f][0] >= su[f][1] - _GENE_START_DROP for f in su.keys() & sv.keys()):
+            starts.append((pos_of[u] + pos_of[v]) // 2)
+    return starts
+
+
 def split_clusters_on_family_runs(
     clusters: list[list[Hit]],
     smooth_k: int = 3,
@@ -1172,7 +1192,8 @@ def split_clusters_on_family_runs(
     votes are median-smoothed over the nearest ``smooth_k`` on each side, and
     the cluster is cut midway between nodes whose smoothed call differs. A node
     scoring under ``vote_frac`` of the cluster's best is background: it neither
-    votes nor opens a run, and joins whichever run it falls inside.
+    votes nor opens a run, and joins whichever run it falls inside. Each cut then
+    moves to the nearest gene start, so no gene is split between two runs.
 
     Args:
     ----
@@ -1194,6 +1215,7 @@ def split_clusters_on_family_runs(
         pos_of: dict[int, int] = {}
         call_of: dict[int, str] = {}
         top_of: dict[int, float] = {}
+        spans_of: dict[int, dict[str, tuple[int, int]]] = defaultdict(dict)
         for node, node_hits in by_node.items():
             starts = [h.chomp_start for h in node_hits if h.chomp_start is not None]
             if not starts:
@@ -1205,6 +1227,12 @@ def split_clusters_on_family_runs(
                 score[norm] = max(score[norm], h.score)
             call_of[node] = max(score, key=score.get)
             top_of[node] = score[call_of[node]]
+            for h in node_hits:
+                if getattr(h, "hmm_start", None) is None or getattr(h, "hmm_end", None) is None:
+                    continue
+                norm = normalize_gene_name(h.gene)
+                a, b = spans_of[node].get(norm, (h.hmm_start, h.hmm_end))
+                spans_of[node][norm] = (min(a, h.hmm_start), max(b, h.hmm_end))
         if len(pos_of) < 2:
             out.append(cluster)
             continue
@@ -1228,6 +1256,18 @@ def split_clusters_on_family_runs(
             for i in range(len(voters) - 1)
             if smoothed[i] != smoothed[i + 1]
         ]
+        # A cut must fall where a gene starts, never inside one: move each to
+        # the nearest gene start short of its neighbouring cuts, or drop it.
+        order = sorted(pos_of, key=pos_of.get, reverse=cluster[0].strand == "-")
+        starts = _gene_starts(order, pos_of, spans_of)
+        snapped = set()
+        for i, c in enumerate(cuts):
+            lo = cuts[i - 1] if i else float("-inf")
+            hi = cuts[i + 1] if i + 1 < len(cuts) else float("inf")
+            near = [x for x in starts if lo < x < hi]
+            if near:
+                snapped.add(min(near, key=lambda x: abs(x - c)))
+        cuts = sorted(snapped)
         if not cuts:
             out.append(cluster)
             continue
