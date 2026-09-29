@@ -60,11 +60,16 @@ _SPLICE_MIN_DISABLEMENTS = 2
 # as does one inside, or between, the untrimmed hits (column cull trims the residues
 # either side of a frameshift, widening the gap exonfill sees).
 _FS_MIN_INTRON = 50
+# A split module where no intron fits (neither side has a splice site) and a sibling
+# chain covers the missing model positions in one exon is a deletion, when the gap
+# is no longer than the missing positions' length in nt plus this slack.
+_DEL_MIN_MISSING = 10
+_DEL_GAP_SLACK = 60
 
 # Kind of each pseudogenic tag part, for the summary line; a tag with several kinds is "mixed".
-_TAG_KINDS = {"truncated": "truncated", "stop": "stop", "stops": "stop", "fs": "fs",
-              "noncanonical": "noncanonical", "fragment": "fragment"}
-_TAG_ORDER = ("truncated", "stop", "fs", "mixed", "noncanonical", "fragment", "other")
+_TAG_KINDS = {"truncated": "truncated", "deletion": "deletion", "stop": "stop", "stops": "stop",
+              "fs": "fs", "noncanonical": "noncanonical", "fragment": "fragment"}
+_TAG_ORDER = ("truncated", "deletion", "stop", "fs", "mixed", "noncanonical", "fragment", "other")
 _TAG_ALWAYS = frozenset(("truncated", "stop", "fs", "mixed"))
 
 
@@ -554,7 +559,7 @@ def _disablement_flags(r: PseudoResult) -> str:
 
 
 def _tag_kind(tag: str) -> str:
-    """truncated, stop, fs, noncanonical or fragment; mixed when a tag has more than one."""
+    """truncated, deletion, stop, fs, noncanonical or fragment; mixed when a tag has more than one."""
     kinds = {_TAG_KINDS.get(part.split(":")[0], "other") for part in tag.split(";") if part}
     return kinds.pop() if len(kinds) == 1 else "mixed"
 
@@ -622,6 +627,53 @@ def _in_untrimmed(hits, pos):
     if any(a <= pos <= b for a, b in hits):
         return True
     return any(b1 < pos < a2 and a2 - b1 - 1 < _FS_MIN_INTRON for (_, b1), (a2, _) in zip(hits, hits[1:]))
+
+
+def _exonfill_deletions(results, exonfill_dir):
+    """(family, cluster_idx) of rows whose chain skips model positions its siblings
+    (chains of the same base cluster) cover in one exon, across a gap with no intron."""
+    path = os.path.join(exonfill_dir, "exonfill.gff3")
+    if not os.path.exists(path):
+        return set()
+    alt_row = {}
+    alt_path = os.path.join(exonfill_dir, "exonfill.alt_rows.tsv")
+    if os.path.exists(alt_path):
+        with open(alt_path) as fp:
+            alt_row = dict(line.rstrip("\n").split("\t") for line in fp if "\t" in line)
+    exons = {}   # chain -> [(start, end, first node, last node, acceptor, donor)]
+    with open(path) as fp:
+        for line in fp:
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 9 or f[2] != "exon":
+                continue
+            attrs = dict(kv.split("=", 1) for kv in f[8].split(";") if "=" in kv)
+            cid = attrs.get("Parent", "")
+            if "#" not in cid or "#r" in cid or "~" in cid or "nodes" not in attrs:
+                continue
+            a, b = map(int, attrs["nodes"].split("-"))
+            exons.setdefault(cid, []).append((int(f[3]), int(f[4]), a, b, "acceptor" in attrs, "donor" in attrs))
+    base = {}
+    for cid, ex in exons.items():
+        ex.sort(key=lambda e: e[2])
+        fam, rest = cid.split("#", 1)
+        base.setdefault((fam, rest.split("@")[0].split("_")[0]), []).append(cid)
+    want = {(r.family, r.cluster_idx) for r in results}
+    out = set()
+    for (fam, _), chains in base.items():
+        for cid in chains:
+            key = (fam, alt_row.get(cid, cid.split("#", 1)[1].split("@")[0]))
+            if key not in want or key in out:
+                continue
+            for x, y in zip(exons[cid], exons[cid][1:]):
+                lo, hi = x[3] + 1, y[2] - 1
+                gap = max(x[0], y[0]) - min(x[1], y[1]) - 1
+                if (x[5] or y[4] or hi - lo + 1 < _DEL_MIN_MISSING
+                        or gap > 3 * (hi - lo + 1) + _DEL_GAP_SLACK):
+                    continue
+                if any(e[2] <= lo and e[3] >= hi for s in chains if s != cid for e in exons[s]):
+                    out.add(key)
+                    break
+    return out
 
 
 def _exonfill_findings(results, exonfill_dir):
@@ -816,6 +868,7 @@ def run(
     # premature-stop count. Either way a non-empty string tags the cluster
     # pseudogenic, and truncated supersedes it, so truncated copies aren't scanned.
     gap_by_cid = {}
+    deletion_cids = set()
     source = "splice scan" if splice_scan else "premature-stop count"
     if splice_scan:
         scanned = [r for r in results if r.cluster_id not in truncated_cids]
@@ -825,6 +878,8 @@ def run(
         if (os.environ.get("SAPPHYRE_PSEUDO") != "forced"
                 and os.path.exists(os.path.join(exonfill_dir, "exonfill.exonscores.tsv"))):
             found = _exonfill_findings(scanned, exonfill_dir)
+            deleted = _exonfill_deletions(scanned, exonfill_dir)
+            deletion_cids = {r.cluster_id for r in scanned if (r.family, r.cluster_idx) in deleted}
             logv(f"  exonfill alignments: {len(found)} clusters")
             source = "exonfill alignments"
         else:
@@ -881,6 +936,9 @@ def run(
             tags.append(row["pseudogenic"])
         elif flags_by_cid.get(cid):
             row["pseudogenic"] = flags_by_cid[cid]
+            tags.append(row["pseudogenic"])
+        elif cid in deletion_cids:
+            row["pseudogenic"] = "deletion"
             tags.append(row["pseudogenic"])
 
     if not in_memory:
