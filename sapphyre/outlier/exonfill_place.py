@@ -30,6 +30,21 @@ MIN_AA = 5
 _CTX = {}  # write_layout's state, read by _place_gene in forked workers
 
 
+
+def _alt_label(toks, got, kept, loc):
+    """An alternative that takes the row's first or last exon is an N-/C-terminal
+    alternative, not an internal (IMX) one."""
+    alt = [t for t in got if kept.get(t, ("", ""))[1] == "alt" and t in loc]
+    ex = [t for t in set(toks) | set(got) if t in loc]
+    if not alt or not ex:
+        return "IMX"
+    key = (lambda t: loc[t][1]) if loc[alt[0]][3] == "+" else (lambda t: -loc[t][2])
+    if min(ex, key=key) in alt:
+        return "N-terminal"
+    if max(ex, key=key) in alt:
+        return "C-terminal"
+    return "IMX"
+
 def _translate(nt):
     return "".join(_CODE.get(nt[i:i + 3], "X") for i in range(0, len(nt) - 2, 3))
 
@@ -626,6 +641,7 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
                 if not any(kept.get(t, ("", ""))[1] == "alt" for t in got):
                     continue
                 g = list(f)
-                g[1], g[7] = kid, "IMX"
-                emit(o, g, list(next(t for ck, t in row_toks[gene] if ck == kid)), got)
+                kid_toks = list(next(t for ck, t in row_toks[gene] if ck == kid))
+                g[1], g[7] = kid, _alt_label(kid_toks, got, kept, loc)
+                emit(o, g, kid_toks, got)
     return placed
