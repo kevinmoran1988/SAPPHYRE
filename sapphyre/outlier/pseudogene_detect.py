@@ -56,6 +56,10 @@ _TRUNC_CHECK_TYPES = frozenset({"IMX", "C-terminal"})
 # Disablements needed before the splice scan calls a cluster pseudogenic;
 # one in-frame stop or frameshift is enough on its own.
 _SPLICE_MIN_DISABLEMENTS = 2
+# A frameshift in a gap this short counts as confident (no real intron is this short),
+# as does one inside, or between, the untrimmed hits (column cull trims the residues
+# either side of a frameshift, widening the gap exonfill sees).
+_FS_MIN_INTRON = 50
 
 # Kind of each pseudogenic tag part, for the summary line; a tag with several kinds is "mixed".
 _TAG_KINDS = {"truncated": "truncated", "stop": "stop", "stops": "stop", "fs": "fs",
@@ -592,6 +596,34 @@ def _splice_scan(results, clusters, gff_nodes, aa_dir, dataset_dir, processes, t
     return forced_splice.scan(jobs, aa_dir, dataset_dir, processes=processes, table=table)
 
 
+def _untrimmed_hits(exonfill_dir):
+    """(scaffold, strand, family) -> sorted untrimmed hit extents from coords/<orthoset>_coords.gff."""
+    coords = os.path.join(os.path.dirname(os.path.dirname(exonfill_dir)), "coords")
+    hits = {}
+    if not os.path.isdir(coords):
+        return hits
+    names = [n for n in os.listdir(coords) if n.endswith("_coords.gff") and "cull" not in n]
+    if not names:
+        return hits
+    with open(os.path.join(coords, sorted(names)[0])) as fp:
+        for line in fp:
+            f = line.rstrip("\n").split("\t")
+            if line.startswith("#") or len(f) < 9 or f[2] != "exon" or "Parent=" not in f[8]:
+                continue
+            fam = f[8].split("Parent=", 1)[1].split(";", 1)[0]
+            hits.setdefault((f[0], f[6], fam), []).append((int(f[3]), int(f[4])))
+    for v in hits.values():
+        v.sort()
+    return hits
+
+
+def _in_untrimmed(hits, pos):
+    """pos inside an untrimmed hit, or between two closer than _FS_MIN_INTRON."""
+    if any(a <= pos <= b for a, b in hits):
+        return True
+    return any(b1 < pos < a2 and a2 - b1 - 1 < _FS_MIN_INTRON for (_, b1), (a2, _) in zip(hits, hits[1:]))
+
+
 def _exonfill_findings(results, exonfill_dir):
     """Findings per (family, cluster_idx) from exonfill's alignments, in place of
     the forced-splice scan: frameshifts, stops and non-canonical introns on the
@@ -625,6 +657,15 @@ def _exonfill_findings(results, exonfill_dir):
                 row_chains.setdefault(key, []).append(cid)
             if len(f) > 14 and f[14]:
                 exon_stops[cid] += [int(x) for x in f[14].split(",")]
+    jx_gap = {}       # junction -> nt between exonfill's exons
+    path = os.path.join(exonfill_dir, "exonfill.junctions.tsv")
+    if os.path.exists(path):
+        with open(path) as fp:
+            for line in fp:
+                f = line.rstrip("\n").split("\t")
+                if len(f) >= 12:
+                    jx_gap[f[11]] = int(f[6])
+    hits = _untrimmed_hits(exonfill_dir)
     by_chain = {}     # chain -> [(pos, kind, n, tight)]
     path = os.path.join(exonfill_dir, "exonfill.disablements.tsv")
     if os.path.exists(path):
@@ -633,7 +674,11 @@ def _exonfill_findings(results, exonfill_dir):
                 f = line.rstrip("\n").split("\t")
                 if len(f) < 8:
                     continue
-                by_chain.setdefault(f[0], []).append((int(f[5]), f[4], int(f[6]), f[7] == "1"))
+                pos, tight = int(f[5]), f[7] == "1"
+                if f[4] == "fs" and not tight:
+                    tight = (jx_gap.get(f[3], _FS_MIN_INTRON) < _FS_MIN_INTRON
+                             or _in_untrimmed(hits.get((f[1], f[2], f[0].split("#", 1)[0]), ()), pos))
+                by_chain.setdefault(f[0], []).append((pos, f[4], int(f[6]), tight))
     out = {}
     for key, chains in row_chains.items():
         fs_, stops, nonc, seen = [], [], 0, set()
