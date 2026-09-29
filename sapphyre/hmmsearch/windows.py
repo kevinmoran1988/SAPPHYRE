@@ -27,7 +27,7 @@ from ..utils.common import (
 )
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
-from ..utils.bhmm_cache import cache_dir
+from ..utils.bhmm_cache import cache_dir, clear
 from ..utils.checkpoint import ensure_flat_available
 from .exhaustive import _ScaffoldSeqs, search_in_processes
 
@@ -622,6 +622,8 @@ def main(args):
         ensure_flat_available(hmm_output_folder)
     if not path.exists(hmm_output_folder):
         makedirs(hmm_output_folder, exist_ok=True)
+    if args.overwrite:
+        clear(cache_dir(orthoset_root))
 
     aln_ref_location = top_dir(input_folder, args.orthoset)
     ensure_flat_available(aln_ref_location)

@@ -17,6 +17,7 @@ build their own models and neither reads this cache.
 """
 
 from os import getpid, makedirs, path, remove, replace
+from shutil import rmtree
 from subprocess import DEVNULL, PIPE
 
 from sapphyre_tools import delete_empty_columns_pairs
@@ -32,6 +33,11 @@ CACHE_VERSION = 1
 def cache_dir(orthoset_root):
     """Return the cache folder for a run, alongside ``top`` and ``hmmsearch``."""
     return path.join(orthoset_root, "bhmm")
+
+
+def clear(bhmm_folder):
+    """Drop every cached profile so the next lookup rebuilds from current refs."""
+    rmtree(bhmm_folder, ignore_errors=True)
 
 
 def canonical_template(records):
