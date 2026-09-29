@@ -1063,6 +1063,7 @@ _TERM_MIN_KEPT_SHARE = 0.0
 _TERM_MIN_FIT = 0.50
 # Merged coverage floor relative to the host's own coverage.
 _TERM_MIN_HOST_RATIO = 0.70
+_TERM_ARRAY_MIN_COV = 0.50   # merge's --cluster-min-coverage default
 
 # Max genomic distance (bp) of a link made through earlier attachments (array growth).
 _TERM_MAX_LINK_BP = 50000
@@ -1253,7 +1254,10 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
     combined = len((cand_cols | kept_cols) & ref_coords) / median_ref_length
     if combined <= cand["cov"]:
         return False, "no coverage gain (%.3f <= %.3f)" % (combined, cand["cov"])
-    if combined < host_cov * _TERM_MIN_HOST_RATIO:
+    # Inside a module array a (pseudogenic) alternative only has to reach merge's
+    # coverage floor, not match the host.
+    if combined < host_cov * _TERM_MIN_HOST_RATIO and not (
+            replaced and inside_array and combined >= _TERM_ARRAY_MIN_COV):
         return False, "weaker than host (%.3f < %.3f * %.2f)" % (
             combined, host_cov, _TERM_MIN_HOST_RATIO)
     return True, (gap, combined, kept, replaced, cut)
