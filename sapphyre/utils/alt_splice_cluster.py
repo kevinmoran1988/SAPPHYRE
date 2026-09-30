@@ -1056,9 +1056,9 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
 # Pass 2, terminal-only: one cut rule for alternative starts and ends
 # ---------------------------------------------------------------------------
 
-# Share of host columns a swap must leave in place (a copy can't borrow only
-# its neighbour's terminal exon).
-_TERM_MIN_KEPT_SHARE = 0.0
+# Share of host columns a swap keeping a single host exon must leave in place
+# (a copy can't borrow only its neighbour's terminal exon).
+_TERM_MIN_KEPT_SHARE = 0.20
 # Reciprocal column overlap between the candidate and the run it replaces.
 _TERM_MIN_FIT = 0.50
 # Merged coverage floor relative to the host's own coverage.
@@ -1162,6 +1162,7 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
     cut = hi if mode == "N" else lo
     # Split whole exons, never a piece of one: a swap splices at an intron.
     replaced, kept = [], []
+    n_kept = 0
     # A truncated alternative must sit inside the host's module array, between its
     # own modules; one outside it is more likely a separate (pseudogenic) copy.
     cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
@@ -1175,6 +1176,7 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
         covered = sum(len(s.seq_data_coords & cand_cols) for s in grp)
         truncated_swap = past > tol and covered >= _TERM_MIN_FIT * cols and inside_array
         (kept if past > tol and not truncated_swap else replaced).extend(grp)
+        n_kept += past > tol and not truncated_swap
     if not kept:
         return False, "nothing kept (cut=%d)" % cut
     # A candidate record lying mostly inside the host's outermost kept exon means the
@@ -1211,7 +1213,7 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
                 fit_c, fit_r, "; ".join(s.node for s in replaced))
     kept_cols = set().union(*(s.seq_data_coords for s in kept))
     share = len(kept_cols - cand_cols) / len(host_cols)
-    if share < _TERM_MIN_KEPT_SHARE:
+    if n_kept < 2 and share < _TERM_MIN_KEPT_SHARE:
         return False, "kept share %.2f < %.2f (%s)" % (
             share, _TERM_MIN_KEPT_SHARE, "; ".join(s.node for s in kept))
     gap = None
