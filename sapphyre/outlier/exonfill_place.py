@@ -45,6 +45,44 @@ def _alt_label(toks, got, kept, loc):
         return "C-terminal"
     return "IMX"
 
+def _split_terminal(base, row, loc, cols):
+    """A terminal row against its base: (base's internal exons, row's internal exons,
+    base's terminal exons, row's terminal exons) when the row differs from the base both
+    at its end and, by separate exons, inside; else None. The row's terminal unit is its
+    exons past every base exon; the base's is its differing exons past the boundary."""
+    toks = [t for t in set(base) | set(row) if t in loc and t in cols and cols[t]]
+    if not toks:
+        return None
+    plus = loc[toks[0]][3] != "-"
+    pos = (lambda t: loc[t][1]) if plus else (lambda t: -loc[t][2])
+    bset, rset = set(base), set(row)
+    b_only = [t for t in base if t not in rset and t in loc and t in cols and cols[t]]
+    r_only = [t for t in row if t not in bset and t in loc and t in cols and cols[t]]
+    b_all = [t for t in base if t in loc]
+    if not b_only or not r_only or not b_all:
+        return None
+    for side in (1, -1):  # C-terminal: past the base's last exon; N-terminal: before its first
+        edge = max(pos(t) for t in b_all) if side == 1 else min(pos(t) for t in b_all)
+        r_term = [t for t in r_only if side * (pos(t) - edge) > 0]
+        r_int = [t for t in r_only if t not in r_term]
+        if not r_term or not r_int:
+            continue
+        mid = lambda t: (min(cols[t]) + max(cols[t])) / 2
+        if side == 1:
+            cut = (max(max(cols[t]) for t in r_int) + min(min(cols[t]) for t in r_term)) / 2
+            b_term = [t for t in b_only if mid(t) > cut]
+        else:
+            cut = (min(min(cols[t]) for t in r_int) + max(max(cols[t]) for t in r_term)) / 2
+            b_term = [t for t in b_only if mid(t) < cut]
+        b_int = [t for t in b_only if t not in b_term]
+        # the same exon called with other ends in another row is not an alternative
+        if any(loc[x][1] <= loc[y][2] and loc[y][1] <= loc[x][2] for x in b_int for y in r_int):
+            return None
+        if b_int and b_term:
+            return b_int, r_int, b_term, r_term
+    return None
+
+
 def _translate(nt):
     return "".join(_CODE.get(nt[i:i + 3], "X") for i in range(0, len(nt) - 2, 3))
 
@@ -601,7 +639,8 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
     for (gene, new), v in alt_rows.items():
         children[(gene, v[0])].append(new)
 
-    def emit(o, f, toks, new):
+    def placed_toks(toks, new):
+        """row tokens without absorbed records, recovered ones inserted in genomic order"""
         toks = [t for t in toks if t not in absorbed]
         for tok in sorted(set(new or ()) - set(toks), key=lambda t: loc[t][1]):
             sc, s = loc[tok][0], loc[tok][1]
@@ -609,6 +648,10 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
             before = [i for i in same if loc[toks[i]][1] < s]
             at = before[-1] + 1 if before else (same[0] if same else len(toks))
             toks.insert(at, tok)
+        return toks
+
+    def emit(o, f, toks, new):
+        toks = placed_toks(toks, new)
         if f[0] not in ctx:
             p = os.path.join(out, "aa", f[0])
             ctx[f[0]] = (written[f[0]] if f[0] in written
@@ -621,20 +664,75 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
         f[5] = "; ".join(toks)
         o.write(",".join(f) + "\n")
 
+    def expanded(gene, fam):
+        """A terminal row that also swaps an internal part adds the two swaps on their
+        own: the base with the internal swap (IMX) and with the terminal one."""
+        root = fam[0][0][1].split("_")[0]
+        base = next(((f, t) for f, t, _ in fam if f[1] == root and f[7] == "BASE"), None)
+        if base is None or not any(f[7] in ("N-terminal", "C-terminal") for f, _, _ in fam):
+            return []
+        f0 = base[0][0]
+        if f0 not in ctx:
+            p = os.path.join(out, "aa", f0)
+            p = p if os.path.exists(p) else p + ".gz"
+            if f0 not in written and not os.path.exists(p):
+                return []
+            ctx[f0] = written[f0] if f0 in written else _build_gene_metrics_ctx(p)
+        cols = {t: v[0] for t, v in ctx[f0][0].items()}
+        have = {frozenset(t) for _, t, _ in fam}
+        used = {f[1] for f, _, _ in fam} | {ck for ck, _ in row_toks[gene]}
+        extra = []
+        for f, toks, _ in fam:
+            if f[7] not in ("N-terminal", "C-terminal"):
+                continue
+            sp = _split_terminal(base[1], toks, loc, cols)
+            if sp is None:
+                continue
+            b_int, r_int, b_term, r_term = sp
+            for drop, put, label in ((b_int, r_int, "IMX"), (b_term, r_term, f[7])):
+                nt = placed_toks([t for t in base[1] if t not in drop], put)
+                if frozenset(nt) in have:
+                    continue
+                have.add(frozenset(nt))
+                k = 1
+                while f"{base[0][1]}_{k}" in used:
+                    k += 1
+                used.add(f"{base[0][1]}_{k}")
+                g = list(base[0])
+                g[1], g[7] = f"{base[0][1]}_{k}", label
+                extra.append((g, nt, None))
+        return extra
+
     with open(os.path.join(out, "exonfinder_clusters.csv"), "w") as o:
         o.write(src_csv[0] + "\n")
+        fam, fam_key = [], None
+
+        def flush():
+            if fam:
+                gene = fam[0][0][0].split(".aa.fa")[0]
+                for f, toks, line in fam + expanded(gene, fam):
+                    if line is not None:
+                        o.write(line + "\n")
+                    else:
+                        emit(o, f, toks, None)
+            fam.clear()
+
         for line in src_csv[1:]:
             if not line.strip():
                 continue
             f = line.split(",")
             gene = f[0].split(".aa.fa")[0]
+            key = (f[0], f[1].split("_")[0])
+            if key != fam_key:
+                flush()
+                fam_key = key
             new = add.get((gene, f[1]))
             toks = [t.strip() for t in f[5].split(";") if t.strip()]
             kids = children.get((gene, f[1]), ())
             if new or any(t in absorbed for t in toks):
-                emit(o, list(f), toks, new)
+                fam.append((list(f), placed_toks(toks, new), None))
             else:
-                o.write(line + "\n")
+                fam.append((f, toks, line))
             # alternative isoform rows follow their parent, when the alternative was placed
             for kid in kids:
                 got = add.get((gene, kid), set())
@@ -643,5 +741,6 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
                 g = list(f)
                 kid_toks = list(next(t for ck, t in row_toks[gene] if ck == kid))
                 g[1], g[7] = kid, _alt_label(kid_toks, got, kept, loc)
-                emit(o, g, kid_toks, got)
+                fam.append((g, placed_toks(kid_toks, got), None))
+        flush()
     return placed
