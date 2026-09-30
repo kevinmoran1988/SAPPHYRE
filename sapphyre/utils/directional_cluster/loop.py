@@ -1,6 +1,7 @@
 """Main per-strand clustering pass (``cluster_ids``)."""
 
 from .core import (
+    _FRAGMENT_SUBSET_THRESHOLD,
     _dbg, debug_enabled, get_min_distance, _bare, ClusterMember,
     _at_frontier_position, _lookahead_extends_walk, _has_wall_between,
     _is_contained_fragment, _has_paralog_overlap, _find_containment,
@@ -95,6 +96,7 @@ def cluster_ids(
         # by ``_try_rewind`` without re-running upstream classification.
         accept_snapshots = []
         held_seeds = []
+        held_runs = []            # evicted alternative modules, re-seeded as one cluster each
         held_stray = None         # the ONE stray held for the current cluster
         held_tail = None          # undersized fragment dropped past the last accept
 
@@ -368,12 +370,28 @@ def cluster_ids(
             frag_snap = accept_snapshots[-1]
             fragment = _undo_last_accept()
             if fragment is current_rec:
-                accept(rec, role="extending",
-                       direction=current_direction or "forward")
-                held_seeds.append(fragment)
+                # The members before the frontier may be the rest of an
+                # alternative module the candidate spans: evict them with it
+                # and hold the run to re-seed as one cluster.
+                run = [fragment]
+                def _inside(r):
+                    return (len(r.seq_data_coords & rec.seq_data_coords)
+                            >= _FRAGMENT_SUBSET_THRESHOLD * len(r.seq_data_coords))
+                while accept_snapshots and _inside(accept_snapshots[-1]["rec"]):
+                    run.append(_undo_last_accept())
+                if len(run) > 1 and len(members_meta) == 1 and _inside(members_meta[0].rec):
+                    run.append(members_meta[0].rec)
+                    start(rec)
+                else:
+                    accept(rec, role="extending",
+                           direction=current_direction or "forward")
+                if len(run) > 1:
+                    held_runs.append(run[::-1])
+                else:
+                    held_seeds.append(fragment)
                 _dbg("  => EVICT fragment frontier %s; %s accepted in its "
                      "place (frontier was a subset)",
-                     _bare(fragment.node), _bare(rec.node))
+                     "; ".join(_bare(r.node) for r in run), _bare(rec.node))
                 return True
             # Undo did not return the frontier; restore and report no eviction.
             if fragment is not None:
@@ -1086,6 +1104,17 @@ def cluster_ids(
         if held_stray is not None:
             held_seeds.append(held_stray)
             held_stray = None
+
+        # An evicted alternative module re-seeds as one cluster, in walk order.
+        for run in held_runs:
+            start(run[0])
+            for r in run[1:]:
+                accept(r, role="extending", direction="forward")
+            cluster_index = finalize_cluster(
+                cluster_index, members_meta, ref_coords,
+                cluster_results, kicks, req_seq_coverage,
+                median_ref_length, gene,
+            )
 
         # Evicted frontier spikes seed their own singleton clusters; tiny
         # fragments are coverage-kicked in finalize, real distal exons kept.
