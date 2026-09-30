@@ -1065,7 +1065,7 @@ _TERM_MIN_FIT = 0.50
 _TERM_MIN_HOST_RATIO = 0.70
 _TERM_ARRAY_MIN_COV = 0.50   # merge's --cluster-min-coverage default
 
-# Max genomic distance (bp) of a link made through earlier attachments (array growth).
+# Max genomic distance (bp) of an attachment from its host or the alternatives already attached.
 _TERM_MAX_LINK_BP = 50000
 # An established array (this many alternatives attached) earns momentum: a link may
 # reach this many times its median step between alternatives.
@@ -1123,8 +1123,9 @@ def _build_chains(cluster_results):
     return chains
 
 
-def _gpos_index(chains):
-    """(parent, strand) -> (sorted gpos, [(gpos, cluster, rec)]) of cluster members."""
+def _gpos_index(chains, kicked=()):
+    """(parent, strand) -> (sorted gpos, [(gpos, cluster, rec)]) of cluster members and
+    kicked records (cluster -1)."""
     rows = defaultdict(list)
     for cj, ch in enumerate(chains):
         if ch is None:
@@ -1132,6 +1133,9 @@ def _gpos_index(chains):
         for r in ch.members:
             if r.genomic_start is not None:
                 rows[(r.parent, r.strand)].append((r.genomic_start, cj, r))
+    for r in kicked:
+        if r.genomic_start is not None:
+            rows[(r.parent, r.strand)].append((r.genomic_start, -1, r))
     out = {}
     for key, v in rows.items():
         v.sort(key=lambda t: t[0])
@@ -1244,15 +1248,15 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
                         "; ".join(s.node for s in replaced), host_end)
         if strand_walls and _has_wall_between(strand_walls, c_near, k_near):
             return False, "wall between %d and %d" % (c_near, k_near)
-        # Another cluster's copy of the kept part in the gap claims the candidate.
+        # Another copy of the kept part in the gap (clustered or kicked) claims the candidate.
         g_lo, g_hi = min(c_near, k_near), max(c_near, k_near)
         gl, entries = gpos_idx.get((cand["parent"], cand["strand"]), ((), ()))
         for g, cj, r in entries[bisect.bisect_right(gl, g_lo):bisect.bisect_left(gl, g_hi)]:
-            if cj == di or cj == cand["cluster_idx"]:
+            if cj == di or (cj >= 0 and cj == cand["cluster_idx"]) or any(r is c for c in cand["recs"]):
                 continue
             o = len(r.seq_data_coords & kept_cols)
             if o / min(len(r.seq_data_coords), len(kept_cols)) >= 0.50:
-                return False, "crosses cluster[%d] %s at %d" % (cj, r.node, g)
+                return False, "crosses %s %s at %d" % ("kicked" if cj < 0 else "cluster[%d]" % cj, r.node, g)
     combined = len((cand_cols | kept_cols) & ref_coords) / median_ref_length
     if combined <= cand["cov"]:
         return False, "no coverage gain (%.3f <= %.3f)" % (combined, cand["cov"])
@@ -1281,7 +1285,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
              if ch is not None and len(ch.members) >= 2
              and (len(ch.members) >= 3 or ch.coverage >= _HOST_MIN_COVERAGE)]
     _log("[%s] PASS2T hosts=%d", gene, len(hosts))
-    gpos_idx = _gpos_index(chains)
+    gpos_idx = _gpos_index(chains, [node_to_rec[n] for n in p1_kicks if n in node_to_rec])
 
     # A complete gene (body-sized exon plus a separate exon past it, reaching the
     # reference C-terminus) is never a candidate, unless its body is an array of pieces.
@@ -1384,23 +1388,25 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 if fp is None:
                     fp = frontier_pos[(di, strand, parent)] = [
                         r.genomic_start for r in slots if r.genomic_start is not None]
-                # Within reach of the host itself: any distance (long introns).
-                # Reached only through earlier attachments: the link is bp-limited.
+                # Within node-ID reach of a host whose array is in motion (>= _TERM_MOMENTUM_MIN
+                # alternatives attached): any distance (long introns). Otherwise the link to the
+                # host or its attached alternatives is bp-limited.
                 host_ids = {i for r in slots for i in r.ids}
-                if _id_distance(c_lo, c_hi, cand["ids"], (min(host_ids), max(host_ids)),
-                                host_ids) > max_id_distance:
-                    cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
-                    if fp and cg:
-                        link = min(abs(a - b) for a in cg for b in fp)
-                        allowed = _TERM_MAX_LINK_BP
-                        ap = sorted(alt_pos.get((di, strand, parent), ()))
-                        if len(ap) >= _TERM_MOMENTUM_MIN:
-                            steps = sorted(b - a for a, b in zip(ap, ap[1:]))
-                            allowed = max(allowed,
-                                          _TERM_MOMENTUM_FACTOR * steps[len(steps) // 2])
-                        if link > allowed:
-                            _log("    host[%d] SKIP link %d bp > %d", di, link, allowed)
-                            continue
+                in_reach = _id_distance(c_lo, c_hi, cand["ids"], (min(host_ids), max(host_ids)),
+                                        host_ids) <= max_id_distance
+                in_motion = len(alt_pos.get((di, strand, parent), ())) >= _TERM_MOMENTUM_MIN
+                cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
+                if fp and cg and not (in_reach and in_motion):
+                    link = min(abs(a - b) for a in cg for b in fp)
+                    allowed = _TERM_MAX_LINK_BP
+                    ap = sorted(alt_pos.get((di, strand, parent), ()))
+                    if len(ap) >= _TERM_MOMENTUM_MIN:
+                        steps = sorted(b - a for a, b in zip(ap, ap[1:]))
+                        allowed = max(allowed,
+                                      _TERM_MOMENTUM_FACTOR * steps[len(steps) // 2])
+                    if link > allowed:
+                        _log("    host[%d] SKIP link %d bp > %d", di, link, allowed)
+                        continue
                 span_pos = [r.genomic_start for r in slots if r.genomic_start is not None]
                 for n in iso_nodes.get(di, ()):
                     r = _resolve_node(node_to_rec, n)
