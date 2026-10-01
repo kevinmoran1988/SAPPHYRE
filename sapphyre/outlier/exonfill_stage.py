@@ -189,7 +189,44 @@ def _fetch_regions(genome, chains):
     return out
 
 
-def _alt_rows(bf, rows, resolve):
+def _moved_rows(bf, rows, resolve):
+    """Rows exonfill rebased onto a recovered tail leave their host cluster: the
+    tail's owner takes the gene's next cluster index, the rows rebased onto it
+    follow as its N-terminal rows. rows is updated. Returns {(gene, old index):
+    (new index, isoform type, pass2 group, group primary)}."""
+    owner_of = {}
+    for line in open(os.path.join(bf, "exonfill.chains.tsv")):
+        f = line.rstrip("\n").split("\t")
+        tag = next((x for x in f[7:] if x.startswith("rebased=")), None) if f[0] == "G" else None
+        if tag and f[1] in rows and tag[len("rebased="):] in rows:
+            owner_of[f[1]] = tag[len("rebased="):]
+    if not owner_of:
+        return {}
+    order, top = {}, defaultdict(int)
+    for n, r in enumerate(csv.DictReader(open(os.path.join(resolve, "resolve_clusters.csv")))):
+        gene = r["gene"].split(".aa.fa")[0]
+        order[(gene, r["cluster_index"])] = n
+        head = r["cluster_index"].split("_")[0]
+        if head.isdigit():
+            top[gene] = max(top[gene], int(head))
+    fams = defaultdict(set)  # (gene, owner's index) -> indices of the rows on its tail
+    for cid, own in owner_of.items():
+        gene, ck = rows[cid]
+        fams[(gene, rows[own][1])].add(ck)
+    moved = {}
+    for (gene, own), members in sorted(fams.items(), key=lambda kv: order.get(kv[0], 0)):
+        top[gene] += 1
+        rest = sorted(members - {own}, key=lambda ck: order.get((gene, ck), 0))
+        moved[(gene, own)] = (str(top[gene]), "BASE" if rest else "", "", "")
+        for k, ck in enumerate(rest, 1):
+            moved[(gene, ck)] = (f"{top[gene]}_{k}", "N-terminal", str(k - 1), "1")
+    for cid, key in list(rows.items()):
+        if key in moved:
+            rows[cid] = (key[0], moved[key][0])
+    return moved
+
+
+def _alt_rows(bf, rows, resolve, moved=None):
     """Cluster rows for exonfill's alternative isoform chains. Each gets the next
     free index under its parent row (parent 1 with rows 1_1..1_30 gives 1_31) and
     is added to rows. Returns {(gene, new index): (parent index, scaffold, strand,
@@ -197,6 +234,8 @@ def _alt_rows(bf, rows, resolve):
     used = defaultdict(set)
     for r in csv.DictReader(open(os.path.join(resolve, "resolve_clusters.csv"))):
         used[r["gene"].split(".aa.fa")[0]].add(r["cluster_index"])
+    for (gene, _), v in (moved or {}).items():
+        used[gene].add(v[0])
     alts = {}
     for line in open(os.path.join(bf, "exonfill.chains.tsv")):
         f = line.rstrip("\n").split("\t")
@@ -250,13 +289,15 @@ def do_folder(folder, args, sub_dir, replace=False):
     logv(f"exonfill: done ({perf_counter() - t1:.1f}s)")
     if replace:
         t2 = perf_counter()
-        alts = _alt_rows(out, rows, resolve)
-        # alternative chain -> its row, for merge's pseudogene calls
+        named = dict(rows)
+        moved = _moved_rows(out, rows, resolve)
+        alts = _alt_rows(out, rows, resolve, moved)
+        # chain -> its row where the chain's name does not give it, for merge's pseudogene calls
         with open(os.path.join(out, "exonfill.alt_rows.tsv"), "w") as fp:
             for cid, (gene, ck) in rows.items():
-                if "~m" in cid:
+                if "~m" in cid or named.get(cid) != (gene, ck):
                     fp.write(f"{cid}\t{ck}\n")
-        n = write_layout(root, args.orthoset, resolve, out, seqs, rows, args, cols, alts)
+        n = write_layout(root, args.orthoset, resolve, out, seqs, rows, args, cols, alts, moved)
         logv(f"exonfill: {n} recovered exons placed in outlier/exonfinder ({perf_counter() - t2:.1f}s)")
     return True
 

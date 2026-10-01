@@ -1,7 +1,9 @@
 """Unit tests for sapphyre/outlier/exonfill_place.py: splitting a terminal isoform row
-into its internal and terminal swaps (P_sulf 5A cluster 11 shape)."""
+into its internal and terminal swaps (P_sulf 5A cluster 11 shape), and the rows
+exonfill rebased onto a recovered tail (with exonfill_stage's renumbering)."""
 
-from sapphyre.outlier.exonfill_place import _split_terminal
+from sapphyre.outlier.exonfill_place import _move_rows, _shed_tokens, _split_terminal
+from sapphyre.outlier.exonfill_stage import _moved_rows
 
 # minus strand: gene order runs down the genome
 LOC = {
@@ -40,3 +42,100 @@ def test_split_terminal_n_terminal_plus_strand():
     cols = {"n1": set(range(1, 40)), "i1": set(range(50, 90)), "s1": set(range(100, 150)),
             "n2": set(range(1, 40)), "i2": set(range(50, 90))}
     assert _split_terminal(["n1", "i1", "s1"], ["n2", "i2", "s1"], loc, cols) == (["i1"], ["i2"], ["n1"], ["n2"])
+
+HEADER = "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type,pass2_group,group_primary"
+RESOLVE = [
+    HEADER,
+    "X.aa.fa,4,2,0.9,0,p; q,,,,",
+    "X.aa.fa,5,4,0.9,0,n3; s1; s2; s3,,BASE,,",
+    "X.aa.fa,5_1,4,0.9,0,n2; s1; s2; s3,,N-terminal,1,1",
+    "X.aa.fa,5_2,4,0.9,0,n1; s1; s2; s3,,N-terminal,0,1",
+    "Y.aa.fa,0,2,0.9,0,a; b,,,,",
+]
+# n2's own tail (t1..t3) lies between n2 and n3; n1 is upstream of n2
+CHAINS_IN = """G\tX#5\tX\tsc\t+\t1\t400
+E\tX#5\t3000\t3900\t1\t300
+E\tX#5\t4000\t4100\t301\t330
+E\tX#5\t4200\t4300\t331\t360
+E\tX#5\t4400\t4500\t361\t400
+G\tX#5_1\tX\tsc\t+\t1\t400\tflank_only
+E\tX#5_1\t1500\t2400\t1\t300
+E\tX#5_1\t4000\t4100\t301\t330
+E\tX#5_1\t4200\t4300\t331\t360
+E\tX#5_1\t4400\t4500\t361\t400
+G\tX#5_2\tX\tsc\t+\t1\t400\tflank_only
+E\tX#5_2\t100\t1000\t1\t300
+E\tX#5_2\t4000\t4100\t301\t330
+E\tX#5_2\t4200\t4300\t331\t360
+E\tX#5_2\t4400\t4500\t361\t400
+"""
+CHAINS_OUT = """G\tX#5\tX\tsc\t+\t1\t400
+E\tX#5\t3000\t3900\t1\t300\tinput
+E\tX#5\t4000\t4100\t301\t330\tinput
+E\tX#5\t4200\t4300\t331\t360\tinput
+E\tX#5\t4400\t4500\t361\t400\tinput
+G\tX#5_1\tX\tsc\t+\t1\t400\t-\trebased=X#5_1
+E\tX#5_1\t1500\t2400\t1\t300\tinput
+E\tX#5_1\t2500\t2600\t301\t330\ttail
+E\tX#5_1\t2650\t2750\t331\t360\ttail
+E\tX#5_1\t2800\t2900\t361\t400\ttail
+G\tX#5_2\tX\tsc\t+\t1\t400\tflank_only\trebased=X#5_1
+E\tX#5_2\t100\t1000\t1\t300\tinput
+E\tX#5_2\t2500\t2600\t301\t330\ttail
+E\tX#5_2\t2650\t2750\t331\t360\ttail
+E\tX#5_2\t2800\t2900\t361\t400\ttail
+"""
+TAIL_LOC = {"n1": ("sc", 100, 1000, "+"), "n2": ("sc", 1500, 2400, "+"), "n3": ("sc", 3000, 3900, "+"),
+       "s1": ("sc", 4000, 4100, "+"), "s2": ("sc", 4200, 4300, "+"), "s3": ("sc", 4400, 4500, "+")}
+
+
+def _files(tmp_path):
+    bf, resolve = tmp_path / "exonfill", tmp_path / "resolve"
+    bf.mkdir()
+    resolve.mkdir()
+    (bf / "chains.tsv").write_text(CHAINS_IN)
+    (bf / "exonfill.chains.tsv").write_text(CHAINS_OUT)
+    (resolve / "resolve_clusters.csv").write_text("\n".join(RESOLVE) + "\n")
+    return str(bf), str(resolve)
+
+
+def test_moved_rows_owner_takes_a_new_index_and_the_upstream_row_follows(tmp_path):
+    bf, resolve = _files(tmp_path)
+    rows = {"X#5": ("X", "5"), "X#5_1": ("X", "5_1"), "X#5_2": ("X", "5_2")}
+    moved = _moved_rows(bf, rows, resolve)
+    assert moved == {("X", "5_1"): ("6", "BASE", "", ""), ("X", "5_2"): ("6_1", "N-terminal", "0", "1")}
+    assert rows == {"X#5": ("X", "5"), "X#5_1": ("X", "6"), "X#5_2": ("X", "6_1")}
+
+
+def test_moved_rows_none_without_a_rebase(tmp_path):
+    bf, resolve = _files(tmp_path)
+    (tmp_path / "exonfill" / "exonfill.chains.tsv").write_text(CHAINS_IN)
+    rows = {"X#5": ("X", "5"), "X#5_1": ("X", "5_1")}
+    assert _moved_rows(bf, rows, resolve) == {}
+    assert rows["X#5_1"] == ("X", "5_1")
+
+
+def test_shed_tokens_are_the_exons_a_chain_lost(tmp_path):
+    bf, _ = _files(tmp_path)
+    rows = {"X#5": ("X", "5"), "X#5_1": ("X", "6"), "X#5_2": ("X", "6_1")}
+    assert dict(_shed_tokens(bf, rows, TAIL_LOC)) == {("X", "6"): {"s1", "s2", "s3"}, ("X", "6_1"): {"s1", "s2", "s3"}}
+
+
+def test_move_rows_renumbers_and_a_host_left_alone_is_no_base():
+    moved = {("X", "5_1"): ("6", "BASE", "", ""), ("X", "5_2"): ("6_1", "N-terminal", "0", "1")}
+    assert _move_rows(RESOLVE, moved) == [
+        HEADER,
+        "X.aa.fa,4,2,0.9,0,p; q,,,,",
+        "X.aa.fa,5,4,0.9,0,n3; s1; s2; s3,,,,",
+        "X.aa.fa,6,4,0.9,0,n2; s1; s2; s3,,BASE,,",
+        "X.aa.fa,6_1,4,0.9,0,n1; s1; s2; s3,,N-terminal,0,1",
+        "Y.aa.fa,0,2,0.9,0,a; b,,,,",
+    ]
+
+
+def test_move_rows_host_with_rows_left_stays_base():
+    moved = {("X", "5_1"): ("6", "", "", "")}
+    out = _move_rows(RESOLVE, moved)
+    assert out[2] == "X.aa.fa,5,4,0.9,0,n3; s1; s2; s3,,BASE,,"
+    assert out[3] == "X.aa.fa,5_2,4,0.9,0,n1; s1; s2; s3,,N-terminal,0,1"
+    assert out[4] == "X.aa.fa,6,4,0.9,0,n2; s1; s2; s3,,,,"

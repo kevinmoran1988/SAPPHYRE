@@ -4,7 +4,8 @@ cluster_consensus and merge read them unchanged.
 outlier/exonfinder/ gets aa/ and nt/ (resolve MSAs plus recovered rows),
 <orthoset>_exonfinder_coords.gff (resolve GFF plus recovery lines) and
 exonfinder_clusters.csv (resolve rows with recovered tokens inserted in genomic
-order). Every row holds every codon of its GFF span (bar the gene's stop
+order; a row exonfill rebased onto a recovered tail sheds its old tail and is
+renumbered). Every row holds every codon of its GFF span (bar the gene's stop
 codon): residues keep the columns they already had, else take their model
 node's MAP column, else a free insert column or a new column. A recovered exon
 between two exons of its chain is a GAP_ token, one at a chain end a FLANK_
@@ -81,6 +82,54 @@ def _split_terminal(base, row, loc, cols):
         if b_int and b_term:
             return b_int, r_int, b_term, r_term
     return None
+
+
+def _move_rows(lines, moved):
+    """Cluster CSV lines with the rebased rows renumbered and relabelled, each
+    gene's after its other rows; a host left alone is no longer a BASE row."""
+    out, tail, left = [lines[0]], defaultdict(list), set()
+    for line in lines[1:]:
+        f = line.split(",")
+        v = moved.get((f[0].split(".aa.fa")[0], f[1])) if len(f) > 9 else None
+        if v is None:
+            out.append(line)
+            continue
+        left.add((f[0], f[1].split("_")[0]))
+        f[1], f[7], f[8], f[9] = v
+        tail[f[0]].append(",".join(f))
+    size = defaultdict(int)
+    for line in out[1:]:
+        f = line.split(",")
+        size[(f[0], f[1].split("_")[0])] += 1
+    res, n = [out[0]], len(out)
+    for i in range(1, n):
+        f = out[i].split(",")
+        if len(f) > 7 and f[7] == "BASE" and (f[0], f[1]) in left and size[(f[0], f[1])] == 1:
+            f[7] = ""
+        res.append(",".join(f))
+        if f[0] in tail and (i + 1 == n or out[i + 1].split(",")[0] != f[0]):
+            res += sorted(tail.pop(f[0]), key=lambda x: [int(p) for p in x.split(",")[1].split("_")])
+    return res + [x for v in tail.values() for x in v]
+
+
+def _shed_tokens(bf, chain_rows, loc):
+    """{(gene, cluster_index): tokens} of the exons a chain went into exonfill with and came out without."""
+    native_at = {(sc, st, s, e): name for name, (sc, s, e, st) in loc.items()}
+    ex_in, ex_out = defaultdict(list), defaultdict(list)
+    for path, d in ((os.path.join(bf, "chains.tsv"), ex_in), (os.path.join(bf, "exonfill.chains.tsv"), ex_out)):
+        for f in _tsv(path):
+            if f[0] == "G":
+                cur = (f[1], f[3], f[4])
+            elif f[0] == "E":
+                d[cur].append((int(f[2]), int(f[3])))
+    shed = defaultdict(set)
+    for (gid, sc, st), exs in ex_in.items():
+        if gid not in chain_rows or (gid, sc, st) not in ex_out:
+            continue
+        for s, e in exs:
+            if not any(a <= e and s <= b for a, b in ex_out[(gid, sc, st)]) and (sc, st, s, e) in native_at:
+                shed[chain_rows[gid]].add(native_at[(sc, st, s, e)])
+    return shed
 
 
 def _translate(nt):
@@ -394,9 +443,10 @@ def _place_gene(fn):
     return fn, len(rec_rows), _gene_metrics_ctx(aa_out), _state(gene_toks)
 
 
-def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols, alt_rows=None):
+def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols, alt_rows=None, moved=None):
     """chain_rows: chain id -> (gene, cluster_index); gene_cols: gene -> MAP column of each
-    model node. Returns the number of recovered rows placed."""
+    model node; moved: rows exonfill rebased, by old index (_moved_rows). Returns the number
+    of recovered rows placed."""
     out = os.path.join(root, "outlier", "exonfinder")
     if os.path.exists(out):
         shutil.rmtree(out)
@@ -449,11 +499,8 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
         for key, *_ in lst:
             add[(gene, ck)].add(token[(gene, key)])
     src_csv = open(os.path.join(resolve, "resolve_clusters.csv")).read().splitlines()
-    row_toks = defaultdict(list)  # gene -> [(cluster_index, tokens)]
-    for line in src_csv[1:]:
-        f = line.split(",")
-        if len(f) > 5:
-            row_toks[f[0].split(".aa.fa")[0]].append((f[1], [t.strip() for t in f[5].split(";") if t.strip()]))
+    if moved:
+        src_csv = _move_rows(src_csv, moved)
 
     # resolve GFF
     gff_path = sorted(p for p in os.listdir(resolve) if p.endswith("_coords.gff"))[0]
@@ -471,6 +518,14 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
             a = dict(x.split("=", 1) for x in f[8].split(";") if "=" in x)
             if "Name" in a:
                 loc[a["Name"]] = (f[0], int(f[3]), int(f[4]), f[6])
+    shed = _shed_tokens(bf, chain_rows, loc)
+    row_toks = defaultdict(list)  # gene -> [(cluster_index, tokens)]
+    for line in src_csv[1:]:
+        f = line.split(",")
+        if len(f) > 5:
+            gene = f[0].split(".aa.fa")[0]
+            row_toks[gene].append((f[1], [t.strip() for t in f[5].split(";")
+                                          if t.strip() and t.strip() not in shed.get((gene, f[1]), ())]))
     for (gene, key), tok in token.items():
         if (gene, key) in reuse:
             continue
@@ -727,9 +782,9 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
                 flush()
                 fam_key = key
             new = add.get((gene, f[1]))
-            toks = [t.strip() for t in f[5].split(";") if t.strip()]
+            toks = next(t for ck, t in row_toks[gene] if ck == f[1])
             kids = children.get((gene, f[1]), ())
-            if new or any(t in absorbed for t in toks):
+            if new or (gene, f[1]) in shed or any(t in absorbed for t in toks):
                 fam.append((list(f), placed_toks(toks, new), None))
             else:
                 fam.append((f, toks, line))

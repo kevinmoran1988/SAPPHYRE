@@ -656,7 +656,7 @@ def _exonfill_deletions(results, exonfill_dir):
     for cid, ex in exons.items():
         ex.sort(key=lambda e: e[2])
         fam, rest = cid.split("#", 1)
-        base.setdefault((fam, rest.split("@")[0].split("_")[0]), []).append(cid)
+        base.setdefault((fam, alt_row.get(cid, rest.split("@")[0]).split("_")[0]), []).append(cid)
     want = {(r.family, r.cluster_idx) for r in results}
     out = set()
     for (fam, _), chains in base.items():
