@@ -2,10 +2,10 @@
 refine splice sites, drop recovered exons that fit no better reversed, call
 pseudogene disablements.
 
-Writes outlier/exonfill/: chains.tsv (the input), models.bhmm (--nostats, from
-each gene's resolve references) and
+Writes outlier/exonfill/work/: chains.tsv (the input), models.bhmm (--nostats,
+from each gene's resolve references) and
 exonfill.* (GFF3, refined exons, dropped exons, pseudogene calls, exon scores).
-The exonfinder outputs are left as they are.
+The stage's output (aa, nt, GFF, cluster CSV) goes one level up (exonfill_place).
 """
 import bisect
 import csv
@@ -258,14 +258,14 @@ def _alt_rows(bf, rows, resolve, moved=None):
 
 
 def do_folder(folder, args, sub_dir, replace=False):
-    """replace: also write outlier/exonfinder/ in exonfinder's layout, in its place."""
+    """replace: also write the stage's output (aa, nt, GFF, cluster CSV) in outlier/exonfill/."""
     if not is_genome_by_flag(folder):
         logv(f"Skipping {folder}: not a genome assembly.")
         return True
     root = run_root(folder, args.orthoset)
     resolve = os.path.join(root, "outlier", sub_dir)
     aa_dir = os.path.join(resolve, "aa")
-    out = os.path.join(root, "outlier", "exonfill")
+    out = os.path.join(root, "outlier", "exonfill", "work")
     os.makedirs(os.path.join(out, "models"), exist_ok=True)
     t0 = perf_counter()
 
@@ -298,7 +298,7 @@ def do_folder(folder, args, sub_dir, replace=False):
                 if "~m" in cid or named.get(cid) != (gene, ck):
                     fp.write(f"{cid}\t{ck}\n")
         n = write_layout(root, args.orthoset, resolve, out, seqs, rows, args, cols, alts, moved)
-        logv(f"exonfill: {n} recovered exons placed in outlier/exonfinder ({perf_counter() - t2:.1f}s)")
+        logv(f"exonfill: {n} recovered exons placed in outlier/exonfill ({perf_counter() - t2:.1f}s)")
     return True
 
 

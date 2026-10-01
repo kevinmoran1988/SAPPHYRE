@@ -20,8 +20,13 @@ from ..utils.core import log_step, logv, logerr
 _PRE_INPUT_FOLDERS = {"trimmed", "align", "coverage/pass"}
 _ARCHIVABLE_FOLDERS = {
     "trimmed", "align", "blosum", "hmmfilter", "resolve",
-    "exonfinder", "clusters",
+    "exonfill", "exonfinder", "clusters",
 }
+
+
+def _fill_folder():
+    """outlier folder of the exon recovery step: exonfill, or exonfinder under SAPPHYRE_FILL=exonfinder"""
+    return "exonfinder" if os.environ.get("SAPPHYRE_FILL", "exonfill") == "exonfinder" else "exonfill"
 
 
 def main(argsobj):
@@ -72,7 +77,7 @@ def main(argsobj):
                 ),
                 "exonfinder": ("resolve", exonfinder.main),
                 "exonfill": ("resolve", exonfill_stage.main),
-                "clusters": ("exonfinder", cluster_consensus.main),
+                "clusters": (_fill_folder(), cluster_consensus.main),
                 "assembly": ("blosum", reads_resolve.main),
                 "internal": ("resolve", internal.main),
                 "recover": ("internal", recover.main),
@@ -159,8 +164,8 @@ def main(argsobj):
                 from_folder = "resolve"
 
                 # exonfill recovers exons by default; SAPPHYRE_FILL=exonfinder restores exonfinder
-                use_exonfill = os.environ.get("SAPPHYRE_FILL", "exonfill") != "exonfinder"
-                if use_exonfill:
+                fill_folder = _fill_folder()
+                if fill_folder == "exonfill":
                     logv("Recovering Missing Exons (exonfill).")
                     recovered = exonfill_stage.main(this_args, from_folder, replace=True)
                 else:
@@ -171,7 +176,7 @@ def main(argsobj):
                     print(argsobj.formathelp())
                     return
                 _mark_consumed(from_folder)
-                from_folder = "exonfinder"
+                from_folder = fill_folder
 
                 if argsobj.gene_finding_mode not in {"exonfinder", "multi"}:
                     logv("Filtering Clusters.")

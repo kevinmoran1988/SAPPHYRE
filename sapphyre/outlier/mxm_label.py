@@ -1,6 +1,6 @@
 """Multi-exon module flagging for SAPPHYRE.
 
-Adds a ``multi_exon`` column to the exonfinder cluster CSV.  For each row whose
+Adds a ``multi_exon`` column to the recovery step's cluster CSV.  For each row whose
 module at a variable slot spans two or more exons, the column is set to
 ``Multi``; single-exon rows are left blank.  BASE rows are assessed too: the
 base is one alternative among the set and carries no guarantee of being
@@ -110,8 +110,8 @@ def run(
     csv_path -- lets consensus_merge annotate without an on-disk copy.
 
     Args:
-        gff_path: Path to exonfinder_coords.gff.
-        csv_path: Path to exonfinder_clusters.csv (file mode).
+        gff_path: Path to the recovery step's coords GFF (exonfill or exonfinder).
+        csv_path: Path to its cluster CSV (file mode).
         aa_dir: Unused (kept for call-site symmetry with pseudogene_detect).
         verbose: Verbosity level.
         log_path: Where to write the debug log.

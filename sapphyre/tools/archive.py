@@ -81,6 +81,7 @@ def process_folder(args, superfolder_path):
         "blosum",
         "hmmfilter",
         "clusters",
+        "exonfill",
         "exonfinder",
         "resolve",
         "trimmed",

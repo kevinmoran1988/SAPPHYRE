@@ -603,7 +603,7 @@ def _splice_scan(results, clusters, gff_nodes, aa_dir, dataset_dir, processes, t
 
 def _untrimmed_hits(exonfill_dir):
     """(scaffold, strand, family) -> sorted untrimmed hit extents from coords/<orthoset>_coords.gff."""
-    coords = os.path.join(os.path.dirname(os.path.dirname(exonfill_dir)), "coords")
+    coords = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(exonfill_dir))), "coords")
     hits = {}
     if not os.path.isdir(coords):
         return hits
@@ -781,8 +781,8 @@ def run(
     without an on-disk copy.
 
     Args:
-        gff_path: Path to exonfinder_coords.gff.
-        csv_path: Path to exonfinder_clusters.csv (file mode).
+        gff_path: Path to the recovery step's coords GFF (exonfill or exonfinder).
+        csv_path: Path to its cluster CSV (file mode).
         aa_dir: Directory containing per-node protein MSA files.
         verbose: Verbosity level.
         rows, fieldnames: pre-parsed CSV rows/header for in-memory mode.
@@ -874,7 +874,7 @@ def run(
         scanned = [r for r in results if r.cluster_id not in truncated_cids]
         # exonfill has already aligned every junction; its paths replace the
         # forced-splice scan unless SAPPHYRE_PSEUDO=forced asks for the scan
-        exonfill_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(gff_path))), "exonfill")
+        exonfill_dir = os.path.join(os.path.dirname(os.path.abspath(gff_path)), "work")
         if (os.environ.get("SAPPHYRE_PSEUDO") != "forced"
                 and os.path.exists(os.path.join(exonfill_dir, "exonfill.exonscores.tsv"))):
             found = _exonfill_findings(scanned, exonfill_dir)

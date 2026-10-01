@@ -154,8 +154,9 @@ def _load_resolve_clusters(resolve_csv_path):
 
 
 def _find_cluster_csv(orthoset_root):
-    """Find the upstream cluster CSV: exonfinder > resolve."""
+    """Find the upstream cluster CSV: exonfill > exonfinder > resolve."""
     for sub, name in (
+        ("exonfill", "exonfill_clusters.csv"),
         ("exonfinder", "exonfinder_clusters.csv"),
         ("resolve", "resolve_clusters.csv"),
     ):
@@ -411,8 +412,9 @@ def do_gene(
 
 
 def _find_source_gff(folder):
-    """Find the best upstream GFF: exonfinder > resolve > blosum > flexcull > column_cull > base coords."""
+    """Find the best upstream GFF: exonfill > exonfinder > resolve > blosum > flexcull > column_cull > base coords."""
     for search_dir, pattern in [
+        (path.join(folder, "outlier", "exonfill"), "*_coords.gff"),
         (path.join(folder, "outlier", "exonfinder"), "*_coords.gff"),
         (path.join(folder, "outlier", "resolve"), "*_coords.gff"),
         (path.join(folder, "outlier", "blosum"), "*_coords.gff"),

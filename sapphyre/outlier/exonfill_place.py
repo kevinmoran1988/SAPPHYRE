@@ -1,9 +1,9 @@
-"""Write exonfill's recovered exons in exonfinder's output layout, so
-cluster_consensus and merge read them unchanged.
+"""Write exonfill's recovered exons as the stage's output, in the layout
+cluster_consensus and merge read.
 
-outlier/exonfinder/ gets aa/ and nt/ (resolve MSAs plus recovered rows),
-<orthoset>_exonfinder_coords.gff (resolve GFF plus recovery lines) and
-exonfinder_clusters.csv (resolve rows with recovered tokens inserted in genomic
+outlier/exonfill/ gets aa/ and nt/ (resolve MSAs plus recovered rows),
+<orthoset>_exonfill_coords.gff (resolve GFF plus recovery lines) and
+exonfill_clusters.csv (resolve rows with recovered tokens inserted in genomic
 order; a row exonfill rebased onto a recovered tail sheds its old tail and is
 renumbered). Every row holds every codon of its GFF span (bar the gene's stop
 codon): residues keep the columns they already had, else take their model
@@ -466,11 +466,10 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
     """chain_rows: chain id -> (gene, cluster_index); gene_cols: gene -> MAP column of each
     model node; moved: rows exonfill rebased, by old index (_moved_rows). Returns the number
     of recovered rows placed."""
-    out = os.path.join(root, "outlier", "exonfinder")
-    if os.path.exists(out):
-        shutil.rmtree(out)
-    os.makedirs(os.path.join(out, "aa"))
-    os.makedirs(os.path.join(out, "nt"))
+    out = os.path.join(root, "outlier", "exonfill")
+    for sub in ("aa", "nt"):
+        shutil.rmtree(os.path.join(out, sub), ignore_errors=True)
+        os.makedirs(os.path.join(out, sub))
 
     rec = _recovered(bf, seqs, chain_rows)
 
@@ -704,7 +703,7 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
             if sc in regions:
                 gff_out.append(regions[sc])
         gff_out.append(line)
-    with open(os.path.join(out, f"{orthoset}_exonfinder_coords.gff"), "w") as o:
+    with open(os.path.join(out, f"{orthoset}_exonfill_coords.gff"), "w") as o:
         o.write("\n".join(gff_out) + "\n")
 
     # cluster CSV
@@ -777,7 +776,7 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
                 extra.append((g, nt, None))
         return extra
 
-    with open(os.path.join(out, "exonfinder_clusters.csv"), "w") as o:
+    with open(os.path.join(out, "exonfill_clusters.csv"), "w") as o:
         o.write(src_csv[0] + "\n")
         fam, fam_key = [], None
 

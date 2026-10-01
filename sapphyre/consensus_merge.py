@@ -614,7 +614,7 @@ def do_folder(input_folder, args):
     else:
         p_path = None
         for p_folder in [
-            "clusters", "exonfinder",
+            "clusters", "exonfill", "exonfinder",
             "resolve", "hmmfilter", "blosum",
         ]:
             candidate = path.join(orthoset_root, "outlier", p_folder)
@@ -651,6 +651,7 @@ def do_folder(input_folder, args):
         if path.exists(trimmed_gff):
             expected_gff_path = trimmed_gff
     for gff_candidate in [
+        path.join(orthoset_root, "outlier", "exonfill", f"{args.orthoset}_exonfill_coords.gff"),
         path.join(orthoset_root, "outlier", "exonfinder", f"{args.orthoset}_exonfinder_coords.gff"),
         path.join(orthoset_root, "outlier", "resolve", f"{args.orthoset}_resolve_coords.gff"),
     ]:
@@ -700,22 +701,24 @@ def do_folder(input_folder, args):
     contained_in_col = None
     splice_flags_col = None
     resolve_csv_path = path.join(orthoset_root, "outlier", "clusters", "cluster_clusters.csv")
+    # the exon recovery step's folder: exonfill's, or the exonfinder stage's
+    fill = "exonfill" if path.exists(path.join(orthoset_root, "outlier", "exonfill")) else "exonfinder"
     if not path.exists(resolve_csv_path):
-        resolve_csv_path = path.join(orthoset_root, "outlier", "exonfinder", "exonfinder_clusters.csv")
+        resolve_csv_path = path.join(orthoset_root, "outlier", fill, f"{fill}_clusters.csv")
     if not path.exists(resolve_csv_path):
         resolve_csv_path = path.join(orthoset_root, "outlier", "resolve", "resolve_clusters.csv")
     if path.exists(resolve_csv_path):
         # Pseudogene tagging + multi-exon labelling (moved out of the exonfinder
         # stage): annotate the cluster rows in memory -- no on-disk clone. Read
-        # the exonfinder cluster CSV once, thread the row dicts through pseudogene
-        # tagging then multi-exon labelling, reading the exonfinder gff + aa as
-        # read-only inputs; merge never writes into the exonfinder folder. Modules
-        # resolve columns by name, so the source may be exonfinder_clusters.csv or
+        # the recovery step's cluster CSV once, thread the row dicts through pseudogene
+        # tagging then multi-exon labelling, reading its gff + aa as
+        # read-only inputs; merge never writes into that folder. Modules
+        # resolve columns by name, so the source may be its cluster CSV or
         # the row-filtered cluster_clusters.csv. The mxm debug log lands in merge.
         from .outlier import mxm_label, pseudogene_detect
         from .outlier.exonfinder.core import _is_recovered_token
-        _exon_dir = path.join(orthoset_root, "outlier", "exonfinder")
-        _exon_gff = path.join(_exon_dir, f"{args.orthoset}_exonfinder_coords.gff")
+        _exon_dir = path.join(orthoset_root, "outlier", fill)
+        _exon_gff = path.join(_exon_dir, f"{args.orthoset}_{fill}_coords.gff")
         _exon_aa = path.join(_exon_dir, "aa")
         with open(resolve_csv_path, newline="") as csv_fp:
             _dr = DictReader(csv_fp)
