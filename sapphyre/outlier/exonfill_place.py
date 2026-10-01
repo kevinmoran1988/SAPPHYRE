@@ -112,6 +112,22 @@ def _move_rows(lines, moved):
     return res + [x for v in tail.values() for x in v]
 
 
+def _row_ends(tok, mates, loc, absorbed):
+    """(first, last): tok is the first / the last exon of every row it is in; neither with a mate elsewhere."""
+    if tok not in loc:
+        return False, False
+    sc, s, e, st = loc[tok]
+    first = last = True
+    for m in mates:
+        if m in absorbed:
+            continue
+        if m not in loc or loc[m][0] != sc:
+            return False, False
+        up, down = (loc[m][2] > e, loc[m][2] < e) if st == "-" else (loc[m][1] < s, loc[m][1] > s)
+        first, last = first and not up, last and not down
+    return first, last
+
+
 def _shed_tokens(bf, chain_rows, loc):
     """{(gene, cluster_index): tokens} of the exons a chain went into exonfill with and came out without."""
     native_at = {(sc, st, s, e): name for name, (sc, s, e, st) in loc.items()}
@@ -230,8 +246,11 @@ def _place_gene(fn):
         fixed: existing column per residue or None. Residues keep their fixed
         column, else their node's column when it is free, in order and agrees
         with the row's other exons; the rest go to free insert columns between
-        their neighbours, or to new columns."""
-        others = [held[t] for t in mates(tok) if t in held]
+        their neighbours, or to new columns. A row's first and last exon put
+        their unplaced ends in the alignment's shared leading and trailing block."""
+        ms = mates(tok)
+        first, last = _row_ends(tok, ms, loc, absorbed)
+        others = [held[t] for t in ms if t in held]
         ok = lambda c, x: all(o.get(c, x) == x for o in others)
         n = len(res)
         col = list(fixed)
@@ -265,13 +284,13 @@ def _place_gene(fn):
             m = j - i
             extra = max(0, m - len(free))
             if i == 0 and j < n:
-                # residues before the first placed one: new columns right against it
+                # residues before the first placed one: new columns right against it, or the leading block
                 for q in range(m):
-                    out[("newr", hi - 1, m - 1 - q)] = res[i + q]
+                    out[("newr", -1 if first else hi - 1, m - 1 - q)] = res[i + q]
             elif j == n and i > 0:
-                # residues after the last placed one: new columns right after it
+                # residues after the last placed one: new columns right after it, or the trailing block
                 for q in range(m):
-                    out[("new", lo, q)] = res[i + q]
+                    out[("new", width - 1 if last else lo, q)] = res[i + q]
             else:
                 for q in range(m):
                     c = ("new", lo, q) if q < extra else free[q - extra]

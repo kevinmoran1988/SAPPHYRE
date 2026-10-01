@@ -1,8 +1,9 @@
 """Unit tests for sapphyre/outlier/exonfill_place.py: splitting a terminal isoform row
-into its internal and terminal swaps (P_sulf 5A cluster 11 shape), and the rows
-exonfill rebased onto a recovered tail (with exonfill_stage's renumbering)."""
+into its internal and terminal swaps (P_sulf 5A cluster 11 shape), the rows
+exonfill rebased onto a recovered tail (with exonfill_stage's renumbering), and
+which exons start or end every row they are in."""
 
-from sapphyre.outlier.exonfill_place import _move_rows, _shed_tokens, _split_terminal
+from sapphyre.outlier.exonfill_place import _move_rows, _row_ends, _shed_tokens, _split_terminal
 from sapphyre.outlier.exonfill_stage import _moved_rows
 
 # minus strand: gene order runs down the genome
@@ -139,3 +140,24 @@ def test_move_rows_host_with_rows_left_stays_base():
     assert out[2] == "X.aa.fa,5,4,0.9,0,n3; s1; s2; s3,,BASE,,"
     assert out[3] == "X.aa.fa,5_2,4,0.9,0,n1; s1; s2; s3,,N-terminal,0,1"
     assert out[4] == "X.aa.fa,6,4,0.9,0,n2; s1; s2; s3,,,,"
+
+ENDS_LOC = {"a": ("s", 100, 200, "+"), "b": ("s", 400, 500, "+"), "c": ("s", 800, 900, "+"), "o": ("t", 10, 90, "+"),
+            "x": ("s", 800, 900, "-"), "y": ("s", 400, 500, "-"), "z": ("s", 100, 200, "-")}
+
+
+def test_row_ends_plus_strand():
+    assert _row_ends("a", {"b", "c"}, ENDS_LOC, set()) == (True, False)
+    assert _row_ends("b", {"a", "c"}, ENDS_LOC, set()) == (False, False)
+    assert _row_ends("c", {"a", "b"}, ENDS_LOC, set()) == (False, True)
+    assert _row_ends("a", set(), ENDS_LOC, set()) == (True, True)
+
+
+def test_row_ends_minus_strand_runs_down_the_genome():
+    assert _row_ends("x", {"y", "z"}, ENDS_LOC, set()) == (True, False)
+    assert _row_ends("z", {"x", "y"}, ENDS_LOC, set()) == (False, True)
+
+
+def test_row_ends_absorbed_mates_are_ignored_and_strangers_end_it():
+    assert _row_ends("b", {"a", "c"}, ENDS_LOC, {"a"}) == (True, False)
+    assert _row_ends("a", {"b", "o"}, ENDS_LOC, set()) == (False, False)
+    assert _row_ends("a", {"b", "nowhere"}, ENDS_LOC, set()) == (False, False)
