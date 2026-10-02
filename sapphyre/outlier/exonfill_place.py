@@ -9,7 +9,8 @@ renumbered). Every row holds every codon of its GFF span (bar the gene's stop
 codon): residues keep the columns they already had, else take their model
 node's MAP column, else a free insert column or a new column. A recovered exon
 between two exons of its chain is a GAP_ token, one at a chain end a FLANK_
-token.
+token. An exon exonfill cut at an intron keeps its record for the piece that
+stays; the other piece is a recovered exon in the record's columns.
 """
 
 import os
@@ -154,6 +155,16 @@ def _translate(nt):
 
 def _tsv(path):
     return [line.rstrip("\n").split("\t") for line in open(path) if line.strip() and not line.startswith("#")]
+
+
+def _cut_pieces(bf):
+    """{kept piece: exon} of the exons exonfill cut at an intron, each (scaffold, strand, start, end)."""
+    path = os.path.join(bf, "exonfill.cut.tsv")
+    out = {}
+    for f in (_tsv(path) if os.path.exists(path) else []):
+        a, b = f[12].split("-")
+        out[(f[1], f[2], int(a), int(b))] = (f[1], f[2], int(f[3]), int(f[4]))
+    return out
 
 
 def _recovered(bf, seqs, chain_rows):
@@ -307,6 +318,19 @@ def _place_gene(fn):
         """genomic first base (coding orientation) of the codon at offset off"""
         return e - off if st == "-" else s + off
 
+    def anchors(t, into):
+        """adds {genomic first base of each codon record t holds: its column} to into"""
+        th, ts = by_tok[t]
+        sc, os_, oe, st = loc0[t]
+        span = seqs.get(sc, "")[os_ - 1:oe].upper()
+        if st == "-":
+            span = span.translate(_COMP)[::-1]
+        q = span.find(ntd.get(th, "").replace("-", "").upper())
+        if q >= 0:
+            for n_, c in enumerate(i for i, x in enumerate(ts) if x != "-"):
+                into.setdefault(key_of(st, os_, oe, q + 3 * n_), c)
+        return into
+
     # natives: unchanged, trimmed, or grown over their refined span
     for h, s in natives:
         tok = h.split("|")[3]
@@ -324,17 +348,7 @@ def _place_gene(fn):
                 # residues the records already hold keep their columns
                 anchor = {}
                 for t in [tok] + sorted(x for x in absorbed if joined_into.get(x) == tok):
-                    th, ts = by_tok[t]
-                    _, os_, oe, _ = loc0[t]
-                    span = seqs.get(sc, "")[os_ - 1:oe].upper()
-                    if st == "-":
-                        span = span.translate(_COMP)[::-1]
-                    q = span.find(ntd.get(th, "").replace("-", "").upper())
-                    if q < 0:
-                        continue
-                    rcols = [i for i, c in enumerate(ts) if c != "-"]
-                    for n_, c in enumerate(rcols):
-                        anchor.setdefault(key_of(st, os_, oe, q + 3 * n_), c)
+                    anchors(t, anchor)
                 fixed, last = [], -1
                 for j in range(len(res)):
                     c = anchor.get(key_of(st, g[0], g[1], g[2] + 3 * j))
@@ -391,7 +405,20 @@ def _place_gene(fn):
         res = ["X" if x == "*" else x for x in res]
         if len(res) < MIN_AA:
             continue
-        plan[h] = lay(tok, res, nodes, [None] * len(res))
+        fixed = [None] * len(res)
+        if src == "cut":
+            # a cut piece keeps the columns its residues had in the record
+            rec = next((t for t in by_tok if t not in absorbed and loc0[t][0] == key[0] and loc0[t][3] == key[1]
+                        and loc0[t][1] <= key[3] and key[2] <= loc0[t][2]), None)
+            if rec is not None:
+                if loc[rec][1] <= key[3] and key[2] <= loc[rec][2]:
+                    continue  # the record was left whole
+                anchor, last = anchors(rec, {}), -1
+                for j in range(len(res)):
+                    c = anchor.get(key_of(key[1], key[2], key[3], fr + 3 * j))
+                    if c is not None and c > last:
+                        fixed[j] = last = c
+        plan[h] = lay(tok, res, nodes, fixed)
         held[tok] = {c: x for c, x in plan[h].items() if isinstance(c, int)}
         row_nt[h] = codons
         kept[tok] = (kind, src, fr, codons)
@@ -550,13 +577,23 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
         sc, st, s, e = key
         loc[tok] = (sc, s, e, st)
 
+    cut = _cut_pieces(bf)
+    piece = {v: k for k, v in cut.items()}  # cut exon -> its kept piece
+
+    def replaced(t, sc, st, xs, xe):
+        """t's exon, or the kept piece of one exonfill cut, overlaps xs..xe"""
+        if t not in loc or loc[t][0] != sc or loc[t][3] != st:
+            return False
+        k = (sc, st, loc[t][1], loc[t][2])
+        _, _, s, e = piece.get(k, k)
+        return s <= xe and xs <= e
+
     # alternative isoforms: the parent row without the exon they replace
     alt_rows = alt_rows or {}
     for (gene, new), (pck, sc, st, xs, xe) in alt_rows.items():
         base = next((toks for ck, toks in row_toks[gene] if ck == pck), None)
         if base is not None:
-            row_toks[gene].append((new, [t for t in base if not (
-                t in loc and loc[t][0] == sc and loc[t][3] == st and loc[t][1] <= xe and xs <= loc[t][2])]))
+            row_toks[gene].append((new, [t for t in base if not replaced(t, sc, st, xs, xe)]))
 
     # existing exons trimmed to, or grown over, their refined spans
     name_at = {}
@@ -570,6 +607,8 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
         if f[13] != "input":
             continue
         sc, st, s, e, ns, ne = f[1], f[2], int(f[4]), int(f[5]), int(f[6]), int(f[7])
+        # the kept piece of a cut exon is its record, trimmed
+        _, _, s, e = cut.get((sc, st, s, e), (sc, st, s, e))
         name = name_at.get((sc, st, s, e))
         if name is None:
             continue
@@ -598,8 +637,8 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
         if gid not in chain_rows or gid not in chain_at:
             continue
         sc, st = chain_at[gid]
-        names = [name_at.get((sc, st, int(m.split(":")[0].split("-")[0]), int(m.split(":")[0].split("-")[1])))
-                 for m in f[2].split(";") if m.endswith(":input")]
+        spans = [(sc, st, *map(int, m.split(":")[0].split("-"))) for m in f[2].split(";") if m.endswith(":input")]
+        names = [name_at.get(cut.get(k, k)) for k in spans]
         names = [n for n in names if n is not None]
         fr, nodes = frame.get((gid, j), (-1, []))
         if not names or fr < 0 or not nodes or (gid, j) not in refined:

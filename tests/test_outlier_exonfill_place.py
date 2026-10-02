@@ -1,9 +1,9 @@
 """Unit tests for sapphyre/outlier/exonfill_place.py: splitting a terminal isoform row
 into its internal and terminal swaps (P_sulf 5A cluster 11 shape), the rows
 exonfill rebased onto a recovered tail (with exonfill_stage's renumbering), and
-which exons start or end every row they are in."""
+which exons start or end every row they are in, and the kept piece of an exon exonfill cut."""
 
-from sapphyre.outlier.exonfill_place import _move_rows, _row_ends, _shed_tokens, _split_terminal
+from sapphyre.outlier.exonfill_place import _cut_pieces, _move_rows, _row_ends, _shed_tokens, _split_terminal
 from sapphyre.outlier.exonfill_stage import _moved_rows
 
 # minus strand: gene order runs down the genome
@@ -161,3 +161,16 @@ def test_row_ends_absorbed_mates_are_ignored_and_strangers_end_it():
     assert _row_ends("b", {"a", "c"}, ENDS_LOC, {"a"}) == (True, False)
     assert _row_ends("a", {"b", "o"}, ENDS_LOC, set()) == (False, False)
     assert _row_ends("a", {"b", "nowhere"}, ENDS_LOC, set()) == (False, False)
+
+
+def test_cut_pieces_map_the_kept_piece_to_its_exon(tmp_path):
+    (tmp_path / "exonfill.cut.tsv").write_text(
+        "# model scaffold strand start end intron_start intron_end score free nodes_first nodes_second rows kept\n"
+        "Bitter\tsc\t+\t100\t1173\t796\t834\t15\t0.85\t13-223\t231-346\t1\t100-795\n"
+        "Bitter\tsc\t-\t5000\t5600\t5100\t5165\t14\t1.00\t15-89\t90-226\t2\t5166-5600\n")
+    assert _cut_pieces(str(tmp_path)) == {("sc", "+", 100, 795): ("sc", "+", 100, 1173),
+                                          ("sc", "-", 5166, 5600): ("sc", "-", 5000, 5600)}
+
+
+def test_cut_pieces_none_without_a_cut_log(tmp_path):
+    assert _cut_pieces(str(tmp_path)) == {}
