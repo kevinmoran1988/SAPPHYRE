@@ -146,6 +146,13 @@ def _extract_gff_name(attrs):
     return attrs[name_start:name_end] if name_end != -1 else attrs[name_start:].strip()
 
 
+def sequence_region(line):
+    """(seqid, line) of a ``##sequence-region`` directive, the line space-separated as
+    GFF3 has it; runs before 0.11.5 wrote these and ``##gff-version`` with tabs."""
+    seqid, start, end = line.split(None, 1)[1].rsplit(None, 2)
+    return seqid, f"##sequence-region {seqid} {start} {end}"
+
+
 def _write_filtered_gff(source_gff, output_dir, surviving_nodes):
     """Write a filtered copy of ``source_gff`` keeping only the surviving nodes.
 

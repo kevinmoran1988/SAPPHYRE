@@ -19,6 +19,7 @@ from collections import defaultdict
 from multiprocessing import get_context
 
 from ..utils.codon_map_nt import align_nt_from_records
+from ..utils.common import sequence_region
 from ..utils.core import logv
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.split_calc import build_ref_columns, cluster_row_metrics, conserved_ref_columns
@@ -594,10 +595,10 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
     for line in open(os.path.join(resolve, gff_path)):
         line = line.rstrip("\n")
         if line.startswith("##gff-version"):
-            version = line
+            version = " ".join(line.split())
         elif line.startswith("##sequence-region"):
-            p = line.split()
-            regions[p[1]] = line
+            seqid, region = sequence_region(line)
+            regions[seqid] = region
         elif line and not line.startswith("#"):
             lines.append(line)
             f = line.split("\t")

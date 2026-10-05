@@ -11,7 +11,7 @@ from shutil import rmtree
 
 from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
-from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand_input_taxa, set_taxa_log
+from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand_input_taxa, sequence_region, set_taxa_log
 from .utils.checkpoint import ensure_available, seal
 
 from .utils.core import log_step, logerr, logv, reset_elapsed
@@ -669,7 +669,8 @@ def do_folder(input_folder, args):
                 fields = line.strip().split("\t")
                 if line.startswith("#"):
                     if line.startswith("##sequence-region"):
-                        gff_parents[fields[1]] = line
+                        seqid, region = sequence_region(line)
+                        gff_parents[seqid] = region + "\n"
                     continue
                 if len(fields) < 9:
                     continue
@@ -944,7 +945,7 @@ def do_folder(input_folder, args):
     if gff_result:
         new_gff_output = path.join(orthoset_root, "merge", f"{args.orthoset}_coords_iter{iter_num}.gff")
         with open(new_gff_output, "w") as gff_fp:
-            gff_fp.write("##gff-version\t3\n")
+            gff_fp.write("##gff-version 3\n")
             for parent, lines in gff_result.items():
                 gff_fp.write(gff_parents[parent])
                 lines.sort(key=lambda x: x[0])

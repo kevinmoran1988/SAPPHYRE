@@ -3106,7 +3106,7 @@ def main(args: Namespace):
     final_count = 0
     parent_gff_output = defaultdict(list)
     end_bp = {}
-    gff_output = ["##gff-version\t3"]
+    gff_output = ["##gff-version 3"]
     original_coords = {}
     original_parents = []
     input_tags = {}
@@ -3265,7 +3265,7 @@ def main(args: Namespace):
         for parent, rows in parent_gff_output.items():
             if parent in end_bp:
                 end = end_bp[parent]
-                gff_output.append(f"##sequence-region\t{parent}\t{1}\t{end}")
+                gff_output.append(f"##sequence-region {parent} 1 {end}")
 
             rows.sort(key=lambda x: (x[0]))
 
