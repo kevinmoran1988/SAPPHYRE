@@ -18,6 +18,8 @@ import shutil
 from collections import defaultdict
 from multiprocessing import get_context
 
+from sapphyre_tools import translate
+
 from ..utils.codon_map_nt import align_nt_from_records
 from ..utils.common import sequence_region
 from ..utils.core import logv
@@ -25,10 +27,6 @@ from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.split_calc import build_ref_columns, cluster_row_metrics, conserved_ref_columns
 
 _RECOVERED = ("GAP_", "FLANK_")
-_BASES = "TCAG"
-_AA = "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG"
-_CODE = {a + b + c: _AA[16 * i + 4 * j + k]
-         for i, a in enumerate(_BASES) for j, b in enumerate(_BASES) for k, c in enumerate(_BASES)}
 _COMP = str.maketrans("ACGTN", "TGCAN")
 MIN_AA = 5
 _CTX = {}  # write_layout's state, read by _place_gene in forked workers
@@ -189,10 +187,6 @@ def _shed_tokens(bf, chain_rows, loc):
             if not any(a <= e and s <= b for a, b in ex_out[(gid, sc, st)]) and (sc, st, s, e) in native_at:
                 shed[chain_rows[gid]].add(native_at[(sc, st, s, e)])
     return shed
-
-
-def _translate(nt):
-    return "".join(_CODE.get(nt[i:i + 3], "X") for i in range(0, len(nt) - 2, 3))
 
 
 def _tsv(path):
@@ -382,7 +376,7 @@ def _place_gene(fn):
         if g is not None:
             sc, _, _, st = loc0[tok]
             cod = codons_of(sc, st, g[0], g[1], g[2])
-            res = list(_translate(cod))
+            res = list(translate(cod, args.table))
             nodes = list(g[3])
             if len(res) == len(nodes) and len(res) >= MIN_AA:
                 if res and res[-1] == "*":  # the gene's stop codon: in the span, not in the row
@@ -441,7 +435,7 @@ def _place_gene(fn):
         tok = token[(gene, key)]
         gene_toks.append(tok)
         h = "|".join(f0[:3] + [tok, f"{'-' if key[1] == '-' else ''}{fr + 1}", "1"])
-        res, nodes = list(_translate(codons)), list(nodes)
+        res, nodes = list(translate(codons, args.table)), list(nodes)
         if res and res[-1] == "*":
             res, nodes, codons = res[:-1], nodes[:-1], codons[:-3]
         res = ["X" if x == "*" else x for x in res]

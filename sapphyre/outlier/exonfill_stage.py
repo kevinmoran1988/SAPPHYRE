@@ -337,7 +337,7 @@ def do_folder(folder, args, sub_dir):
     t1 = perf_counter()
     try:
         exonfill_run(os.path.join(out, "models.bhmm"), chains, {sc: (v.length, v.segs) for sc, v in seqs.items()},
-                     os.path.join(out, "exonfill"), {"cpu": float(max(1, args.processes))})
+                     os.path.join(out, "exonfill"), {"cpu": float(max(1, args.processes)), "table": float(args.table)})
     except RuntimeError as e:
         logerr(f"exonfill failed: {e}")
         return False
