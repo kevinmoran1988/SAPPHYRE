@@ -790,7 +790,7 @@ def do_gene(
     max_score = 8  # scoring cap per column
     min_children = 4  # minimum children for a contig to be considered
     contig_depth_reward = 0.001  # score bonus per child
-    tie_breaker_percent = 1.10  # 1.15x window for tiebreak decisions :contentReference[oaicite:2]{index=2}
+    tie_breaker_percent = 1.10  # 1.10x window for tiebreak decisions
     min_contig_bp = 100  # minimum contig length in bp
     tiebreak_min_score = (
         150  # Only keep best-set contigs if the top post-tiebreak score >= this
@@ -963,7 +963,7 @@ def do_gene(
                 contig_depth_reward,
                 log_output,
                 debug,
-            )  # :contentReference[oaicite:2]{index=2}
+            )
             with_identity.sort(key=lambda x: x[1], reverse=True)
             best_contig, best_score, _ = with_identity[0]
             import os as _os
@@ -1239,7 +1239,7 @@ def do_gene(
                         )
                     continue
 
-                # Compute overlap coords safely before use (avoids NameError) :contentReference[oaicite:4]{index=4}
+                # Compute overlap coords safely before use (avoids NameError)
                 overlap_coords = get_overlap(
                     best_contig.start * 3,
                     best_contig.end * 3,
