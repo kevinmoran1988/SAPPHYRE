@@ -2,9 +2,7 @@ from os import path
 
 from .core import logerr, logv
 from .parsers import parse_fasta, write_fasta
-from sapphyre_tools import find_index_pair
-
-from pr2codon import pn2codon
+from sapphyre_tools import find_index_pair, pn2codon
 
 
 AARecord = tuple[str, str]

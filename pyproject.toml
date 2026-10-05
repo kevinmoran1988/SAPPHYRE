@@ -56,7 +56,6 @@ dependencies = [
   "numpy>=2.0.1",
   "openpyxl>=3.1.2",
   "polars>=1.44.2",
-  "pr2codon>=1.1.21",
   "pyfamsa>=0.5.3",
   "requests>=2.32.3",
   "sapphyre_tools>=0.13.8",

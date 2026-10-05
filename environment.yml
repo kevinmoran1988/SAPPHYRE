@@ -5,12 +5,10 @@
 #
 # Conda provides Python and the external bioinformatics binaries the pipeline
 # shells out to; pip then installs the sapphyre package itself, which pulls its
-# Python dependencies -- including the native sapphyre_tools / wrap_rocks /
-# pr2codon wheels -- from PyPI.
+# Python dependencies -- including the native sapphyre_tools / wrap_rocks
+# wheels -- from PyPI.
 #
-# Python is pinned to 3.12: it is the reference interpreter, and the pr2codon
-# dependency currently ships wheels only for cp312/cp313 (a 3.10/3.11 env would
-# have to build it from source).
+# Python is pinned to 3.12, the reference interpreter.
 name: sapphyre
 channels:
   - conda-forge
