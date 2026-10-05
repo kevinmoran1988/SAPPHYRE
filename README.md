@@ -118,3 +118,39 @@ Then:
 	~$ python -m venv venv
 	~$ source venv/bin/activate
 	~$ pip install -e .
+
+## Credits and licence
+
+Sapphyre is licensed under GPL-3.0-or-later (`LICENSE`).
+
+It uses these programs:
+
+- DIAMOND: Buchfink, Reuter & Drost (2021), Nature Methods 18:366-368
+- BATH: Krause, Shands & Wheeler (2024), Bioinformatics Advances 4:vbae088
+- HMMER 3: Eddy (2011), PLoS Computational Biology 7:e1002195
+- FAMSA: Deorowicz, Debudaj-Grabysz & Gudyś (2016), Scientific Reports 6:33964
+- MAFFT (optional): Katoh & Standley (2013), Molecular Biology and Evolution 30:772-780
+- Clustal Omega (optional): Sievers et al. (2011), Molecular Systems Biology 7:539
+- BLAST+ (`toolset crosscontam`): Camacho et al. (2009), BMC Bioinformatics 10:421
+- SRA Toolkit (`toolset download`): NCBI
+
+It contains code ported from:
+
+- NCBI SEG as in BLAST+ (public domain): low-complexity masking; Wootton & Federhen (1993), Computers & Chemistry 17:149-163
+
+Its compiled engine, [sapphyre_tools](https://github.com/mvalentine65/blosum_distance), contains code ported from:
+
+- BATH, HMMER and Easel (BSD 3-clause): profile HMM alignment and its SIMD
+- fastp (MIT): read trimming, adapter detection and overlap correction; Chen, Zhou, Chen & Gu (2018), Bioinformatics 34:i884-i890
+
+Its codon alignment (`pn2codon`) began as a port of PAL2NAL and has since been rewritten: Suyama, Torrents & Bork (2006), Nucleic Acids Research 34:W609-W612.
+
+The notices of all of these are in `LICENSE-THIRD-PARTY`.
+
+Data, formats and methods:
+
+- `makeref` reads OrthoDB gene sets: Tegenfeldt et al. (2025), Nucleic Acids Research 53:D516-D522
+- `makeref` also reads Orthograph's SQLite ortholog sets: Petersen et al. (2017), BMC Bioinformatics 18:111
+- `toolset download` fetches from NCBI Datasets (O'Leary et al. 2024, Scientific Data 11:732) and the Sequence Read Archive (Leinonen, Sugawara & Shumway 2011, Nucleic Acids Research 39:D19-D21)
+- `finalize` counts missing data as Dietz et al. (2023), Methods in Ecology and Evolution 14:543-555
+- Donor splice site frequencies are from Senapathy, Shapiro & Harris (1990), Methods in Enzymology 183:252-278

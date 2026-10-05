@@ -1189,8 +1189,9 @@ def clean_gene(gene_config: GeneConfig):
                 raw_seqs.append(sequence)
 
             # Coverage normalization only: X, ? and N are missing, as Dietz et
-            # al. count them. replace is per-character independent, so
-            # normalising the whole sequence once matches the per-character form.
+            # al. (2023, Methods in Ecology and Evolution 14:543-555) count
+            # them. replace is per-character independent, so normalising the
+            # whole sequence once matches the per-character form.
             norm_seqs = [
                 s.replace("X", "-").replace("?", "-").replace("N", "-") for s in raw_seqs
             ]

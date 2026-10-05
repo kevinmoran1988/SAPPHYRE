@@ -1368,6 +1368,7 @@ def main(args) -> bool:
             this_set.absorb(subset)
 
         elif ext in SQLITE_EXTENSIONS:
+            # an ortholog set in Orthograph's SQLite schema (Petersen et al. 2017)
             logv("Input Detected: Legacy SQL database")
             db_path = Path(inp_file)
             if not db_path.exists():
