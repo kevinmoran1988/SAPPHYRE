@@ -6,7 +6,6 @@ from . import (
     exonfill_stage,
     blosum,
     cluster_consensus,
-    exonfinder,
     genome_resolve,
     hmmfilter,
     internal,
@@ -20,13 +19,8 @@ from ..utils.core import log_step, logv, logerr
 _PRE_INPUT_FOLDERS = {"trimmed", "align", "coverage/pass"}
 _ARCHIVABLE_FOLDERS = {
     "trimmed", "align", "blosum", "hmmfilter", "resolve",
-    "exonfill", "exonfinder", "clusters",
+    "exonfill", "clusters",
 }
-
-
-def _fill_folder():
-    """outlier folder of the exon recovery step: exonfill, or exonfinder under SAPPHYRE_FILL=exonfinder"""
-    return "exonfinder" if os.environ.get("SAPPHYRE_FILL", "exonfill") == "exonfinder" else "exonfill"
 
 
 def main(argsobj):
@@ -75,9 +69,8 @@ def main(argsobj):
                     "blosum",
                     genome_resolve.main,
                 ),
-                "exonfinder": ("resolve", exonfinder.main),
                 "exonfill": ("resolve", exonfill_stage.main),
-                "clusters": (_fill_folder(), cluster_consensus.main),
+                "clusters": ("exonfill", cluster_consensus.main),
                 "assembly": ("blosum", reads_resolve.main),
                 "internal": ("resolve", internal.main),
                 "recover": ("internal", recover.main),
@@ -163,20 +156,13 @@ def main(argsobj):
                 _mark_consumed(from_folder)
                 from_folder = "resolve"
 
-                # exonfill recovers exons by default; SAPPHYRE_FILL=exonfinder restores exonfinder
-                fill_folder = _fill_folder()
-                if fill_folder == "exonfill":
-                    logv("Recovering Missing Exons (exonfill).")
-                    recovered = exonfill_stage.main(this_args, from_folder, replace=True)
-                else:
-                    logv("Recovering Missing Exons (ExonFinder).")
-                    recovered = exonfinder.main(this_args, from_folder)
-                if not recovered:
+                logv("Recovering Missing Exons (exonfill).")
+                if not exonfill_stage.main(this_args, from_folder):
                     print()
                     print(argsobj.formathelp())
                     return
                 _mark_consumed(from_folder)
-                from_folder = fill_folder
+                from_folder = "exonfill"
 
                 if argsobj.gene_finding_mode not in {"exonfinder", "multi"}:
                     logv("Filtering Clusters.")

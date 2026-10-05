@@ -784,7 +784,6 @@ def outlier_args(par):
             "blosum",
             "hmmfilter",
             "resolve",
-            "exonfinder",
             "exonfill",
             "clusters",
             "assembly",
@@ -1012,27 +1011,6 @@ def outlier_args(par):
         help="Max ratio of distance/length for nt candidate and consensus. {DEFAULT: 0.075}",
     )
 
-    # ExonFinder-specific arguments
-    exonfinder_args = par.add_argument_group("ExonFinder-specific arguments - Genome only!")
-    exonfinder_args.add_argument(
-        "-sxs",
-        "--skip-exon-split",
-        action="store_true",
-        help="Skip the final per-cluster split-calc pass in exonfinder.",
-    )
-    exonfinder_args.add_argument(
-        "-dcc",
-        "--disable-column-cull",
-        action="store_true",
-        help="Disable cull_columns in exonfinder; keep the raw hmm_align output.",
-    )
-    exonfinder_args.add_argument(
-        "-dsf",
-        "--disable-score-filter",
-        action="store_true",
-        help="Disable exonfinder's flank/gap significance score filter (keep all scored pieces).",
-    )
-
 
 def outlier(argsobj):
     """Run outlier processing and show format help on failure.
@@ -1102,19 +1080,6 @@ def merge_args(
         # `args.second_run` populated so merge.main and the Merge wrapper
         # can branch on it without an AttributeError.
         par.set_defaults(second_run=second_run_default)
-    if skip_second_run:
-        # reconcile runs merge.py, never consensus_merge, so the scan can't run there.
-        par.set_defaults(splice_pseudogene=False)
-    else:
-        par.add_argument(
-            "-sp",
-            "--splice-pseudogene",
-            action="store_false",
-            dest="splice_pseudogene",
-            help="Disable the splice-aware pseudogene scan (a forced profile-HMM-"
-                 "to-genome alignment flagging frameshifts, in-frame stops and "
-                 "non-canonical splice sites) and count internal stops instead.",
-        )
     par.add_argument(
         "-io",
         "--ignore-overlap-chunks",
@@ -2513,8 +2478,8 @@ def subcmd_toolset(subparser):
 
 
 # Binaries the search stages shell out to. bathbuild/bathsearch/bathalign are
-# BATH: the hmmsearch stage searches with BATH and align/exonfinder align with
-# it. HMMER's hmmsearch/hmmbuild remain for iterate.
+# BATH: the hmmsearch stage searches with BATH, align aligns with it and
+# exonfill builds its models with it. HMMER's hmmsearch/hmmbuild remain for iterate.
 _REQUIRED_BINARIES = ("diamond", "hmmsearch", "hmmbuild", "bathbuild", "bathsearch", "bathalign")
 
 # finalize only rewrites output that earlier stages already produced, so a

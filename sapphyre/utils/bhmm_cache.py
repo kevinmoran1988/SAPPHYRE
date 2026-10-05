@@ -12,8 +12,8 @@ columns or ordering.
 hmmsearch is the only producer: it reads ``<orthoset_root>/top/<gene>.aln.fa``,
 which is the same file align resolves its iteration-1 references from, so
 align's pass 1 gets a hit for free.  Iteration 2 merges ``iteration<N>_*_group*``
-references and realigns them, and exonfinder builds from refs+natives, so both
-build their own models and neither reads this cache.
+references and realigns them, and exonfill builds from the resolve references,
+so both build their own models and neither reads this cache.
 """
 
 from os import getpid, makedirs, path, remove, replace

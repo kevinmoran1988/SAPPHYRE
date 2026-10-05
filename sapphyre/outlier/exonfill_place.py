@@ -21,8 +21,9 @@ from multiprocessing import get_context
 from ..utils.codon_map_nt import align_nt_from_records
 from ..utils.core import logv
 from ..utils.parsers import parse_fasta, write_fasta
-from .exonfinder.recovery import _build_gene_metrics_ctx, _gene_metrics_ctx, _recompute_cluster_metrics
+from ..utils.split_calc import build_ref_columns, cluster_row_metrics, conserved_ref_columns
 
+_RECOVERED = ("GAP_", "FLANK_")
 _BASES = "TCAG"
 _AA = "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG"
 _CODE = {a + b + c: _AA[16 * i + 4 * j + k]
@@ -30,6 +31,46 @@ _CODE = {a + b + c: _AA[16 * i + 4 * j + k]
 _COMP = str.maketrans("ACGTN", "TGCAN")
 MIN_AA = 5
 _CTX = {}  # write_layout's state, read by _place_gene in forked workers
+
+
+def _is_recovered_token(token):
+    """A recovered exon's token (GAP_ or FLANK_)."""
+    return token.startswith(_RECOVERED)
+
+
+def _build_gene_metrics_ctx(aa_path):
+    return _gene_metrics_ctx(parse_fasta(aa_path))
+
+
+def _gene_metrics_ctx(records):
+    """({tag: (residue columns, seq)}, conserved reference columns, median reference
+    length) of a gene's (header, seq) records."""
+    node_data, ref_seqs, ref_lens = {}, [], []
+    for header, seq in records:
+        if header.endswith("."):
+            ref_lens.append(sum(1 for c in seq if c != "-"))
+            ref_seqs.append(seq)
+            continue
+        parts = header.split("|")
+        node_data[parts[3] if len(parts) > 3 else header] = (
+            {i for i, ch in enumerate(seq) if ch not in "-."}, seq)
+    ref_coords = conserved_ref_columns(build_ref_columns(ref_seqs))
+    ref_lens.sort()
+    n = len(ref_lens)
+    if n == 0:
+        median = 0.0
+    elif n % 2 == 1:
+        median = ref_lens[n // 2]
+    else:
+        median = (ref_lens[n // 2 - 1] + ref_lens[n // 2]) / 2
+    return node_data, ref_coords, float(median)
+
+
+def _recompute_cluster_metrics(tokens, node_data, ref_coords, median_ref_len):
+    """(coverage, ambiguous positions, ambiguous fraction) of a cluster row; zeros when empty."""
+    return cluster_row_metrics(
+        [node_data[tok][1] for tok in tokens], ref_coords, median_ref_len
+    ) or (0.0, 0, 0.0)
 
 
 

@@ -614,7 +614,7 @@ def do_folder(input_folder, args):
     else:
         p_path = None
         for p_folder in [
-            "clusters", "exonfill", "exonfinder",
+            "clusters", "exonfill",
             "resolve", "hmmfilter", "blosum",
         ]:
             candidate = path.join(orthoset_root, "outlier", p_folder)
@@ -652,7 +652,6 @@ def do_folder(input_folder, args):
             expected_gff_path = trimmed_gff
     for gff_candidate in [
         path.join(orthoset_root, "outlier", "exonfill", f"{args.orthoset}_exonfill_coords.gff"),
-        path.join(orthoset_root, "outlier", "exonfinder", f"{args.orthoset}_exonfinder_coords.gff"),
         path.join(orthoset_root, "outlier", "resolve", f"{args.orthoset}_resolve_coords.gff"),
     ]:
         if path.exists(gff_candidate):
@@ -701,24 +700,22 @@ def do_folder(input_folder, args):
     contained_in_col = None
     splice_flags_col = None
     resolve_csv_path = path.join(orthoset_root, "outlier", "clusters", "cluster_clusters.csv")
-    # the exon recovery step's folder: exonfill's, or the exonfinder stage's
-    fill = "exonfill" if path.exists(path.join(orthoset_root, "outlier", "exonfill")) else "exonfinder"
     if not path.exists(resolve_csv_path):
-        resolve_csv_path = path.join(orthoset_root, "outlier", fill, f"{fill}_clusters.csv")
+        resolve_csv_path = path.join(orthoset_root, "outlier", "exonfill", "exonfill_clusters.csv")
     if not path.exists(resolve_csv_path):
         resolve_csv_path = path.join(orthoset_root, "outlier", "resolve", "resolve_clusters.csv")
     if path.exists(resolve_csv_path):
-        # Pseudogene tagging + multi-exon labelling (moved out of the exonfinder
-        # stage): annotate the cluster rows in memory -- no on-disk clone. Read
-        # the recovery step's cluster CSV once, thread the row dicts through pseudogene
+        # Pseudogene tagging + multi-exon labelling: annotate the cluster rows
+        # in memory -- no on-disk clone. Read the recovery step's cluster CSV
+        # once, thread the row dicts through pseudogene
         # tagging then multi-exon labelling, reading its gff + aa as
         # read-only inputs; merge never writes into that folder. Modules
         # resolve columns by name, so the source may be its cluster CSV or
         # the row-filtered cluster_clusters.csv. The mxm debug log lands in merge.
         from .outlier import mxm_label, pseudogene_detect
-        from .outlier.exonfinder.core import _is_recovered_token
-        _exon_dir = path.join(orthoset_root, "outlier", fill)
-        _exon_gff = path.join(_exon_dir, f"{args.orthoset}_{fill}_coords.gff")
+        from .outlier.exonfill_place import _is_recovered_token
+        _exon_dir = path.join(orthoset_root, "outlier", "exonfill")
+        _exon_gff = path.join(_exon_dir, f"{args.orthoset}_exonfill_coords.gff")
         _exon_aa = path.join(_exon_dir, "aa")
         with open(resolve_csv_path, newline="") as csv_fp:
             _dr = DictReader(csv_fp)
@@ -729,9 +726,6 @@ def do_folder(input_folder, args):
             gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
             verbose=getattr(args, "verbose", 1),
             rows=_rows, fieldnames=resolve_header,
-            dataset_dir=str(input_folder), processes=getattr(args, "processes", 1),
-            splice_scan=getattr(args, "splice_pseudogene", True),
-            table=getattr(args, "table", 1),
         )
         _rows, resolve_header = mxm_label.run(
             gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
@@ -761,7 +755,7 @@ def do_folder(input_folder, args):
                 (row["cluster_index"], float(row["cluster_coverage"]),
                  node_set, pseudo_tag, raw_line)
             )
-        # multi_exon (exonfinder input, trails at [9]) and pass2_group
+        # multi_exon (exonfill input, trails at [9]) and pass2_group
         # (directional/resolve input, at [8]) sit at input-specific indices --
         # resolve by header name, never by fixed position, or one reads as other.
         multi_exon_col = resolve_header.index("multi_exon") if "multi_exon" in resolve_header else None
@@ -855,7 +849,7 @@ def do_folder(input_folder, args):
         }
 
         # newline="\r\n" forces CRLF on every '\n' written below, matching the
-        # csv.DictWriter output of the exonfinder CSV (RFC-4180). Without it this
+        # csv.DictWriter output of the cluster CSV (RFC-4180). Without it this
         # file lands LF-only on Linux and CSV editors don't engage grid mode.
         with open(csv_log_output, "w", newline="\r\n") as csv_fp:
             csv_fp.write(
@@ -890,8 +884,8 @@ def do_folder(input_folder, args):
                 contained_in = (as_fields[contained_in_col].strip()
                                 if contained_in_col is not None and len(as_fields) > contained_in_col
                                 else "")
-                # Always written, blank when the splice scan is off, so combine's
-                # per-taxa concatenation keeps one column layout.
+                # Always written, so combine's per-taxa concatenation keeps one
+                # column layout.
                 splice_flags = (as_fields[splice_flags_col].strip()
                                 if splice_flags_col is not None and len(as_fields) > splice_flags_col
                                 else "")

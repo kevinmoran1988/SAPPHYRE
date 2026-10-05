@@ -239,8 +239,7 @@ class GenomicProcessor:
         """Write one scaffold as pseq chunks and add it to the scaffold index.
 
         Stored in its ORIGINAL case (softmask preserved), matching the old
-        parentbatch blobs so the native exon_dp reader sees identical bytes; the
-        genome reporter uppercases on read. Chunks are keyed "pseq:{sid}:{blk}"
+        parentbatch blobs; readers uppercase. Chunks are keyed "pseq:{sid}:{blk}"
         so the genome reporter can random-access a hit-region window instead of
         decompressing a whole (up to chromosome-scale) blob. Sequences are
         validated ASCII IUPAC (check_nt_residues), so character and byte offsets

@@ -110,7 +110,7 @@ def run(
     csv_path -- lets consensus_merge annotate without an on-disk copy.
 
     Args:
-        gff_path: Path to the recovery step's coords GFF (exonfill or exonfinder).
+        gff_path: Path to exonfill's coords GFF.
         csv_path: Path to its cluster CSV (file mode).
         aa_dir: Unused (kept for call-site symmetry with pseudogene_detect).
         verbose: Verbosity level.

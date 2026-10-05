@@ -1,4 +1,4 @@
-"""Shared split-point calculator for resolve and exonfinder.
+"""Shared split-point calculator for resolve and directional clustering.
 
 Both callers face the same problem: two aligned sequences overlap on
 some MSA window, and we need to pick a column ``k`` in that window
@@ -116,7 +116,7 @@ def conserved_ref_columns(
 def cluster_row_metrics(member_seqs, ref_coords, median_ref_len):
     """Per-row coverage and ambiguity for a single isoform/cluster row.
 
-    Single source of truth shared by resolve, blosum, and exonfinder. Given a
+    Single source of truth shared by resolve, blosum, and exonfill. Given a
     row's OWN MSA-aligned member sequences, returns
     ``(coverage, ambiguous_positions, ambiguous_fraction)``:
 

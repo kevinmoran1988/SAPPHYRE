@@ -6,7 +6,6 @@ extend by hand; see tests/README.md.
 """
 
 from sapphyre.outlier.pseudogene_detect import _suffix_rank
-from sapphyre.outlier.pseudogene_detect import _genomic_gap, NodeInfo
 
 
 def test__suffix_rank():
@@ -16,14 +15,7 @@ def test__suffix_rank():
     assert (_suffix_rank("clus")) == (0)
 
 
-def test__genomic_gap():
-    assert (_genomic_gap(NodeInfo("a","s",100,200,"+",frozenset(),""), NodeInfo("b","s",250,300,"+",frozenset(),""))) == (49)
-    assert (_genomic_gap(NodeInfo("c","s",250,300,"-",frozenset(),""), NodeInfo("d","s",100,200,"-",frozenset(),""))) == (49)
-    assert (_genomic_gap(NodeInfo("a","s",100,200,"+",frozenset(),""), NodeInfo("b","s",205,260,"+",frozenset(),""))) == (4)
-    assert (_genomic_gap(NodeInfo("a","s",100,200,"+",frozenset(),""), NodeInfo("b","s",150,260,"+",frozenset(),""))) == (-51)
-
-
-from sapphyre.outlier.forced_splice import Findings
+from sapphyre.outlier.pseudogene_detect import Findings
 
 
 def test_findings_counts_only_disablements_with_no_room_for_an_intron():
@@ -55,25 +47,11 @@ def test_one_stop_or_frameshift_calls_but_one_bad_site_does_not():
 def test_tags_are_counted_by_kind():
     from sapphyre.outlier.pseudogene_detect import _tag_breakdown, _tag_kind
     assert _tag_kind("truncated") == "truncated"
-    assert _tag_kind("stop:1") == _tag_kind("stops:2") == "stop"   # splice scan / '*' count
+    assert _tag_kind("stop:1") == "stop"
     assert _tag_kind("fs:2") == "fs"
-    assert _tag_kind("fs:1;stop:1") == _tag_kind("stops:1;fragment") == "mixed"
+    assert _tag_kind("fs:1;stop:1") == _tag_kind("stop:1;fragment") == "mixed"
     assert _tag_kind("noncanonical:2") == "noncanonical"
     assert _tag_breakdown(["truncated", "stop:1", "stop:2", "fs:1", "fs:1;stop:1"]) == (
         5, "1 truncated, 2 stop, 1 fs, 1 mixed")
     assert _tag_breakdown(["fragment", "noncanonical:2"]) == (
         2, "0 truncated, 0 stop, 0 fs, 0 mixed, 1 noncanonical, 1 fragment")
-
-
-def test_splice_scan_is_skipped_without_a_dataset_dir():
-    from sapphyre.outlier.pseudogene_detect import _splice_scan
-    assert _splice_scan([], {}, {}, "aa", None, 1) == {}
-
-
-def test_codons_translate_with_the_runs_table():
-    from sapphyre.outlier.forced_splice import translate_codon
-    assert translate_codon("TGA", 1) == "*"   # standard: stop
-    assert translate_codon("TGA", 2) == "W"   # vertebrate mitochondrial
-    assert translate_codon("AGA", 2) == "*"
-    assert translate_codon("ATG", 1) == "M"
-    assert translate_codon("ANG", 1) == "X"

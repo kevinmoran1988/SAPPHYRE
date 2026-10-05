@@ -154,10 +154,9 @@ def _load_resolve_clusters(resolve_csv_path):
 
 
 def _find_cluster_csv(orthoset_root):
-    """Find the upstream cluster CSV: exonfill > exonfinder > resolve."""
+    """Find the upstream cluster CSV: exonfill > resolve."""
     for sub, name in (
         ("exonfill", "exonfill_clusters.csv"),
-        ("exonfinder", "exonfinder_clusters.csv"),
         ("resolve", "resolve_clusters.csv"),
     ):
         candidate = path.join(orthoset_root, "outlier", sub, name)
@@ -412,10 +411,9 @@ def do_gene(
 
 
 def _find_source_gff(folder):
-    """Find the best upstream GFF: exonfill > exonfinder > resolve > blosum > flexcull > column_cull > base coords."""
+    """Find the best upstream GFF: exonfill > resolve > blosum > flexcull > column_cull > base coords."""
     for search_dir, pattern in [
         (path.join(folder, "outlier", "exonfill"), "*_coords.gff"),
-        (path.join(folder, "outlier", "exonfinder"), "*_coords.gff"),
         (path.join(folder, "outlier", "resolve"), "*_coords.gff"),
         (path.join(folder, "outlier", "blosum"), "*_coords.gff"),
     ]:
@@ -456,7 +454,7 @@ def do_folder(args, folder, from_folder):
     makedirs(nt_gene_output_path, exist_ok=True)
 
     # Load cluster assignments from the most up-to-date upstream CSV
-    # (exonfinder > resolve), matching consensus_merge's lookup.
+    # (exonfill > resolve), matching consensus_merge's lookup.
     source_csv_path = _find_cluster_csv(orthoset_root)
     all_clusters = _load_resolve_clusters(source_csv_path) if source_csv_path else {}
 

@@ -22,9 +22,65 @@ from sapphyre_tools import exonfill_model_cols, exonfill_run
 
 from ..utils.common import is_genome_by_flag, run_root
 from ..utils.core import logv, logerr
+from ..utils.prepare import PARENT_CHUNK_SIZE
 from .exonfill_place import write_layout
-from .forced_splice import DbGenome
 
+
+class DbGenome:
+    """Scaffold windows from the taxon's nt RocksDB (pseq chunks), with a chunk cache.
+
+    Opened lazily per process: a RocksDB handle must not be inherited across fork.
+    """
+
+    def __init__(self, dataset_dir, cache_chunks=64):
+        self._dir = dataset_dir
+        self._cache_chunks = cache_chunks
+        self._pid = None
+        self._db = self._meta = None
+        self._chunks = {}
+
+    def _open(self):
+        import wrap_rocks
+        self._db = wrap_rocks.RocksDB(f"{self._dir}/sequences/nt", read_only=True)
+        self._meta = {}
+        for row in (self._db.get("scaffold_index") or "").splitlines():
+            parts = row.split("\t")
+            if len(parts) == 4:
+                self._meta[parts[0]] = (int(parts[1]), int(parts[3]))
+        self._pid = os.getpid()
+        self._chunks = {}
+
+    def _chunk(self, sid, blk):
+        key = (sid, blk)
+        got = self._chunks.get(key)
+        if got is None:
+            raw = self._db.get_bytes(f"pseq:{sid}:{blk}")
+            if raw is None:
+                raise KeyError(f"pseq:{sid}:{blk} missing from the nt db")
+            got = raw.decode("ascii").upper()
+            if len(self._chunks) >= self._cache_chunks:
+                self._chunks.clear()
+            self._chunks[key] = got
+        return got
+
+    def _scaffold(self, contig):
+        if self._pid != os.getpid():
+            self._open()
+        meta = self._meta.get(contig)
+        if meta is None:
+            raise KeyError(f"{contig} not in the nt db")
+        return meta
+
+    def length(self, contig):
+        return self._scaffold(contig)[1]
+
+    def fetch(self, contig, a, b):
+        sid, length = self._scaffold(contig)
+        start, end = a - 1, min(b - 1, length - 1)
+        first, last = start // PARENT_CHUNK_SIZE, end // PARENT_CHUNK_SIZE
+        buf = "".join(self._chunk(sid, blk) for blk in range(first, last + 1))
+        off = start - first * PARENT_CHUNK_SIZE
+        return buf[off:off + (end - start + 1)]
 
 
 def _read_msa(path):
@@ -257,8 +313,7 @@ def _alt_rows(bf, rows, resolve, moved=None):
     return alts
 
 
-def do_folder(folder, args, sub_dir, replace=False):
-    """replace: also write the stage's output (aa, nt, GFF, cluster CSV) in outlier/exonfill/."""
+def do_folder(folder, args, sub_dir):
     if not is_genome_by_flag(folder):
         logv(f"Skipping {folder}: not a genome assembly.")
         return True
@@ -287,22 +342,19 @@ def do_folder(folder, args, sub_dir, replace=False):
         logerr(f"exonfill failed: {e}")
         return False
     logv(f"exonfill: done ({perf_counter() - t1:.1f}s)")
-    if replace:
-        t2 = perf_counter()
-        named = dict(rows)
-        moved = _moved_rows(out, rows, resolve)
-        alts = _alt_rows(out, rows, resolve, moved)
-        # chain -> its row where the chain's name does not give it, for merge's pseudogene calls
-        with open(os.path.join(out, "exonfill.alt_rows.tsv"), "w") as fp:
-            for cid, (gene, ck) in rows.items():
-                if "~m" in cid or named.get(cid) != (gene, ck):
-                    fp.write(f"{cid}\t{ck}\n")
-        n = write_layout(root, args.orthoset, resolve, out, seqs, rows, args, cols, alts, moved)
-        logv(f"exonfill: {n} recovered exons placed in outlier/exonfill ({perf_counter() - t2:.1f}s)")
+    t2 = perf_counter()
+    named = dict(rows)
+    moved = _moved_rows(out, rows, resolve)
+    alts = _alt_rows(out, rows, resolve, moved)
+    # chain -> its row where the chain's name does not give it, for merge's pseudogene calls
+    with open(os.path.join(out, "exonfill.alt_rows.tsv"), "w") as fp:
+        for cid, (gene, ck) in rows.items():
+            if "~m" in cid or named.get(cid) != (gene, ck):
+                fp.write(f"{cid}\t{ck}\n")
+    n = write_layout(root, args.orthoset, resolve, out, seqs, rows, args, cols, alts, moved)
+    logv(f"exonfill: {n} recovered exons placed in outlier/exonfill ({perf_counter() - t2:.1f}s)")
     return True
 
 
-def main(args, sub_dir, replace=None):
-    if replace is None:
-        replace = os.environ.get("SAPPHYRE_FILL", "exonfill") != "exonfinder"
-    return do_folder(args.INPUT, args, sub_dir, replace)
+def main(args, sub_dir):
+    return do_folder(args.INPUT, args, sub_dir)

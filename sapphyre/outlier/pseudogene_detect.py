@@ -1,19 +1,17 @@
 """Pseudogene detection module for SAPPHYRE.
 
-Analyzes exonfinder clusters for pseudogene indicators by combining
-per-node protein MSA column coverage with genomic coordinates.
+Tags the recovery step's clusters, combining per-node protein MSA column
+coverage, genomic coordinates and exonfill's alignments.
 
 Detection features:
-  1. Premature stop codons in per-node AA sequences
-  2. Internal deletions (ref-occupied MSA columns between consecutive
-     exons that the cluster doesn't cover, with insufficient genomic space)
-     -- DISABLED (detector-artifact false positives)
-  3. Intron violations (consecutive exons too close genomically for a
-     real intron) -- DISABLED (unreliable on its own; no longer scored)
-  4. Truncation (contiguous run of ref columns the group's best copy has
+  1. Disablements on exonfill's alignments: frameshifts, in-frame stops and
+     non-canonical splice sites
+  2. Deletions (a split module where no intron fits and a sibling chain
+     covers the missing model positions in one exon)
+  3. Truncation (contiguous run of ref columns the group's best copy has
      and a member lacks)
-  5. Dead-end C-terminal alternatives (exonfinder recovers a flank past the
-     base's end but not the alternative's) -- dropped, not tagged
+  4. Dead-end C-terminal alternatives (a flank is recovered past the base's
+     end but not the alternative's) -- dropped, not tagged
 """
 from __future__ import annotations
 
@@ -24,26 +22,16 @@ import os
 import numpy as np
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
-from ..utils.core import logv
-from .exonfinder.core import _is_recovered_token
+from ..utils.core import logerr, logv
+from .exonfill_place import _is_recovered_token
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
-# Minimum genomic gap (bp) between two exons for a real intron to exist.
-# Used by both the deletion and intron-violation detectors.
-MIN_INTRON_BP = 30
-
 # Minimum fraction of spanning refs that must occupy a column for it to
 # count as a "ref column".
 REF_COL_THRESHOLD = 0.33
-
-# Composite score weights.
-_W_STOPS = 3.0
-_W_DELETIONS = 2.0
-_W_INTRON = 3.0
-_W_TOTAL = _W_STOPS + _W_DELETIONS + _W_INTRON
 
 # A run, not a count: scattered misses are divergence, not truncation.
 _TRUNC_MIN_RUN = 10
@@ -53,8 +41,8 @@ _TRUNC_RUN_MAX_GAP = 3
 # Isoform types eligible for the truncation check (not N-terminal or BASE).
 _TRUNC_CHECK_TYPES = frozenset({"IMX", "C-terminal"})
 
-# Disablements needed before the splice scan calls a cluster pseudogenic;
-# one in-frame stop or frameshift is enough on its own.
+# Disablements needed to call a cluster pseudogenic; one in-frame stop or
+# frameshift is enough on its own.
 _SPLICE_MIN_DISABLEMENTS = 2
 # A frameshift in a gap this short counts as confident (no real intron is this short),
 # as does one inside, or between, the untrimmed hits (column cull trims the residues
@@ -67,7 +55,7 @@ _DEL_MIN_MISSING = 10
 _DEL_GAP_SLACK = 60
 
 # Kind of each pseudogenic tag part, for the summary line; a tag with several kinds is "mixed".
-_TAG_KINDS = {"truncated": "truncated", "deletion": "deletion", "stop": "stop", "stops": "stop",
+_TAG_KINDS = {"truncated": "truncated", "deletion": "deletion", "stop": "stop",
               "fs": "fs", "noncanonical": "noncanonical", "fragment": "fragment"}
 _TAG_ORDER = ("truncated", "deletion", "stop", "fs", "mixed", "noncanonical", "fragment", "other")
 _TAG_ALWAYS = frozenset(("truncated", "stop", "fs", "mixed"))
@@ -109,13 +97,9 @@ class PseudoResult(NamedTuple):
     scaffold: str
     gff_start: int
     gff_end: int
-    stops: int
-    deletions: int
-    intron_violations: int
     csv_coverage: float
     covered_cols: frozenset
     ref_columns: frozenset
-    pseudo_score: float
     nodes_in_cluster: str
     pass2_group: str = ""
     # (col, residue) pairs over covered columns; b.seq_pairs <= a.seq_pairs
@@ -273,20 +257,13 @@ def parse_msa_nodes(fasta_path: str) -> Tuple[Dict[str, Tuple[str, frozenset, st
 # Core analysis
 # ---------------------------------------------------------------------------
 
-def _genomic_gap(na: NodeInfo, nb: NodeInfo) -> int:
-    """Signed genomic gap between two consecutive nodes in transcript order."""
-    if na.strand == "+":
-        return nb.start - na.end - 1
-    return na.start - nb.end - 1
-
-
 def analyze_cluster(
     cluster_id: str,
     cluster_info: ClusterInfo,
     node_infos: List[NodeInfo],
     ref_columns: frozenset,
 ) -> PseudoResult:
-    """Analyze a single cluster for pseudogene indicators."""
+    """Span, covered columns and residues of a single cluster."""
     if not node_infos:
         return _empty_result(cluster_id, cluster_info)
 
@@ -299,43 +276,11 @@ def analyze_cluster(
         reverse=(node_infos[0].strand == "-"),
     )
 
-    # --- Premature stop codons. SAPPHYRE strips the terminal stop, so every
-    # "*" in the ungapped AA is an internal (premature) stop. ---
-    total_stops = sum(n.aa_seq.count("*") for n in nodes if n.aa_seq)
-
     all_covered = frozenset().union(*(n.covered_cols for n in nodes))
-
-    # Deletion detection is intentionally disabled: it can't tell a real
-    # missing-ref-column run from a detector artifact that splits one exon
-    # into two records.
-    #
-    # Intron-violation detection is also disabled: a small genomic gap between
-    # consecutive exons is not a reliable pseudogene signal on its own and
-    # produced too many false positives, so it no longer contributes to the
-    # pseudogene score. The counting loop is kept commented for easy re-enable.
-    deletions = 0
-    intron_violations = 0
-
-    # for i in range(len(nodes) - 1):
-    #     na, nb = nodes[i], nodes[i + 1]
-    #     if na.scaffold != nb.scaffold:
-    #         continue
-    #     if _genomic_gap(na, nb) < MIN_INTRON_BP:
-    #         intron_violations += 1
 
     # --- Genomic span ---
     gff_start = min(n.start for n in nodes)
     gff_end = max(n.end for n in nodes)
-
-    # --- Composite score ---
-    stop_score = min(1.0, total_stops * 0.4)
-    del_score = min(1.0, deletions * 0.4)
-    intron_score = min(1.0, intron_violations * 0.5)
-
-    pseudo_score = min(
-        1.0,
-        (_W_STOPS * stop_score + _W_DELETIONS * del_score + _W_INTRON * intron_score) / _W_TOTAL,
-    )
 
     # (col, residue) pairs across the isoform, for containment detection.
     # aa_seq is ungapped in ascending-column order, so zip with sorted cols.
@@ -354,13 +299,9 @@ def analyze_cluster(
         scaffold=scaffold,
         gff_start=gff_start,
         gff_end=gff_end,
-        stops=total_stops,
-        deletions=deletions,
-        intron_violations=intron_violations,
         csv_coverage=round(cluster_info.csv_coverage, 4),
         covered_cols=all_covered,
         ref_columns=ref_columns,
-        pseudo_score=round(pseudo_score, 4),
         nodes_in_cluster="; ".join(cluster_info.node_names),
         pass2_group=cluster_info.pass2_group,
         seq_pairs=seq_pairs,
@@ -377,11 +318,9 @@ def _empty_result(cluster_id, cluster_info):
         scaffold="",
         gff_start=0,
         gff_end=0,
-        stops=0, deletions=0, intron_violations=0,
         csv_coverage=round(cluster_info.csv_coverage, 4),
         covered_cols=frozenset(),
         ref_columns=frozenset(),
-        pseudo_score=0.0,
         nodes_in_cluster="; ".join(cluster_info.node_names),
         pass2_group=cluster_info.pass2_group,
         seq_pairs=frozenset(),
@@ -464,7 +403,7 @@ def detect_dead_end_c_terminal(
     clusters: Dict[str, ClusterInfo],
     node_seqs: Dict[str, Dict[str, Tuple[str, frozenset, str]]],
 ) -> Set[str]:
-    """Return cluster_ids of C-terminal alternatives that exonfinder rules out.
+    """Return cluster_ids of C-terminal alternatives that exon recovery rules out.
 
     The alternative swaps the base's last exon(s) for its own. When the base has
     a recovered flank past the exons it gives up and the alternative has none
@@ -545,19 +484,6 @@ def detect_contained_isoforms(results: List[PseudoResult]) -> Dict[str, str]:
     return contained
 
 
-def _disablement_flags(r: PseudoResult) -> str:
-    flags = []
-    if r.stops > 0:
-        flags.append(f"stops:{r.stops}")
-    if r.deletions > 0:
-        flags.append(f"deletions:{r.deletions}")
-    if r.intron_violations > 0:
-        flags.append(f"intron_violations:{r.intron_violations}")
-    if r.current_label == "Fragment":
-        flags.append("fragment")
-    return ";".join(flags)
-
-
 def _tag_kind(tag: str) -> str:
     """truncated, deletion, stop, fs, noncanonical or fragment; mixed when a tag has more than one."""
     kinds = {_TAG_KINDS.get(part.split(":")[0], "other") for part in tag.split(";") if part}
@@ -571,34 +497,40 @@ def _tag_breakdown(tags) -> Tuple[int, str]:
     return sum(counts.values()), ", ".join(shown)
 
 
+class Findings:
+    """What exonfill's alignments found for one cluster."""
+
+    __slots__ = ("frameshifts", "stops", "noncanonical")
+
+    def __init__(self, frameshifts=(), stops=(), noncanonical=0):
+        self.frameshifts = list(frameshifts)   # (genomic, nt, region, no_intron_fits)
+        self.stops = list(stops)               # (genomic, ref_col, region, no_intron_fits)
+        self.noncanonical = noncanonical
+
+    @property
+    def strict(self):
+        """Disablements where no intron could fit: in a record, or a gap < 30 nt."""
+        return (sum(1 for f in self.frameshifts if f[3])
+                + sum(1 for s in self.stops if s[3]) + self.noncanonical)
+
+    def flags(self, gap=False):
+        """Tag string, e.g. 'fs:2;stop:1;noncanonical:1'."""
+        fs = sum(1 for f in self.frameshifts if bool(f[3]) != gap)
+        st = sum(1 for s in self.stops if bool(s[3]) != gap)
+        out = []
+        if fs:
+            out.append(f"fs:{fs}")
+        if st:
+            out.append(f"stop:{st}")
+        if not gap and self.noncanonical:
+            out.append(f"noncanonical:{self.noncanonical}")
+        return ";".join(out)
+
+
 def _splice_called(f) -> bool:
     """One stop or frameshift where no intron fits calls it; a lone bad splice site does not."""
     return (f.strict >= _SPLICE_MIN_DISABLEMENTS or any(s[3] for s in f.stops)
             or any(x[3] for x in f.frameshifts))
-
-
-def _splice_scan(results, clusters, gff_nodes, aa_dir, dataset_dir, processes, table=1):
-    """Align every analysed cluster against its gene's profile HMM.
-
-    Returns {(family, cluster_idx): Findings}.
-    """
-    from . import forced_splice
-
-    if not dataset_dir:
-        logv("Pseudogene detect: no dataset dir, skipping the splice scan.")
-        return {}
-    # Every node goes in: one missing from the GFF or MSA fails its cluster in
-    # the scan rather than leaving a hole the alignment would read as a gap.
-    jobs = {}
-    for r in results:
-        nodes = clusters[r.cluster_id].node_names
-        gene_gff = jobs.setdefault(r.family, ({}, []))
-        for n in nodes:
-            if n in gff_nodes:
-                scaffold, start, end, strand, _family = gff_nodes[n]
-                gene_gff[0][n] = (scaffold, start, end, strand)
-        gene_gff[1].append((r.cluster_idx, nodes))
-    return forced_splice.scan(jobs, aa_dir, dataset_dir, processes=processes, table=table)
 
 
 def _untrimmed_hits(exonfill_dir):
@@ -677,13 +609,11 @@ def _exonfill_deletions(results, exonfill_dir):
 
 
 def _exonfill_findings(results, exonfill_dir):
-    """Findings per (family, cluster_idx) from exonfill's alignments, in place of
-    the forced-splice scan: frameshifts, stops and non-canonical introns on the
-    refined junction paths (disablements.tsv), plus in-frame stops inside each
-    exon (exonscores.tsv, always tight). A disablement belongs to the rows of
-    the chain it was found on; an alternative chain's row is in alt_rows.tsv."""
-    from .forced_splice import Findings
-
+    """Findings per (family, cluster_idx) from exonfill's alignments:
+    frameshifts, stops and non-canonical introns on the refined junction paths
+    (disablements.tsv), plus in-frame stops inside each exon (exonscores.tsv,
+    always tight). A disablement belongs to the rows of the chain it was found
+    on; an alternative chain's row is in alt_rows.tsv."""
     want = {(r.family, r.cluster_idx) for r in results}
     alt_row = {}
     path = os.path.join(exonfill_dir, "exonfill.alt_rows.tsv")
@@ -766,10 +696,6 @@ def run(
     verbose: int = 1,
     rows: Optional[list] = None,
     fieldnames: Optional[list] = None,
-    dataset_dir: Optional[str] = None,
-    processes: int = 1,
-    splice_scan: bool = False,
-    table: int = 1,
 ):
     """Run pseudogene detection and tag the cluster CSV.
 
@@ -781,17 +707,12 @@ def run(
     without an on-disk copy.
 
     Args:
-        gff_path: Path to the recovery step's coords GFF (exonfill or exonfinder).
+        gff_path: Path to exonfill's coords GFF; its alignments are read from
+            the work folder beside it.
         csv_path: Path to its cluster CSV (file mode).
         aa_dir: Directory containing per-node protein MSA files.
         verbose: Verbosity level.
         rows, fieldnames: pre-parsed CSV rows/header for in-memory mode.
-        dataset_dir: taxa folder holding sequences/nt; required by splice_scan.
-        processes: worker processes for the splice scan.
-        splice_scan: align each cluster against the gene's profile HMM and flag
-            what disables it (frameshifts, in-frame stops, non-canonical splice
-            sites) instead of counting '*' in the records.
-        table: NCBI translation table the splice scan translates codons with.
     """
     in_memory = rows is not None
     if not os.path.isfile(gff_path) or (not in_memory and not os.path.isfile(csv_path)):
@@ -863,46 +784,35 @@ def run(
     # contained_in column; finalize drops these under --keep-truncated.
     contained_map = detect_contained_isoforms(results)
 
-    # Flag string per cluster. With splice_scan the flags come from the forced
-    # alignment (disablements where no intron could fit); otherwise from the
-    # premature-stop count. Either way a non-empty string tags the cluster
-    # pseudogenic, and truncated supersedes it, so truncated copies aren't scanned.
+    # Flag string per cluster: the disablements on exonfill's alignments where
+    # no intron could fit. A non-empty string tags the cluster pseudogenic;
+    # truncated supersedes it, so truncated copies aren't read.
+    scanned = [r for r in results if r.cluster_id not in truncated_cids]
+    exonfill_dir = os.path.join(os.path.dirname(os.path.abspath(gff_path)), "work")
+    found = _exonfill_findings(scanned, exonfill_dir)
+    deleted = _exonfill_deletions(scanned, exonfill_dir)
+    deletion_cids = {r.cluster_id for r in scanned if (r.family, r.cluster_idx) in deleted}
+    logv(f"  exonfill alignments: {len(found)} clusters")
+    missing = sum(1 for r in scanned if (r.family, r.cluster_idx) not in found)
+    if missing:
+        logerr(f"Pseudogene detect: {missing} clusters have no exonfill alignment "
+               "and were not checked for disablements.")
     gap_by_cid = {}
-    deletion_cids = set()
-    source = "splice scan" if splice_scan else "premature-stop count"
-    if splice_scan:
-        scanned = [r for r in results if r.cluster_id not in truncated_cids]
-        # exonfill has already aligned every junction; its paths replace the
-        # forced-splice scan unless SAPPHYRE_PSEUDO=forced asks for the scan
-        exonfill_dir = os.path.join(os.path.dirname(os.path.abspath(gff_path)), "work")
-        if (os.environ.get("SAPPHYRE_PSEUDO") != "forced"
-                and os.path.exists(os.path.join(exonfill_dir, "exonfill.exonscores.tsv"))):
-            found = _exonfill_findings(scanned, exonfill_dir)
-            deleted = _exonfill_deletions(scanned, exonfill_dir)
-            deletion_cids = {r.cluster_id for r in scanned if (r.family, r.cluster_idx) in deleted}
-            logv(f"  exonfill alignments: {len(found)} clusters")
-            source = "exonfill alignments"
-        else:
-            found = _splice_scan(scanned, clusters, gff_nodes, aa_dir, dataset_dir,
-                                 processes, table)
-        flags_by_cid = {}
-        for r in scanned:
-            f = found.get((r.family, r.cluster_idx))
-            if f is None or f.note:
-                # Not aligned: fall back to the premature-stop call.
-                flags_by_cid[r.cluster_id] = _disablement_flags(r)
-                continue
-            flags_by_cid[r.cluster_id] = (f.flags() if _splice_called(f) else "") or (
-                "fragment" if r.current_label == "Fragment" else "")
-            parts = []
-            if f.flags():
-                parts.append(f.flags())
-            if f.flags(gap=True):
-                parts.append("gap " + f.flags(gap=True))
-            if parts:
-                gap_by_cid[r.cluster_id] = " | ".join(parts)
-    else:
-        flags_by_cid = {r.cluster_id: _disablement_flags(r) for r in results}
+    flags_by_cid = {}
+    for r in scanned:
+        f = found.get((r.family, r.cluster_idx))
+        called = f is not None and _splice_called(f)
+        flags_by_cid[r.cluster_id] = (f.flags() if called else "") or (
+            "fragment" if r.current_label == "Fragment" else "")
+        if f is None:
+            continue
+        parts = []
+        if f.flags():
+            parts.append(f.flags())
+        if f.flags(gap=True):
+            parts.append("gap " + f.flags(gap=True))
+        if parts:
+            gap_by_cid[r.cluster_id] = " | ".join(parts)
 
     # Tag rows: set pseudogenic + contained_in. File mode re-reads the CSV;
     # in-memory mode mutates the passed rows/fieldnames.
@@ -920,15 +830,14 @@ def run(
         fieldnames.append("isoform_type")
     if "contained_in" not in fieldnames:
         fieldnames.append("contained_in")
-    if splice_scan and "splice_flags" not in fieldnames:
+    if "splice_flags" not in fieldnames:
         fieldnames.append("splice_flags")
     # Sliced in place so an in-memory caller's list loses the rows too.
     target_rows[:] = [r for r in target_rows if _row_cluster_id(r) not in dead_end_cids]
     for row in target_rows:
         cid = _row_cluster_id(row)
         row["contained_in"] = contained_map.get(cid, "")
-        if splice_scan:
-            row["splice_flags"] = gap_by_cid.get(cid, "")
+        row["splice_flags"] = gap_by_cid.get(cid, "")
         # Truncated supersedes the flag string. isoform_type is left alone so
         # the MXE/N-terminal call survives and re-runs agree.
         if cid in truncated_cids:
@@ -949,7 +858,7 @@ def run(
 
     tagged, breakdown = _tag_breakdown(tags)
     logv(f"Pseudogene detect: {len(results)} clusters analyzed, "
-        f"{tagged} tagged pseudogenic ({breakdown}; {source}), "
+        f"{tagged} tagged pseudogenic ({breakdown}; exonfill alignments), "
         f"{len(dead_end_cids)} dead-end C-terminal isoforms dropped.")
 
     return (target_rows, fieldnames) if in_memory else True

@@ -778,7 +778,7 @@ class SparseParentSeq:
     fetching only the fixed-size ``pseq:{sid}:{blk}`` chunks a requested window
     actually touches (cached per scaffold). Nothing whole-genome is ever
     decompressed or decoded. Chunks are stored in original case (softmask
-    preserved, for the native exon_dp reader), so a slice uppercases to match
+    preserved), so a slice uppercases to match
     the legacy loader: ``chunk_bytes.decode("ascii").upper()``.
 
     Fails loud (``KeyError``) if a covering chunk is missing -- a store bug

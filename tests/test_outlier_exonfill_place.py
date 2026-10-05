@@ -3,7 +3,7 @@ into its internal and terminal swaps (P_sulf 5A cluster 11 shape), the rows
 exonfill rebased onto a recovered tail (with exonfill_stage's renumbering), and
 which exons start or end every row they are in, and the kept piece of an exon exonfill cut."""
 
-from sapphyre.outlier.exonfill_place import _cut_pieces, _move_rows, _row_ends, _shed_tokens, _split_terminal
+from sapphyre.outlier.exonfill_place import _cut_pieces, _is_recovered_token, _move_rows, _row_ends, _shed_tokens, _split_terminal
 from sapphyre.outlier.exonfill_stage import _moved_rows
 
 # minus strand: gene order runs down the genome
@@ -174,3 +174,9 @@ def test_cut_pieces_map_the_kept_piece_to_its_exon(tmp_path):
 
 def test_cut_pieces_none_without_a_cut_log(tmp_path):
     assert _cut_pieces(str(tmp_path)) == {}
+
+
+def test__is_recovered_token():
+    assert (_is_recovered_token('GAP_gene_3')) == (True)
+    assert (_is_recovered_token('FLANK_gene_1')) == (True)
+    assert (_is_recovered_token('NODE_5')) == (False)

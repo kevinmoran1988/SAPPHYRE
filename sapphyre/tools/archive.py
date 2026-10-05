@@ -82,7 +82,6 @@ def process_folder(args, superfolder_path):
         "hmmfilter",
         "clusters",
         "exonfill",
-        "exonfinder",
         "resolve",
         "trimmed",
         "miniprot",
