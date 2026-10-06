@@ -9,7 +9,7 @@ The stage's output (aa, nt, GFF, cluster CSV) goes one level up (exonfill_place)
 """
 import bisect
 import csv
-from collections import defaultdict
+from collections import Counter, defaultdict
 import gzip
 import os
 import shutil
@@ -74,6 +74,11 @@ class DbGenome:
     def length(self, contig):
         return self._scaffold(contig)[1]
 
+    def total_length(self):
+        if self._pid != os.getpid():
+            self._open()
+        return sum(length for _, length in self._meta.values())
+
     def fetch(self, contig, a, b):
         sid, length = self._scaffold(contig)
         start, end = a - 1, min(b - 1, length - 1)
@@ -124,9 +129,20 @@ def _build_models(aa_dir, out_dir, dest, procs):
     return exonfill_model_cols(dest, procs)
 
 
-def _write_chains(resolve, aa_dir, cols, out):
+# A row is split where two of its exons lie further apart than this gene's hits
+# explain: a gap of SPLIT_MIN_GAP nt or more in which SPLIT_CHANCE or more hits
+# on the far exon's model nodes would lie by chance (hits on those nodes, same
+# strand, whole genome, times gap over genome length).
+SPLIT_MIN_GAP = 1000
+SPLIT_CHANCE = 0.05
+
+
+def _write_chains(resolve, aa_dir, cols, out, genome_len=0):
     """One G row per resolve cluster and scaffold/strand, one E row per record; records in no cluster are passive.
-    A record that is its span codon for codon gives its exon the frame: the span's coding-first base."""
+    A record that is its span codon for codon gives its exon the frame: the span's coding-first base.
+    A row with no alternative rows is split at the gaps chance explains (SPLIT_CHANCE): its largest part
+    stays, a part of two records or more becomes a row of its own, a single record goes back to no cluster.
+    Returns chains written, scaffolds, {chain: (gene, row)} and {(gene, row): (records gone, [(new row, records)])}."""
     gff = {}
     for gff_path in sorted(Path(resolve).glob("*_coords.gff"))[:1]:
         for line in open(gff_path):
@@ -142,6 +158,7 @@ def _write_chains(resolve, aa_dir, cols, out):
     n_chains = 0
     scaffolds = set()
     rows = {}  # chain id -> (gene, cluster_index)
+    splits = {}
     with open(out, "w") as o:
         o.write("# G gene model scaffold strand k_lo k_hi [flank_only|passive|imx]\n# E gene start end k1 k2 [codon]\n")
         for gene, c in sorted(cols.items()):
@@ -172,22 +189,67 @@ def _write_chains(resolve, aa_dir, cols, out):
                 codon = f"\t{b if st == '-' else a}" if b - a + 1 == 3 * size[n] else ""
                 return f"E\t{gid}\t{a}\t{b}\t{k1}\t{k2}{codon}\n"
 
+            strand_hits = defaultdict(list)
+            for n in span:
+                if n in gff and nodes_of(n):
+                    strand_hits[gff[n][3]].append(nodes_of(n))
+
+            def chance(n, gap):
+                """hits expected within gap nt on n's model nodes"""
+                k1, k2 = nodes_of(n)
+                hits = sum(1 for a, b in strand_hits[gff[n][3]]
+                           if min(b, k2) - max(a, k1) + 1 >= 0.5 * min(k2 - k1 + 1, b - a + 1))
+                return hits * gap / genome_len
+
+            def parts(ns):
+                """ns in genomic order, cut at the gaps chance explains"""
+                ns = sorted(ns, key=lambda n: gff[n][1])
+                out_, reach = [[ns[0]]], gff[ns[0]][2]
+                for i in range(1, len(ns)):
+                    gap = gff[ns[i]][1] - reach - 1
+                    far = ns[i - 1] if i <= len(ns) - i else ns[i]  # the side with fewer records
+                    if gap >= SPLIT_MIN_GAP and chance(far, gap) >= SPLIT_CHANCE:
+                        out_.append([])
+                    out_[-1].append(ns[i])
+                    reach = max(reach, gff[ns[i]][2])
+                return out_
+
+            def write_chain(gid, ck, sc, st, ns, flag=""):
+                nonlocal n_chains
+                o.write(f"G\t{gid}\t{gene}\t{sc}\t{st}\t{klo}\t{khi}{flag}\n")
+                rows[gid] = (gene, ck)
+                for n in ns:
+                    o.write(exon_row(gid, n))
+                used.update(ns)
+                n_chains += 1
+                scaffolds.add(sc)
+
             used = set()
+            heads = Counter(ck.split("_")[0] for ck, _, _ in clusters.get(gene, []))
+            top = max((int(h) for h in heads if h.isdigit()), default=0)
+            made = {}  # records of a part split off -> its row
             for ck, nodes, iso in clusters.get(gene, []):
                 groups = {}
                 for n in nodes:
                     if n in gff and n in span and nodes_of(n):
                         groups.setdefault((gff[n][0], gff[n][3]), []).append(n)
-                        used.add(n)
+                plain = genome_len and iso == "" and heads[ck.split("_")[0]] == 1
                 for gi, ((sc, st), ns) in enumerate(sorted(groups.items())):
+                    ps = parts(ns) if plain and len(ns) > 1 else [ns]
+                    keep = max(ps, key=lambda p: sum(size[n] for n in p))
                     gid = f"{gene}#{ck}" + (f"@{gi}" if len(groups) > 1 else "")
                     flag = "\tflank_only" if iso == "N-terminal" else "\timx" if iso == "IMX" else ""
-                    o.write(f"G\t{gid}\t{gene}\t{sc}\t{st}\t{klo}\t{khi}{flag}\n")
-                    rows[gid] = (gene, ck)
-                    for n in ns:
-                        o.write(exon_row(gid, n))
-                    n_chains += 1
-                    scaffolds.add(sc)
+                    write_chain(gid, ck, sc, st, [n for n in ns if n in keep], flag)
+                    for p in ps:
+                        if p is keep:
+                            continue
+                        gone, new = splits.setdefault((gene, ck), (set(), []))
+                        gone.update(p)
+                        if len(p) > 1 and tuple(p) not in made:
+                            top += 1
+                            made[tuple(p)] = str(top)
+                            new.append((str(top), p))
+                            write_chain(f"{gene}#{top}", str(top), sc, st, p)
             for n in sorted(span):
                 if n in used or n not in gff or not nodes_of(n):
                     continue
@@ -195,7 +257,7 @@ def _write_chains(resolve, aa_dir, cols, out):
                 o.write(f"G\t{gene}#r{n}\t{gene}\t{sc}\t{st}\t{klo}\t{khi}\tpassive\n" + exon_row(f"{gene}#r{n}", n))
                 n_chains += 1
                 scaffolds.add(sc)
-    return n_chains, scaffolds, rows
+    return n_chains, scaffolds, rows, splits
 
 
 # reach needed around a chain: the engine's flank window (15 kb) plus margin
@@ -272,6 +334,10 @@ def _moved_rows(bf, rows, resolve):
         if head.isdigit():
             top[gene] = max(top[gene], int(head))
     fams = defaultdict(set)  # (gene, owner's index) -> indices of the rows on its tail
+    for gene, ck in rows.values():  # rows exonfill itself made count too
+        head = ck.split("_")[0]
+        if head.isdigit():
+            top[gene] = max(top[gene], int(head))
     for cid, own in owner_of.items():
         gene, ck = rows[cid]
         fams[(gene, rows[own][1])].add(ck)
@@ -333,10 +399,14 @@ def do_folder(folder, args, sub_dir):
     cols = _build_models(aa_dir, os.path.join(out, "models"), os.path.join(out, "models.bhmm"), max(1, args.processes))
 
     chains = os.path.join(out, "chains.tsv")
-    n_chains, scaffolds, rows = _write_chains(resolve, aa_dir, cols, chains)
+    genome = DbGenome(folder)
+    n_chains, scaffolds, rows, splits = _write_chains(resolve, aa_dir, cols, chains, genome.total_length())
+    if splits:
+        logv(f"exonfill: {len(splits)} rows split where their exons lie too far apart for this gene's hit density; "
+             f"{sum(len(new) for _, new in splits.values())} new rows")
 
     # only the chains' neighbourhoods are read, not whole scaffolds
-    seqs = _fetch_regions(DbGenome(folder), chains)
+    seqs = _fetch_regions(genome, chains)
     mb = sum(len(p) for v in seqs.values() for _, p in v.segs) / 1e6
     logv(f"exonfill: {len(cols)} models, {n_chains} chains, {len(scaffolds)} scaffolds, {mb:.1f} Mb fetched ({perf_counter() - t0:.1f}s)")
 
@@ -357,7 +427,7 @@ def do_folder(folder, args, sub_dir):
         for cid, (gene, ck) in rows.items():
             if "~m" in cid or named.get(cid) != (gene, ck):
                 fp.write(f"{cid}\t{ck}\n")
-    n = write_layout(root, args.orthoset, resolve, out, seqs, rows, args, cols, alts, moved)
+    n = write_layout(root, args.orthoset, resolve, out, seqs, rows, args, cols, alts, moved, splits)
     logv(f"exonfill: {n} recovered exons placed in outlier/exonfill ({perf_counter() - t2:.1f}s)")
     return True
 
