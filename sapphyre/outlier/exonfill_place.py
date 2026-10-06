@@ -273,9 +273,6 @@ def _place_gene(fn):
     ntd = dict(nt)
     by_tok = {h.split("|")[3]: (h, s) for h, s in natives}
     gene_toks += [h.split("|")[3] for h, _ in natives]
-    # residues each row holds, by column, for the disagreement check
-    held = {h.split("|")[3]: {i: c for i, c in enumerate(sq) if c != "-"}
-            for h, sq in natives if h.split("|")[3] not in absorbed}
     # rows as {column: residue}; a column is an int or ("new", after, k), a
     # column added after an existing one
     plan, row_nt = {}, {}
@@ -367,12 +364,34 @@ def _place_gene(fn):
                 into.setdefault(key_of(st, os_, oe, q + 3 * n_), c)
         return into
 
+    def record_codons(tok):
+        """anchors of record tok and of the records joined into it"""
+        into = {}
+        for t in [tok] + sorted(x for x in absorbed if joined_into.get(x) == tok):
+            anchors(t, into)
+        return into
+
+    # a grown span that holds none of its records' codons was read in another
+    # frame: those records stay as they are
+    off_frame = set()
+    for tok in [t for t in by_tok if t in grow and t not in absorbed]:
+        ns, ne, fr, _ = grow[tok]
+        own = record_codons(tok)
+        if own and not any(key_of(loc0[tok][3], ns, ne, fr + 3 * j) in own for j in range((ne - ns + 1 - fr) // 3)):
+            off_frame.add(tok)
+            absorbed -= {x for x in absorbed if joined_into.get(x) == tok}
+    if off_frame:
+        logv(f"exonfill: {gene}: {len(off_frame)} grown exons off their record's frame; records kept")
+    # residues each row holds, by column, for the disagreement check
+    held = {h.split("|")[3]: {i: c for i, c in enumerate(sq) if c != "-"}
+            for h, sq in natives if h.split("|")[3] not in absorbed}
+
     # natives: unchanged, trimmed, or grown over their refined span
     for h, s in natives:
         tok = h.split("|")[3]
         if tok in absorbed:
             continue
-        g = grow.get(tok)
+        g = None if tok in off_frame else grow.get(tok)
         if g is not None:
             sc, _, _, st = loc0[tok]
             cod = codons_of(sc, st, g[0], g[1], g[2])
@@ -382,9 +401,7 @@ def _place_gene(fn):
                 if res and res[-1] == "*":  # the gene's stop codon: in the span, not in the row
                     res, nodes, cod = res[:-1], nodes[:-1], cod[:-3]
                 # residues the records already hold keep their columns
-                anchor = {}
-                for t in [tok] + sorted(x for x in absorbed if joined_into.get(x) == tok):
-                    anchors(t, anchor)
+                anchor = record_codons(tok)
                 fixed, last = [], -1
                 for j in range(len(res)):
                     c = anchor.get(key_of(st, g[0], g[1], g[2] + 3 * j))
