@@ -13,6 +13,7 @@ token. An exon exonfill cut at an intron keeps its record for the piece that
 stays; the other piece is a recovered exon in the record's columns.
 """
 
+import bisect
 import os
 import shutil
 from collections import defaultdict
@@ -29,6 +30,11 @@ from ..utils.split_calc import build_ref_columns, cluster_row_metrics, conserved
 _RECOVERED = ("GAP_", "FLANK_")
 _COMP = str.maketrans("ACGTN", "TGCAN")
 MIN_AA = 5
+# an exon's unaligned end looks END_REACH columns, plus 3 per residue, to its
+# side for free insert columns; one within END_NODES model nodes of that end of
+# the model goes to the end's shared block at once
+END_NODES = 5
+END_REACH = 30
 _CTX = {}  # write_layout's state, read by _place_gene in forked workers
 
 
@@ -328,8 +334,11 @@ def _place_gene(fn):
         fixed: existing column per residue or None. Residues keep their fixed
         column, else their node's column when it is free, in order and agrees
         with the row's other exons; the rest go to free insert columns between
-        their neighbours, or to new columns. A row's first and last exon put
-        their unplaced ends in the alignment's shared leading and trailing block."""
+        or beside their neighbours, or to new columns. The unplaced end of a
+        row's first or last exon stays beside the exon when free insert columns
+        there hold all of it; else, or when the exon reaches that end of the
+        model (END_NODES), it goes to the alignment's shared leading or
+        trailing block, which costs no column of its own."""
         ms = mates(tok)
         first, last = _row_ends(tok, ms, loc, absorbed)
         others = [held[t] for t in ms if t in held]
@@ -366,13 +375,30 @@ def _place_gene(fn):
             m = j - i
             extra = max(0, m - len(free))
             if i == 0 and j < n:
-                # residues before the first placed one: new columns right against it, or the leading block
-                for q in range(m):
-                    out[("newr", -1 if first else hi - 1, m - 1 - q)] = res[i + q]
+                # residues before the first placed one: the free insert columns nearest
+                # to it, then the leading block or new columns right against it
+                near = [c for c in free if hi - c <= 3 * m + END_REACH][-m:]
+                if first and (len(near) < m or bisect.bisect_left(mcols, hi) <= END_NODES):
+                    for q in range(m):
+                        out[("newr", -1, m - 1 - q)] = res[i + q]
+                else:
+                    for q, c in enumerate(near):
+                        out[c] = res[i + q]
+                    for q in range(m - len(near)):
+                        out[("newr", hi - 1, m - len(near) - 1 - q)] = res[i + len(near) + q]
             elif j == n and i > 0:
-                # residues after the last placed one: new columns right after it, or the trailing block
-                for q in range(m):
-                    out[("new", width - 1 if last else lo, q)] = res[i + q]
+                # residues after the last placed one: the free insert columns nearest
+                # to it, after the trailing block or new columns right after it
+                near = [c for c in free if c - lo <= 3 * m + END_REACH][:m]
+                if last and (len(near) < m or len(mcols) - bisect.bisect_right(mcols, lo) <= END_NODES):
+                    for q in range(m):
+                        out[("new", width - 1, q)] = res[i + q]
+                else:
+                    extra = m - len(near)
+                    for q in range(extra):
+                        out[("new", lo, q)] = res[i + q]
+                    for q, c in enumerate(near):
+                        out[c] = res[i + extra + q]
             else:
                 for q in range(m):
                     c = ("new", lo, q) if q < extra else free[q - extra]
