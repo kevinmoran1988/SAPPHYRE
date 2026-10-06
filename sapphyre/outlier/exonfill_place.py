@@ -35,6 +35,10 @@ MIN_AA = 5
 # the model goes to the end's shared block at once
 END_NODES = 5
 END_REACH = 30
+# up to STRAY_MAX residues set on model nodes STRAY_JUMP nodes or more beyond
+# the rest of an exon are not aligned there: they stay with the exon
+STRAY_JUMP = 5
+STRAY_MAX = 7
 _CTX = {}  # write_layout's state, read by _place_gene in forked workers
 
 
@@ -334,7 +338,9 @@ def _place_gene(fn):
         fixed: existing column per residue or None. Residues keep their fixed
         column, else their node's column when it is free, in order and agrees
         with the row's other exons; the rest go to free insert columns between
-        or beside their neighbours, or to new columns. The unplaced end of a
+        or beside their neighbours, or to new columns. A few residues at an
+        end whose nodes lie well past the rest (STRAY_JUMP, STRAY_MAX) count as
+        unplaced. The unplaced end of a
         row's first or last exon stays beside the exon when free insert columns
         there hold all of it; else, or when the exon reaches that end of the
         model (END_NODES), it goes to the alignment's shared leading or
@@ -360,6 +366,16 @@ def _place_gene(fn):
                 c = mcols[k - 1]
                 if prev < c < nxt[j + 1] and c < width and ok(c, res[j]):
                     col[j] = prev = c
+        # a few residues at either end set alone past a run of skipped model nodes
+        for step in (1, -1):
+            while True:
+                at = [j for j in range(n) if col[j] is not None][::step]
+                cut = next((q for q in range(1, len(at)) if bisect.bisect_left(mcols, max(col[at[q - 1]], col[at[q]]))
+                            - bisect.bisect_right(mcols, min(col[at[q - 1]], col[at[q]])) >= STRAY_JUMP), None)
+                if cut is None or cut > STRAY_MAX or any(fixed[j] is not None for j in at[:cut]):
+                    break
+                for j in at[:cut]:
+                    col[j] = None
         out, j = {}, 0
         while j < n:
             if col[j] is not None:
