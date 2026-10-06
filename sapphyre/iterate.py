@@ -208,7 +208,8 @@ def iterate(folder, args):
     with open(merge_cluster_expected) as csv:
         clusters = defaultdict(dict)
         gene_name_to_filename = {}
-        next(csv)
+        header = next(csv).strip().split(",")
+        pseudo_col = header.index("pseudogenic") if "pseudogenic" in header else None
         for line in csv:
             fields = line.strip().split(",")
             gene = fields[0]
@@ -219,7 +220,9 @@ def iterate(folder, args):
             ambiguous_fraction = float(fields[4])
 
             rank = "subpar"
-            if cluster_coverage >= 0.7 and ambiguous_fraction <= 0.025:
+            if pseudo_col is not None and len(fields) > pseudo_col and fields[pseudo_col]:
+                pass  # a row called a pseudogene is no reference for the next round
+            elif cluster_coverage >= 0.7 and ambiguous_fraction <= 0.025:
                 rank = "gold"
             elif cluster_coverage >= 0.33 and ambiguous_fraction <= 0.05:
                 rank = "silver"
@@ -283,6 +286,8 @@ def iterate(folder, args):
                     continue
 
                 this_seq = seq.upper().replace("-", "").replace("X", "N")
+                if "*" in this_seq:
+                    continue  # nor is a sequence that holds a stop
                 this_seqs[len(this_seqs)] = (rank, this_header + "|" + rank, this_seq)
 
             if not this_seqs:
