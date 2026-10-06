@@ -6,7 +6,10 @@ from glob import glob
 import gc
 import traceback
 
-from .utils.common import get_orthoset, set_iteration_target_cap, is_taxon_path, set_taxa_log
+from .utils.common import (
+    _iteration_has_pipeline_data, get_orthoset, is_taxon_path,
+    set_iteration_target_cap, set_taxa_log,
+)
 from .utils.core import logerr, reset_elapsed, reset_module
 
 from . import rocky
@@ -84,15 +87,7 @@ def _scan_iteration_root(orthoset_root, orthoset):
     if max_n == 0:
         return 0
     iter_dir = os.path.join(orthoset_root, f"iteration{max_n}")
-    has_data = False
-    try:
-        for entry in os.listdir(iter_dir):
-            if entry != "iterate":
-                has_data = True
-                break
-    except OSError:
-        pass
-    if not has_data:
+    if not _iteration_has_pipeline_data(iter_dir):
         # Spec-only iteration -- pipeline runs into it next.
         return max_n
     next_spec = os.path.join(

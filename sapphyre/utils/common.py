@@ -335,8 +335,13 @@ def latest_iteration(taxa_dir, orthoset):
     return max_n
 
 
+# Entries of iteration<N>/ that are not pipeline output: its input spec, and the
+# logs/ a run opens there before any stage has written anything.
+_NOT_PIPELINE_OUTPUT = frozenset(("iterate", "logs"))
+
+
 def _iteration_has_pipeline_data(iter_dir):
-    """True if iteration<N>/ has anything beyond the iterate spec.
+    """True if iteration<N>/ has anything beyond the iterate spec and logs.
 
     iteration<N>/iterate/<orthoset>/ now belongs to iteration<N>'s pipeline
     run as its input spec; it does not by itself indicate the iteration
@@ -347,7 +352,7 @@ def _iteration_has_pipeline_data(iter_dir):
         return False
     try:
         for entry in os.listdir(iter_dir):
-            if entry != "iterate":
+            if entry not in _NOT_PIPELINE_OUTPUT:
                 return True
     except OSError:
         return False
@@ -464,7 +469,7 @@ def verify_and_clean_broken_iteration(taxa_dir, orthoset):
     reuses that partial state and fails -- the manual workaround being to delete
     the folder. Detect that case and remove the iteration's pipeline output
     while KEEPING its valid ``iterate/`` spec (written by the previous, complete
-    iteration), so stages rebuild it cleanly.
+    iteration) and its ``logs/``, so stages rebuild it cleanly.
 
     Scoped to iteration2+ whose own ``iterate/`` spec finished building (its
     ``<orthoset>/`` subfolder is there -- makeref writes that last): iteration1
@@ -494,12 +499,12 @@ def verify_and_clean_broken_iteration(taxa_dir, orthoset):
     logerr(
         f"Iteration {n} at {iter_dir} is incomplete (no '{_ITERATION_TERMINAL_DIR}/' "
         "output) -- a previous run crashed mid-pipeline. Clearing its partial "
-        "output so this run rebuilds it cleanly (the iterate spec is kept)."
+        "output so this run rebuilds it cleanly (the iterate spec and logs are kept)."
     )
     cleaned = False
     for entry in os.listdir(iter_dir):
-        if entry == "iterate":
-            continue  # preserve the valid input spec
+        if entry in _NOT_PIPELINE_OUTPUT:
+            continue  # preserve the valid input spec and the logs
         path = os.path.join(iter_dir, entry)
         try:
             rmtree(path) if os.path.isdir(path) else os.remove(path)
