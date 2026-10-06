@@ -125,7 +125,8 @@ def _build_models(aa_dir, out_dir, dest, procs):
 
 
 def _write_chains(resolve, aa_dir, cols, out):
-    """One G row per resolve cluster and scaffold/strand, one E row per record; records in no cluster are passive."""
+    """One G row per resolve cluster and scaffold/strand, one E row per record; records in no cluster are passive.
+    A record that is its span codon for codon gives its exon the frame: the span's coding-first base."""
     gff = {}
     for gff_path in sorted(Path(resolve).glob("*_coords.gff"))[:1]:
         for line in open(gff_path):
@@ -142,11 +143,11 @@ def _write_chains(resolve, aa_dir, cols, out):
     scaffolds = set()
     rows = {}  # chain id -> (gene, cluster_index)
     with open(out, "w") as o:
-        o.write("# G gene model scaffold strand k_lo k_hi [flank_only|passive|imx]\n# E gene start end k1 k2\n")
+        o.write("# G gene model scaffold strand k_lo k_hi [flank_only|passive|imx]\n# E gene start end k1 k2 [codon]\n")
         for gene, c in sorted(cols.items()):
             if gene not in files:
                 continue
-            starts, ends, span = [], [], {}
+            starts, ends, span, size = [], [], {}, {}
             for h, s in _read_msa(os.path.join(aa_dir, files[gene])):
                 idx = [i for i, x in enumerate(s) if x not in "-."]
                 if not idx:
@@ -155,6 +156,7 @@ def _write_chains(resolve, aa_dir, cols, out):
                     starts.append(idx[0]); ends.append(idx[-1])
                 elif len(h.split("|")) > 3:
                     span[h.split("|")[3]] = (idx[0], idx[-1])
+                    size[h.split("|")[3]] = len(idx)
             if not starts:
                 continue
             starts.sort(); ends.sort()
@@ -164,6 +166,11 @@ def _write_chains(resolve, aa_dir, cols, out):
             def nodes_of(n):
                 k1, k2 = bisect.bisect_left(c, span[n][0]) + 1, bisect.bisect_right(c, span[n][1])
                 return (k1, k2) if k1 <= k2 else None
+
+            def exon_row(gid, n):
+                (k1, k2), (_, a, b, st) = nodes_of(n), gff[n]
+                codon = f"\t{b if st == '-' else a}" if b - a + 1 == 3 * size[n] else ""
+                return f"E\t{gid}\t{a}\t{b}\t{k1}\t{k2}{codon}\n"
 
             used = set()
             for ck, nodes, iso in clusters.get(gene, []):
@@ -178,15 +185,14 @@ def _write_chains(resolve, aa_dir, cols, out):
                     o.write(f"G\t{gid}\t{gene}\t{sc}\t{st}\t{klo}\t{khi}{flag}\n")
                     rows[gid] = (gene, ck)
                     for n in ns:
-                        (k1, k2), (_, a, b, _) = nodes_of(n), gff[n]
-                        o.write(f"E\t{gid}\t{a}\t{b}\t{k1}\t{k2}\n")
+                        o.write(exon_row(gid, n))
                     n_chains += 1
                     scaffolds.add(sc)
             for n in sorted(span):
                 if n in used or n not in gff or not nodes_of(n):
                     continue
-                (k1, k2), (sc, a, b, st) = nodes_of(n), gff[n]
-                o.write(f"G\t{gene}#r{n}\t{gene}\t{sc}\t{st}\t{klo}\t{khi}\tpassive\nE\t{gene}#r{n}\t{a}\t{b}\t{k1}\t{k2}\n")
+                sc, _, _, st = gff[n]
+                o.write(f"G\t{gene}#r{n}\t{gene}\t{sc}\t{st}\t{klo}\t{khi}\tpassive\n" + exon_row(f"{gene}#r{n}", n))
                 n_chains += 1
                 scaffolds.add(sc)
     return n_chains, scaffolds, rows
