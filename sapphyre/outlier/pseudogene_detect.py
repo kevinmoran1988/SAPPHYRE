@@ -608,12 +608,14 @@ def _exonfill_deletions(results, exonfill_dir):
     return out
 
 
-def _exonfill_findings(results, exonfill_dir):
+def _exonfill_findings(results, exonfill_dir, gff_nodes):
     """Findings per (family, cluster_idx) from exonfill's alignments:
     frameshifts, stops and non-canonical introns on the refined junction paths
     (disablements.tsv), plus in-frame stops inside each exon (exonscores.tsv,
     always tight). A disablement belongs to the rows of the chain it was found
-    on; an alternative chain's row is in alt_rows.tsv."""
+    on; an alternative chain's row is in alt_rows.tsv. A row placement split off
+    a terminal isoform has no chain of its own and takes its findings from the
+    chains of its base row and that row's alternatives."""
     want = {(r.family, r.cluster_idx) for r in results}
     alt_row = {}
     path = os.path.join(exonfill_dir, "exonfill.alt_rows.tsv")
@@ -621,6 +623,7 @@ def _exonfill_findings(results, exonfill_dir):
         with open(path) as fp:
             alt_row = dict(line.rstrip("\n").split("\t") for line in fp if "\t" in line)
     exon_stops = {}   # chain -> [positions]
+    exon_spans = {}   # chain -> {exon index: (scaffold, start, end)}
     row_chains = {}   # (family, idx) -> [chains]
     with open(os.path.join(exonfill_dir, "exonfill.exonscores.tsv")) as fp:
         for line in fp:
@@ -632,14 +635,15 @@ def _exonfill_findings(results, exonfill_dir):
                 continue
             fam, rest = cid.split("#", 1)
             key = (fam, alt_row.get(cid, rest.split("@")[0]))
-            if key not in want:
-                continue
             if cid not in exon_stops:
                 exon_stops[cid] = []
+                exon_spans[cid] = {}
                 row_chains.setdefault(key, []).append(cid)
+            exon_spans[cid][int(f[1]) - 1] = (f[2], int(f[4]), int(f[5]))
             if len(f) > 14 and f[14]:
                 exon_stops[cid] += [int(x) for x in f[14].split(",")]
     jx_gap = {}       # junction -> nt between exonfill's exons
+    jx_exons = {}     # (chain, junction) -> its two exon indices
     path = os.path.join(exonfill_dir, "exonfill.junctions.tsv")
     if os.path.exists(path):
         with open(path) as fp:
@@ -647,8 +651,9 @@ def _exonfill_findings(results, exonfill_dir):
                 f = line.rstrip("\n").split("\t")
                 if len(f) >= 12:
                     jx_gap[f[11]] = int(f[6])
+                    jx_exons[(f[0], f[11])] = (int(f[3]), int(f[4]))
     hits = _untrimmed_hits(exonfill_dir)
-    by_chain = {}     # chain -> [(pos, kind, n, tight)]
+    by_chain = {}     # chain -> [(pos, kind, n, tight, junction)]
     path = os.path.join(exonfill_dir, "exonfill.disablements.tsv")
     if os.path.exists(path):
         with open(path) as fp:
@@ -660,13 +665,14 @@ def _exonfill_findings(results, exonfill_dir):
                 if f[4] == "fs" and not tight:
                     tight = (jx_gap.get(f[3], _FS_MIN_INTRON) < _FS_MIN_INTRON
                              or _in_untrimmed(hits.get((f[1], f[2], f[0].split("#", 1)[0]), ()), pos))
-                by_chain.setdefault(f[0], []).append((pos, f[4], int(f[6]), tight))
-    out = {}
-    for key, chains in row_chains.items():
+                by_chain.setdefault(f[0], []).append((pos, f[4], int(f[6]), tight, f[3]))
+
+    def collect(chains, on_junction=None, in_exon=None):
+        """Findings of these chains; the two tests, when given, pick the ones a row holds."""
         fs_, stops, nonc, seen = [], [], 0, set()
         for cid in chains:
-            for pos, kind, n, tight in by_chain.get(cid, ()):
-                if (pos, kind) in seen:
+            for pos, kind, n, tight, jx in by_chain.get(cid, ()):
+                if (pos, kind) in seen or (on_junction and not on_junction(cid, jx)):
                     continue
                 seen.add((pos, kind))
                 if kind == "fs":
@@ -678,10 +684,42 @@ def _exonfill_findings(results, exonfill_dir):
         have = [p for p, *_ in stops]
         for cid in chains:
             for pos in exon_stops[cid]:
+                if in_exon and not in_exon(cid, pos):
+                    continue
                 if all(abs(pos - q) > 2 for q in have):
                     stops.append((pos, 0, 0, True))
                     have.append(pos)
-        out[key] = Findings(frameshifts=fs_, stops=stops, noncanonical=nonc)
+        return Findings(frameshifts=fs_, stops=stops, noncanonical=nonc)
+
+    out = {key: collect(chains) for key, chains in row_chains.items() if key in want}
+    for r in results:
+        key = (r.family, r.cluster_idx)
+        if key in out:
+            continue
+        root = r.cluster_idx.split("_")[0]
+        chains = [c for (fam, idx), cs in row_chains.items()
+                  if fam == r.family and idx.split("_")[0] == root for c in cs]
+        own = sorted(gff_nodes[n][:3] for n in r.nodes_in_cluster.split("; ") if n in gff_nodes)
+        if not chains or not own:
+            continue
+
+        def holds(sc, lo, hi):
+            return any(s == sc and a <= hi and b >= lo for s, a, b in own)
+
+        def on_junction(cid, jx):
+            # both exons are the row's, with none of its exons between them
+            pair, ex = jx_exons.get((cid, jx)), exon_spans[cid]
+            if pair is None or pair[0] not in ex or pair[1] not in ex:
+                return False
+            (sc, s1, e1), (_, s2, e2) = ex[pair[0]], ex[pair[1]]
+            lo, hi = min(e1, e2), max(s1, s2)
+            return (holds(sc, s1, e1) and holds(sc, s2, e2)
+                    and not any(s == sc and a > lo and b < hi for s, a, b in own))
+
+        def in_exon(cid, pos):
+            return any(lo <= pos <= hi and holds(sc, pos, pos) for sc, lo, hi in exon_spans[cid].values())
+
+        out[key] = collect(chains, on_junction, in_exon)
     return out
 
 
@@ -789,7 +827,7 @@ def run(
     # truncated supersedes it, so truncated copies aren't read.
     scanned = [r for r in results if r.cluster_id not in truncated_cids]
     exonfill_dir = os.path.join(os.path.dirname(os.path.abspath(gff_path)), "work")
-    found = _exonfill_findings(scanned, exonfill_dir)
+    found = _exonfill_findings(scanned, exonfill_dir, gff_nodes)
     deleted = _exonfill_deletions(scanned, exonfill_dir)
     deletion_cids = {r.cluster_id for r in scanned if (r.family, r.cluster_idx) in deleted}
     logv(f"  exonfill alignments: {len(found)} clusters")
