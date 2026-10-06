@@ -2130,6 +2130,38 @@ def normalize_node_key(node: str) -> str:
     return _NUMERIC_SUFFIX_RE.sub("", node)
 
 
+def emitted_node_ids(gff_lines: list[str]) -> dict[str, str]:
+    """Final ids of the nodes named on ``gff_lines``, numbered by position.
+
+    The first node of a base id carries it bare, the next ``<base>_1``, then
+    ``<base>_2``: the suffix counts the exons written for that base, by rising
+    genomic position on either strand. The ids the hits carry so far are only
+    unique; hits merged or filtered since left gaps in them. Returns
+    {id: final id} for the ids that change.
+    """
+    start = {}
+    for line in gff_lines:
+        name = _GFF_NAME_RE.search(line)
+        fields = line.split("\t")
+        if not name or len(fields) < 9:
+            continue
+        at = int(fields[3])
+        for sub in name.group(1).split("&&"):
+            start[sub] = min(at, start.get(sub, at))
+    count = Counter()
+    final = {}
+    for sub in sorted(start, key=start.get):
+        base = sub.split("_")[0]
+        final[sub] = f"{base}_{count[base]}" if count[base] else base
+        count[base] += 1
+    return {sub: new for sub, new in final.items() if sub != new}
+
+
+def rename_node(node: str, ids: dict[str, str]) -> str:
+    """``node`` with each of its ids replaced by its final id."""
+    return "&&".join(ids.get(sub, sub) for sub in node.split("&&"))
+
+
 def dedupe_preserve_order(items: list) -> list:
     """Return a list of unique items while preserving first-seen order.
 
@@ -3326,6 +3358,21 @@ def main(args: Namespace):
             f"ALL: gff overlap filter removed {len(removed_gff_tuples)} entries total"
         )
 
+    # nothing is dropped past this point: node suffixes are rebased to count
+    # the exons written
+    final_ids = emitted_node_ids(gff_output)
+    if final_ids:
+        gff_output = [
+            _GFF_NAME_RE.sub(lambda m: "Name=" + rename_node(m.group(1), final_ids), line, count=1)
+            for line in gff_output
+        ]
+        global_change_log.append(f"ALL: rebased {len(final_ids)} node suffixes")
+
+    def final_header(header):
+        parts = header.split("|")
+        parts[3] = rename_node(parts[3], final_ids)
+        return "|".join(parts)
+
     for gene in aa_output:
         aa_output_path = path.join(aa_out_path, gene + ".aa.fa")
 
@@ -3340,6 +3387,7 @@ def main(args: Namespace):
 
                 if (hit_gene, node, frame) in removed_gff_tuples:
                     continue
+                header = final_header(header)
 
             filtered_aa_out.append((header, seq))
 
@@ -3364,7 +3412,7 @@ def main(args: Namespace):
                 if (hit_gene, node, frame) in removed_gff_tuples:
                     continue
 
-                filtered_nt_out.append((header, seq))
+                filtered_nt_out.append((final_header(header), seq))
 
             log_count_change(
                 global_change_log,
