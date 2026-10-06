@@ -1566,12 +1566,15 @@ def _do_top_reference(
     most_common,
     valid_variants,
     pool,
+    base_genes=(),
 ):
     """Select + realign top references per gene.
 
     Returns ``(top_ref_picked, quick_top_ref)``.  ``exclusive_refs`` is the set
     of reference headers to exclude (genome passes a real set; reads passes an
     empty set).  Persisting ``getall:valid_refs`` is left to the caller.
+    ``base_genes`` have no hit; each gets a top file of all its references and
+    stays out of the returned picks.
     """
     orthoset_raw_path = path.join(orthoset_path, "raw")
     top_path = top_dir(input_path, args.orthoset)
@@ -1599,6 +1602,10 @@ def _do_top_reference(
             suffix = ".aln.fa"
             break
 
+    base_genes = [gene for gene in base_genes if gene in gene_target_to_taxa]
+    top_genes = [(gene, valid_variants[gene]) for gene in present_genes]
+    top_genes += [(gene, list(gene_target_to_taxa[gene])) for gene in base_genes]
+
     most_common_lookup = dict(most_common)
     arguments = [
         (
@@ -1609,7 +1616,7 @@ def _do_top_reference(
             suffix,
             most_common_lookup,
             gene_target_to_taxa[gene],
-            valid_variants[gene],
+            variants,
             top_path,
             gene,
             args.top_ref_min,
@@ -1617,12 +1624,13 @@ def _do_top_reference(
             args.top_ref_limit,
             args.align_method,
         )
-        for gene in present_genes
+        for gene, variants in top_genes
     ]
 
     # Clean stale files
+    kept = {gene for gene, _ in top_genes}
     for item in listdir(top_path):
-        if item.split(".", 1)[0] not in present_genes and ".aln.fa" in item:
+        if item.split(".", 1)[0] not in kept and ".aln.fa" in item:
             remove(path.join(top_path, item))
 
     if pool is not None:
@@ -1630,7 +1638,7 @@ def _do_top_reference(
     else:
         top_ref_result = [top_reference_realign(*a) for a in arguments]
 
-    top_ref_picked = dict(top_ref_result)
+    top_ref_picked = dict(top_ref_result[: len(present_genes)])
     quick_top_ref = set()
     for gene in present_genes:
         quick_top_ref.update(top_ref_picked[gene])

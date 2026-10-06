@@ -21,6 +21,7 @@ from ..utils.common import (
 )
 from wrap_rocks import RocksDB
 from ..utils.core import log_step, logv, logerr, get_temp_dir, reset_lap
+from ..utils.reporter_utils import normalize_gene_name
 from ..utils.worker_pool import get_shared_pool
 from ..utils.diamond_utils import (
     ConvertArgs,
@@ -520,6 +521,9 @@ def main(args: Namespace) -> bool:
 
     log_step("Got Targets.", "Writing top reference alignment.", lap=True, elapsed=True)
 
+    # The reporter files a group's hits under its base gene, so the base
+    # gene needs a top file even when no hit landed on it.
+    base_genes = {normalize_gene_name(gene) for gene in present_genes} - present_genes
     top_ref_picked, quick_top_ref = _do_top_reference(
         args,
         orthoset_path,
@@ -530,6 +534,7 @@ def main(args: Namespace) -> bool:
         most_common,
         valid_variants,
         pool,
+        base_genes,
     )
     db.put_bytes("getall:valid_refs", json.encode(top_ref_picked))
 

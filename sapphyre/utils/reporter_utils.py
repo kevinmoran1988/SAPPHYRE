@@ -1,9 +1,27 @@
 from collections import namedtuple
+from functools import lru_cache
 import re
 from sapphyre_tools import translate
 from .core import logv
 from .common import decode_db, trim_to_codon
 from wrap_rocks import RocksDB
+
+_ITERATION_PREFIX_RE = re.compile(r"^iteration\d+_")
+_GROUP_SUFFIX_RE = re.compile(r"(_group\d+)+$")
+
+
+@lru_cache(maxsize=None)
+def normalize_gene_name(gene: str) -> str:
+    """Normalize a gene name by stripping iteration and group suffixes.
+
+    Args:
+    ----
+        gene (str): Raw gene name.
+    Returns:
+        str: Normalized gene name.
+    """
+    gene = _ITERATION_PREFIX_RE.sub("", gene)
+    return _GROUP_SUFFIX_RE.sub("", gene)
 
 
 def get_hmmresults(

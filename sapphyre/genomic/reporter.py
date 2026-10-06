@@ -1,7 +1,6 @@
 from argparse import Namespace
 import bisect
 from collections import Counter, defaultdict
-from functools import lru_cache
 import heapq
 from itertools import product
 from multiprocessing import get_context
@@ -493,26 +492,10 @@ def merge_hits(
     return hits, log
 
 
-_ITERATION_PREFIX_RE = re.compile(r"^iteration\d+_")
-_GROUP_SUFFIX_RE = re.compile(r"(_group\d+)+$")
 _GFF_NAME_RE = re.compile(r"Name=([^; ]+)")
 _GFF_PARENT_RE = re.compile(r"Parent=([^;]+)")
 _GFF_NOTE_RE = re.compile(r"Note=([^;]+)")
 _NUMERIC_SUFFIX_RE = re.compile(r"_\d+$")
-
-
-@lru_cache(maxsize=None)
-def normalize_gene_name(gene: str) -> str:
-    """Normalize a gene name by stripping iteration and group suffixes.
-
-    Args:
-    ----
-        gene (str): Raw gene name.
-    Returns:
-        str: Normalized gene name.
-    """
-    gene = _ITERATION_PREFIX_RE.sub("", gene)
-    return _GROUP_SUFFIX_RE.sub("", gene)
 
 
 def get_hit_length(hit: Hit) -> int:
