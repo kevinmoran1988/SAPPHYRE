@@ -7,7 +7,7 @@ import gc
 import traceback
 
 from .utils.common import (
-    _iteration_has_pipeline_data, get_orthoset, is_taxon_path,
+    _iteration_has_pipeline_data, get_orthoset, is_genome_by_flag, is_taxon_path,
     set_iteration_target_cap, set_taxa_log,
 )
 from .utils.core import logerr, reset_elapsed, reset_module
@@ -96,6 +96,15 @@ def _scan_iteration_root(orthoset_root, orthoset):
     if os.path.isdir(next_spec):
         return max_n + 1
     return max_n
+
+
+def _is_genome_input(input_path, in_folder):
+    """True when every taxon under ``input_path`` is a prepared genome."""
+    if is_taxon_path(input_path):
+        taxa = [input_path]
+    else:
+        taxa = glob(os.path.join(in_folder, *os.path.normpath(input_path).split(os.sep)[1:], "*.fa"))
+    return bool(taxa) and all(is_genome_by_flag(t) for t in taxa)
 
 
 def _clear_target_iterate_markers(input_path, orthoset, target, in_folder=None):
@@ -329,6 +338,11 @@ def main(args):
                 continue
             elif gfm in {"mapmulti", "mapreads"} and script == "hmmsearch":
                 continue
+            # A genome's sequences DB is built once; later rounds have nothing to prepare.
+            if script == "prepare" and iteration_i > 0 and all(
+                _is_genome_input(p, args.in_folder) for p in active_inputs
+            ):
+                continue
             sargs = config.get(script, {})
             if script != "iterate":
                 print(f"\nExecuting: {script.title()}")
@@ -380,6 +394,9 @@ def main(args):
                     continue
 
                 if input_path in failed_inputs:
+                    continue
+
+                if script == "prepare" and iteration_i > 0 and _is_genome_input(input_path, args.in_folder):
                     continue
 
                 reset_elapsed()  # taxa boundary; module total untouched
