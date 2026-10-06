@@ -140,9 +140,11 @@ SPLIT_CHANCE = 0.05
 def _write_chains(resolve, aa_dir, cols, out, genome_len=0):
     """One G row per resolve cluster and scaffold/strand, one E row per record; records in no cluster are passive.
     A record that is its span codon for codon gives its exon the frame: the span's coding-first base.
-    A row with no alternative rows is split at the gaps chance explains (SPLIT_CHANCE): its largest part
-    stays, a part of two records or more becomes a row of its own, a single record goes back to no cluster.
-    Returns chains written, scaffolds, {chain: (gene, row)} and {(gene, row): (records gone, [(new row, records)])}."""
+    A row is split at the gaps chance explains (SPLIT_CHANCE): its largest part stays, a part of two
+    records or more becomes a row of its own, a single record goes back to no cluster. An alternative
+    row whose own exons fall outside the part that stays is no row at all.
+    Returns chains written, scaffolds, {chain: (gene, row)} and
+    {(gene, row): (records gone, [(new row, records)], row dropped)}."""
     gff = {}
     for gff_path in sorted(Path(resolve).glob("*_coords.gff"))[:1]:
         for line in open(gff_path):
@@ -228,24 +230,33 @@ def _write_chains(resolve, aa_dir, cols, out, genome_len=0):
             heads = Counter(ck.split("_")[0] for ck, _, _ in clusters.get(gene, []))
             top = max((int(h) for h in heads if h.isdigit()), default=0)
             made = {}  # records of a part split off -> its row
+            base_of = {}  # family -> records of its base row
+            for ck, nodes, iso in clusters.get(gene, []):
+                if "_" not in ck:
+                    base_of[ck] = set(nodes)
             for ck, nodes, iso in clusters.get(gene, []):
                 groups = {}
                 for n in nodes:
                     if n in gff and n in span and nodes_of(n):
                         groups.setdefault((gff[n][0], gff[n][3]), []).append(n)
-                plain = genome_len and iso == "" and heads[ck.split("_")[0]] == 1
+                alt = "_" in ck and heads[ck.split("_")[0]] > 1  # an alternative row of a family
+                own = set(nodes) - base_of.get(ck.split("_")[0], set()) if alt else set()
+                cuts = {k: parts(ns) if genome_len and len(ns) > 1 else [ns] for k, ns in groups.items()}
+                keeps = {k: max(ps, key=lambda p: sum(size[n] for n in p)) for k, ps in cuts.items()}
+                if any(n in own for k, ps in cuts.items() for p in ps if p is not keeps[k] for n in p):
+                    splits[(gene, ck)] = (set(nodes), [], True)
+                    continue
                 for gi, ((sc, st), ns) in enumerate(sorted(groups.items())):
-                    ps = parts(ns) if plain and len(ns) > 1 else [ns]
-                    keep = max(ps, key=lambda p: sum(size[n] for n in p))
+                    ps, keep = cuts[(sc, st)], keeps[(sc, st)]
                     gid = f"{gene}#{ck}" + (f"@{gi}" if len(groups) > 1 else "")
                     flag = "\tflank_only" if iso == "N-terminal" else "\timx" if iso == "IMX" else ""
                     write_chain(gid, ck, sc, st, [n for n in ns if n in keep], flag)
                     for p in ps:
                         if p is keep:
                             continue
-                        gone, new = splits.setdefault((gene, ck), (set(), []))
+                        gone, new, _ = splits.setdefault((gene, ck), (set(), [], False))
                         gone.update(p)
-                        if len(p) > 1 and tuple(p) not in made:
+                        if not alt and len(p) > 1 and tuple(p) not in made:
                             top += 1
                             made[tuple(p)] = str(top)
                             new.append((str(top), p))
@@ -403,7 +414,8 @@ def do_folder(folder, args, sub_dir):
     n_chains, scaffolds, rows, splits = _write_chains(resolve, aa_dir, cols, chains, genome.total_length())
     if splits:
         logv(f"exonfill: {len(splits)} rows split where their exons lie too far apart for this gene's hit density; "
-             f"{sum(len(new) for _, new in splits.values())} new rows")
+             f"{sum(len(new) for _, new, _ in splits.values())} new rows, "
+             f"{sum(drop for _, _, drop in splits.values())} alternative rows dropped")
 
     # only the chains' neighbourhoods are read, not whole scaffolds
     seqs = _fetch_regions(genome, chains)

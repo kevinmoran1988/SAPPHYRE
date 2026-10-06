@@ -154,16 +154,20 @@ def _move_rows(lines, moved):
 
 
 def _split_rows(lines, splits):
-    """Cluster CSV lines with each split row's far records taken out and the
-    rows made of them (_write_chains) added after the gene's other rows."""
-    out, tail = [lines[0]], defaultdict(list)
+    """Cluster CSV lines with each split row's far records taken out, the rows
+    made of them (_write_chains) added after the gene's other rows, and the
+    dropped alternative rows gone; a base row left alone is no longer a BASE row."""
+    out, tail, left = [lines[0]], defaultdict(list), set()
     for line in lines[1:]:
         f = line.split(",")
         key = (f[0].split(".aa.fa")[0], f[1]) if len(f) > 9 else None
         if key not in splits:
             out.append(line)
             continue
-        gone, new = splits[key]
+        gone, new, drop = splits[key]
+        if drop:
+            left.add((f[0], f[1].split("_")[0]))
+            continue
         toks = [t.strip() for t in f[5].split(";") if t.strip() and t.strip() not in gone]
         f[2], f[5] = str(len(toks)), "; ".join(toks)
         out.append(",".join(f))
@@ -172,12 +176,18 @@ def _split_rows(lines, splits):
             g[1], g[2], g[5] = ck, str(len(part)), "; ".join(part)
             g[6:10] = ["", "", "", ""]
             tail[f[0]].append(",".join(g))
+    size = defaultdict(int)
+    for line in out[1:]:
+        f = line.split(",")
+        size[(f[0], f[1].split("_")[0])] += 1
     res, n = [out[0]], len(out)
     for i in range(1, n):
-        res.append(out[i])
-        gene = out[i].split(",")[0]
-        if gene in tail and (i + 1 == n or out[i + 1].split(",")[0] != gene):
-            res += tail.pop(gene)
+        f = out[i].split(",")
+        if len(f) > 7 and f[7] == "BASE" and (f[0], f[1]) in left and size[(f[0], f[1])] == 1:
+            f[7] = ""
+        res.append(",".join(f))
+        if f[0] in tail and (i + 1 == n or out[i + 1].split(",")[0] != f[0]):
+            res += tail.pop(f[0])
     return res + [x for v in tail.values() for x in v]
 
 
@@ -628,7 +638,7 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
     resplit = set()  # rows whose records changed: their coverage is worked out again
     if splits:
         src_csv = _split_rows(src_csv, splits)
-        resplit = set(splits) | {(gene, ck) for (gene, _), (_, new) in splits.items() for ck, _ in new}
+        resplit = set(splits) | {(gene, ck) for (gene, _), (_, new, _) in splits.items() for ck, _ in new}
     if moved:
         src_csv = _move_rows(src_csv, moved)
 
