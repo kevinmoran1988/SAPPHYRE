@@ -963,6 +963,11 @@ def target_codes(df):
     return df["target"].to_physical().to_numpy()
 
 
+def target_categories(df):
+    """Every category of ``df["target"]`` as a Series, in code order."""
+    return df["target"].dtype.categories.to_series()
+
+
 def ref_taxa_index(df, target_to_taxon):
     """Resolve every target category once: its reference taxon, and presence.
 
@@ -975,7 +980,7 @@ def ref_taxa_index(df, target_to_taxon):
       * ``target_has_hit`` and ``present_genes`` cover targets with a hit;
       * ``missing`` is a hit target absent from the orthoset, or None.
     """
-    categories = df["target"].cat.get_categories().to_list()
+    categories = target_categories(df).to_list()
     # Marking codes replaces a hash scan of the whole target column.
     seen = zeros(len(categories), dtype=bool)
     seen[target_codes(df)] = True
@@ -1008,7 +1013,7 @@ def gene_index(df, target_to_taxon):
     Trailing -1 so target code -1 gathers gene -1; targets the orthoset doesn't
     know map to -1 as well.
     """
-    categories = df["target"].cat.get_categories().to_list()
+    categories = target_categories(df).to_list()
     per_category = []
     for target in categories:
         entry = target_to_taxon.get(target)
@@ -1139,7 +1144,7 @@ def select_hits(df, target_to_taxon, gene_taxons, *, genome, debug):
     # target, gene, ref and top-ref validity depend only on the target, so they
     # are resolved once per category actually present (filtering rows does not
     # prune categories).
-    categories = df["target"].cat.get_categories()
+    categories = target_categories(df)
     size = categories.len()
     cat_target, cat_gene, cat_ref = [None] * size, [None] * size, [None] * size
     valid = zeros(size, dtype=bool)
