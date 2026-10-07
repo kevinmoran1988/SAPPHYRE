@@ -63,8 +63,8 @@ _TRUNCATE_TAXA_RE = re.compile(
 _VALID_NT_CHARS = "ACGTUNRYSWKMBDHVacgtunryswkmbdhv"
 _STRIP_VALID_NT = str.maketrans("", "", _VALID_NT_CHARS)
 
-# A maximal N-free stretch of a scaffold: the pieces str.split("N") would give.
-_NON_N_RUN = re.compile(r"[^N]+")
+# Bytes of a genome file handed to the scanner at a time.
+GENOME_BLOCK = 1 << 23
 
 
 def check_nt_residues(name, seq):
@@ -77,14 +77,80 @@ def check_nt_residues(name, seq):
     if not illegal:
         return
     pos = seq.index(illegal[0])
-    offending = sorted(set(illegal))
     preview = seq[max(0, pos - 20) : pos + 21]
-    raise ValueError(
+    raise _illegal_residues(name, sorted(set(illegal)), pos, len(seq), preview)
+
+
+def _illegal_residues(name, offending, pos, length, preview) -> ValueError:
+    return ValueError(
         f"{name}: nucleotide sequence contains character(s) {offending} that "
         f"are not valid IUPAC nucleotide codes and would make bathsearch fail. "
-        f"First at offset {pos} of {len(seq)}: ...{preview}... Check the input "
+        f"First at offset {pos} of {length}: ...{preview}... Check the input "
         f"file for non-sequence data (e.g. a stray '|') on this record."
     )
+
+
+class FastaError(Exception):
+    """A genome file the scanner cannot read."""
+
+
+def _fasta_opener(path):
+    """How to open the file when it is FASTA, plain or gzip; None when it is not."""
+    try:
+        with open(path, "rb") as fh:
+            opener = isal_gzip.open if fh.read(2) == b"\x1f\x8b" else open
+        with opener(path, "rb") as fh:
+            return opener if fh.read(1) == b">" else None
+    except (OSError, EOFError):
+        return None
+
+
+def _genome_events(path, min_len: int):
+    """A genome file's scaffolds as sapphyre_tools.GenomeScanner reports them.
+
+    FASTA, plain or gzip, goes in a block at a time, so no scaffold is held
+    whole; anything else needletail reads goes in a record at a time.
+    """
+    scanner = sapphyre_tools.GenomeScanner(PARENT_CHUNK_SIZE, min_len)
+
+    def scan(call, *block):
+        try:
+            return call(*block)
+        except ValueError as e:
+            raise FastaError(f"{path}: {e}") from e
+
+    opener = _fasta_opener(path)
+    if opener is None:
+        for header, seq in parse_fasta(path, True):
+            if seq.startswith(">"):
+                check_nt_residues(header, seq)
+            record = b">%b\n%b\n" % (header.encode(), seq.encode("ascii", "replace"))
+            yield from scan(scanner.feed, record)
+    else:
+        try:
+            with opener(path, "rb") as fh:
+                while block := fh.read(GENOME_BLOCK):
+                    yield from scan(scanner.feed, block)
+        except (OSError, EOFError) as e:
+            raise FastaError(f"{path}: {e}") from e
+    yield from scan(scanner.finish)
+
+
+class _Scaffold:
+    """The scaffold being read."""
+
+    def __init__(self, raw_header: str, sid: int, dup: bool, keep: bool) -> None:
+        delimiter = "|" if "|" in raw_header else " "
+        self.name = raw_header.replace("\t", " ").split(delimiter)[0]
+        self.tags = (
+            "chromosome:" in raw_header,
+            "organelle: mitochondrion" in raw_header,
+            "organelle: plasmid" in raw_header,
+        )
+        self.sid = sid
+        self.dup = dup  # its name is taken: nothing of it is stored
+        self.blocks = 0  # pseq chunks written
+        self.kept = [] if keep else None  # the whole sequence, for -k
 
 
 class Counter1:
@@ -173,13 +239,14 @@ class GenomicProcessor:
         self.map_mode = map_mode
         self.this_index = Counter1()
         self.final = 0
+        self._scaffold: _Scaffold | None = None
 
     def process_as_genomic(self, fa_file_path: Path) -> bool:
         """Chomp a genomic FASTA into overlapping windows recorded in coords.
 
         The windows themselves are never stored -- they are rebuilt on demand
-        from the pseq chunks + original_coords downstream. Each scaffold's
-        chunks are written as soon as it is parsed, so the genome is never held
+        from the pseq chunks + original_coords downstream. A scaffold's chunks
+        are written as its residues are read, so not even one scaffold is held
         whole; this fills coords / input_tags / scaffold_index and counts windows
         for the summary log.
         """
@@ -192,21 +259,34 @@ class GenomicProcessor:
         prepared_pos = None if self.prepared_output is None else self.prepared_output.tell()
         file_names: list[str] = []
 
-        records = parse_fasta(fa_file_path, True)
+        events = _genome_events(fa_file_path, self.minimum_sequence_length)
         try:
             try:
-                for raw_header, parent_seq in records:
-                    self._chomp(raw_header, parent_seq, fa_file_path, file_names)
+                for kind, *found in events:
+                    if kind == "C":
+                        self._put_chunk(*found)
+                    elif kind == "H":
+                        self._scaffold = sc = _Scaffold(
+                            *found, len(self.scaffold_index), False, self.prepared_output is not None
+                        )
+                        sc.dup = sc.name in self.scaffold_names
+                    elif kind == "E":
+                        self._end_scaffold(*found, fa_file_path, file_names)
+                    else:
+                        length, pos, characters, preview = found
+                        raise _illegal_residues(self._scaffold.name, characters, pos, length, preview)
             except ValueError:
                 # A bad scaffold (duplicate name, illegal residue) used to be
                 # found only after the whole file parsed, so a parse error later
                 # in the file still wins: finish parsing before raising.
-                for _ in records:
+                self._drop_scaffold()
+                for _ in events:
                     pass
                 raise
-        except NeedletailError as e:
+        except (NeedletailError, FastaError) as e:
             if self.map_mode:
                 raise
+            self._drop_scaffold()
             self._roll_back(first_sid, first_window, first_node, first_final, prepared_pos, file_names)
             logv(f"Failed to parse {fa_file_path} with error:\n\t{e}\n", level=0)
             return False
@@ -234,43 +314,40 @@ class GenomicProcessor:
             self.prepared_output.seek(prepared_pos)
             self.prepared_output.truncate()
 
-    def _store_scaffold(self, name: str, parent_seq: str) -> None:
-        """Write one scaffold as pseq chunks and add it to the scaffold index.
+    def _put_chunk(self, chunk: bytes) -> None:
+        """Store the open scaffold's next chunk.
 
-        Stored in its ORIGINAL case (softmask preserved), matching the old
-        parentbatch blobs; readers uppercase. Chunks are keyed "pseq:{sid}:{blk}"
-        so the genome reporter can random-access a hit-region window instead of
-        decompressing a whole (up to chromosome-scale) blob. Sequences are
-        validated ASCII IUPAC (check_nt_residues), so character and byte offsets
-        agree and encode("ascii") fails loud on corruption.
+        In its ORIGINAL case (softmask preserved), matching the old parentbatch
+        blobs; readers uppercase. Chunks are keyed "pseq:{sid}:{blk}" so the
+        genome reporter can random-access a hit-region window instead of
+        decompressing a whole (up to chromosome-scale) blob.
         """
-        sid = len(self.scaffold_index)
-        parent_len = len(parent_seq)
-        self.scaffold_index.append(f"{name}\t{sid}\t0\t{parent_len}")
-        for blk, start in enumerate(range(0, parent_len, PARENT_CHUNK_SIZE)):
-            self.nt_db.put_bytes(
-                f"pseq:{sid}:{blk}",
-                parent_seq[start : start + PARENT_CHUNK_SIZE].encode("ascii"),
-            )
+        sc = self._scaffold
+        if sc.dup:
+            return
+        self.nt_db.put_bytes(f"pseq:{sc.sid}:{sc.blocks}", chunk)
+        sc.blocks += 1
+        if sc.kept is not None:
+            sc.kept.append(chunk)
 
-    def _chomp(self, raw_header: str, parent_seq: str, fa_file_path: Path, file_names: list[str]) -> None:
-        """Store one scaffold and record its windows."""
+    def _drop_scaffold(self) -> None:
+        """Forget a scaffold cut short, with the chunks it wrote."""
+        sc, self._scaffold = self._scaffold, None
+        if sc is not None:
+            for blk in range(sc.blocks):
+                self.nt_db.delete(f"pseq:{sc.sid}:{blk}")
+
+    def _end_scaffold(
+        self, parent_len: int, saw_n: bool, runs: list, last_chunk: bytes,
+        fa_file_path: Path, file_names: list[str],
+    ) -> None:
+        """Close the open scaffold and record its windows."""
         CHOMP_LEN = 1494
 
-        this_chromosome = "chromosome:" in raw_header
-        this_mitochondria = "organelle: mitochondrion" in raw_header
-        this_plasmid = "organelle: plasmid" in raw_header
-
-        delimiter = "|" if "|" in raw_header else " "
-
-        trimmed_header = raw_header.replace("\t", " ").split(delimiter)[0]
-        check_nt_residues(trimmed_header, parent_seq)
-        self.input_tags[trimmed_header] = (
-            this_chromosome,
-            this_mitochondria,
-            this_plasmid,
-        )
-        if trimmed_header in self.scaffold_names:
+        sc = self._scaffold
+        trimmed_header = sc.name
+        self.input_tags[trimmed_header] = sc.tags
+        if sc.dup:
             raise ValueError(
                 f"Duplicate scaffold name '{trimmed_header}' found in "
                 f"{fa_file_path}. Cannot store parent sequences with "
@@ -278,68 +355,46 @@ class GenomicProcessor:
             )
         self.scaffold_names.add(trimmed_header)
         file_names.append(trimmed_header)
-        self._store_scaffold(trimmed_header, parent_seq)
+        if last_chunk:
+            self._put_chunk(last_chunk)
+        self._scaffold = None
+        self.scaffold_index.append(f"{trimmed_header}\t{sc.sid}\t0\t{parent_len}")
 
-        if len(parent_seq) < self.minimum_sequence_length:
+        if parent_len < self.minimum_sequence_length:
             return
 
-        parent_len = len(parent_seq)
-
-        # Windows are tracked as offsets into parent_seq; a sequence is only
-        # sliced out when -k writes it.
-        if self.map_mode or "N" not in parent_seq:
-            n_sequences = [(0, parent_len)]
-        else:
-            n_sequences = [
-                run.span()
-                for run in _NON_N_RUN.finditer(parent_seq)
-                if run.end() - run.start() >= self.minimum_sequence_length
-            ]
-
+        # Windows are offsets into the scaffold; its sequence is only kept
+        # when -k writes them.
+        if self.map_mode or not saw_n:
+            runs = [(0, parent_len)]
         coords = self.coords
-        add_node = coords.nodes.append
-        add_scaffold_idx = coords.scaffold_idx.append
-        add_start = coords.starts.append
-        add_end = coords.ends.append
-        add_parent_len = coords.parent_lens.append
-        add_child_len = coords.child_lens.append
-        add_n_start = coords.n_starts.append
-        add_n_end = coords.n_ends.append
-
+        count, columns = sapphyre_tools.genome_windows(
+            runs, parent_len, CHOMP_LEN, self.overlap_length, self.minimum_sequence_length,
+            self.this_index.x, coords.scaffolds.get(trimmed_header, len(coords.scaffolds)),
+        )
+        if not count:
+            return
         # Entered in the scaffold table at its first window, not before.
-        scaffold_id = None
-        for start, end in n_sequences:
-            for i in range(0, end - start, CHOMP_LEN - self.overlap_length):
-                this_header = self.this_index.x
+        coords.scaffolds.setdefault(trimmed_header, len(coords.scaffolds))
+        for column, values in zip(
+            (
+                coords.nodes, coords.scaffold_idx, coords.starts, coords.ends,
+                coords.parent_lens, coords.child_lens, coords.n_starts, coords.n_ends,
+            ),
+            columns,
+        ):
+            column.frombytes(values)
 
-                this_child_len = min(CHOMP_LEN, end - start - i)
-                if this_child_len < self.minimum_sequence_length:
-                    continue
-
-                if scaffold_id is None:
-                    scaffold_id = coords.scaffolds.setdefault(
-                        trimmed_header, len(coords.scaffolds)
-                    )
-                add_node(this_header)
-                add_scaffold_idx(scaffold_id)
-                add_start(start + i)
-                add_end(start + i + this_child_len - 1)
-                add_parent_len(parent_len)
-                add_child_len(this_child_len - 1)
-                add_n_start(start)
-                add_n_end(end)
-
-                self.final += 1  # window count for the summary log
-
-                if self.prepared_output is not None:
-                    window_start = start + i
-                    self.prepared_output.write(
-                        SEQUENCE_TEMPLATE.format(
-                            this_header,
-                            parent_seq[window_start : window_start + this_child_len],
-                        )
-                    )
-                self.this_index.increment()
+        if self.prepared_output is not None:
+            parent_seq = b"".join(sc.kept).decode("ascii")
+            for node, start, child_len in zip(
+                coords.nodes[-count:], coords.starts[-count:], coords.child_lens[-count:]
+            ):
+                self.prepared_output.write(
+                    SEQUENCE_TEMPLATE.format(node, parent_seq[start : start + child_len + 1])
+                )
+        self.final += count  # window count for the summary log
+        self.this_index.x += count
 
 
 def process_as_reads(
