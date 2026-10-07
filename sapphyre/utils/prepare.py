@@ -12,7 +12,6 @@ import sapphyre_tools
 import wrap_rocks
 from msgspec import json
 from needletail import NeedletailError
-from tqdm import tqdm
 
 from .core import log_step, logv, reset_lap
 from .packed_coords import CoordColumns, pack_original_coords, pack_n_coords
@@ -196,7 +195,7 @@ class GenomicProcessor:
         records = parse_fasta(fa_file_path, True)
         try:
             try:
-                for raw_header, parent_seq in tqdm(records) if self.verbose > 1 else records:
+                for raw_header, parent_seq in records:
                     self._chomp(raw_header, parent_seq, fa_file_path, file_names)
             except ValueError:
                 # A bad scaffold (duplicate name, illegal residue) used to be

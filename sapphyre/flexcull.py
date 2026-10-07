@@ -9,7 +9,6 @@ from multiprocessing import get_context
 from os import makedirs, path
 from shutil import rmtree
 
-from blosum import BLOSUM
 from numpy import flatnonzero, frombuffer, uint8
 from sapphyre_tools import (
     CullTables,
@@ -17,6 +16,7 @@ from sapphyre_tools import (
     join_triplets_with_exclusions_many,
     join_with_exclusions,
 )
+from .utils.blosum62 import BLOSUM62
 from .utils.common import get_orthoset, log_worker_errors, run_root
 from .utils.checkpoint import clear_seal, ensure_available, seal
 from wrap_rocks import RocksDB
@@ -802,10 +802,9 @@ def main(args, is_genome):
     file_inputs = _sorted_gene_inputs(aa_path)
 
     blosum_mode_lower_threshold = _blosum_mode_threshold(args.blosum_strictness)
-    mat = BLOSUM(62)
     filtered_mat = {
         key: {sub_key: value for sub_key, value in sub_dict.items() if value > blosum_mode_lower_threshold}
-        for key, sub_dict in mat.items()
+        for key, sub_dict in BLOSUM62.items()
     }
 
     flexcull = Flexcull(

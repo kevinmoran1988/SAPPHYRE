@@ -32,8 +32,8 @@ from itertools import combinations
 from typing import NamedTuple
 
 import numpy as np
-from Bio.Align import substitution_matrices
 
+from .blosum62 import ncbi_blosum62
 from .seg import seg_mask
 
 RELATIVES = 10
@@ -51,11 +51,10 @@ _RELATIVE_PAIRS = list(combinations(range(RELATIVES), 2))
 
 
 def _blosum_table() -> np.ndarray:
-    matrix = substitution_matrices.load("BLOSUM62")
     table = np.full((256, 256), -4, dtype=np.int16)
-    for a in matrix.alphabet:
-        for b in matrix.alphabet:
-            table[ord(a), ord(b)] = int(matrix[a][b])
+    for a, row in ncbi_blosum62().items():
+        for b, score in row.items():
+            table[ord(a), ord(b)] = score
     return table
 
 

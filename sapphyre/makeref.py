@@ -22,7 +22,6 @@ from json import dumps
 import numpy as np
 import wrap_rocks
 import xxhash
-from Bio import SeqIO
 from isal import igzip as isal_gzip
 from msgspec import DecodeError, json
 from numpy import frombuffer, uint8
@@ -1115,12 +1114,11 @@ def generate_subset(
                     else:
                         headers.add(header)
 
-        with _open_fasta(raw_file) as fp:
-            for seq_record in SeqIO.parse(fp, "fasta"):
-                _parse_one_record(
-                    seq_record, raw_file, gfm, multiheaders, counter,
-                    taxon_to_kick, nt_seqs, subset, exclusive_refs,
-                )
+        for desc, seq in parse_fasta(raw_file):
+            _parse_one_record(
+                desc, seq, raw_file, gfm, multiheaders, counter,
+                taxon_to_kick, nt_seqs, subset, exclusive_refs,
+            )
 
     return subset, exclusive_refs
 
@@ -1135,11 +1133,10 @@ def _open_fasta(p):
 
 
 def _parse_one_record(
-    seq_record, raw_file, gfm, multiheaders, counter,
+    desc, seq, raw_file, gfm, multiheaders, counter,
     taxon_to_kick, nt_seqs, subset, exclusive_refs,
 ):
-    """Parse a single SeqIO record into *subset* (mutates in place)."""
-    desc = seq_record.description
+    """Parse one FASTA record into *subset* (mutates in place)."""
 
     def _dedup_header(header):
         if header in multiheaders:
@@ -1149,7 +1146,6 @@ def _parse_one_record(
         return header
 
     if gfm:
-        seq = str(seq_record.seq)
         taxon = desc.split("|")[0].replace(" ", "_")
         gene = os.path.basename(raw_file).split(".")[0].replace(" ", "_")
         header = taxon if taxon.startswith(f"{gene}_") else f"{gene}_{taxon}"
@@ -1168,7 +1164,7 @@ def _parse_one_record(
         if taxon.lower().strip() in taxon_to_kick:
             return
         subset.add_sequence(
-            Sequence(None, header, str(seq_record.seq), nt_seqs.get(desc), taxon, gene)
+            Sequence(None, header, seq, nt_seqs.get(desc), taxon, gene)
         )
 
     elif "{" in desc and "organism_name" in desc:
@@ -1202,7 +1198,7 @@ def _parse_one_record(
         subset.add_sequence(
             Sequence(
                 f"{header} {dumps(data)}", header,
-                str(seq_record.seq), nt_seqs.get(desc), taxon, gene,
+                seq, nt_seqs.get(desc), taxon, gene,
             )
         )
 
@@ -1233,7 +1229,7 @@ def _parse_one_record(
         if taxid.lower().strip() in taxon_to_kick:
             return
         subset.add_sequence(
-            Sequence(header, header, str(seq_record.seq), nt_seqs.get(desc), taxid, gene)
+            Sequence(header, header, seq, nt_seqs.get(desc), taxid, gene)
         )
 
 
