@@ -6,6 +6,7 @@ import os
 import argparse
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from shutil import rmtree
 import shutil
 from tempfile import NamedTemporaryFile
@@ -142,6 +143,39 @@ def group_balanced_mix(clusters, target):
         bisect.insort(tracker, (new_size, group_idx))
 
     return groups
+
+
+def _gene_dom_scores(gtop: str, fasta: str) -> dict[int, float]:
+    """Best hmmsearch dom_score of each sequence of ``fasta`` (named by its
+    index) against the HMM built from the alignment ``gtop``."""
+    best = {}
+    with NamedTemporaryFile() as g_hmm, NamedTemporaryFile() as g_dom:
+        run_tool(
+            ["hmmbuild", g_hmm.name, gtop],
+            stdout=subprocess.DEVNULL,
+        )
+        run_tool(
+            [
+                "hmmsearch",
+                "--nobias",
+                "--domtblout",
+                g_dom.name,
+                "--domT",
+                "10.0",
+                g_hmm.name,
+                fasta,
+            ],
+            stdout=subprocess.DEVNULL,
+        )
+        with open(g_dom.name) as dom_fp:
+            for line in dom_fp:
+                if not line.strip() or line.strip().startswith("#"):
+                    continue
+                hit = line.split()
+                idx, ds = int(hit[0]), float(hit[13])
+                if ds > best.get(idx, float("-inf")):
+                    best[idx] = ds
+    return best
 
 
 def iterate(folder, args):
@@ -489,46 +523,24 @@ def iterate(folder, args):
                 gene_top_paths.setdefault(gname, os.path.join(top_dir, fn))
 
         # Score every pooled candidate against every base-gene clean HMM, one
-        # batched hmmbuild+hmmsearch per gene.  dom_scores[member][gene] = best
-        # dom_score; a gene with no hit for a member reads as -inf below.
+        # batched hmmbuild+hmmsearch per gene, the genes side by side.
+        # dom_scores[member][gene] = best dom_score; a gene with no hit for a
+        # member reads as -inf below.
         pool_members = list(out.keys())
         dom_scores = defaultdict(dict)
-        for gname, gtop in gene_top_paths.items():
-            with (
-                NamedTemporaryFile() as g_hmm,
-                NamedTemporaryFile() as g_fa,
-                NamedTemporaryFile() as g_dom,
-            ):
-                run_tool(
-                    ["hmmbuild", g_hmm.name, gtop],
-                    stdout=subprocess.DEVNULL,
+        with NamedTemporaryFile("w") as g_fa:
+            for idx, mh in enumerate(pool_members):
+                # out[header] = (seq, rank); [0] is the sequence.
+                g_fa.write(f">{idx}\n{out[mh][0]}\n")
+            g_fa.flush()
+            with ThreadPoolExecutor(args.processes) as pool:
+                scored = pool.map(
+                    lambda gtop: _gene_dom_scores(gtop, g_fa.name),
+                    gene_top_paths.values(),
                 )
-                with open(g_fa.name, "w") as fa_fp:
-                    for idx, mh in enumerate(pool_members):
-                        # out[header] = (seq, rank); [0] is the sequence.
-                        fa_fp.write(f">{idx}\n{out[mh][0]}\n")
-                run_tool(
-                    [
-                        "hmmsearch",
-                        "--nobias",
-                        "--domtblout",
-                        g_dom.name,
-                        "--domT",
-                        "10.0",
-                        g_hmm.name,
-                        g_fa.name,
-                    ],
-                    stdout=subprocess.DEVNULL,
-                )
-                with open(g_dom.name) as dom_fp:
-                    for line in dom_fp:
-                        if not line.strip() or line.strip().startswith("#"):
-                            continue
-                        hit = line.split()
-                        mh = pool_members[int(hit[0])]
-                        ds = float(hit[13])
-                        if ds > dom_scores[mh].get(gname, float("-inf")):
-                            dom_scores[mh][gname] = ds
+                for gname, best in zip(gene_top_paths, scored):
+                    for idx, ds in best.items():
+                        dom_scores[pool_members[idx]][gname] = ds
 
         # Rebuild the exact structure the downstream grouping / seq_groups /
         # new-ref writers consume: assigned_gene -> {cluster_key -> [members]}.
