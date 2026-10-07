@@ -31,9 +31,9 @@ BATCH_SIZE = 500_000
 READS_WRITE_BUFFER_MB = 512
 
 MAX_PARALLEL_TAXA = 4
-# One worker: the main thread that drains them is already saturated, so more
-# producers only add threads a cluster allocation still counts.
-DEDUPE_THREADS = 1
+# Two workers: one leaves the readers and the insert waiting on it, and past a
+# few they are what bounds the stage.
+DEDUPE_THREADS = 2
 ALLOWED_FILETYPES_NORMAL = [
     ".fa",
     ".fna",
@@ -1143,7 +1143,7 @@ def main(args):
             )
         )
 
-    # --processes is a total budget. A read taxon costs three threads, a genomic
+    # --processes is a total budget. A read taxon costs four threads, a genomic
     # one costs one: it never reaches dedupe_reads and decompresses inline.
     # Peak memory scales with taxa, so the budget buys taxa up to
     # MAX_PARALLEL_TAXA and nothing else.
@@ -1155,7 +1155,7 @@ def main(args):
         dedupe_threads, per_taxon = 0, 1
         pool_size = min(requested, ceiling)
     else:
-        # The dedupe worker, the reader, and the main thread doing the insert.
+        # The dedupe workers, the reader, and the main thread doing the insert.
         dedupe_threads = DEDUPE_THREADS
         per_taxon = dedupe_threads + 2
         pool_size = max(1, min(ceiling, requested // per_taxon))
