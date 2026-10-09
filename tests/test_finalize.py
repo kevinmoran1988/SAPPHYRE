@@ -5,6 +5,9 @@ and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
 
+import csv
+from argparse import Namespace
+
 from sapphyre.finalize import gene_name_from_fasta_filename
 from sapphyre.finalize import split_gene_subclusters
 from sapphyre.finalize import _contained_fraction
@@ -21,6 +24,9 @@ from sapphyre.finalize import _parse_clus_node
 from sapphyre.finalize import _header_is_isoform
 from sapphyre.finalize import coverage_kick_masked
 from sapphyre.finalize import apply_global_completeness
+from sapphyre.finalize import gene_column_stats
+from sapphyre.finalize import taxon_present
+from sapphyre.finalize import process_folder
 
 
 def test_gene_name_from_fasta_filename():
@@ -102,3 +108,67 @@ def test_coverage_kick_masked():
 def test_apply_global_completeness():
     assert (apply_global_completeness([('g|A|A','ABC'),('g|B|B','A-C')], [('g|A|A','GCTGCTGCT'),('g|B|B','GCT---GCT')], {'A','B'}, 1.0, 1)) == (([('g|A|A', 'AC'), ('g|B|B', 'AC')], [('g|A|A', 'GCTGCT'), ('g|B|B', 'GCTGCT')]))
     assert (apply_global_completeness([('g|A|A','ABC'),('g|B|B','A-C')], [('g|A|A','GCTGCTGCT'),('g|B|B','GCT---GCT')], {'A','B'}, 0.5, 1)) == (([('g|A|A', 'ABC'), ('g|B|B', 'A-C')], [('g|A|A', 'GCTGCTGCT'), ('g|B|B', 'GCT---GCT')]))
+
+
+def test_gene_column_stats():
+    assert (gene_column_stats([('g|A|A|n','ATGAAA'),('g|B|B|n','ATGAAN'),('g|C|C|n','ACG---')])) == (({0: (3, 3, 3, 3, False, False), 1: (3, 3, 2, 2, False, False), 2: (3, 3, 3, 3, False, False), 3: (3, 2, 2, 2, False, False), 4: (3, 2, 2, 2, False, False), 5: (3, 1, 2, 1, True, False)}, 3))
+    assert (gene_column_stats([])) == (({}, 0))
+
+
+def test_taxon_present():
+    counts, taxon_to_taxa, taxa = taxon_present([('g|A|a1|n','MKL'),('g|B|b1|n','MX-'),('g|R|r1|.','M?L')])
+    assert (dict(counts), taxon_to_taxa, sorted(taxa)) == (({'A': {'p': 1, 'bp': 3}, 'B': {'p': 1, 'bp': 1}, 'R': {'p': 1, 'bp': 2}}, {'A': 'a1', 'B': 'b1'}, ['a1', 'b1']))
+
+
+_CODON = {'M': 'ATG', 'K': 'AAA', 'L': 'CTG', '-': '---'}
+
+
+def _run_finalize(tmp_path, genes, **overrides):
+    folder = tmp_path / "run"
+    for kind in ("aa", "nt"):
+        (folder / "merge" / kind).mkdir(parents=True)
+    taxa = sorted({taxon for records in genes.values() for taxon in records})
+    (folder / "names.csv").write_text("".join(f"{t},{t}\n" for t in taxa))
+    for gene, records in genes.items():
+        (folder / "merge" / "aa" / f"{gene}.aa.fa").write_text(
+            "".join(f">{gene}|{t}|{t}|n\n{seq}\n" for t, seq in records.items()))
+        (folder / "merge" / "nt" / f"{gene}.nt.fa").write_text(
+            "".join(f">{gene}|{t}|{t}|n\n{''.join(_CODON[c] for c in seq)}\n" for t, seq in records.items()))
+    args = Namespace(
+        append=False, column_stats=True, completeness=0, compress=False, concat=True,
+        count=True, coverage=0, exon_curve=True, gene_finding_mode="normal",
+        keep_references=False, kick=None, kick_ambiguities=0.5, localcull=0, min_bp=4,
+        names_csv="names.csv", orthoset=None, position="123", processes=1,
+        ref_coverage=0, rename=False, replace_internals=None, root=None, scrape=False,
+        stopcodon=False, strip_gaps=False, target_file="", taxacull=0, verbose=0,
+    )
+    vars(args).update(overrides)
+    process_folder(args, str(folder))
+    processed = folder / "Processed"
+    with open(processed / "TaxaPresent_run.csv") as fp:
+        present = {row["Organism name"]: (int(row["Present"]), int(row["Total AA"])) for row in csv.DictReader(fp)}
+    with open(processed / "ColumnStats_run.csv") as fp:
+        columns = {row["Gene"]: row for row in csv.DictReader(fp)}
+    with open(processed / "run.aa.fas") as fp:
+        concat = [line[1:].strip() for line in fp if line.startswith(">")]
+    return present, columns, concat
+
+
+_GENES = {
+    'g1': {'A': 'MKL', 'B': 'MKL', 'C': 'MK-'},
+    'g2': {'A': 'MKL', 'B': 'MK-', 'D': 'M--'},
+}
+
+
+def test_finalize_stats_follow_completeness_cull(tmp_path):
+    present, columns, concat = _run_finalize(tmp_path, _GENES, completeness=50)
+    assert present == {'A': (2, 5), 'B': (2, 5), 'C': (1, 2)}
+    assert concat == ['A', 'B', 'C']
+    assert (columns['g1']['Lax'], columns['g1']['Columns Above 75% Data']) == ('6', '6')
+    assert (columns['g2']['Lax'], columns['g2']['Columns Above 75% Data']) == ('0', '6')
+
+
+def test_finalize_column_stats_follow_position(tmp_path):
+    present, columns, concat = _run_finalize(tmp_path, _GENES, position="12")
+    assert present == {'A': (2, 6), 'B': (2, 5), 'C': (1, 2), 'D': (1, 1)}
+    assert (columns['g1']['Lax'], columns['g1']['Columns Above 50% Data']) == ('4', '6')

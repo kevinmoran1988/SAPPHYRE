@@ -35,8 +35,6 @@ class GeneResult(NamedTuple):
     taxa_local: set
     aa_content: list
     nt_content: list
-    taxon_count: dict
-    gene_taxon_to_taxa: dict
     path_to: tuple
     column_stats: dict
     candidate_count: int
@@ -62,7 +60,6 @@ class GeneConfig:
     taxa_to_taxon: dict
     target: set
     verbose: int
-    count_taxa: bool
     generating_names: bool
     keep_references: bool
     compress: bool
@@ -1167,94 +1164,17 @@ def clean_gene(gene_config: GeneConfig):
 
     aa_target_content = []
     nt_target_content = []
-    taxon_count = {}
-    gene_taxon_to_taxa = {}
     gene_taxa_present = {}
 
     column_stats = {}
     candidate_count = 0
 
     if not gene_config.target or gene_config.gene in gene_config.target:
-        if gene_config.count_taxa or gene_config.generating_names:
-            taxon_count, gene_taxon_to_taxa, gene_taxa_present = taxon_present(
-                aa_content
-            )
+        if gene_config.generating_names:
+            _, _, gene_taxa_present = taxon_present(aa_content)
 
         if gene_config.runcolumn_stats:
-            has_ambig = {}
-            raw_seqs = []
-            for header, sequence in nt_content:
-                if not header.endswith("."):
-                    candidate_count += 1
-                raw_seqs.append(sequence)
-
-            # Coverage normalization only: X, ? and N are missing, as Dietz et
-            # al. (2023, Methods in Ecology and Evolution 14:543-555) count
-            # them. replace is per-character independent, so normalising the
-            # whole sequence once matches the per-character form.
-            norm_seqs = [
-                s.replace("X", "-").replace("?", "-").replace("N", "-") for s in raw_seqs
-            ]
-
-            # zip transposes in C but truncates to the shortest input, so it
-            # only applies when every record shares a length.
-            if raw_seqs and len({len(s) for s in raw_seqs}) == 1:
-                col_dict = dict(enumerate(zip(*norm_seqs)))
-                # Ambiguity: based on raw char
-                for i, raw_col in enumerate(zip(*raw_seqs)):
-                    if not AMBIG_OK.issuperset(raw_col):
-                        has_ambig[i] = True
-            else:
-                col_dict = defaultdict(list)
-                for raw, normalized in zip(raw_seqs, norm_seqs):
-                    for i, char in enumerate(raw):
-                        col_dict[i].append(normalized[i])
-                        if not has_ambig.get(i) and char not in AMBIG_OK:
-                            has_ambig[i] = True
-
-            for col, chars in col_dict.items():
-                char_counts = Counter(chars)
-                # Only the top two entries are read below, and the len(...) == 1
-                # test still separates "one distinct value" from "more".
-                this_most_common = char_counts.most_common(2)
-                most_common_inclusive = (
-                    this_most_common[0][1] if this_most_common else 0
-                )
-
-                # Non-gap coverage
-                non_gap = len(chars) - chars.count("-")
-
-                # Most common among NON-GAP characters (kept for coverage metrics/compatibility)
-                if not this_most_common:
-                    most_common_AA_count = 0
-                elif len(this_most_common) == 1:
-                    most_common_AA_count = (
-                        0 if this_most_common[0][0] == "-" else this_most_common[0][1]
-                    )
-                else:
-                    most_common_AA_count = (
-                        this_most_common[1][1]
-                        if this_most_common[0][0] == "-"
-                        else this_most_common[0][1]
-                    )
-
-                # Fold U into T over the distinct characters already tallied
-                # rather than walking the column a second time.
-                pi_counts = {}
-                for b, b_count in char_counts.items():
-                    b2 = "T" if b == "U" else b
-                    if b2 in NUC_SET:
-                        pi_counts[b2] = pi_counts.get(b2, 0) + b_count
-                is_pi = sum(1 for v in pi_counts.values() if v >= 2) >= 2
-
-                column_stats[col] = (
-                    len(chars),
-                    non_gap,
-                    most_common_inclusive,
-                    most_common_AA_count,
-                    has_ambig.get(col, False),
-                    is_pi,
-                )
+            column_stats, candidate_count = gene_column_stats(nt_content)
 
         aa_target_content.extend(aa_content)
         nt_target_content.extend(nt_content)
@@ -1275,8 +1195,6 @@ def clean_gene(gene_config: GeneConfig):
         taxa_local=taxa_local,
         aa_content=aa_target_content,
         nt_content=nt_target_content,
-        taxon_count=taxon_count,
-        gene_taxon_to_taxa=gene_taxon_to_taxa,
         path_to=path_to,
         column_stats=column_stats,
         candidate_count=candidate_count,
@@ -1290,6 +1208,88 @@ def clean_gene(gene_config: GeneConfig):
 def get_taxa_local(aa_content: list) -> set:
     """Return the set of taxon names from AA FASTA headers."""
     return {header.split("|")[1] for header, _ in aa_content}
+
+
+def gene_column_stats(nt_content: list) -> tuple[dict, int]:
+    """Return per-column statistics and the candidate count for one gene's NT records."""
+    column_stats = {}
+    candidate_count = 0
+    has_ambig = {}
+    raw_seqs = []
+    for header, sequence in nt_content:
+        if not header.endswith("."):
+            candidate_count += 1
+        raw_seqs.append(sequence)
+
+    # Coverage normalization only: X, ? and N are missing, as Dietz et
+    # al. (2023, Methods in Ecology and Evolution 14:543-555) count
+    # them. replace is per-character independent, so normalising the
+    # whole sequence once matches the per-character form.
+    norm_seqs = [
+        s.replace("X", "-").replace("?", "-").replace("N", "-") for s in raw_seqs
+    ]
+
+    # zip transposes in C but truncates to the shortest input, so it
+    # only applies when every record shares a length.
+    if raw_seqs and len({len(s) for s in raw_seqs}) == 1:
+        col_dict = dict(enumerate(zip(*norm_seqs)))
+        # Ambiguity: based on raw char
+        for i, raw_col in enumerate(zip(*raw_seqs)):
+            if not AMBIG_OK.issuperset(raw_col):
+                has_ambig[i] = True
+    else:
+        col_dict = defaultdict(list)
+        for raw, normalized in zip(raw_seqs, norm_seqs):
+            for i, char in enumerate(raw):
+                col_dict[i].append(normalized[i])
+                if not has_ambig.get(i) and char not in AMBIG_OK:
+                    has_ambig[i] = True
+
+    for col, chars in col_dict.items():
+        char_counts = Counter(chars)
+        # Only the top two entries are read below, and the len(...) == 1
+        # test still separates "one distinct value" from "more".
+        this_most_common = char_counts.most_common(2)
+        most_common_inclusive = (
+            this_most_common[0][1] if this_most_common else 0
+        )
+
+        # Non-gap coverage
+        non_gap = len(chars) - chars.count("-")
+
+        # Most common among NON-GAP characters (kept for coverage metrics/compatibility)
+        if not this_most_common:
+            most_common_AA_count = 0
+        elif len(this_most_common) == 1:
+            most_common_AA_count = (
+                0 if this_most_common[0][0] == "-" else this_most_common[0][1]
+            )
+        else:
+            most_common_AA_count = (
+                this_most_common[1][1]
+                if this_most_common[0][0] == "-"
+                else this_most_common[0][1]
+            )
+
+        # Fold U into T over the distinct characters already tallied
+        # rather than walking the column a second time.
+        pi_counts = {}
+        for b, b_count in char_counts.items():
+            b2 = "T" if b == "U" else b
+            if b2 in NUC_SET:
+                pi_counts[b2] = pi_counts.get(b2, 0) + b_count
+        is_pi = sum(1 for v in pi_counts.values() if v >= 2) >= 2
+
+        column_stats[col] = (
+            len(chars),
+            non_gap,
+            most_common_inclusive,
+            most_common_AA_count,
+            has_ambig.get(col, False),
+            is_pi,
+        )
+
+    return column_stats, candidate_count
 
 
 def taxon_present(aa_content: list) -> dict:
@@ -1688,7 +1688,6 @@ def process_folder(args, input_path):
             taxa_to_taxon=taxa_to_taxon,
             target=target,
             verbose=args.verbose,
-            count_taxa=args.count,
             generating_names=generate_names,
             keep_references=args.keep_references,
             compress=args.compress,
@@ -1716,13 +1715,10 @@ def process_folder(args, input_path):
 
     taxa_global = set()
     to_scrape = set()
-    max_candidate_count = 0
     for result in to_write:
         taxa_global.update(result.taxa_local)
         if generate_names:
             to_scrape.update(result.gene_taxa_present)
-
-        max_candidate_count = max(max_candidate_count, result.candidate_count)
 
     if generate_names:
         to_scrape = list(to_scrape)
@@ -1816,16 +1812,14 @@ def process_folder(args, input_path):
                 "w", encoding="UTF-8",
             )
 
-    for result in to_write:
-        gene = result.gene
+    surviving = []
+    max_candidate_count = 0
+    for i, result in enumerate(to_write):
+        to_write[i] = None
         aa_content = result.aa_content
         nt_content = result.nt_content
-        taxon_count = result.taxon_count
-        gene_taxon_to_taxa = result.gene_taxon_to_taxa
-        path_to = result.path_to
         column_stats = result.column_stats
-        coverage_kicks = result.coverage_kicks
-        renamed_to_original = result.renamed_to_original
+        candidate_count = result.candidate_count
 
         ambig_global.extend(result.ambig_log)
 
@@ -1839,6 +1833,8 @@ def process_folder(args, input_path):
                 completeness=column_completeness,
                 minimum_bp=args.min_bp,
             )
+            if args.column_stats and nt_content and nt_content is not result.nt_content:
+                column_stats, candidate_count = gene_column_stats(nt_content)
 
         if not nt_content:
             continue
@@ -1848,6 +1844,25 @@ def process_folder(args, input_path):
 
         if taxacull and kick_gene(taxa_local, taxacull, taxa_global):
             continue
+
+        max_candidate_count = max(max_candidate_count, candidate_count)
+        surviving.append(
+            result._replace(
+                aa_content=aa_content,
+                nt_content=nt_content,
+                column_stats=column_stats,
+                candidate_count=candidate_count,
+            )
+        )
+
+    for result in surviving:
+        gene = result.gene
+        aa_content = result.aa_content
+        nt_content = result.nt_content
+        path_to = result.path_to
+        column_stats = result.column_stats
+        coverage_kicks = result.coverage_kicks
+        renamed_to_original = result.renamed_to_original
 
         # Write final per-gene outputs after taxacull (no further kicks).
         aa_path, nt_path = path_to
@@ -1920,7 +1935,7 @@ def process_folder(args, input_path):
             is_pi,
         ) in column_stats.items():
             position_relative_to_triplet = col_i % 3
-            if positions and not position_relative_to_triplet in positions:
+            if positions and position_relative_to_triplet in positions:
                 continue
 
             data_percent = non_gap / total_count if total_count > 0 else 0
@@ -1979,6 +1994,7 @@ def process_folder(args, input_path):
             )
 
         if args.count:
+            taxon_count, gene_taxon_to_taxa, _ = taxon_present(aa_content)
             for renamed_taxon, taxa_id in gene_taxon_to_taxa.items():
                 original = renamed_to_original.get(renamed_taxon, renamed_taxon)
                 taxon_to_taxa[original] = taxa_id
@@ -2048,7 +2064,7 @@ def process_folder(args, input_path):
             # Matches the old sorted(taxa_sequences_global.keys()), which was
             # only populated from inside the gene loop -- so no genes means no
             # rows, rather than a file of empty records.
-            taxa_present = sorted(taxa_global) if genes_in_order else []
+            taxa_present = sorted(set().union(*sequences[type_].values()))
 
             # Stream each row straight to disk. Previously every row was
             # accumulated into a list (a second full index of the alignment),
