@@ -604,13 +604,15 @@ def do_folder(input_folder, args):
     orthoset_root = run_root(input_folder, args.orthoset)
     iter_num = path.basename(orthoset_root).removeprefix("iteration")
 
-    consumed_outlier = None
+    consumed_input = None
     if args.gene_finding_mode == "prokka":
         aa_gene_input = path.join(orthoset_root, "coverage", "pass", "aa")
         nt_gene_input = path.join(orthoset_root, "coverage", "pass", "nt")
         if not path.exists(aa_gene_input):
-            aa_gene_input = path.join(orthoset_root, "align", "aa")
-            nt_gene_input = path.join(orthoset_root, "align", "nt")
+            consumed_input = path.join(orthoset_root, "align")
+            ensure_available(consumed_input)
+            aa_gene_input = path.join(consumed_input, "aa")
+            nt_gene_input = path.join(consumed_input, "nt")
     else:
         p_path = None
         for p_folder in [
@@ -627,7 +629,7 @@ def do_folder(input_folder, args):
             return False
 
         ensure_available(p_path)
-        consumed_outlier = p_path
+        consumed_input = p_path
         aa_gene_input = path.join(p_path, "aa")
         nt_gene_input = path.join(p_path, "nt")
 
@@ -974,8 +976,8 @@ def do_folder(input_folder, args):
                 for log_line, _ in log_distances:
                     f.write(log_line)
 
-    if consumed_outlier is not None:
-        seal(consumed_outlier, args.archive_checkpoints)
+    if consumed_input is not None:
+        seal(consumed_input, args.archive_checkpoints)
 
     # Terminal stage: no consumer to seal it.
     seal(merge_root, args.archive_checkpoints)

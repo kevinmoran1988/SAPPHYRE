@@ -2713,7 +2713,8 @@ def main():
         action="store_true",
         default=False,
         help="Enable store-only tarring of completed intermediate output folders "
-        "(aa/nt checkpoints) once a downstream stage consumes them. {DEFAULT: archiving off}",
+        "(aa/nt checkpoints) once a downstream stage consumes them. The hmmsearch, top and "
+        "bhmm folders are always tarred. {DEFAULT: archiving off}",
     )
     parser.add_argument(
         "-gfm",

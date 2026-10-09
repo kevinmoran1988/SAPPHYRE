@@ -21,7 +21,7 @@ from ..utils.common import (
     PARENT_SEQ_FORMAT_KEY,
     PARENT_SEQ_FORMAT_CHUNKED,
 )
-from ..utils.checkpoint import clear_seal, seal_flat
+from ..utils.checkpoint import clear_seal, ensure_available, seal_flat
 from ..utils.packed_coords import decode_coords
 from sapphyre_tools import bio_revcomp, get_overlap
 from ..utils.directional_cluster import determine_direction, node_to_ids
@@ -2846,7 +2846,10 @@ def main(args: Namespace):
     aa_out_path = path.join(reporter_root, "aa")
     nt_out_path = path.join(reporter_root, "nt")
 
-    clear_seal(reporter_root)
+    if args.keep_output:
+        ensure_available(reporter_root)
+    else:
+        clear_seal(reporter_root)
 
     if not args.keep_output:
         if path.exists(aa_out_path):
@@ -3444,7 +3447,7 @@ def main(args: Namespace):
     rocky.close_pointer("rocks_nt_db")
     rocky.close_pointer("rocks_hits_db")
 
-    seal_flat(path.join(orthoset_root, "hmmsearch"), args.archive_checkpoints)
+    seal_flat(path.join(orthoset_root, "hmmsearch"))
 
     return True
 

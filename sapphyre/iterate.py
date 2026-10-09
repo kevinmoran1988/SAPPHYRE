@@ -16,6 +16,7 @@ from .utils.core import log_step, logerr, logv
 from .utils.checkpoint import (
     ensure_available,
     ensure_flat_available,
+    is_sealed,
     seal,
     seal_flat,
 )
@@ -179,6 +180,17 @@ def _gene_dom_scores(gtop: str, fasta: str) -> dict[int, float]:
 
 
 def iterate(folder, args):
+    """Run one folder's iteration, then reseal its merge and top folders."""
+    orthoset_root = run_root(folder, args.orthoset)
+    merge_root = os.path.join(orthoset_root, "merge")
+    was_sealed = is_sealed(merge_root)
+    result = _iterate(folder, args)
+    seal(merge_root, was_sealed or args.archive_checkpoints)
+    seal_flat(os.path.join(orthoset_root, "top"))
+    return result
+
+
+def _iterate(folder, args):
     """Iterate through iterations.
 
     Args:
@@ -817,9 +829,6 @@ def iterate(folder, args):
     }
 
     makeref.main(argparse.Namespace(**makeref_args))
-
-    seal(merge_root, args.archive_checkpoints)
-    seal_flat(top_root, args.archive_checkpoints)
 
     if is_genome:
         # Genomes: each run lives in its own iteration<N>/ folder, so

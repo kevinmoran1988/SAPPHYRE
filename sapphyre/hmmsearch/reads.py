@@ -32,7 +32,7 @@ from ..utils.hmmsearch_utils import *
 from ..utils.common import get_overlap_amount, get_score_difference
 from ..reads.diamond import ReporterHit as Hit
 from ..utils.bhmm_cache import cache_dir, clear
-from ..utils.checkpoint import ensure_flat_available
+from ..utils.checkpoint import ensure_flat_available, seal_flat_folders
 
 
 def _canonical_node_seq(hits_for_node):
@@ -452,6 +452,13 @@ def reads_miniscule_multi_filter(hits, debug, genes_present):
 
 
 def main(args):
+    """Run the reads entry point, then reseal the flat folders."""
+    result = _main(args)
+    seal_flat_folders(run_root(args.INPUT, args.orthoset))
+    return result
+
+
+def _main(args):
     """Run the reads entry point.
 
     Args:

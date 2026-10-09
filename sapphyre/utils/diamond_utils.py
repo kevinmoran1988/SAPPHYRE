@@ -36,7 +36,7 @@ from numpy import (
 )
 from isal import igzip as isal_gzip
 
-from .checkpoint import clear_flat_seal
+from .checkpoint import ensure_flat_available, seal_flat
 from .common import (
     famsa_align,
     get_overlap_amount,
@@ -1587,7 +1587,7 @@ def _do_top_reference(
     if args.regen_top and path.exists(top_path):
         shutil.rmtree(top_path)
     makedirs(top_path, exist_ok=True)
-    clear_flat_seal(top_path)
+    ensure_flat_available(top_path)
 
     # Build per-gene target-to-taxa lookup
     gene_target_to_taxa = defaultdict(dict)
@@ -1648,4 +1648,5 @@ def _do_top_reference(
     for gene in present_genes:
         quick_top_ref.update(top_ref_picked[gene])
 
+    seal_flat(top_path)
     return top_ref_picked, quick_top_ref

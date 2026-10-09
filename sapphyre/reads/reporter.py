@@ -14,7 +14,7 @@ from ..utils.packed_coords import decode_coords
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
 from ..utils.common import decode_db, hits_db_path, log_worker_errors, require_db_bytes, run_root, sequences_db_path
-from ..utils.checkpoint import clear_seal, seal_flat
+from ..utils.checkpoint import clear_seal, ensure_available, seal_flat
 
 # Extend hit with new functions
 class Hit(HmmHit):  # , frozen=True):
@@ -374,7 +374,10 @@ def main(args: Namespace):
     aa_out_path = path.join(reporter_root, "aa")
     nt_out_path = path.join(reporter_root, "nt")
 
-    clear_seal(reporter_root)
+    if args.keep_output:
+        ensure_available(reporter_root)
+    else:
+        clear_seal(reporter_root)
 
     if not args.keep_output:
         if path.exists(aa_out_path):
@@ -529,7 +532,7 @@ def main(args: Namespace):
     rocky.close_pointer("rocks_nt_db")
     rocky.close_pointer("rocks_hits_db")
 
-    seal_flat(path.join(orthoset_root, "hmmsearch"), args.archive_checkpoints)
+    seal_flat(path.join(orthoset_root, "hmmsearch"))
 
     return True
 

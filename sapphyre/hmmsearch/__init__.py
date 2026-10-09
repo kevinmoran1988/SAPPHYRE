@@ -15,14 +15,15 @@ def main(args):
         mode = "global_windows"
 
     if mode == "global_windows":
-        from . import global_windows
-
-        return global_windows.main(args)
+        from . import global_windows as searcher
     elif mode == "normal":
-        from . import windows
-
-        return windows.main(args)
+        from . import windows as searcher
     else:
-        from . import exhaustive
+        from . import exhaustive as searcher
 
-        return exhaustive.main(args)
+    from ..utils.checkpoint import seal_flat_folders
+    from ..utils.common import run_root
+
+    result = searcher.main(args)
+    seal_flat_folders(run_root(args.INPUT, args.orthoset))
+    return result

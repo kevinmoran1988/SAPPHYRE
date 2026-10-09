@@ -31,6 +31,7 @@ from sapphyre_tools import (
     get_overlap,
 )
 
+from .utils.checkpoint import ensure_available, is_sealed, seal
 from .utils.core import get_temp_dir, log_step, logv
 from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, famsa_align, log_worker_errors, run_tool
 from .utils.local_check import local_check
@@ -1238,18 +1239,29 @@ def _parse_one_record(
 # ---------------------------------------------------------------------------
 
 
-def _resolve_inputs(input_file: str, nt_input: str | None):
-    """Resolve input_file (possibly a directory) into (aa_path, nt_path) pairs."""
+def _resolve_inputs(input_file: str, nt_input: str | None, sealed: list):
+    """Resolve input_file (possibly a directory) into (aa_path, nt_path) pairs.
+
+    Stage folders found sealed are unpacked and appended to ``sealed``.
+    """
     if not os.path.isdir(input_file):
         return [(input_file, nt_input)]
 
+    def _open(stage_root):
+        if is_sealed(stage_root):
+            sealed.append(stage_root)
+            ensure_available(stage_root)
+
     for subdir in ("merge", "align"):
+        _open(os.path.join(input_file, subdir))
         candidate = os.path.join(input_file, subdir, "aa")
         if os.path.exists(candidate):
             return [(candidate, os.path.join(input_file, subdir, "nt"))]
 
     # Super-directory: each child has merge/aa
     subdirs = os.listdir(input_file)
+    for d in subdirs:
+        _open(os.path.join(input_file, d, "merge"))
     pairs = [
         (
             os.path.join(input_file, d, "merge", "aa"),
@@ -1348,7 +1360,8 @@ def main(args) -> bool:
     exclusive_refs: set[str] = set()
     gfm = args.gene_finding_mode != "normal"
 
-    inputs = _resolve_inputs(input_file, nt_input)
+    sealed_inputs = []
+    inputs = _resolve_inputs(input_file, nt_input, sealed_inputs)
 
     for inp_file, inp_nt in inputs:
         logv(f"Reading files from {inp_file}")
@@ -1473,6 +1486,9 @@ def main(args) -> bool:
     logv("Compacting RocksDB")
     rocksdb.compact_range()
     rocksdb.close()  # flushes then releases the handle
+
+    for stage_root in sealed_inputs:
+        seal(stage_root, True)
 
     log_step("Done!", elapsed=True)
     return True

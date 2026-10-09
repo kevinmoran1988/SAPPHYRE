@@ -95,6 +95,7 @@ def process_folder(args, superfolder_path):
             "nt_merged",
             "merge",
             "hmmsearch",
+            "bhmm",
             "rocksdb",
             "miniprot",
             "coords",
@@ -124,7 +125,7 @@ def process_folder(args, superfolder_path):
         ]  # Add diamond
 
     arguments = []
-    for root, _, files in os.walk(superfolder_path):
+    for root, dirs, files in os.walk(superfolder_path):
         #  unarchive logic
         if args.unarchive:
             for file in files:
@@ -152,6 +153,8 @@ def process_folder(args, superfolder_path):
                     args.keep_original,
                 ),
             )
+            # The whole folder is queued; do not queue its children as well.
+            dirs.clear()
         else:
             for file in files:
                 if file in directories_to_archive:

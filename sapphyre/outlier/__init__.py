@@ -13,7 +13,7 @@ from . import (
     recover,
 )
 from ..utils.common import is_genome_by_flag, run_root, expand_input_taxa, set_taxa_log
-from ..utils.checkpoint import ensure_available, seal
+from ..utils.checkpoint import ensure_available, is_sealed, seal
 from ..utils.core import log_step, logv, logerr
 
 _PRE_INPUT_FOLDERS = {"trimmed", "align", "coverage/pass"}
@@ -52,6 +52,14 @@ def main(argsobj):
         if argsobj.gene_finding_mode == "prokka":
             return True
 
+        orthoset_root = run_root(folder, argsobj.orthoset)
+        archive_enabled = argsobj.archive_checkpoints
+
+        def _folder_path(name):
+            if name in _PRE_INPUT_FOLDERS:
+                return os.path.join(orthoset_root, *name.split("/"))
+            return os.path.join(orthoset_root, "outlier", name)
+
         if argsobj.solo:
             script_name = argsobj.solo.lower()
             logv(f"Processing: {folder}\nRunning {argsobj.solo} in isolation.")
@@ -77,22 +85,26 @@ def main(argsobj):
             }
             from_folder, script = default_path[script_name]
 
+            # A full run seals what it consumed; a lone stage reads several
+            # of those folders, so open them all and put them back after.
+            sealed = [
+                name for name in sorted(_ARCHIVABLE_FOLDERS)
+                if is_sealed(_folder_path(name))
+            ]
+            for name in sealed:
+                ensure_available(_folder_path(name))
+
             if script_name == "blosum":
                 script(this_args, is_genome, from_folder)
             else:
                 script(this_args, from_folder)
 
+            for name in sealed:
+                seal(_folder_path(name), True)
+
         else:
             logv(f"Processing: {folder}")
-            orthoset_root = run_root(folder, argsobj.orthoset)
             rmtree(os.path.join(orthoset_root, "outlier"), ignore_errors=True)
-
-            archive_enabled = argsobj.archive_checkpoints
-
-            def _folder_path(name):
-                if name in _PRE_INPUT_FOLDERS:
-                    return os.path.join(orthoset_root, *name.split("/"))
-                return os.path.join(orthoset_root, "outlier", name)
 
             consumed_folders = []
 
@@ -104,6 +116,12 @@ def main(argsobj):
                 for name in consumed_folders:
                     seal(_folder_path(name), archive_enabled)
 
+            def _abort():
+                _mark_consumed(input_folder)
+                _seal_consumed_folders()
+                print()
+                print(argsobj.formathelp())
+
             if argsobj.gene_finding_mode in {"exonfinder", "map"}:
                 from_folder = "coverage/pass"
                 if not os.path.exists(os.path.join(orthoset_root, from_folder)):
@@ -113,6 +131,7 @@ def main(argsobj):
             else:
                 from_folder = "trimmed"
 
+            input_folder = from_folder
             ensure_available(_folder_path(from_folder))
             if not os.path.exists(os.path.join(orthoset_root, from_folder)):
                 logerr(f"Input folder not found at {os.path.join(orthoset_root, from_folder)}. Please make sure the previous stage (Align/Flexcull) has run for this taxa.")
@@ -125,8 +144,7 @@ def main(argsobj):
                 logv("Blosum62 Outlier Removal.")
                 blosum_passed = blosum.main(this_args, is_genome, from_folder)
                 if not blosum_passed:
-                    print()
-                    print(argsobj.formathelp())
+                    _abort()
                     return
                 _mark_consumed(from_folder)
                 from_folder = "blosum"
@@ -138,8 +156,7 @@ def main(argsobj):
             if argsobj.gene_finding_mode == "map":
                 logv("Filtering Using Hmmsearch Scores.")
                 if not hmmfilter.main(this_args, from_folder):
-                    print()
-                    print(argsobj.formathelp())
+                    _abort()
                     return
                 _mark_consumed(from_folder)
                 from_folder = "hmmfilter"
@@ -150,16 +167,14 @@ def main(argsobj):
                 logv("Detecting and Resolving Ambiguous Regions.")
                 resolve_passed = genome_resolve.main(this_args, from_folder)
                 if not resolve_passed:
-                    print()
-                    print(argsobj.formathelp())
+                    _abort()
                     return
                 _mark_consumed(from_folder)
                 from_folder = "resolve"
 
                 logv("Recovering Missing Exons (exonfill).")
                 if not exonfill_stage.main(this_args, from_folder):
-                    print()
-                    print(argsobj.formathelp())
+                    _abort()
                     return
                 _mark_consumed(from_folder)
                 from_folder = "exonfill"
@@ -167,8 +182,7 @@ def main(argsobj):
                 if argsobj.gene_finding_mode not in {"exonfinder", "multi"}:
                     logv("Filtering Clusters.")
                     if not cluster_consensus.main(this_args, from_folder):
-                        print()
-                        print(argsobj.formathelp())
+                        _abort()
                         return
                     _mark_consumed(from_folder)
                     from_folder = "clusters"
@@ -180,8 +194,7 @@ def main(argsobj):
                 # and are invoked via reads_resolve's in-memory entry points.
                 resolve_passed = reads_resolve.main(this_args, from_folder)
                 if not resolve_passed:
-                    print()
-                    print(argsobj.formathelp())
+                    _abort()
                     return
                 _mark_consumed(from_folder)
                 from_folder = "resolve"

@@ -9,7 +9,6 @@ from tempfile import NamedTemporaryFile
 
 from .utils.common import famsa_align, get_orthoset, has_non_refrence_entry, run_root
 from .utils.checkpoint import (
-    clear_seal,
     ensure_available,
     ensure_flat_available,
     seal,
@@ -879,6 +878,11 @@ def main(args, is_genome, is_second_run):
     top_path = path.join(orthoset_root, "top")
     ensure_flat_available(top_path)
     ensure_flat_available(cache_dir(orthoset_root))
+
+    def _reseal():
+        seal_flat(top_path)
+        seal_flat(cache_dir(orthoset_root))
+
     if path.exists(top_path):
         reference_input = path.join(top_path, "{}.aln.fa")
     elif orthoset_path is not None:
@@ -890,6 +894,7 @@ def main(args, is_genome, is_second_run):
 
     if reference_input is None:
         logerr(f"No reference alignment source found under {orthoset_root}/top or the orthoset. Please make sure Makeref and Reporter have run for this taxa.")
+        _reseal()
         return False
 
     if is_second_run:
@@ -905,13 +910,14 @@ def main(args, is_genome, is_second_run):
     nt_input_dir = path.join(input_seq_root, "nt")
     if not path.exists(aa_input_dir) or not path.exists(nt_input_dir):
         logerr(f"Reporter output (aa/nt) not found at {aa_input_dir}. Please make sure Reporter has run for this taxa.")
+        _reseal()
         return False
 
     align_path = path.join(orthoset_root, "align")
-    ensure_available(align_path)
     if overwrite:
         rmtree(align_path, ignore_errors=True)
-        clear_seal(align_path)
+    else:
+        ensure_available(align_path)
 
     aa_result_path = path.join(orthoset_root, "align", "aa", "{}.aa.fa")
     nt_result_path = path.join(orthoset_root, "align", "nt", "{}.nt.fa")
@@ -1035,10 +1041,9 @@ def main(args, is_genome, is_second_run):
                         if len(filtered) < len(records):
                             write_fasta(actual_path, filtered, args.compress)
 
-    if success and not is_second_run:
+    if not is_second_run:
         seal(input_seq_root, args.archive_checkpoints)
-        seal_flat(top_path, args.archive_checkpoints)
-        seal_flat(cache_dir(orthoset_root), args.archive_checkpoints)
+    _reseal()
 
     log_step("Done!", elapsed=True)
     return success

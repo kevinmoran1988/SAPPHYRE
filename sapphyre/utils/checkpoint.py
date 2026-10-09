@@ -33,6 +33,10 @@ from shutil import rmtree
 # live beside them in the stage folder are deliberately left loose.
 CHECKPOINT_SUBDIRS = ("aa", "nt")
 
+# Scratch names used while a subfolder is being unpacked or deleted.
+_STAGING_SUFFIX = ".unpacking"
+_DOOMED_SUFFIX = ".removing"
+
 
 def _fsync_path(path):
     """Flush a freshly written archive to disk before it is renamed into place.
@@ -115,13 +119,19 @@ def _subtar_path(folder, sub):
     return os.path.join(str(folder), sub + ".tar")
 
 
+def is_sealed(folder):
+    """True when ``folder`` holds an aa or nt checkpoint tar."""
+    return any(os.path.isfile(_subtar_path(folder, sub)) for sub in CHECKPOINT_SUBDIRS)
+
+
 def seal(folder, enabled=False):
     """Pack ``folder``'s aa/nt subfolders into store-only in-folder tars.
 
     Each present ``aa``/``nt`` subfolder becomes ``<folder>/<sub>.tar`` and the
     loose subfolder is removed; every other file in ``folder`` is left untouched.
-    Writing goes to a temp file that is fsync'd and atomically renamed, so a
-    crash mid-seal never leaves a partial tar masquerading as a checkpoint.
+    The tar is written to a temp file, fsync'd and renamed into place, and the
+    loose subfolder is renamed aside before it is deleted, so an interrupted
+    seal leaves either the whole subfolder or the whole tar, never part of one.
 
     Args:
     ----
@@ -149,7 +159,10 @@ def seal(folder, enabled=False):
         _write_archive(tmp_path, folder, [sub])
         os.replace(tmp_path, tar_path)
 
-        rmtree(subpath)
+        doomed = subpath + _DOOMED_SUFFIX
+        rmtree(doomed, ignore_errors=True)
+        os.rename(subpath, doomed)
+        rmtree(doomed)
 
 
 def ensure_available(folder):
@@ -157,10 +170,9 @@ def ensure_available(folder):
 
     Always active (independent of whether sealing was enabled via
     ``--archive-checkpoints``) so folders sealed by an earlier run stay readable.
-    No-op for a subdir that has
-    no tar or whose loose folder is already present. The tars are left in place;
-    the consumer stage overwrites them when it re-seals, or clears them via
-    :func:`clear_seal` when it regenerates.
+    A tar is extracted to a staging folder, renamed into place and then removed.
+    A loose subfolder that is already present is used as it is and its tar is
+    left alone.
 
     Args:
     ----
@@ -171,12 +183,21 @@ def ensure_available(folder):
     """
     folder = str(folder)
     for sub in CHECKPOINT_SUBDIRS:
+        subpath = os.path.join(folder, sub)
+        # Left behind when a seal was interrupted after its tar landed.
+        rmtree(subpath + _DOOMED_SUFFIX, ignore_errors=True)
+
         tar_path = _subtar_path(folder, sub)
-        if not os.path.isfile(tar_path):
+        if not os.path.isfile(tar_path) or os.path.isdir(subpath):
             continue
-        if os.path.isdir(os.path.join(folder, sub)):
-            continue
-        _extract_archive(tar_path, folder)
+
+        staging = subpath + _STAGING_SUFFIX
+        rmtree(staging, ignore_errors=True)
+        os.makedirs(staging)
+        _extract_archive(tar_path, staging)
+        os.rename(os.path.join(staging, sub), subpath)
+        os.rmdir(staging)
+        os.remove(tar_path)
 
 
 def clear_seal(folder):
@@ -200,55 +221,41 @@ def clear_seal(folder):
 
 
 # ---------------------------------------------------------------------------
-# Flat-folder variant: for stages like hmmsearch whose per-gene files live
-# directly in the folder (``<gene>.bathtbl`` / ``<gene>.bathout``) rather than
-# under aa/nt subdirs. Also used for ``top`` and the ``bhmm`` model cache. The whole folder's contents collapse into one in-folder
-# ``.checkpoint.tar``; the folder itself is kept so the tar has a home.
+# Flat-folder variant: for folders whose per-gene files live directly in the
+# folder rather than under aa/nt subdirs -- ``hmmsearch``, ``top`` and the
+# ``bhmm`` model cache. The whole folder's contents collapse into one in-folder
+# ``.checkpoint.tar``; the folder itself is kept so the tar has a home. Only
+# pipeline stages read these folders, so they are always sealed.
 # ---------------------------------------------------------------------------
 
 _FLAT_TAR_NAME = ".checkpoint.tar"
+FLAT_FOLDERS = ("hmmsearch", "top", "bhmm")
 
 
 def _flat_tar_path(folder):
     return os.path.join(str(folder), _FLAT_TAR_NAME)
 
 
-def is_flat_sealed(folder):
-    """True when a flat folder's contents have been packed into its checkpoint tar.
-
-    Args:
-    ----
-        folder (Any): Path to a flat stage output folder.
-    Returns:
-    -------
-        bool: True if the checkpoint tar is the only remaining entry.
-    """
-    folder = str(folder)
-    if not os.path.isfile(_flat_tar_path(folder)):
-        return False
-    return all(entry == _FLAT_TAR_NAME for entry in os.listdir(folder))
-
-
-def seal_flat(folder, enabled=False):
+def seal_flat(folder):
     """Pack every entry in a flat folder into a store-only in-folder tar.
 
     All entries except the checkpoint tar are added to ``<folder>/.checkpoint.tar``
-    (store-only; the files are already gzipped) and then removed. Atomic
-    tmp+fsync+rename, same as :func:`seal`.
+    and then removed. Atomic tmp+fsync+rename, same as :func:`seal`.
 
     Args:
     ----
         folder (Any): Path to the flat stage output folder to seal.
-        enabled (Any): When falsy, this is a no-op (the opt-out flag).
     Returns:
     -------
         None: None.
     """
-    if not enabled:
-        return
     folder = str(folder)
-    if not os.path.isdir(folder):
+    if not os.path.isdir(folder) or os.listdir(folder) == [_FLAT_TAR_NAME]:
         return
+
+    # A tar left by an interrupted seal holds entries already removed from the
+    # folder; restore them so the new tar is built from the whole set.
+    ensure_flat_available(folder)
 
     tar_path = _flat_tar_path(folder)
     # The temp archive lives OUTSIDE the folder (in its parent): seal_flat tars
@@ -261,7 +268,7 @@ def seal_flat(folder, enabled=False):
     if os.path.exists(tmp_path):
         os.remove(tmp_path)
 
-    entries = [e for e in os.listdir(folder) if e != _FLAT_TAR_NAME]
+    entries = os.listdir(folder)
     if not entries:
         return
 
@@ -276,12 +283,18 @@ def seal_flat(folder, enabled=False):
             os.remove(entry_path)
 
 
-def ensure_flat_available(folder):
-    """Extract a sealed flat folder's checkpoint tar back to loose entries if needed.
+def seal_flat_folders(run_root):
+    """Seal every flat folder under a run root; missing ones are skipped."""
+    for name in FLAT_FOLDERS:
+        seal_flat(os.path.join(str(run_root), name))
 
-    Always active (independent of the opt-out flag). No-op if there is no
-    checkpoint tar or the folder already holds loose entries. The tar is left in
-    place; a later re-seal overwrites it, or :func:`clear_flat_seal` drops it.
+
+def ensure_flat_available(folder):
+    """Extract a flat folder's checkpoint tar back to loose entries and drop the tar.
+
+    The tar is removed once unpacked, so a tar that is present is the whole
+    folder: it is extracted over any loose entries an interrupted seal or
+    unpack left behind. No-op when there is no tar.
 
     Args:
     ----
@@ -291,13 +304,13 @@ def ensure_flat_available(folder):
         None: None.
     """
     folder = str(folder)
-    if not is_flat_sealed(folder):
-        return
-    _extract_archive(_flat_tar_path(folder), folder)
-
-
-def clear_flat_seal(folder):
-    """Remove a stale flat-folder ``.checkpoint.tar`` left by a previous run."""
+    if not os.path.isdir(folder) and os.path.isfile(folder + ".tar.gz"):
+        raise RuntimeError(
+            f"{folder} was packed by `sapphyre archive`. "
+            "Run `sapphyre archive --unarchive` on this run before rerunning stages."
+        )
     tar_path = _flat_tar_path(folder)
-    if os.path.isfile(tar_path):
-        os.remove(tar_path)
+    if not os.path.isfile(tar_path):
+        return
+    _extract_archive(tar_path, folder)
+    os.remove(tar_path)

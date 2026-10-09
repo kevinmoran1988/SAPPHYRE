@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup
 
 from numpy import arange, flatnonzero, frombuffer, uint8
 from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_root, set_taxa_log, to_percent
+from .utils.checkpoint import ensure_available, is_sealed, seal
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import log_step, logerr, logv, reset_elapsed
 from .utils.web import fetch_url
@@ -1563,6 +1564,7 @@ def process_folder(args, input_path):
     aa_folder = None
     nt_folder = None
     orthoset_root = None
+    sealed_inputs = []
     for base in search_bases:
         for pos_aa, pos_nt in [
             (os.path.join("merge", "aa"), os.path.join("merge", "nt")),
@@ -1570,6 +1572,10 @@ def process_folder(args, input_path):
             ("aa", "nt"),
             ("aa_merged", "nt_merged"),
         ]:
+            stage_root = base.joinpath(pos_aa).parent
+            if is_sealed(stage_root):
+                sealed_inputs.append(stage_root)
+                ensure_available(stage_root)
             if base.joinpath(pos_aa).exists() and base.joinpath(pos_nt).exists():
                 aa_folder = base.joinpath(pos_aa)
                 nt_folder = base.joinpath(pos_nt)
@@ -1580,6 +1586,8 @@ def process_folder(args, input_path):
 
     if aa_folder is None:
         logerr(f"No aa/nt folder pair found for {basename} under {[str(b) for b in search_bases]}. Please make sure Merge (or a prior stage) has run for this taxa.")
+        for stage_root in sealed_inputs:
+            seal(stage_root, True)
         return
 
     logv("Grabbing necessary files and directories")
@@ -2196,6 +2204,9 @@ def process_folder(args, input_path):
     _propagate_cluster_csv(
         search_bases, processed_folder, surviving_clusters, args.rename, args.verbose
     )
+
+    for stage_root in sealed_inputs:
+        seal(stage_root, True)
 
     log_step("Done!", lap=True)
 

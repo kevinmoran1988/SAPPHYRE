@@ -11,7 +11,7 @@ import re
 
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import log_step, logerr, logv
-from .utils.checkpoint import ensure_available
+from .utils.checkpoint import ensure_available, is_sealed, seal
 from .utils.common import is_genome_by_flag, latest_iteration_with_data, log_worker_errors, run_root
 
 _GENE_NAME_RE = re.compile(r"^iteration\d+_(.+?)_group\d+$")
@@ -212,6 +212,7 @@ def main(args):
 
     all_aa_paths = []
     all_nt_paths = []
+    unpacked = []
     cluster_csv_entries = []  # (taxa_name, csv_path) for genome-mode taxa
     gff_entries = []  # (taxa_name, gff_path) for taxa that produced a coords GFF
 
@@ -257,6 +258,8 @@ def main(args):
                 # Short-read taxa don't emit one, so only take it if present.
                 for gff_path in sorted(Path(taxa_root, "merge").glob("*.gff")):
                     gff_entries.append((taxa.name, gff_path))
+            if is_sealed(aa_path.parent):
+                unpacked.append(aa_path.parent)
             ensure_available(aa_path.parent)
             if not aa_path.exists() or not nt_path.exists():
                 logv(f"WARNING: Either {aa_path} or {nt_path} doesn't exist. Skipping.", level=0)
@@ -282,6 +285,10 @@ def main(args):
         with Pool(args.processes) as pool:
             aa_result = pool.map(parse_gene, all_aa_paths, chunksize=aa_chunksize)
             nt_result = pool.map(parse_gene, all_nt_paths, chunksize=nt_chunksize)
+
+    # Inputs are in memory now; put back the ones that arrived sealed.
+    for stage_root in unpacked:
+        seal(stage_root, True)
 
     def _merge_parsed_results(results, grabbed_map, out_dict):
         """Merge parse_gene results into out_dict, tracking already-grabbed refs."""
