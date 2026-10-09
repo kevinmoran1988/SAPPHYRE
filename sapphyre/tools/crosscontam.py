@@ -997,12 +997,15 @@ def apply_gene(
         if os.path.exists(os.path.join(nt_align_input, gene_file))
         else os.path.join(nt_input, gene_file)
     )
-    _filter_to(
+    # The AA file still holds the references, so it would be written alone and
+    # merge would look for an NT partner that is not there.
+    if not _filter_to(
         nt_final_path,
         os.path.join(nt_output, gene_file),
         kicked_headers,
         compress,
-    )
+    ):
+        return True
 
     aa_gene_file = gene_file.replace(".nt.", ".aa.")
     aa_in_path = (
