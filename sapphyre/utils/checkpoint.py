@@ -202,7 +202,7 @@ def clear_seal(folder):
 # ---------------------------------------------------------------------------
 # Flat-folder variant: for stages like hmmsearch whose per-gene files live
 # directly in the folder (``<gene>.bathtbl`` / ``<gene>.bathout``) rather than
-# under aa/nt subdirs. The whole folder's contents collapse into one in-folder
+# under aa/nt subdirs. Also used for ``top`` and the ``bhmm`` model cache. The whole folder's contents collapse into one in-folder
 # ``.checkpoint.tar``; the folder itself is kept so the tar has a home.
 # ---------------------------------------------------------------------------
 

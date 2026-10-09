@@ -878,6 +878,7 @@ def main(args, is_genome, is_second_run):
     reference_input = None
     top_path = path.join(orthoset_root, "top")
     ensure_flat_available(top_path)
+    ensure_flat_available(cache_dir(orthoset_root))
     if path.exists(top_path):
         reference_input = path.join(top_path, "{}.aln.fa")
     elif orthoset_path is not None:
@@ -1037,6 +1038,7 @@ def main(args, is_genome, is_second_run):
     if success and not is_second_run:
         seal(input_seq_root, args.archive_checkpoints)
         seal_flat(top_path, args.archive_checkpoints)
+        seal_flat(cache_dir(orthoset_root), args.archive_checkpoints)
 
     log_step("Done!", elapsed=True)
     return success

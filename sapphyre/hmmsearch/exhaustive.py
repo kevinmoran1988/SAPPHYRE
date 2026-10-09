@@ -531,6 +531,8 @@ def main(args):
         makedirs(hmm_output_folder, exist_ok=True)
     if args.overwrite:
         clear(cache_dir(orthoset_root))
+    else:
+        ensure_flat_available(cache_dir(orthoset_root))
 
     aln_ref_location = top_dir(input_folder, args.orthoset)
     ensure_flat_available(aln_ref_location)

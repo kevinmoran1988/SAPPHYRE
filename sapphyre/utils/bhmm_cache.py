@@ -1,6 +1,7 @@
 """Per-gene BATH profile cache shared by hmmsearch and align.
 
-An entry is a pair: the ``.bhmm`` model and the exact MSA it was built from.
+An entry is a pair: the gzipped ``.bhmm.gz`` model and the exact MSA it was
+built from.  BATH reads a ``.gz`` model directly through ``gzip -dc``.
 ``bathalign --mapali`` recomputes that MSA's checksum and dies with
 ``--mapali MSA <f> isn't same as the one HMM came from (checksum mismatch)``
 when it disagrees, so the two only ever travel together.
@@ -17,9 +18,10 @@ so both build their own models and neither reads this cache.
 """
 
 from os import getpid, makedirs, path, remove, replace
-from shutil import rmtree
+from shutil import copyfileobj, rmtree
 from subprocess import DEVNULL, PIPE
 
+from isal import igzip as isal_gzip
 from sapphyre_tools import delete_empty_columns_pairs
 
 from .common import run_tool
@@ -68,20 +70,24 @@ def entry_paths(bhmm_folder, gene, table):
     miss rather than reuse.
     """
     stem = path.join(bhmm_folder, f"{gene}.ct{table}.v{CACHE_VERSION}")
-    return f"{stem}.template.afa", f"{stem}.bhmm"
+    return f"{stem}.template.afa", f"{stem}.bhmm.gz"
 
 
 def lookup(bhmm_folder, gene, table):
     """Return an existing ``(template_path, model_path)`` pair, or ``None``.
 
     A half-written entry reads as a miss -- a model without its template is
-    unusable, and vice versa.
+    unusable, and vice versa.  An uncompressed ``.bhmm`` from an older run
+    still counts as a hit.
     """
     if not bhmm_folder:
         return None
     template_path, model_path = entry_paths(bhmm_folder, gene, table)
-    if path.isfile(template_path) and path.isfile(model_path):
-        return template_path, model_path
+    if not path.isfile(template_path):
+        return None
+    for candidate in (model_path, model_path.removesuffix(".gz")):
+        if path.isfile(candidate):
+            return template_path, candidate
     return None
 
 
@@ -91,7 +97,8 @@ def build_entry(bhmm_folder, gene, aln_file, table):
     Both files land via ``replace`` so a crashed build can't leave a torn pair
     for the next stage to pick up.  Unlike the align-only models built inside
     ``hmm_align``, this one keeps the full E-value fits: bathsearch reads those
-    STATS lines.
+    STATS lines.  bathbuild only writes plain text, so the model is gzipped
+    here before it lands.
     """
     makedirs(bhmm_folder, exist_ok=True)
     template_path, model_path = entry_paths(bhmm_folder, gene, table)
@@ -100,6 +107,7 @@ def build_entry(bhmm_folder, gene, aln_file, table):
 
     # Per-process suffix so concurrent workers can't collide on a temp name.
     template_tmp = f"{template_path}.{getpid()}.tmp"
+    plain_tmp = f"{model_path}.{getpid()}.plain.tmp"
     model_tmp = f"{model_path}.{getpid()}.tmp"
     try:
         write_fasta(template_tmp, records)
@@ -114,7 +122,7 @@ def build_entry(bhmm_folder, gene, aln_file, table):
                 str(table),
                 "-n",
                 gene,
-                model_tmp,
+                plain_tmp,
                 template_tmp,
             ],
             "bathbuild",
@@ -122,11 +130,14 @@ def build_entry(bhmm_folder, gene, aln_file, table):
             stdout=DEVNULL,
             stderr=PIPE,
         )
+        # Models are plain ASCII and compress well.
+        with open(plain_tmp, "rb") as plain, isal_gzip.open(model_tmp, "wb") as packed:
+            copyfileobj(plain, packed)
         # Template first: a reader that sees the model must also see its pair.
         replace(template_tmp, template_path)
         replace(model_tmp, model_path)
     finally:
-        for leftover in (template_tmp, model_tmp):
+        for leftover in (template_tmp, plain_tmp, model_tmp):
             if path.exists(leftover):
                 remove(leftover)
 
