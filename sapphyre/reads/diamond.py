@@ -29,6 +29,7 @@ from ..utils.common import (
 from ..utils.core import get_temp_dir, log_step, logv, logerr, reset_lap
 from ..utils.worker_pool import get_shared_pool
 from ..utils.packed_dupes import decode_dupes
+from ..utils.kraken_filter import DEFAULT_CONFIDENCE, DEFAULT_TAXA, kraken_contaminants
 from ..utils.diamond_utils import (
     DIAMOND_EXTENSIONS,
     Hit,
@@ -268,6 +269,26 @@ def main(args: Namespace) -> bool:
             lap=True, elapsed=True,
         )
 
+    # ---- Kraken2 contaminant filter ----
+    hit_seqs = None
+    kraken_db = getattr(args, "kraken_db", None)
+    if kraken_db:
+        hit_seqs, contaminants = kraken_contaminants(
+            nt_db, recipe, df["header"].unique().to_list(), nt_db_path,
+            kraken_db,
+            getattr(args, "kraken_taxa", DEFAULT_TAXA),
+            getattr(args, "kraken_confidence", DEFAULT_CONFIDENCE),
+            num_threads, post_threads, orthoset_root,
+        )
+        if contaminants:
+            df = df.filter(
+                ~pl.col("header").is_in(pl.Series(list(contaminants), dtype=pl.UInt32))
+            )
+        log_step("Kraken2 filter done.", "Calculating targets.", lap=True, elapsed=True)
+        if len(df) == 0:
+            logv("No hits left after the Kraken2 filter.", level=0)
+            return empty_file(None, nt_db, input_path, move_dir)
+
     # ---- Taxon counting and variant filtering ----
     db = RocksDB(
         hits_db_path(input_path, orthoset),
@@ -340,10 +361,15 @@ def main(args: Namespace) -> bool:
 
         db.put_bytes("getall:target_variants", json_encoder.encode(valid_variants))
 
-        head_to_seq = get_head_to_seq(
-            nt_db, recipe, nodes_present,
-            nt_db_path=nt_db_path, threads=post_threads,
-        )
+        if hit_seqs is not None:
+            # The Kraken2 filter already read every hit read.
+            head_to_seq = {node: hit_seqs[node] for node in nodes_present}
+            del hit_seqs
+        else:
+            head_to_seq = get_head_to_seq(
+                nt_db, recipe, nodes_present,
+                nt_db_path=nt_db_path, threads=post_threads,
+            )
 
         # ---- Debug cluster output ----
         if args.debug:

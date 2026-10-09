@@ -469,6 +469,25 @@ def diamond_args(par):
         default=5,
         help="Minimum reference sequences per gene; if the top-ref-max selection yields fewer, fall back to taking all references. Only applies to the normal/multi/exonfinder/prokka/map* modes. {DEFAULT: 5}",
     )
+    par.add_argument(
+        "-kdb",
+        "--kraken-db",
+        type=str,
+        default=None,
+        help="Kraken2 database directory. When set, reads with a Diamond hit are classified with Kraken2 and those under --kraken-taxa are dropped. Read input only. {DEFAULT: off}",
+    )
+    par.add_argument(
+        "--kraken-confidence",
+        type=float,
+        default=0.1,
+        help="Kraken2 confidence threshold. {DEFAULT: 0.1}",
+    )
+    par.add_argument(
+        "--kraken-taxa",
+        type=lambda s: [int(taxid) for taxid in s.split(",")],
+        default=[2, 2157, 10239, 4751, 9606],
+        help="Comma-separated NCBI taxids whose reads are dropped, descendants included. {DEFAULT: 2,2157,10239,4751,9606 = Bacteria, Archaea, Viruses, Fungi, human}",
+    )
 
 
 def diamond(args):
