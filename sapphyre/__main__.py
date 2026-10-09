@@ -2372,6 +2372,140 @@ def crosscontam(args):
         print(args.formathelp())
 
 
+def subcmd_decontam(subparser):
+    """Register the decontam subcommand parser.
+
+    Args:
+    ----
+        subparser (Any): Subparser collection returned by `argparse.ArgumentParser.add_subparsers()`.
+    Returns:
+    -------
+        None: None.
+    """
+    parser = subparser.add_parser(
+        "decontam",
+        help="Remove sequences that cannot be tied to the target clade, then rerun merge.",
+    )
+
+    parser.add_argument(
+        "INPUT",
+        help="Path to input directory",
+        action="extend",
+        nargs="+",
+    )
+    merge_args(parser, True, True, False)
+    parser.add_argument(
+        "-w",
+        "--whitelist",
+        type=str,
+        default=None,
+        help="Path to a list of trusted taxa IDs, one per line: genomes or libraries "
+        "known to belong to the target clade and present in this folder. A contig is "
+        "anchored when it matches one of them, directly or through another contig "
+        "that does, so a taxon outside the clade must not be listed. Trusted taxa "
+        "are never filtered. Required unless --scan.",
+    )
+    parser.add_argument(
+        "-ex",
+        "--exempt",
+        type=str,
+        default=None,
+        help="Path to a list of taxa IDs to pass through untouched, one per line, "
+        "such as outgroups. They are never filtered and anchor nothing.",
+    )
+    parser.add_argument(
+        "-icr",
+        "--in-clade-refs",
+        type=str,
+        default=None,
+        help="Path to a list of ortholog reference names (header field 2) that "
+        "belong to the target clade, one per line. Inferred from the anchored "
+        "contigs when omitted.",
+    )
+    parser.add_argument(
+        "-n",
+        "--names",
+        default=None,
+        help="Path to an Excel/CSV of id,name,group,batch. Names label the "
+        "reports; pairs sharing a group are left out of the batch comparison; "
+        "batch says which libraries were sequenced together and is read from "
+        "the library id when it carries a flowcell. Optional.",
+        type=str,
+    )
+    parser.add_argument(
+        "-db",
+        "--drop-below",
+        type=float,
+        default=30,
+        help="Anchored percent below which a library is marked drop. {DEFAULT: 30}",
+    )
+    parser.add_argument(
+        "-ma",
+        "--mixed-above",
+        type=float,
+        default=15,
+        help="Foreign percent at or above which a library is marked mixed and "
+        "loses every unanchored contig. {DEFAULT: 15}",
+    )
+    parser.add_argument(
+        "-dl",
+        "--drop-libraries",
+        action="store_true",
+        help="Remove libraries marked drop from the output entirely instead of "
+        "only listing them in decontam_kick.txt.",
+    )
+    parser.add_argument(
+        "-ovw",
+        "--overwrite",
+        action="store_true",
+        help="Force-regenerate the per-gene BLAST databases and results instead of reusing the cached ones.",
+    )
+    parser.add_argument(
+        "-smr", "--skip-merge-rerun", action="store_true", help="Skip rerunning merge"
+    )
+    parser.add_argument(
+        "--scan",
+        action="store_true",
+        help="Do not filter. Read Processed/Target/aa and report taxa whose "
+        "differences from conserved columns arrive in dense runs.",
+    )
+    parser.set_defaults(func=decontam, formathelp=parser.format_help)
+
+
+def decontam(args):
+    """Run clade-membership decontamination and optionally rerun Merge.
+
+    Args:
+    ----
+        args (Any): Parsed command-line arguments.
+    Returns:
+    -------
+        None: None.
+    """
+    from .tools import decontam
+
+    if args.scan:
+        if not decontam.scan_main(args):
+            print()
+            print(args.formathelp())
+        return
+
+    if not decontam.main(args):
+        print()
+        print(args.formathelp())
+        return
+
+    if args.skip_merge_rerun:
+        return
+
+    print("Triggering Merge.")
+    from . import merge
+
+    if not merge.main(args):
+        print()
+        print(args.formathelp())
+
+
 def subcmd_taxonomy_filler(subparser):
     """Register the taxonomy filler subcommand parser.
 
@@ -2494,6 +2628,7 @@ def subcmd_toolset(subparser):
     subcmd_isoform(sub_sub_parser)
     subcmd_archive(sub_sub_parser)
     subcmd_crosscontam(sub_sub_parser)
+    subcmd_decontam(sub_sub_parser)
 
 
 # Binaries the search stages shell out to. bathbuild/bathsearch/bathalign are
