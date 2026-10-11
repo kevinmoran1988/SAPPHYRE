@@ -1,3 +1,4 @@
+from array import array
 from collections import defaultdict, Counter
 import statistics
 import csv
@@ -9,6 +10,7 @@ import re
 from glob import glob
 from shutil import rmtree
 import subprocess
+from sys import intern
 from tempfile import NamedTemporaryFile
 from openpyxl import load_workbook
 from ..utils.parsers import parse_fasta, write_fasta
@@ -498,7 +500,8 @@ def _scan_blast_results(gene_file, blast_path, sequences, original_seq_names):
     the two taxa share. Ordinary congeners sit well below 100%; a pair that is
     the same sample, or heavily cross-contaminated, sits at 100% everywhere.
 
-    So this collects, and :func:`_aggregate_pairs` decides.
+    So this collects, and :func:`_aggregate_pairs` decides. Each pair comes
+    back as ``(taxa_a, taxa_b, identity, span)``.
     """
     best = {}
 
@@ -531,19 +534,10 @@ def _scan_blast_results(gene_file, blast_path, sequences, original_seq_names):
 
         key = tuple(sorted((taxa_a, taxa_b)))
         prev = best.get(key)
-        if prev is not None and prev["identity"] >= identity:
+        if prev is not None and prev[0] >= identity:
             continue
-        best[key] = {
-            "gene": gene_file,
-            "identity": identity,
-            "a_header": header_a, "a_taxa": taxa_a, "a_len": len_a,
-            "a_start": start_a, "a_end": end_a, "a_span": span_a,
-            "a_cov": span_a / len_a,
-            "b_header": header_b, "b_taxa": taxa_b, "b_len": len_b,
-            "b_start": start_b, "b_end": end_b, "b_span": span_b,
-            "b_cov": span_b / len_b,
-        }
-    return list(best.values())
+        best[key] = (identity, min(span_a, span_b))
+    return [(a, b, identity, span) for (a, b), (identity, span) in best.items()]
 
 
 @log_worker_errors
@@ -759,15 +753,47 @@ def _load_gene(gene_file, sources):
     return seqs, names
 
 
-def _depth_floors(gene_results):
+def _scan_job(job):
+    return scan_gene(*job)
+
+
+def _scan_job_global(job):
+    return scan_gene_global(*job)
+
+
+def _fold_scans(results):
+    """Reduce per-gene scan results as they arrive, so no gene's hits outlive it.
+
+    Returns per-pair identities, per-pair longest hit, the libraries seen, loci
+    per library and node counts per library.
+    """
+    identities = defaultdict(lambda: array("d"))
+    longest = Counter()
+    all_tax_ids = set()
+    loci_per_taxon = Counter()
+    depths = defaultdict(Counter)
+    for result in results:
+        if result is None:
+            continue
+        _gene_file, events, _tax_bp, tax_ids, tax_depth = result
+        all_tax_ids.update(tax_ids)
+        for taxa in tax_ids:
+            loci_per_taxon[taxa] += 1
+        for taxa, counts in tax_depth.items():
+            depths[taxa].update(counts)
+        for taxa_a, taxa_b, identity, span in events:
+            key = (intern(taxa_a), intern(taxa_b))
+            identities[key].append(identity)
+            if span > longest[key]:
+                longest[key] = span
+    return identities, longest, all_tax_ids, loci_per_taxon, depths
+
+
+def _depth_floors(per):
     """Per-library depth below which a sequence is too shallow to be its own.
 
     A library with no depths -- genome input -- gets no floor and is exempt.
     """
-    per = defaultdict(Counter)
-    for result in gene_results:
-        for taxa, depths in result[4].items():
-            per[taxa].update(depths)
     floors = {}
     for taxa, counts in per.items():
         total = sum(counts.values())
@@ -863,7 +889,9 @@ def _summarise_outliers(records, kicks_by_gene, suspect):
             print(f"   {100*share:>5.1f}%  {n}/{total}  {taxa}")
 
 
-def _aggregate_pairs(gene_results, external, batch_map, taxonomy_data, group_data):
+def _aggregate_pairs(
+    identities, longest, loci_per_taxon, external, batch_map, taxonomy_data, group_data
+):
     """Judge each taxon pair, then remove the loci that carry foreign molecules.
 
     One sample under two names matches its twin at nearly every locus it has;
@@ -873,25 +901,17 @@ def _aggregate_pairs(gene_results, external, batch_map, taxonomy_data, group_dat
     Coverage needs no ``--names`` and works on ungrouped input; names, where
     given, declare entities outright.
     """
-    per_pair = defaultdict(list)
-    total_bp = Counter()
-    all_tax_ids = set()
-    loci_per_taxon = Counter()
-
-    for _gene_file, events, tax_bp, tax_ids, _depth in gene_results:
-        total_bp.update(tax_bp)
-        all_tax_ids.update(tax_ids)
-        for taxa in tax_ids:
-            loci_per_taxon[taxa] += 1
-        for event in events:
-            per_pair[tuple(sorted((event["a_taxa"], event["b_taxa"])))].append(event)
-
     pair_rows = []
 
-    for key in sorted(per_pair):
+    for key in sorted(identities):
         taxa_a, taxa_b = key
-        events = per_pair[key]
-        ids = sorted(e["identity"] for e in events)
+        # Either side is enough: a whitelisted taxon is never kicked and never
+        # kicks, which is what --whitelist promises. Not worth a report row
+        # either -- a panel with 160 reference genomes buries the findings.
+        if taxa_a in external or taxa_b in external:
+            continue
+        ids = sorted(identities[key])
+        shared = len(ids)
         median_id = statistics.median(ids)
         frac100 = sum(1 for x in ids if x >= 99.9) / len(ids)
         batch_a, batch_b = _batch_of(taxa_a, batch_map), _batch_of(taxa_b, batch_map)
@@ -907,20 +927,14 @@ def _aggregate_pairs(gene_results, external, batch_map, taxonomy_data, group_dat
         loci_a = loci_per_taxon.get(taxa_a, 0)
         loci_b = loci_per_taxon.get(taxa_b, 0)
         smaller = min(loci_a, loci_b)
-        coverage = len(events) / smaller if smaller else 0.0
-        identical = [e for e in events if e["identity"] >= IDENTICAL]
+        coverage = shared / smaller if smaller else 0.0
+        identical = sum(1 for x in ids if x >= IDENTICAL)
 
-        # Either side is enough: a whitelisted taxon is never kicked and never
-        # kicks, which is what --whitelist promises.
-        if taxa_a in external or taxa_b in external:
-            # Whitelisted: never kicked, and not worth a report row either --
-            # a panel with 160 reference genomes buries the findings in them.
-            continue
-        elif declared_same:
+        if declared_same:
             classification = CLASS_SAME_ENTITY
         elif coverage >= SAME_ENTITY_COVERAGE:
             classification = CLASS_SAME_ENTITY
-        elif len(events) < MIN_LOCI:
+        elif shared < MIN_LOCI:
             # Before the median can say anything it has to be a median. Pairs
             # sharing a handful of loci are where the noise lives.
             classification = CLASS_SPARSE
@@ -943,22 +957,22 @@ def _aggregate_pairs(gene_results, external, batch_map, taxonomy_data, group_dat
                 "name_b": name_b,
                 "batch_b": batch_b,
                 "same_batch": "yes" if batch_a == batch_b else "no",
-                "loci_shared": len(events),
+                "loci_shared": shared,
                 "loci_a": loci_a,
                 "loci_b": loci_b,
                 "coverage": round(coverage, 4),
-                "identical_loci": len(identical),
+                "identical_loci": identical,
                 "median_identity": round(median_id, 3),
                 "min_identity": round(ids[0], 3),
                 "frac_loci_at_100": round(frac100, 4),
-                "max_hit_bp": max(min(e["a_span"], e["b_span"]) for e in events),
+                "max_hit_bp": longest[key],
                 "classification": classification,
                 "action": action,
             }
         )
 
     pair_rows.sort(key=lambda r: (-r["median_identity"], -r["loci_shared"]))
-    return pair_rows, all_tax_ids
+    return pair_rows
 def _filter_to(in_path, out_path, kicked_headers, compress):
     """Write ``in_path`` minus ``kicked_headers``; drop the output if empty."""
     if not os.path.exists(in_path):
@@ -1188,16 +1202,18 @@ def main(args):
         _init_cc_worker(*initargs)
         scan_jobs = [(gene, blast_db_path, nt_input, overwrite) for gene in genes]
         if args.processes <= 1:
-            gene_results = [scan_gene(*job) for job in scan_jobs]
+            folded = _fold_scans(scan_gene(*job) for job in scan_jobs)
         else:
             with Pool(
                 args.processes, initializer=_init_cc_worker, initargs=initargs
             ) as pool:
-                gene_results = pool.starmap(scan_gene, scan_jobs)
-        gene_results = [r for r in gene_results if r is not None]
+                folded = _fold_scans(pool.imap(_scan_job, scan_jobs, chunksize=4))
+        identities, longest, all_tax_ids, total_by_taxa, depths = folded
 
-        pair_rows, all_tax_ids = _aggregate_pairs(
-            gene_results,
+        pair_rows = _aggregate_pairs(
+            identities,
+            longest,
+            total_by_taxa,
             external,
             batch_map,
             taxonomy_data,
@@ -1206,8 +1222,9 @@ def main(args):
 
         # Pass 2 -- what to remove. The pairwise pass only settled who is the
         # same organism; a sequence is removed for looking like somebody else.
+        del identities, longest, folded
         groups = _entity_groups(pair_rows, group_data, all_tax_ids)
-        depth_floor = _depth_floors(gene_results)
+        depth_floor = _depth_floors(depths)
         out_jobs = [(gene, [nt_input], blast_db_path, groups, depth_floor) for gene in genes]
         if args.processes <= 1:
             records = [r for job in out_jobs for r in outlier_gene(*job)]
@@ -1217,10 +1234,6 @@ def main(args):
             ) as pool:
                 records = [r for b in pool.starmap(outlier_gene, out_jobs) for r in b]
 
-        total_by_taxa = Counter()
-        for _gene, _events, _bp, tax_ids, _d in gene_results:
-            for taxa in tax_ids:
-                total_by_taxa[taxa] += 1
         kicks_by_gene, taxa_kicks, kick_stats, suspect = _judge_outliers(
             records, total_by_taxa
         )
@@ -1307,16 +1320,18 @@ def global_main(args):
     _init_cc_worker(*initargs)
     scan_jobs = [(gene, args.INPUT, blast_db_path, overwrite) for gene in genes]
     if args.processes <= 1:
-        gene_results = [scan_gene_global(*job) for job in scan_jobs]
+        folded = _fold_scans(scan_gene_global(*job) for job in scan_jobs)
     else:
         with Pool(
             args.processes, initializer=_init_cc_worker, initargs=initargs
         ) as pool:
-            gene_results = pool.starmap(scan_gene_global, scan_jobs)
-    gene_results = [r for r in gene_results if r is not None]
+            folded = _fold_scans(pool.imap(_scan_job_global, scan_jobs, chunksize=4))
+    identities, longest, all_tax_ids, total_by_taxa, depths = folded
 
-    pair_rows, all_tax_ids = _aggregate_pairs(
-        gene_results,
+    pair_rows = _aggregate_pairs(
+        identities,
+        longest,
+        total_by_taxa,
         external,
         batch_map,
         taxonomy_data,
@@ -1326,9 +1341,10 @@ def global_main(args):
     # Pass 2 decides what to remove; the pairwise pass above only decided who
     # is the same organism. Rereading the cached blast output is cheap next to
     # producing it, and the groups it needs do not exist until pass 1 is done.
+    del identities, longest, folded
     groups = _entity_groups(pair_rows, group_data, all_tax_ids)
     sources = [os.path.join(folder, "nt") for folder in args.INPUT]
-    depth_floor = _depth_floors(gene_results)
+    depth_floor = _depth_floors(depths)
     out_jobs = [(gene, sources, blast_db_path, groups, depth_floor) for gene in genes]
     if args.processes <= 1:
         records = [r for job in out_jobs for r in outlier_gene(*job)]
@@ -1338,10 +1354,6 @@ def global_main(args):
         ) as pool:
             records = [r for batch in pool.starmap(outlier_gene, out_jobs) for r in batch]
 
-    total_by_taxa = Counter()
-    for _gene, _events, _bp, tax_ids, _d in gene_results:
-        for taxa in tax_ids:
-            total_by_taxa[taxa] += 1
     kicks_by_gene, taxa_kicks, kick_stats, suspect = _judge_outliers(
         records, total_by_taxa
     )
