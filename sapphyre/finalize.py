@@ -16,7 +16,7 @@ from openpyxl.styles import PatternFill
 
 from bs4 import BeautifulSoup
 
-from numpy import arange, flatnonzero, frombuffer, uint8
+from numpy import arange, flatnonzero, frombuffer, int64, ones, uint8, zeros
 from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, log_worker_errors, run_root, set_taxa_log, to_percent
 from .utils.checkpoint import ensure_available, is_sealed, seal
 from .utils.parsers import parse_fasta, write_fasta
@@ -28,6 +28,7 @@ STOPCODON = "*"
 AA_REPLACE = "X"
 NT_REPLACE = "N"
 NUC_SET = {"A", "T", "C", "G"}
+DASH_ORD = ord("-")
 AMBIG_OK = NUC_SET | {"-", "?"}
 
 
@@ -49,7 +50,6 @@ class GeneSummary(NamedTuple):
     """What the parent needs from a finished gene. Sequences only when kept."""
 
     gene: str
-    taxa_local: set
     gene_taxa_present: set
     ambig_log: list
     survived: bool
@@ -65,6 +65,17 @@ class GeneSummary(NamedTuple):
     totals: dict
     aa_content: list
     nt_content: list
+
+
+class GeneScan(NamedTuple):
+    """What a gene's own cleaning leaves, without its sequences."""
+
+    taxa_local: set
+    gene_taxa_present: dict
+    ambig_log: list
+    # Equal-length amino acid rows with data in them: at least one column
+    # reaches the global culls.
+    has_columns: bool
 
 
 # Run-wide collections; each worker receives them once, not once per gene.
@@ -133,28 +144,109 @@ def split_gene_subclusters(gene_name: str) -> tuple[str, tuple[int, ...]]:
     return base_name, tuple(reversed(subclusters))
 
 
+# Rows compared at once when counting over a gene, to bound the temporaries.
+_COUNT_ROWS = 256
+_IS_DATA = ones(256, dtype=bool)
+_IS_DATA[[ord(char) for char in "-?X"]] = False
+
+
+def _take_columns(aa_content, nt_content, aa_arr, keep):
+    """Rebuild both alignments from the amino acid columns in ``keep``."""
+    # One row at a time, so neither block is ever held twice.
+    aa_out = [
+        (h, row[keep].tobytes().decode()) for (h, _), row in zip(aa_content, aa_arr)
+    ]
+    codons = (keep[:, None] * 3 + arange(3)).ravel()
+    nt_out = [
+        (h, frombuffer(s.encode(), dtype=uint8)[codons].tobytes().decode())
+        for h, s in nt_content
+    ]
+    return aa_out, nt_out
+
+
 def apply_global_completeness(
     aa_content: list[tuple[str, str]],
     nt_content: list[tuple[str, str]],
     taxa_global: set,
     completeness: float,
     minimum_bp: int,
+    drop_empty: bool = False,
 ):
     """Cull columns whose data-count is below completeness * |taxa_global|.
 
-    Args:
-    ----
-        aa_content (list[tuple[str, str]]): list[tuple[str, str]] value for aa content.
-        nt_content (list[tuple[str, str]]): list[tuple[str, str]] value for nt content.
-        taxa_global (set): set value for taxa global.
-        completeness (float): float value for completeness.
-        minimum_bp (int): Minimum number of non-gap bases/residues required.
-    Returns:
-    -------
-        Any: Computed result for apply global completeness.
+    Only true gaps, ? and X count as non-data. Sequences left under
+    ``minimum_bp`` go with their columns, and the gene goes if too few taxa
+    remain. ``drop_empty`` also removes the columns nothing occupies, as
+    drop_empty_columns would have beforehand, in the same rebuild.
     """
     if not aa_content:
         return aa_content, nt_content
+
+    width = len(aa_content[0][1])
+    rectangular = all(
+        len(s) == width and s.isascii() for _h, s in aa_content
+    ) and all(len(s) == width * 3 and s.isascii() for _h, s in nt_content)
+    if not rectangular:
+        if drop_empty:
+            aa_content, nt_content = drop_empty_columns(aa_content, nt_content)
+        return _global_completeness_ragged(
+            aa_content, nt_content, taxa_global, completeness, minimum_bp
+        )
+
+    aa_arr = frombuffer(
+        "".join(s for _h, s in aa_content).encode(), dtype=uint8
+    ).reshape(len(aa_content), width)
+
+    # One row per taxon counts toward a column, the last one read.
+    row_of = {}
+    for i, (header, _seq) in enumerate(aa_content):
+        row_of[header.split("|")[1]] = i
+    counted = [i for taxon, i in row_of.items() if taxon in taxa_global]
+    data_count = zeros(width, dtype=int64)
+    for first in range(0, len(counted), _COUNT_ROWS):
+        data_count += _IS_DATA[aa_arr[counted[first : first + _COUNT_ROWS]]].sum(axis=0)
+    wanted = data_count >= ceil(completeness * len(taxa_global))
+
+    available = width
+    if drop_empty:
+        occupied = zeros(width, dtype=bool)
+        for first in range(0, len(aa_arr), _COUNT_ROWS):
+            occupied |= (aa_arr[first : first + _COUNT_ROWS] != DASH_ORD).any(axis=0)
+        wanted &= occupied
+        available = int(occupied.sum())
+    if int(wanted.sum()) == available:
+        # Completeness removes nothing, so the minimum-bp and taxa tests
+        # below do not apply either.
+        if available == width:
+            return aa_content, nt_content
+        return _take_columns(aa_content, nt_content, aa_arr, flatnonzero(occupied))
+
+    aa_out, nt_out = _take_columns(aa_content, nt_content, aa_arr, flatnonzero(wanted))
+    return _after_completeness(aa_out, nt_out, taxa_global, completeness, minimum_bp)
+
+
+def _after_completeness(aa_out, nt_out, taxa_global, completeness, minimum_bp):
+    """Apply the minimum-bp and taxa tests to a gene that lost columns."""
+    # Minimum bp
+    nt_final = []
+    headers_with_minimum = set()
+    for head, seq in nt_out:
+        nt_data = sum(seq.count(base) for base in NUC_SET)
+        if nt_data >= minimum_bp:
+            nt_final.append((head, seq))
+            headers_with_minimum.add(head)
+    aa_final = [(head, seq) for head, seq in aa_out if head in headers_with_minimum]
+    taxa_local = get_taxa_local(aa_final)
+    # Minimum taxa count
+
+    if kick_gene(taxa_local, completeness, taxa_global):
+        return [], []
+
+    return aa_final, nt_final
+
+
+def _global_completeness_ragged(aa_content, nt_content, taxa_global, completeness, minimum_bp):
+    """apply_global_completeness for rows of unequal length, a character at a time."""
 
     # Build taxon -> seq maps
     aa_by_taxon = {}
@@ -219,22 +311,7 @@ def apply_global_completeness(
 
     aa_out = [(h, filter_aa(s)) for h, s in aa_content]
     nt_out = [(h, filter_nt(s)) for h, s in nt_content] if nt_content else nt_content
-    # Minimum bp
-    nt_final = []
-    headers_with_minimum = set()
-    for head, seq in nt_out:
-        nt_data = sum(1 for ch in seq if ch in NUC_SET)
-        if nt_data >= minimum_bp:
-            nt_final.append((head, seq))
-            headers_with_minimum.add(head)
-    aa_final = [(head, seq) for head, seq in aa_out if head in headers_with_minimum]
-    taxa_local = get_taxa_local(aa_final)
-    # Minimum taxa count
-
-    if kick_gene(taxa_local, completeness, taxa_global):
-        return [], []
-
-    return aa_final, nt_final
+    return _after_completeness(aa_out, nt_out, taxa_global, completeness, minimum_bp)
 
 
 def kick_taxa(content: list[tuple, tuple], to_kick: set, is_gfm, renamed_to_original) -> list:
@@ -938,7 +1015,6 @@ def strip_gap_columns(aa_content, nt_content):
     return aa_out, nt_out
 
 
-DASH_ORD = ord("-")
 
 
 def drop_empty_columns(aa_content, nt_content):
@@ -1081,18 +1157,27 @@ def kick_ambigs(aa_content, nt_content, kick_ambiguities):
     return aa_out, nt_out, log
 
 
-@log_worker_errors
-def clean_gene(gene_config: GeneConfig):
-    """Clean gene.
+def _folds_empty_columns(gene_config):
+    """True when the completeness cull also drops the unoccupied columns.
 
-    Args:
-    ----
-        gene_config (GeneConfig): GeneConfig value for gene config.
-    Returns:
-    -------
-        Any: Tuple containing computed output values.
+    Both rebuild every sequence, so one pass does for the two. Gap conversion
+    sits between them and changes what counts as data, so it rules this out.
+    """
+    return bool(gene_config.completeness) and gene_config.internal_char is None
+
+
+@log_worker_errors
+def clean_gene(gene_config: GeneConfig, scan: bool = False):
+    """Apply a gene's own filters and return what is left of it.
+
+    ``scan`` asks only for who is left. The amino acids decide that, so the
+    nucleotide records stand in as bare headers and the column work is
+    skipped. Stop codon masking and kept references still read both files.
     """
     logv(f"Doing: {gene_config.gene}", level=2)
+    headers_only = (
+        scan and not gene_config.stopcodon and not gene_config.keep_references
+    )
     try:
         if gene_config.keep_references:
             aa_content = parse_fasta(str(gene_config.aa_file))
@@ -1103,11 +1188,14 @@ def clean_gene(gene_config: GeneConfig):
                 for pair in parse_fasta(str(gene_config.aa_file))
                 if not pair[0].endswith(".")
             ]
-            nt_content = [
-                pair
-                for pair in parse_fasta(str(gene_config.nt_file))
-                if not pair[0].endswith(".")
-            ]
+            if headers_only:
+                nt_content = [(header, "") for header, _ in aa_content]
+            else:
+                nt_content = [
+                    pair
+                    for pair in parse_fasta(str(gene_config.nt_file))
+                    if not pair[0].endswith(".")
+                ]
     except (ValueError, OSError):
         logerr(f"Error parsing FASTA for gene {gene_config.gene}")
         return None
@@ -1180,12 +1268,15 @@ def clean_gene(gene_config: GeneConfig):
 
     # Last sequence-removing step is above, so anything emptied by a kick is
     # cleared here. Must precede convert_gaps, which rewrites gaps away from "-".
-    aa_content, nt_content = drop_empty_columns(aa_content, nt_content)
+    deferred = _folds_empty_columns(gene_config)
+    if not scan:
+        if not deferred:
+            aa_content, nt_content = drop_empty_columns(aa_content, nt_content)
 
-    if gene_config.internal_char is not None:
-        aa_content, nt_content = convert_gaps(
-            aa_content, nt_content, gene_config.internal_char
-        )
+        if gene_config.internal_char is not None:
+            aa_content, nt_content = convert_gaps(
+                aa_content, nt_content, gene_config.internal_char
+            )
 
     processed_folder = gene_config.taxa_folder.joinpath("Processed")
 
@@ -1209,7 +1300,8 @@ def clean_gene(gene_config: GeneConfig):
         if gene_config.generating_names:
             _, _, gene_taxa_present = taxon_present(aa_content)
 
-        if gene_config.runcolumn_stats:
+        # With the empty columns still in, finish_gene counts them afterwards.
+        if gene_config.runcolumn_stats and not scan and not deferred:
             column_stats, candidate_count = gene_column_stats(nt_content)
 
         aa_target_content.extend(aa_content)
@@ -1241,9 +1333,43 @@ def clean_gene(gene_config: GeneConfig):
     )
 
 
-def scan_gene(gene_config: GeneConfig) -> set:
-    """Taxa left in a gene after its own cleaning; feeds the global culls."""
-    return clean_gene(gene_config).taxa_local
+def scan_gene(gene_config: GeneConfig) -> GeneScan:
+    """Who is left in a gene after its own cleaning; feeds the global culls."""
+    result = clean_gene(gene_config, scan=True)
+    rows = [seq for _header, seq in result.aa_content]
+    has_columns = len({len(seq) for seq in rows}) == 1 and any(
+        len(seq) != seq.count("-") for seq in rows
+    )
+    return GeneScan(
+        result.taxa_local, result.gene_taxa_present, result.ambig_log, has_columns
+    )
+
+
+def _fails_global_cull(scan: GeneScan, gene_config: GeneConfig, taxa_global: set):
+    """True when the taxa a gene kept already decide it against a global cull.
+
+    Too few taxa for the completeness floor leaves no column, and with no
+    column no sequence meets a minimum bp above zero.
+    """
+    if gene_config.taxacull and kick_gene(
+        scan.taxa_local, gene_config.taxacull, taxa_global
+    ):
+        return True
+    return bool(
+        gene_config.completeness
+        and gene_config.minimum_bp > 0
+        and scan.has_columns
+        and len(scan.taxa_local)
+        < ceil(gene_config.completeness * len(taxa_global))
+    )
+
+
+def _culled_summary(gene, gene_taxa_present, ambig_log) -> GeneSummary:
+    """Summary of a gene the global culls removed."""
+    return GeneSummary(
+        gene, gene_taxa_present, ambig_log,
+        False, {}, 0, set(), {}, {}, {}, {}, {}, {}, {}, [], [],
+    )
 
 
 def finish_gene(gene_config: GeneConfig) -> GeneSummary:
@@ -1265,8 +1391,12 @@ def finish_gene(gene_config: GeneConfig) -> GeneSummary:
             taxa_global=taxa_global,
             completeness=gene_config.completeness,
             minimum_bp=gene_config.minimum_bp,
+            drop_empty=_folds_empty_columns(gene_config),
         )
-        if gene_config.runcolumn_stats and nt_content and nt_content is not result.nt_content:
+        if gene_config.runcolumn_stats and nt_content and (
+            _folds_empty_columns(gene_config)
+            or nt_content is not result.nt_content
+        ):
             column_stats, candidate_count = gene_column_stats(nt_content)
 
     survived = bool(nt_content)
@@ -1277,10 +1407,7 @@ def finish_gene(gene_config: GeneConfig) -> GeneSummary:
         )
 
     if not survived:
-        return GeneSummary(
-            gene, result.taxa_local, result.gene_taxa_present, result.ambig_log,
-            False, {}, 0, set(), {}, {}, {}, {}, {}, {}, {}, [], [],
-        )
+        return _culled_summary(gene, result.gene_taxa_present, result.ambig_log)
 
     # Write final per-gene outputs after taxacull (no further kicks).
     aa_path, nt_path = result.path_to
@@ -1340,7 +1467,7 @@ def finish_gene(gene_config: GeneConfig) -> GeneSummary:
 
     keep = gene_config.keep_content
     return GeneSummary(
-        gene, result.taxa_local, result.gene_taxa_present, result.ambig_log,
+        gene, result.gene_taxa_present, result.ambig_log,
         True, column_stats, candidate_count, taxons_present, surviving_clusters,
         recovered, recovered_base, stop_counts, cull_counts, taxon_to_taxa, totals,
         aa_content if keep else [], nt_content if keep else [],
@@ -1867,20 +1994,40 @@ def process_folder(args, input_path):
         "taxa_global": None,
     }
 
-    def _run(func):
+    def _run(func, jobs):
         if args.processes > 1:
             with Pool(
                 args.processes, initializer=_init_worker, initargs=(shared,)
             ) as pool:
-                return pool.map(func, configs, chunksize=1)
+                return pool.map(func, jobs, chunksize=1)
         _init_worker(shared)
-        return [func(config) for config in configs]
+        return [func(config) for config in jobs]
 
     logv(f"Processing {len(configs)} genes with {args.processes} processes", level=1)
     if column_completeness or taxacull:
         # A global cull needs every gene's surviving taxa before any gene is final.
-        shared["taxa_global"] = set().union(*_run(scan_gene))
-    summaries = _run(finish_gene)
+        scans = _run(scan_gene, configs)
+        taxa_global = set().union(*(scan.taxa_local for scan in scans))
+        shared["taxa_global"] = taxa_global
+        # Genes the scan already rules out are not read a second time.
+        summaries = [
+            _culled_summary(config.gene, scan.gene_taxa_present, scan.ambig_log)
+            if _fails_global_cull(scan, config, taxa_global)
+            else None
+            for config, scan in zip(configs, scans)
+        ]
+        del scans
+        finished = iter(
+            _run(
+                finish_gene,
+                [c for c, summary in zip(configs, summaries) if summary is None],
+            )
+        )
+        summaries = [
+            next(finished) if summary is None else summary for summary in summaries
+        ]
+    else:
+        summaries = _run(finish_gene, configs)
 
     to_scrape = set()
     if generate_names:
