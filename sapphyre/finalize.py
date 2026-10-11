@@ -242,6 +242,15 @@ def _after_completeness(aa_out, nt_out, taxa_global, completeness, minimum_bp):
     if kick_gene(taxa_local, completeness, taxa_global):
         return [], []
 
+    # A kept reference has no nucleotide record to test, so it stays with
+    # the gene; it is not one of the taxa counted above.
+    nt_headers = {head for head, _seq in nt_out}
+    aa_final = [
+        (head, seq)
+        for head, seq in aa_out
+        if head in headers_with_minimum
+        or (head.endswith(".") and head not in nt_headers)
+    ]
     return aa_final, nt_final
 
 
@@ -1180,8 +1189,9 @@ def clean_gene(gene_config: GeneConfig, scan: bool = False):
     )
     try:
         if gene_config.keep_references:
-            aa_content = parse_fasta(str(gene_config.aa_file))
-            nt_content = parse_fasta(str(gene_config.nt_file))
+            # Lists: the steps below read each more than once.
+            aa_content = list(parse_fasta(str(gene_config.aa_file)))
+            nt_content = list(parse_fasta(str(gene_config.nt_file)))
         else:
             aa_content = [
                 pair
