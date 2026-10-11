@@ -10,13 +10,16 @@ from tempfile import NamedTemporaryFile
 from .utils.common import famsa_align, get_orthoset, has_non_refrence_entry, run_root
 from .utils.checkpoint import (
     ensure_available,
-    ensure_flat_available,
+    flat_members,
+    read_member,
     seal,
     seal_flat,
 )
+from isal import igzip as isal_gzip
+from needletail import parse_fastx_string
 from xxhash import xxh3_64
 from .utils.core import get_temp_dir, log_step, logerr, logv
-from .utils.bhmm_cache import cache_dir, lookup
+from .utils.bhmm_cache import cache_dir, entry_paths, lookup
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.codon_map_nt import align_nt as codon_map_align_nt
 from sapphyre_tools import (
@@ -270,6 +273,8 @@ class Aligner:
         taxa="",
         is_second_run=False,
         bhmm_folder=None,
+        top_members=None,
+        bhmm_members=None,
     ):
         self.aa_path = aa_path
         self.nt_path = nt_path
@@ -291,7 +296,49 @@ class Aligner:
         self.taxa = taxa
         self.is_second_run = is_second_run
         self.bhmm_folder = bhmm_folder
+        self.top_members = top_members  # sealed top's files by name, None when loose
+        self.bhmm_members = bhmm_members  # sealed bhmm's files by name, None when loose
         self._group_refs = None  # per-process index of iteration<N>_<gene>_group<k> reference files
+
+    def _ref_exists(self, ref_path):
+        """Whether a reference file is there, loose or inside a sealed top."""
+        if self.top_members is None:
+            return path.exists(ref_path)
+        return path.basename(ref_path) in self.top_members
+
+    def _resolve_ref(self, ref_path):
+        """ref_path, or its .gz variant when only that exists."""
+        if not self._ref_exists(ref_path) and self._ref_exists(ref_path + ".gz"):
+            return ref_path + ".gz"
+        return ref_path
+
+    def _ref_records(self, ref_path):
+        """Records of a reference file, read from disk or in place from a sealed top."""
+        if self.top_members is None:
+            return parse_fasta(ref_path, True)
+        data = read_member(*self.top_members[path.basename(ref_path)])
+        if ref_path.endswith(".gz"):
+            data = isal_gzip.decompress(data)
+        return ((record.id, record.seq) for record in parse_fastx_string(data.decode()))
+
+    def _cached_profile(self, gene, scratch):
+        """A gene's cached (template, model) paths or None; copies out of a sealed bhmm are added to scratch."""
+        table = str(self.table or 1)
+        if self.bhmm_members is None:
+            return lookup(self.bhmm_folder, gene, table)
+        template, model = map(path.basename, entry_paths(self.bhmm_folder, gene, table))
+        if model not in self.bhmm_members:
+            model = model.removesuffix(".gz")
+        if template not in self.bhmm_members or model not in self.bhmm_members:
+            return None
+        # bathalign needs real files, so the pair goes to scratch for this gene.
+        for name in (template, model):
+            with NamedTemporaryFile(
+                dir=self.tmpdir, prefix="bhmm_", suffix="_" + name, delete=False
+            ) as fp:
+                scratch.append(fp.name)
+                fp.write(read_member(*self.bhmm_members[name]))
+        return scratch[-2], scratch[-1]
 
     def _group_ref_paths(self, gene, ref_dir, suffix):
         """Sorted ``iteration<N>_<gene>_group<k><suffix>[.gz]`` paths in ``ref_dir``.
@@ -304,7 +351,8 @@ class Aligner:
                 rf"^iteration\d+_(.*)_group\d+{re.escape(suffix)}(?:\.gz)?$"
             )
             self._group_refs = defaultdict(list)
-            for name in sorted(listdir(ref_dir or ".")):
+            names = listdir(ref_dir or ".") if self.top_members is None else self.top_members
+            for name in sorted(names):
                 m = group_name_re.match(name)
                 if m:
                     self._group_refs[m.group(1)].append(path.join(ref_dir, name))
@@ -727,12 +775,12 @@ class Aligner:
             candidates.append((str(sequence_index), seq))
 
         references = []
-        reference_gene_path = _resolve_gz(self.reference_input.format(gene))
+        reference_gene_path = self._resolve_ref(self.reference_input.format(gene))
 
         ref_paths = []
         ref_dir = path.dirname(self.reference_input)
         suffix = path.basename(self.reference_input).replace("{}", "")
-        if not path.exists(reference_gene_path):
+        if not self._ref_exists(reference_gene_path):
             raise FileNotFoundError(
                 f"No primary reference file for gene {gene!r} at "
                 f"{reference_gene_path}"
@@ -755,7 +803,7 @@ class Aligner:
         seen_headers = set()
         for ref_path in ref_paths:
             file_count = 0
-            for header, seq in parse_fasta(ref_path, True):
+            for header, seq in self._ref_records(ref_path):
                 header = header.split(" ", 1)[0]
                 if header in seen_headers:
                     continue
@@ -790,31 +838,34 @@ class Aligner:
         # or realigned reference set (iteration 2, --realign) has its own
         # columns, so it always builds its own model.
         cached_template = cached_model = None
-        cached = None if force_realign else lookup(
-            self.bhmm_folder, gene, str(self.table or 1)
-        )
+        scratch = []
+        try:
+            cached = None if force_realign else self._cached_profile(gene, scratch)
 
-        if cached:
-            cached_template, cached_model = cached
-            references = list(parse_fasta(cached_template, True))
-        elif force_realign or not _references_are_aligned(references):
-            # Align references with FAMSA if they aren't already aligned.
-            references = famsa_align(references, self.famsa_threads)
-        else:
-            references = delete_empty_columns(references)
+            if cached:
+                cached_template, cached_model = cached
+                references = list(parse_fasta(cached_template, True))
+            elif force_realign or not _references_are_aligned(references):
+                # Align references with FAMSA if they aren't already aligned.
+                references = famsa_align(references, self.famsa_threads)
+            else:
+                references = delete_empty_columns(references)
 
-        # Pass 1: single-pass bathalign of candidates against the reference
-        # profile -- the original reconcile alignment. Same tmpfs path so BATH
-        # scratch doesn't hit a slow disk; gene+taxa avoids scratch collisions.
-        aligned_sequences = hmm_align(
-            candidates,
-            references,
-            self.tmpdir,
-            gene,
-            self.taxa or None,
-            cached_model,
-            cached_template,
-        )
+            # Pass 1: single-pass bathalign of candidates against the reference
+            # profile -- the original reconcile alignment. Same tmpfs path so BATH
+            # scratch doesn't hit a slow disk; gene+taxa avoids scratch collisions.
+            aligned_sequences = hmm_align(
+                candidates,
+                references,
+                self.tmpdir,
+                gene,
+                self.taxa or None,
+                cached_model,
+                cached_template,
+            )
+        finally:
+            for scratch_path in scratch:
+                unlink(scratch_path)
 
         if self.is_second_run and self.gene_finding_mode == "multi":
             aligned_sequences = _hmm_rebuild_align(
@@ -876,12 +927,15 @@ def main(args, is_genome, is_second_run):
 
     reference_input = None
     top_path = path.join(orthoset_root, "top")
-    ensure_flat_available(top_path)
-    ensure_flat_available(cache_dir(orthoset_root))
+    bhmm_path = cache_dir(orthoset_root)
+    # Sealed top and bhmm are read in place from their tars, never unpacked.
+    top_members = flat_members(top_path)
+    bhmm_members = flat_members(bhmm_path)
 
     def _reseal():
+        # Only does work for a folder that arrived loose.
         seal_flat(top_path)
-        seal_flat(cache_dir(orthoset_root))
+        seal_flat(bhmm_path)
 
     if path.exists(top_path):
         reference_input = path.join(top_path, "{}.aln.fa")
@@ -949,7 +1003,9 @@ def main(args, is_genome, is_second_run):
         famsa_threads=famsa_threads,
         taxa=base,
         is_second_run=is_second_run,
-        bhmm_folder=cache_dir(orthoset_root),
+        bhmm_folder=bhmm_path,
+        top_members=top_members,
+        bhmm_members=bhmm_members,
     )
 
     genes = [

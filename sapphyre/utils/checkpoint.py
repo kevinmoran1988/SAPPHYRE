@@ -298,6 +298,37 @@ def seal_flat(folder):
             os.remove(entry_path)
 
 
+def _refuse_archived(folder):
+    """Stop when `sapphyre archive` packed this flat folder away."""
+    if not os.path.isdir(folder) and os.path.isfile(folder + ".tar.gz"):
+        raise RuntimeError(
+            f"{folder} was packed by `sapphyre archive`. "
+            "Run `sapphyre archive --unarchive` on this run before rerunning stages."
+        )
+
+
+def flat_members(folder):
+    """{name: (tar_path, offset, size)} of a sealed flat folder's files, or None when it is loose."""
+    folder = str(folder)
+    _refuse_archived(folder)
+    tar_path = _flat_tar_path(folder)
+    if not os.path.isfile(tar_path):
+        return None
+    with tarfile.open(tar_path, "r:") as tar:
+        return {
+            os.path.normpath(member.name): (tar_path, member.offset_data, member.size)
+            for member in tar
+            if member.isfile()
+        }
+
+
+def read_member(tar_path, offset, size):
+    """Bytes of one file stored in a checkpoint tar."""
+    with open(tar_path, "rb") as fp:
+        fp.seek(offset)
+        return fp.read(size)
+
+
 def seal_flat_folders(run_root):
     """Seal every flat folder under a run root; missing ones are skipped."""
     for name in FLAT_FOLDERS:
@@ -319,11 +350,7 @@ def ensure_flat_available(folder):
         None: None.
     """
     folder = str(folder)
-    if not os.path.isdir(folder) and os.path.isfile(folder + ".tar.gz"):
-        raise RuntimeError(
-            f"{folder} was packed by `sapphyre archive`. "
-            "Run `sapphyre archive --unarchive` on this run before rerunning stages."
-        )
+    _refuse_archived(folder)
     tar_path = _flat_tar_path(folder)
     if not os.path.isfile(tar_path):
         return
