@@ -7,9 +7,12 @@ from multiprocessing.pool import Pool
 from pathlib import Path
 import re
 
+from isal import igzip as isal_gzip
+from needletail import parse_fastx_string
+
 from .utils.parsers import parse_fasta, write_fasta
 from .utils.core import log_step, logerr, logv
-from .utils.checkpoint import ensure_available, is_sealed, seal
+from .utils.checkpoint import sealed_members
 from .utils.common import is_genome_by_flag, latest_iteration_with_data, log_worker_errors, run_root
 
 _GENE_NAME_RE = re.compile(r"^iteration\d+_(.+?)_group\d+$")
@@ -87,23 +90,31 @@ def _resolve_taxa_root(taxa, orthoset, requested_iteration, verbose):
     return iteration_root
 
 
-@log_worker_errors
-def parse_gene(path):
-    """Parse gene.
+def _records(source):
+    """Fasta records of a per-taxa file, read from disk or from its byte range in a tar."""
+    if isinstance(source, str):
+        yield from parse_fasta(source, True)
+        return
+    tar_path, name, offset, size = source
+    with open(tar_path, "rb") as fp:
+        fp.seek(offset)
+        data = fp.read(size)
+    if name.endswith(".gz"):
+        data = isal_gzip.decompress(data)
+    for record in parse_fastx_string(data.decode()):
+        yield record.id, record.seq
 
-    Args:
-    ----
-        path (Any): Filesystem path.
-    Returns:
-    -------
-        Any: Tuple containing computed output values.
-    """
+
+@log_worker_errors
+def parse_gene(source):
+    """Parse one per-taxa fasta, loose on disk or stored in a checkpoint tar."""
+    path = source if isinstance(source, str) else f"{source[0]}:{source[1]}"
     this_out = []
     this_refs = {}
     already_grabbed_references = set()
     taxon_to_target = defaultdict(list)
     malformed_count = 0
-    for header, sequence in parse_fasta(path, True):
+    for header, sequence in _records(source):
         if header.endswith("."):
             fields = header.split("|")
             if len(fields) < 3:
@@ -124,9 +135,10 @@ def parse_gene(path):
     return path, (this_out, taxon_to_target, this_refs)
 
 
-def _gene_of(path):
+def _gene_of(source):
     """Gene a per-taxa fasta belongs to, subgroup files folded into their gene."""
-    return _GENE_NAME_RE.sub(r"\1", os.path.basename(path).split(".")[0])
+    name = os.path.basename(source) if isinstance(source, str) else source[1]
+    return _GENE_NAME_RE.sub(r"\1", name.split(".")[0])
 
 
 @log_worker_errors
@@ -144,6 +156,27 @@ def combine_gene(job):
                     out.append(ref_sequences[target])
         out.extend(candidates)
     write_fasta(Path(out_path, gene + extension), out, compress)
+
+
+def _stage_files(folder):
+    """Files of an aa/nt folder: paths when loose, tar byte ranges when sealed, None when absent."""
+    folder = str(folder)
+    if os.path.isdir(folder):
+        return [os.path.join(folder, name) for name in os.listdir(folder)]
+    return sealed_members(*os.path.split(folder))
+
+
+def _taxon_files(taxon_dirs):
+    """The aa and nt file lists of one taxon."""
+    aa_path, nt_path = taxon_dirs
+    return _stage_files(aa_path), _stage_files(nt_path)
+
+
+def _map(pool, worker, jobs, chunksize=None):
+    """Map worker over jobs in order, on the pool or inline when there is none."""
+    if pool is None:
+        return [worker(job) for job in jobs]
+    return pool.map(worker, jobs, chunksize)
 
 
 def main(args):
@@ -172,9 +205,16 @@ def main(args):
             for line in f:
                 blacklist.add(line.strip().lower().replace(".fa", ""))
 
+    if args.processes <= 1:
+        return _combine(args, inputs, blacklist, None)
+    with Pool(args.processes) as pool:
+        return _combine(args, inputs, blacklist, pool)
+
+
+def _combine(args, inputs, blacklist, pool):
+    """Combine the checked inputs; pool is None when running in one process."""
     all_aa_paths = []
     all_nt_paths = []
-    unpacked = []
     cluster_csv_entries = []  # (taxa_name, csv_path) for genome-mode taxa
     gff_entries = []  # (taxa_name, gff_path) for taxa that produced a coords GFF
 
@@ -186,6 +226,7 @@ def main(args):
     # Collect all paths to process
     for item in inputs:
         logv(f"Merging directory: {item}", level=0)
+        taxa_dirs = []
         for taxa in item.iterdir():
             taxa_name_trimmed = taxa.name.lower().replace(".fa", "")
             if taxa_name_trimmed in blacklist:
@@ -220,18 +261,17 @@ def main(args):
                 # Short-read taxa don't emit one, so only take it if present.
                 for gff_path in sorted(Path(taxa_root, "merge").glob("*.gff")):
                     gff_entries.append((taxa.name, gff_path))
-            if is_sealed(aa_path.parent):
-                unpacked.append(aa_path.parent)
-            ensure_available(aa_path.parent)
-            if not aa_path.exists() or not nt_path.exists():
+            taxa_dirs.append((aa_path, nt_path))
+
+        # Sealed inputs are read from their tars in place, never unpacked.
+        taxa_files = _map(pool, _taxon_files, taxa_dirs)
+        for (aa_path, nt_path), (aa_files, nt_files) in zip(taxa_dirs, taxa_files):
+            if aa_files is None or nt_files is None:
                 logv(f"WARNING: Either {aa_path} or {nt_path} doesn't exist. Skipping.", level=0)
                 continue
-            # iterdir() is listdir() plus a Path built per entry; the
-            # consumers below only need the string, so skip building 755k of
-            # them. listdir order matches iterdir's, which the reference
-            # de-duplication in combine_gene depends on.
-            all_aa_paths.extend(os.path.join(aa_path, n) for n in os.listdir(aa_path))
-            all_nt_paths.extend(os.path.join(nt_path, n) for n in os.listdir(nt_path))
+            # Taxa stay in listing order; combine_gene's reference de-duplication depends on it.
+            all_aa_paths.extend(aa_files)
+            all_nt_paths.extend(nt_files)
 
     if not all_aa_paths and not all_nt_paths:
         logerr("No taxa produced merge/blosum output under the given input(s); nothing to combine. Please make sure the pipeline (through Merge) ran for these taxa.")
@@ -266,17 +306,7 @@ def main(args):
             (gene, paths, nt_out_path, ".nt.fa", args.compress)
             for gene, paths in nt_by_gene.items()
         ]
-        if args.processes <= 1:
-            for job in jobs:
-                combine_gene(job)
-        else:
-            with Pool(args.processes) as pool:
-                for _ in pool.imap_unordered(combine_gene, jobs, chunksize=1):
-                    pass
-
-    # Inputs are read now; put back the ones that arrived sealed.
-    for stage_root in unpacked:
-        seal(stage_root, True)
+        _map(pool, combine_gene, jobs, 1)
 
     # Copy each per-taxa coords GFF into <output>/gff/. Named after the taxon
     # so copies from different taxa (same orthoset/iteration filename) don't collide.

@@ -27,6 +27,7 @@ every Linux host and needs no install, unlike a linked native library.
 """
 import os
 import subprocess
+import tarfile
 from shutil import rmtree
 
 # The per-gene subfolders that carry the inode pressure. Aggregate files that
@@ -122,6 +123,20 @@ def _subtar_path(folder, sub):
 def is_sealed(folder):
     """True when ``folder`` holds an aa or nt checkpoint tar."""
     return any(os.path.isfile(_subtar_path(folder, sub)) for sub in CHECKPOINT_SUBDIRS)
+
+
+def sealed_members(folder, sub):
+    """(tar_path, name, offset, size) of each file in a sealed subfolder, or None when not sealed."""
+    tar_path = _subtar_path(folder, sub)
+    if not os.path.isfile(tar_path):
+        return None
+    # Store-only, so each file is one byte range that can be read in place.
+    with tarfile.open(tar_path, "r:") as tar:
+        return [
+            (tar_path, os.path.basename(member.name), member.offset_data, member.size)
+            for member in tar
+            if member.isfile()
+        ]
 
 
 def seal(folder, enabled=False):
