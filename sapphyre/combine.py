@@ -3,8 +3,6 @@ from __future__ import annotations
 import os
 import shutil
 from collections import defaultdict
-from math import ceil
-from multiprocessing import get_context
 from multiprocessing.pool import Pool
 from pathlib import Path
 import re
@@ -126,57 +124,26 @@ def parse_gene(path):
     return path, (this_out, taxon_to_target, this_refs)
 
 
-# Set before the writer pool is forked so workers inherit the sequence list
-# instead of receiving pickled slices of it. The slices are the combined
-# output of every taxa, so shipping them scaled with the run.
-_WRITE_SEQS = None
-
-
-def _write_gene_slice(job):
-    """Write one slice of the inherited sequence list. Runs in a forked worker."""
-    out_path, start, end, extension, compress = job
-    write_gene(out_path, _WRITE_SEQS[start:end], extension, compress)
-
-
-def _write_all(sequences, out_path, extension, processes, compress):
-    """Fan fasta writing out over slices of `sequences`."""
-    if not sequences:
-        return
-    per_thread = max(1, ceil(len(sequences) / processes)) if processes > 1 else len(sequences)
-    jobs = [
-        (out_path, i, min(i + per_thread, len(sequences)), extension, compress)
-        for i in range(0, len(sequences), per_thread)
-    ]
-    global _WRITE_SEQS
-    _WRITE_SEQS = sequences
-    try:
-        if processes <= 1:
-            for job in jobs:
-                _write_gene_slice(job)
-        else:
-            with get_context("fork").Pool(processes) as pool:
-                pool.map(_write_gene_slice, jobs, chunksize=1)
-    finally:
-        _WRITE_SEQS = None
+def _gene_of(path):
+    """Gene a per-taxa fasta belongs to, subgroup files folded into their gene."""
+    return _GENE_NAME_RE.sub(r"\1", os.path.basename(path).split(".")[0])
 
 
 @log_worker_errors
-def write_gene(path, gene_sequences, extension, compress):
-    """Write gene.
-
-    Args:
-    ----
-        path (Any): Filesystem path.
-        gene_sequences (Any): Value for gene sequences.
-        extension (Any): Value for extension.
-        compress (Any): Whether to gzip-compress output files.
-    Returns:
-    -------
-        None: None.
-    """
-    for gene, sequences in gene_sequences:
-        gene_out = Path(path, gene + extension)
-        write_fasta(gene_out, sequences, compress)
+def combine_gene(job):
+    """Merge one gene's per-taxa files, keeping each reference once, and write it."""
+    gene, paths, out_path, extension, compress = job
+    grabbed = set()
+    out = []
+    for path in paths:
+        _, (candidates, taxon_to_target, ref_sequences) = parse_gene(path)
+        for targets in taxon_to_target.values():
+            for target in targets:
+                if target not in grabbed:
+                    grabbed.add(target)
+                    out.append(ref_sequences[target])
+        out.extend(candidates)
+    write_fasta(Path(out_path, gene + extension), out, compress)
 
 
 def main(args):
@@ -204,11 +171,6 @@ def main(args):
         with open(args.blacklist) as f:
             for line in f:
                 blacklist.add(line.strip().lower().replace(".fa", ""))
-
-    aa_out = {}
-    nt_out = {}
-    grabbed_aa_references = defaultdict(set)
-    grabbed_nt_references = defaultdict(set)
 
     all_aa_paths = []
     all_nt_paths = []
@@ -267,7 +229,7 @@ def main(args):
             # iterdir() is listdir() plus a Path built per entry; the
             # consumers below only need the string, so skip building 755k of
             # them. listdir order matches iterdir's, which the reference
-            # de-duplication in _merge_parsed_results depends on.
+            # de-duplication in combine_gene depends on.
             all_aa_paths.extend(os.path.join(aa_path, n) for n in os.listdir(aa_path))
             all_nt_paths.extend(os.path.join(nt_path, n) for n in os.listdir(nt_path))
 
@@ -275,47 +237,13 @@ def main(args):
         logerr("No taxa produced merge/blosum output under the given input(s); nothing to combine. Please make sure the pipeline (through Merge) ran for these taxa.")
         return False
 
-    # Process all AA and NT paths (avoid a pool when processes <= 1)
-    if args.processes <= 1:
-        aa_result = list(map(parse_gene, all_aa_paths))
-        nt_result = list(map(parse_gene, all_nt_paths))
-    else:
-        aa_chunksize = max(1, len(all_aa_paths) // (args.processes * 4))
-        nt_chunksize = max(1, len(all_nt_paths) // (args.processes * 4))
-        with Pool(args.processes) as pool:
-            aa_result = pool.map(parse_gene, all_aa_paths, chunksize=aa_chunksize)
-            nt_result = pool.map(parse_gene, all_nt_paths, chunksize=nt_chunksize)
-
-    # Inputs are in memory now; put back the ones that arrived sealed.
-    for stage_root in unpacked:
-        seal(stage_root, True)
-
-    def _merge_parsed_results(results, grabbed_map, out_dict):
-        """Merge parse_gene results into out_dict, tracking already-grabbed refs."""
-        for path, out_tuple in results:
-            out_candidates, taxon_to_target, ref_sequences = out_tuple
-            gene_name = os.path.basename(path).split(".")[0]
-            gene_name = _GENE_NAME_RE.sub(r"\1", gene_name)
-
-            already_grabbed = grabbed_map[gene_name]
-
-            # Stream targets directly: skip ones already grabbed and collect
-            # new references in the same pass. Avoids building two intermediate
-            # sets (all_targets and new_targets) per gene.
-            references = []
-            for targets in taxon_to_target.values():
-                for target in targets:
-                    if target in already_grabbed:
-                        continue
-                    already_grabbed.add(target)
-                    references.append(ref_sequences[target])
-
-            # Extend the output
-            out_dict.setdefault(gene_name, []).extend(references + out_candidates)
-
-    # Process AA and NT results with optimized 'already_grabbed' checks
-    _merge_parsed_results(aa_result, grabbed_aa_references, aa_out)
-    _merge_parsed_results(nt_result, grabbed_nt_references, nt_out)
+    # One job per gene and molecule, so sequences never pass through this process.
+    aa_by_gene = defaultdict(list)
+    nt_by_gene = defaultdict(list)
+    for gene_path in all_aa_paths:
+        aa_by_gene[_gene_of(gene_path)].append(gene_path)
+    for gene_path in all_nt_paths:
+        nt_by_gene[_gene_of(gene_path)].append(gene_path)
 
     # Combine output is flat: <output>/aa, <output>/nt.  The downstream
     # align+merge in the reconcile path consume this layout directly
@@ -329,12 +257,26 @@ def main(args):
     delete_all_files(aa_out_path)
     delete_all_files(nt_out_path)
 
-    aa_sequences = list(aa_out.items())
-    nt_sequences = list(nt_out.items())
+    if aa_by_gene:
+        jobs = [
+            (gene, paths, aa_out_path, ".aa.fa", args.compress)
+            for gene, paths in aa_by_gene.items()
+        ]
+        jobs += [
+            (gene, paths, nt_out_path, ".nt.fa", args.compress)
+            for gene, paths in nt_by_gene.items()
+        ]
+        if args.processes <= 1:
+            for job in jobs:
+                combine_gene(job)
+        else:
+            with Pool(args.processes) as pool:
+                for _ in pool.imap_unordered(combine_gene, jobs, chunksize=1):
+                    pass
 
-    if aa_sequences:
-        _write_all(aa_sequences, aa_out_path, ".aa.fa", args.processes, args.compress)
-        _write_all(nt_sequences, nt_out_path, ".nt.fa", args.processes, args.compress)
+    # Inputs are read now; put back the ones that arrived sealed.
+    for stage_root in unpacked:
+        seal(stage_root, True)
 
     # Copy each per-taxa coords GFF into <output>/gff/. Named after the taxon
     # so copies from different taxa (same orthoset/iteration filename) don't collide.
