@@ -45,6 +45,37 @@ class GeneResult(NamedTuple):
     renamed_to_original: dict
 
 
+class GeneSummary(NamedTuple):
+    """What the parent needs from a finished gene. Sequences only when kept."""
+
+    gene: str
+    taxa_local: set
+    gene_taxa_present: set
+    ambig_log: list
+    survived: bool
+    column_stats: dict
+    candidate_count: int
+    taxons_present: set
+    surviving_clusters: dict
+    recovered: dict
+    recovered_base: dict
+    stop_counts: dict
+    cull_counts: dict
+    taxon_to_taxa: dict
+    totals: dict
+    aa_content: list
+    nt_content: list
+
+
+# Run-wide collections; each worker receives them once, not once per gene.
+_SHARED = {}
+
+
+def _init_worker(shared):
+    _SHARED.clear()
+    _SHARED.update(shared)
+
+
 @dataclass
 class GeneConfig:
     gene: str
@@ -57,9 +88,6 @@ class GeneConfig:
     taxa_folder: Path
     aa_file: Path
     nt_file: Path
-    to_kick: set
-    taxa_to_taxon: dict
-    target: set
     verbose: int
     generating_names: bool
     keep_references: bool
@@ -75,6 +103,11 @@ class GeneConfig:
     ref_coverage: float
     coverage_ref_values: dict
     exon_curve: bool
+    completeness: float
+    taxacull: float
+    strip_gaps: bool
+    count: bool
+    keep_content: bool
 
 
 
@@ -1094,17 +1127,18 @@ def clean_gene(gene_config: GeneConfig):
             aa_content,
             nt_content,
             gene_config.generating_names,
-            gene_config.taxa_to_taxon,
+            _SHARED["taxa_to_taxon"],
             gene_config.id_for_rename,
             gene_config.root_taxa,
         )
 
-    if gene_config.to_kick:
+    to_kick = _SHARED["to_kick"]
+    if to_kick:
         aa_content = kick_taxa(
-            aa_content, gene_config.to_kick, gene_config.is_gfm, renamed_to_original
+            aa_content, to_kick, gene_config.is_gfm, renamed_to_original
         )
         nt_content = kick_taxa(
-            nt_content, gene_config.to_kick, gene_config.is_gfm, renamed_to_original
+            nt_content, to_kick, gene_config.is_gfm, renamed_to_original
         )
 
     aa_content, nt_content, _isoforms_dropped = pick_best_isoforms(
@@ -1170,7 +1204,8 @@ def clean_gene(gene_config: GeneConfig):
     column_stats = {}
     candidate_count = 0
 
-    if not gene_config.target or gene_config.gene in gene_config.target:
+    target = _SHARED["target"]
+    if not target or gene_config.gene in target:
         if gene_config.generating_names:
             _, _, gene_taxa_present = taxon_present(aa_content)
 
@@ -1203,6 +1238,112 @@ def clean_gene(gene_config: GeneConfig):
         coverage_kicks=coverage_kicks,
         ambig_log=ambig_log,
         renamed_to_original=renamed_to_original,
+    )
+
+
+def scan_gene(gene_config: GeneConfig) -> set:
+    """Taxa left in a gene after its own cleaning; feeds the global culls."""
+    return clean_gene(gene_config).taxa_local
+
+
+def finish_gene(gene_config: GeneConfig) -> GeneSummary:
+    """Clean a gene, apply the global culls, write it and summarise it."""
+    result = clean_gene(gene_config)
+    gene = result.gene
+    aa_content = result.aa_content
+    nt_content = result.nt_content
+    column_stats = result.column_stats
+    candidate_count = result.candidate_count
+    taxa_global = _SHARED["taxa_global"]
+
+    # Optional global completeness cull applied to each gene BEFORE concatenation.
+    # This cleans the individual gene FASTAs and ensures concat partitions reflect the same columns.
+    if gene_config.completeness:
+        aa_content, nt_content = apply_global_completeness(
+            aa_content=aa_content,
+            nt_content=nt_content,
+            taxa_global=taxa_global,
+            completeness=gene_config.completeness,
+            minimum_bp=gene_config.minimum_bp,
+        )
+        if gene_config.runcolumn_stats and nt_content and nt_content is not result.nt_content:
+            column_stats, candidate_count = gene_column_stats(nt_content)
+
+    survived = bool(nt_content)
+    # Completeness/min-bp culls can drop taxa entirely; recount before taxacull.
+    if survived and gene_config.taxacull:
+        survived = not kick_gene(
+            get_taxa_local(aa_content), gene_config.taxacull, taxa_global
+        )
+
+    if not survived:
+        return GeneSummary(
+            gene, result.taxa_local, result.gene_taxa_present, result.ambig_log,
+            False, {}, 0, set(), {}, {}, {}, {}, {}, {}, {}, [], [],
+        )
+
+    # Write final per-gene outputs after taxacull (no further kicks).
+    aa_path, nt_path = result.path_to
+    aa_write = taxon_only(aa_content) if gene_config.rename else aa_content
+    nt_write = taxon_only(nt_content) if gene_config.rename else nt_content
+    if gene_config.strip_gaps:
+        aa_write, nt_write = strip_gap_columns(aa_write, nt_write)
+    write_fasta(aa_path, aa_write, gene_config.compress)
+    write_fasta(nt_path, nt_write, gene_config.compress)
+
+    renamed_to_original = result.renamed_to_original
+    gene_base = gene.split(".")[0]
+    taxons_present = set()
+    surviving_clusters = {}
+    recovered = {}
+    recovered_base = {}
+    stop_counts = {}
+    for header, seq in aa_content:
+        _parts = header.split("|")
+        taxon = _parts[1]
+        taxon = renamed_to_original.get(taxon, taxon)
+        taxons_present.add(taxon)
+
+        # Record the cluster this surviving sequence belongs to. The header is
+        # gene|ref|taxa|clus_N[_M]; join key mirrors the cluster CSV's
+        # (clean_taxa(taxa), gene, cluster_index). _parts[1] holds the final
+        # renamed name (rename overwrote the ref field) for the extra column.
+        if len(_parts) > 3:
+            _base, _iso = _parse_clus_node(_parts[3])
+            if _base is not None:
+                _cluster_index = _base if _iso is None else f"{_base}_{_iso}"
+                surviving_clusters[(_parts[2], gene_base, _cluster_index)] = _parts[1]
+
+        recovered[taxon] = recovered.get(taxon, 0) + 1
+        if not _header_is_isoform(header):
+            recovered_base[taxon] = recovered_base.get(taxon, 0) + 1
+        if "*" in seq:
+            stop_counts[taxon] = stop_counts.get(taxon, 0) + 1
+
+    cull_counts = {}
+    for header in result.coverage_kicks:
+        taxon = header.split("|")[1]
+        taxon = renamed_to_original.get(taxon, taxon)
+        cull_counts[taxon] = cull_counts.get(taxon, 0) + 1
+
+    taxon_to_taxa = {}
+    totals = {}
+    if gene_config.count:
+        taxon_count, gene_taxon_to_taxa, _ = taxon_present(aa_content)
+        for renamed_taxon, taxa_id in gene_taxon_to_taxa.items():
+            original = renamed_to_original.get(renamed_taxon, renamed_taxon)
+            taxon_to_taxa[original] = taxa_id
+        for taxon, count in taxon_count.items():
+            original = renamed_to_original.get(taxon, taxon)
+            present, bp = totals.get(original, (0, 0))
+            totals[original] = (present + count["p"], bp + count["bp"])
+
+    keep = gene_config.keep_content
+    return GeneSummary(
+        gene, result.taxa_local, result.gene_taxa_present, result.ambig_log,
+        True, column_stats, candidate_count, taxons_present, surviving_clusters,
+        recovered, recovered_base, stop_counts, cull_counts, taxon_to_taxa, totals,
+        aa_content if keep else [], nt_content if keep else [],
     )
 
 
@@ -1671,7 +1812,10 @@ def process_folder(args, input_path):
         logv("Generating copy IDs for isoforms.", level=0)
         id_generation = generate_copy_ids(aa_folder, truncated_clusters)
 
-    arguments = []
+    column_completeness = to_percent(args.completeness)
+    taxacull = to_percent(args.taxacull)
+
+    configs = []
     for aa_file in aa_folder.glob("*.fa*"):
         gene = gene_name_from_fasta_filename(aa_file.name)
         nt_file = nt_folder.joinpath(makent(gene, aa_file))
@@ -1692,9 +1836,6 @@ def process_folder(args, input_path):
             taxa_folder=orthoset_root,
             aa_file=aa_file,
             nt_file=nt_file,
-            to_kick=to_kick,
-            taxa_to_taxon=taxa_to_taxon,
-            target=target,
             verbose=args.verbose,
             generating_names=generate_names,
             keep_references=args.keep_references,
@@ -1710,23 +1851,41 @@ def process_folder(args, input_path):
             coverage_ref_values=cluster_ref_cov.get(gene.split(".")[0]),
             exon_curve=args.exon_curve,
             truncated_clusters=truncated_clusters.get(gene.split(".")[0]),
+            completeness=column_completeness,
+            taxacull=taxacull,
+            strip_gaps=args.strip_gaps,
+            count=args.count,
+            keep_content=bool(args.concat or args.append),
         )
 
-        arguments.append((this_config,))
+        configs.append(this_config)
 
-    logv(f"Processing {len(arguments)} genes with {args.processes} processes", level=1)
-    if args.processes > 1:
-        with Pool(args.processes) as pool:
-            to_write = pool.starmap(clean_gene, arguments, chunksize=1)
-    else:
-        to_write = [clean_gene(argument[0]) for argument in arguments]
+    shared = {
+        "to_kick": to_kick,
+        "taxa_to_taxon": taxa_to_taxon,
+        "target": target,
+        "taxa_global": None,
+    }
 
-    taxa_global = set()
+    def _run(func):
+        if args.processes > 1:
+            with Pool(
+                args.processes, initializer=_init_worker, initargs=(shared,)
+            ) as pool:
+                return pool.map(func, configs, chunksize=1)
+        _init_worker(shared)
+        return [func(config) for config in configs]
+
+    logv(f"Processing {len(configs)} genes with {args.processes} processes", level=1)
+    if column_completeness or taxacull:
+        # A global cull needs every gene's surviving taxa before any gene is final.
+        shared["taxa_global"] = set().union(*_run(scan_gene))
+    summaries = _run(finish_gene)
+
     to_scrape = set()
-    for result in to_write:
-        taxa_global.update(result.taxa_local)
-        if generate_names:
-            to_scrape.update(result.gene_taxa_present)
+    if generate_names:
+        for summary in summaries:
+            to_scrape.update(summary.gene_taxa_present)
 
     if generate_names:
         to_scrape = list(to_scrape)
@@ -1806,9 +1965,6 @@ def process_folder(args, input_path):
 
     ambig_global = []
 
-    column_completeness = to_percent(args.completeness)
-    taxacull = to_percent(args.taxacull)
-
     # -app: every surviving sequence, gap-stripped, in one file per type.
     # Inverse of --concat, which lays genes side by side per taxon. Streamed in
     # the gene loop so peak memory holds no second copy of the dataset.
@@ -1820,103 +1976,38 @@ def process_folder(args, input_path):
                 "w", encoding="UTF-8",
             )
 
-    surviving = []
-    max_candidate_count = 0
-    for i, result in enumerate(to_write):
-        to_write[i] = None
-        aa_content = result.aa_content
-        nt_content = result.nt_content
-        column_stats = result.column_stats
-        candidate_count = result.candidate_count
-
-        ambig_global.extend(result.ambig_log)
-
-        # Optional global completeness cull applied to each gene BEFORE concatenation.
-        # This cleans the individual gene FASTAs and ensures concat partitions reflect the same columns.
-        if column_completeness:
-            aa_content, nt_content = apply_global_completeness(
-                aa_content=aa_content,
-                nt_content=nt_content,
-                taxa_global=taxa_global,
-                completeness=column_completeness,
-                minimum_bp=args.min_bp,
-            )
-            if args.column_stats and nt_content and nt_content is not result.nt_content:
-                column_stats, candidate_count = gene_column_stats(nt_content)
-
-        if not nt_content:
+    max_candidate_count = max(
+        (summary.candidate_count for summary in summaries if summary.survived),
+        default=0,
+    )
+    for i, summary in enumerate(summaries):
+        summaries[i] = None
+        ambig_global.extend(summary.ambig_log)
+        if not summary.survived:
             continue
 
-        # Completeness/min-bp culls can drop taxa entirely; update taxa_local before taxacull.
-        taxa_local = get_taxa_local(aa_content)
-
-        if taxacull and kick_gene(taxa_local, taxacull, taxa_global):
-            continue
-
-        max_candidate_count = max(max_candidate_count, candidate_count)
-        surviving.append(
-            result._replace(
-                aa_content=aa_content,
-                nt_content=nt_content,
-                column_stats=column_stats,
-                candidate_count=candidate_count,
-            )
-        )
-
-    for result in surviving:
-        gene = result.gene
-        aa_content = result.aa_content
-        nt_content = result.nt_content
-        path_to = result.path_to
-        column_stats = result.column_stats
-        coverage_kicks = result.coverage_kicks
-        renamed_to_original = result.renamed_to_original
-
-        # Write final per-gene outputs after taxacull (no further kicks).
-        aa_path, nt_path = path_to
-        aa_write = taxon_only(aa_content) if args.rename else aa_content
-        nt_write = taxon_only(nt_content) if args.rename else nt_content
-        if args.strip_gaps:
-            aa_write, nt_write = strip_gap_columns(aa_write, nt_write)
-        write_fasta(aa_path, aa_write, args.compress)
-        write_fasta(nt_path, nt_write, args.compress)
+        gene = summary.gene
+        column_stats = summary.column_stats
+        aa_content = summary.aa_content
+        nt_content = summary.nt_content
 
         if append_handles:
-            # Idempotent, so a no-op when --strip-gaps already ran above.
+            aa_write = taxon_only(aa_content) if args.rename else aa_content
+            nt_write = taxon_only(nt_content) if args.rename else nt_content
             aa_bare, nt_bare = strip_gap_columns(aa_write, nt_write)
             for _header, _seq in aa_bare:
                 append_handles["aa"].write(f">{_header}\n{_seq}\n")
             for _header, _seq in nt_bare:
                 append_handles["nt"].write(f">{_header}\n{_seq}\n")
 
-        for header, seq in aa_content:
-            _parts = header.split("|")
-            taxon = _parts[1]
-            taxon = renamed_to_original.get(taxon, taxon)
-            taxons_present.add(taxon)
-
-            # Record the cluster this surviving sequence belongs to. The header is
-            # gene|ref|taxa|clus_N[_M]; join key mirrors the cluster CSV's
-            # (clean_taxa(taxa), gene, cluster_index). _parts[1] holds the final
-            # renamed name (rename overwrote the ref field) for the extra column.
-            if len(_parts) > 3:
-                _base, _iso = _parse_clus_node(_parts[3])
-                if _base is not None:
-                    _cluster_index = _base if _iso is None else f"{_base}_{_iso}"
-                    surviving_clusters[(_parts[2], gene.split(".")[0], _cluster_index)] = _parts[1]
-
-            gene_recovered[gene][taxon] = gene_recovered[gene].get(taxon, 0) + 1
-            if not _header_is_isoform(header):
-                gene_recovered_base[gene][taxon] = (
-                    gene_recovered_base[gene].get(taxon, 0) + 1
-                )
-            if "*" in seq:
-                gene_cluster_with_codons[taxon] += 1
-
-        for header in coverage_kicks:
-            taxon = header.split("|")[1]
-            taxon = renamed_to_original.get(taxon, taxon)
-            taxaculls[taxon] += 1
+        taxons_present.update(summary.taxons_present)
+        surviving_clusters.update(summary.surviving_clusters)
+        if summary.recovered:
+            gene_recovered[gene].update(summary.recovered)
+        if summary.recovered_base:
+            gene_recovered_base[gene].update(summary.recovered_base)
+        gene_cluster_with_codons.update(summary.stop_counts)
+        taxaculls.update(summary.cull_counts)
 
         # --- per-gene tallies (classification) ---
         this_lax = 0
@@ -2001,15 +2092,10 @@ def process_folder(args, input_path):
                 )
             )
 
-        if args.count:
-            taxon_count, gene_taxon_to_taxa, _ = taxon_present(aa_content)
-            for renamed_taxon, taxa_id in gene_taxon_to_taxa.items():
-                original = renamed_to_original.get(renamed_taxon, renamed_taxon)
-                taxon_to_taxa[original] = taxa_id
-            for taxon, count in taxon_count.items():
-                original = renamed_to_original.get(taxon, taxon)
-                total[original]["p"] += count["p"]
-                total[original]["bp"] += count["bp"]
+        taxon_to_taxa.update(summary.taxon_to_taxa)
+        for original, (present, bp) in summary.totals.items():
+            total[original]["p"] += present
+            total[original]["bp"] += bp
 
         if args.concat:
             this_gene_global_length = 0
