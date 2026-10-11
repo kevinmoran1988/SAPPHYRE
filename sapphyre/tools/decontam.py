@@ -27,6 +27,12 @@ against equally divergent pairs that were not. It needs to know which libraries
 shared a run, from the batch column of --names or from library ids that carry a
 flowcell, and is skipped when no two libraries share one.
 
+--foreign-match swaps the test. Nothing has to be tied to the clade: a contig
+is removed only when it matches an --exempt taxon over at least half its length
+and better than it matches any taxon of the clade. A contig with no such match
+is kept, so missing references cost nothing. The --exempt taxa are the evidence
+here and still pass through untouched.
+
 --scan reads a finalized alignment instead and reports, per taxon, how many of
 its differences from otherwise conserved columns sit next to another one.
 Divergence scatters such sites; foreign sequence merged into a few genes packs
@@ -62,6 +68,8 @@ MIN_PAIR_SPAN = 100
 MIN_PAIR_SHARE = 0.04
 MIN_ALIGNED_LOCI = 30
 BATCH_BINS = 5
+# Identity to an out-of-clade taxon at which a contig reads as its material.
+FOREIGN_IDENTITY = 97.0
 
 CONSERVED = 0.9
 MIN_COLUMN_TAXA = 12
@@ -78,6 +86,7 @@ VERDICT_CLEAN = "clean"
 REASON_UNANCHORED = "unanchored"
 REASON_OUT_OF_CLADE = "unanchored_out_of_clade_ref"
 REASON_LIBRARY = "library_dropped"
+REASON_FOREIGN = "foreign_match"
 
 LIBRARY_FIELDS = [
     "library",
@@ -120,6 +129,20 @@ REFERENCE_FIELDS = [
     "unanchored_pct",
     "in_clade",
 ]
+FOREIGN_LIBRARY_FIELDS = [
+    "library",
+    "name",
+    "batch",
+    "contigs",
+    "foreign_contigs",
+    "foreign_pct",
+    "top_donor",
+    "top_donor_name",
+    "top_donor_pct",
+    "loci_before",
+    "loci_after",
+]
+
 SCAN_FIELDS = [
     "taxon",
     "genes",
@@ -243,6 +266,46 @@ def scan_gene(gene_file, blast_db_path, nt_input, external, exempt, overwrite=Fa
         )
     present = {taxa_of[key] for key in anchored}
     return gene_file, contigs, present, pairs
+
+
+@log_worker_errors
+def scan_gene_foreign(gene_file, blast_db_path, nt_input, external, exempt, overwrite=False):
+    """Contigs of one gene that match an exempt taxon better than any in-clade one."""
+    sequences, headers = {}, {}
+    for header, seq in parse_fasta(os.path.join(nt_input, gene_file)):
+        key = _seq_key(header)
+        sequences[key] = seq
+        headers[key] = header
+    taxa_of = {key: _extract_taxa(header) for key, header in headers.items()}
+    lengths = {key: len(seq) for key, seq in sequences.items()}
+    judged = Counter(
+        taxa for taxa in taxa_of.values() if taxa not in external and taxa not in exempt
+    )
+    matches = []
+    if len(sequences) < 2:
+        _drop_stale_artifacts(blast_db_path, gene_file)
+        return gene_file, judged, matches
+    blast_path = _run_blast(gene_file, blast_db_path, sequences, overwrite)
+    best_in = defaultdict(float)
+    best_out = {}
+    for id_a, id_b, identity, span_a, span_b in _parse_hits(_read_hits(blast_path)):
+        if id_a not in taxa_of or id_b not in taxa_of or taxa_of[id_a] == taxa_of[id_b]:
+            continue
+        for me, them, span in ((id_a, id_b, span_a), (id_b, id_a, span_b)):
+            mine = taxa_of[me]
+            if mine in external or mine in exempt or span < MIN_COVERAGE * lengths[me]:
+                continue
+            if taxa_of[them] in exempt:
+                if identity > best_out.get(me, (0.0, None))[0]:
+                    best_out[me] = (identity, them)
+            elif identity > best_in[me]:
+                best_in[me] = identity
+    for me, (identity, them) in best_out.items():
+        if identity >= FOREIGN_IDENTITY and identity > best_in[me]:
+            matches.append(
+                (taxa_of[me], headers[me], identity, taxa_of[them], headers[them], best_in[me])
+            )
+    return gene_file, judged, matches
 
 
 def _infer_in_clade(anchored_refs, unanchored_refs):
@@ -445,11 +508,16 @@ def _read_list(path):
 def main(args):
     """Filter each input folder by clade membership and write the reports."""
     external = frozenset(_load_whitelist(args.whitelist))
+    exempt = frozenset(_read_list(args.exempt)) if args.exempt else frozenset()
+    if getattr(args, "foreign_match", False):
+        if not exempt:
+            print("--foreign-match needs --exempt: the out-of-clade taxa contigs are compared against.")
+            return False
+        return _foreign_main(args, external, exempt)
     if not external:
         print("decontam needs --whitelist: the reference taxa that anchor the clade.")
         return False
     taxonomy_data, group_data, batch_map, _generate = _load_taxonomy(args.names)
-    exempt = frozenset(_read_list(args.exempt)) if args.exempt else frozenset()
     given_refs = _read_list(args.in_clade_refs) if args.in_clade_refs else None
     drop_below = args.drop_below / 100
     mixed_above = args.mixed_above / 100
@@ -535,6 +603,111 @@ def main(args):
 
         _summarise(library_rows, len(removed), pair_rows, batch_rows)
 
+    return True
+
+
+def _foreign_main(args, external, exempt):
+    """Remove contigs that match an exempt taxon better than any in-clade one."""
+    taxonomy_data, _group_data, batch_map, _generate = _load_taxonomy(args.names)
+    for input_folder in args.INPUT:
+        nt_input = os.path.join(input_folder, "nt")
+        genes = [g for g in os.listdir(nt_input) if g.endswith((".fa", ".fa.gz"))]
+        blast_db_path = os.path.join(input_folder, "blast_dbs")
+        os.makedirs(blast_db_path, exist_ok=True)
+        scan_jobs = [
+            (gene, blast_db_path, nt_input, external, exempt, args.overwrite) for gene in genes
+        ]
+        if args.processes <= 1:
+            gene_results = [scan_gene_foreign(*job) for job in scan_jobs]
+        else:
+            with Pool(args.processes) as pool:
+                gene_results = pool.starmap(scan_gene_foreign, scan_jobs)
+
+        contigs, foreign = Counter(), Counter()
+        loci_before, loci_after = Counter(), Counter()
+        donors = defaultdict(Counter)
+        kicks_by_gene = defaultdict(set)
+        match_rows = []
+        for gene_file, judged, matches in gene_results:
+            hit = Counter()
+            for taxa, header, identity, donor, donor_header, best_in in matches:
+                hit[taxa] += 1
+                donors[taxa][donor] += 1
+                kicks_by_gene[gene_file].add(header)
+                match_rows.append(
+                    (gene_file, taxa, REASON_FOREIGN, header, identity, donor, donor_header, best_in)
+                )
+            for taxa, count in judged.items():
+                contigs[taxa] += count
+                foreign[taxa] += hit[taxa]
+                loci_before[taxa] += 1
+                loci_after[taxa] += hit[taxa] < count
+
+        library_rows = []
+        for taxa in sorted(contigs, key=lambda t: -foreign[t] / contigs[t]):
+            top_donor, top_count = donors[taxa].most_common(1)[0] if donors[taxa] else ("", 0)
+            library_rows.append(
+                {
+                    "library": taxa,
+                    "name": taxonomy_data.get(taxa, ""),
+                    "batch": _batch_of(taxa, batch_map),
+                    "contigs": contigs[taxa],
+                    "foreign_contigs": foreign[taxa],
+                    "foreign_pct": round(100 * foreign[taxa] / contigs[taxa], 2),
+                    "top_donor": top_donor,
+                    "top_donor_name": taxonomy_data.get(top_donor, ""),
+                    "top_donor_pct": round(100 * top_count / foreign[taxa], 1) if foreign[taxa] else 0.0,
+                    "loci_before": loci_before[taxa],
+                    "loci_after": loci_after[taxa],
+                }
+            )
+
+        nt_output, aa_output = _prepare_output_dirs(input_folder)
+        apply_jobs = [
+            (
+                gene,
+                kicks_by_gene.get(gene, frozenset()),
+                nt_input,
+                os.path.join(input_folder, "aa"),
+                os.path.join(input_folder, "align", "aa"),
+                os.path.join(input_folder, "align", "nt"),
+                nt_output,
+                aa_output,
+                args.compress,
+            )
+            for gene in genes
+        ]
+        if args.processes <= 1:
+            for job in apply_jobs:
+                apply_gene(*job)
+        else:
+            with Pool(args.processes) as pool:
+                pool.starmap(apply_gene, apply_jobs)
+
+        _write_csv(
+            os.path.join(input_folder, "decontam_foreign_libraries.csv"),
+            FOREIGN_LIBRARY_FIELDS,
+            library_rows,
+        )
+        with open(
+            os.path.join(input_folder, "decontam_foreign_matches.tsv"), "w", newline=""
+        ) as outfile:
+            writer = csv.writer(outfile, delimiter="\t")
+            writer.writerow(
+                ["gene", "library", "reason", "header", "identity", "donor", "donor_header", "best_in_clade_identity"]
+            )
+            writer.writerows(sorted(match_rows))
+
+        total = sum(contigs.values())
+        removed = sum(foreign.values())
+        print(f"Libraries judged: {len(contigs)}; contigs {total}; removed {removed}")
+        for row in library_rows[:20]:
+            if not row["foreign_contigs"]:
+                break
+            print(
+                f"   {row['foreign_pct']:6.2f}%  {row['foreign_contigs']:6d} of {row['contigs']:6d}  "
+                f"{row['name'] or row['library']}  <-  {row['top_donor_name'] or row['top_donor']}"
+            )
     return True
 
 

@@ -2477,6 +2477,14 @@ def subcmd_decontam(subparser):
         "-smr", "--skip-merge-rerun", action="store_true", help="Skip rerunning merge"
     )
     parser.add_argument(
+        "-fm",
+        "--foreign-match",
+        action="store_true",
+        help="Remove a contig only when it matches an --exempt taxon better than "
+        "any taxon of the clade; contigs with no such match are kept. Replaces the "
+        "anchoring test and needs --exempt.",
+    )
+    parser.add_argument(
         "--scan",
         action="store_true",
         help="Do not filter. Read Processed/Target/aa and report taxa whose "
