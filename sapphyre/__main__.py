@@ -1277,6 +1277,13 @@ def subcmd_align(subparsers):
         nargs="+",
     )
     align_args(par)
+    par.add_argument(
+        "-sr",
+        "--second-run",
+        action="store_true",
+        help="Align a combine output folder the way reconcile does: flat aa/nt input, "
+        "references realigned.",
+    )
     par.set_defaults(func=align, formathelp=par.format_help, needs_orthoset=True)
 
 
@@ -1342,7 +1349,13 @@ def align(args):
     from .aligner import main
 
     for this_align_args, is_genome in iterate_args_per_input(args):
-        if not main(this_align_args, is_genome, False):
+        if args.second_run:
+            # The call reconcile makes on its combine output.
+            this_align_args.realign = True
+            passed = main(this_align_args, False, True)
+        else:
+            passed = main(this_align_args, is_genome, False)
+        if not passed:
             print(args.formathelp())
 
 
