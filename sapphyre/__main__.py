@@ -14,7 +14,7 @@ Post-processing:
 """
 import argparse
 import os
-from shutil import which
+from shutil import rmtree, which
 import sys
 from wrap_rocks import RocksDB
 
@@ -2020,6 +2020,11 @@ def wrap_final(argsobj):
     """
     from . import combine, merge
     from . import aligner
+
+    # A decontam of an earlier run left these; merge reads them in place of
+    # the alignment made below.
+    for stale in ("aa_blasted", "nt_blasted"):
+        rmtree(os.path.join(argsobj.output_directory, stale), ignore_errors=True)
 
     print("Triggering Combine")
     if not combine.main(argsobj):
