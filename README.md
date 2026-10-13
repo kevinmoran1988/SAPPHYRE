@@ -61,6 +61,14 @@ Example run, verbose, 16 threads:
 
 	sapphyre -p 16 -v -os Lepidoptera_orthoDB9_extended auto input/lepidoptera
 
+Exit status:
+
+	0   success
+	1   failure
+	2   invalid arguments
+	3   partial failure: some inputs or taxa failed while others completed
+	    (auto, iterate, diamond, hmmsearch, reporter, align and flexcull)
+
 ## Modules
 
 | Module | Purpose |

@@ -51,6 +51,33 @@ NT_COMPRESSION_DEFAULT = "zstd"
 HITS_COMPRESSION_DEFAULT = "lz4"
 
 
+class _Partial:
+    """Stage result when some inputs or taxa failed and others completed.
+
+    Falsy, so every ``if not result`` check still treats it as a failure;
+    only the CLI's exit status tells it apart (see ``__main__.main``).
+    """
+
+    def __bool__(self):
+        return False
+
+    def __repr__(self):
+        return "PARTIAL"
+
+
+PARTIAL = _Partial()
+
+
+def stage_outcome(attempted, failed):
+    """True if all of ``attempted`` succeeded, PARTIAL if only some failed,
+    False if all failed or nothing could be attempted."""
+    if not attempted:
+        return False
+    if not failed:
+        return True
+    return PARTIAL if failed < attempted else False
+
+
 # FAMSA's alphabet (src/core/sequence.cpp mapping_table). Anything else --
 # selenocysteine 'U', pyrrolysine 'O', 'J', '.' -- is an "extra symbol" that
 # pyfamsa refuses to align, so mask those to X for the alignment and put them

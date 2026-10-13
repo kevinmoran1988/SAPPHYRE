@@ -62,3 +62,13 @@ def test_get_score_difference():
 
 def test_make_duped_consensus():
     assert (make_duped_consensus([('taxon|g|x|y|z|3','AAAA'),('taxon|g|x|y|z|1','AAAT'),('ref|g|0|0|0|0.','AAAA')], 0.5)) == ('AAAA')
+
+
+def test_stage_outcome():
+    from sapphyre.utils.common import PARTIAL, stage_outcome
+
+    assert stage_outcome(0, 0) is False
+    assert stage_outcome(3, 0) is True
+    assert stage_outcome(3, 1) is PARTIAL
+    assert stage_outcome(3, 3) is False
+    assert not PARTIAL

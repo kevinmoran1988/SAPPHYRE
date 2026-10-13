@@ -24,7 +24,7 @@ from .utils.core import (
     logv, start_log, configure_logging, close_log_file, reset_elapsed,
 )
 from .utils.worker_pool import close_shared_pool
-from .utils.common import get_orthoset, is_genome_by_flag, sequences_db_path, expand_input_taxa, set_taxa_log, NT_COMPRESSION_DEFAULT, HITS_COMPRESSION_DEFAULT
+from .utils.common import get_orthoset, is_genome_by_flag, sequences_db_path, expand_input_taxa, set_taxa_log, NT_COMPRESSION_DEFAULT, HITS_COMPRESSION_DEFAULT, PARTIAL, stage_outcome
 
 _ITERATE_ARG_EXCLUDE = {"func", "formathelp", "INPUT", "is_genome"}
 
@@ -175,10 +175,14 @@ def _run_by_input_type(args, genome_runner, reads_runner):
     -------
         None: None.
     """
+    attempted = failed = 0
     for current_args, is_genome in iterate_args_per_input(args):
+        attempted += 1
         runner = genome_runner if is_genome else reads_runner
         if not runner(current_args):
             _show_format_help(args)
+            failed += 1
+    return stage_outcome(attempted, failed)
 
 
 def iterate_args_per_input(args):
@@ -359,6 +363,7 @@ def prepare(args):
 
     if not prepare.main(args):
         _show_format_help(args, add_blank_line=True)
+        return False
 
 
 def subcmd_diamond(subparsers):
@@ -512,7 +517,7 @@ def diamond(args):
     from .genomic import diamond as genome_diamond
     from .reads import diamond as reads_diamond
 
-    _run_by_input_type(args, genome_diamond.main, reads_diamond.main)
+    return _run_by_input_type(args, genome_diamond.main, reads_diamond.main)
 
 
 def subcmd_reporter(subparsers):
@@ -730,7 +735,7 @@ def hmmsearch(args):
     from .hmmsearch import main as hmm_main
     from .hmmsearch import reads as reads_hmmsearch
 
-    _run_by_input_type(args, hmm_main, reads_hmmsearch.main)
+    return _run_by_input_type(args, hmm_main, reads_hmmsearch.main)
 
 
 def reporter(args):
@@ -747,7 +752,9 @@ def reporter(args):
     from .reads import reporter as reads_reporter
 
     current_orthoset = ""
+    attempted = failed = 0
     for this_reporter_args, is_genome in iterate_args_per_input(args):
+        attempted += 1
         orthoset_path = get_orthoset(
             args.orthoset_input, args.orthoset, this_reporter_args.INPUT
         )
@@ -766,12 +773,15 @@ def reporter(args):
         if is_genome:
             if not genome_reporter.main(this_reporter_args):
                 _show_format_help(args)
+                failed += 1
         else:
             if not reads_reporter.main(this_reporter_args):
                 _show_format_help(args)
+                failed += 1
 
     if rocky.get_pointer("rocks_orthoset_db"):
         rocky.close_pointer("rocks_orthoset_db")
+    return stage_outcome(attempted, failed)
 
 
 def subcmd_outlier(subparsers):
@@ -1054,6 +1064,7 @@ def outlier(argsobj):
 
     if not outlier.main(argsobj):
         _show_format_help(argsobj, add_blank_line=True)
+        return False
 
 
 def subcmd_Merge(subparsers):
@@ -1189,6 +1200,7 @@ def Merge(args):
     if not merge.main(args):
         print()
         print(args.formathelp())
+        return False
 
 
 def subcmd_Combine(subparsers):
@@ -1263,6 +1275,7 @@ def Combine(args):
     if not combine.main(args):
         print()
         print(args.formathelp())
+        return False
 
 
 def subcmd_align(subparsers):
@@ -1357,7 +1370,9 @@ def align(args):
     """
     from .aligner import main
 
+    attempted = failed = 0
     for this_align_args, is_genome in iterate_args_per_input(args):
+        attempted += 1
         if args.second_run:
             # The call reconcile makes on its combine output.
             this_align_args.realign = True
@@ -1366,6 +1381,8 @@ def align(args):
             passed = main(this_align_args, is_genome, False)
         if not passed:
             print(args.formathelp())
+            failed += 1
+    return stage_outcome(attempted, failed)
 
 
 def subcmd_flexcull(subparsers):
@@ -1483,9 +1500,13 @@ def flexcull(args):
     """
     from . import flexcull
 
+    attempted = failed = 0
     for this_flex_args, is_genome in iterate_args_per_input(args):
+        attempted += 1
         if not flexcull.main(this_flex_args, is_genome):
             _show_format_help(args, add_blank_line=True)
+            failed += 1
+    return stage_outcome(attempted, failed)
 
 
 def finalize(args):
@@ -1502,6 +1523,7 @@ def finalize(args):
 
     if not finalize.main(args):
         _show_format_help(args)
+        return False
 
 
 def subcmd_finalize(subparsers):
@@ -1748,6 +1770,7 @@ def download(argsobj):
     if not download.main(argsobj):
         print()
         print(argsobj.formathelp())
+        return False
 
 
 def subcmd_archive(sp):
@@ -1806,6 +1829,7 @@ def archive(argsobj):
     if not archive.main(argsobj):
         print()
         print(argsobj.formathelp())
+        return False
 
 
 def subcmd_makeref(sp):
@@ -2001,6 +2025,7 @@ def makeref(argsobj):
     if not makeref.main(argsobj):
         print()
         print(argsobj.formathelp())
+        return False
 
 
 def subcmd_wrap_final(sp):
@@ -2043,11 +2068,12 @@ def wrap_final(argsobj):
     for stale in ("aa_blasted", "nt_blasted"):
         rmtree(os.path.join(argsobj.output_directory, stale), ignore_errors=True)
 
+    ok = True
     print("Triggering Combine")
     if not combine.main(argsobj):
         print()
         print(argsobj.formathelp())
-        return
+        return False
 
     current_args = vars(argsobj)
     current_args["INPUT"] = [argsobj.output_directory]
@@ -2058,12 +2084,15 @@ def wrap_final(argsobj):
         if not aligner.main(this_args, False, True):
             print()
             print(argsobj.formathelp())
+            ok = False
 
     if argsobj.gene_finding_mode == "normal":
         print("Triggering Merge.")
         if not merge.main(next_args):
             print()
             print(argsobj.formathelp())
+            ok = False
+    return ok
 
 
 def iterate_args(parser):
@@ -2166,9 +2195,11 @@ def run_iterate(args):
     """
     from . import iterate
 
-    if not iterate.main(args):
+    result = iterate.main(args)
+    if not result:
         print()
         print(args.formathelp())
+    return result
 
 
 def subcmd_auto(subparsers):
@@ -2321,9 +2352,11 @@ def auto(args):
     """
     from . import auto
 
-    if not auto.main(args):
+    result = auto.main(args)
+    if not result:
         print()
         print(args.formathelp())
+    return result
 
 
 def subcmd_crosscontam(subparser):
@@ -2410,7 +2443,7 @@ def crosscontam(args):
     if not ok:
         print()
         print(args.formathelp())
-        return
+        return False
 
     if args.skip_merge_rerun:
         return
@@ -2421,6 +2454,7 @@ def crosscontam(args):
     if not merge.main(args):
         print()
         print(args.formathelp())
+        return False
 
 
 def subcmd_decontam(subparser):
@@ -2547,12 +2581,13 @@ def decontam(args):
         if not decontam.scan_main(args):
             print()
             print(args.formathelp())
+            return False
         return
 
     if not decontam.main(args):
         print()
         print(args.formathelp())
-        return
+        return False
 
     if args.skip_merge_rerun:
         return
@@ -2563,6 +2598,7 @@ def decontam(args):
     if not merge.main(args):
         print()
         print(args.formathelp())
+        return False
 
 
 def subcmd_taxonomy_filler(subparser):
@@ -2618,6 +2654,7 @@ def taxonomy_filler(args):
     if not taxonomy_filler.main(args):
         print()
         print(args.formathelp())
+        return False
 
 
 def subcmd_isoform(subparser):
@@ -2952,10 +2989,14 @@ def main():
     # (otherwise the sink follows each taxa; see set_taxa_log).
     start_log(args.verbose)
     configure_logging(args)
-    args.func(args)
+    result = args.func(args)
     close_shared_pool()
     close_log_file()
+    # 0 success, 1 failure, 3 partial failure (2 is argparse's usage error).
+    if result is PARTIAL:
+        return 3
+    return 1 if result is False else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

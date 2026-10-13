@@ -26,6 +26,7 @@ from .utils.common import (
     iteration_dir,
     run_root,
     run_tool,
+    stage_outcome,
 )
 from .utils.parsers import parse_fasta
 from . import makeref
@@ -895,4 +896,4 @@ def main(args):
     results = [iterate(folder, args) for folder in args.INPUT]
 
     log_step("", "overall.", module=True, level=0)
-    return all(results)
+    return stage_outcome(len(results), sum(not r for r in results))

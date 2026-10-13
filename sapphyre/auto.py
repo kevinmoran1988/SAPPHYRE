@@ -7,6 +7,7 @@ import gc
 import traceback
 
 from .utils.common import (
+    PARTIAL, expand_input_taxa,
     _iteration_has_pipeline_data, get_orthoset, is_genome_by_flag, is_taxon_path,
     set_iteration_target_cap, set_taxa_log,
 )
@@ -223,6 +224,20 @@ def get_current_iteration(input_path, orthoset, in_folder=None):
     return current
 
 
+def _run_outcome(attempted_taxa, failed_taxa, failed_inputs):
+    """True if nothing failed, PARTIAL if an input that ran still has a taxon
+    that never failed (an input that only reached prepare counts as one), else False.
+    """
+    if not failed_taxa:
+        return True
+    for ip, taxa in attempted_taxa.items():
+        if ip in failed_inputs:
+            continue
+        if any(t not in failed_taxa for t in taxa or {str(ip)}):
+            return PARTIAL
+    return False
+
+
 def main(args):
     """Run the auto entry point.
 
@@ -326,6 +341,7 @@ def main(args):
     failed_inputs = {}  # input_path -> (script, reason); excluded from later stages
     failed_taxa = {}  # taxon path -> (script, reason); drives the summary count
     failure_tracebacks = {}  # taxon path -> formatted traceback (crash failures only)
+    attempted_taxa = {}  # input_path -> taxa a per-taxon stage ran on (empty: prepare only)
 
     def _record_failure(ip, script, reason, taxa=None, tb=None):
         """Record a failure and decide how much of the run it excludes.
@@ -460,6 +476,9 @@ def main(args):
                     ]
                     if not this_args.INPUT:
                         continue
+                ran = attempted_taxa.setdefault(input_path, set())
+                if script != "prepare":
+                    ran.update(map(str, expand_input_taxa(this_args.INPUT)))
 
                 try:
                     if script == "prepare":
@@ -643,4 +662,4 @@ def main(args):
         except OSError as _e:
             print(f"Warning: could not write {_failure_log}: {_e}")
 
-    return not failed_taxa
+    return _run_outcome(attempted_taxa, failed_taxa, failed_inputs)
