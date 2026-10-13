@@ -497,6 +497,17 @@ def main(args):
                     )
 
                 if not args.solo and script != "prepare":
+                    if not this_args.INPUT:
+                        # Nothing prepared where this stage looks: report it once
+                        # rather than skipping silently. Passed as a taxon so the
+                        # dataset is not excluded and the run proceeds as before.
+                        if str(input_path) not in failed_taxa:
+                            logerr(f"Error: {script} found no prepared taxa for {input_path} in {args.in_folder}.")
+                            _record_failure(
+                                input_path, script, f"no prepared taxa found in {args.in_folder}",
+                                [input_path],
+                            )
+                        continue
                     this_args.INPUT = [
                         t for t in this_args.INPUT if str(t) not in failed_taxa
                     ]
