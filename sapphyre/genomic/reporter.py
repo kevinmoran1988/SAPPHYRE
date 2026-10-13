@@ -2440,9 +2440,10 @@ def detect_repeat_nucleotides(
     repeats_removed = []
     for hit in hits:
         if hit.chomp_start is None:
-            logv(f"ERROR: Coordinates for {hit.header} are not found", level=0)
-            logv(f"Please make sure hmmsearch ran successfully.", level=0)
-            exit(1)
+            raise ValueError(
+                f"Coordinates for hit {hit.node} in gene {hit.gene!r} are not found. "
+                "Please make sure hmmsearch ran successfully."
+            )
         if debug:
             before = hit.seq
             before_coords = (hit.chomp_start, hit.chomp_end)
