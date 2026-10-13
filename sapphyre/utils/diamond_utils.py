@@ -561,7 +561,15 @@ def _recon_meta(nt_db):
     schema = {"name": pl.String, "sid": pl.Int64, "_": pl.Int64, "len": pl.Int64}
     raw = nt_db.get_bytes("scaffold_index")
     index = (
-        pl.read_csv(BytesIO(raw), separator="\t", has_header=False, quote_char=None, schema=schema)
+        pl.read_csv(
+            BytesIO(raw),
+            separator="\t",
+            has_header=False,
+            quote_char=None,
+            schema=schema,
+            # Prepare can name a scaffold "" (header "> x", ">|x", ">"); keep it, not null.
+            empty_string_is_null=False,
+        )
         if raw
         else pl.DataFrame(schema=schema)
     )
