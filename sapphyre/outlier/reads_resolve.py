@@ -1460,6 +1460,11 @@ def main(args, sub_dir):
         logv(f"WARNING: trimmed folder not found at {trimmed_folder} -- "
              "skipping the recovery step of the reads outlier fold.", level=0)
         trimmed_folder = None
+    elif sub_dir != "blosum":
+        # Blosum was skipped, so there are no blosum-kicked reads to recover.
+        logv(f"WARNING: resolve input is {input_folder}, not blosum output -- "
+             "skipping the recovery step of the reads outlier fold.", level=0)
+        trimmed_folder = None
 
     # Internal thresholds, normalized the same way internal.main does.
     internal_consensus_threshold = to_percent(args.internal_consensus_threshold, "internal_consensus_threshold")
