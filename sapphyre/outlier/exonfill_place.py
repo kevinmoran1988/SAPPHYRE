@@ -762,14 +762,15 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
         gene, ck = chain_rows[gid]
         for key, *_ in lst:
             add[(gene, ck)].add(token[(gene, key)])
-    src_csv = open(os.path.join(resolve, "resolve_clusters.csv")).read().splitlines()
+    cpath = os.path.join(resolve, "resolve_clusters.csv")
+    src_csv = open(cpath).read().splitlines() if os.path.exists(cpath) else []
     if moved:
         src_csv = _move_rows(src_csv, moved)
 
     # resolve GFF
-    gff_path = sorted(p for p in os.listdir(resolve) if p.endswith("_coords.gff"))[0]
+    gffs = sorted(p for p in os.listdir(resolve) if p.endswith("_coords.gff"))
     version, regions, lines, loc = "", {}, [], {}
-    for line in open(os.path.join(resolve, gff_path)):
+    for line in (open(os.path.join(resolve, gffs[0])) if gffs else []):
         line = line.rstrip("\n")
         if line.startswith("##gff-version"):
             version = " ".join(line.split())
@@ -964,7 +965,9 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
     with open(os.path.join(out, f"{orthoset}_exonfill_coords.gff"), "w") as o:
         o.write("\n".join(gff_out) + "\n")
 
-    # cluster CSV
+    # cluster CSV (none when resolve wrote none)
+    if not src_csv:
+        return placed
     ctx = {}
     children = defaultdict(list)  # (gene, parent index) -> alternative rows
     for (gene, new), v in alt_rows.items():

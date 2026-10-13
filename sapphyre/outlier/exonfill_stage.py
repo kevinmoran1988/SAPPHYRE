@@ -136,7 +136,8 @@ def _write_chains(resolve, aa_dir, cols, out):
                 a = dict(x.split("=", 1) for x in f[8].split(";") if "=" in x)
                 gff[a["Name"].replace("%26%26", "&&")] = (f[0], int(f[3]), int(f[4]), f[6])
     clusters = {}
-    for r in csv.DictReader(open(os.path.join(resolve, "resolve_clusters.csv"))):
+    cpath = os.path.join(resolve, "resolve_clusters.csv")
+    for r in (csv.DictReader(open(cpath)) if os.path.exists(cpath) else []):
         nodes = [n.strip() for n in r["nodes_in_cluster"].split(";") if n.strip()]
         clusters.setdefault(r["gene"].split(".aa.fa")[0], []).append((r["cluster_index"], nodes, r.get("isoform_type", "")))
     files = {fn.split(".aa.fa")[0]: fn for fn in os.listdir(aa_dir)}
@@ -299,7 +300,8 @@ def _alt_rows(bf, rows, resolve, moved=None):
     gives 1_31; never 1_2_1) and is added to rows. Returns {(gene, new index):
     (parent index, scaffold, strand, start, end of the exon it replaces)}."""
     used = defaultdict(set)
-    for r in csv.DictReader(open(os.path.join(resolve, "resolve_clusters.csv"))):
+    cpath = os.path.join(resolve, "resolve_clusters.csv")
+    for r in (csv.DictReader(open(cpath)) if os.path.exists(cpath) else []):
         used[r["gene"].split(".aa.fa")[0]].add(r["cluster_index"])
     for (gene, _), v in (moved or {}).items():
         used[gene].add(v[0])
