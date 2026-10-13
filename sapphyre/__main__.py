@@ -2047,6 +2047,7 @@ def wrap_final(argsobj):
     if not combine.main(argsobj):
         print()
         print(argsobj.formathelp())
+        return
 
     current_args = vars(argsobj)
     current_args["INPUT"] = [argsobj.output_directory]
