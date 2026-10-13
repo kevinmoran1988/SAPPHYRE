@@ -11,7 +11,7 @@ from shutil import rmtree
 
 from msgspec import Struct
 from sapphyre_tools import find_index_pair, get_overlap
-from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand_input_taxa, sequence_region, set_taxa_log
+from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand_input_taxa, sequence_region, set_taxa_log, stage_outcome
 from .utils.checkpoint import ensure_available, seal
 
 from .utils.core import log_step, logerr, logv, reset_elapsed
@@ -1201,6 +1201,7 @@ def do_folder(input_folder, args):
 
     # Terminal stage: no consumer to seal it.
     seal(merge_root, args.archive_checkpoints)
+    return True
 
 
 def main(args):
@@ -1209,12 +1210,14 @@ def main(args):
     if not all(path.exists(i) for i in inputs):
         logv("ERROR: All folders passed as argument must exists.", level=0)
         return False
+    failed = 0
     for folder in inputs:
         reset_elapsed()  # taxa boundary
         set_taxa_log(folder, args)
-        do_folder(folder, args)
+        if not do_folder(folder, args):
+            failed += 1
     log_step("", "overall.", module=True, level=0)
-    return True
+    return stage_outcome(len(inputs), failed)
 
 
 if __name__ == "__main__":

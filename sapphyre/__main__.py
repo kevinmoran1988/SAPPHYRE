@@ -1197,10 +1197,11 @@ def Merge(args):
     else:
         from . import consensus_merge as merge
 
-    if not merge.main(args):
+    result = merge.main(args)
+    if not result:
         print()
         print(args.formathelp())
-        return False
+    return result
 
 
 def subcmd_Combine(subparsers):

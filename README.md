@@ -67,7 +67,7 @@ Exit status:
 	1   failure
 	2   invalid arguments
 	3   partial failure: some inputs or taxa failed while others completed
-	    (auto, iterate, diamond, hmmsearch, reporter, align and flexcull)
+	    (auto, iterate, diamond, hmmsearch, reporter, align, flexcull and merge)
 
 ## Modules
 
