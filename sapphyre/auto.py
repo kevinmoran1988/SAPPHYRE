@@ -356,6 +356,32 @@ def main(args):
         failed_taxa.setdefault(str(ip), (script, reason))
         if tb:
             failure_tracebacks.setdefault(str(ip), tb)
+
+    def _run_taxon(ip, script, stage_main, stage_args, *extra, whole_input=False):
+        """Run one taxon's stage; a False return or a crash excludes only that taxon.
+
+        --solo skips the failed-taxa filter, so there a crash (and a False
+        return with ``whole_input``) still fails the whole input, as before.
+        """
+        taxon = stage_args.INPUT
+        try:
+            if stage_main(stage_args, *extra):
+                return
+            logerr(f"Error: {script} failed for {taxon}.")
+            _record_failure(
+                ip, script, "stage returned failure", None if whole_input else [taxon]
+            )
+        except Exception as _e:
+            if args.solo:
+                raise
+            logerr(f"Error: {script} crashed for {taxon}")
+            _record_failure(
+                ip, script, f"{type(_e).__name__}: {_e}", [taxon],
+                tb=traceback.format_exc(),
+            )
+            # Same as the input-wide handler below: don't let this taxon's
+            # leaked RocksDB pointers be reused by the next taxon.
+            rocky.close_all_pointers()
     for iteration_i in range(iteration_count):
         is_final_iteration = iteration_i >= iteration_rounds
         if iteration_remaining is None or is_final_iteration:
@@ -494,19 +520,9 @@ def main(args):
 
                         for this_hmm_args, is_genome in iterate_args_per_input(this_args):
                             if is_genome:
-                                if not genome_diamond.main(this_hmm_args):
-                                    logerr(f"Error: {script} failed for {this_hmm_args.INPUT}.")
-                                    _record_failure(
-                                        input_path, script, "stage returned failure",
-                                        [this_hmm_args.INPUT],
-                                    )
+                                _run_taxon(input_path, script, genome_diamond.main, this_hmm_args)
                             else:
-                                if not reads_diamond.main(this_hmm_args):
-                                    logerr(f"Error: {script} failed for {this_hmm_args.INPUT}.")
-                                    _record_failure(
-                                        input_path, script, "stage returned failure",
-                                        [this_hmm_args.INPUT],
-                                    )
+                                _run_taxon(input_path, script, reads_diamond.main, this_hmm_args)
                         gc.collect()
                     elif script == "hmmsearch":
                         from .hmmsearch import main as hmm_main
@@ -514,19 +530,9 @@ def main(args):
 
                         for this_hmm_args, is_genome in iterate_args_per_input(this_args):
                             if is_genome:
-                                if not hmm_main(this_hmm_args):
-                                    logerr(f"Error: {script} failed for {this_hmm_args.INPUT}.")
-                                    _record_failure(
-                                        input_path, script, "stage returned failure",
-                                        [this_hmm_args.INPUT],
-                                    )
+                                _run_taxon(input_path, script, hmm_main, this_hmm_args)
                             else:
-                                if not reads_hmmsearch.main(this_hmm_args):
-                                    logerr(f"Error: {script} failed for {this_hmm_args.INPUT}.")
-                                    _record_failure(
-                                        input_path, script, "stage returned failure",
-                                        [this_hmm_args.INPUT],
-                                    )
+                                _run_taxon(input_path, script, reads_hmmsearch.main, this_hmm_args)
                         gc.collect()
                     elif script == "reporter":
                         from .genomic import reporter as genome_reporter
@@ -542,7 +548,12 @@ def main(args):
                                 this_reporter_args.INPUT,
                             )
 
-                            if orthoset_path != current_orthoset:
+                            # _run_taxon closes every pointer after a crash,
+                            # this one included, so reopen it for the next taxon.
+                            if (
+                                orthoset_path != current_orthoset
+                                or not rocky.get_pointer("rocks_orthoset_db")
+                            ):
                                 if rocky.get_pointer("rocks_orthoset_db"):
                                     rocky.close_pointer("rocks_orthoset_db")
 
@@ -557,19 +568,9 @@ def main(args):
                                 current_orthoset = orthoset_path
 
                             if is_genome:
-                                if not genome_reporter.main(this_reporter_args):
-                                    logerr(f"Error: reporter failed for {this_reporter_args.INPUT}.")
-                                    _record_failure(
-                                        input_path, "reporter", "stage returned failure",
-                                        [this_reporter_args.INPUT],
-                                    )
+                                _run_taxon(input_path, "reporter", genome_reporter.main, this_reporter_args)
                             else:
-                                if not reads_reporter.main(this_reporter_args):
-                                    logerr(f"Error: reporter failed for {this_reporter_args.INPUT}.")
-                                    _record_failure(
-                                        input_path, "reporter", "stage returned failure",
-                                        [this_reporter_args.INPUT],
-                                    )
+                                _run_taxon(input_path, "reporter", reads_reporter.main, this_reporter_args)
 
                         if rocky.get_pointer("rocks_orthoset_db"):
                             rocky.close_pointer("rocks_orthoset_db")
@@ -578,37 +579,36 @@ def main(args):
                         from .aligner import main
 
                         for this_align_args, is_genome in iterate_args_per_input(this_args):
-                            if not main(this_align_args, is_genome, False):
-                                logerr(f"Error: align failed for {this_align_args.INPUT}.")
-                                _record_failure(
-                                    input_path, "align", "stage returned failure",
-                                    [this_align_args.INPUT],
-                                )
+                            _run_taxon(input_path, "align", main, this_align_args, is_genome, False)
                         gc.collect()
                     elif script == "flexcull":
                         from . import flexcull
 
                         for this_flex_args, is_genome in iterate_args_per_input(this_args):
-                            if not flexcull.main(this_flex_args, is_genome):
-                                logerr(f"Error: flexcull failed for {this_flex_args.INPUT}.")
-                                _record_failure(
-                                    input_path, "flexcull", "stage returned failure",
-                                    [this_flex_args.INPUT],
-                                )
+                            _run_taxon(input_path, "flexcull", flexcull.main, this_flex_args, is_genome)
                         gc.collect()
                     elif script == "outlier":
                         from . import outlier
 
-                        if not outlier.main(this_args):
-                            logerr(f"Error: outlier failed for {input_path}.")
-                            _record_failure(input_path, "outlier", "stage returned failure")
+                        # One call per taxon (outlier.main stops at its first
+                        # failing taxon); a fresh namespace each time because
+                        # outlier.main rewrites its INPUT in place.
+                        for taxon in this_args.INPUT:
+                            _run_taxon(
+                                input_path, "outlier", outlier.main,
+                                argparse.Namespace(**{**vars(this_args), "INPUT": taxon}),
+                                whole_input=args.solo,
+                            )
                         gc.collect()
                     elif script == "merge":
                         from . import consensus_merge
 
-                        if not consensus_merge.main(this_args):
-                            logerr(f"Error: merge failed for {input_path}.")
-                            _record_failure(input_path, "merge", "stage returned failure")
+                        for taxon in this_args.INPUT:
+                            _run_taxon(
+                                input_path, "merge", consensus_merge.main,
+                                argparse.Namespace(**{**vars(this_args), "INPUT": taxon}),
+                                whole_input=args.solo,
+                            )
                         gc.collect()
 
                     elif script == "iterate":
