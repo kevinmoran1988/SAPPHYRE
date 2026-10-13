@@ -242,7 +242,16 @@ def main(args: Namespace) -> bool:
             break
 
     if extension_found and getattr(args, "trim_diamond_cache", False):
-        rewrite_legacy_diamond_tsv(out_path, args.verbose)
+        try:
+            rewrite_legacy_diamond_tsv(out_path, args.verbose)
+        except EOFError:
+            logerr(
+                f"Cached Diamond output {out_path} is truncated; the Diamond run "
+                "that wrote it was probably interrupted. Re-run with --overwrite "
+                "to regenerate it."
+            )
+            nt_db.close()
+            return False
 
     # Loading a cached TSV can take longer than the Diamond run did; say which
     # one is actually happening.
