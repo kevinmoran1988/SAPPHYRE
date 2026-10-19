@@ -13,6 +13,8 @@ from sapphyre.genomic.reporter import node_sort_key
 from sapphyre.genomic.reporter import should_emit_gene
 from sapphyre.genomic.reporter import log_count_change
 from sapphyre.genomic.reporter import _format_change_log
+from sapphyre.genomic.reporter import Hit
+from sapphyre.genomic.reporter import cluster_correct_hits
 
 
 def test_normalize_gene_name():
@@ -55,3 +57,31 @@ def test_log_count_change():
 
 def test__format_change_log():
     assert (_format_change_log(['EOG: merge_hits: 10 -> 7 (3 removed)'])) == ('--- Hit Merging (Initial) ---\nEOG: merge_hits: 10 -> 7 (3 removed)\n')
+
+
+def _hit(node, raw, frame, gene, score, start, end):
+    return Hit(
+        node=node, score=score, frame=frame, evalue=1e-10, qstart=0, qend=end - start,
+        hmm_start=1, hmm_end=90, gene=gene, query=f"q_{gene}", uid=None,
+        chomp_start=start, chomp_end=end, strand="-", raw_node=raw, parent="chr2R",
+    )
+
+
+def test_cluster_correct_hits_multi_exon_raw_node():
+    # Drosophila Dscam1 exon-9 array: raw node 44559 holds two exons in one frame.
+    # A sibling family tops exon 44559 while the winner's hit there is weaker.
+    hits = []
+    for node, raw, frame, start, end, scores in [
+        ("44558", 44558, -2, 7333688, 7333978, {"Dscam1": 48.8, "mDscam": 49.2, "sdscam": 52.7, "DscamOUT": 38.2}),
+        ("44559", 44559, -3, 7334389, 7334664, {"Dscam1": 47.2, "mDscam": 67.8, "sdscam": 61.5, "DscamOUT": 58.4}),
+        ("44559_1", 44559, -3, 7334935, 7335222, {"Dscam1": 60.7, "mDscam": 54.1, "sdscam": 60.9, "DscamOUT": 39.2}),
+        ("44560", 44560, -1, 7335720, 7336004, {"Dscam1": 75.8, "mDscam": 65.5, "sdscam": 62.2, "DscamOUT": 53.0}),
+        ("44560_1", 44560, -2, 7336118, 7336411, {"Dscam1": 77.8, "sdscam": 61.6}),
+        ("44561", 44561, -1, 7337495, 7337785, {"Dscam1": 85.4, "mDscam": 73.4, "DscamOUT": 68.9}),
+    ]:
+        for gene, score in scores.items():
+            hits.append(_hit(node, raw, frame, gene, score, start, end))
+    log = []
+    cluster_correct_hits(hits, "taxon", cluster_gap_bp=1500, change_log=log)
+    assert {h.gene for h in hits if h.raw_node == 44559} == {"Dscam1"}
+    assert not [line for line in log if "no-evidence run" in line]

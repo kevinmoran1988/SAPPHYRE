@@ -1944,86 +1944,112 @@ def cluster_correct_hits(
 
         # A hit whose winning family has NO hit overlapping its genomic
         # footprint is being rewritten to a gene with no support at that locus.
-        # Walk the cluster in genomic order, cut runs of such nodes wherever the
-        # winner does have a hit, and spare a whole run once any member of it
-        # clears NO_EVIDENCE_BLOCK_SCORE.
-        # Keyed on the primary node, because apply_winner also reaches hits
-        # collapsed into a member, which never entered `cluster`.
+        # Walk the cluster's exons in genomic order, cut runs of such exons
+        # wherever the winner does have a hit, and spare a whole run once any
+        # member of it clears NO_EVIDENCE_BLOCK_SCORE.
+        # Judged per exon, not per primary node: one raw node can hold several
+        # exons, and hits collapsed into a member count as evidence too.
+        blocked_hits: dict[int, tuple | None] = {}
         blocked_nodes: dict[int, tuple | None] = {}
-        _spans = [
-            (h.chomp_start, h.chomp_end, normalize_gene_name(h.gene), h.score)
-            for h in cluster
+        _ev = [
+            h
+            for m in cluster
+            for h in (m, *followers.get(id(m), ()))
             if h.chomp_start is not None and h.chomp_end is not None
         ]
-        _by_node: dict[int, list] = defaultdict(list)
-        for _h in cluster:
-            if _h.chomp_start is not None and _h.chomp_end is not None:
-                _by_node[_pn(_h)].append(_h)
+        _spans = [(h.chomp_start, h.chomp_end, normalize_gene_name(h.gene)) for h in _ev]
+        _ev_by_node: dict[int, list] = defaultdict(list)
+        for _h in _ev:
+            _ev_by_node[_pn(_h)].append(_h)
+        # An exon is a run of overlapping footprints on one primary node.
+        _exons: list[tuple[int, list]] = []
+        for _node, _hits in _ev_by_node.items():
+            _hits.sort(key=lambda x: x.chomp_start)
+            _group, _end = [_hits[0]], _hits[0].chomp_end
+            for _h in _hits[1:]:
+                if _h.chomp_start < _end:
+                    _group.append(_h)
+                    _end = max(_end, _h.chomp_end)
+                else:
+                    _exons.append((_node, _group))
+                    _group, _end = [_h], _h.chomp_end
+            _exons.append((_node, _group))
+        _exons.sort(key=lambda ex: ex[1][0].chomp_start)
 
         def _close_run(run):
-            # Spared as a unit, then re-voted as a unit. Taking each node's own
+            # Spared as a unit, then re-voted as a unit. Taking each exon's own
             # best call would oscillate between sibling families -- a weak exon's
             # maximum is noise, not a second gene -- so hold a fresh vote over
             # the run's own hits, same shape as the cluster vote, and settle the
-            # nodes that winner covers on it.
+            # exons that winner covers on it.
             if not run or not any(
-                b.score >= NO_EVIDENCE_BLOCK_SCORE for _n, b in run
+                b.score >= NO_EVIDENCE_BLOCK_SCORE for _i, b in run
             ):
                 return
-            run_nodes = {n for n, _b in run}
             best_by_gene: dict[str, dict] = defaultdict(dict)
-            for h in cluster:
-                pn = _pn(h)
-                if pn not in run_nodes:
-                    continue
-                norm = normalize_gene_name(h.gene)
-                if h.score > best_by_gene[norm].get(pn, (-1.0, None, None))[0]:
-                    best_by_gene[norm][pn] = (h.score, h.gene, h.query)
-            if not best_by_gene:
-                return
+            for i, _b in run:
+                for h in _exons[i][1]:
+                    norm = normalize_gene_name(h.gene)
+                    if h.score > best_by_gene[norm].get(i, (-1.0, None, None))[0]:
+                        best_by_gene[norm][i] = (h.score, h.gene, h.query)
             totals = {
                 g: sum(v[0] for v in per.values())
                 for g, per in best_by_gene.items()
             }
             run_norm = max(totals, key=lambda g: (totals[g], g))
             rep_hit = max(best_by_gene[run_norm].values(), key=lambda v: v[0])
-            for n, b in run:
-                # Nodes the run winner doesn't cover keep their own labels.
+            for i, b in run:
+                # Exons the run winner doesn't cover keep their own labels.
                 covered = any(
                     g == run_norm and not (e <= b.chomp_start or s >= b.chomp_end)
-                    for s, e, g, _sc in _spans
+                    for s, e, g in _spans
                 )
-                blocked_nodes[n] = (rep_hit[1], rep_hit[2]) if covered else None
+                for h in _exons[i][1]:
+                    blocked_hits[id(h)] = (rep_hit[1], rep_hit[2]) if covered else None
 
         _run: list = []
-        for _node, _hits in sorted(
-            _by_node.items(), key=lambda kv: min(x.chomp_start for x in kv[1])
-        ):
+        for _i, (_node, _hits) in enumerate(_exons):
             _best = max(_hits, key=lambda x: x.score)
             _ts, _te = _best.chomp_start, _best.chomp_end
             if any(
                 g == winning_norm and not (e <= _ts or s >= _te)
-                for s, e, g, _sc in _spans
+                for s, e, g in _spans
             ):
                 _close_run(_run)
                 _run = []
             else:
-                _run.append((_node, _best))
+                _run.append((_i, _best))
         _close_run(_run)
 
+        # Coordless hits take their node's decision only when all its exons agree.
+        _unset = object()
+        _node_calls: dict[int, set] = defaultdict(set)
+        for _node, _hits in _exons:
+            _node_calls[_node].add(blocked_hits.get(id(_hits[0]), _unset))
+        for _node, _calls in _node_calls.items():
+            if len(_calls) > 1:
+                blocked_nodes[_node] = None
+            elif (_call := next(iter(_calls))) is not _unset:
+                blocked_nodes[_node] = _call
+
         decisions.append(
-            (cluster, winning_gene, winning_query, winning_norm, blocked_nodes)
+            (cluster, winning_gene, winning_query, winning_norm, blocked_hits, blocked_nodes)
         )
 
     # Relabel only after every cluster has voted, so no vote sees another
     # cluster's relabels.
-    for cluster, winning_gene, winning_query, winning_norm, blocked_nodes in decisions:
+    for (
+        cluster, winning_gene, winning_query, winning_norm, blocked_hits, blocked_nodes,
+    ) in decisions:
 
         def apply_winner(target_hit: Hit) -> None:
             """Relabel target_hit to the cluster's winning gene if appropriate."""
             pn = _pn(target_hit)
-            if pn in blocked_nodes:
-                _blocked = blocked_nodes[pn]
+            coordless = target_hit.chomp_start is None or target_hit.chomp_end is None
+            if id(target_hit) in blocked_hits or (coordless and pn in blocked_nodes):
+                _blocked = (
+                    blocked_nodes[pn] if coordless else blocked_hits[id(target_hit)]
+                )
                 if _blocked is None:
                     return
                 _own_gene, _own_query = _blocked
