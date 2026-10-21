@@ -340,8 +340,12 @@ def _suffix_rank(cluster_idx: str) -> int:
 
 def _longest_deficit_run(base_have: frozenset, base_rank: Dict[int, int],
                          alt: PseudoResult,
-                         max_gap: int = _TRUNC_RUN_MAX_GAP) -> int:
+                         max_gap: int = _TRUNC_RUN_MAX_GAP,
+                         end: Optional[int] = None) -> int:
     deficit = base_have - alt.covered_cols
+    if end is not None:
+        # columns past an alternative's own end are not missing from it
+        deficit = {c for c in deficit if c <= end}
     if not deficit:
         return 0
     cols = sorted(deficit)
@@ -356,7 +360,8 @@ def _longest_deficit_run(base_have: frozenset, base_rank: Dict[int, int],
     return best
 
 
-def detect_truncated_copies(results: List[PseudoResult]) -> Set[str]:
+def detect_truncated_copies(results: List[PseudoResult],
+                            own_stop: frozenset = frozenset()) -> Set[str]:
     """Return cluster_ids truncated relative to their isoform group.
 
     Within a group (shared cluster_idx base AND pass2 copy group), an
@@ -365,7 +370,9 @@ def detect_truncated_copies(results: List[PseudoResult]) -> Set[str]:
     may be any member; only _TRUNC_CHECK_TYPES rows are candidates. Never
     compared across the gene family or across copy groups (a Pass-2 fold from a
     different copy is not a truncation reference), and no alt-count gate: a lone
-    alternative can be truncated.
+    alternative can be truncated. A C-terminal row in own_stop ((family, idx)
+    whose last exon reaches its own in-frame stop) is a shorter end of the gene,
+    so only columns up to its own end count against it.
     """
     groups: Dict[Tuple[str, str, str], List[PseudoResult]] = {}
     for r in results:
@@ -386,9 +393,41 @@ def detect_truncated_copies(results: List[PseudoResult]) -> Set[str]:
         yard_have = yardstick.ref_columns & yardstick.covered_cols
         yard_rank = {c: i for i, c in enumerate(sorted(yardstick.ref_columns))}
         for r in candidates:
-            if _longest_deficit_run(yard_have, yard_rank, r) >= _TRUNC_MIN_RUN:
+            end = None
+            own = r.covered_cols & r.ref_columns
+            if r.isoform_type == "C-terminal" and own and (r.family, r.cluster_idx) in own_stop:
+                # its last reference column: unplaced end residues sit in trailing columns
+                end = max(own)
+            if _longest_deficit_run(yard_have, yard_rank, r, end=end) >= _TRUNC_MIN_RUN:
                 truncated.add(r.cluster_id)
     return truncated
+
+
+def _exonfill_own_stops(exonfill_dir: str) -> frozenset:
+    """(family, cluster_idx) of rows whose chain's last exon exonfill read on to
+    its own in-frame stop (stop=1 in exonfill.gff3); rows split across contigs
+    are left out."""
+    path = os.path.join(exonfill_dir, "exonfill.gff3")
+    if not os.path.exists(path):
+        return frozenset()
+    alt_row = {}
+    alt_path = os.path.join(exonfill_dir, "exonfill.alt_rows.tsv")
+    if os.path.exists(alt_path):
+        with open(alt_path) as fp:
+            alt_row = dict(line.rstrip("\n").split("\t") for line in fp if "\t" in line)
+    last_stop = {}   # chain -> whether its last exon so far carries stop=1
+    with open(path) as fp:
+        for line in fp:
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 9 or f[2] != "exon":
+                continue
+            attrs = dict(kv.split("=", 1) for kv in f[8].split(";") if "=" in kv)
+            cid = attrs.get("Parent", "")
+            if "#" not in cid or "#r" in cid or "@" in cid:
+                continue
+            last_stop[cid] = attrs.get("stop") == "1"
+    return frozenset((cid.split("#", 1)[0], alt_row.get(cid, cid.split("#", 1)[1]))
+                     for cid, stop in last_stop.items() if stop)
 
 
 def _flank_past(seqs, node_names, col: int) -> bool:
@@ -816,7 +855,8 @@ def run(
     # and detect_contained_isoforms is all-pairs, so the base choice is
     # irrelevant to both. Rebasing only relabelled the output, which scrambled
     # resolve's genomic isoform numbering, so it is dropped.
-    truncated_cids = detect_truncated_copies(results)
+    exonfill_dir = os.path.join(os.path.dirname(os.path.abspath(gff_path)), "work")
+    truncated_cids = detect_truncated_copies(results, _exonfill_own_stops(exonfill_dir))
 
     # Map contained (redundant) isoforms -> their container, recorded in the
     # contained_in column; finalize drops these under --keep-truncated.
@@ -826,7 +866,6 @@ def run(
     # no intron could fit. A non-empty string tags the cluster pseudogenic;
     # truncated supersedes it, so truncated copies aren't read.
     scanned = [r for r in results if r.cluster_id not in truncated_cids]
-    exonfill_dir = os.path.join(os.path.dirname(os.path.abspath(gff_path)), "work")
     found = _exonfill_findings(scanned, exonfill_dir, gff_nodes)
     deleted = _exonfill_deletions(scanned, exonfill_dir)
     deletion_cids = {r.cluster_id for r in scanned if (r.family, r.cluster_idx) in deleted}

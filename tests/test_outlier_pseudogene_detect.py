@@ -55,3 +55,41 @@ def test_tags_are_counted_by_kind():
         5, "1 truncated, 2 stop, 1 fs, 1 mixed")
     assert _tag_breakdown(["fragment", "noncanonical:2"]) == (
         2, "0 truncated, 0 stop, 0 fs, 0 mixed, 1 noncanonical, 1 fragment")
+
+
+from sapphyre.outlier.pseudogene_detect import PseudoResult, detect_truncated_copies, _exonfill_own_stops
+
+
+def _row(idx, kind, cols, cov):
+    return PseudoResult(cluster_id=f"g_{idx}", family="g", cluster_idx=idx, current_label="",
+                        isoform_type=kind, scaffold="s", gff_start=0, gff_end=0, csv_coverage=cov,
+                        covered_cols=frozenset(cols), ref_columns=frozenset(range(100)), nodes_in_cluster="")
+
+
+def test_shorter_c_terminal_end_at_its_own_stop_is_not_truncated():
+    base = _row("0", "BASE", range(100), 1.0)
+    alt = _row("0_1", "C-terminal", range(80), 0.8)   # ends 20 columns early
+    assert detect_truncated_copies([base, alt]) == {"g_0_1"}
+    assert detect_truncated_copies([base, alt], frozenset({("g", "0_1")})) == set()
+    # its unplaced last residues in a trailing column past the references do not move its end
+    tail = _row("0_1", "C-terminal", list(range(80)) + [150], 0.8)
+    assert detect_truncated_copies([base, tail], frozenset({("g", "0_1")})) == set()
+
+
+def test_missing_stretch_before_its_own_end_still_truncates():
+    base = _row("0", "BASE", range(100), 1.0)
+    alt = _row("0_1", "C-terminal", list(range(30)) + list(range(50, 80)), 0.6)
+    assert detect_truncated_copies([base, alt], frozenset({("g", "0_1")})) == {"g_0_1"}
+    imx = _row("0_2", "IMX", range(80), 0.8)   # only C-terminal ends are exempt
+    assert detect_truncated_copies([base, imx], frozenset({("g", "0_2")})) == {"g_0_2"}
+
+
+def test_own_stops_read_from_the_last_exon_of_each_chain(tmp_path):
+    exon = "s\texonfill\texon\t{0}\t{1}\t.\t+\t.\tID=x;Parent={2};nodes=1-2{3}\n"
+    (tmp_path / "exonfill.gff3").write_text("##gff-version 3\n"
+        + exon.format(1, 9, "g#0", "") + exon.format(20, 29, "g#0", ";acceptor=AG;stop=1")
+        + exon.format(1, 9, "g#0_1", ";stop=1") + exon.format(20, 29, "g#0_1", ";acceptor=AG")
+        + exon.format(40, 49, "g#0~m1", ";stop=1") + exon.format(60, 69, "g#r12", ";stop=1")
+        + exon.format(80, 89, "g#3@1", ";stop=1"))
+    (tmp_path / "exonfill.alt_rows.tsv").write_text("g#0~m1\t0_2\n")
+    assert _exonfill_own_stops(str(tmp_path)) == {("g", "0"), ("g", "0_2")}
