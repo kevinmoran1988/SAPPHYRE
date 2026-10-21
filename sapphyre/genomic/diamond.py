@@ -156,6 +156,7 @@ def _run_and_load_diamond(
     post_threads,
     gfm,
     verbose,
+    table=1,
 ):
     """Load an existing Diamond TSV or run Diamond, returning the hits frame.
 
@@ -204,6 +205,7 @@ def _run_and_load_diamond(
             num_threads,
             gfm,
             verbose,
+            table,
         )
 
     log_step("Diamond completed successfully.", "Reading file to memory", lap=True, elapsed=True)
@@ -477,6 +479,7 @@ def main(args: Namespace) -> bool:
         post_threads,
         gfm,
         args.verbose,
+        getattr(args, "table", 1),
     )
     if df is None:
         return empty_file(None, nt_db, input_path, move_dir)

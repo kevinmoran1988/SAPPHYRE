@@ -259,7 +259,7 @@ def main(args: Namespace) -> bool:
         out_path, df = _run_and_load_diamond(
             nt_db, recipe, diamond_db_path, out_path, extension_found,
             sensitivity, precise_diamond_threshold, top_amount,
-            num_threads, gfm, args.verbose,
+            num_threads, gfm, args.verbose, getattr(args, "table", 1),
         )
         if df is None:
             return empty_file(None, nt_db, input_path, move_dir)
@@ -471,7 +471,7 @@ def _handle_missing_orthoset(
 def _run_and_load_diamond(
     nt_db, recipe, diamond_db_path, out_path, extension_found,
     sensitivity, precise_diamond_threshold, top_amount,
-    num_threads, gfm, verbose,
+    num_threads, gfm, verbose, table=1,
 ) -> tuple[str, pl.DataFrame | None]:
     """Invoke Diamond and load its output. Returns (out_path, df_or_None)."""
     with (
@@ -489,7 +489,7 @@ def _run_and_load_diamond(
         out_path = _run_diamond(
             diamond_db_path, input_file.name, out_path,
             sensitivity, precise_diamond_threshold, top_amount,
-            num_threads, gfm, verbose,
+            num_threads, gfm, verbose, table,
         )
 
     log_step("Diamond completed successfully.", "Reading file to memory", lap=True, elapsed=True)

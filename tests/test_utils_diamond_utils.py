@@ -74,3 +74,15 @@ def test_count_genes_per_taxon_merges_variants_and_honours_rows():
     assert count_genes_per_taxon(df, taxon_index, category_to_gene, keep) == [
         ("ant", 1), ("moth", 1),
     ]
+
+
+def test__run_diamond_passes_translation_table(monkeypatch, tmp_path):
+    from decimal import Decimal
+    import sapphyre.utils.diamond_utils as du
+
+    calls = []
+    monkeypatch.setattr(du, "run_tool", lambda cmd, *a, **k: calls.append(cmd))
+    out = str(tmp_path / "hits.tsv")
+    du._run_diamond("db.dmnd", "reads.fa", out, "fast", Decimal("1e-6"), 10, 2, "normal", 0, 5)
+    du._run_diamond("db.dmnd", "reads.fa", out, "fast", Decimal("1e-6"), 10, 2, "normal", 0)
+    assert ([cmd[cmd.index("--query-gencode") + 1] for cmd in calls]) == (['5', '1'])
