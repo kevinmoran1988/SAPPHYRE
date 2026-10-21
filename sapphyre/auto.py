@@ -50,6 +50,34 @@ def get_args(arg_function):
     return variables
 
 
+STAGE_OVERRIDES = {
+    "prepare": ("min_seq_length",),
+    "diamond": ("min_orf",),
+}
+STAGE_ARG_FUNCTIONS = {
+    "prepare": prepare_args,
+    "diamond": diamond_args,
+}
+
+
+def apply_stage_overrides(script, args, stage_args):
+    """Copy auto flags that belong to one stage onto that stage's arguments.
+
+    Applied by stage name rather than by key, so a config file written before
+    the stage gained the setting still takes the flag. An unset flag reaches
+    every stage as None through the shared arguments; when the config has no
+    value either, the stage's own default is used.
+    """
+    for key in STAGE_OVERRIDES.get(script, ()):
+        value = getattr(args, key, None)
+        if value is None:
+            value = stage_args.get(key)
+        if value is None:
+            value = get_args(STAGE_ARG_FUNCTIONS[script])[key]
+        stage_args[key] = value
+    return stage_args
+
+
 def _scan_iteration_root(orthoset_root, orthoset):
     """Return the next iteration index a pipeline run would write to.
 
@@ -372,6 +400,8 @@ def main(args):
                 _val = _args_dict.get(_arg_attr)
                 if _val and _target_key in this_args:
                     this_args[_target_key] = True if _literal is True else _val
+
+            apply_stage_overrides(script, args, this_args)
 
             if "overwrite" in this_args:
                 if args.never_overwrite:

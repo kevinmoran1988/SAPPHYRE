@@ -2278,6 +2278,21 @@ def subcmd_auto(subparsers):
         help="Force blosum outlier removal to run regardless of gene finding mode.",
     )
     par.add_argument(
+        "-msl",
+        "--min-seq-length",
+        type=int,
+        default=None,
+        help="Prepare's minimum read length, overriding the config. {DEFAULT: the config's value, 90}",
+    )
+    par.add_argument(
+        "-mo",
+        "--min-orf",
+        type=int,
+        default=None,
+        help="Diamond's shortest open reading frame in amino acids, overriding the config. "
+        "Reads shorter than three times this are never searched. {DEFAULT: the config's value, 30}",
+    )
+    par.add_argument(
         "--log-errors",
         action="store_true",
         help="In the end-of-run failure summary, print the full traceback for each failed input instead of a one-line reason.",
