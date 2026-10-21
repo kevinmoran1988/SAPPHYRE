@@ -157,6 +157,7 @@ def _run_and_load_diamond(
     gfm,
     verbose,
     table=1,
+    min_orf=30,
 ):
     """Load an existing Diamond TSV or run Diamond, returning the hits frame.
 
@@ -206,6 +207,7 @@ def _run_and_load_diamond(
             gfm,
             verbose,
             table,
+            min_orf,
         )
 
     log_step("Diamond completed successfully.", "Reading file to memory", lap=True, elapsed=True)
@@ -480,6 +482,7 @@ def main(args: Namespace) -> bool:
         gfm,
         args.verbose,
         getattr(args, "table", 1),
+        getattr(args, "min_orf", 30),
     )
     if df is None:
         return empty_file(None, nt_db, input_path, move_dir)

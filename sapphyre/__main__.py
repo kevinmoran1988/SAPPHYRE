@@ -422,6 +422,15 @@ def diamond_args(par):
         help="Diamond sensitivity. {DEFAULT: more}",
     )
     par.add_argument(
+        "-mo",
+        "--min-orf",
+        type=int,
+        default=30,
+        help="Shortest open reading frame, in amino acids, that Diamond searches. A read "
+        "shorter than three times this is never searched, so lower it together with "
+        "prepare's --min-seq-length for short-insert libraries. {DEFAULT: 30}",
+    )
+    par.add_argument(
         "-he",
         "--hit-evalue",
         type=int,

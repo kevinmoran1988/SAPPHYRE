@@ -83,6 +83,7 @@ def test__run_diamond_passes_translation_table(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(du, "run_tool", lambda cmd, *a, **k: calls.append(cmd))
     out = str(tmp_path / "hits.tsv")
-    du._run_diamond("db.dmnd", "reads.fa", out, "fast", Decimal("1e-6"), 10, 2, "normal", 0, 5)
+    du._run_diamond("db.dmnd", "reads.fa", out, "fast", Decimal("1e-6"), 10, 2, "normal", 0, 5, 15)
     du._run_diamond("db.dmnd", "reads.fa", out, "fast", Decimal("1e-6"), 10, 2, "normal", 0)
     assert ([cmd[cmd.index("--query-gencode") + 1] for cmd in calls]) == (['5', '1'])
+    assert ([cmd[cmd.index("--min-orf") + 1] for cmd in calls]) == (['15', '30'])

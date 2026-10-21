@@ -1357,6 +1357,7 @@ def _run_diamond(
     gfm: str,
     verbose: int,
     table: int = 1,
+    min_orf: int = 30,
 ) -> str:
     """Run diamond blastx and return the (possibly .gz) output path."""
     quiet_flag = ["--quiet"] if verbose == 0 else []
@@ -1380,7 +1381,7 @@ def _run_diamond(
         "qseqid", "sseqid", "qframe", "evalue", "bitscore", "qstart", "qend",
         *quiet_flag,
         *top_args,
-        "--min-orf", "30",
+        "--min-orf", str(min_orf),
         "--max-hsps", "0",
         "--query-gencode", str(table),
         "-p", str(num_threads),
