@@ -3,7 +3,7 @@ refine splice sites, drop recovered exons that fit no better reversed, call
 pseudogene disablements.
 
 Writes outlier/exonfill/work/: chains.tsv (the input), models.bhmm (--nostats,
-from each gene's resolve references) and
+from each gene's resolve references; removed once exonfill has run) and
 exonfill.* (GFF3, refined exons, dropped exons, pseudogene calls, exon scores).
 The stage's output (aa, nt, GFF, cluster CSV) goes one level up (exonfill_place).
 """
@@ -429,6 +429,10 @@ def do_folder(folder, args, sub_dir):
     except RuntimeError as e:
         logerr(f"exonfill failed: {e}")
         return False
+    finally:
+        # rebuilt every run, so not kept
+        shutil.rmtree(os.path.join(out, "models"), ignore_errors=True)
+        os.remove(os.path.join(out, "models.bhmm"))
     logv(f"exonfill: done ({perf_counter() - t1:.1f}s)")
     t2 = perf_counter()
     named = dict(rows)
