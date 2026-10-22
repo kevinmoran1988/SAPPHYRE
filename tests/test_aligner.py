@@ -47,3 +47,30 @@ def test__exon_residue_mapping():
 
 def test__sort_records_by_input_order():
     assert (_sort_records_by_input_order([('b','x'),('a','y')], {'a':0,'b':1})) == ([('a', 'y'), ('b', 'x')])
+
+
+from sapphyre.aligner import _merged_column_map, _match_columns, _placements, _place_in_merged
+
+
+def test_profile_columns_map_to_merged_columns_through_shared_references():
+    rows = {"r1": "AB-C", "r2": "A-DC", "1": "AxyC"}
+    merged_cols = {"m1": [0, 2, 5], "m2": [0, 3, 5]}
+    assert _merged_column_map(rows, {"r1": "m1", "r2": "m2"}, merged_cols) == [0, 2, 3, 5]
+
+
+def test_match_columns_are_where_a_reference_is_uppercase():
+    assert _match_columns({"r1": "Ab-C", "r2": "a-dC", "1": "XYZW"}, ["r1", "r2"]) == [True, False, False, True]
+
+
+def test_residues_take_mapped_match_columns_in_order_and_the_rest_are_unplaced():
+    # insert residue, then a residue mapped back before the last placed one
+    placements = _placements("aB-CD", [None, 4, None, 2, 6], [False, True, False, True, True])
+    assert placements == [("A", None), ("B", 4), ("C", None), ("D", 6)]
+
+
+def test_unplaced_residues_become_insertion_columns_after_the_last_placed_column():
+    out = _place_in_merged(
+        [("r.", "AB-")],
+        [("1", [("X", None), ("Y", 1), ("Z", None)]), ("2", [("P", 0), ("Q", 2)])],
+    )
+    assert out == [("r.", "-AB--"), ("1", "X-YZ-"), ("2", "-P--Q")]

@@ -112,6 +112,127 @@ def _hmm_rebuild_align(pass1, candidates, tmpdir, gene=None, taxa=None):
                 unlink(p)
 
 
+def _bath_align_cased(refs, candidates, tmpdir, tag):
+    """bathbuild a model from aligned refs and bathalign candidates to it with --mapali, keeping
+    bathalign's case (upper: match state, lower: insert or flank). Returns {header: row}."""
+    def _tmp(kind, suffix):
+        f = NamedTemporaryFile("w", suffix=suffix, prefix=f"{tag}_{kind}_", dir=tmpdir, delete=False)
+        f.close()
+        return f.name
+
+    build_p, cand_p = _tmp("bgbuild", ".fa"), _tmp("bgcand", ".fa")
+    hmm_p, res_p = _tmp("bghmm", ".bhmm"), _tmp("bgres", ".afa")
+    try:
+        write_fasta(build_p, [(h, s.replace("*", "X").replace(".", "-").upper()) for h, s in refs])
+        write_fasta(cand_p, candidates)
+        _run_bath(["bathbuild", "--informat", "afa", "-n", tag or "hmm", "--cpu", "1",
+                   "--EmN", "25", "--EvN", "25", "--EfN", "25", hmm_p, build_p], "bathbuild")
+        _run_bath(["bathalign", "--mapali", build_p, "--outformat", "afa", "-o", res_p, hmm_p, cand_p],
+                  "bathalign")
+        return {h: s.replace(".", "-") for h, s in parse_fasta(res_p)}
+    finally:
+        for p in (build_p, cand_p, hmm_p, res_p):
+            if path.exists(p):
+                unlink(p)
+
+
+def _merged_column_map(rows, shared, merged_cols):
+    """Per column of a profile alignment, the merged-alignment column its shared references put
+    there (majority vote), or None. shared: profile ref name -> merged ref header; merged_cols:
+    merged ref header -> column of each residue."""
+    width = len(next(iter(rows.values()))) if rows else 0
+    votes = [defaultdict(int) for _ in range(width)]
+    for name, merged in shared.items():
+        row, cols, k = rows.get(name), merged_cols[merged], -1
+        if row is None:
+            continue
+        for c, ch in enumerate(row):
+            if ch != "-":
+                k += 1
+                if k < len(cols):
+                    votes[c][cols[k]] += 1
+    return [max(v, key=v.get) if v else None for v in votes]
+
+
+def _match_columns(rows, ref_names):
+    """Columns of a --mapali alignment holding a match state: some reference is uppercase there."""
+    width = len(next(iter(rows.values()))) if rows else 0
+    return [any(rows[n][c].isupper() for n in ref_names if n in rows) for c in range(width)]
+
+
+def _placements(row, colmap, match):
+    """(residue, merged column or None) for each residue of a candidate's profile row: residues in
+    match columns take their mapped column while columns keep increasing; the rest get None."""
+    out, last = [], -1
+    for c, ch in enumerate(row):
+        if ch == "-":
+            continue
+        m = colmap[c] if match[c] else None
+        if m is not None and m > last:
+            out.append((ch.upper(), m))
+            last = m
+        else:
+            out.append((ch.upper(), None))
+    return out
+
+
+def _place_in_merged(merged_refs, placed):
+    """Merged reference rows plus each candidate's residues at their merged columns. Residues
+    without a column go into insertion columns after the last placed column (before the first
+    for leading ones), laid out as bathalign lays out its own inserts."""
+    width = len(merged_refs[0][1])
+    slot_width = defaultdict(int)
+    layouts = []
+    for header, residues in placed:
+        cols, ins, last = {}, defaultdict(list), -1
+        for res, m in residues:
+            if m is None:
+                ins[last].append(res)
+            else:
+                cols[m] = res
+                last = m
+        for slot, block in ins.items():
+            slot_width[slot] = max(slot_width[slot], len(block))
+        layouts.append((header, cols, ins))
+
+    def lay(col_res, ins):
+        out = ["".join(ins.get(-1, [])).ljust(slot_width[-1], "-")]
+        for j in range(width):
+            out.append(col_res(j))
+            if slot_width[j]:
+                out.append("".join(ins.get(j, [])).ljust(slot_width[j], "-"))
+        return "".join(out)
+
+    out = [(h, lay(lambda j, s=s: s[j], {})) for h, s in merged_refs]
+    out += [(h, lay(lambda j, c=cols: c.get(j, "-"), ins)) for h, cols, ins in layouts]
+    return out
+
+
+def _best_group_align(candidates, merged_refs, groups, target_dict, tmpdir, gene=None, taxa=None):
+    """Align each candidate against every reference file's own profile (the orthoset's and each
+    iteration group's), keep the one placing the most residues on match states, and lay the
+    candidate out in the merged reference columns through the references both share."""
+    slug = "".join(c for c in f"{taxa or ''}{gene or ''}" if c.isalnum() or c in "_-.")
+    merged_cols = {h: [i for i, ch in enumerate(s) if ch not in "-."] for h, s in merged_refs}
+    profiles = []
+    for gi, recs in enumerate(groups):
+        if not _references_are_aligned(recs):
+            recs = famsa_align(recs, 1)
+        shared = {h: target_dict[h] for h, _ in recs if target_dict.get(h) in merged_cols}
+        if not shared:
+            continue
+        rows = _bath_align_cased(recs, candidates, tmpdir, f"{slug}_g{gi}")
+        match = _match_columns(rows, [h for h, _ in recs])
+        profiles.append((rows, _merged_column_map(rows, shared, merged_cols), match))
+    placed = []
+    for header, _ in candidates:
+        def on_match(p):
+            return sum(1 for c, ch in enumerate(p[0].get(header, "")) if ch != "-" and p[2][c])
+        rows, colmap, match = max(profiles, key=on_match)
+        placed.append((header, _placements(rows.get(header, ""), colmap, match)))
+    return _place_in_merged(merged_refs, placed) if profiles else None
+
+
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
@@ -801,10 +922,18 @@ class Aligner:
         )
 
         seen_headers = set()
+        group_alns = []  # each reference file's own alignment, for best-group placement
         for ref_path in ref_paths:
             file_count = 0
+            file_recs = []
+            if subgroups_merged:
+                group_alns.append(file_recs)
             for header, seq in self._ref_records(ref_path):
                 header = header.split(" ", 1)[0]
+                if subgroups_merged:
+                    file_recs.append((header, seq))
+                    if file_count >= merged_per_file_cap:
+                        continue
                 if header in seen_headers:
                     continue
                 seen_headers.add(header)
@@ -826,8 +955,6 @@ class Aligner:
 
                 references.append((target_dict[header], seq))
                 file_count += 1
-                if subgroups_merged and file_count >= merged_per_file_cap:
-                    break
 
             if subgroups_merged and len(references) >= MAX_MERGED_REFS_TOTAL:
                 break
@@ -851,18 +978,26 @@ class Aligner:
             else:
                 references = delete_empty_columns(references)
 
+            # Merged iteration groups: one profile averaging divergent groups leaves much of a
+            # candidate unaligned, so each candidate goes against its best group's own profile.
+            aligned_sequences = None
+            if subgroups_merged and self.gene_finding_mode == "multi":
+                aligned_sequences = _best_group_align(
+                    candidates, references, group_alns, target_dict, self.tmpdir, gene, self.taxa or None,
+                )
             # Pass 1: single-pass bathalign of candidates against the reference
             # profile -- the original reconcile alignment. Same tmpfs path so BATH
             # scratch doesn't hit a slow disk; gene+taxa avoids scratch collisions.
-            aligned_sequences = hmm_align(
-                candidates,
-                references,
-                self.tmpdir,
-                gene,
-                self.taxa or None,
-                cached_model,
-                cached_template,
-            )
+            if aligned_sequences is None:
+                aligned_sequences = hmm_align(
+                    candidates,
+                    references,
+                    self.tmpdir,
+                    gene,
+                    self.taxa or None,
+                    cached_model,
+                    cached_template,
+                )
         finally:
             for scratch_path in scratch:
                 unlink(scratch_path)
