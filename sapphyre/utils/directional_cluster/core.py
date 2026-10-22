@@ -51,6 +51,7 @@ _MODULE_PSEUDOGENE_RATIO = 0.75  # module member < this * slot max -> flag as fr
 _MODULE_OUTLIER_GAP = 1.2  # largest unit >= this * next -> size slot max on shared cols only (drop a retained-intron tail)
 _INTERIOR_FLANK_COLS = 20  # evicted flanked by >= this on both sides sits in the container's interior (distinct exon, not an echo) -> don't evict
 _REP_MAX_FOREIGN_OVERHANG = 40  # a rep candidate with > this many columns in flanking (foreign) territory overhangs its band -> disqualify from the rep
+_SPANNED_MIN_FRAC = 0.80  # a member between a slot pair with >= this of its columns inside the longer one's span -> on the shorter one's side of the slot
 _REP_MIN_LEN_GAIN = 10          # min non-constitutive col gain for a longer
                                 # variant to override the reading-order rep
 

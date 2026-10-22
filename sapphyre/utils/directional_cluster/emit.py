@@ -7,12 +7,44 @@ from .core import (
     _dbg, debug_enabled, _bare, IsoformRow, ClusterResult,
     _SUB_GENE_FRACTION, _FRAGMENT_SUBSET_THRESHOLD, _MIN_INTRON_BP,
     _MODULE_PSEUDOGENE_RATIO, _REP_MIN_LEN_GAIN, _INTERIOR_FLANK_COLS,
-    _REP_MAX_FOREIGN_OVERHANG,
+    _REP_MAX_FOREIGN_OVERHANG, _SPANNED_MIN_FRAC,
 )
 from .detection import (
     _classify_module_slots, _coalesce_split_fragments, _detect_paralog_lanes,
     _monotone_partners, _build_module_slots, _flag_module_pseudogenes,
 )
+
+
+def _claim_spanned_members(members_meta):
+    """A long slot member paired with a shorter one stands in for the exons
+    between them that it spans: those join the slot on the shorter one's side."""
+    by_slot = defaultdict(list)
+    for m in members_meta:
+        if m.module_slot is not None:
+            by_slot[m.module_slot].append(m)
+    for slot_id, slot in by_slot.items():
+        for big in slot:
+            b = big.rec
+            if b.genomic_start is None or not b.seq_data_coords:
+                continue
+            sgn = -1 if b.strand == "-" else 1
+            for small in slot:
+                s = small.rec
+                if (small is big or s.genomic_start is None or s.parent != b.parent
+                        or len(s.seq_data_coords) >= len(b.seq_data_coords)):
+                    continue
+                lo, hi = sorted((sgn * s.genomic_start, sgn * b.genomic_start))
+                for m in members_meta:
+                    r = m.rec
+                    if (m.module_slot is not None or r.genomic_start is None or not r.seq_data_coords
+                            or r.parent != b.parent or r.strand != b.strand
+                            or not lo < sgn * r.genomic_start < hi):
+                        continue
+                    inside = sum(1 for c in r.seq_data_coords if b.min_data_col <= c <= b.max_data_col)
+                    if inside >= _SPANNED_MIN_FRAC * len(r.seq_data_coords):
+                        m.module_slot = slot_id
+                        _dbg("  SPANNED %s joins slot %d beside %s (inside %s)",
+                             _bare(r.node), slot_id, _bare(s.node), _bare(b.node))
 
 
 # ==========================================================================
@@ -670,6 +702,7 @@ def finalize_cluster(
                      for m in members_meta
                  ))
 
+        _claim_spanned_members(members_meta)
         members_meta, released = _evict_subset_fragments(
             members_meta, median_ref_length)
         if released_out is not None:
