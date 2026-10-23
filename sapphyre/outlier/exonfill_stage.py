@@ -23,7 +23,7 @@ from sapphyre_tools import exonfill_model_cols, exonfill_run
 from ..utils.common import is_genome_by_flag, run_root
 from ..utils.core import logv, logerr
 from ..utils.prepare import PARENT_CHUNK_SIZE
-from .exonfill_place import write_layout
+from .exonfill_place import write_layout, write_rows
 
 
 class DbGenome:
@@ -445,6 +445,11 @@ def do_folder(folder, args, sub_dir):
                 fp.write(f"{cid}\t{ck}\n")
     n = write_layout(root, args.orthoset, resolve, out, seqs, rows, args, cols, alts, moved, splits)
     logv(f"exonfill: {n} recovered exons placed in outlier/exonfill ({perf_counter() - t2:.1f}s)")
+    t3 = perf_counter()
+    got = write_rows(os.path.join(root, "outlier", "exonfill"), out, seqs, rows, args, cols)
+    left = ", ".join(f"{v} {k}" for k, v in sorted(got.items()) if k != "written")
+    logv(f"exonfill: {got['written']} rows written as their own isoforms" + (f"; left to merge: {left}" if left else "")
+         + f" ({perf_counter() - t3:.1f}s)")
     return True
 
 

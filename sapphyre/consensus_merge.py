@@ -289,6 +289,58 @@ _MERGE_JOBS = None
 _MERGE = None
 
 
+def _row_file(rows_dir, name, suffix):
+    """name's file in rows_dir with its .aa.fa / .nt.fa part swapped for suffix, compressed or not"""
+    base = name.removesuffix(".gz")
+    for ext in (".aa.fa", ".nt.fa"):
+        if ext in base:
+            base = base.replace(ext, suffix)
+    for p in (path.join(rows_dir, base), path.join(rows_dir, base + ".gz")):
+        if path.exists(p):
+            return p
+    return None
+
+
+def _read_rows(rows_dir, aa_gene, nt_gene):
+    """A gene's isoforms as exonfill wrote them (exonfill_place.write_rows): {cluster index:
+    (aligned aa, aligned nt, exact protein, exact CDS)} and {(cluster index, record): (first,
+    last residue)}; None when it wrote none for the gene."""
+    p = _row_file(rows_dir, aa_gene, ".rows.aa.fa")
+    if p is None:
+        return None
+    by_ck = lambda q: {h.rsplit("|clus_", 1)[1]: x for h, x in parse_fasta(q)}
+    aa, nt = by_ck(p), by_ck(_row_file(rows_dir, nt_gene, ".rows.nt.fa"))
+    pep, cds = by_ck(_row_file(rows_dir, aa_gene, ".pep.fa")), by_ck(_row_file(rows_dir, nt_gene, ".cds.fa"))
+    rows = {ck: (aa[ck], nt[ck], pep[ck], cds[ck]) for ck in aa}
+    residues = {}
+    ex = path.join(rows_dir, f"{aa_gene.split('.aa.fa')[0]}.exons.tsv")
+    for line in (open(ex) if path.exists(ex) else ()):
+        if line.startswith("#"):
+            continue
+        f = line.rstrip("\n").split("\t")
+        first, last = int(f[6]), int(f[7])
+        old = residues.get((f[0], f[2]))
+        residues[(f[0], f[2])] = (first, last) if old is None else (min(old[0], first), max(old[1], last))
+    return rows, residues
+
+
+def _row_spans(rows_dir):
+    """{(gene, cluster index, record): (start, end)}: where each isoform's exons on a record lie"""
+    out = {}
+    for fn in listdir(rows_dir):
+        if not fn.endswith(".exons.tsv"):
+            continue
+        gene = fn.removesuffix(".exons.tsv").split(".")[0]
+        for line in open(path.join(rows_dir, fn)):
+            if line.startswith("#"):
+                continue
+            f = line.rstrip("\n").split("\t")
+            key, s, e = (gene, f[0], f[2]), int(f[3]), int(f[4])
+            old = out.get(key)
+            out[key] = (s, e) if old is None else (min(old[0], s), max(old[1], e))
+    return out
+
+
 def _merge_job(index):
     """Merge one gene. Runs in a forked consensus-merge worker."""
     return _MERGE.do_gene(*_MERGE_JOBS[index])
@@ -298,7 +350,7 @@ class ConsensusMerge:
     def __init__(
         self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
         is_genome, is_gfm, compress, debug, threshold, req_seq_coverage,
-        node_to_gff_data, resolve_clusters,
+        node_to_gff_data, resolve_clusters, rows_dir=None, exact_output=None,
     ):
         self.aa_gene_input = aa_gene_input
         self.nt_gene_input = nt_gene_input
@@ -312,6 +364,8 @@ class ConsensusMerge:
         self.req_seq_coverage = req_seq_coverage
         self.node_to_gff_data = node_to_gff_data
         self.resolve_clusters = resolve_clusters
+        self.rows_dir = rows_dir
+        self.exact_output = exact_output
 
     @log_worker_errors
     def do_gene(self, aa_gene, nt_gene):
@@ -320,6 +374,13 @@ class ConsensusMerge:
 
         aa_gene_path = path.join(self.aa_gene_input, aa_gene)
         nt_gene_path = path.join(self.nt_gene_input, nt_gene)
+        # exonfill's own isoforms, in its MSA widened for them
+        got = _read_rows(self.rows_dir, aa_gene, nt_gene) if self.rows_dir and self.is_genome else None
+        row_seqs, row_residues = got if got else ({}, {})
+        if got:
+            aa_gene_path = _row_file(self.rows_dir, aa_gene, ".aa.fa")
+            nt_gene_path = _row_file(self.rows_dir, nt_gene, ".nt.fa")
+        exact_out = []
 
         aa_out = []
         aa_candidates = []
@@ -407,10 +468,31 @@ class ConsensusMerge:
                 return raw_gene, [], cluster_coords, this_cluster_csv, set(), []
 
         for cluster_set, cluster_index in final_clusters:
-            aa_subset = [n for n in aa_candidates if cluster_set is None or n.node in cluster_set]
+            # the row's own copies: the k-mer moves below change them
+            aa_subset = [Node(n.header, n.node, n.sequence, n.count, n.start, n.end)
+                         for n in aa_candidates if cluster_set is None or n.node in cluster_set]
             if not aa_subset:
                 continue
             aa_subset.sort(key=lambda x: x.start)
+
+            if cluster_index in row_seqs:
+                # exonfill's isoform for the row, as it stands
+                new_node, new_header = _build_merge_header(
+                    raw_gene, list(aa_subset), self.is_genome, self.is_gfm,
+                    cluster_index, self.node_to_gff_data, aa_subset,
+                )
+                row_aa, row_nt, pep, cds = row_seqs[cluster_index]
+                non_gap = len(row_aa) - row_aa.count("-")
+                if non_gap and row_aa.count("X") / non_gap > 0.15:
+                    continue
+                aa_out.append((new_header, row_aa))
+                nt_out.append((new_header, row_nt))
+                exact_out.append((new_header, pep, cds))
+                for node in aa_subset:
+                    merged_aa_nodes.add(node.node.strip())
+                    if node.node in module_node_ids and (cluster_index, node.node) in row_residues:
+                        module_positions.append((cluster_index, node.node, *row_residues[(cluster_index, node.node)]))
+                continue
 
             if use_cluster_iter:
                 aa_overlap_groups = [aa_subset]
@@ -460,7 +542,8 @@ class ConsensusMerge:
                                 node.start, node.end = find_index_pair(node.sequence, "-")
 
             # Apply moves to NT candidates
-            candidates_subset = [n for n in candidates if cluster_set is None or n.node in cluster_set]
+            candidates_subset = [Node(n.header, n.node, n.sequence, n.count, n.start, n.end)
+                                 for n in candidates if cluster_set is None or n.node in cluster_set]
             for node in candidates_subset:
                 moves = move_record[node.header]
                 if moves:
@@ -592,6 +675,10 @@ class ConsensusMerge:
         if nt_out:
             write_fasta(path.join(self.nt_gene_output, nt_gene), nt_out, self.compress)
             write_fasta(path.join(self.aa_gene_output, aa_gene), aa_out, self.compress)
+        if exact_out and self.exact_output:
+            base = aa_gene.removesuffix(".gz").split(".aa.fa")[0]
+            write_fasta(path.join(self.exact_output, f"{base}.pep.fa"), [(h, p) for h, p, _ in exact_out], self.compress)
+            write_fasta(path.join(self.exact_output, f"{base}.cds.fa"), [(h, c) for h, _, c in exact_out], self.compress)
 
         return raw_gene, move_log, cluster_coords, this_cluster_csv, merged_aa_nodes, module_positions
 
@@ -646,6 +733,16 @@ def do_folder(input_folder, args):
         rmtree(merge_root)
     for d in (aa_gene_output, nt_gene_output):
         makedirs(d)
+    # exonfill's own isoforms (exonfill_place.write_rows), and where each one's exons lie
+    # the clusters stage only drops exonfill's records and rows, so its rows still stand
+    rows_dir = (path.join(orthoset_root, "outlier", "exonfill", "rows")
+                if is_genome and path.basename(path.dirname(aa_gene_input)) in ("clusters", "exonfill") else None)
+    if rows_dir and not path.isdir(rows_dir):
+        rows_dir = None
+    exact_output = path.join(merge_root, "exact") if rows_dir else None
+    if exact_output:
+        makedirs(exact_output)
+    row_spans = _row_spans(rows_dir) if rows_dir else {}
 
     expected_gff_path = path.join(orthoset_root, "coords", args.orthoset + "_coords.gff")
     for tag in ("column_cull", "flexcull"):
@@ -770,7 +867,7 @@ def do_folder(input_folder, args):
         aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
         is_genome, alternative_gene_finding_mode, args.compress, args.debug,
         args.consensus_threshold, args.cluster_min_coverage,
-        node_to_gff_data, resolve_clusters,
+        node_to_gff_data, resolve_clusters, rows_dir, exact_output,
     )
 
     logs = []
@@ -906,6 +1003,7 @@ def do_folder(input_folder, args):
                     this_parent = None
                     for node in nodes:
                         gff_parent, gff_start, gff_end, _ = gff_data[node]
+                        gff_start, gff_end = row_spans.get((gene, cluster_index, node), (gff_start, gff_end))
                         this_parent = this_parent or gff_parent
                         lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                         highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
@@ -923,6 +1021,7 @@ def do_folder(input_folder, args):
 
                 for node in nodes:
                     gff_parent, gff_start, gff_end, gff_frame = gff_data[node]
+                    gff_start, gff_end = row_spans.get((gene, cluster_index, node), (gff_start, gff_end))
                     gff_result[gff_parent].append((
                         gff_start,
                         f"{gff_parent}\tSapphyre\t{feature_type}\t{gff_start}\t{gff_end}\t.\t{gff_frame}\t.\tID={cluster_name};Name={cluster_name};{note_attr}",

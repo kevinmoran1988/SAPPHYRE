@@ -3,7 +3,8 @@ into its internal and terminal swaps (P_sulf 5A cluster 11 shape), the rows
 exonfill rebased onto a recovered tail (with exonfill_stage's renumbering), and
 which exons start or end every row they are in, and the kept piece of an exon exonfill cut."""
 
-from sapphyre.outlier.exonfill_place import _cut_pieces, _is_recovered_token, _move_rows, _row_ends, _shed_tokens, _split_terminal
+from sapphyre.outlier.exonfill_place import (_cut_pieces, _is_recovered_token, _lay_row, _move_rows, _row_cds, _row_ends,
+                                             _shed_tokens, _split_terminal, _widening)
 from sapphyre.outlier.exonfill_stage import _moved_rows
 
 # minus strand: gene order runs down the genome
@@ -180,3 +181,52 @@ def test__is_recovered_token():
     assert (_is_recovered_token('GAP_gene_3')) == (True)
     assert (_is_recovered_token('FLANK_gene_1')) == (True)
     assert (_is_recovered_token('NODE_5')) == (False)
+
+
+# exon 1 ATG AAA C | intron | TG GGC TAA: a codon (CTG) across the intron, then the stop
+CDS_PLUS = "ATGAAAC" + "GTAAGTTTTAG" + "TGGGCTAA"
+CDS_EXONS = [(1, 7), (19, 26)]
+
+
+def _revcomp(s):
+    return s.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+
+
+def test_row_cds_keeps_the_codon_across_the_intron():
+    prot, codons, firsts, exon_of, split, fs = _row_cds([("s", "+", a, b, f) for (a, b), f in zip(CDS_EXONS, (0, 2))],
+                                                        {"s": CDS_PLUS}, 1)
+    assert prot == "MKLG" and codons == ["ATG", "AAA", "CTG", "GGC"]
+    assert firsts == [1, 4, 7, 21] and exon_of == [0, 0, 1, 1] and split == [False, False, True, False] and fs == set()
+
+
+def test_row_cds_minus_strand():
+    n = len(CDS_PLUS)
+    exons = [("s", "-", n - b + 1, n - a + 1, f) for (a, b), f in zip(CDS_EXONS, (0, 2))]
+    prot, _, firsts, _, split, _ = _row_cds(exons, {"s": _revcomp(CDS_PLUS)}, 1)
+    assert prot == "MKLG" and firsts == [n, n - 3, n - 6, n - 20] and split[2]
+
+
+def test_row_cds_out_of_frame_exon_drops_the_open_codon():
+    prot, _, _, _, split, fs = _row_cds([("s", "+", 1, 7, 0), ("s", "+", 19, 26, 0)], {"s": CDS_PLUS}, 1)
+    assert prot == "MKWA" and fs == {1} and not any(split)
+
+
+def test_lay_row_node_columns_then_insert_columns_between():
+    # MAP columns 2, 3, 5 for nodes 1-3; insert columns 0, 1, 4, 6, 7
+    assert _lay_row("ABCD", [1, 0, 3, 0], [None] * 4, [2, 3, 5], 8) == [2, 4, 5, 6]
+
+
+def test_lay_row_out_of_order_residues_go_after_the_fixed_one():
+    assert _lay_row("ABCD", [1, 2, 3, 0], [5, None, None, None], [2, 3, 5], 8) == [5, ("new", 5, 0), 6, 7]
+
+
+def test_lay_row_leading_residues_take_the_nearest_insert_column_else_a_new_one():
+    assert _lay_row("AB", [0, 2], [None, None], [2, 3, 5], 8) == [1, 3]
+    assert _lay_row("AB", [0, 1], [None, None], [0, 1, 2], 3) == [("newr", -1, 0), 0]
+
+
+def test_widening_puts_new_columns_after_the_one_they_follow():
+    at, widen, nwidth = _widening([[("new", 5, 0)]], 8)
+    assert nwidth == 9 and at(("new", 5, 0)) == 6 and at(7) == 8
+    assert widen("ABCDEFGH") == "ABCDEF-GH"
+    assert widen("AAACCCGGGTTTAAACCCGGGTTT", 3) == "AAACCCGGGTTTAAACCC---GGGTTT"
