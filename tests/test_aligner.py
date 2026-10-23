@@ -60,6 +60,14 @@ def test_groups_without_rows_are_skipped_when_combining_group_alignments():
     assert out == [("g|r1|r1|.", "ABC"), ("1", "A-C")]
 
 
+def test_no_usable_group_leaves_the_gene_to_the_single_profile_alignment():
+    merged = [("g|r1|r1|.", "ABC")]
+    # a group whose references are not in the merged set is unusable too
+    foreign = (["r9"], {"r9": "ABC", "1": "A-C"})
+    assert _best_group_combine([("1", "AC")], merged, [None, None], {"r1": "g|r1|r1|."}) is None
+    assert _best_group_combine([("1", "AC")], merged, [None, foreign], {"r1": "g|r1|r1|."}) is None
+
+
 def test_profile_columns_map_to_merged_columns_through_shared_references():
     rows = {"r1": "AB-C", "r2": "A-DC", "1": "AxyC"}
     merged_cols = {"m1": [0, 2, 5], "m2": [0, 3, 5]}

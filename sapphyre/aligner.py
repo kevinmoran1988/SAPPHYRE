@@ -325,11 +325,13 @@ def _best_group_combine(candidates, merged_refs, group_rows, target_dict):
         match = _match_columns(rows, ref_headers)
         columns = _placement_columns(_merged_column_map(rows, shared, merged_cols), match)
         profiles.append((rows, columns, match))
+    if not profiles:
+        return None
     placed = []
     for header, _ in candidates:
         rows, columns, _ = max(profiles, key=lambda p: _residues_on_match(p[0].get(header, ""), p[2]))
         placed.append((header, *_placement_arrays(rows.get(header, ""), columns)))
-    return _lay_out(merged_refs, placed) if profiles else None
+    return _lay_out(merged_refs, placed)
 
 
 # ---------------------------------------------------------------------------
