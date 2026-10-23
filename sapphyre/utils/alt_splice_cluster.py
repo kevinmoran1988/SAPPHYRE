@@ -1159,8 +1159,9 @@ def _cols_past(s, cut, mode):
 
 
 def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
-               strand_walls, gpos_idx, array_span=None):
-    """Test one host in one mode: (True, (gap, cov, kept, replaced, cut)) or (False, reason)."""
+               strand_walls, gpos_idx, array_span=None, iso_recs=()):
+    """Test one host in one mode: (True, (gap, cov, kept, replaced, cut)) or (False, reason).
+    iso_recs: records of the host's alternative rows."""
     cand_cols = cand["cols"]
     lo, hi = min(cand_cols), max(cand_cols)
     cut = hi if mode == "N" else lo
@@ -1237,15 +1238,24 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
         if gap <= 0:
             return False, "wrong side (cand %d, kept %d)" % (c_near, k_near)
         # Gene end: an alternative end can't sit past the last exon of a host that
-        # already reaches the reference C-terminus.
+        # already reaches the reference C-terminus, unless the host has an alternative
+        # end of its own between them on the same columns: an array of ends.
         if mode == "C" and replaced:
             rg = [s.genomic_start for s in replaced if s.genomic_start is not None]
             if rg and min(sgn * g for g in cg) > max(sgn * g for g in rg):
                 ref_lo, ref_hi = min(ref_coords), max(ref_coords)
                 host_end = max(s.max_data_col for s in replaced)
+                lo_g, hi_g = max(sgn * g for g in rg), min(sgn * g for g in cg)
+                array_end = next((r for r in iso_recs if r.genomic_start is not None
+                                  and lo_g < sgn * r.genomic_start < hi_g and r.seq_data_coords
+                                  and len(r.seq_data_coords & cand_cols)
+                                  >= _TERM_MIN_FIT * min(len(r.seq_data_coords), len(cand_cols))), None)
                 if host_end >= ref_hi - (ref_hi - ref_lo) * _COMPLETE_TERMINAL_FRAC:
-                    return False, "past the host's last exon (%s, ends col %d)" % (
-                        "; ".join(s.node for s in replaced), host_end)
+                    if array_end is None:
+                        return False, "past the host's last exon (%s, ends col %d)" % (
+                            "; ".join(s.node for s in replaced), host_end)
+                    _log("    host[%d] C past its last exon, after its own alternative end %s",
+                         di, array_end.node)
         if strand_walls and _has_wall_between(strand_walls, c_near, k_near):
             return False, "wall between %d and %d" % (c_near, k_near)
         # Another copy of the kept part in the gap (clustered or kicked) claims the candidate.
@@ -1408,16 +1418,18 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                         _log("    host[%d] SKIP link %d bp > %d", di, link, allowed)
                         continue
                 span_pos = [r.genomic_start for r in slots if r.genomic_start is not None]
+                iso_recs = []
                 for n in iso_nodes.get(di, ()):
                     r = _resolve_node(node_to_rec, n)
                     if r is not None and r.strand == strand and r.parent == parent and r.genomic_start is not None:
                         span_pos.append(r.genomic_start)
+                        iso_recs.append(r)
                 span_pos += frontier_pos.get((di, strand, parent), [])
                 array_span = (min(span_pos), max(span_pos)) if span_pos else None
                 for mode in ("N", "C"):
                     ok, det = _term_eval(cand, slots, chains[di].coverage, di, mode,
                                          ref_coords, median_ref_length,
-                                         strand_walls, gpos_idx, array_span)
+                                         strand_walls, gpos_idx, array_span, iso_recs)
                     if not ok:
                         _log("    host[%d] %s SKIP %s", di, mode, det)
                         continue
