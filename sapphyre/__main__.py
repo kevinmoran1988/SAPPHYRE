@@ -876,8 +876,8 @@ def outlier_args(par):
         "-rpc",
         "--rescue-passing-cluster",
         type=float,
-        default=0.5,
-        help="Min percent of passing candidates in a cluster to rescue kicked sequences. Genome only! {DEFAULT: 0.5}",
+        default=0.4,
+        help="Min percent of passing candidates in a cluster to rescue kicked sequences. Genome only! {DEFAULT: 0.4}",
     )
     blosum_args.add_argument(
         "-rcp",
