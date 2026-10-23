@@ -50,6 +50,14 @@ def test__sort_records_by_input_order():
 
 
 from sapphyre.aligner import _merged_column_map, _match_columns, _placements, _place_in_merged
+from sapphyre.aligner import _best_group_combine
+
+
+def test_groups_without_rows_are_skipped_when_combining_group_alignments():
+    merged = [("g|r1|r1|.", "ABC")]
+    rows = (["r1"], {"r1": "ABC", "1": "A-C"})
+    out = _best_group_combine([("1", "AC")], merged, [None, rows], {"r1": "g|r1|r1|."})
+    assert out == [("g|r1|r1|.", "ABC"), ("1", "A-C")]
 
 
 def test_profile_columns_map_to_merged_columns_through_shared_references():

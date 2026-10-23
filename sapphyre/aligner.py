@@ -1,7 +1,7 @@
 from collections import defaultdict
-from itertools import compress
 from multiprocessing import Pool
 from os import listdir, makedirs, path, unlink
+import pickle
 import re
 import subprocess
 from shutil import rmtree
@@ -18,6 +18,7 @@ from .utils.checkpoint import (
 )
 from isal import igzip as isal_gzip
 from needletail import parse_fastx_string
+import numpy as np
 from xxhash import xxh3_64
 from .utils.core import get_temp_dir, log_step, logerr, logv
 from .utils.bhmm_cache import cache_dir, entry_paths, lookup
@@ -137,6 +138,25 @@ def _bath_align_cased(refs, candidates, tmpdir, tag):
                 unlink(p)
 
 
+def _bath_align_cached(template, model, candidates, tmpdir, tag):
+    """_bath_align_cased against a cached model, with the template it was built from as --mapali."""
+    def _tmp(kind, suffix):
+        f = NamedTemporaryFile("w", suffix=suffix, prefix=f"{tag}_{kind}_", dir=tmpdir, delete=False)
+        f.close()
+        return f.name
+
+    cand_p, res_p = _tmp("bgcand", ".fa"), _tmp("bgres", ".afa")
+    try:
+        write_fasta(cand_p, candidates)
+        _run_bath(["bathalign", "--mapali", template, "--outformat", "afa", "-o", res_p, model, cand_p],
+                  "bathalign")
+        return {h: s.replace(".", "-") for h, s in parse_fasta(res_p)}
+    finally:
+        for p in (cand_p, res_p):
+            if path.exists(p):
+                unlink(p)
+
+
 def _merged_column_map(rows, shared, merged_cols):
     """Per column of a profile alignment, the merged-alignment column its shared references put
     there (majority vote), or None. shared: profile ref name -> merged ref header; merged_cols:
@@ -155,46 +175,88 @@ def _merged_column_map(rows, shared, merged_cols):
     return [max(v, key=v.get) if v else None for v in votes]
 
 
+_UPPER = bytes(range(65, 91))
+_UPPER_FLAGS = bytes(1 if 65 <= i <= 90 else 0 for i in range(256))
+_LETTERS_AND_GAP = bytes(range(65, 91)) + bytes(range(97, 123)) + b"-"
+_GAP = ord("-")
+
+
 def _match_columns(rows, ref_names):
     """Columns of a --mapali alignment holding a match state: some reference is uppercase there."""
     width = len(next(iter(rows.values()))) if rows else 0
-    return [any(rows[n][c].isupper() for n in ref_names if n in rows) for c in range(width)]
+    flags = 0
+    for n in ref_names:
+        if n in rows:
+            mask = rows[n][:width].encode().translate(_UPPER_FLAGS)
+            flags |= int.from_bytes(mask.ljust(width, b"\0"), "big")
+    return list(map(bool, flags.to_bytes(width, "big")))
+
+
+def _residues_on_match(row, match):
+    """Residues of a profile row in match columns. bathalign writes match-state residues uppercase
+    and insert or flank residues lowercase, so this is the row's uppercase letters plus any
+    non-letter residue (a stop) that sits in a match column."""
+    b = row.encode()
+    n = len(b) - len(b.translate(None, _UPPER))
+    if b.translate(None, _LETTERS_AND_GAP):
+        n += sum(1 for c, ch in enumerate(row) if match[c] and ch != "-" and not ch.isalpha())
+    return n
+
+
+def _placement_columns(colmap, match):
+    """Merged column of each match column of a profile, -1 elsewhere (for _placement_arrays)."""
+    return np.array([m if t and m is not None else -1 for m, t in zip(colmap, match)], dtype=np.int64)
+
+
+def _placement_arrays(row, columns):
+    """A candidate's profile-row residues (uppercase bytes) and the merged column each takes, -1 for
+    none: residues in match columns take their mapped column while columns keep increasing."""
+    b = np.frombuffer(row.upper().encode(), dtype=np.uint8)
+    at = np.flatnonzero(b != _GAP)
+    cols = columns[at]
+    # A residue keeps its column when it beats every earlier one; one that doesn't never moved
+    # the bar, so the bar is the running maximum of the earlier columns.
+    earlier = np.empty_like(cols)
+    if len(cols):
+        earlier[0] = -1
+        earlier[1:] = np.maximum.accumulate(cols)[:-1]
+    return b[at], np.where(cols > earlier, cols, -1)
 
 
 def _placements(row, colmap, match):
     """(residue, merged column or None) for each residue of a candidate's profile row: residues in
     match columns take their mapped column while columns keep increasing; the rest get None."""
-    out, last = [], -1
-    for c, ch in enumerate(row):
-        if ch == "-":
-            continue
-        m = colmap[c] if match[c] else None
-        if m is not None and m > last:
-            out.append((ch.upper(), m))
-            last = m
-        else:
-            out.append((ch.upper(), None))
-    return out
+    chars, cols = _placement_arrays(row, _placement_columns(colmap, match))
+    return [(chr(c), m if m >= 0 else None) for c, m in zip(chars.tolist(), cols.tolist())]
 
 
 def _place_in_merged(merged_refs, placed):
     """Merged reference rows plus each candidate's residues at their merged columns. Residues
     without a column go into insertion columns after the last placed column (before the first
     for leading ones), laid out as bathalign lays out its own inserts."""
+    return _lay_out(merged_refs, [
+        (h, np.frombuffer("".join(r for r, _ in res).encode(), dtype=np.uint8),
+         np.array([-1 if m is None else m for _, m in res], dtype=np.int64))
+        for h, res in placed
+    ])
+
+
+def _lay_out(merged_refs, placed):
+    """_place_in_merged on (header, residue bytes, merged column or -1) arrays."""
     width = len(merged_refs[0][1])
     slot_width = defaultdict(int)
     layouts = []
-    for header, residues in placed:
-        cols, ins, last = {}, defaultdict(list), -1
-        for res, m in residues:
-            if m is None:
-                ins[last].append(res)
+    for header, chars, cols in placed:
+        put, ins, last = {}, defaultdict(bytearray), -1
+        for ch, m in zip(chars.tobytes(), cols.tolist()):
+            if m < 0:
+                ins[last].append(ch)
             else:
-                cols[m] = res
+                put[m] = ch
                 last = m
         for slot, block in ins.items():
             slot_width[slot] = max(slot_width[slot], len(block))
-        layouts.append((header, cols, ins))
+        layouts.append((header, put, ins))
 
     # Output position of every merged column and insertion slot, laid out once for all rows.
     pos, slot_start, at = [], {-1: 0}, slot_width.get(-1, 0)
@@ -214,45 +276,60 @@ def _place_in_merged(merged_refs, placed):
         parts.append(s[prev:width])
         return "".join(parts)
 
-    def candidate_row(cols, ins):
+    def candidate_row(put, ins):
         buf = bytearray(b"-" * at)
-        for m, res in cols.items():
+        for m, ch in put.items():
             if m < width:
-                buf[pos[m]] = ord(res)
+                buf[pos[m]] = ch
         for slot, block in ins.items():
             if slot in slot_start:
-                buf[slot_start[slot]:slot_start[slot] + len(block)] = "".join(block).encode()
+                buf[slot_start[slot]:slot_start[slot] + len(block)] = block
         return buf.decode()
 
     out = [(h, ref_row(s)) for h, s in merged_refs]
-    out += [(h, candidate_row(cols, ins)) for h, cols, ins in layouts]
+    out += [(h, candidate_row(put, ins)) for h, put, ins in layouts]
     return out
 
 
-def _best_group_align(candidates, merged_refs, groups, target_dict, tmpdir, gene=None, taxa=None):
-    """Align each candidate against every reference file's own profile (the orthoset's and each
-    iteration group's), keep the one placing the most residues on match states, and lay the
-    candidate out in the merged reference columns through the references both share."""
-    slug = "".join(c for c in f"{taxa or ''}{gene or ''}" if c.isalnum() or c in "_-.")
+def _scratch_slug(gene, taxa):
+    """Taxa+gene with only filename-safe characters, for BATH scratch names."""
+    return "".join(c for c in f"{taxa or ''}{gene or ''}" if c.isalnum() or c in "_-.")
+
+
+def _group_rows(recs, candidates, merged_headers, target_dict, tmpdir, tag, cached=None):
+    """(reference headers, cased rows) of one reference file's own profile alignment of the
+    candidates, or None when none of its references is in the merged set. cached is the file's
+    (template, model) from the bhmm cache, which skips FAMSA and bathbuild."""
+    if not any(target_dict.get(h) in merged_headers for h, _ in recs):
+        return None
+    if cached:
+        template, model = cached
+        return [h for h, _ in parse_fasta(template, True)], _bath_align_cached(template, model, candidates, tmpdir, tag)
+    if not _references_are_aligned(recs):
+        recs = famsa_align(recs, 1)
+    return [h for h, _ in recs], _bath_align_cased(recs, candidates, tmpdir, tag)
+
+
+def _best_group_combine(candidates, merged_refs, group_rows, target_dict):
+    """Lay each candidate out in the merged reference columns from the group profile placing the
+    most of its residues on match states; group_rows holds _group_rows' result per group, in order."""
     merged_cols = {h: [i for i, ch in enumerate(s) if ch not in "-."] for h, s in merged_refs}
     profiles = []
-    for gi, recs in enumerate(groups):
-        if not _references_are_aligned(recs):
-            recs = famsa_align(recs, 1)
-        shared = {h: target_dict[h] for h, _ in recs if target_dict.get(h) in merged_cols}
+    for result in group_rows:
+        if result is None:
+            continue
+        ref_headers, rows = result
+        shared = {h: target_dict[h] for h in ref_headers if target_dict.get(h) in merged_cols}
         if not shared:
             continue
-        rows = _bath_align_cased(recs, candidates, tmpdir, f"{slug}_g{gi}")
-        match = _match_columns(rows, [h for h, _ in recs])
-        profiles.append((rows, _merged_column_map(rows, shared, merged_cols), match))
+        match = _match_columns(rows, ref_headers)
+        columns = _placement_columns(_merged_column_map(rows, shared, merged_cols), match)
+        profiles.append((rows, columns, match))
     placed = []
     for header, _ in candidates:
-        def on_match(p):
-            kept = "".join(compress(p[0].get(header, ""), p[2]))
-            return len(kept) - kept.count("-")
-        rows, colmap, match = max(profiles, key=on_match)
-        placed.append((header, _placements(rows.get(header, ""), colmap, match)))
-    return _place_in_merged(merged_refs, placed) if profiles else None
+        rows, columns, _ = max(profiles, key=lambda p: _residues_on_match(p[0].get(header, ""), p[2]))
+        placed.append((header, *_placement_arrays(rows.get(header, ""), columns)))
+    return _lay_out(merged_refs, placed) if profiles else None
 
 
 # ---------------------------------------------------------------------------
@@ -387,6 +464,84 @@ def _pool_align_gene(gene):
     except Exception:
         logerr(f"Error aligning {gene}")
         return False
+
+
+def _pool_gene_part(job):
+    """A grouped gene's merged-reference FAMSA ("merged", gene) or one group's profile alignment
+    ("group", gene, k), pickled to scratch; returns (job, pickle path), or (job, False) on error."""
+    kind, gene = job[0], job[1]
+    try:
+        if kind == "merged":
+            out = _pool_aligner.merged_references(gene)
+        else:
+            out = _pool_aligner.align_group(gene, job[2])
+        with NamedTemporaryFile("wb", dir=_pool_aligner.tmpdir, prefix=f"{kind}_", suffix=".pkl", delete=False) as fp:
+            pickle.dump(out, fp)
+        return job, fp.name
+    except Exception:
+        logerr(f"Error aligning {gene}")
+        return job, False
+
+
+def _pool_job(job):
+    """An ordinary gene ("gene", gene) or a part of a grouped one; returns (job, result)."""
+    if job[0] == "gene":
+        return job, _pool_align_gene(job[1])
+    return _pool_gene_part(job)
+
+
+def _run_split_jobs(pool, genes, group_counts, aa_path):
+    """Align genes on the pool with each grouped gene split into its merged-reference FAMSA and one
+    job per reference file, heaviest first (reference files x candidate file size); a grouped gene
+    is finished once all its parts are in. Returns each gene's align() result."""
+    def weight(gene):
+        return group_counts.get(gene, 1) * path.getsize(_resolve_gz(aa_path.format(gene)))
+
+    jobs = []
+    for gene in sorted(genes, key=weight, reverse=True):
+        if gene in group_counts:
+            jobs.append(("merged", gene))
+            jobs += [("group", gene, k) for k in range(group_counts[gene])]
+        else:
+            jobs.append(("gene", gene))
+
+    parts = {gene: [None] * (n + 1) for gene, n in group_counts.items()}  # merged, then group k
+    left = {gene: n + 1 for gene, n in group_counts.items()}
+    results, finishing = [], []
+    for job, result in pool.imap_unordered(_pool_job, jobs):
+        kind, gene = job[0], job[1]
+        if kind == "gene":
+            results.append(result)
+            continue
+        parts[gene][0 if kind == "merged" else job[2] + 1] = result
+        left[gene] -= 1
+        if left[gene]:
+            continue
+        if all(parts[gene]):
+            finishing.append(pool.apply_async(_pool_finish_gene, (gene, parts[gene])))
+        else:
+            results.append(False)
+            for p in parts[gene]:
+                if p and path.exists(p):
+                    unlink(p)
+    return results + [f.get() for f in finishing]
+
+
+def _pool_finish_gene(gene, part_paths):
+    """align() for a grouped gene from its pickled merged references and group rows, removing them."""
+    try:
+        parts = []
+        for p in part_paths:
+            with open(p, "rb") as fp:
+                parts.append(pickle.load(fp))
+        return _pool_aligner.align(gene, parts[0], parts[1:])
+    except Exception:
+        logerr(f"Error aligning {gene}")
+        return False
+    finally:
+        for p in part_paths:
+            if path.exists(p):
+                unlink(p)
 
 
 # ---------------------------------------------------------------------------
@@ -887,7 +1042,123 @@ class Aligner:
 
         return True, gff_culls, gff_intron_culls
 
-    def align(self, gene):
+    def _ref_paths(self, gene):
+        """A gene's reference files: its primary one, then its iteration groups' in sorted order."""
+        reference_gene_path = self._resolve_ref(self.reference_input.format(gene))
+        ref_dir = path.dirname(self.reference_input)
+        suffix = path.basename(self.reference_input).replace("{}", "")
+        if not self._ref_exists(reference_gene_path):
+            raise FileNotFoundError(
+                f"No primary reference file for gene {gene!r} at "
+                f"{reference_gene_path}"
+            )
+        ref_paths = [reference_gene_path]
+        base_variants = {reference_gene_path, reference_gene_path + ".gz",
+                         reference_gene_path.removesuffix(".gz")}
+        for p in self._group_ref_paths(gene, ref_dir, suffix):
+            if p not in base_variants:
+                ref_paths.append(p)
+        return ref_paths
+
+    def ref_count(self, gene):
+        """How many reference files a gene aligns against; 1 when its primary is missing (align reports it)."""
+        try:
+            return len(self._ref_paths(gene))
+        except FileNotFoundError:
+            return 1
+
+    def merged_references(self, gene):
+        """A grouped gene's merged reference set aligned with FAMSA, as align() aligns it."""
+        references = self._gene_inputs(gene)[5]
+        return famsa_align(references, self.famsa_threads)
+
+    def align_group(self, gene, k):
+        """_group_rows for a gene's k-th reference file (0 is its primary), from its cached model when there is one."""
+        candidates, _, target_dict, _, _, references, group_alns, _, _ = self._gene_inputs(gene)
+        key = path.basename(self._ref_paths(gene)[k]).removesuffix(".gz")
+        key = key.removesuffix(path.basename(self.reference_input).replace("{}", ""))
+        scratch = []
+        try:
+            return _group_rows(
+                group_alns[k], candidates, {h for h, _ in references}, target_dict, self.tmpdir,
+                f"{_scratch_slug(gene, self.taxa or None)}_g{k}", self._cached_profile(key, scratch),
+            )
+        finally:
+            for scratch_path in scratch:
+                unlink(scratch_path)
+
+    def align(self, gene, merged_refs=None, group_rows=None):
+        """Align a gene and write its outputs; a grouped gene's merged references and group rows
+        can come in precomputed (from merged_references and align_group)."""
+        (candidates, original_headers, target_dict, reinsertions, candidate_input_order,
+         references, group_alns, subgroups_merged, force_realign) = self._gene_inputs(gene)
+
+        # Iteration 1 reuses the model hmmsearch built from this same
+        # top/<gene>.aln.fa, and takes its references from the template that
+        # model was built from so --mapali's checksum still matches. A merged
+        # or realigned reference set (iteration 2, --realign) has its own
+        # columns, so it always builds its own model.
+        cached_template = cached_model = None
+        scratch = []
+        try:
+            cached = None if force_realign else self._cached_profile(gene, scratch)
+
+            if merged_refs is not None:
+                references = merged_refs
+            elif cached:
+                cached_template, cached_model = cached
+                references = list(parse_fasta(cached_template, True))
+            elif force_realign or not _references_are_aligned(references):
+                # Align references with FAMSA if they aren't already aligned.
+                references = famsa_align(references, self.famsa_threads)
+            else:
+                references = delete_empty_columns(references)
+
+            # Merged iteration groups: one profile averaging divergent groups leaves much of a
+            # candidate unaligned, so each candidate goes against its best group's own profile.
+            aligned_sequences = None
+            if subgroups_merged and self.gene_finding_mode == "multi":
+                if group_rows is None:
+                    group_rows = [self.align_group(gene, k) for k in range(len(group_alns))]
+                aligned_sequences = _best_group_combine(candidates, references, group_rows, target_dict)
+            # Pass 1: single-pass bathalign of candidates against the reference
+            # profile -- the original reconcile alignment. Same tmpfs path so BATH
+            # scratch doesn't hit a slow disk; gene+taxa avoids scratch collisions.
+            if aligned_sequences is None:
+                aligned_sequences = hmm_align(
+                    candidates,
+                    references,
+                    self.tmpdir,
+                    gene,
+                    self.taxa or None,
+                    cached_model,
+                    cached_template,
+                )
+        finally:
+            for scratch_path in scratch:
+                unlink(scratch_path)
+
+        if self.is_second_run and self.gene_finding_mode == "multi":
+            aligned_sequences = _hmm_rebuild_align(
+                aligned_sequences, candidates, self.tmpdir, gene, self.taxa or None,
+            )
+
+        return self.output_sequences(
+            self.aa_result_path,
+            self.nt_path,
+            self.nt_result_path,
+            aligned_sequences,
+            reinsertions,
+            gene,
+            original_headers,
+            target_dict,
+            candidate_input_order,
+        )
+
+    def _gene_inputs(self, gene):
+        """A gene's deduplicated candidates and gathered references: (candidates, original_headers,
+        target_dict, reinsertions, candidate_input_order, references, group_alns, subgroups_merged,
+        force_realign). Deterministic, so every job for a gene sees the same candidate ids."""
         candidates = []
         this_aa_path = _resolve_gz(self.aa_path.format(gene))
 
@@ -918,22 +1189,7 @@ class Aligner:
             candidates.append((str(sequence_index), seq))
 
         references = []
-        reference_gene_path = self._resolve_ref(self.reference_input.format(gene))
-
-        ref_paths = []
-        ref_dir = path.dirname(self.reference_input)
-        suffix = path.basename(self.reference_input).replace("{}", "")
-        if not self._ref_exists(reference_gene_path):
-            raise FileNotFoundError(
-                f"No primary reference file for gene {gene!r} at "
-                f"{reference_gene_path}"
-            )
-        ref_paths = [reference_gene_path]
-        base_variants = {reference_gene_path, reference_gene_path + ".gz",
-                         reference_gene_path.removesuffix(".gz")}
-        for p in self._group_ref_paths(gene, ref_dir, suffix):
-            if p not in base_variants:
-                ref_paths.append(p)
+        ref_paths = self._ref_paths(gene)
         subgroups_merged = len(ref_paths) > 1
         force_realign = self.realign or subgroups_merged
 
@@ -981,66 +1237,8 @@ class Aligner:
             if subgroups_merged and len(references) >= MAX_MERGED_REFS_TOTAL:
                 break
 
-        # Iteration 1 reuses the model hmmsearch built from this same
-        # top/<gene>.aln.fa, and takes its references from the template that
-        # model was built from so --mapali's checksum still matches. A merged
-        # or realigned reference set (iteration 2, --realign) has its own
-        # columns, so it always builds its own model.
-        cached_template = cached_model = None
-        scratch = []
-        try:
-            cached = None if force_realign else self._cached_profile(gene, scratch)
-
-            if cached:
-                cached_template, cached_model = cached
-                references = list(parse_fasta(cached_template, True))
-            elif force_realign or not _references_are_aligned(references):
-                # Align references with FAMSA if they aren't already aligned.
-                references = famsa_align(references, self.famsa_threads)
-            else:
-                references = delete_empty_columns(references)
-
-            # Merged iteration groups: one profile averaging divergent groups leaves much of a
-            # candidate unaligned, so each candidate goes against its best group's own profile.
-            aligned_sequences = None
-            if subgroups_merged and self.gene_finding_mode == "multi":
-                aligned_sequences = _best_group_align(
-                    candidates, references, group_alns, target_dict, self.tmpdir, gene, self.taxa or None,
-                )
-            # Pass 1: single-pass bathalign of candidates against the reference
-            # profile -- the original reconcile alignment. Same tmpfs path so BATH
-            # scratch doesn't hit a slow disk; gene+taxa avoids scratch collisions.
-            if aligned_sequences is None:
-                aligned_sequences = hmm_align(
-                    candidates,
-                    references,
-                    self.tmpdir,
-                    gene,
-                    self.taxa or None,
-                    cached_model,
-                    cached_template,
-                )
-        finally:
-            for scratch_path in scratch:
-                unlink(scratch_path)
-
-        if self.is_second_run and self.gene_finding_mode == "multi":
-            aligned_sequences = _hmm_rebuild_align(
-                aligned_sequences, candidates, self.tmpdir, gene, self.taxa or None,
-            )
-
-        result = self.output_sequences(
-            self.aa_result_path,
-            self.nt_path,
-            self.nt_result_path,
-            aligned_sequences,
-            reinsertions,
-            gene,
-            original_headers,
-            target_dict,
-            candidate_input_order,
-        )
-        return result
+        return (candidates, original_headers, target_dict, reinsertions, candidate_input_order,
+                references, group_alns, subgroups_merged, force_realign)
 
 
 # ---------------------------------------------------------------------------
@@ -1183,17 +1381,29 @@ def main(args, is_genome, is_second_run):
         jobs_to_run = [gene for gene in genes if not _skip_existing(gene)]
         ran_genes = list(jobs_to_run)
 
-        chunk = max(
-            1, min(100, len(jobs_to_run) // max(1, available_processes * 4))
-        )
+        # Iteration-group genes split into one job per reference file plus one for the merged
+        # references' FAMSA, so a gene's groups align side by side rather than in turn.
+        group_counts = {}
+        if args.gene_finding_mode == "multi":
+            for gene in jobs_to_run:
+                n = aligner.ref_count(gene)
+                if n > 1:
+                    group_counts[gene] = n
+
         with Pool(
             processes=available_processes,
             initializer=_init_pool_worker,
             initargs=(aligner,),
         ) as pool:
-            cluster_logs = list(
-                pool.imap_unordered(_pool_align_gene, jobs_to_run, chunksize=chunk)
-            )
+            if not group_counts:
+                chunk = max(
+                    1, min(100, len(jobs_to_run) // max(1, available_processes * 4))
+                )
+                cluster_logs = list(
+                    pool.imap_unordered(_pool_align_gene, jobs_to_run, chunksize=chunk)
+                )
+            else:
+                cluster_logs = _run_split_jobs(pool, jobs_to_run, group_counts, aa_path)
     else:
         cluster_logs = []
         for gene in genes:
