@@ -1,4 +1,5 @@
 from collections import defaultdict
+from itertools import compress
 from multiprocessing import Pool
 from os import listdir, makedirs, path, unlink
 import re
@@ -195,16 +196,36 @@ def _place_in_merged(merged_refs, placed):
             slot_width[slot] = max(slot_width[slot], len(block))
         layouts.append((header, cols, ins))
 
-    def lay(col_res, ins):
-        out = ["".join(ins.get(-1, [])).ljust(slot_width[-1], "-")]
-        for j in range(width):
-            out.append(col_res(j))
-            if slot_width[j]:
-                out.append("".join(ins.get(j, [])).ljust(slot_width[j], "-"))
-        return "".join(out)
+    # Output position of every merged column and insertion slot, laid out once for all rows.
+    pos, slot_start, at = [], {-1: 0}, slot_width.get(-1, 0)
+    for j in range(width):
+        pos.append(at)
+        at += 1
+        if slot_width.get(j, 0):
+            slot_start[j] = at
+            at += slot_width[j]
+    cuts = [j for j in range(width) if slot_width.get(j, 0)]
 
-    out = [(h, lay(lambda j, s=s: s[j], {})) for h, s in merged_refs]
-    out += [(h, lay(lambda j, c=cols: c.get(j, "-"), ins)) for h, cols, ins in layouts]
+    def ref_row(s):
+        parts, prev = ["-" * slot_width.get(-1, 0)], 0
+        for j in cuts:
+            parts += (s[prev:j + 1], "-" * slot_width[j])
+            prev = j + 1
+        parts.append(s[prev:width])
+        return "".join(parts)
+
+    def candidate_row(cols, ins):
+        buf = bytearray(b"-" * at)
+        for m, res in cols.items():
+            if m < width:
+                buf[pos[m]] = ord(res)
+        for slot, block in ins.items():
+            if slot in slot_start:
+                buf[slot_start[slot]:slot_start[slot] + len(block)] = "".join(block).encode()
+        return buf.decode()
+
+    out = [(h, ref_row(s)) for h, s in merged_refs]
+    out += [(h, candidate_row(cols, ins)) for h, cols, ins in layouts]
     return out
 
 
@@ -227,7 +248,8 @@ def _best_group_align(candidates, merged_refs, groups, target_dict, tmpdir, gene
     placed = []
     for header, _ in candidates:
         def on_match(p):
-            return sum(1 for c, ch in enumerate(p[0].get(header, "")) if ch != "-" and p[2][c])
+            kept = "".join(compress(p[0].get(header, ""), p[2]))
+            return len(kept) - kept.count("-")
         rows, colmap, match = max(profiles, key=on_match)
         placed.append((header, _placements(rows.get(header, ""), colmap, match)))
     return _place_in_merged(merged_refs, placed) if profiles else None

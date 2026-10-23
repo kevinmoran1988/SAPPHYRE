@@ -74,3 +74,65 @@ def test_unplaced_residues_become_insertion_columns_after_the_last_placed_column
         [("1", [("X", None), ("Y", 1), ("Z", None)]), ("2", [("P", 0), ("Q", 2)])],
     )
     assert out == [("r.", "-AB--"), ("1", "X-YZ-"), ("2", "-P--Q")]
+
+
+def test_leading_and_trailing_inserts_share_their_slots_across_candidates():
+    out = _place_in_merged(
+        [("r.", "ABC")],
+        [("1", [("X", None), ("Y", None), ("P", 0), ("Q", 2), ("Z", None)]), ("2", [("W", None), ("R", 1)])],
+    )
+    assert out == [("r.", "--ABC-"), ("1", "XYP-QZ"), ("2", "W--R--")]
+
+
+def test_a_candidate_with_no_placed_residues_is_all_gaps():
+    assert _place_in_merged([("r.", "AB")], [("1", [])]) == [("r.", "AB"), ("1", "--")]
+
+
+def _place_in_merged_per_column(merged_refs, placed):
+    """The column-by-column layout _place_in_merged replaced, kept as the reference."""
+    from collections import defaultdict
+    width = len(merged_refs[0][1])
+    slot_width = defaultdict(int)
+    layouts = []
+    for header, residues in placed:
+        cols, ins, last = {}, defaultdict(list), -1
+        for res, m in residues:
+            if m is None:
+                ins[last].append(res)
+            else:
+                cols[m] = res
+                last = m
+        for slot, block in ins.items():
+            slot_width[slot] = max(slot_width[slot], len(block))
+        layouts.append((header, cols, ins))
+
+    def lay(col_res, ins):
+        out = ["".join(ins.get(-1, [])).ljust(slot_width[-1], "-")]
+        for j in range(width):
+            out.append(col_res(j))
+            if slot_width[j]:
+                out.append("".join(ins.get(j, [])).ljust(slot_width[j], "-"))
+        return "".join(out)
+
+    out = [(h, lay(lambda j, s=s: s[j], {})) for h, s in merged_refs]
+    out += [(h, lay(lambda j, c=cols: c.get(j, "-"), ins)) for h, cols, ins in layouts]
+    return out
+
+
+def test_layout_matches_the_per_column_layout_on_random_alignments():
+    import random
+    rng = random.Random(7)
+    for _ in range(300):
+        width = rng.randint(1, 30)
+        refs = [(f"r{i}.", "".join(rng.choice("ACDE-") for _ in range(width))) for i in range(rng.randint(1, 3))]
+        placed = []
+        for k in range(rng.randint(0, 6)):
+            residues, last = [], -1
+            for _ in range(rng.randint(0, 25)):
+                if last + 1 < width and rng.random() < 0.6:
+                    last = rng.randint(last + 1, width - 1)
+                    residues.append((rng.choice("FGHIK"), last))
+                else:
+                    residues.append((rng.choice("LMNPQ"), None))
+            placed.append((str(k), residues))
+        assert _place_in_merged(refs, placed) == _place_in_merged_per_column(refs, placed)
