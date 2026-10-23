@@ -341,6 +341,65 @@ def _row_spans(rows_dir):
     return out
 
 
+def _row_nodes(row):
+    return [n.strip() for n in row["nodes_in_cluster"].split("; ") if n.strip()]
+
+
+def _suffix_rank(cluster_index):
+    suffix = cluster_index.split("_", 1)[1]
+    return (0, int(suffix), "") if suffix.isdigit() else (1, 0, suffix)
+
+
+def _retype_against(alt_nodes, base_nodes, gff_data):
+    """exonfill_place._alt_label against a new base: N-/C-terminal when the alternative's
+    own exons hold the pair's first or last exon, else IMX; None when it has no own exon."""
+    base_set = set(base_nodes)
+    own = [n for n in alt_nodes if n not in base_set and n in gff_data]
+    exons = [n for n in set(alt_nodes) | base_set if n in gff_data]
+    if not own or not exons:
+        return None
+    if gff_data[own[0]][3] == "+":
+        key = lambda n: gff_data[n][1]
+    else:
+        key = lambda n: -gff_data[n][2]
+    if min(exons, key=key) in own:
+        return "N-terminal"
+    if max(exons, key=key) in own:
+        return "C-terminal"
+    return "IMX"
+
+
+def _promote_failed_bases(rows, min_coverage, gff_data):
+    """A base row under the merge coverage floor whose group has an alternative above it
+    would leave its alternatives typed against a dropped row. The best passing alternative
+    becomes the BASE and its passing siblings are retyped against it; the old base is
+    untyped and still dropped at the floor. Returns (gene, old base, promoted, retyped)."""
+    groups = defaultdict(list)
+    for row in rows:
+        groups[(row["gene"], row["cluster_index"].split("_", 1)[0])].append(row)
+    promoted = []
+    for (gene, _), members in groups.items():
+        base = next((r for r in members if "_" not in r["cluster_index"]), None)
+        if base is None or float(base["cluster_coverage"]) >= min_coverage:
+            continue
+        passing = [r for r in members if r is not base and float(r["cluster_coverage"]) >= min_coverage]
+        if not passing:
+            continue
+        new = min(passing, key=lambda r: (-float(r["cluster_coverage"]), _suffix_rank(r["cluster_index"])))
+        others = [r for r in passing if r is not new]
+        base["isoform_type"] = ""
+        new["isoform_type"] = "BASE" if others else ""
+        new_nodes = _row_nodes(new)
+        retyped = []
+        for r in others:
+            label = _retype_against(_row_nodes(r), new_nodes, gff_data)
+            if label:
+                r["isoform_type"] = label
+            retyped.append((r["cluster_index"], r["isoform_type"]))
+        promoted.append((gene, base["cluster_index"], new["cluster_index"], retyped))
+    return promoted
+
+
 def _merge_job(index):
     """Merge one gene. Runs in a forked consensus-merge worker."""
     return _MERGE.do_gene(*_MERGE_JOBS[index])
@@ -827,6 +886,12 @@ def do_folder(input_folder, args):
             verbose=getattr(args, "verbose", 1),
             rows=_rows, fieldnames=resolve_header,
         )
+        _promoted = _promote_failed_bases(_rows, args.cluster_min_coverage, gff_data)
+        for gene, old, new, retyped in _promoted:
+            logv(f"{gene}: base {old} under the coverage floor; {new} promoted, "
+                 f"siblings retyped {retyped}", level=2)
+        if _promoted:
+            logv(f"Promoted {len(_promoted)} alternatives whose base fell under the coverage floor", level=1)
         _rows, resolve_header = mxm_label.run(
             gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
             log_path=path.join(orthoset_root, "merge", "mxm_label_debug.log"),

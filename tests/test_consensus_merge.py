@@ -73,3 +73,53 @@ def test_exonfill_rows_are_read_by_cluster_index(tmp_path):
     assert residues == {("0_2", "r1"): (1, 3)}
     assert _row_spans(str(rows)) == {("g", "0_2", "r1"): (100, 205)}
     assert _read_rows(str(rows), "h.aa.fa", "h.nt.fa") is None
+
+
+def _rows_for(*specs):
+    return [{"gene": "g", "cluster_index": ci, "cluster_coverage": str(cov),
+             "nodes_in_cluster": "; ".join(nodes), "isoform_type": typ}
+            for ci, cov, nodes, typ in specs]
+
+
+# a fragment base (one exon) whose full-length alternatives differ at exon e4
+_GFF = {"e1": ("r", 100, 150, "+"), "e2": ("r", 200, 250, "+"), "e3": ("r", 300, 350, "+"),
+        "e4a": ("r", 400, 450, "+"), "e4b": ("r", 500, 550, "+"), "e5": ("r", 600, 650, "+"),
+        "c0": ("r", 50, 90, "+")}
+
+
+def test_a_base_under_the_floor_hands_base_to_its_best_passing_alternative():
+    from sapphyre.consensus_merge import _promote_failed_bases
+    rows = _rows_for(("3", 0.2, ["e2"], "BASE"),
+                     ("3_1", 0.9, ["e1", "e2", "e3", "e4a", "e5"], "C-terminal"),
+                     ("3_2", 0.8, ["e1", "e2", "e3", "e4b", "e5"], "C-terminal"),
+                     ("3_3", 0.7, ["c0", "e2", "e3", "e4a", "e5"], "C-terminal"))
+    out = _promote_failed_bases(rows, 0.5, _GFF)
+    assert [r["isoform_type"] for r in rows] == ["", "BASE", "IMX", "N-terminal"]
+    assert out == [("g", "3", "3_1", [("3_2", "IMX"), ("3_3", "N-terminal")])]
+
+
+def test_a_base_over_the_floor_or_without_passing_alternatives_is_kept():
+    from sapphyre.consensus_merge import _promote_failed_bases
+    kept = _rows_for(("1", 0.6, ["e2"], "BASE"), ("1_1", 0.9, ["e1", "e2"], "N-terminal"))
+    alone = _rows_for(("2", 0.2, ["e2"], "BASE"), ("2_1", 0.4, ["e1", "e2"], "N-terminal"))
+    assert _promote_failed_bases(kept + alone, 0.5, _GFF) == []
+    assert [r["isoform_type"] for r in kept + alone] == ["BASE", "N-terminal", "BASE", "N-terminal"]
+
+
+def test_a_lone_passing_alternative_becomes_a_plain_row_and_ties_go_to_the_lowest_suffix():
+    from sapphyre.consensus_merge import _promote_failed_bases
+    lone = _rows_for(("4", 0.1, ["e2"], "BASE"), ("4_1", 0.9, ["e1", "e2"], "N-terminal"))
+    assert _promote_failed_bases(lone, 0.5, _GFF) == [("g", "4", "4_1", [])]
+    assert [r["isoform_type"] for r in lone] == ["", ""]
+    tie = _rows_for(("5", 0.1, ["e2"], "BASE"), ("5_2", 0.8, ["e2", "e4b"], "C-terminal"),
+                    ("5_10", 0.8, ["e2", "e4a"], "C-terminal"))
+    assert _promote_failed_bases(tie, 0.5, _GFF)[0][2] == "5_2"
+
+
+def test_retyping_follows_the_strand():
+    from sapphyre.consensus_merge import _retype_against
+    minus = {k: (r, s, e, "-") for k, (r, s, e, _) in _GFF.items()}
+    # on the minus strand the highest coordinate is the 5' end
+    assert _retype_against(["e2", "e3", "e5"], ["e2", "e3"], minus) == "N-terminal"
+    assert _retype_against(["c0", "e2", "e3"], ["e2", "e3"], minus) == "C-terminal"
+    assert _retype_against(["e2", "e3"], ["e2", "e3"], minus) is None
