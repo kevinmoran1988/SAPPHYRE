@@ -3,7 +3,7 @@ into its internal and terminal swaps (P_sulf 5A cluster 11 shape), the rows
 exonfill rebased onto a recovered tail (with exonfill_stage's renumbering), and
 which exons start or end every row they are in, and the kept piece of an exon exonfill cut."""
 
-from sapphyre.outlier.exonfill_place import (_cut_pieces, _is_recovered_token, _lay_row, _move_rows, _row_cds, _row_ends,
+from sapphyre.outlier.exonfill_place import (_cut_pieces, _recovered, _is_recovered_token, _lay_row, _move_rows, _row_cds, _row_ends,
                                              _shed_tokens, _split_terminal, _widening)
 from sapphyre.outlier.exonfill_stage import _moved_rows
 
@@ -230,3 +230,24 @@ def test_widening_puts_new_columns_after_the_one_they_follow():
     assert nwidth == 9 and at(("new", 5, 0)) == 6 and at(7) == 8
     assert widen("ABCDEFGH") == "ABCDEF-GH"
     assert widen("AAACCCGGGTTTAAACCCGGGTTT", 3) == "AAACCCGGGTTTAAACCC---GGGTTT"
+
+
+def _lead_files(tmp_path, src):
+    bf = tmp_path / "lead"
+    bf.mkdir()
+    (bf / "exonfill.chains.tsv").write_text(f"G\tX#1\tX\tsc\t+\t1\t60\nE\tX#1\t11\t19\t0\t0\t{src}\nE\tX#1\t100\t180\t1\t27\tinput\n")
+    (bf / "exonfill.refined.tsv").write_text("X#1\tsc\t+\t0\t11\t19\t11\t19\t--\tGT\t-1\t0\tdon\tlead\n"
+                                           "X#1\tsc\t+\t1\t100\t180\t100\t180\tAG\t--\t0\t0\tacc\tinput\n")
+    (bf / "exonfill.exonscores.tsv").write_text(f"X#1\t1\tsc\t+\t11\t19\t0\t0\t{src}\t0\t3\tNaN\tNaN\t0,0,0\t\n")
+    return str(bf)
+
+
+def test_recovered_keeps_a_lead_exon_of_a_few_codons(tmp_path):
+    seq = "C" * 10 + "ATGGCCCAG" + "C" * 200
+    got = _recovered(_lead_files(tmp_path, "lead"), {"sc": seq}, {"X#1": ("X", "1")})
+    assert got["X#1"] == [(("sc", "+", 11, 19), "FLANK", "lead", 0, ("ATGGCCCAG", [0, 0, 0]))]
+
+
+def test_recovered_still_drops_an_orf_piece_that_short(tmp_path):
+    seq = "C" * 10 + "ATGGCCCAG" + "C" * 200
+    assert _recovered(_lead_files(tmp_path, "orf"), {"sc": seq}, {"X#1": ("X", "1")}) == {}

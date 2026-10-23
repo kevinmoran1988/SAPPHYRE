@@ -42,6 +42,11 @@ STRAY_MAX = 7
 _CTX = {}  # write_layout's state, read by _place_gene in forked workers
 
 
+def _min_aa(src):
+    """Residues a recovered exon needs: a lead exon (exon 1 from splice signals) may be one codon."""
+    return 1 if src == "lead" else MIN_AA
+
+
 def _is_recovered_token(token):
     """A recovered exon's token (GAP_ or FLANK_)."""
     return token.startswith(_RECOVERED)
@@ -278,7 +283,7 @@ def _recovered(bf, seqs, chain_rows):
             if c["st"] == "-":
                 nt = nt.translate(_COMP)[::-1]
             codons = nt[fr:fr + 3 * ((len(nt) - fr) // 3)]
-            if len(codons) < 3 * MIN_AA:
+            if len(codons) < 3 * _min_aa(src):
                 continue
             kind = "GAP" if 0 < j < n - 1 else "FLANK"
             if len(nodes) != len(codons) // 3:
@@ -648,7 +653,7 @@ def _place_gene(fn):
         if res and res[-1] == "*":
             res, nodes, codons = res[:-1], nodes[:-1], codons[:-3]
         res = ["X" if x == "*" else x for x in res]
-        if len(res) < MIN_AA:
+        if len(res) < _min_aa(src):
             continue
         fixed = [None] * len(res)
         if src == "cut":
