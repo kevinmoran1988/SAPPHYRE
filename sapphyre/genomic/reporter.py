@@ -3191,15 +3191,18 @@ def main(args: Namespace):
         merged_target_taxon = set()
         merged_top_refs = []
         per_group_cap = max(1, MAX_REFS_GLOBAL // len(raw_genes))
+        orthoset_rock = rocky.get_rock("rocks_orthoset_db")
+        # Diamond's reference groups (<gene>_group<k>) have no core sequences of
+        # their own; the gene they were cut from, or the base gene, stands in.
+        candidates = list(dict.fromkeys(
+            raw_genes + [re.sub(r"_group\d+$", "", g) for g in raw_genes] + [gene]
+        ))
+        core_genes = [g for g in candidates if orthoset_rock.get_bytes(f"getcore:{g}") is not None]
+        for core_gene in core_genes or raw_genes:
+            core_sequences = get_core_sequences(core_gene, orthoset_rock, args.verbose)
+            if core_sequences:
+                break
         for raw_gene in raw_genes:
-            if core_sequences is None:
-                cs = get_core_sequences(
-                    raw_gene,
-                    rocky.get_rock("rocks_orthoset_db"),
-                    args.verbose,
-                )
-                if cs:
-                    core_sequences = cs
             merged_target_taxon.update(target_taxon.get(raw_gene, []))
             raw_refs = top_refs.get(raw_gene, [])
             merged_top_refs.extend(raw_refs[:per_group_cap])

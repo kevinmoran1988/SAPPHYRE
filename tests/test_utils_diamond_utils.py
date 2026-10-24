@@ -76,6 +76,105 @@ def test_count_genes_per_taxon_merges_variants_and_honours_rows():
     ]
 
 
+def _top_refs(monkeypatch, tmp_path, n):
+    import sapphyre.utils.diamond_utils as du
+
+    monkeypatch.setattr(du, "famsa_align", lambda recs: recs)
+    refs = [f"r{i}" for i in range(n)]
+    (tmp_path / "g.fa").write_text("".join(f">{r}\nMKV\n" for r in refs))
+    top = tmp_path / "top"
+    top.mkdir()
+    return refs, {r: r for r in refs}, top  # one sequence per taxon, as in ORGRv3
+
+
+def _headers(path):
+    return [line[1:].strip() for line in path.read_text().splitlines() if line.startswith(">")]
+
+
+def test_an_over_cap_gene_is_cut_into_reference_groups_from_its_order(monkeypatch, tmp_path):
+    from sapphyre.utils.diamond_utils import top_reference_realign
+
+    refs, target_to_taxon, top = _top_refs(monkeypatch, tmp_path, 5)
+    order = ["r3", "r0", "r4", "r1", "r2"]
+    gene, picked, groups = top_reference_realign(
+        set(), False, "multi", str(tmp_path), ".fa", {}, target_to_taxon, refs,
+        str(top), "g", -1, 2, 500, "famsa", order, True,
+    )
+    assert groups == {
+        "iteration1_g_group0": ["r3", "r0"],
+        "iteration1_g_group1": ["r4", "r1"],
+        "iteration1_g_group2": ["r2"],
+    }
+    assert sorted(picked) == refs  # every hit reference stays a top reference
+    assert _headers(top / "iteration1_g_group1.aln.fa") == ["r4", "r1"]
+    # the base file takes the cap round-robin across groups
+    assert _headers(top / "g.aln.fa") == ["r3", "r4"]
+
+
+def test_an_iterate_group_gene_is_cut_without_a_second_prefix(monkeypatch, tmp_path):
+    from sapphyre.utils.diamond_utils import top_reference_realign
+    from sapphyre.utils.reporter_utils import normalize_gene_name
+
+    refs, target_to_taxon, top = _top_refs(monkeypatch, tmp_path, 3)
+    (tmp_path / "iteration2_g_group0.fa").write_text((tmp_path / "g.fa").read_text())
+    _, _, groups = top_reference_realign(
+        set(), False, "multi", str(tmp_path), ".fa", {}, target_to_taxon, refs,
+        str(top), "iteration2_g_group0", -1, 2, 500, "famsa", refs, True,
+    )
+    assert list(groups) == ["iteration2_g_group0_group0", "iteration2_g_group0_group1"]
+    assert {normalize_gene_name(g) for g in groups} == {"g"}
+
+
+def test_a_gene_under_the_cap_or_not_grouped_keeps_one_top_file(monkeypatch, tmp_path):
+    from sapphyre.utils.diamond_utils import top_reference_realign
+
+    refs, target_to_taxon, top = _top_refs(monkeypatch, tmp_path, 5)
+
+    def run(cap, grouped):
+        return top_reference_realign(
+            set(), False, "multi", str(tmp_path), ".fa", {}, target_to_taxon, refs,
+            str(top), "g", -1, cap, 500, "famsa", None, grouped,
+        )
+
+    assert run(5, True) == ("g", refs, None)
+    assert run(2, False) == ("g", refs[:2], None)
+    assert sorted(p.name for p in top.iterdir()) == ["g.aln.fa"]
+
+
+def test_hits_split_into_group_genes_seeded_per_locus():
+    from sapphyre.genomic.diamond import _group_reference_entries, _split_into_groups
+    from sapphyre.utils.diamond_utils import Hit
+
+    def hit(node, ref):
+        return Hit(node, ref, 1, 1e-10, 50.0, 1, 30, "g", f"u{node}{ref}", ref)
+
+    groups = {"g": {"iteration1_g_group0": ["a1", "a2"], "iteration1_g_group1": ["b1"]}}
+    # locus 1: nodes 1-2 (group0 and group1 hits); locus 2: node 3 far away (group0 only)
+    coords = {"1": ("s", 100, 0, 0, 0), "2": ("s", 900, 0, 0, 0), "3": ("s", 900_000, 0, 0, 0)}
+    output = {"g": [hit(1, "a1"), hit(2, "b1"), hit(3, "a2")], "other": [hit(9, "x")]}
+    _split_into_groups(output, groups, coords, 50_000)
+
+    nodes = {g: sorted(h.node for h in hits) for g, hits in output.items()}
+    assert nodes == {"other": [9], "iteration1_g_group0": [1, 2, 3], "iteration1_g_group1": [1, 2]}
+    assert {h.gene for h in output["iteration1_g_group1"]} == {"iteration1_g_group1"}
+
+    picked, variants = _group_reference_entries(
+        groups, {"g": ["g|a1", "g|a2", "g|b1"]}, {"g|a1": ["g", "A"], "g|a2": ["g", "A2"], "g|b1": ["g", "B"]},
+    )
+    assert picked == {"iteration1_g_group0": ["A", "A2"], "iteration1_g_group1": ["B"]}
+    assert variants == {"iteration1_g_group0": ["g|a1", "g|a2"], "iteration1_g_group1": ["g|b1"]}
+
+
+def test_group_gene_names_round_trip_to_their_base_gene():
+    import re
+
+    from sapphyre.utils.reporter_utils import normalize_gene_name
+
+    assert normalize_gene_name("iteration1_GH23_group2") == "GH23"
+    aligner_group = re.compile(r"^iteration\d+_(.*)_group\d+\.aln\.fa(?:\.gz)?$")
+    assert aligner_group.match("iteration1_GH23_group2.aln.fa").group(1) == "GH23"
+
+
 def test__run_diamond_passes_translation_table(monkeypatch, tmp_path):
     from decimal import Decimal
     import sapphyre.utils.diamond_utils as du

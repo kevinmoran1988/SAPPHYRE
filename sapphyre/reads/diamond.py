@@ -325,7 +325,7 @@ def main(args: Namespace) -> bool:
     log_step("Got Targets.", "Writing top reference alignment.", lap=True, elapsed=True)
 
     # ---- Top reference realignment ----
-    top_ref_picked, quick_top_ref = _do_top_reference(
+    top_ref_picked, quick_top_ref, _ = _do_top_reference(
         args, orthoset_path, input_path, present_genes,
         target_to_taxon, set(), most_common, valid_variants, pool,
     )

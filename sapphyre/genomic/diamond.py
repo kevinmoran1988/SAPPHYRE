@@ -6,6 +6,7 @@ from os import makedirs, path, stat
 from shutil import rmtree
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from msgspec import json
+from msgspec.structs import replace as struct_replace
 import polars as pl
 
 from ..utils.common import (
@@ -21,12 +22,14 @@ from ..utils.common import (
 )
 from wrap_rocks import RocksDB
 from ..utils.core import log_step, logv, logerr, get_temp_dir, reset_lap
+from ..utils.packed_coords import decode_coords
 from ..utils.reporter_utils import normalize_gene_name
 from ..utils.worker_pool import get_shared_pool
 from ..utils.diamond_utils import (
     ConvertArgs,
     ConvertReturn,
     DIAMOND_EXTENSIONS,
+    GROUPED_MODES,
     Hit,
     MAP_MODES,
     NodeWindow,
@@ -139,6 +142,61 @@ def _process_hits(df, target_to_taxon, top_ref_picked, debug):
     )
     log_step("Data processed.", "Doing internal filters", lap=True, elapsed=True)
     return output, multi_kicks, log_lines if debug else []
+
+
+def _group_reference_entries(ref_groups, valid_variants, target_to_taxon):
+    """Each group gene's ``valid_refs`` taxa and ``target_variants``, from its base gene's."""
+    picked, variants = {}, {}
+    for gene, groups in ref_groups.items():
+        base_variants = valid_variants.get(gene, [])
+        for group_gene, members in groups.items():
+            wanted = set(members)
+            variants[group_gene] = [
+                v for v in base_variants if (v.split("|", 1)[1] if "|" in v else v) in wanted
+            ]
+            picked[group_gene] = [
+                entry[1] for h in members
+                if (entry := target_to_taxon.get(f"{gene}|{h}") or target_to_taxon.get(h))
+            ]
+    return picked, variants
+
+
+def _split_into_groups(output, ref_groups, original_coords, max_intron_bp):
+    """Replace each grouped gene's hits in ``output`` with its group genes' hits.
+
+    Loci are built as hmmsearch builds them: a gene's hits on one scaffold, merged
+    while the next start is within ``max_intron_bp`` of the locus end. A group gene
+    gets every hit of each locus where one of its own references has a hit.
+    """
+    for gene, groups in ref_groups.items():
+        hits = output.pop(gene, None)
+        if not hits:
+            continue
+        group_of = {h: g for g, members in groups.items() for h in members}
+        by_scaffold = defaultdict(list)
+        for i, hit in enumerate(hits):
+            meta = original_coords.get(str(hit.node))
+            by_scaffold[meta[0] if meta else None].append((meta[1] if meta else 0, i))
+        locus_of, n_loci = {}, 0
+        for scaffold, starts in by_scaffold.items():
+            starts.sort()
+            end = None
+            for start, i in starts:
+                if scaffold is None or end is None or start - end > max_intron_bp:
+                    n_loci += 1
+                    end = start
+                end = max(end, start)
+                locus_of[i] = n_loci
+        locus_groups = defaultdict(set)
+        for i, hit in enumerate(hits):
+            group_gene = group_of.get(hit.target)
+            if group_gene is not None:
+                locus_groups[locus_of[i]].add(group_gene)
+        first_group = next(iter(groups))
+        for i, hit in enumerate(hits):
+            # A locus hit only through references left out of every top file goes to the first group.
+            for group_gene in sorted(locus_groups.get(locus_of[i]) or (first_group,)):
+                output.setdefault(group_gene, []).append(struct_replace(hit, gene=group_gene))
 
 
 def _run_and_load_diamond(
@@ -305,6 +363,7 @@ def main(args: Namespace) -> bool:
     if gfm != "normal":
         print("Gene finding mode is enabled. Skipping top reference filters.")
         if gfm == "exonfinder" or gfm == "multi":
+            # Group size: a gene with more hit references is split into groups of similar ones.
             args.top_ref_max = 200
             args.top_ref_min = -1
 
@@ -409,6 +468,12 @@ def main(args: Namespace) -> bool:
     if target_to_taxon is None:
         orthoset_db.close()
         return False
+
+    ref_orders = {}
+    if gfm in GROUPED_MODES:
+        raw_orders = orthoset_db.get_bytes("getall:reforder")
+        if raw_orders:
+            ref_orders = json.decode(raw_orders, type=dict[str, list[str]])
 
     orthoset_db.close()
 
@@ -530,7 +595,7 @@ def main(args: Namespace) -> bool:
     # The reporter files a group's hits under its base gene, so the base
     # gene needs a top file even when no hit landed on it.
     base_genes = {normalize_gene_name(gene) for gene in present_genes} - present_genes
-    top_ref_picked, quick_top_ref = _do_top_reference(
+    top_ref_picked, quick_top_ref, ref_groups = _do_top_reference(
         args,
         orthoset_path,
         input_path,
@@ -541,8 +606,12 @@ def main(args: Namespace) -> bool:
         valid_variants,
         pool,
         base_genes,
+        ref_orders,
     )
-    db.put_bytes("getall:valid_refs", json.encode(top_ref_picked))
+    if ref_groups:
+        logv(f"{len(ref_groups)} genes split into reference groups")
+    group_entries = _group_reference_entries(ref_groups, valid_variants, target_to_taxon)
+    db.put_bytes("getall:valid_refs", json.encode(top_ref_picked | group_entries[0]))
 
     log_step("Wrote top refs.", "Processing data.", lap=True, elapsed=True)
     if not gfm == "multi":
@@ -569,6 +638,17 @@ def main(args: Namespace) -> bool:
             global_log.extend(internal_log)
 
         log_step("Filtering done.", "Writing to DB", lap=True, elapsed=True)
+
+        if ref_groups:
+            original_coords = decode_coords(
+                nt_db.get_bytes("getall:original_coords"),
+                dict[str, tuple[str, int, int, int, int]],
+                "getall:original_coords",
+            )
+            _split_into_groups(
+                output, ref_groups, original_coords, getattr(args, "max_intron_bp", 50000),
+            )
+            valid_variants |= group_entries[1]
 
         output = output.items()
 

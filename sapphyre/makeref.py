@@ -36,6 +36,7 @@ from .utils.core import get_temp_dir, log_step, logv
 from .utils.common import ISOFORM_CONTAINMENT_FRACTION, ISOFORM_IDENTITY_THRESHOLD, _overlap_identity, _ungapped_len, famsa_align, log_worker_errors, run_tool
 from .utils.local_check import local_check
 from .utils.parsers import parse_fasta, write_fasta
+from .utils.ref_order import orthoset_orders
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -1281,6 +1282,19 @@ def _load_file_set(path: str) -> set[str]:
         return {line.lower().strip() for line in fp.read().splitlines() if line.strip()}
 
 
+def store_reference_orders(set_path: Path, processes: int) -> bool:
+    """Write ``getall:reforder`` into an existing set's RocksDB."""
+    if not (set_path / "rocksdb").exists():
+        logv(f"Fatal: no RocksDB at {set_path}; build the set with --diamond first", level=0)
+        return False
+    orders = orthoset_orders(str(set_path), processes)
+    rocksdb = wrap_rocks.RocksDB(str(set_path / "rocksdb"))
+    rocksdb.put_bytes("getall:reforder", json.Encoder().encode(orders))
+    rocksdb.close()
+    logv(f"Stored the reference order of {len(orders)} genes", level=0)
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -1302,6 +1316,9 @@ def main(args) -> bool:
             set_name = assume
         else:
             return False
+
+    if getattr(args, "ref_order_only", False):
+        return store_reference_orders(SETS_DIR / set_name, args.processes)
 
     # Load kick list
     kick: set[str] = set()
@@ -1474,6 +1491,8 @@ def main(args) -> bool:
 
     if target_to_taxon is not None:
         rocksdb.put_bytes("getall:targetreference", encoder.encode(target_to_taxon))
+        logv("Ordering references of genes over the group size")
+        rocksdb.put_bytes("getall:reforder", encoder.encode(orthoset_orders(str(set_path), processes)))
 
     for gene, data in this_set.get_core_sequences().items():
         rocksdb.put_bytes(f"getcore:{gene}", encoder.encode(data))

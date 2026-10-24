@@ -1943,6 +1943,14 @@ def subcmd_makeref(sp):
         default=False,
     )
     par.add_argument(
+        "-ro",
+        "--ref-order-only",
+        action="store_true",
+        help="Only store the reference order of genes over 200 references in an existing set "
+        "(written by --diamond); -gfm multi groups their references from it.",
+        default=False,
+    )
+    par.add_argument(
         "-m",
         "--align-method",
         choices=["clustal", "mafft", "famsa"],

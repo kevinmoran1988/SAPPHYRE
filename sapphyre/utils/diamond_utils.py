@@ -1,7 +1,7 @@
 from bisect import bisect_left
 from collections import Counter, defaultdict, deque
 from decimal import Decimal
-from itertools import combinations
+from itertools import combinations, zip_longest
 import math
 import gzip
 from io import BytesIO
@@ -48,6 +48,7 @@ from .common import (
 )
 from .core import get_temp_dir, logerr, logv
 from .parsers import parse_fasta, parse_fasta_headers, write_fasta
+from .ref_order import coherent_order, cut_order
 
 
 # ---------------------------------------------------------------------------
@@ -57,6 +58,8 @@ from .parsers import parse_fasta, parse_fasta_headers, write_fasta
 # Due to the thread bottleneck of chunking a ceiling is set on the threads post reporter
 THREAD_CAP = 32
 MAP_MODES = frozenset({"map", "mapmulti"})
+# Modes whose over-cap genes are searched as several reference groups.
+GROUPED_MODES = frozenset({"multi", "exonfinder"})
 DIAMOND_EXTENSIONS = [".tsv.gz", ".tsv.tar.gz", ".tsv"]
 
 
@@ -188,8 +191,13 @@ def top_reference_realign(
     top_ref_arg_max,
     top_ref_arg_limit,
     method,
+    ref_order=None,
+    grouped=False,
 ):
     """Select top references for a gene, realign them, and write output.
+
+    With ``grouped`` a gene with more hit references than ``top_ref_arg_max`` is
+    split into groups (``_grouped_top_references``), cut from ``ref_order``.
 
     Args:
     ----
@@ -207,9 +215,11 @@ def top_reference_realign(
         top_ref_arg_max (Any): Value for top ref arg max.
         top_ref_arg_limit (Any): Value for top ref arg limit.
         method (Any): Value for method.
+        ref_order (list | None): The gene's stored reference order, if any.
+        grouped (bool): Split an over-cap gene into reference groups.
     Returns:
     -------
-        Any: Tuple containing computed output values.
+        tuple: (gene, chosen taxa, {group gene: headers} or None).
     """
     out = []
     gene_path = path.join(ortho_path, gene + suffix)
@@ -218,13 +228,13 @@ def top_reference_realign(
 
     if not path.exists(gene_path):
         print("ERROR: Could not find gene path for", gene)
-        return gene, []
+        return gene, [], None
 
     try:
         source = list(parse_fasta(gene_path, True))
     except Exception:
         logerr(f"Warning: Failed to parse fasta for {gene}")
-        return gene, []
+        return gene, [], None
     top_chosen = []
     ref_to_seq = defaultdict(list)
     special_logic_for = {
@@ -256,6 +266,11 @@ def top_reference_realign(
         ref_to_seq.items(), key=lambda x: most_common_taxon.get(x[0], 0), reverse=True
     )
 
+    if grouped and 0 < top_ref_arg_max < sum(len(s) for _, s in this_ref_seqs):
+        return _grouped_top_references(
+            this_ref_seqs, ref_order, top_ref_arg_max, top_path, gene, compress, method,
+        )
+
     current_count = 0
     for taxon, this_seqs in this_ref_seqs:
         for header, seq in this_seqs:
@@ -263,7 +278,7 @@ def top_reference_realign(
             out.append((header, seq))
         current_count += 1
 
-        if current_count == top_ref_arg_max:
+        if 0 < top_ref_arg_max <= current_count:
             break
 
     if gfm in special_logic_for and len(out) < top_ref_arg_min:
@@ -281,27 +296,66 @@ def top_reference_realign(
             if len(out) >= top_ref_arg_limit:
                 if path.exists(out_path):
                     remove(out_path)
-                return gene, []
+                return gene, [], None
 
     if len(out) == 0:
-        return gene, top_chosen
+        return gene, top_chosen, None
 
+    _write_top_alignment(out_path, out, compress, method, gene)
+    return gene, top_chosen, None
+
+
+def _grouped_top_references(ref_to_seq, ref_order, cap, top_path, gene, compress, method):
+    """Cut a gene's hit references into groups of at most ``cap`` similar references.
+
+    Each group gets its own top file ``iteration1_<gene>_group<k>`` (``<gene>_group<k>``
+    when the gene is itself an iterate group); the base top
+    file takes up to ``cap`` references round-robin across groups (the aligner's
+    primary file and iterate's anchors). Returns (gene, every hit taxon, groups).
+    """
+    seq_of, taxon_of = {}, {}
+    for taxon, seqs in ref_to_seq:
+        for header, seq in seqs:
+            seq_of[header] = seq
+            taxon_of[header] = taxon
+    if ref_order is None:
+        logv(f"{gene}: no stored reference order (makeref --ref-order-only); ordering {len(seq_of)} references here")
+        ref_order = coherent_order(seq_of)
+    # An iterate group gene (iteration<N>_<gene>_group<k>) is already prefixed; a
+    # second prefix would stop the reporter normalizing it back to <gene>.
+    prefix = "" if gene.startswith("iteration") else "iteration1_"
+    groups = {}
+    for k, members in enumerate(cut_order(ref_order, seq_of, cap)):
+        name = f"{prefix}{gene}_group{k}"
+        groups[name] = members
+        _write_top_alignment(
+            path.join(top_path, name + ".aln.fa"), [(h, seq_of[h]) for h in members], compress, method, name,
+        )
+    base = [h for row in zip_longest(*groups.values()) for h in row if h is not None][:cap]
+    _write_top_alignment(
+        path.join(top_path, gene + ".aln.fa"), [(h, seq_of[h]) for h in base], compress, method, gene,
+    )
+    return gene, list(taxon_of.values()), groups
+
+
+def _write_top_alignment(out_path, out, compress, method, gene):
+    """Align ``out`` and write it, unless the file already holds the same headers."""
     header_set = set(header for header, _ in out)
 
     if len(out) == 1:
         write_fasta(out_path, out, compress)
-        return gene, top_chosen
+        return
 
     if path.exists(out_path):
         if header_set == set(parse_fasta_headers(out_path)):
             if compress:
                 write_fasta(out_path, out, compress)
-            return gene, top_chosen
+            return
     else:
         compressed_path = out_path + ".gz"
         if path.exists(compressed_path):
             if header_set == set(parse_fasta_headers(compressed_path)):
-                return gene, top_chosen
+                return
 
     if method == "famsa":
         recs = famsa_align(out)
@@ -325,8 +379,6 @@ def top_reference_realign(
             recs = list(parse_fasta(tmp_result.name, True))
 
     write_fasta(out_path, recs, compress)
-
-    return gene, top_chosen
 
 
 @log_worker_errors
@@ -1575,14 +1627,17 @@ def _do_top_reference(
     valid_variants,
     pool,
     base_genes=(),
+    ref_orders=None,
 ):
     """Select + realign top references per gene.
 
-    Returns ``(top_ref_picked, quick_top_ref)``.  ``exclusive_refs`` is the set
+    Returns ``(top_ref_picked, quick_top_ref, ref_groups)``.  ``exclusive_refs`` is the set
     of reference headers to exclude (genome passes a real set; reads passes an
     empty set).  Persisting ``getall:valid_refs`` is left to the caller.
     ``base_genes`` have no hit; each gets a top file of all its references and
-    stays out of the returned picks.
+    stays out of the returned picks.  Under multi/exonfinder an over-cap present
+    gene is split into groups cut from ``ref_orders``; ``ref_groups`` maps it to
+    ``{group gene: reference headers}``.
     """
     orthoset_raw_path = path.join(orthoset_path, "raw")
     top_path = top_dir(input_path, args.orthoset)
@@ -1615,6 +1670,9 @@ def _do_top_reference(
     top_genes += [(gene, list(gene_target_to_taxa[gene])) for gene in base_genes]
 
     most_common_lookup = dict(most_common)
+    ref_orders = ref_orders or {}
+    grouped = args.gene_finding_mode in GROUPED_MODES
+    present = set(present_genes)
     arguments = [
         (
             exclusive_refs,
@@ -1631,6 +1689,8 @@ def _do_top_reference(
             args.top_ref_max,
             args.top_ref_limit,
             args.align_method,
+            ref_orders.get(gene),
+            grouped and gene in present,
         )
         for gene, variants in top_genes
     ]
@@ -1646,10 +1706,11 @@ def _do_top_reference(
     else:
         top_ref_result = [top_reference_realign(*a) for a in arguments]
 
-    top_ref_picked = dict(top_ref_result[: len(present_genes)])
+    top_ref_picked = {gene: chosen for gene, chosen, _ in top_ref_result[: len(present_genes)]}
+    ref_groups = {gene: groups for gene, _, groups in top_ref_result[: len(present_genes)] if groups}
     quick_top_ref = set()
     for gene in present_genes:
         quick_top_ref.update(top_ref_picked[gene])
 
     seal_flat(top_path)
-    return top_ref_picked, quick_top_ref
+    return top_ref_picked, quick_top_ref, ref_groups
