@@ -140,6 +140,17 @@ def _split_terminal(base, row, loc, cols):
     return None
 
 
+def _mark_new_base(fam, parent):
+    """An untyped root row at ``fam[parent]`` that gained alternatives after it becomes
+    its group's BASE; a row kept as its source line keeps every other field as is."""
+    f, toks, line = fam[parent]
+    if len(fam) - 1 == parent or "_" in f[1] or f[7]:
+        return
+    f = list(f)
+    f[7] = "BASE"
+    fam[parent] = (f, toks, None if line is None else ",".join(f))
+
+
 def _move_rows(lines, moved):
     """Cluster CSV lines with the rebased rows renumbered and relabelled, each
     gene's after its other rows; a host left alone is no longer a BASE row."""
@@ -1070,6 +1081,7 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
                 fam.append((list(f), placed_toks(toks, new), None))
             else:
                 fam.append((f, toks, line))
+            parent = len(fam) - 1
             # alternative isoform rows follow their parent, when the alternative was placed
             for kid in kids:
                 got = add.get((gene, kid), set())
@@ -1079,6 +1091,7 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
                 kid_toks = list(next(t for ck, t in row_toks[gene] if ck == kid))
                 g[1], g[7] = kid, _alt_label(kid_toks, got, kept, loc)
                 fam.append((g, placed_toks(kid_toks, got), None))
+            _mark_new_base(fam, parent)
         flush()
     return placed
 

@@ -369,6 +369,26 @@ def _retype_against(alt_nodes, base_nodes, gff_data):
     return "IMX"
 
 
+_ALTERNATIVE_TYPES = frozenset(("N-terminal", "C-terminal", "IMX"))
+
+
+def _label_unlabelled_bases(rows):
+    """A group whose alternatives were placed by exonfill could keep an untyped root row;
+    that row becomes the group's BASE. Returns the (gene, cluster index) pairs labelled."""
+    groups = defaultdict(list)
+    for row in rows:
+        groups[(row["gene"], row["cluster_index"].split("_", 1)[0])].append(row)
+    labelled = []
+    for (gene, root), members in groups.items():
+        base = next((r for r in members if r["cluster_index"] == root), None)
+        if base is None or base["isoform_type"]:
+            continue
+        if any(r["isoform_type"] in _ALTERNATIVE_TYPES for r in members if r is not base):
+            base["isoform_type"] = "BASE"
+            labelled.append((gene, root))
+    return labelled
+
+
 def _promote_failed_bases(rows, min_coverage, gff_data):
     """A base row under the merge coverage floor whose group has an alternative above it
     would leave its alternatives typed against a dropped row. The best passing alternative
@@ -881,6 +901,9 @@ def do_folder(input_folder, args):
             resolve_header = list(_dr.fieldnames)
             _rows = list(_dr)
         _nodes_in = {n.strip() for row in _rows for n in row["nodes_in_cluster"].split("; ")}
+        _labelled = _label_unlabelled_bases(_rows)
+        if _labelled:
+            logv(f"Labelled {len(_labelled)} untyped root rows BASE for their alternatives", level=1)
         _rows, resolve_header = pseudogene_detect.run(
             gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
             verbose=getattr(args, "verbose", 1),

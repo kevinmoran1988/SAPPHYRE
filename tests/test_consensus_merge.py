@@ -87,6 +87,30 @@ _GFF = {"e1": ("r", 100, 150, "+"), "e2": ("r", 200, 250, "+"), "e3": ("r", 300,
         "c0": ("r", 50, 90, "+")}
 
 
+def test_an_untyped_root_row_with_alternatives_becomes_base():
+    from sapphyre.consensus_merge import _label_unlabelled_bases
+    rows = _rows_for(("1", 0.96, ["e1", "e2"], ""), ("1_1", 0.95, ["e1", "e4a"], "IMX"),
+                     ("2", 0.9, ["e1"], ""),  # no alternatives
+                     ("3", 0.9, ["e1"], "BASE"), ("3_1", 0.9, ["e2"], "N-terminal"),
+                     ("4_1", 0.9, ["e2"], "IMX"))  # no root row: left for promotion
+    assert _label_unlabelled_bases(rows) == [("g", "1")]
+    assert [r["isoform_type"] for r in rows] == ["BASE", "IMX", "", "BASE", "N-terminal", "IMX"]
+
+
+def test_exonfill_marks_a_parent_base_only_when_it_gains_an_alternative():
+    from sapphyre.outlier.exonfill_place import _mark_new_base
+    line = "g.aa.fa,1,2,0.9633,0,e1; e2,,,,"
+    fam = [(line.split(","), ["e1", "e2"], line), (["g.aa.fa", "1_1", "", "", "", "", "", "IMX"], [], None)]
+    _mark_new_base(fam, 0)
+    assert fam[0][2] == "g.aa.fa,1,2,0.9633,0,e1; e2,,BASE,,"
+    lone = [(line.split(","), ["e1", "e2"], line)]
+    _mark_new_base(lone, 0)
+    assert lone[0][2] == line
+    alt_parent = [("g.aa.fa,1_1,2,0.9,0,e1,,,,".split(","), [], None), (["g.aa.fa", "1_1_1"] + [""] * 6, [], None)]
+    _mark_new_base(alt_parent, 0)
+    assert alt_parent[0][0][7] == ""
+
+
 def test_a_base_under_the_floor_hands_base_to_its_best_passing_alternative():
     from sapphyre.consensus_merge import _promote_failed_bases
     rows = _rows_for(("3", 0.2, ["e2"], "BASE"),
