@@ -93,6 +93,26 @@ for _i, _res in enumerate("ACDEFGHIKLMNPQRSTVWXYZ*BJOU"):
     _RESIDUE_BITS[ord(_res.lower())] = uint32(1) << _i
 
 
+def _restore_group_bases(final_clusters, kept, clusters_in):
+    """The filters judge rows one at a time, so a group's base row can fall while its
+    alternative survives; a group with any surviving row keeps its base row. Adds the
+    base back to final_clusters (if filter 1 removed it) and to kept; returns their indices."""
+    surviving = {final_clusters[i].cluster_index.split("_")[0] for i in kept}
+    present = {final_clusters[i].cluster_index for i in kept}
+    restored = []
+    for cluster in clusters_in:
+        ci = cluster.cluster_index
+        if "_" in ci or ci not in surviving or ci in present:
+            continue
+        idx = next((i for i, c in enumerate(final_clusters) if c is cluster), None)
+        if idx is None:
+            final_clusters.append(cluster)
+            idx = len(final_clusters) - 1
+        kept[idx] = None
+        restored.append(ci)
+    return restored
+
+
 def _mask_columns(seq, start, end, out):
     """OR one sequence's residues into the per-column mask ``out``."""
     out[start:end] |= _RESIDUE_BITS[frombuffer(seq[start:end].encode(), dtype=uint8)]
@@ -253,6 +273,8 @@ def do_gene(
         write_fasta(path.join(nt_gene_output_path, nt_gene_name), nt_out, compress=compress)
         return events, set()
 
+    clusters_in = list(final_clusters)
+
     # Filter 1: Coverage
     final_clusters = within_highest_coverage(
         gene, events, final_clusters, cluster_overlap_requirement
@@ -357,6 +379,9 @@ def do_gene(
                         cluster_consensi.pop(loser[0])
                         kicked = True
                         break
+
+    for ci in _restore_group_bases(final_clusters, cluster_consensi, clusters_in):
+        logv(f"{gene}: keep base {ci} (a row of its group survived the filters)", level=2)
 
     # Significantly-worse isoform kick: within each base cluster, drop any
     # surviving isoform row (has an "_N" suffix) whose coverage is below

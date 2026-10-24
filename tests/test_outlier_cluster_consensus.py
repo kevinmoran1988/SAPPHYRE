@@ -31,3 +31,20 @@ def test_within_highest_coverage():
     assert ((lambda ev=[]: sorted(c.cluster_index for c in within_highest_coverage("g", ev, [ClusterObj(set(),0,10,0.9,[],set(range(10)),"1",""), ClusterObj(set(),0,10,0.5,[],set(range(10)),"2","")], 0.5)))()) == (['1'])
     assert ((lambda ev=[]: sorted(c.cluster_index for c in within_highest_coverage("g", ev, [ClusterObj(set(),0,10,0.9,[],set(range(10)),"1",""), ClusterObj(set(),0,10,0.4,[],set(range(10)),"1_1","")], 0.5)))()) == (['1', '1_1'])
     assert ((lambda ev=[]: sorted(c.cluster_index for c in within_highest_coverage("g", ev, [ClusterObj(set(),0,10,0.9,[],set(range(10)),"1",""), ClusterObj(set(),20,30,0.4,[],set(range(20,30)),"3","")], 0.5)))()) == (['1', '3'])
+
+
+def test_a_group_with_a_surviving_row_keeps_its_base():
+    from sapphyre.outlier.cluster_consensus import _restore_group_bases
+
+    def c(ci):
+        return ClusterObj(set(), 0, 10, 0.9, [], set(), ci)
+
+    base17, alt17, top11, base5 = c("17"), c("17_1"), c("11"), c("5")
+    clusters_in = [top11, base17, alt17, base5]
+    # filter 1 removed base 17 from the list; base 5's whole group fell
+    final_clusters = [top11, alt17]
+    kept = {0: None, 1: None}
+    assert _restore_group_bases(final_clusters, kept, clusters_in) == ["17"]
+    assert final_clusters[2] is base17 and 2 in kept
+    # nothing to restore when the base already survives
+    assert _restore_group_bases(final_clusters, kept, clusters_in) == []
