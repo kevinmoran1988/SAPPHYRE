@@ -265,3 +265,95 @@ def test_recovered_keeps_a_lead_exon_of_a_few_codons(tmp_path):
 def test_recovered_still_drops_an_orf_piece_that_short(tmp_path):
     seq = "C" * 10 + "ATGGCCCAG" + "C" * 200
     assert _recovered(_lead_files(tmp_path, "orf"), {"sc": seq}, {"X#1": ("X", "1")}) == {}
+
+
+def _old_widen(plans, width):
+    from collections import defaultdict
+    need_l, need_r = defaultdict(int), defaultdict(int)
+    for pl in plans:
+        for c in pl:
+            if not isinstance(c, int):
+                d = need_l if c[0] == "new" else need_r
+                d[c[1]] = max(d[c[1]], c[2] + 1)
+    need = defaultdict(int, {a: need_l[a] + need_r[a] for a in set(need_l) | set(need_r)})
+    pos, shift = [], need.get(-1, 0)
+    for c in range(width):
+        pos.append(c + shift)
+        shift += need.get(c, 0)
+    nwidth = width + shift
+
+    def widen(sq, k=1):
+        if not need:
+            return sq
+        out = ["-" * k] * nwidth
+        for c in range(width):
+            x = sq[k * c:k * c + k]
+            if x != "-" * k:
+                out[pos[c]] = x
+        return "".join(out)
+    return widen
+
+
+def test__widening_matches_column_copy():
+    import random
+    from sapphyre.outlier.exonfill_place import _widening
+    rnd = random.Random(7)
+    for _ in range(300):
+        width = rnd.randint(1, 40)
+        plans = [[rnd.choice([rnd.randrange(width), ("new", rnd.randrange(-1, width), rnd.randrange(3)),
+                              ("newr", rnd.randrange(-1, width), rnd.randrange(3))]) for _ in range(rnd.randint(0, 6))]
+                 for _ in range(rnd.randint(1, 3))]
+        old = _old_widen(plans, width)
+        _, new, _ = _widening(plans, width)
+        for k in (1, 3):
+            sq = "".join(rnd.choice("AC-") * k for _ in range(width))
+            assert new(sq, k) == old(sq, k)
+
+
+def _old_row_cds(exons, seqs, table):
+    from sapphyre.outlier.exonfill_place import _COMP
+    from sapphyre_tools import translate
+    codons, firsts, exon_of, split, fs = [], [], [], [], set()
+    carry = []
+    for j, (sc, st, s, e, fr) in enumerate(exons):
+        nt, pos = seqs[sc][s - 1:e].upper(), range(s, e + 1)
+        if st == "-":
+            nt, pos = nt.translate(_COMP)[::-1], pos[::-1]
+        if j and fr != (3 - len(carry)) % 3:
+            carry = []
+            fs.add(j)
+        bases = carry + [(nt[k], pos[k], j) for k in range(0 if carry else fr, len(nt))]
+        n = len(bases) // 3 * 3
+        for k in range(0, n, 3):
+            c = bases[k:k + 3]
+            codons.append("".join(b for b, _, _ in c))
+            firsts.append(c[0][1])
+            exon_of.append(c[1][2])
+            split.append(c[0][2] != c[2][2])
+        carry = bases[n:]
+    prot = translate("".join(codons), table) if codons else ""
+    if prot.endswith("*"):
+        prot = prot[:-1]
+        for v in (codons, firsts, exon_of, split):
+            v.pop()
+    return prot, codons, firsts, exon_of, split, fs
+
+
+def test__row_cds_matches_base_by_base():
+    import random
+    from sapphyre.outlier.exonfill_place import _row_cds
+    rnd = random.Random(11)
+    genome = "".join(rnd.choice("ACGT") for _ in range(3000))
+    seqs = {"s": genome}
+    for _ in range(400):
+        st = rnd.choice("+-")
+        pos, exons = rnd.randint(1, 200), []
+        for _ in range(rnd.randint(1, 5)):
+            ln = rnd.randint(0, 40)
+            s = pos
+            e = s + ln - 1 if ln else s - 1
+            exons.append(("s", st, s, max(e, s - 1), rnd.randrange(3)))
+            pos = s + ln + rnd.randint(20, 80)
+        if st == "-":
+            exons = exons[::-1]
+        assert _row_cds(exons, seqs, 1) == _old_row_cds(exons, seqs, 1)

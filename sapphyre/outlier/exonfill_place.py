@@ -40,6 +40,7 @@ END_REACH = 30
 STRAY_JUMP = 5
 STRAY_MAX = 7
 _CTX = {}  # write_layout's state, read by _place_gene in forked workers
+_ROWS_CTX = {}  # write_rows' state, read by _write_gene_rows in forked workers
 
 
 def _min_aa(src):
@@ -303,6 +304,11 @@ def _recovered(bf, seqs, chain_rows):
     return out
 
 
+def _codon_key(st, s, e, off):
+    """Genomic base `off` bases into a span read in coding direction."""
+    return e - off if st == "-" else s + off
+
+
 def _row_cds(exons, seqs, table):
     """A row's spliced coding sequence over its exons in coding order, each (scaffold, strand,
     start, end, frame). A codon across an intron is kept; an exon entered out of frame drops the
@@ -312,21 +318,33 @@ def _row_cds(exons, seqs, table):
     codons, firsts, exon_of, split, fs = [], [], [], [], set()
     carry = []  # (base, position, exon) of the open codon
     for j, (sc, st, s, e, fr) in enumerate(exons):
-        nt, pos = seqs[sc][s - 1:e].upper(), range(s, e + 1)
-        if st == "-":
-            nt, pos = nt.translate(_COMP)[::-1], pos[::-1]
+        nt = seqs[sc][s - 1:e].upper()
+        minus = st == "-"
+        if minus:
+            nt = nt.translate(_COMP)[::-1]
         if j and fr != (3 - len(carry)) % 3:
             carry = []
             fs.add(j)
-        bases = carry + [(nt[k], pos[k], j) for k in range(0 if carry else fr, len(nt))]
-        n = len(bases) // 3 * 3
-        for k in range(0, n, 3):
-            c = bases[k:k + 3]
-            codons.append("".join(b for b, _, _ in c))
-            firsts.append(c[0][1])
-            exon_of.append(c[1][2])
-            split.append(c[0][2] != c[2][2])
-        carry = bases[n:]
+        k, n_nt = (0 if carry else fr), len(nt)
+        if carry:
+            # the codon open across the intron, base by base
+            take = min(3 - len(carry), n_nt)
+            carry = carry + [(nt[q], e - q if minus else s + q, j) for q in range(take)]
+            k = take
+            if len(carry) < 3:
+                continue
+            codons.append("".join(b for b, _, _ in carry))
+            firsts.append(carry[0][1])
+            exon_of.append(carry[1][2])
+            split.append(carry[0][2] != carry[2][2])
+            carry = []
+        end = k + max(0, n_nt - k) // 3 * 3
+        for q in range(k, end, 3):
+            codons.append(nt[q:q + 3])
+            firsts.append(e - q if minus else s + q)
+            exon_of.append(j)
+            split.append(False)
+        carry = [(nt[q], e - q if minus else s + q, j) for q in range(end, n_nt)]
     prot = translate("".join(codons), table) if codons else ""
     if prot.endswith("*"):
         prot = prot[:-1]
@@ -403,15 +421,19 @@ def _widening(plans, width):
             return pos[c]
         return base(c[1]) + 1 + c[2] if c[0] == "new" else base(c[1]) + need[c[1]] - c[2]
 
+    cuts = sorted(need)
+
     def widen(sq, k=1):
         if not need:
             return sq
-        out = ["-" * k] * nwidth
-        for c in range(width):
-            x = sq[k * c:k * c + k]
-            if x != "-" * k:
-                out[pos[c]] = x
-        return "".join(out)
+        # whole runs of columns between the new ones
+        parts, prev = [], 0
+        for a in cuts:
+            parts.append(sq[prev:k * (a + 1)])
+            parts.append("-" * (k * need[a]))
+            prev = k * (a + 1)
+        parts.append(sq[prev:k * width])
+        return "".join(parts)
     return at, widen, nwidth
 
 
@@ -1138,122 +1160,145 @@ def write_rows(out, bf, seqs, chain_rows, args, gene_cols):
         f = line.split(",")
         if len(f) > 5:
             row_toks[f[0].split(".aa.fa")[0]].append((f[1], [t.strip() for t in f[5].split(";") if t.strip()]))
-    key_of = lambda st, s, e, off: e - off if st == "-" else s + off
+    global _ROWS_CTX
+    _ROWS_CTX = dict(out=out, rows_dir=rows_dir, seqs=seqs, args=args, gene_cols=gene_cols, chains=chains,
+                     span=span, frame=frame, gid_of=gid_of, loc=loc, row_toks=row_toks)
+    fns = [fn for fn in sorted(os.listdir(os.path.join(out, "aa"))) if fn.split(".aa.fa")[0] in row_toks]
+    procs = max(1, int(getattr(args, "processes", 1) or 1))
+    pool = get_context("fork").Pool(procs) if procs > 1 else None
+    try:
+        # genes in order, so the counts keep the serial order of their reasons
+        for g in (pool.imap(_write_gene_rows, fns, chunksize=8) if pool else map(_write_gene_rows, fns)):
+            got.update(g)
+    finally:
+        if pool:
+            pool.close()
+            pool.join()
+        _ROWS_CTX = {}
+    return got
 
-    for fn in sorted(os.listdir(os.path.join(out, "aa"))):
-        gene = fn.split(".aa.fa")[0]
-        if gene not in row_toks:
-            continue
-        nt_fn = fn.replace(".aa.", ".nt.")
-        aa = list(parse_fasta(os.path.join(out, "aa", fn)))
-        nt = dict(parse_fasta(os.path.join(out, "nt", nt_fn)))
-        recs = {h.split("|")[3]: (h, s) for h, s in aa if not h.endswith(".")}
-        if not recs:
-            continue
-        width, mcols = len(aa[0][1]), gene_cols.get(gene, [])
-        taxon = next(iter(recs.values()))[0].split("|")[2]
-        anchor = {}
 
-        def anchors(t):
-            """{genomic first base of each codon record t holds: (column, residue)}"""
-            if t not in anchor:
-                anchor[t] = {}
-                h, s = recs[t]
-                sc, a, b, st = loc[t]
-                cols = [i for i, c in enumerate(s) if c != "-"]
-                nts = nt.get(h, "")
-                cod = "".join(nts[3 * c:3 * c + 3] for c in cols).upper()
-                gs = seqs[sc][a - 1:b].upper() if sc in seqs else ""
-                if st == "-":
-                    gs = gs.translate(_COMP)[::-1]
-                q = gs.find(cod) if cod else -1
-                if q >= 0:
-                    for n_, c in enumerate(cols):
-                        anchor[t][key_of(st, a, b, q + 3 * n_)] = (c, s[c])
-            return anchor[t]
+def _write_gene_rows(fn):
+    """write_rows for one gene file (run in a forked worker); Counter of its rows by outcome."""
+    c = _ROWS_CTX
+    out, rows_dir, seqs, args, gene_cols = c["out"], c["rows_dir"], c["seqs"], c["args"], c["gene_cols"]
+    chains, span, frame, gid_of, loc, row_toks = c["chains"], c["span"], c["frame"], c["gid_of"], c["loc"], c["row_toks"]
+    got = Counter()
+    gene = fn.split(".aa.fa")[0]
+    nt_fn = fn.replace(".aa.", ".nt.")
+    aa = list(parse_fasta(os.path.join(out, "aa", fn)))
+    nt = dict(parse_fasta(os.path.join(out, "nt", nt_fn)))
+    recs = {h.split("|")[3]: (h, s) for h, s in aa if not h.endswith(".")}
+    if not recs:
+        return got
+    width, mcols = len(aa[0][1]), gene_cols.get(gene, [])
+    taxon = next(iter(recs.values()))[0].split("|")[2]
+    anchor = {}
 
-        made = []  # (ck, keys, residues, codons, exon rows)
-        for ck, toks in row_toks[gene]:
-            gids = gid_of.get((gene, ck), [])
-            if len(gids) != 1:
-                got["no single chain"] += 1
-                continue
-            gid = gids[0]
-            sc, st, _, idx = chains[gid]
-            exons, tok_of = [], []
-            for j in idx:
-                if (gid, j) not in span or frame.get((gid, j), (-1,))[0] < 0:
-                    break
-                s, e = span[(gid, j)]
-                ov = [(min(e, loc[t][2]) - max(s, loc[t][1]), t) for t in toks
-                      if t in loc and loc[t][0] == sc and loc[t][3] == st and loc[t][1] <= e and s <= loc[t][2]]
-                if not ov:
-                    break
-                exons.append((sc, st, s, e, frame[(gid, j)][0]))
-                tok_of.append(max(ov)[1])
-            if len(exons) != len(idx) or not exons or sc not in seqs:
-                got["exon without a record"] += 1
-                continue
-            if set(tok_of) != set(toks) or any(t not in recs for t in toks):
-                got["chain and row differ"] += 1
-                continue
-            prot, codons, firsts, exon_of, split, fs = _row_cds(exons, seqs, args.table)
-            if not prot:
-                got["no codons"] += 1
-                continue
-            nodes = [0] * len(prot)
-            for j in range(len(exons)):
-                own = [r for r in range(len(prot)) if exon_of[r] == j and not split[r]]
-                path = frame[(gid, idx[j])][1]
-                if len(path) >= len(own):
-                    for r, k in zip(own, path):
-                        nodes[r] = k
-            fixed, last, bad = [None] * len(prot), -1, False
-            res = list(prot)
-            for r in range(len(prot)):
-                hit = anchors(tok_of[exon_of[r]]).get(firsts[r])
-                if hit is None or split[r]:
-                    continue
-                c, x = hit
-                if not _same_aa(x, res[r]):
-                    bad = True
-                    break
-                if c > last:
-                    fixed[r], last, res[r] = c, c, x
-            if bad:
-                got["residue differs from its record"] += 1
-                continue
-            keys = _lay_row(res, nodes, fixed, mcols, width)
-            ex_rows = []
-            for j, (_, _, s, e, _) in enumerate(exons):
-                rs = [r for r in range(len(prot)) if exon_of[r] == j]
-                ex_rows.append((j + 1, tok_of[j], s, e, st, rs[0] + 1 if rs else 0, rs[-1] + 1 if rs else 0,
-                                int(bool(rs) and split[rs[0]]), int(bool(rs) and split[rs[-1]]), int(j in fs)))
-            made.append((ck, keys, res, codons, ex_rows))
-            got["written"] += 1
-        if not made:
+    def anchors(t):
+        """{genomic first base of each codon record t holds: (column, residue)}"""
+        if t not in anchor:
+            anchor[t] = {}
+            h, s = recs[t]
+            sc, a, b, st = loc[t]
+            cols = [i for i, c in enumerate(s) if c != "-"]
+            nts = nt.get(h, "")
+            cod = "".join(nts[3 * c:3 * c + 3] for c in cols).upper()
+            gs = seqs[sc][a - 1:b].upper() if sc in seqs else ""
+            if st == "-":
+                gs = gs.translate(_COMP)[::-1]
+            q = gs.find(cod) if cod else -1
+            if q >= 0:
+                for n_, c in enumerate(cols):
+                    anchor[t][_codon_key(st, a, b, q + 3 * n_)] = (c, s[c])
+        return anchor[t]
+
+    made = []  # (ck, keys, residues, codons, exon rows)
+    for ck, toks in row_toks[gene]:
+        gids = gid_of.get((gene, ck), [])
+        if len(gids) != 1:
+            got["no single chain"] += 1
             continue
-        at, widen, nwidth = _widening([k for _, k, _, _, _ in made], width)
-        base_aa, base_nt = os.path.join(rows_dir, fn.removesuffix(".gz")), os.path.join(rows_dir, nt_fn.removesuffix(".gz"))
-        write_fasta(base_aa, [(h, widen(s)) for h, s in aa], args.compress)
-        write_fasta(base_nt, [(h, widen(s, 3)) for h, s in nt.items()], args.compress)
-        aln_aa, aln_nt, pep, cds = [], [], [], []
-        for ck, keys, res, codons, _ in made:
-            h = f"{gene}|row|{taxon}|clus_{ck}"
-            a, n_ = ["-"] * nwidth, ["---"] * nwidth
-            for k, x, cod in zip(keys, res, codons):
-                a[at(k)], n_[at(k)] = x, cod
-            aln_aa.append((h, "".join(a)))
-            aln_nt.append((h, "".join(n_)))
-            pep.append((h, "".join(res)))
-            cds.append((h, "".join(codons)))
-        for suffix, recs_ in ((".rows.aa.fa", aln_aa), (".pep.fa", pep)):
-            write_fasta(base_aa.replace(".aa.fa", suffix), recs_, args.compress)
-        for suffix, recs_ in ((".rows.nt.fa", aln_nt), (".cds.fa", cds)):
-            write_fasta(base_nt.replace(".nt.fa", suffix), recs_, args.compress)
-        with open(os.path.join(rows_dir, f"{gene}.exons.tsv"), "w") as fp:
-            fp.write("# cluster_index exon record start end strand first_residue last_residue split_in split_out fs\n")
-            for ck, _, _, _, ex_rows in made:
-                for x in ex_rows:
-                    fp.write("\t".join(map(str, (ck,) + x)) + "\n")
+        gid = gids[0]
+        sc, st, _, idx = chains[gid]
+        exons, tok_of = [], []
+        for j in idx:
+            if (gid, j) not in span or frame.get((gid, j), (-1,))[0] < 0:
+                break
+            s, e = span[(gid, j)]
+            ov = [(min(e, loc[t][2]) - max(s, loc[t][1]), t) for t in toks
+                  if t in loc and loc[t][0] == sc and loc[t][3] == st and loc[t][1] <= e and s <= loc[t][2]]
+            if not ov:
+                break
+            exons.append((sc, st, s, e, frame[(gid, j)][0]))
+            tok_of.append(max(ov)[1])
+        if len(exons) != len(idx) or not exons or sc not in seqs:
+            got["exon without a record"] += 1
+            continue
+        if set(tok_of) != set(toks) or any(t not in recs for t in toks):
+            got["chain and row differ"] += 1
+            continue
+        prot, codons, firsts, exon_of, split, fs = _row_cds(exons, seqs, args.table)
+        if not prot:
+            got["no codons"] += 1
+            continue
+        of_exon = [[] for _ in exons]  # residues of each exon, in order
+        for r, x in enumerate(exon_of):
+            of_exon[x].append(r)
+        nodes = [0] * len(prot)
+        for j in range(len(exons)):
+            own = [r for r in of_exon[j] if not split[r]]
+            path = frame[(gid, idx[j])][1]
+            if len(path) >= len(own):
+                for r, k in zip(own, path):
+                    nodes[r] = k
+        fixed, last, bad = [None] * len(prot), -1, False
+        res = list(prot)
+        anc = [anchors(t) for t in tok_of]
+        for r in range(len(prot)):
+            hit = anc[exon_of[r]].get(firsts[r])
+            if hit is None or split[r]:
+                continue
+            c, x = hit
+            if not _same_aa(x, res[r]):
+                bad = True
+                break
+            if c > last:
+                fixed[r], last, res[r] = c, c, x
+        if bad:
+            got["residue differs from its record"] += 1
+            continue
+        keys = _lay_row(res, nodes, fixed, mcols, width)
+        ex_rows = []
+        for j, (_, _, s, e, _) in enumerate(exons):
+            rs = of_exon[j]
+            ex_rows.append((j + 1, tok_of[j], s, e, st, rs[0] + 1 if rs else 0, rs[-1] + 1 if rs else 0,
+                            int(bool(rs) and split[rs[0]]), int(bool(rs) and split[rs[-1]]), int(j in fs)))
+        made.append((ck, keys, res, codons, ex_rows))
+        got["written"] += 1
+    if not made:
+        return got
+    at, widen, nwidth = _widening([k for _, k, _, _, _ in made], width)
+    base_aa, base_nt = os.path.join(rows_dir, fn.removesuffix(".gz")), os.path.join(rows_dir, nt_fn.removesuffix(".gz"))
+    write_fasta(base_aa, [(h, widen(s)) for h, s in aa], args.compress)
+    write_fasta(base_nt, [(h, widen(s, 3)) for h, s in nt.items()], args.compress)
+    aln_aa, aln_nt, pep, cds = [], [], [], []
+    for ck, keys, res, codons, _ in made:
+        h = f"{gene}|row|{taxon}|clus_{ck}"
+        a, n_ = ["-"] * nwidth, ["---"] * nwidth
+        for k, x, cod in zip(keys, res, codons):
+            a[at(k)], n_[at(k)] = x, cod
+        aln_aa.append((h, "".join(a)))
+        aln_nt.append((h, "".join(n_)))
+        pep.append((h, "".join(res)))
+        cds.append((h, "".join(codons)))
+    for suffix, recs_ in ((".rows.aa.fa", aln_aa), (".pep.fa", pep)):
+        write_fasta(base_aa.replace(".aa.fa", suffix), recs_, args.compress)
+    for suffix, recs_ in ((".rows.nt.fa", aln_nt), (".cds.fa", cds)):
+        write_fasta(base_nt.replace(".nt.fa", suffix), recs_, args.compress)
+    with open(os.path.join(rows_dir, f"{gene}.exons.tsv"), "w") as fp:
+        fp.write("# cluster_index exon record start end strand first_residue last_residue split_in split_out fs\n")
+        for ck, _, _, _, ex_rows in made:
+            for x in ex_rows:
+                fp.write("\t".join(map(str, (ck,) + x)) + "\n")
     return got
