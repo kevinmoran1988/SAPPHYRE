@@ -367,9 +367,9 @@ def _moved_rows(bf, rows, resolve):
 
 def _alt_rows(bf, rows, resolve, moved=None):
     """Cluster rows for exonfill's alternative isoform chains. Each gets the next
-    free index under its parent row (parent 1 with rows 1_1..1_30 gives 1_31) and
-    is added to rows. Returns {(gene, new index): (parent index, scaffold, strand,
-    start, end of the exon it replaces)}."""
+    free index under its parent's root row (parent 1 or 1_2 with rows 1_1..1_30
+    gives 1_31; never 1_2_1) and is added to rows. Returns {(gene, new index):
+    (parent index, scaffold, strand, start, end of the exon it replaces)}."""
     used = defaultdict(set)
     for r in csv.DictReader(open(os.path.join(resolve, "resolve_clusters.csv"))):
         used[r["gene"].split(".aa.fa")[0]].add(r["cluster_index"])
@@ -385,10 +385,11 @@ def _alt_rows(bf, rows, resolve, moved=None):
         if parent not in rows:
             continue
         gene, ck = rows[parent]
+        root = ck.split("_", 1)[0]
         k = 1
-        while f"{ck}_{k}" in used[gene]:
+        while f"{root}_{k}" in used[gene]:
             k += 1
-        new = f"{ck}_{k}"
+        new = f"{root}_{k}"
         used[gene].add(new)
         rows[f[1]] = (gene, new)
         xs, xe = map(int, span.split("-"))

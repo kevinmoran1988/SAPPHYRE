@@ -109,6 +109,20 @@ def test_moved_rows_owner_takes_a_new_index_and_the_upstream_row_follows(tmp_pat
     assert rows == {"X#5": ("X", "5"), "X#5_1": ("X", "6"), "X#5_2": ("X", "6_1")}
 
 
+def test_an_alternative_of_an_alternative_row_takes_the_next_root_index(tmp_path):
+    from sapphyre.outlier.exonfill_stage import _alt_rows
+    bf, resolve = _files(tmp_path)
+    (tmp_path / "exonfill" / "exonfill.chains.tsv").write_text(
+        "G\tX#5_1~m1\tX\tsc\t+\t1\t400\t-\talt_of=X#5_1:4000-4100\n"
+        "G\tX#5~m1\tX\tsc\t+\t1\t400\t-\talt_of=X#5:4200-4300\n"
+    )
+    rows = {"X#5": ("X", "5"), "X#5_1": ("X", "5_1"), "X#5_2": ("X", "5_2")}
+    alts = _alt_rows(bf, rows, resolve)
+    # under root 5, after 5_1 and 5_2: never 5_1_1
+    assert alts == {("X", "5_3"): ("5_1", "sc", "+", 4000, 4100), ("X", "5_4"): ("5", "sc", "+", 4200, 4300)}
+    assert rows["X#5_1~m1"] == ("X", "5_3") and rows["X#5~m1"] == ("X", "5_4")
+
+
 def test_moved_rows_none_without_a_rebase(tmp_path):
     bf, resolve = _files(tmp_path)
     (tmp_path / "exonfill" / "exonfill.chains.tsv").write_text(CHAINS_IN)
