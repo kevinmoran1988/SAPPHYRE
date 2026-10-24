@@ -663,7 +663,6 @@ def _place_gene(fn):
         res, nodes = list(translate(codons, args.table)), list(nodes)
         if res and res[-1] == "*":
             res, nodes, codons = res[:-1], nodes[:-1], codons[:-3]
-        res = ["X" if x == "*" else x for x in res]
         if len(res) < _min_aa(src):
             continue
         fixed = [None] * len(res)

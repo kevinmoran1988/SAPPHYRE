@@ -562,7 +562,8 @@ class ConsensusMerge:
                 )
                 row_aa, row_nt, pep, cds = row_seqs[cluster_index]
                 non_gap = len(row_aa) - row_aa.count("-")
-                if non_gap and row_aa.count("X") / non_gap > 0.15:
+                # recovered exons keep their stops as '*'
+                if non_gap and (row_aa.count("X") + row_aa.count("*")) / non_gap > 0.15:
                     continue
                 aa_out.append((new_header, row_aa))
                 nt_out.append((new_header, row_nt))
