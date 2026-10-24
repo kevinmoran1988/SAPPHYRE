@@ -1,9 +1,12 @@
+import gzip
 import time
 from collections import defaultdict
+from functools import partial
 from itertools import combinations
 from multiprocessing import get_context
 from os import listdir, makedirs, path
 from pathlib import Path
+from shutil import rmtree
 import os
 import re
 from statistics import median
@@ -22,6 +25,8 @@ from ..utils.directional_cluster import (
     enable_cluster_debug,
     take_cluster_debug_log,
 )
+# After directional_cluster, whose Pass 2 swap imports alt_splice_cluster.
+from ..utils.alt_splice_cluster import enable_alt_splice_debug, take_alt_splice_log
 
 from ..utils.common import log_worker_errors, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
@@ -169,7 +174,18 @@ def _is_module_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
 
 
 @log_worker_errors
-def log_resolved_consensus(
+def log_resolved_consensus(*args, debug=False, log_dir=None):
+    """Resolve one gene; at -dd also return its buffered alt-splice log."""
+    enable_alt_splice_debug(debug >= 2)
+    try:
+        result = _resolve_gene(*args, debug=debug, log_dir=log_dir)
+    finally:
+        alt_log = take_alt_splice_log()
+        enable_alt_splice_debug(False)
+    return (*result, alt_log)
+
+
+def _resolve_gene(
     gene, input_path, output_path, compress,
     resolve_region_overlap, resolve_consensus,
     resolve_minimum_ambig,
@@ -735,21 +751,18 @@ def main(args, sub_dir):
             pass
         with open(path.join(log_dir, "cluster_debug.log"), "w"):
             pass
-        try:
-            from ..utils.alt_splice_cluster import enable_alt_splice_debug
-            enable_alt_splice_debug(log_dir, "resolve")
-        except ImportError:
-            pass
+    # Per-gene files from the old global alt-splice log, which later stages overwrote.
+    rmtree(path.join(log_dir, "alt_splice"), ignore_errors=True)
 
     arguments = [
         (
             gene, input_folder, output_folder, compress,
             resolve_region_overlap, resolve_consensus,
             args.resolve_min_ambig,
-            _debug, log_dir,
         )
         for gene in genes
     ]
+    worker = partial(log_resolved_consensus, debug=_debug, log_dir=log_dir)
 
     # Publish the shared GFF map once: the serial path reads this global, and
     # forked workers inherit it through the initializer rather than pickling a
@@ -762,9 +775,9 @@ def main(args, sub_dir):
             initializer=_resolve_pool_init,
             initargs=(node_to_gff_data,),
         ) as pool:
-            results = pool.starmap(log_resolved_consensus, arguments)
+            results = pool.starmap(worker, arguments)
     else:
-        results = [log_resolved_consensus(*arg) for arg in arguments]
+        results = [worker(*arg) for arg in arguments]
 
     kicked_sequences = 0
     log_output = []
@@ -780,6 +793,7 @@ def main(args, sub_dir):
     # submitted so the final log is deterministic regardless of worker
     # scheduling.
     cluster_debug_by_gene = []
+    alt_splice_by_gene = []
 
     for gene_arg, result in zip(arguments, results):
         gene_name = gene_arg[0]
@@ -787,7 +801,7 @@ def main(args, sub_dir):
             gene_log, gene_has_ambig, gene_has_no_resolution,
             gene_coverage_kick, gene_has_resolution, gene_kicked_seq,
             gene_csv_data, gene_trim_info, gene_kept_nodes,
-            gene_cluster_debug,
+            gene_cluster_debug, gene_alt_splice,
         ) = result
         log_output.extend(gene_log)
         if gene_trim_info:
@@ -807,6 +821,8 @@ def main(args, sub_dir):
             csv_log.extend(gene_csv_data)
         if gene_cluster_debug:
             cluster_debug_by_gene.append((gene_name, gene_cluster_debug))
+        if gene_alt_splice:
+            alt_splice_by_gene.append((gene_name, gene_alt_splice))
 
     # Build GFF first so we know which nodes get dropped by trim collapse;
     # those nodes must also be stripped from the CSV to keep them in sync.
@@ -891,6 +907,13 @@ def main(args, sub_dir):
         with open(path.join(log_dir, "cluster_debug.log"), "w") as fp:
             for gene_name, lines in cluster_debug_by_gene:
                 fp.write(f"===== {gene_name} =====\n")
+                fp.write("\n".join(lines))
+                fp.write("\n\n")
+
+    if alt_splice_by_gene:
+        with gzip.open(path.join(log_dir, "alt_splice_resolve.log.gz"), "wt") as fp:
+            for gene_name, lines in alt_splice_by_gene:
+                fp.write(f"### {gene_name}\n")
                 fp.write("\n".join(lines))
                 fp.write("\n\n")
 

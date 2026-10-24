@@ -63,3 +63,16 @@ def test__renumber_isoforms():
 def test__label_base_isoforms():
     assert ((lambda rows: (_label_base_isoforms(rows), [r.label for r in rows])[1])([type('I',(),{'cluster_index':0,'isoform_suffix':None,'label':'X'})(), type('I',(),{'cluster_index':0,'isoform_suffix':1,'label':'Y'})()])) == (['BASE', 'Y'])
     assert ((lambda rows: (_label_base_isoforms(rows), [r.label for r in rows])[1])([type('I',(),{'cluster_index':0,'isoform_suffix':None,'label':'X'})()])) == (['X'])
+
+
+def test_alt_splice_log_buffer():
+    import sapphyre.utils.alt_splice_cluster as asc
+    asc._dbg_lines = None
+    asc._log("dropped %d", 1)
+    assert asc.take_alt_splice_log() == []
+    asc._dbg_lines = []
+    asc._log("kept %d", 2)
+    asc._dbg_taken.extend(asc._dbg_lines)
+    asc._dbg_lines = None
+    assert asc.take_alt_splice_log() == ["kept 2"]
+    assert asc.take_alt_splice_log() == []

@@ -13,7 +13,6 @@ CSV emission operates on ``IsoformRow`` objects throughout.
 from __future__ import annotations
 
 import bisect
-import os
 from collections import defaultdict, namedtuple
 
 from .directional_cluster import (
@@ -30,8 +29,6 @@ from .directional_cluster import (
 
 
 _alt_splice_debug = False
-_alt_splice_log_dir = None
-_alt_splice_stage = ""
 
 # Per-cluster info, computed once and reused. ``strand_coords`` maps strand ->
 # union of member data columns (precomputed for the host N-anchor filter).
@@ -78,34 +75,30 @@ def _make_synthetic_rec(members, largest):
     )
 
 
-def enable_alt_splice_debug(log_dir=None, stage=""):
-    """Enable alt-splice debug logging. Called when args.debug is set."""
-    global _alt_splice_debug, _alt_splice_log_dir, _alt_splice_stage
-    _alt_splice_debug = True
-    _alt_splice_log_dir = log_dir
-    _alt_splice_stage = stage
+def enable_alt_splice_debug(on=True):
+    """Buffer this process's alt-splice debug lines (drained per gene with
+    take_alt_splice_log). Set inside each resolve worker, so no other stage or
+    taxon writes them."""
+    global _alt_splice_debug
+    _alt_splice_debug = on
 
 
-def _open_log(gene):
-    if not _alt_splice_debug:
-        return None
-    if _alt_splice_log_dir:
-        log_subdir = os.path.join(_alt_splice_log_dir, "alt_splice")
-        os.makedirs(log_subdir, exist_ok=True)
-        stem = gene.split(".")[0]
-        prefix = f"{_alt_splice_stage}_" if _alt_splice_stage else ""
-        return open(os.path.join(log_subdir, f"{prefix}{stem}.log"), "w")
-    return None
+_dbg_lines = None
+_dbg_taken = []
 
 
-_dbg_fh = None
+def take_alt_splice_log():
+    """Return the buffered alt-splice debug lines and clear the buffer."""
+    lines = list(_dbg_taken)
+    _dbg_taken.clear()
+    return lines
 
 
 def _log(fmt, *args):
     """Write a debug line to the alt-splice log, if open. Lazy ``%`` formatting:
     the substitution is skipped when logging is off."""
-    if _dbg_fh is not None:
-        _dbg_fh.write((fmt % args if args else fmt) + "\n")
+    if _dbg_lines is not None:
+        _dbg_lines.append(fmt % args if args else fmt)
 
 
 # ---------------------------------------------------------------------------
@@ -964,7 +957,7 @@ def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
 
         # Audit: re-run without the internal-monotonicity gate; flag (MONO-KICK)
         # when that gate alone changes the outcome.
-        if _dbg_fh is not None:
+        if _dbg_lines is not None:
             nogate_host = _find_best_host(
                 rec, cand["ids"], cand["cov"], rec.strand,
                 eligible_hosts, info, ref_coords, median_ref_length,
@@ -1761,8 +1754,8 @@ def cluster_ids(
     ``fragment_ratio``, ``wall_positions``) are forwarded to
     ``_cluster_ids_pass1``. Returns ``(cluster_results, kicks, csv_data)``:
     surviving Pass 1 clusters plus the appended alt-splice clusters."""
-    global _dbg_fh
-    _dbg_fh = _open_log(gene)
+    global _dbg_lines
+    _dbg_lines = [] if _alt_splice_debug else None
     ref_coords_set = (frozenset(ref_coords)
                       if not isinstance(ref_coords, frozenset)
                       else ref_coords)
@@ -1834,9 +1827,9 @@ def cluster_ids(
     _log("[%s] FINAL clusters=%d kicks=%d",
          gene, len(all_results), len(p1_kicks))
 
-    if _dbg_fh is not None:
-        _dbg_fh.close()
-        _dbg_fh = None
+    if _dbg_lines is not None:
+        _dbg_taken.extend(_dbg_lines)
+        _dbg_lines = None
 
     if output_csv:
         csv_data = [iso.to_csv() for iso in all_isoforms]
