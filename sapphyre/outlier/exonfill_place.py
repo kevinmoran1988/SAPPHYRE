@@ -26,6 +26,7 @@ from ..utils.common import sequence_region
 from ..utils.core import logv
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.split_calc import build_ref_columns, cluster_row_metrics, conserved_ref_columns
+from .genome_resolve import drop_duplicate_rows
 
 _RECOVERED = ("GAP_", "FLANK_")
 _COMP = str.maketrans("ACGTN", "TGCAN")
@@ -1117,6 +1118,14 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
                 fam.append((g, placed_toks(kid_toks, got), None))
             _mark_new_base(fam, parent)
         flush()
+    # filling a row's gaps can give it exactly an alternative's records; one row then stands for both
+    path = os.path.join(out, "exonfill_clusters.csv")
+    lines = open(path).read().splitlines()
+    rows, dropped = drop_duplicate_rows(lines[1:])
+    if dropped:
+        with open(path, "w") as o:
+            o.write("\n".join(lines[:1] + rows) + "\n")
+        logv(f"exonfill: {len(dropped)} rows identical to another row of their group after filling, dropped")
     return placed
 
 
