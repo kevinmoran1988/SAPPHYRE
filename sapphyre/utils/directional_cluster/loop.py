@@ -174,6 +174,15 @@ def cluster_ids(
             else:
                 last_rec = rec
 
+        def _sub_exon_fragment(rec):
+            # Inside the cluster bar the edge tolerance, under half its member, not at the N-terminus.
+            if len(rec.seq_data_coords - cluster_coords) > _CONTAINMENT_EDGE_TOL:
+                return False
+            best = max(members_meta, key=lambda m: len(rec.seq_data_coords & m.rec.seq_data_coords))
+            if 2 * len(rec.seq_data_coords & best.rec.seq_data_coords) >= len(best.rec.seq_data_coords):
+                return False
+            return sum(1 for c in cluster_coords if c < rec.min_data_col) > _CONTAINMENT_EDGE_TOL
+
         def _is_copy_head(pending, rec):
             """rec continues pending forward within the same locus."""
             return (
@@ -887,7 +896,8 @@ def cluster_ids(
                     )
                     stray_or_copy = (
                         len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
-                        and metrics["candidate_overlap"] >= _STRAY_MIN_OVERLAP
+                        and (metrics["candidate_overlap"] >= _STRAY_MIN_OVERLAP
+                             or _sub_exon_fragment(rec))
                         and not metrics["has_new_content"]
                         and behind_frontier
                     )
