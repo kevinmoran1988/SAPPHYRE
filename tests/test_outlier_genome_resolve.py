@@ -55,3 +55,21 @@ def test_log_resolved_consensus_alt_splice_log(monkeypatch, tmp_path):
     assert gr.log_resolved_consensus("g3", debug=2) == ("g3", ["gene g3"])
     assert asc._alt_splice_debug is False
     assert list(tmp_path.iterdir()) == []
+
+
+def test_drop_duplicate_rows():
+    from sapphyre.outlier.genome_resolve import drop_duplicate_rows
+    rows = [
+        "g.aa.fa,0,3,0.9,0,1; 2; 3,,BASE,,",
+        "g.aa.fa,0_1,3,0.9,0,3; 2; 1,,IMX,,",          # same records as the BASE once resolve kicked one
+        "g.aa.fa,1,2,0.8,0,7; 8,,BASE,,",
+        "g.aa.fa,1_2,3,0.8,0,7; 9; 10,,N-terminal,,",
+        "g.aa.fa,1_1,3,0.8,0,7; 9; 10,,N-terminal,,",  # two alternatives become equal: lower suffix stays
+        "g.aa.fa,2,2,0.7,0,4; 5,,,,",
+    ]
+    out, dropped = drop_duplicate_rows(rows)
+    assert out == ["g.aa.fa,0,3,0.9,0,1; 2; 3,,,,",
+                   "g.aa.fa,1,2,0.8,0,7; 8,,BASE,,",
+                   "g.aa.fa,1_1,3,0.8,0,7; 9; 10,,N-terminal,,",
+                   "g.aa.fa,2,2,0.7,0,4; 5,,,,"]
+    assert sorted(dropped) == [("0_1", "0"), ("1_2", "1_1")]

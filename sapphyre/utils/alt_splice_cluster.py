@@ -1272,6 +1272,111 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
     return True, (gap, combined, kept, replaced, cut)
 
 
+def _base_extension(cand, slots, replaced, mode):
+    """Candidate records past the host's end on the joining side: a completion gives all of them,
+    an alternative only those clear of the exons it replaces."""
+    if not replaced:
+        return list(cand["recs"])
+    host_cols = set().union(*(s.seq_data_coords for s in slots))
+    rep_cols = set().union(*(s.seq_data_coords for s in replaced))
+    lo, hi = min(host_cols), max(host_cols)
+    ext = []
+    for r in cand["recs"]:
+        if len(r.seq_data_coords & rep_cols) > _seam_tol(r) or len(r.seq_data_coords & host_cols) > _seam_tol(r):
+            continue
+        if (mode == "C" and r.min_data_col > hi - _ANCHOR_SEAM_TOL) or (
+                mode == "N" and r.max_data_col < lo + _ANCHOR_SEAM_TOL):
+            ext.append(r)
+    return ext
+
+
+def _extend_rows(isoforms, host_ext, final, p1_results, node_to_rec, ref_coords,
+                 median_ref_length):
+    """Add each join's extension records to the host's rows that hold the host exons it
+    attached to, each record only where the row lacks its columns, then drop rows that became
+    copies of their BASE.
+    After an alternative join, same-end alternatives keep their own terminus."""
+    if not host_ext:
+        return list(isoforms)
+    for di, exts in host_ext.items():
+        target = final.get(di, di)
+        for mode, recs, anchors, completion in exts:
+            same_end = "C-terminal" if mode == "C" else "N-terminal"
+            base_added = []
+            for iso in isoforms:
+                if iso.cluster_index != target:
+                    continue
+                held = set(iso.nodes)
+                if not all(group & held for group in anchors):
+                    continue
+                if iso.label == same_end and not completion:
+                    continue
+                cols = set()
+                for nd in iso.nodes:
+                    r = _resolve_node(node_to_rec, nd)
+                    if r is not None:
+                        cols.update(r.seq_data_coords)
+                # record by record: one mostly on the row's columns is left out, not the rest with it
+                add = [r for r in recs if _bare(r.node) not in held
+                       and len(r.seq_data_coords - cols) >= _TERM_MIN_FIT * len(r.seq_data_coords)]
+                if not add:
+                    continue
+                iso.nodes = sorted(held | {_bare(r.node) for r in add})
+                iso.count = len(iso.nodes)
+                if median_ref_length:
+                    cols = cols.union(*(r.seq_data_coords for r in add))
+                    iso.coverage = len(cols & ref_coords) / median_ref_length
+                if iso.isoform_suffix is None:
+                    base_added = add
+            if base_added and target < len(p1_results):
+                have = p1_results[target].node_set
+                p1_results[target].members.extend(
+                    ClusterMember(r, "extending") for r in base_added if r.node not in have)
+    base_nodes = {iso.cluster_index: frozenset(iso.nodes)
+                  for iso in isoforms if iso.isoform_suffix is None}
+    return [iso for iso in isoforms
+            if iso.isoform_suffix is None
+            or frozenset(iso.nodes) != base_nodes.get(iso.cluster_index)]
+
+
+def _retype_extended(isoforms, hosts, node_to_rec):
+    """Type the alternatives of extended hosts by where they differ from the BASE in genome
+    order: own records all before the shared ones N-terminal, all after C-terminal, between
+    them IMX. Extension can put shared exons on both sides of a row typed at its join."""
+    base = {iso.cluster_index: set(iso.nodes) for iso in isoforms if iso.isoform_suffix is None}
+    for iso in isoforms:
+        if (iso.isoform_suffix is None or iso.cluster_index not in hosts
+                or iso.label not in ("N-terminal", "C-terminal", "IMX")):
+            continue
+        b = base.get(iso.cluster_index)
+        if b is None:
+            continue
+        held = set(iso.nodes)
+        recs = lambda names: [r for r in (_resolve_node(node_to_rec, n) for n in names)
+                              if r is not None and r.genomic_start is not None]
+        own, shared = recs(held - b), recs(held & b)
+        if not own or not shared:
+            continue
+        sgn = -1 if own[0].strand == "-" else 1
+        first, last = min(sgn * r.genomic_start for r in shared), max(sgn * r.genomic_start for r in shared)
+        pos = [sgn * r.genomic_start for r in own]
+        if all(p < first for p in pos):
+            iso.label = "N-terminal"
+        elif all(p > last for p in pos):
+            iso.label = "C-terminal"
+        elif all(first < p < last for p in pos):
+            iso.label = "IMX"
+
+
+def _final_host(ci, merged_to_host):
+    """Follow absorbed-into links from cluster ci to the cluster at the end."""
+    seen = {ci}
+    while ci in merged_to_host and merged_to_host[ci] not in seen:
+        ci = merged_to_host[ci]
+        seen.add(ci)
+    return ci
+
+
 def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                     median_ref_length, max_id_distance, gene,
                     wall_positions=None):
@@ -1282,6 +1387,9 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
     merged_indices = set()
     merged_to_host = {}
     merged_anchor_exons = {}
+    # Candidate records that lie past a host's end, owed to the host's own rows.
+    host_ext = defaultdict(list)
+    merged_mode = {}  # absorbed cluster -> end it joined at
 
     chains = _build_chains(cluster_results)
     hosts = [ci for ci, ch in enumerate(chains)
@@ -1377,6 +1485,10 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
             for di in hosts:
                 if di == cand["cluster_idx"] or parent not in host_parents[di]:
                     continue
+                # Joining a host already absorbed into this candidate would form a cycle.
+                if cand["source"] == "cluster" and _final_host(di, merged_to_host) == cand["cluster_idx"]:
+                    _log("    host[%d] SKIP cycle", di)
+                    continue
                 slots = [r for r in chains[di].members
                          if r.strand == strand and r.parent == parent]
                 if len(slots) < 2:
@@ -1434,19 +1546,47 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                          "; ".join(s.node for s in kept))
                     key = ((0, gap) if gap is not None else (1, dist), -comb, di)
                     if best is None or key < best[0]:
-                        best = (key, di, mode, comb, kept)
+                        best = (key, di, mode, comb, kept, replaced)
             if best is None:
                 _log("    -> NO DONOR FOUND")
                 waiting.append(cand)
                 continue
 
-            _, di, mode, comb, kept = best
+            _, di, mode, comb, kept, replaced = best
             frontier[(di, strand)].update(cand["ids"])
             cand_g = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
             frontier_pos.setdefault((di, strand, parent), []).extend(cand_g)
             if cand_g:
                 alt_pos.setdefault((di, strand, parent), []).append(min(cand_g))
             kept_nodes = {s.node for s in kept}
+            if cand["source"] == "cluster":
+                merged_indices.add(cand["cluster_idx"])
+                merged_to_host[cand["cluster_idx"]] = di
+                merged_anchor_exons[cand["cluster_idx"]] = kept_nodes
+            merged_mode[cand["cluster_idx"]] = mode
+            slots = [r for r in chains[di].members if r.strand == strand and r.parent == parent]
+            ext = _base_extension(cand, slots, replaced, mode)
+            if not replaced and cand["source"] == "cluster":
+                # the candidate's own BASE path, so its moved BASE row duplicates the extended one
+                base_row = next((iso for iso in cluster_results[cand["cluster_idx"]].isoform_rows
+                                 if iso.isoform_suffix is None), None)
+                path = [r for r in (_resolve_node(node_to_rec, n) for n in (base_row.nodes if base_row else ()))
+                        if r is not None and r.strand == strand and r.parent == parent and r.seq_data_coords]
+                ext = path or ext
+            if ext:
+                # each anchor exon, or a module-slot alternative of it, must be in a row it extends
+                mates = {}
+                for slot in cluster_results[di].module_slots:
+                    group = frozenset(_bare(n) for n in slot)
+                    for n in group:
+                        mates[n] = group
+                anchors = [mates.get(_bare(n), frozenset([_bare(n)])) for n in kept_nodes]
+                host_ext[di].append((mode, ext, anchors, not replaced))
+                _log("    EXTEND host[%d] %s base with %s", di, mode,
+                     "; ".join(r.node for r in ext))
+            if not replaced:
+                # its row stays until the extended BASE is shown to hold all of it
+                _log("[%s] COMPLETION %s into cluster[%d] mode=%s", gene, label, di, mode)
             cand_members = [ClusterMember(node_to_rec[n], "extending")
                             for n in sorted(cand["nodes"]) if n in node_to_rec]
             cand_members += [ClusterMember(s, "extending") for s in kept]
@@ -1470,10 +1610,6 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
             alt_results.append(ClusterResult(
                 members=cand_members, coverage=comb,
                 module_slots=[], isoform_rows=[iso_row]))
-            if cand["source"] == "cluster":
-                merged_indices.add(cand["cluster_idx"])
-                merged_to_host[cand["cluster_idx"]] = di
-                merged_anchor_exons[cand["cluster_idx"]] = kept_nodes
             _log("[%s] ALT_SPLICE %s + anchor_exons from cluster[%d] cov=%.3f "
                  "iso=%d_%d mode=%s", gene, label, di, comb, di, iso_num, mode)
 
@@ -1483,7 +1619,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
         pending = waiting
 
     return (alt_results, alt_isoforms, merged_indices,
-            merged_to_host, merged_anchor_exons)
+            merged_to_host, merged_anchor_exons, host_ext, merged_mode)
 
 
 # ---------------------------------------------------------------------------
@@ -1529,7 +1665,7 @@ def _recombine_row(new_base, bare_nodes, all_coords, ref_coords,
 
 def _reparent_kept_isoforms(p1_isoforms, merged_to_host, merged_anchor_exons,
                             alt_nodesets, node_to_rec, ref_coords,
-                            median_ref_length, host_iso_count, gene):
+                            median_ref_length, host_iso_count, gene, merged_mode=None):
     """Re-parent a consumed cluster's isoforms onto the host.
 
     Each isoform is recombined with the host's anchor_exons under a fresh
@@ -1564,7 +1700,9 @@ def _reparent_kept_isoforms(p1_isoforms, merged_to_host, merged_anchor_exons,
         # Re-classify the terminal label against the merged whole: the p1 label is
         # relative to the source fragment, so once the host anchors are grafted on,
         # content past the labeled terminus makes it an internal cassette (IMX).
-        label = iso.label or "N-terminal"
+        # the consumed cluster's own BASE is the host's alternative at the end it joined
+        label = iso.label if iso.label and iso.label != "BASE" else (
+            "C-terminal" if (merged_mode or {}).get(old_base) == "C" else "N-terminal")
         if frag_coords and anchor_coords:
             if label == "C-terminal" and max(anchor_coords) > max(frag_coords):
                 label = "IMX"
@@ -1774,10 +1912,12 @@ def cluster_ids(
     node_to_rec = {r.node: r for r in ids}
 
     (alt_results, alt_isoforms, merged_indices,
-     merged_to_host, merged_anchor_exons) = _pass2_terminal(
+     merged_to_host, merged_anchor_exons, host_ext, merged_mode) = _pass2_terminal(
         p1_results, p1_kicks, node_to_rec, ref_coords_set,
         median_ref_length, max_id_distance, gene,
         wall_positions=kwargs.get("wall_positions"))
+    # An absorbed cluster's rows go to the end of its chain, not to a host that was absorbed too.
+    merged_to_host = {c: _final_host(c, merged_to_host) for c in merged_to_host}
 
     # ---- Merge Pass 1 + Pass 2 results ----
     if merged_indices:
@@ -1807,7 +1947,7 @@ def cluster_ids(
 
     kept_isoforms = _reparent_kept_isoforms(
         p1_isoforms, merged_to_host, merged_anchor_exons, alt_nodesets,
-        node_to_rec, ref_coords_set, median_ref_length, host_iso_count, gene)
+        node_to_rec, ref_coords_set, median_ref_length, host_iso_count, gene, merged_mode)
 
     # If alt-splice host itself was consumed, the alt rows need
     # re-parenting and recombining with the new host's anchor_exons.
@@ -1817,7 +1957,10 @@ def cluster_ids(
         host_iso_count, gene,
     )
 
-    all_isoforms = kept_isoforms + final_alt_isoforms
+    all_isoforms = _extend_rows(
+        kept_isoforms + final_alt_isoforms, host_ext, merged_to_host, p1_results,
+        node_to_rec, ref_coords_set, median_ref_length)
+    _retype_extended(all_isoforms, {merged_to_host.get(di, di) for di in host_ext}, node_to_rec)
     _label_base_isoforms(all_isoforms)
     _renumber_isoforms(all_isoforms, node_to_rec)
     _assign_pass2_groups(all_isoforms)

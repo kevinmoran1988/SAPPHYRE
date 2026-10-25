@@ -95,6 +95,35 @@ class NODE(Struct):
     children: list
 
 
+def drop_duplicate_rows(csv_rows):
+    """Rows of one group holding the same records after resolve: keep the unsuffixed row, else
+    the lowest suffix; a group's BASE left alone loses its label. Returns (rows, [(dropped, kept)])."""
+    def rank(ci):
+        suffix = ci.split("_", 1)[1] if "_" in ci else ""
+        return (0, 0) if not suffix else (1, int(suffix)) if suffix.isdigit() else (2, 0)
+
+    parsed = [line.split(",") for line in csv_rows]
+    keep_for = {}
+    for fields in sorted((f for f in parsed if len(f) > 5), key=lambda f: rank(f[1])):
+        key = (fields[0], fields[1].split("_")[0],
+               frozenset(n.strip() for n in fields[5].split(";") if n.strip()))
+        keep_for.setdefault(key, fields[1])
+    out, dropped, left = [], [], {}
+    for fields in parsed:
+        if len(fields) > 5:
+            key = (fields[0], fields[1].split("_")[0],
+                   frozenset(n.strip() for n in fields[5].split(";") if n.strip()))
+            if keep_for[key] != fields[1]:
+                dropped.append((fields[1], keep_for[key]))
+                continue
+            left.setdefault((fields[0], fields[1].split("_")[0]), []).append(fields)
+        out.append(fields)
+    for rows in left.values():
+        if len(rows) == 1 and len(rows[0]) > 7 and rows[0][7] == "BASE":
+            rows[0][7] = ""
+    return [",".join(f) for f in out], dropped
+
+
 def del_cols(sequence, columns, nt=False):
     """Mask specified columns with gap characters. NT mode masks codons."""
     if not columns:
@@ -596,6 +625,11 @@ def _resolve_gene(
             fields[5] = "; ".join(surviving)
             filtered_csv_data.append(",".join(fields))
         cluster_csv_data = filtered_csv_data
+
+    if cluster_csv_data:
+        cluster_csv_data, dropped = drop_duplicate_rows(cluster_csv_data)
+        for row, kept in dropped:
+            _dbg("  CSV row %s duplicates %s after resolve, dropped", row, kept)
 
     # cluster_gene stamps one whole-cluster coverage/ambiguity onto every
     # isoform row; recompute fields[3] (coverage) and fields[4] (ambiguity

@@ -76,3 +76,146 @@ def test_alt_splice_log_buffer():
     asc._dbg_lines = None
     assert asc.take_alt_splice_log() == ["kept 2"]
     assert asc.take_alt_splice_log() == []
+
+
+def test__final_host():
+    from sapphyre.utils.alt_splice_cluster import _final_host
+    assert _final_host(0, {}) == 0
+    assert _final_host(0, {0: 1, 1: 2}) == 2
+    assert _final_host(3, {0: 1, 1: 2}) == 3
+    # A leftover two-way link stops instead of looping.
+    assert _final_host(0, {0: 1, 1: 0}) == 1
+
+
+def test__reparent_kept_isoforms_chain():
+    from sapphyre.utils.alt_splice_cluster import _final_host, _reparent_kept_isoforms
+    from sapphyre.utils.directional_cluster.core import IsoformRow
+
+    def row(ci, suf, nodes, label=""):
+        return IsoformRow(gene="g", cluster_index=ci, isoform_suffix=suf, count=len(nodes),
+                          coverage=0.5, ambiguous_positions=0, ambiguous_fraction=0.0,
+                          nodes=nodes, label=label)
+
+    def rec(cols):
+        return type("R", (), {"seq_data_coords": set(cols)})()
+
+    # Cluster 0 joined host 1, then host 1 (with its alternative row) joined host 2.
+    chain = {0: 1, 1: 2}
+    final = {c: _final_host(c, chain) for c in chain}
+    rows = [row(0, None, ["10"]), row(1, None, ["20"]), row(1, 1, ["21"], "N-terminal"),
+            row(2, None, ["30"])]
+    node_to_rec = {"10": rec(range(0, 10)), "20": rec(range(10, 20)), "21": rec(range(10, 20)),
+                   "30": rec(range(20, 40))}
+    out = _reparent_kept_isoforms(rows, final, {0: {"20"}, 1: {"30"}}, {}, node_to_rec,
+                                  frozenset(range(40)), 40, {2: 0}, "g")
+    assert sorted((r.cluster_index, r.isoform_suffix or 0) for r in out) == [(2, 0), (2, 1), (2, 2), (2, 3)]
+
+
+def _rec(node, cols):
+    cols = set(cols)
+    return type("R", (), {"node": node, "seq_data_coords": cols,
+                          "min_data_col": min(cols), "max_data_col": max(cols)})()
+
+
+def test__base_extension():
+    from sapphyre.utils.alt_splice_cluster import _base_extension
+    host = [_rec("h1", range(0, 50)), _rec("h2", range(50, 100))]
+    cand = {"recs": [_rec("c1", range(50, 100)), _rec("c2", range(100, 150))]}
+    # Alternative end: c1 replaces h2, c2 lies past the host and is owed to its BASE.
+    assert [r.node for r in _base_extension(cand, host, [host[1]], "C")] == ["c2"]
+    # Completion: every candidate record extends the host.
+    comp = {"recs": [_rec("c3", range(100, 150))]}
+    assert [r.node for r in _base_extension(comp, host, [], "C")] == ["c3"]
+    # An alternative start with nothing before the host gives no extension.
+    start = {"recs": [_rec("c4", range(0, 50))]}
+    assert _base_extension(start, host, [host[0]], "N") == []
+
+
+def test__extend_rows():
+    from sapphyre.utils.alt_splice_cluster import _extend_rows
+    from sapphyre.utils.directional_cluster.core import IsoformRow
+
+    def row(suf, nodes, label=""):
+        return IsoformRow(gene="g", cluster_index=0, isoform_suffix=suf, count=len(nodes),
+                          coverage=0.5, ambiguous_positions=0, ambiguous_fraction=0.0,
+                          nodes=list(nodes), label=label)
+
+    recs = {"h1": _rec("h1", range(0, 50)), "h2": _rec("h2", range(50, 100)),
+            "m1": _rec("m1", range(0, 50)), "c1": _rec("c1", range(50, 100)),
+            "c2": _rec("c2", range(100, 150)), "e2": _rec("e2", range(100, 150))}
+    rows = [row(None, ["h1", "h2"]), row(1, ["m1", "h2"], "IMX"),
+            row(2, ["h1", "c1", "c2"], "C-terminal"), row(3, ["h1", "h2", "e2"], "C-terminal")]
+    out = _extend_rows(rows, {0: [("C", [recs["c2"]], [frozenset({"h1", "m1"})], False)]}, {}, [], recs, frozenset(range(150)), 150)
+    by = {r.isoform_suffix: sorted(r.nodes) for r in out}
+    assert by[None] == ["c2", "h1", "h2"]          # BASE gets the shared 3' exon
+    assert by[1] == ["c2", "h2", "m1"]             # so does its IMX variant, m1 being h1's slot-mate
+    assert by[2] == ["c1", "c2", "h1"]             # the alternative already has it
+    assert by[3] == ["e2", "h1", "h2"]             # a same-end alternative keeps its own end
+    # A completion row equal to the extended BASE is dropped.
+    rows = [row(None, ["h1", "h2"]), row(1, ["c2", "h1", "h2"], "N-terminal")]
+    out = _extend_rows(rows, {0: [("C", [recs["c2"]], [frozenset({"h1"}), frozenset({"h2"})], True)]}, {}, [], recs, frozenset(range(150)), 150)
+    assert [(r.isoform_suffix, r.nodes) for r in out] == [(None, ["c2", "h1", "h2"])]
+    # A completion after a same-end alternative's own exon extends that row, not the BASE (Dmel sdscam 50).
+    rows = [row(None, ["h1", "h2"]), row(1, ["h1", "e2"], "C-terminal")]
+    recs["e2"] = _rec("e2", range(50, 100))
+    out = _extend_rows(rows, {0: [("C", [recs["c2"]], [frozenset({"h1"}), frozenset({"e2"})], True)]}, {}, [], recs, frozenset(range(150)), 150)
+    assert {r.isoform_suffix: sorted(r.nodes) for r in out} == {None: ["h1", "h2"], 1: ["c2", "e2", "h1"]}
+
+
+def test__reparent_kept_isoforms_base_label():
+    from sapphyre.utils.alt_splice_cluster import _reparent_kept_isoforms
+    from sapphyre.utils.directional_cluster.core import IsoformRow
+    rec = lambda cols: type("R", (), {"seq_data_coords": set(cols)})()
+    row = IsoformRow(gene="g", cluster_index=0, isoform_suffix=None, count=1, coverage=0.5,
+                     ambiguous_positions=0, ambiguous_fraction=0.0, nodes=["10"], label="BASE")
+    out = _reparent_kept_isoforms([row], {0: 1}, {0: {"20"}}, {}, {"10": rec(range(50, 60)), "20": rec(range(0, 10))},
+                                  frozenset(range(60)), 60, {}, "g", {0: "C"})
+    # The absorbed cluster's own BASE becomes the host's C-terminal alternative.
+    assert [(r.cluster_index, r.label) for r in out] == [(1, "C-terminal")]
+
+
+def test__extend_rows_skips_only_the_nested_piece():
+    # GT1 41 shape: the completion brings a new exon and a piece inside the host's first exon
+    from sapphyre.utils.alt_splice_cluster import _extend_rows
+    from sapphyre.utils.directional_cluster.core import IsoformRow
+    recs = {"h1": _rec("h1", range(269, 405)), "h2": _rec("h2", range(405, 499)),
+            "c1": _rec("c1", range(96, 268)), "c2": _rec("c2", range(324, 359))}
+    base = IsoformRow(gene="g", cluster_index=0, isoform_suffix=None, count=2, coverage=0.4,
+                      ambiguous_positions=0, ambiguous_fraction=0.0, nodes=["h1", "h2"])
+    copy = IsoformRow(gene="g", cluster_index=0, isoform_suffix=1, count=3, coverage=0.8,
+                      ambiguous_positions=0, ambiguous_fraction=0.0, nodes=["c1", "h1", "h2"], label="N-terminal")
+    out = _extend_rows([base, copy], {0: [("N", [recs["c1"], recs["c2"]], [frozenset({"h1"}), frozenset({"h2"})], True)]},
+                       {}, [], recs, frozenset(range(500)), 500)
+    assert [(r.isoform_suffix, sorted(r.nodes)) for r in out] == [(None, ["c1", "h1", "h2"])]
+
+
+def test__retype_extended():
+    from sapphyre.utils.alt_splice_cluster import _retype_extended
+    from sapphyre.utils.directional_cluster.core import IsoformRow
+    rec = lambda g: type("R", (), {"genomic_start": g, "strand": "+"})()
+    recs = {"a": rec(100), "b": rec(200), "b2": rec(250), "c": rec(300), "z": rec(50)}
+
+    def row(suf, nodes, label):
+        return IsoformRow(gene="g", cluster_index=0, isoform_suffix=suf, count=len(nodes), coverage=0.5,
+                          ambiguous_positions=0, ambiguous_fraction=0.0, nodes=nodes, label=label)
+    rows = [row(None, ["a", "b", "c"], "BASE"), row(1, ["a", "b2", "c"], "N-terminal"),
+            row(2, ["z", "b", "c"], "IMX"), row(3, ["a", "b2", "c"], "N-terminal")]
+    _retype_extended(rows, {0}, recs)
+    # Belonocnema 17a shape: swapped exon between shared ones is internal; an upstream own exon is N-terminal.
+    assert [r.label for r in rows] == ["BASE", "IMX", "N-terminal", "IMX"]
+    rows = [row(None, ["a", "b", "c"], "BASE"), row(1, ["a", "b2", "c"], "N-terminal")]
+    _retype_extended(rows, set(), recs)
+    assert rows[1].label == "N-terminal"           # hosts without an extension are left alone
+
+
+def test__extend_rows_adds_a_mostly_new_overlapping_exon():
+    # Episyrphus spt16: the completion's first exon shares 20 of its 44 columns with the BASE's first exon
+    from sapphyre.utils.alt_splice_cluster import _extend_rows
+    from sapphyre.utils.directional_cluster.core import IsoformRow
+    recs = {"e1": _rec("e1", range(0, 44)), "e2": _rec("e2", range(24, 59)), "e3": _rec("e3", range(59, 110))}
+    base = IsoformRow(gene="g", cluster_index=0, isoform_suffix=None, count=2, coverage=0.5,
+                      ambiguous_positions=0, ambiguous_fraction=0.0, nodes=["e2", "e3"])
+    out = _extend_rows([base], {0: [("N", [recs["e1"]], [frozenset({"e2"}), frozenset({"e3"})], True)]},
+                       {}, [], recs, frozenset(range(110)), 110)
+    assert sorted(out[0].nodes) == ["e1", "e2", "e3"]
+
