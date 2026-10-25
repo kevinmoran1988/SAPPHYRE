@@ -423,6 +423,24 @@ def _promote_failed_bases(rows, min_coverage, gff_data):
     return promoted
 
 
+def _keep_under_floor(rows, min_coverage):
+    """Rows under the coverage floor in a group where another row passes are kept,
+    untyped, and tagged: their pseudogene tag, or low_coverage. Returns their keys."""
+    groups = defaultdict(list)
+    for row in rows:
+        groups[(row["gene"], row["cluster_index"].split("_", 1)[0])].append(row)
+    kept = set()
+    for members in groups.values():
+        low = [r for r in members if float(r["cluster_coverage"]) < min_coverage]
+        if not low or len(low) == len(members):
+            continue
+        for r in low:
+            r["isoform_type"] = ""
+            r["pseudogenic"] = r.get("pseudogenic", "").strip() or "low_coverage"
+            kept.add((r["gene"], r["cluster_index"]))
+    return kept
+
+
 def _merge_job(index):
     """Merge one gene. Runs in a forked consensus-merge worker."""
     return _MERGE.do_gene(*_MERGE_JOBS[index])
@@ -433,6 +451,7 @@ class ConsensusMerge:
         self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
         is_genome, is_gfm, compress, debug, threshold, req_seq_coverage,
         node_to_gff_data, resolve_clusters, rows_dir=None, exact_output=None,
+        kept_under_floor=frozenset(),
     ):
         self.aa_gene_input = aa_gene_input
         self.nt_gene_input = nt_gene_input
@@ -448,6 +467,7 @@ class ConsensusMerge:
         self.resolve_clusters = resolve_clusters
         self.rows_dir = rows_dir
         self.exact_output = exact_output
+        self.kept_under_floor = kept_under_floor
 
     @log_worker_errors
     def do_gene(self, aa_gene, nt_gene):
@@ -526,9 +546,12 @@ class ConsensusMerge:
                 resolve_entries = self.resolve_clusters.get(alt_key, [])
 
             final_clusters = []
+            kept_rows = set()
             for cluster_index, coverage, node_set, pseudo_tag, raw_line in resolve_entries:
                 if coverage < self.req_seq_coverage:
-                    continue
+                    if (raw_line.split(",", 1)[0], cluster_index) not in self.kept_under_floor:
+                        continue
+                    kept_rows.add(cluster_index)
 
                 cluster_nodes = {f"{n}" for n in node_set}
                 if cluster_nodes:
@@ -539,7 +562,8 @@ class ConsensusMerge:
 
             iso_sets_by_base = defaultdict(dict)
             for c_nodes, c_index in final_clusters:
-                iso_sets_by_base[str(c_index).split("_", 1)[0]][c_index] = c_nodes
+                if c_index not in kept_rows:
+                    iso_sets_by_base[str(c_index).split("_", 1)[0]][c_index] = c_nodes
             for isos in iso_sets_by_base.values():
                 if len(isos) < 2:
                     continue
@@ -877,6 +901,7 @@ def do_folder(input_folder, args):
     # The cluster CSV is produced by the genome outlier path every iteration and
     # never by reads, so it is the correct gate here.
     resolve_clusters = defaultdict(list)
+    kept_under_floor = frozenset()
     resolve_header = []
     multi_exon_col = None
     pass2_group_col = None
@@ -919,6 +944,9 @@ def do_folder(input_folder, args):
                  f"siblings retyped {retyped}", level=2)
         if _promoted:
             logv(f"Promoted {len(_promoted)} alternatives whose base fell under the coverage floor", level=1)
+        kept_under_floor = frozenset(_keep_under_floor(_rows, args.cluster_min_coverage))
+        if kept_under_floor:
+            logv(f"Kept {len(kept_under_floor)} rows under the coverage floor beside a passing row, tagged", level=1)
         _rows, resolve_header = mxm_label.run(
             gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
             log_path=path.join(orthoset_root, "merge", "mxm_label_debug.log"),
@@ -960,6 +988,7 @@ def do_folder(input_folder, args):
         is_genome, alternative_gene_finding_mode, args.compress, args.debug,
         args.consensus_threshold, args.cluster_min_coverage,
         node_to_gff_data, resolve_clusters, rows_dir, exact_output,
+        kept_under_floor,
     )
 
     logs = []
@@ -1054,7 +1083,7 @@ def do_folder(input_folder, args):
                     cov = float(as_fields[3])
                 except (ValueError, TypeError, IndexError):
                     cov = 0.0
-                if cov < args.cluster_min_coverage:
+                if cov < args.cluster_min_coverage and (as_fields[0], as_fields[1]) not in kept_under_floor:
                     continue
 
                 nodes = [n.strip() for n in as_fields[5].split("; ") if n.strip()]

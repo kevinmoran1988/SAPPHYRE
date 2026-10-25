@@ -140,6 +140,18 @@ def test_a_lone_passing_alternative_becomes_a_plain_row_and_ties_go_to_the_lowes
     assert _promote_failed_bases(tie, 0.5, _GFF)[0][2] == "5_2"
 
 
+def test_rows_under_the_floor_are_kept_tagged_only_beside_a_passing_row():
+    from sapphyre.consensus_merge import _keep_under_floor
+    group = _rows_for(("3", 0.2, ["e2"], "BASE"), ("3_1", 0.9, ["e1", "e2"], "BASE"),
+                      ("3_2", 0.3, ["e1", "e4b"], "C-terminal"))
+    group[0]["pseudogenic"] = "stop:3"
+    lone = _rows_for(("6", 0.2, ["e2"], ""))
+    failing = _rows_for(("7", 0.2, ["e2"], "BASE"), ("7_1", 0.4, ["e1", "e2"], "N-terminal"))
+    assert _keep_under_floor(group + lone + failing, 0.5) == {("g", "3"), ("g", "3_2")}
+    assert [(r["isoform_type"], r.get("pseudogenic", "")) for r in group] == [("", "stop:3"), ("BASE", ""), ("", "low_coverage")]
+    assert [(r["isoform_type"], r.get("pseudogenic", "")) for r in lone + failing] == [("", ""), ("BASE", ""), ("N-terminal", "")]
+
+
 def test_retyping_follows_the_strand():
     from sapphyre.consensus_merge import _retype_against
     minus = {k: (r, s, e, "-") for k, (r, s, e, _) in _GFF.items()}
