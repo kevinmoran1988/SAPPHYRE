@@ -15,6 +15,7 @@ from sapphyre.genomic.reporter import log_count_change
 from sapphyre.genomic.reporter import _format_change_log
 from sapphyre.genomic.reporter import Hit
 from sapphyre.genomic.reporter import cluster_correct_hits
+from sapphyre.genomic.reporter import merge_gene_subgroups
 
 
 def test_normalize_gene_name():
@@ -85,3 +86,21 @@ def test_cluster_correct_hits_multi_exon_raw_node():
     cluster_correct_hits(hits, "taxon", cluster_gap_bp=1500, change_log=log)
     assert {h.gene for h in hits if h.raw_node == 44559} == {"Dscam1"}
     assert not [line for line in log if "no-evidence run" in line]
+
+
+def test_merge_gene_subgroups_single_group():
+    # A taxon whose split gene hit one reference group only still gets the base name.
+    a = _hit("1", 1, 1, "iteration1_clan2_group0", 50.0, 100, 400)
+    b = _hit("2", 2, 1, "clan3", 40.0, 900, 1200)
+    merged, raw = merge_gene_subgroups({a.gene: [a], b.gene: [b]}, "taxon")
+    assert sorted(merged) == ["clan2", "clan3"]
+    assert a.gene == "clan2" and "clan2" in a.header
+    assert raw["clan2"] == {"iteration1_clan2_group0"}
+
+
+def test_merge_gene_subgroups_two_groups():
+    a = _hit("1", 1, 1, "iteration1_clan2_group0", 50.0, 100, 400)
+    c = _hit("3", 3, 1, "iteration1_clan2_group1", 45.0, 2000, 2300)
+    merged, raw = merge_gene_subgroups({a.gene: [a], c.gene: [c]}, "taxon")
+    assert list(merged) == ["clan2"] and len(merged["clan2"]) == 2
+    assert raw["clan2"] == {"iteration1_clan2_group0", "iteration1_clan2_group1"}

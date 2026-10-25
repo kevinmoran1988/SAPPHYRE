@@ -924,6 +924,22 @@ def _build_hit_header(hit: Hit, taxa_id: str) -> None:
         hit.header = new_header
 
 
+def merge_gene_subgroups(gene_to_hits: dict, taxa_id: str) -> tuple[dict, dict]:
+    """Every gene's iteration/group subgroups under its normalized name, one MSA per gene."""
+    norm_to_raw_genes = defaultdict(set)
+    for raw_gene in gene_to_hits:
+        norm_to_raw_genes[normalize_gene_name(raw_gene)].add(raw_gene)
+    merged = defaultdict(list)
+    for norm, raw_genes in norm_to_raw_genes.items():
+        for raw_gene in raw_genes:
+            for hit in gene_to_hits[raw_gene]:
+                if hit.gene != norm:
+                    hit.gene = norm
+                    _build_hit_header(hit, taxa_id)
+                merged[norm].append(hit)
+    return merged, norm_to_raw_genes
+
+
 def update_hit_frame_and_header(
     hits: list[Hit],
     taxa_id: str,
@@ -3122,25 +3138,7 @@ def main(args: Namespace):
     for hit in all_hits:
         gene_to_hits[hit.gene].append(hit)
 
-    # Merge iteration/group subgroups under normalized gene names so that
-    # downstream tools (alt-splice clustering, resolve) see every node for
-    # the same gene in a single MSA file.
-    norm_to_raw_genes = defaultdict(set)
-    for raw_gene in list(gene_to_hits.keys()):
-        norm = normalize_gene_name(raw_gene)
-        norm_to_raw_genes[norm].add(raw_gene)
-
-    has_subgroups = any(len(v) > 1 for v in norm_to_raw_genes.values())
-    if has_subgroups:
-        merged_gene_to_hits = defaultdict(list)
-        for norm, raw_genes in norm_to_raw_genes.items():
-            for raw_gene in raw_genes:
-                for hit in gene_to_hits[raw_gene]:
-                    if hit.gene != norm:
-                        hit.gene = norm
-                        _build_hit_header(hit, taxa_id)
-                    merged_gene_to_hits[norm].append(hit)
-        gene_to_hits = merged_gene_to_hits
+    gene_to_hits, norm_to_raw_genes = merge_gene_subgroups(gene_to_hits, taxa_id)
 
     for hits in gene_to_hits.values():
         hits.sort(key=global_genomic_position_sort_key)
