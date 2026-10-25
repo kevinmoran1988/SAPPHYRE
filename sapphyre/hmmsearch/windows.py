@@ -54,6 +54,18 @@ def _locus_qualifies_for_expansion(locus_hits):
     return False
 
 
+def _rank_loci(loci, max_loci):
+    """Loci by total Diamond score: the top one always, the rest only if they qualify."""
+    loci_scored = sorted(
+        ((sum(h.score for h in locus[3]), locus) for locus in loci),
+        key=lambda x: x[0], reverse=True,
+    )
+    return [
+        locus for i, (_score, locus) in enumerate(loci_scored)
+        if i == 0 or _locus_qualifies_for_expansion(locus[3])
+    ][:max_loci]
+
+
 def node_seq(scaffold_seqs, original_coords, node):
     """One window's own sequence, read from its scaffold."""
     meta = original_coords.get(str(node))
@@ -342,21 +354,16 @@ class Hmmsearch:
                     locus_hits.append(hit)
                     locus_strands.add(strand)
                 else:
-                    if _locus_qualifies_for_expansion(locus_hits):
-                        loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
+                    loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
                     locus_hits = [hit]
                     locus_start = start_bp
                     locus_end = start_bp
                     locus_strands = {strand}
 
-            if _locus_qualifies_for_expansion(locus_hits):
-                loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
+            loci.append((scaffold_id, locus_start, locus_end, locus_hits, locus_strands))
 
-        # Step 3: Rank loci by total Diamond score, keep top max_loci_per_gene
-        # Pre-compute scores to avoid recomputing sum() per comparison
-        loci_scored = [(sum(h.score for h in locus[3]), locus) for locus in loci]
-        loci_scored.sort(key=lambda x: x[0], reverse=True)
-        loci = [locus for _score, locus in loci_scored[:self.max_loci_per_gene]]
+        # Step 3: Rank loci by total Diamond score and keep the ones to expand
+        loci = _rank_loci(loci, self.max_loci_per_gene)
 
         # Step 4: Expand each locus by flank_bp and collect nodes
         for locus_idx, (scaffold_id, locus_start, locus_end, locus_hits, locus_strands) in enumerate(loci):
