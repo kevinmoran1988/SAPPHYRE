@@ -147,3 +147,24 @@ def test_retyping_follows_the_strand():
     assert _retype_against(["e2", "e3", "e5"], ["e2", "e3"], minus) == "N-terminal"
     assert _retype_against(["c0", "e2", "e3"], ["e2", "e3"], minus) == "C-terminal"
     assert _retype_against(["e2", "e3"], ["e2", "e3"], minus) is None
+
+
+def test__retype_against_tie_is_order_free():
+    # qcScoCret2 sdscam 25_4: its own FLANK and the base's FLANK end on the same base (- strand)
+    import os, subprocess, sys
+    code = ("from sapphyre.consensus_merge import _retype_against;"
+            "g={'own':('s',45711852,45711917,'-'),'b0':('s',45711841,45711917,'-'),'b1':('s',45700000,45700100,'-')};"
+            "print(_retype_against(['own','b1'],['b0','b1'],g))")
+    got = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env={**os.environ, "PYTHONHASHSEED": str(seed)}).stdout.strip() for seed in range(8)}
+    assert got == {"IMX"}
+
+
+def test__alt_label_tie_is_order_free():
+    import os, subprocess, sys
+    code = ("from sapphyre.outlier.exonfill_place import _alt_label;"
+            "loc={'own':('s',45711852,45711917,'-'),'b0':('s',45711841,45711917,'-'),'b1':('s',45700000,45700100,'-')};"
+            "print(_alt_label(['b0','b1'],['own'],{'own':('','alt')},loc))")
+    got = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env={**os.environ, "PYTHONHASHSEED": str(seed)}).stdout.strip() for seed in range(8)}
+    assert got == {"IMX"}

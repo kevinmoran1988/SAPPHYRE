@@ -97,9 +97,12 @@ def _alt_label(toks, got, kept, loc):
     if not alt or not ex:
         return "IMX"
     key = (lambda t: loc[t][1]) if loc[alt[0]][3] == "+" else (lambda t: -loc[t][2])
-    if min(ex, key=key) in alt:
+    # an alternative exon holds an end only by reaching past every other exon; level is not past
+    lo, hi = min(map(key, ex)), max(map(key, ex))
+    alt_set = set(alt)
+    if any(key(t) == lo for t in alt) and not any(key(t) == lo for t in ex if t not in alt_set):
         return "N-terminal"
-    if max(ex, key=key) in alt:
+    if any(key(t) == hi for t in alt) and not any(key(t) == hi for t in ex if t not in alt_set):
         return "C-terminal"
     return "IMX"
 

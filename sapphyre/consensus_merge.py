@@ -362,9 +362,12 @@ def _retype_against(alt_nodes, base_nodes, gff_data):
         key = lambda n: gff_data[n][1]
     else:
         key = lambda n: -gff_data[n][2]
-    if min(exons, key=key) in own:
+    # an own exon holds an end only by reaching past every other exon; level is not past
+    lo, hi = min(map(key, exons)), max(map(key, exons))
+    own_set = set(own)
+    if any(key(n) == lo for n in own) and not any(key(n) == lo for n in exons if n not in own_set):
         return "N-terminal"
-    if max(exons, key=key) in own:
+    if any(key(n) == hi for n in own) and not any(key(n) == hi for n in exons if n not in own_set):
         return "C-terminal"
     return "IMX"
 
