@@ -33,6 +33,7 @@ from ..utils.diamond_utils import (
     Hit,
     MAP_MODES,
     NodeWindow,
+    coords_scaffold,
     ReporterHit,
     THREAD_CAP,
     _do_top_reference,
@@ -639,12 +640,12 @@ def main(args: Namespace) -> bool:
 
         log_step("Filtering done.", "Writing to DB", lap=True, elapsed=True)
 
+        original_coords = decode_coords(
+            nt_db.get_bytes("getall:original_coords"),
+            dict[str, tuple[str, int, int, int, int]],
+            "getall:original_coords",
+        )
         if ref_groups:
-            original_coords = decode_coords(
-                nt_db.get_bytes("getall:original_coords"),
-                dict[str, tuple[str, int, int, int, int]],
-                "getall:original_coords",
-            )
             _split_into_groups(
                 output, ref_groups, original_coords, getattr(args, "max_intron_bp", 50000),
             )
@@ -664,7 +665,10 @@ def main(args: Namespace) -> bool:
         # reads -- instead of the ~200x-larger window neighbourhood.
         hit_nodes = set(node_list)
         head_to_seq, filtered_headers = get_hit_seqs_and_headers(
-            nt_db, recipe, NodeWindow(node_list, args.cluster_max_distance), hit_nodes
+            nt_db, recipe,
+            NodeWindow(node_list, args.cluster_max_distance,
+                       coords_scaffold(original_coords) if original_coords else None),
+            hit_nodes
         )
 
         present_genes, passes = _write_hits_to_db(

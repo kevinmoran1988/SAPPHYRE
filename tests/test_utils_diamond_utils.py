@@ -15,6 +15,15 @@ def test_NodeWindow___contains__():
     assert (10 in NodeWindow([], 5)) == (False)
 
 
+def test_NodeWindow_keeps_to_the_hit_scaffold():
+    scaffold = lambda n: "A" if n < 200 else "B"  # node ids numbered scaffold by scaffold
+    window = NodeWindow([150], 200, scaffold)
+    assert 120 in window
+    assert 250 not in window  # within 200 ids, but on the next scaffold
+    assert 250 in NodeWindow([150], 200)
+    assert window.span(150, 0, 1000) == range(0, 200)
+
+
 def _hits_frame(rows):
     """Minimal hits frame: (header, target) pairs as diamond's parse_csv yields."""
     import polars as pl

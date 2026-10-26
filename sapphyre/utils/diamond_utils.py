@@ -1,4 +1,4 @@
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 from decimal import Decimal
 from itertools import combinations, zip_longest
@@ -464,23 +464,49 @@ class NodeWindow:
     already serves ``get_head_to_seq`` directly via ``in``.
     """
 
-    __slots__ = ("_nodes", "_window")
+    __slots__ = ("_nodes", "_window", "_scaffold")
 
-    def __init__(self, nodes, window):
+    def __init__(self, nodes, window, scaffold=None):
         self._nodes = sorted(nodes)
         self._window = window
+        # node id -> scaffold; with it a window never reaches another scaffold
+        self._scaffold = scaffold
 
     def __contains__(self, header):
         nodes = self._nodes
         if not nodes:
             return False
         window = self._window
+        if self._scaffold is not None:
+            sc = self._scaffold(header)
+            near = nodes[bisect_left(nodes, header - window):bisect_right(nodes, header + window)]
+            return any(self._scaffold(n) == sc for n in near)
         idx = bisect_left(nodes, header)
         if idx < len(nodes) and nodes[idx] - header <= window:
             return True
         if idx > 0 and header - nodes[idx - 1] <= window:
             return True
         return False
+
+    def span(self, hit, lo, hi):
+        """Node ids within the window of a hit node, clipped to [lo, hi] and to its scaffold."""
+        a, b = max(lo, hit - self._window), min(hi, hit + self._window)
+        if self._scaffold is not None:
+            # node ids are numbered scaffold by scaffold, so the hit's scaffold is one run
+            sc = self._scaffold(hit)
+            while a < hit and self._scaffold(a) != sc:
+                a += 1
+            while b > hit and self._scaffold(b) != sc:
+                b -= 1
+        return range(a, b + 1)
+
+
+def coords_scaffold(coords):
+    """node id -> scaffold name, from an original_coords map."""
+    def scaffold(node):
+        meta = coords.get(str(node))
+        return None if meta is None else meta[0]
+    return scaffold
 
 
 def f64_le_threshold(d):
@@ -752,10 +778,9 @@ def get_hit_seqs_and_headers(nt_db, recipe, nodes_present, hit_nodes):
         except AttributeError:
             keys = [int(k) for k in oc.keys()]
             lo, hi = min(keys), max(keys)
-        window = nodes_present._window
         present = set()
         for h in nodes_present._nodes:
-            present.update(range(max(lo, h - window), min(hi, h + window) + 1))
+            present.update(nodes_present.span(h, lo, hi))
         present_headers = sorted(present)
         head_to_seq = reconstruct_seqs(
             nt_db, [n for n in hit_nodes if n in nodes_present]
