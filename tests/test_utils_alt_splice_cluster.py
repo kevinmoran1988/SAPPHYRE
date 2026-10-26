@@ -6,6 +6,7 @@ extend by hand; see tests/README.md.
 """
 
 from sapphyre.utils.alt_splice_cluster import _msa_range_gap
+from sapphyre.utils.alt_splice_cluster import _ref_end_cuts
 from sapphyre.utils.alt_splice_cluster import _seam_tol
 from sapphyre.utils.alt_splice_cluster import _seed_iso_counts
 from sapphyre.utils.alt_splice_cluster import _renumber_isoforms
@@ -219,3 +220,10 @@ def test__extend_rows_adds_a_mostly_new_overlapping_exon():
                        {}, [], recs, frozenset(range(110)), 110)
     assert sorted(out[0].nodes) == ["e1", "e2", "e3"]
 
+
+def test_ref_end_cuts_ignore_insert_columns():
+    plain = _ref_end_cuts(set(range(100)))
+    # 50 hit-only insert columns after reference column 39 shift raw indices, not ranks
+    padded = _ref_end_cuts(set(range(40)) | set(range(90, 150)))
+    assert plain == (9, 90)
+    assert padded == (9, 140)  # the same reference position (rank 90)

@@ -593,6 +593,13 @@ _COMPLETE_TERMINAL_FRAC = 0.10
 _HOST_MIN_COVERAGE = 0.40
 
 
+def _ref_end_cuts(ref_coords):
+    """Columns opening the first and last _COMPLETE_TERMINAL_FRAC of reference columns, by rank."""
+    cols = sorted(ref_coords)
+    k = int(_COMPLETE_TERMINAL_FRAC * (len(cols) - 1))
+    return cols[k], cols[len(cols) - 1 - k]
+
+
 def _msa_range_gap(rec_a, rec_b):
     """MSA-col gap between two records' span ranges: the integer gap (0 if
     abutting) when disjoint, or None when they overlap (shared MSA territory =
@@ -612,11 +619,8 @@ def _build_cluster_info(cluster_results, large_thresh, ref_coords=frozenset()):
     body-fragment continuations (MSA-adjacent body-class pieces) -- unless a
     continuation completes the gene (spans both reference termini), in which
     case it is the terminal exon of a complete copy and stays an anchor."""
-    # Reference span termini, for the completes-the-gene exemption below.
-    ref_lo = min(ref_coords) if ref_coords else None
-    ref_hi = max(ref_coords) if ref_coords else None
-    term_tol = ((ref_hi - ref_lo) * _COMPLETE_TERMINAL_FRAC
-                if ref_lo is not None else 0)
+    # Reference termini zones, for the completes-the-gene exemption below.
+    lo_cut, hi_cut = _ref_end_cuts(ref_coords) if ref_coords else (None, None)
     info = []
     for cr in cluster_results:
         extending = [m for m in cr.members if m.role == "extending"]
@@ -658,9 +662,9 @@ def _build_cluster_info(cluster_results, large_thresh, ref_coords=frozenset()):
                         # ...unless body+fragment spans both termini: then it's
                         # the terminal exon completing the copy -> anchor (host).
                         union = largest.seq_data_coords | r.seq_data_coords
-                        completes = (ref_lo is not None
-                                     and min(union) <= ref_lo + term_tol
-                                     and max(union) >= ref_hi - term_tol)
+                        completes = (lo_cut is not None
+                                     and min(union) <= lo_cut
+                                     and max(union) >= hi_cut)
                         if completes:
                             anchor_exons.append(r)
                         else:
@@ -1152,7 +1156,7 @@ def _cols_past(s, cut, mode):
 
 
 def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
-               strand_walls, gpos_idx, array_span=None, iso_recs=()):
+               strand_walls, gpos_idx, array_span=None, iso_recs=(), c_end=None):
     """Test one host in one mode: (True, (gap, cov, kept, replaced, cut)) or (False, reason).
     iso_recs: records of the host's alternative rows."""
     cand_cols = cand["cols"]
@@ -1236,14 +1240,13 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
         if mode == "C" and replaced:
             rg = [s.genomic_start for s in replaced if s.genomic_start is not None]
             if rg and min(sgn * g for g in cg) > max(sgn * g for g in rg):
-                ref_lo, ref_hi = min(ref_coords), max(ref_coords)
                 host_end = max(s.max_data_col for s in replaced)
                 lo_g, hi_g = max(sgn * g for g in rg), min(sgn * g for g in cg)
                 array_end = next((r for r in iso_recs if r.genomic_start is not None
                                   and lo_g < sgn * r.genomic_start < hi_g and r.seq_data_coords
                                   and len(r.seq_data_coords & cand_cols)
                                   >= _TERM_MIN_FIT * min(len(r.seq_data_coords), len(cand_cols))), None)
-                if host_end >= ref_hi - (ref_hi - ref_lo) * _COMPLETE_TERMINAL_FRAC:
+                if host_end >= (c_end if c_end is not None else _ref_end_cuts(ref_coords)[1]):
                     if array_end is None:
                         return False, "past the host's last exon (%s, ends col %d)" % (
                             "; ".join(s.node for s in replaced), host_end)
@@ -1402,8 +1405,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
     # reference C-terminus) is never a candidate, unless its body is an array of pieces.
     large_thresh = median_ref_length * 0.40
     info = _build_cluster_info(cluster_results, large_thresh, ref_coords)
-    ref_lo, ref_hi = min(ref_coords), max(ref_coords)
-    c_end = ref_hi - (ref_hi - ref_lo) * _COMPLETE_TERMINAL_FRAC
+    c_end = _ref_end_cuts(ref_coords)[1]
     cands = []
     for ci, ch in enumerate(chains):
         if ch is None:
@@ -1534,7 +1536,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 for mode in ("N", "C"):
                     ok, det = _term_eval(cand, slots, chains[di].coverage, di, mode,
                                          ref_coords, median_ref_length,
-                                         strand_walls, gpos_idx, array_span, iso_recs)
+                                         strand_walls, gpos_idx, array_span, iso_recs, c_end)
                     if not ok:
                         _log("    host[%d] %s SKIP %s", di, mode, det)
                         continue
