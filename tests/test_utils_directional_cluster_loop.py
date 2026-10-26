@@ -43,3 +43,16 @@ def test_exon_sized_piece_not_held():
     # covers most of exon 99_2: an alternative of it, not a fragment
     host = _locus(set(range(303, 328)) | {285, 286})
     assert "NODE_97_3" not in host.node_set
+
+
+def _rec_on(node, cols, gstart, parent, width=400):
+    seq = "".join("A" if i in cols else "-" for i in range(width))
+    return quick_rec(f"x|g|t|NODE_{node}|1|1", 1, seq, min(cols), max(cols) + 1, gstart, parent)
+
+
+def test_scaffold_change_breaks_cluster():
+    # exon 1 ends scaffold A, exon 2 starts scaffold B: node IDs adjacent, MSA a clean extension
+    recs = [_rec_on("500", set(range(0, 200)), 990000, "scafA"),
+            _rec_on("501", set(range(200, 380)), 1000, "scafB")]
+    res, _, _ = _cluster_ids_pass1("g", recs, 200, 928, set(range(380)), 380)
+    assert all(len(cr.node_set) == 1 for cr in res)

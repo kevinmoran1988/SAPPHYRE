@@ -479,6 +479,12 @@ def cluster_ids(
                  curr_name, current_rec.start, current_rec.end,
                  current_rec.genomic_start)
 
+            # ---- Scaffold change (hard break): a copy never spans scaffolds ----
+            if rec.parent != current_rec.parent:
+                _dbg("  -> SCAFFOLD %s -> %s -> BREAK", current_rec.parent, rec.parent)
+                break_and_seed(rec)
+                continue
+
             # ---- Wall enforcement (hard break) ----
             if (
                 wall_positions
