@@ -4,7 +4,7 @@ Runs BATH (bathsearch) against the raw nucleotide sequence of every node.
 BATH replaces the prior hmmbuild + hmmsearch pipeline.
 """
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 import math
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
@@ -29,6 +29,20 @@ from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.bhmm_cache import cache_dir, clear
 from ..utils.checkpoint import ensure_flat_available
+
+
+def scaffold_neighbour(sorted_ids, node, max_distance, coords):
+    """A node of sorted_ids within max_distance node IDs of node and on node's own scaffold, else None."""
+    meta = coords.get(str(node))
+    if meta is None:
+        return None
+    lo = bisect_left(sorted_ids, node - max_distance)
+    hi = bisect_right(sorted_ids, node + max_distance)
+    for other in sorted_ids[lo:hi]:
+        other_meta = coords.get(str(other))
+        if other_meta is not None and other_meta[0] == meta[0]:
+            return other
+    return None
 
 
 class _ScaffoldSeqs:
@@ -394,14 +408,12 @@ class Hmmsearch:
                         has_neighbour = True
                         neighbour = "Exonfinder"
                     else:
-                        # Bisect to find nearest ids in O(log n) instead of linear scan
-                        pos = bisect_left(passed_ids_sorted, this_id)
-                        for idx in (pos - 1, pos):
-                            if 0 <= idx < len(passed_ids_sorted):
-                                if abs(this_id - passed_ids_sorted[idx]) <= self.cluster_max_distance:
-                                    neighbour = str(passed_ids_sorted[idx])
-                                    has_neighbour = True
-                                    break
+                        # Node IDs run on across scaffold ends: the neighbour must share the scaffold.
+                        near = scaffold_neighbour(passed_ids_sorted, this_id,
+                                                  self.cluster_max_distance, self.node_coords)
+                        if near is not None:
+                            neighbour = str(near)
+                            has_neighbour = True
 
                     if has_neighbour:
                         logv(f"Rescued {hit.node}", level=2)

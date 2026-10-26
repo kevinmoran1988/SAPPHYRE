@@ -27,3 +27,12 @@ def test__rank_loci():
     assert [l[0] for l in _rank_loci(loci, 5)] == ["b", "c", "d"]
     assert [l[0] for l in _rank_loci(loci, 2)] == ["b", "c"]
     assert _rank_loci([], 5) == []
+
+
+def test_scaffold_neighbour_needs_the_same_scaffold():
+    from sapphyre.hmmsearch.exhaustive import scaffold_neighbour
+    coords = {"150": ("scafA", 0, 1, 0, 1), "200": ("scafB", 0, 1, 0, 1), "230": ("scafB", 0, 1, 0, 1)}
+    assert scaffold_neighbour([150, 230], 200, 200, coords) == 230
+    # node IDs run on across the scaffold end, but 150 sits on another scaffold
+    assert scaffold_neighbour([150], 200, 200, coords) is None
+    assert scaffold_neighbour([230], 999, 200, coords) is None  # no coordinates for the hit

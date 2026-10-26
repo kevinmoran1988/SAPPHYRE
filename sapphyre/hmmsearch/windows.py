@@ -29,7 +29,7 @@ from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.bhmm_cache import cache_dir, clear
 from ..utils.checkpoint import ensure_flat_available
-from .exhaustive import _ScaffoldSeqs, search_in_processes
+from .exhaustive import _ScaffoldSeqs, scaffold_neighbour, search_in_processes
 
 
 
@@ -489,9 +489,11 @@ class Hmmsearch:
                         has_neighbour = True
                         neighbour = "Exonfinder"
                     else:
-                        pos = bisect_left(sorted_passed_ids, this_id - self.cluster_max_distance)
-                        if pos < len(sorted_passed_ids) and sorted_passed_ids[pos] <= this_id + self.cluster_max_distance:
-                            neighbour = str(sorted_passed_ids[pos])
+                        # Node IDs run on across scaffold ends: the neighbour must share the scaffold.
+                        near = scaffold_neighbour(sorted_passed_ids, this_id,
+                                                  self.cluster_max_distance, self.original_coords)
+                        if near is not None:
+                            neighbour = str(near)
                             has_neighbour = True
 
                     if has_neighbour:
