@@ -104,3 +104,61 @@ def test_merge_gene_subgroups_two_groups():
     merged, raw = merge_gene_subgroups({a.gene: [a], c.gene: [c]}, "taxon")
     assert list(merged) == ["clan2"] and len(merged["clan2"]) == 2
     assert raw["clan2"] == {"iteration1_clan2_group0", "iteration1_clan2_group1"}
+
+
+def _model_hit(node, gene, score, start, end, hmm, strand="+"):
+    return Hit(
+        node=str(node), score=score, frame=1 if strand == "+" else -1, evalue=1e-10, qstart=0,
+        qend=end - start, hmm_start=hmm[0], hmm_end=hmm[1], gene=gene, query=f"q_{gene}", uid=None,
+        chomp_start=start, chomp_end=end, strand=strand, raw_node=node, parent="chr1",
+    )
+
+
+def _cluster_of(hits, **kw):
+    meta = {}
+    cluster_correct_hits(hits, "taxon", cluster_gap_bp=1500, change_log=[], cluster_meta_by_id=meta, **kw)
+    return {h.raw_node: (meta[id(h)]["cluster_id"], meta[id(h)]["winning_norm"]) for h in hits}
+
+
+def test_cluster_correct_hits_single_exon_copies():
+    # Tandem one-exon genes: each copy reaches its model end and the next restarts it.
+    def hits():
+        out = []
+        for i, node in enumerate((10, 11, 12)):
+            start = 1000 + 4000 * i
+            out.append(_model_hit(node, "Beta", 1300, start, start + 2400, (2, 795)))
+            out.append(_model_hit(node, "Gamma", 900, start, start + 2400, (10, 780)))
+        return out
+    lengths = {"Beta": 806, "Gamma": 935}
+    assert len({c for c, _ in _cluster_of(hits(), model_len_by_gene=lengths).values()}) == 3
+    # Without model lengths only backtracks cut, and these copies have none.
+    assert len({c for c, _ in _cluster_of(hits()).values()}) == 1
+
+
+def test_cluster_correct_hits_constant_exons_follow_array():
+    # Variable exons, then the constant exons continuing their model, then another gene.
+    hits = []
+    for node, start in ((20, 1000), (21, 5000), (22, 9000)):
+        hits.append(_model_hit(node, "Alpha", 1100, start, start + 2300, (10, 780)))
+        hits.append(_model_hit(node, "Delta", 900, start, start + 2300, (10, 790)))
+    hits.append(_model_hit(23, "Alpha", 60, 12000, 12100, (800, 860)))
+    hits.append(_model_hit(24, "Alpha", 150, 13000, 13200, (860, 945)))
+    hits.append(_model_hit(25, "Delta", 1200, 14000, 16800, (5, 960)))
+    hits.append(_model_hit(25, "Alpha", 850, 14000, 16800, (10, 780)))
+    calls = _cluster_of(hits, model_len_by_gene={"Alpha": 949, "Delta": 970})
+    assert len({calls[n] for n in (20, 21, 22, 23, 24)}) == 1 and calls[24][1] == "Alpha"
+    assert calls[25][1] == "Delta" and calls[25][0] != calls[24][0]
+
+
+def test_cluster_correct_hits_unplaced_locus_stays_with_its_copy():
+    # A hit without model positions just before its own copy goes with that copy, not the one ending.
+    hits = [
+        _model_hit(30, "Alpha", 800, 1000, 2500, (0, 500)),
+        _model_hit(31, "Alpha", 800, 3000, 4500, (500, 990)),
+        _model_hit(32, "Beta", 300, 6000, 6300, (None, None)),
+        _model_hit(33, "Beta", 900, 7000, 8800, (0, 600)),
+        _model_hit(34, "Beta", 700, 9000, 10200, (600, 990)),
+    ]
+    calls = _cluster_of(hits, model_len_by_gene={"Alpha": 1000, "Beta": 1000})
+    assert calls[32] == calls[33] == calls[34] and calls[32][1] == "Beta"
+    assert calls[30] == calls[31] and calls[30][0] != calls[32][0]

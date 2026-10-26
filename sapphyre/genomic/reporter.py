@@ -8,6 +8,7 @@ import os
 from os import makedirs, path
 import re
 from shutil import rmtree
+import zlib
 
 from msgspec import field
 from ..utils.common import (
@@ -21,7 +22,8 @@ from ..utils.common import (
     PARENT_SEQ_FORMAT_KEY,
     PARENT_SEQ_FORMAT_CHUNKED,
 )
-from ..utils.checkpoint import clear_seal, ensure_available, seal_flat
+from ..utils.checkpoint import clear_seal, ensure_available, flat_members, read_member, seal_flat
+from ..utils.bhmm_cache import cache_dir, entry_paths
 from ..utils.packed_coords import decode_coords
 from sapphyre_tools import bio_revcomp, get_overlap
 from ..utils.directional_cluster import determine_direction, node_to_ids
@@ -1155,24 +1157,250 @@ def filter_multi_overlaps(
     return survivors
 
 
-# Model positions a node may reach back before it counts as a new gene copy
-# (as the walk splitter's backtrack).
+# Model positions a locus may reach back before it counts as a new gene copy.
 _GENE_START_DROP = 100
 
 
+def _continues(su, sv):
+    """True when spans ``sv`` continue ``su`` in some profile both hit; profiles never compare."""
+    return any(sv[g][0] >= su[g][1] - _GENE_START_DROP for g in su.keys() & sv.keys())
+
+
 def _gene_starts(order, pos_of, spans_of):
-    """Positions midway between consecutive nodes where a new gene begins. The
-    next node continues the gene when, in the model of some family both nodes
-    hit, it starts no more than _GENE_START_DROP positions before the previous
-    node ends; model positions of different families are not comparable.
-    ``order`` is the nodes in model order; ``spans_of`` maps node -> family ->
-    (first, last) model position."""
+    """Midpoints before each locus (in model order) that doesn't continue the last one with model positions."""
     starts = []
+    last = None
     for u, v in zip(order, order[1:]):
-        su, sv = spans_of.get(u, {}), spans_of.get(v, {})
-        if not any(sv[f][0] >= su[f][1] - _GENE_START_DROP for f in su.keys() & sv.keys()):
+        last = u if spans_of.get(u) else last
+        if not spans_of.get(v):
+            continue
+        if last is None or not _continues(spans_of[last], spans_of[v]):
             starts.append((pos_of[u] + pos_of[v]) // 2)
     return starts
+
+
+def _locus_table(cluster):
+    """Loci of a cluster (primary nodes overlapping by over half the shorter): locus per id(hit),
+    first start, per-profile model span and per-family best score."""
+    by_node: dict[int, list[Hit]] = defaultdict(list)
+    for h in cluster:
+        if h.chomp_start is not None and h.chomp_end is not None:
+            by_node[get_primary_node_int(h)].append(h)
+    extent = {
+        node: (min(h.chomp_start for h in hs), max(h.chomp_end for h in hs))
+        for node, hs in by_node.items()
+    }
+    locus_of: dict[int, int] = {}
+    pos_of: dict[int, int] = {}
+    spans_of: dict[int, dict[str, tuple[int, int]]] = defaultdict(dict)
+    fam_of: dict[int, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    locus, span = -1, None
+    for node in sorted(extent, key=lambda n: extent[n]):
+        lo, hi = extent[node]
+        if span is not None and min(hi, span[1]) - lo > 0.5 * min(hi - lo, span[1] - span[0]):
+            span = (span[0], max(span[1], hi))
+        else:
+            locus, span = locus + 1, (lo, hi)
+            pos_of[locus] = lo
+        for h in by_node[node]:
+            locus_of[id(h)] = locus
+            norm = normalize_gene_name(h.gene)
+            fam_of[locus][norm] = max(fam_of[locus][norm], h.score)
+            if getattr(h, "hmm_start", None) is None or getattr(h, "hmm_end", None) is None:
+                continue
+            a, b = spans_of[locus].get(h.gene, (h.hmm_start, h.hmm_end))
+            spans_of[locus][h.gene] = (min(a, h.hmm_start), max(b, h.hmm_end))
+    return locus_of, pos_of, spans_of, fam_of
+
+
+def _profile_breaks(seq, length, end_frac, start_frac):
+    """(index, copy's last index, is_backtrack) where one profile's walk starts a new copy."""
+    coords = [h.hmm_start for h in seq]
+    ends_model = [bool(length) and h.hmm_end >= end_frac * length for h in seq]
+    n = len(seq)
+    # An isolated upward spike in an established walk doesn't move it; a model end is no spike.
+    is_spike = [False] * n
+    for i in range(1, n - 1):
+        if ends_model[i]:
+            continue
+        up_prev, up_next = coords[i] - coords[i - 1], coords[i] - coords[i + 1]
+        if up_prev > _GENE_START_DROP and up_next > _GENE_START_DROP:
+            is_spike[i] = abs(coords[i + 1] - coords[i - 1]) < min(up_prev, up_next)
+    breaks = []
+    running_max = None
+    reach = None
+    walk_size = 0
+    end_at = None
+    for i, (hs, he) in enumerate(zip(coords, (h.hmm_end for h in seq))):
+        spike = is_spike[i] and walk_size >= 3
+        backtrack = running_max is not None and running_max - hs > _GENE_START_DROP
+        restart = end_at is not None and hs <= start_frac * length
+        if running_max is not None and (backtrack or restart):
+            breaks.append((i, i - 1 if backtrack else end_at, backtrack))
+            running_max, reach = (None, None) if spike else (hs, he)
+            walk_size = 0 if spike else 1
+            end_at = i if ends_model[i] else None
+            continue
+        # Only a hit past the ground the walk covered moves it (not an alternative or partial repeat).
+        if not spike and (reach is None or hs >= reach - _GENE_START_DROP):
+            running_max = hs if running_max is None else max(running_max, hs)
+            walk_size += 1
+        reach = he if reach is None else max(reach, he)
+        if ends_model[i]:
+            end_at = i
+    return breaks
+
+
+def split_clusters_on_copy_ends(
+    clusters: list[list[Hit]],
+    model_len: dict[str, int],
+    end_frac: float = 0.9,
+    start_frac: float = 0.15,
+    tie_frac: float = 0.05,
+    vote_frac: float = 0.30,
+    trace_sink: list[dict] | None = None,
+) -> list[list[Hit]]:
+    """Cut a cluster between gene copies wherever any profile's own walk sees one.
+
+    A copy ends at a profile's backtrack, its restart after reaching its model end, or a
+    clear call reaching its model end; cuts land on gene starts, never inside a gene.
+
+    Args:
+    ----
+        clusters (list[list[Hit]]): Proximity clusters.
+        model_len (dict[str, int]): Model length per profile; one without cuts at backtracks only.
+        end_frac (float): Fraction of its model a hit must reach to end a copy.
+        start_frac (float): Fraction of its model a hit may start within to restart after an end.
+        tie_frac (float): Margin by which a family must lead a locus to end a copy there.
+        vote_frac (float): Fraction of the cluster's best score under which a locus is background.
+        trace_sink (list[dict] | None): Optional per-cut decision log.
+    Returns:
+        list[list[Hit]]: Clusters cut into gene copies.
+    """
+    out: list[list[Hit]] = []
+    for cluster in clusters:
+        locus_of, pos_of, spans_of, fam_of = _locus_table(cluster)
+        reverse = bool(cluster) and cluster[0].strand == "-"
+        order = sorted(pos_of, key=pos_of.get, reverse=reverse)
+        if len(order) < 2:
+            out.append(cluster)
+            continue
+        index = {locus: k for k, locus in enumerate(order)}
+        top = {locus: max(score.values()) for locus, score in fam_of.items()}
+        floor = vote_frac * max(top.values())
+
+        def _calls(locus: int, norm: str, clear: bool) -> bool:
+            # the locus's top family; clear: ahead of every other by tie_frac
+            mine = fam_of[locus].get(norm, 0.0)
+            other = max((v for k, v in fam_of[locus].items() if k != norm), default=0.0)
+            return other < (1 - tie_frac) * mine if clear else mine >= other
+
+        def _first_gene_start(a: int, b: int) -> int | None:
+            # cut index after the first locus of a..b-1 that the next locus doesn't continue
+            last = a
+            for j in range(a, b):
+                v = order[j + 1]
+                if not spans_of.get(v):
+                    continue
+                if not _continues(spans_of[order[last]], spans_of[v]):
+                    return j
+                last = j + 1
+            return None
+
+        def _last_gene_start(a: int, b: int) -> int | None:
+            # cut index before the first locus of b's copy, scanning back no further than a
+            nxt = b
+            for j in range(b - 1, a - 1, -1):
+                u = order[j]
+                if not spans_of.get(u):
+                    continue
+                if not _continues(spans_of[u], spans_of[order[nxt]]):
+                    return j
+                nxt = j
+            return None
+
+        by_profile: dict[str, list[Hit]] = defaultdict(list)
+        for hit in cluster:
+            if id(hit) in locus_of and getattr(hit, "hmm_start", None) is not None \
+                    and getattr(hit, "hmm_end", None) is not None:
+                by_profile[hit.gene].append(hit)
+        cut_after: set[int] = set()
+        for gene, seq in by_profile.items():
+            norm = normalize_gene_name(gene)
+            length = model_len.get(gene, 0)
+            seq.sort(key=lambda h: -h.chomp_start if reverse else h.chomp_start)
+            events = []
+            for i, e, backtrack in _profile_breaks(seq, length, end_frac, start_frac):
+                a, b = index[locus_of[id(seq[e])]], index[locus_of[id(seq[i])]]
+                # a backtrack needs the top family on a side that isn't background; a restart a
+                # clear lead on either, as one-exon models end on every variable exon of an array
+                if a < b and (
+                    any(_calls(order[k], norm, False) and top[order[k]] >= floor for k in (a, b))
+                    if backtrack else (_calls(order[a], norm, True) or _calls(order[b], norm, True))
+                ):
+                    # the copy ending at a and the one starting at b each keep the exons continuing them
+                    cut = _first_gene_start(a, b)
+                    events.append((b - 1 if cut is None else cut, seq[i]))
+                    cut = _last_gene_start(a, b)
+                    if cut is not None:
+                        events.append((cut, seq[i]))
+            # A clear call reaching its model end ends a copy though nothing of its profile follows.
+            for h in seq:
+                if length and h.hmm_end >= end_frac * length:
+                    a = index[locus_of[id(h)]]
+                    if _calls(order[a], norm, True):
+                        cut = _first_gene_start(a, len(order) - 1)
+                        if cut is not None:
+                            events.append((cut, h))
+            for cut, h in events:
+                cut_after.add(cut)
+                if trace_sink is not None:
+                    trace_sink.append({
+                        "action": "walk_split", "split_reason": "copy_end",
+                        "node": h.node, "chomp_start": h.chomp_start,
+                        "chomp_end": h.chomp_end, "gene": gene,
+                        "normalized_gene": norm, "hmm_start": h.hmm_start,
+                        "score": h.score,
+                    })
+        if not cut_after:
+            out.append(cluster)
+            continue
+
+        def _spanned(k: int, step: int) -> int | None:
+            k += step
+            while 0 <= k < len(order) and not spans_of.get(order[k]):
+                k += step
+            return k if 0 <= k < len(order) else None
+
+        def _belongs(k: int, step: int) -> bool:
+            # a locus without model positions goes with the copy on `step`'s side holding its family
+            own = max(fam_of[order[k]], key=fam_of[order[k]].get)
+            near, far = _spanned(k, step), _spanned(k, -step)
+            return near is not None and own in fam_of[order[near]] and (
+                far is None or own not in fam_of[order[far]])
+
+        shifted: set[int] = set()
+        for k in cut_after:
+            j = k
+            while j >= 0 and not spans_of.get(order[j]) and _belongs(j, 1):
+                j -= 1
+            if j == k:
+                while j + 1 < len(order) - 1 and not spans_of.get(order[j + 1]) and _belongs(j + 1, -1):
+                    j += 1
+            if 0 <= j < len(order) - 1:
+                shifted.add(j)
+        cut_after = shifted
+        segment_of: dict[int, int] = {}
+        seg = 0
+        for k, locus in enumerate(order):
+            segment_of[locus] = seg
+            if k in cut_after:
+                seg += 1
+        parts: list[list[Hit]] = [[] for _ in range(seg + 1)]
+        for hit in cluster:
+            parts[segment_of.get(locus_of.get(id(hit)), 0)].append(hit)
+        out.extend(part for part in parts if part)
+    return out
 
 
 def split_clusters_on_family_runs(
@@ -1180,25 +1408,26 @@ def split_clusters_on_family_runs(
     smooth_k: int = 3,
     vote_frac: float = 0.30,
 ) -> list[list[Hit]]:
-    """Cut a cluster where the family its own nodes call changes along the scaffold.
+    """Cut a cluster where the family its own loci call changes along the scaffold.
 
     Proximity clustering joins co-linear exons, but in a tandem paralog array
     the copies are co-linear too, so one cluster can span several genes and the
     single cluster-wide bitscore vote then names all of them after the loudest.
 
-    Each node votes once for the family it scores highest. The vote is
+    Each locus votes once for the family it scores highest. The vote is
     score-blind, so a strong exon carries no more weight than its neighbours;
-    votes are median-smoothed over the nearest ``smooth_k`` on each side, and
-    the cluster is cut midway between nodes whose smoothed call differs. A node
-    scoring under ``vote_frac`` of the cluster's best is background: it neither
-    votes nor opens a run, and joins whichever run it falls inside. Each cut then
-    moves to the nearest gene start, so no gene is split between two runs.
+    votes are median-smoothed over the nearest ``smooth_k`` on each side. A
+    locus scoring under ``vote_frac`` of the cluster's best is background: it
+    neither votes nor opens a run. Each change of call is cut at the first gene
+    start after the upstream run, so the exons that follow it in model order
+    (e.g. constant exons that don't vote) stay with it, or else at the gene start
+    nearest the change; no gene is split between two runs.
 
     Args:
     ----
-        clusters (list[list[Hit]]): Clusters after walk splitting.
-        smooth_k (int): Voters polled on each side when smoothing a node's call.
-        vote_frac (float): Fraction of the cluster's best score a node must
+        clusters (list[list[Hit]]): Clusters after copy splitting.
+        smooth_k (int): Voters polled on each side when smoothing a locus's call.
+        vote_frac (float): Fraction of the cluster's best score a locus must
             reach to vote.
     Returns:
         list[list[Hit]]: Clusters, with over-merged ones cut into family runs.
@@ -1208,33 +1437,12 @@ def split_clusters_on_family_runs(
         if len(cluster) < 2:
             out.append(cluster)
             continue
-        by_node = defaultdict(list)
-        for hit in cluster:
-            by_node[get_primary_node_int(hit)].append(hit)
-        pos_of: dict[int, int] = {}
-        call_of: dict[int, str] = {}
-        top_of: dict[int, float] = {}
-        spans_of: dict[int, dict[str, tuple[int, int]]] = defaultdict(dict)
-        for node, node_hits in by_node.items():
-            starts = [h.chomp_start for h in node_hits if h.chomp_start is not None]
-            if not starts:
-                continue
-            pos_of[node] = min(starts)
-            score: dict[str, float] = defaultdict(float)
-            for h in node_hits:
-                norm = normalize_gene_name(h.gene)
-                score[norm] = max(score[norm], h.score)
-            call_of[node] = max(score, key=score.get)
-            top_of[node] = score[call_of[node]]
-            for h in node_hits:
-                if getattr(h, "hmm_start", None) is None or getattr(h, "hmm_end", None) is None:
-                    continue
-                norm = normalize_gene_name(h.gene)
-                a, b = spans_of[node].get(norm, (h.hmm_start, h.hmm_end))
-                spans_of[node][norm] = (min(a, h.hmm_start), max(b, h.hmm_end))
+        locus_of, pos_of, spans_of, fam_of = _locus_table(cluster)
         if len(pos_of) < 2:
             out.append(cluster)
             continue
+        call_of = {locus: max(score, key=score.get) for locus, score in fam_of.items()}
+        top_of = {locus: fam_of[locus][call] for locus, call in call_of.items()}
         floor = vote_frac * max(top_of.values())
         voters = sorted(
             (p, n) for n, p in pos_of.items() if top_of[n] >= floor
@@ -1248,31 +1456,32 @@ def split_clusters_on_family_runs(
             hi = min(len(voters), i + smooth_k + 1)
             votes = Counter(call_of[m] for _p, m in voters[lo:hi])
             top, count = votes.most_common(1)[0]
-            # A tie leaves the node its own call rather than the first counted.
+            # A tie leaves the locus its own call rather than the first counted.
             smoothed.append(call_of[node] if votes[call_of[node]] == count else top)
-        cuts = [
-            (voters[i][0] + voters[i + 1][0]) // 2
-            for i in range(len(voters) - 1)
-            if smoothed[i] != smoothed[i + 1]
-        ]
-        # A cut must fall where a gene starts, never inside one: move each to
-        # the nearest gene start short of its neighbouring cuts, or drop it.
-        order = sorted(pos_of, key=pos_of.get, reverse=cluster[0].strand == "-")
+        reverse = cluster[0].strand == "-"
+        order = sorted(pos_of, key=pos_of.get, reverse=reverse)
         starts = _gene_starts(order, pos_of, spans_of)
+        changes = [i for i in range(len(voters) - 1) if smoothed[i] != smoothed[i + 1]]
         snapped = set()
-        for i, c in enumerate(cuts):
-            lo = cuts[i - 1] if i else float("-inf")
-            hi = cuts[i + 1] if i + 1 < len(cuts) else float("inf")
+        for n, i in enumerate(changes):
+            lo, hi = voters[i][0], voters[i + 1][0]
             near = [x for x in starts if lo < x < hi]
             if near:
-                snapped.add(min(near, key=lambda x: abs(x - c)))
+                snapped.add(max(near) if reverse else min(near))
+                continue
+            # smoothing moved the change inside a gene: nearest start short of the next changes
+            left = voters[changes[n - 1] + 1][0] if n else float("-inf")
+            right = voters[changes[n + 1]][0] if n + 1 < len(changes) else float("inf")
+            near = [x for x in starts if left < x < right]
+            if near:
+                snapped.add(min(near, key=lambda x: abs(x - (lo + hi) // 2)))
         cuts = sorted(snapped)
         if not cuts:
             out.append(cluster)
             continue
         parts: list[list[Hit]] = [[] for _ in range(len(cuts) + 1)]
         for hit in cluster:
-            pos = pos_of.get(get_primary_node_int(hit))
+            pos = pos_of.get(locus_of.get(id(hit)))
             index = bisect.bisect_right(cuts, pos) if pos is not None else 0
             parts[index].append(hit)
         out.extend(part for part in parts if part)
@@ -1316,14 +1525,15 @@ def flanking_consensus_overrides(
         score_by_norm: dict[str, float] = defaultdict(float)
         best: dict[tuple, Hit] = {}
         best_tb: dict[tuple, tuple] = {}
+        locus_of = _locus_table(cluster)[0]
         for hit in cluster:
             norm = normalize_gene_name(hit.gene)
-            k = (norm, hit.frame, get_primary_node_int(hit))
+            k = (norm, hit.frame, locus_of[id(hit)])
             tb = hit_quality_tiebreak_key(hit)
             if k not in best or tb > best_tb[k]:
                 best[k] = hit
                 best_tb[k] = tb
-        for (norm, _f, _n), h in best.items():
+        for (norm, _f, _locus), h in best.items():
             score_by_norm[norm] += h.score
         ordered = sorted(score_by_norm.items(), key=lambda x: -x[1])
         top_norm, top_score = ordered[0]
@@ -1331,7 +1541,7 @@ def flanking_consensus_overrides(
         frac = (top_score - runner) / top_score if top_score else 1.0
         cands = {nm for nm, sc in score_by_norm.items()
                  if top_score and (top_score - sc) / top_score < near_tie_frac}
-        count = sum(1 for (nm, _f, _n) in best if nm == top_norm)
+        count = sum(1 for (nm, _f, _locus) in best if nm == top_norm)
         starts = [h.chomp_start for h in cluster if h.chomp_start is not None]
         prelim.append({
             "parent": cluster[0].parent, "strand": cluster[0].strand,
@@ -1411,6 +1621,10 @@ def cluster_correct_hits(
     flank_debug_sink: list[dict] | None = None,
     family_run_smooth_k: int = 3,
     family_run_vote_frac: float = 0.30,
+    model_len_by_gene: dict[str, int] | None = None,
+    copy_end_frac: float = 0.9,
+    copy_start_frac: float = 0.15,
+    copy_tie_frac: float = 0.05,
 ) -> list[Hit]:
     """Cluster hits by proximity and reconcile gene labels within clusters.
 
@@ -1435,6 +1649,13 @@ def cluster_correct_hits(
             node's own family call before cutting a cluster into runs.
         family_run_vote_frac (float): Fraction of a cluster's best score a node
             must reach to vote on where those cuts fall.
+        model_len_by_gene (dict[str, int] | None): Model length per profile; a
+            profile without one cuts copies at backtracks only.
+        copy_end_frac (float): Fraction of its model a hit must reach to end a copy.
+        copy_start_frac (float): Fraction of its model a hit may start within to
+            open the next copy after one ended.
+        copy_tie_frac (float): Margin by which a family must lead a locus for a
+            hit reaching its model end there to end a copy.
     Returns:
         list[Hit]: Updated hits.
     """
@@ -1522,16 +1743,6 @@ def cluster_correct_hits(
     def _get_hmm_start(h: Hit) -> int | None:
         """Return the HMM start coordinate, or None if absent."""
         return getattr(h, "hmm_start", None)
-
-    def _is_hmm_backtrack(
-        new_hmm_start: int | None,
-        cluster_hmm_max: int | None,
-        threshold: int = 100,
-    ) -> bool:
-        """Detect if new_hmm_start represents a backtrack indicating a new gene copy."""
-        if new_hmm_start is None or cluster_hmm_max is None:
-            return False
-        return cluster_hmm_max - new_hmm_start > threshold
 
     def _start_new_cluster(hit, sign, node_id=None):
         """Return fresh cluster state for a new cluster starting at hit."""
@@ -1674,178 +1885,19 @@ def cluster_correct_hits(
     if current_cluster:
         clusters.append(current_cluster)
 
-    # Per-family walk splitter. Each structural cluster is decomposed into
-    # per-family monotonic walks using the existing backtrack threshold (100).
-    # The winning family is whichever has the highest-scoring single walk; that
-    # family's walks define the output cluster boundaries. Other families'
-    # hits get assigned by genomic position. sdscam-style noise fragments
-    # within its own family but never touches other families' walks.
-    def _walks_for_family(family_hits: list[Hit], reverse: bool):
-        # Walk family hits in genomic order, breaking when a hit's hmm_start
-        # drops more than the threshold below the running max. Isolated upward
-        # spikes are detected first and excluded from max-updates so a single
-        # bad hit can't corrupt the running max and orphan legitimate
-        # continuations as false backtracks.
-        ordered = sorted(
-            family_hits,
-            key=lambda h: -h.chomp_start if reverse else h.chomp_start,
-        )
-        n = len(ordered)
-        coords = [_get_hmm_start(h) for h in ordered]
-
-        # Mark isolated upward spikes: hmm_start jumps far above both neighbors
-        # in genomic order. Uses the same threshold as backtrack detection.
-        is_spike = [False] * n
-        for i in range(n):
-            ci = coords[i]
-            if ci is None:
-                continue
-            # Look back to last coord-bearing hit, look forward to next.
-            prev_idx = i - 1
-            while prev_idx >= 0 and coords[prev_idx] is None:
-                prev_idx -= 1
-            next_idx = i + 1
-            while next_idx < n and coords[next_idx] is None:
-                next_idx += 1
-            if prev_idx < 0 or next_idx >= n:
-                continue
-            cp = coords[prev_idx]
-            cn = coords[next_idx]
-            # Spike if ci is far above both neighbors AND the neighbors are
-            # closer to each other than they are to ci. This catches both flat
-            # surroundings (cp ~= cn) and forward-walk surroundings (cp < cn)
-            # while still rejecting genuine upward steps.
-            up_from_prev = ci - cp
-            up_from_next = ci - cn
-            if up_from_prev > 100 and up_from_next > 100:
-                neighbor_gap = abs(cn - cp)
-                if neighbor_gap < min(up_from_prev, up_from_next):
-                    is_spike[i] = True
-
-        walks: list[list[Hit]] = []
-        current: list[Hit] = []
-        running_max: int | None = None
-        # Count coord-bearing non-spike hits absorbed in the current walk.
-        # Spike-skip only fires once the walk has 3+ established hits; below
-        # that the walk has no trajectory worth defending and spikes can join
-        # normally and update the max.
-        walk_size = 0
-        spike_active_threshold = 3
-        for i, h in enumerate(ordered):
-            hs = coords[i]
-            if hs is None:
-                if current:
-                    current.append(h)
-                continue
-            # Spike treatment only activates once the walk is established.
-            effective_spike = is_spike[i] and walk_size >= spike_active_threshold
-            if running_max is None or not _is_hmm_backtrack(hs, running_max):
-                current.append(h)
-                if not effective_spike:
-                    running_max = hs if running_max is None else max(running_max, hs)
-                    walk_size += 1
-            else:
-                if current:
-                    walks.append(current)
-                current = [h]
-                running_max = hs if not effective_spike else None
-                walk_size = 0 if effective_spike else 1
-        if current:
-            walks.append(current)
-        return walks
-
-    def _walk_span(walk: list[Hit]) -> tuple[int, int]:
-        starts = [h.chomp_start for h in walk if h.chomp_start is not None]
-        ends = [h.chomp_end for h in walk if h.chomp_end is not None]
-        return (min(starts) if starts else 0, max(ends) if ends else 0)
-
-    split_clusters: list[list[Hit]] = []
-    for cluster in clusters:
-        if not cluster:
-            continue
-        reverse = cluster[0].strand == "-"
-        # Group hits by normalized gene.
-        hits_by_norm: dict[str, list[Hit]] = defaultdict(list)
-        for h in cluster:
-            hits_by_norm[normalize_gene_name(h.gene)].append(h)
-        # Each family computes its own walks.
-        walks_by_norm: dict[str, list[list[Hit]]] = {
-            norm: _walks_for_family(fhits, reverse)
-            for norm, fhits in hits_by_norm.items()
-        }
-        # Score each walk; pick the family with the highest single walk score.
-        best_family = None
-        best_walk_score = -1.0
-        for norm, walks in walks_by_norm.items():
-            for w in walks:
-                s = sum(h.score for h in w)
-                if s > best_walk_score:
-                    best_walk_score = s
-                    best_family = norm
-        if best_family is None:
-            split_clusters.append(cluster)
-            continue
-        winner_walks = walks_by_norm[best_family]
-        if len(winner_walks) <= 1:
-            # One winner walk; structural cluster stays whole.
-            split_clusters.append(cluster)
-            continue
-        # Winner has multiple walks. Each walk defines an output cluster span.
-        # Assign other families' hits to output clusters by chomp_start position.
-        spans = [_walk_span(w) for w in winner_walks]
-        # Sort spans in genomic walk order so assignment is unambiguous.
-        span_order = sorted(range(len(spans)), key=lambda i: -spans[i][0] if reverse else spans[i][0])
-        ordered_spans = [spans[i] for i in span_order]
-        ordered_walks = [winner_walks[i] for i in span_order]
-        out_clusters: list[list[Hit]] = [list(w) for w in ordered_walks]
-        # For non-winner hits, find the output cluster whose span contains the
-        # hit's chomp_start; if none contains it, fall back to nearest span.
-        for norm, fhits in hits_by_norm.items():
-            if norm == best_family:
-                continue
-            for h in fhits:
-                cs = h.chomp_start
-                if cs is None:
-                    out_clusters[0].append(h)
-                    continue
-                placed = False
-                for idx, (lo, hi) in enumerate(ordered_spans):
-                    if lo <= cs <= hi:
-                        out_clusters[idx].append(h)
-                        placed = True
-                        break
-                if not placed:
-                    best_idx = min(
-                        range(len(ordered_spans)),
-                        key=lambda i: min(
-                            abs(cs - ordered_spans[i][0]),
-                            abs(cs - ordered_spans[i][1]),
-                        ),
-                    )
-                    out_clusters[best_idx].append(h)
-        split_clusters.extend(out_clusters)
-
-        # Emit a trace row per walk split.
-        if decision_trace_sink is not None and len(winner_walks) > 1:
-            for idx, w in enumerate(ordered_walks):
-                anchor = w[0]
-                lo, hi = ordered_spans[idx]
-                decision_trace_sink.append({
-                    "action": "walk_split",
-                    "split_reason": "winner_multiwalk",
-                    "cluster_index": idx,
-                    "cluster_size_before": len(w),
-                    "node": anchor.node,
-                    "chomp_start": lo,
-                    "chomp_end": hi,
-                    "gene": anchor.gene,
-                    "normalized_gene": best_family,
-                    "hmm_start": _get_hmm_start(anchor),
-                    "score": sum(h.score for h in w),
-                })
+    # Cut between gene copies wherever any profile's own walk sees one, whichever family wins.
+    split_clusters = split_clusters_on_copy_ends(
+        [c for c in clusters if c],
+        model_len_by_gene or {},
+        end_frac=copy_end_frac,
+        start_frac=copy_start_frac,
+        tie_frac=copy_tie_frac,
+        vote_frac=family_run_vote_frac,
+        trace_sink=decision_trace_sink,
+    )
 
     # A cluster can span several copies of a tandem array; cut it where its own
-    # nodes stop agreeing on a family, so each gene gets its own vote.
+    # loci stop agreeing on a family, so each gene gets its own vote.
     clusters = split_clusters_on_family_runs(
         split_clusters,
         smooth_k=family_run_smooth_k,
@@ -1869,25 +1921,27 @@ def cluster_correct_hits(
             continue
         score_by_norm = defaultdict(float)
         score_by_gene = defaultdict(float)
-        best_by_norm_frame_node: dict[tuple[str, int, int], Hit] = {}
+        # A locus (overlapping nodes) scores once per family and frame.
+        best_by_norm_frame_locus: dict[tuple[str, int, int], Hit] = {}
         best_tiebreak_by_key: dict[tuple, tuple] = {}
+        locus_of = _locus_table(cluster)[0]
         for hit in cluster:
             norm = normalize_gene_name(hit.gene)
             score_by_gene[hit.gene] += hit.score
-            key = (norm, hit.frame, _pn(hit))
-            prev = best_by_norm_frame_node.get(key)
+            key = (norm, hit.frame, locus_of[id(hit)])
+            prev = best_by_norm_frame_locus.get(key)
             hit_tb = hit_quality_tiebreak_key(hit)
             if prev is None or hit_tb > best_tiebreak_by_key[key]:
-                best_by_norm_frame_node[key] = hit
+                best_by_norm_frame_locus[key] = hit
                 best_tiebreak_by_key[key] = hit_tb
 
-        for (norm, _frame, _node), best_hit in best_by_norm_frame_node.items():
+        for (norm, _frame, _locus), best_hit in best_by_norm_frame_locus.items():
             score_by_norm[norm] += best_hit.score
 
         winning_norm = max(score_by_norm, key=score_by_norm.get)
         winning_count = sum(
             1
-            for (norm, _frame, _node) in best_by_norm_frame_node
+            for (norm, _frame, _locus) in best_by_norm_frame_locus
             if norm == winning_norm
         )
 
@@ -1901,7 +1955,7 @@ def cluster_correct_hits(
             winning_norm = _ov
             winning_count = sum(
                 1
-                for (norm, _frame, _node) in best_by_norm_frame_node
+                for (norm, _frame, _locus) in best_by_norm_frame_locus
                 if norm == winning_norm
             )
             forced_override = True
@@ -2838,6 +2892,35 @@ def get_raw_nodes(hit: Hit) -> list[int]:
     return nodes
 
 
+def load_model_lengths(orthoset_root: str, genes, table) -> dict[str, int]:
+    """LENG of each gene's cached bhmm profile, sealed or loose; genes without one are left out."""
+    folder = cache_dir(orthoset_root)
+    if not path.isdir(folder):
+        return {}
+    members = flat_members(folder)
+    lengths = {}
+    for gene in genes:
+        name = path.basename(entry_paths(folder, gene, str(table or 1))[1])
+        data = None
+        for candidate in (name, name.removesuffix(".gz")):
+            if members is not None:
+                if candidate in members:
+                    data = read_member(*members[candidate])[:8192]
+                    break
+            elif path.isfile(path.join(folder, candidate)):
+                with open(path.join(folder, candidate), "rb") as fp:
+                    data = fp.read(8192)
+                break
+        if not data:
+            continue
+        if data[:2] == b"\x1f\x8b":
+            data = zlib.decompressobj(wbits=31).decompress(data)
+        match = re.search(rb"^LENG\s+(\d+)", data, re.M)
+        if match:
+            lengths[gene] = int(match.group(1))
+    return lengths
+
+
 def main(args: Namespace):
     """Run the reporter entry point.
 
@@ -3013,6 +3096,9 @@ def main(args: Namespace):
             all_hits,
             taxa_id,
             cluster_gap_bp=1500,
+            model_len_by_gene=load_model_lengths(
+                orthoset_root, {h.gene for h in all_hits}, args.table
+            ),
             change_log=global_change_log,
             cluster_meta_by_id=cluster_meta_by_id,
             decision_trace_sink=decision_trace_sink,
