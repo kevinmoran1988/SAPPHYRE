@@ -26,6 +26,9 @@ def test_do_cluster():
     assert (do_cluster([('1_0',{0,1,2,3,4},0,5),('2_0',{0,1,2,3,4},0,5),('3_0',{0,1,2,3,4},0,5)], {0,1,2,3,4,5,6,7,8,9})) == ([(1, 3)])
     assert (do_cluster([('1_0',{0,1,2,3,4,5,6,7,8,9},0,10)], {0,1,2,3,4,5,6,7,8,9})) == ([(1, 1)])
     assert (do_cluster([('1_0',{0,1},0,2)], {0,1,2,3,4,5,6,7,8,9})) == ([])
+    # node ids run on across a scaffold end: 2 sits on another scaffold, so no shared cluster
+    three = [('1_0',{0,1,2,3,4},0,5),('2_0',{0,1,2,3,4},0,5),('3_0',{0,1,2,3,4},0,5)]
+    assert (do_cluster(three, set(range(10)), node_scaffold={1: 'A', 2: 'B', 3: 'B'})) == ([(2, 3)])
 
 
 def test_column_cull_seqs():

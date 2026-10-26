@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from operator import itemgetter
 import os
+import re
 from multiprocessing import get_context
 from os import makedirs, path
 from shutil import rmtree
@@ -443,9 +444,26 @@ def align_to_aa_order(nt_out, aa_content):
             yield header, nt_out_map[header]
 
 
-def do_cluster(ids, ref_coords, id_chomp_distance=100):
+def _node_scaffolds(gff_path):
+    """Node id -> scaffold from a coords GFF's Name= fields."""
+    out = {}
+    with open(gff_path) as fp:
+        for line in fp:
+            f = line.split("\t")
+            if len(f) < 9 or line.startswith("#"):
+                continue
+            m = re.search(r"Name=([^;]+)", f[8])
+            if m:
+                for part in m.group(1).replace("%26%26", "&&").split("&&"):
+                    if part.split("_")[0].isdigit():
+                        out[int(part.split("_")[0])] = f[0]
+    return out
+
+
+def do_cluster(ids, ref_coords, id_chomp_distance=100, node_scaffold=None):
     """Cluster candidate IDs by genomic proximity with directional constraints.
 
+    node_scaffold: node id -> scaffold; a cluster never crosses a scaffold end.
     Returns list of (start, end) tuples.
     """
     REQ_SEQ_COVERAGE = 0.5
@@ -490,7 +508,9 @@ def do_cluster(ids, ref_coords, id_chomp_distance=100):
         passed = False
         passing_direction = None
 
-        if node_id - current_index <= id_chomp_distance:
+        same_scaffold = (node_scaffold is None
+                         or node_scaffold.get(node_id) == node_scaffold.get(current_index))
+        if node_id - current_index <= id_chomp_distance and same_scaffold:
             for _, _, _, start, end in seq_list:
                 for _, _, _, cs, ce in current_seqs:
                     if start == cs and end == ce:
@@ -540,7 +560,7 @@ class Flexcull:
     def __init__(
         self, aa_path, nt_path, output_path, amt_matches, debug, bp,
         verbose, compress, gap_threshold, mismatches, column_cull_percent,
-        filtered_mat, is_genome, keep_codons, blosum_max_percent,
+        filtered_mat, is_genome, keep_codons, blosum_max_percent, node_scaffold=None,
     ):
         self.aa_input = aa_path
         self.nt_input = nt_path
@@ -557,6 +577,7 @@ class Flexcull:
         self.is_genome = is_genome
         self.keep_codons = keep_codons
         self.blosum_max_percent = blosum_max_percent
+        self.node_scaffold = node_scaffold
 
     @log_worker_errors
     def do_gene(self, aa_file, is_ncg):
@@ -616,7 +637,7 @@ class Flexcull:
                 build_ref_columns([sequence for _, sequence in references])
             )
 
-            clusters = do_cluster(ids, ref_coords)
+            clusters = do_cluster(ids, ref_coords, node_scaffold=self.node_scaffold)
             if clusters:
                 cluster_sets = [set(range(s, e + 1)) for s, e in clusters]
                 flattened_set = set.union(*cluster_sets) if cluster_sets else set()
@@ -807,11 +828,20 @@ def main(args, is_genome):
         for key, sub_dict in BLOSUM62.items()
     }
 
+    node_scaffold = None
+    if is_genome:
+        coords = path.join(orthoset_root, "coords")
+        source = path.join(coords, f"{args.orthoset}_column_cull_coords.gff")
+        if not path.exists(source):
+            source = path.join(coords, f"{args.orthoset}_coords.gff")
+        if path.exists(source):
+            node_scaffold = _node_scaffolds(source)
+
     flexcull = Flexcull(
         aa_path, nt_path, output_path, args.matches, args.debug,
         args.base_pair, args.verbose, args.compress, args.gap_threshold,
         args.mismatches, args.column_cull, filtered_mat, is_genome,
-        args.keep_codons, args.blosum_max_percent,
+        args.keep_codons, args.blosum_max_percent, node_scaffold,
     )
 
     if args.processes > 1:
