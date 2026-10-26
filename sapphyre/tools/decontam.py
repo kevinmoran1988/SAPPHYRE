@@ -522,11 +522,11 @@ def main(args):
     drop_below = args.drop_below / 100
     mixed_above = args.mixed_above / 100
 
+    # Scan and check every folder before rewriting any, so a folder with nothing
+    # to anchor on leaves them all as they were.
+    scanned = []
     for input_folder in args.INPUT:
         nt_input = os.path.join(input_folder, "nt")
-        aa_input = os.path.join(input_folder, "aa")
-        aa_align_input = os.path.join(input_folder, "align", "aa")
-        nt_align_input = os.path.join(input_folder, "align", "nt")
         genes = [g for g in os.listdir(nt_input) if g.endswith((".fa", ".fa.gz"))]
         blast_db_path = os.path.join(input_folder, "blast_dbs")
         os.makedirs(blast_db_path, exist_ok=True)
@@ -547,6 +547,12 @@ def main(args):
         if not anchored_refs:
             print(f"{input_folder}: no contig matches a whitelisted taxon; nothing to anchor on.")
             return False
+        scanned.append((input_folder, nt_input, genes, gene_results, anchored_refs, unanchored_refs))
+
+    for input_folder, nt_input, genes, gene_results, anchored_refs, unanchored_refs in scanned:
+        aa_input = os.path.join(input_folder, "aa")
+        aa_align_input = os.path.join(input_folder, "align", "aa")
+        nt_align_input = os.path.join(input_folder, "align", "nt")
         in_clade = given_refs if given_refs is not None else _infer_in_clade(anchored_refs, unanchored_refs)
         source = "given" if given_refs is not None else "inferred, set them with --in-clade-refs"
         print(f"In-clade references ({source}): {', '.join(sorted(in_clade)) or 'none'}")
@@ -797,6 +803,11 @@ def scan_alignment(path):
     if not records:
         return {}
     length = len(records[0][1])
+    # Rows are scored by column: none may be shorter than the first or carry residues past it.
+    if any(len(seq) < length or seq[length:].strip("-X?*") for _taxon, seq in records):
+        raise ValueError(
+            f"{path}: rows differ in length, so it is not an alignment (finalize --strip-gaps output?)"
+        )
     columns = []
     for i in range(length):
         tally = Counter(seq[i] for _taxon, seq in records if seq[i] not in "-X?*")
