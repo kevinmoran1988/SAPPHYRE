@@ -716,6 +716,9 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
     for sub in ("aa", "nt"):
         shutil.rmtree(os.path.join(out, sub), ignore_errors=True)
         os.makedirs(os.path.join(out, sub))
+    # written again below unless resolve wrote none; an earlier run's must not be read
+    if os.path.exists(os.path.join(out, "exonfill_clusters.csv")):
+        os.remove(os.path.join(out, "exonfill_clusters.csv"))
 
     rec = _recovered(bf, seqs, chain_rows)
 
@@ -1107,6 +1110,8 @@ def write_rows(out, bf, seqs, chain_rows, args, gene_cols):
     shutil.rmtree(rows_dir, ignore_errors=True)
     os.makedirs(rows_dir)
     got = Counter()
+    if not os.path.exists(os.path.join(out, "exonfill_clusters.csv")):
+        return got  # resolve wrote no clusters, so there are no rows
     chains = {}
     for f in _tsv(os.path.join(bf, "exonfill.chains.tsv")):
         if f[0] == "G":

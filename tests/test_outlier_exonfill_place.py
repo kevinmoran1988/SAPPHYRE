@@ -3,8 +3,10 @@ into its internal and terminal swaps (P_sulf 5A cluster 11 shape), the rows
 exonfill rebased onto a recovered tail (with exonfill_stage's renumbering), and
 which exons start or end every row they are in, and the kept piece of an exon exonfill cut."""
 
+from types import SimpleNamespace
+
 from sapphyre.outlier.exonfill_place import (_cut_pieces, _recovered, _is_recovered_token, _lay_row, _move_rows, _row_cds, _row_ends,
-                                             _shed_tokens, _split_terminal, _widening)
+                                             _shed_tokens, _split_terminal, _widening, write_layout, write_rows)
 from sapphyre.outlier.exonfill_stage import _moved_rows
 
 # minus strand: gene order runs down the genome
@@ -357,3 +359,17 @@ def test__row_cds_matches_base_by_base():
         if st == "-":
             exons = exons[::-1]
         assert _row_cds(exons, seqs, 1) == _old_row_cds(exons, seqs, 1)
+
+
+def test_no_resolve_clusters_leaves_no_cluster_csv_and_no_rows(tmp_path):
+    # every gene coverage-kicked: resolve wrote no GFF or cluster CSV, exonfill found nothing
+    resolve, bf, out = tmp_path / "resolve", tmp_path / "bf", tmp_path / "root" / "outlier" / "exonfill"
+    for d in (resolve / "aa", resolve / "nt", bf, out):
+        d.mkdir(parents=True)
+    for name in ("exonfill.chains.tsv", "exonfill.refined.tsv", "exonfill.exonscores.tsv", "chains.tsv"):
+        (bf / name).write_text("")
+    (out / "exonfill_clusters.csv").write_text("gene,cluster_index\nold.aa.fa,1\n")  # an earlier run's
+    args = SimpleNamespace()
+    assert write_layout(str(tmp_path / "root"), "os", str(resolve), str(bf), {}, {}, args, {}, {}, {}) == 0
+    assert not (out / "exonfill_clusters.csv").exists()
+    assert write_rows(str(out), str(bf), {}, {}, args, {}) == {}
