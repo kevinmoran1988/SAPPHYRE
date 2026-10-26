@@ -52,6 +52,22 @@ def _fsync_path(path):
         os.close(fd)
 
 
+def _flush_extracted(path):
+    """Make freshly extracted files durable before their tar is removed.
+
+    ``tar -x`` does not fsync, so without this an OS crash or power loss soon
+    after unpacking could leave empty files and no tar to restore them from.
+    ``os.sync`` flushes everything in one call; where it is missing (Windows)
+    each file under ``path`` is fsync'd instead.
+    """
+    if hasattr(os, "sync"):
+        os.sync()
+        return
+    for root, _, files in os.walk(path):
+        for name in files:
+            _fsync_path(os.path.join(root, name))
+
+
 def _tp(path):
     """Absolute path with forward slashes for handing to ``tar``.
 
@@ -185,7 +201,8 @@ def ensure_available(folder):
 
     Always active (independent of whether sealing was enabled via
     ``--archive-checkpoints``) so folders sealed by an earlier run stay readable.
-    A tar is extracted to a staging folder, renamed into place and then removed.
+    A tar is extracted to a staging folder, renamed into place and flushed to
+    disk, and only then removed.
     A loose subfolder that is already present is used as it is and its tar is
     left alone.
 
@@ -212,6 +229,7 @@ def ensure_available(folder):
         _extract_archive(tar_path, staging)
         os.rename(os.path.join(staging, sub), subpath)
         os.rmdir(staging)
+        _flush_extracted(subpath)
         os.remove(tar_path)
 
 
@@ -355,4 +373,5 @@ def ensure_flat_available(folder):
     if not os.path.isfile(tar_path):
         return
     _extract_archive(tar_path, folder)
+    _flush_extracted(folder)
     os.remove(tar_path)
