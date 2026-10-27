@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from sapphyre.outlier.exonfill_place import (_cut_pieces, _least_trims, _recovered, _is_recovered_token, _lay_row, _move_rows, _row_cds, _row_ends,
                                              _shed_tokens, _split_terminal, _widening, write_layout, write_rows)
+from sapphyre.outlier import exonfill_stage
 from sapphyre.outlier.exonfill_stage import _moved_rows
 
 # minus strand: gene order runs down the genome
@@ -397,3 +398,17 @@ def test_least_trims_merge_each_side_on_its_own():
     assert _least_trims([("n1", "+", 101, 190, 110, 190, "AG", "GT"), ("n1", "+", 101, 190, 104, 190, "AG", "GT")]) \
         == {"n1": (1, 0, 104, 190)}
 
+
+def test_fetch_regions_cover_every_flank_round(tmp_path):
+    class Genome:
+        def length(self, sc):
+            return 500000
+
+        def fetch(self, sc, a, b):
+            return "A" * (b - a + 1)
+
+    reach = exonfill_stage.FLANK * (exonfill_stage.FLANK_ROUNDS + 1)
+    chains = tmp_path / "chains.tsv"
+    chains.write_text("G\tg1\tm\tsc1\t+\t1\t100\nE\tg1\t200001\t200300\t1\t100\n")
+    (start, seq), = exonfill_stage._fetch_regions(Genome(), str(chains))["sc1"].segs
+    assert start <= 200001 - reach and start + len(seq) - 1 >= 200300 + reach

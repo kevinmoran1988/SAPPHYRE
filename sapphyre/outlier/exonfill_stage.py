@@ -207,8 +207,10 @@ def _write_chains(resolve, aa_dir, cols, out):
     return n_chains, scaffolds, rows
 
 
-# reach needed around a chain: the engine's flank window (15 kb) plus margin
-REACH = 16000
+# exonfill's end search runs 1 + FLANK_ROUNDS rounds, each up to FLANK past the chain's current end exon;
+# fetch all of it, plus margin
+FLANK, FLANK_ROUNDS = 15000, 3
+REACH = FLANK * (FLANK_ROUNDS + 1) + 1000
 
 
 class _Scaffold:
@@ -363,7 +365,8 @@ def do_folder(folder, args, sub_dir):
     t1 = perf_counter()
     try:
         exonfill_run(os.path.join(out, "models.bhmm"), chains, {sc: (v.length, v.segs) for sc, v in seqs.items()},
-                     os.path.join(out, "exonfill"), {"cpu": float(max(1, args.processes)), "table": float(args.table)})
+                     os.path.join(out, "exonfill"), {"cpu": float(max(1, args.processes)), "table": float(args.table),
+                                                     "flank": float(FLANK), "flank_rounds": float(FLANK_ROUNDS)})
     except RuntimeError as e:
         logerr(f"exonfill failed: {e}")
         return False
