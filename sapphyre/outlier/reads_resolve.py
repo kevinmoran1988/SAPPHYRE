@@ -936,7 +936,6 @@ def do_gene(
             ]
 
             if not contigs:
-                changes_made = True
                 for read in nodes_in_region:
                     if read.header in protected_headers:
                         if debug:
@@ -945,6 +944,7 @@ def do_gene(
                             )
                         continue
                     kicked_nodes.add(read.header)
+                    changes_made = True
                     kick_reasons["no contig resolved the region"] += 1
                     if debug:
                         log_output.append(

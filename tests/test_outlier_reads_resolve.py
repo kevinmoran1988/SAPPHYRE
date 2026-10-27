@@ -1,5 +1,7 @@
 """Tests for the reads_resolve tie branch in sapphyre/outlier/reads_resolve.py."""
 
+import random
+
 import pytest
 
 from sapphyre.outlier import reads_resolve as rr
@@ -62,3 +64,44 @@ def test_tie_keeps_flank_reads_shared_with_the_winner(tmp_path, alleles, kept, d
     assert _run(tmp_path, alleles, debug)[0] == kept
 
 
+
+def _two_region_gene(tmp_path, alt):
+    """Region 1 (cols 0-90): ref and `alt` reads. Region 2: a 9-nt difference every
+    read there spans, so no read counts as in it and it never has a contig."""
+    rnd = random.Random(5)
+    aas = sorted(CODON)
+    ref = "".join(rnd.choice(aas) for _ in range(160))
+
+    def mutate(cols, all_three):
+        s = list(ref)
+        for c in cols:
+            old = CODON[ref[c]]
+            s[c] = next(a for a in aas if a != ref[c] and (
+                all(x != y for x, y in zip(CODON[a], old)) if all_three else CODON[a][0] != old[0]))
+        return "".join(s)
+
+    alt = mutate(*alt)
+    narrow = mutate(range(130, 133), True)
+    reads = [(seq, a, b) for seq in (ref, alt) for a, b in [(0, 60), (8, 68), (15, 75), (22, 82), (30, 90)]]
+    reads += [(seq, a, b) for seq in (ref, narrow) for a, b in [(100, 158), (101, 159), (102, 160), (100, 160)]]
+    aa, nt = [(f"G1|ref{i}|R{i}|.", ref) for i in range(3)], []
+    for n, (full, a, b) in enumerate(reads, 1):
+        row = "-" * a + full[a:b] + "-" * (160 - b)
+        aa.append((f"G1|q|TAXA|{n}|1|1", row))
+        nt.append((f"G1|q|TAXA|{n}|1|1", "".join("---" if c == "-" else CODON[c] for c in row)))
+    for sub, recs in (("aa", aa), ("nt", nt)):
+        (tmp_path / sub).mkdir()
+        (tmp_path / sub / f"G1.{sub}.fa").write_text("".join(f">{h}\n{s}\n" for h, s in recs))
+    return rr.do_gene("G1.aa.fa", str(tmp_path / "aa"), str(tmp_path / "nt"), False, 0.75, 7, 1)
+
+
+@pytest.mark.parametrize("alt, contests, absorbed", [
+    ((range(44, 51), False), 1, 0),  # an allele that ties the ref
+    (((40, 44, 48), True), 0, 1),    # an allele absorbed into the ref
+])
+def test_region_without_reads_does_not_force_another_pass(tmp_path, alt, contests, absorbed):
+    _aa, nt_out, log, _had, kicks, _unres, records, stats = _two_region_gene(tmp_path, alt)
+    # one pass over the two regions, so each contest and absorption is counted once
+    assert sum(line.startswith("Found region between") for line in log) == 2
+    assert (kicks, len(records), stats["contigs_absorbed"]) == (0, contests, absorbed)
+    assert len(nt_out) == 18
