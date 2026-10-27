@@ -196,6 +196,19 @@ def count_trimmed_codons(raw_seq, final_seq):
     return left_trim, right_trim
 
 
+def _split_trims(prev_node, node, overlap, ref_consensus):
+    """(split column, prev columns to cut, node columns to cut) for one overlapping pair."""
+    # Roles from the current spans (an earlier split can reorder them); a shared
+    # start keeps the pair's order.
+    ov_start, ov_end = overlap
+    node_left = node.start < prev_node.start
+    left, right = (node, prev_node) if node_left else (prev_node, node)
+    k = calculate_split(left.sequence, right.sequence, ov_start, ov_end, ref_consensus)
+    # Trim inside the overlap only: a record containing the other keeps its flanks.
+    left_cut, right_cut = set(range(k, ov_end)), set(range(ov_start, k))
+    return (k, right_cut, left_cut) if node_left else (k, left_cut, right_cut)
+
+
 def _is_module_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
     """Thin wrapper around the shared ``is_module_pair`` util."""
     name_a = node_a.header.split("|")[3]
@@ -479,19 +492,9 @@ def _resolve_gene(
                              abs(gff_prev[1] - gff_node[1]),
                              sr, ov_ratio)
 
-            resolve_index = calculate_split(
-                prev_node.sequence, node.sequence,
-                overlapping_coords[0], overlapping_coords[1],
-                ref_consensus,
+            resolve_index, prev_positions, node_positions = _split_trims(
+                prev_node, node, overlapping_coords, ref_consensus,
             )
-            prev_positions = set()
-            node_positions = set()
-
-            for x in range(resolve_index - 1, node.start - 1, -1):
-                node_positions.add(x)
-
-            for x in range(resolve_index, prev_node.end):
-                prev_positions.add(x)
 
             _dbg("  split_at=%d, trimming %s by %d cols, %s by %d cols",
                  resolve_index, prev_name, len(prev_positions),

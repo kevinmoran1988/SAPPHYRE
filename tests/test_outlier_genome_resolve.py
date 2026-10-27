@@ -104,3 +104,63 @@ def test_serial_taxa_each_write_their_own_resolve_debug_log(tmp_path, monkeypatc
     for taxon in taxa:
         log = taxon / "OS" / "iteration1" / "logs" / "resolve_debug.log"
         assert log.read_text().count("cluster_gene took") == 1
+
+
+def _span(seq):
+    from types import SimpleNamespace
+
+    from sapphyre_tools import find_index_pair
+    start, end = find_index_pair(seq, "-")
+    return SimpleNamespace(sequence=seq, start=start, end=end)
+
+
+def test_split_trims_stay_inside_the_overlap():
+    from sapphyre.outlier.genome_resolve import _split_trims
+    from sapphyre.utils.split_calc import build_ref_columns
+
+    ref = "MKVLAAGIFG" * 10
+    refs = build_ref_columns([ref, ref])
+    # a 100-col record matching the references contains a diverged 20-59 record
+    outer, inner = _span(ref), _span("-" * 20 + "W" * 40 + "-" * 40)
+    k, outer_cut, inner_cut = _split_trims(outer, inner, (20, 60), refs)
+    assert (k, outer_cut, inner_cut) == (60, set(), set(range(20, 60)))
+    # the same pair given in the other order: roles follow the spans
+    k, inner_cut2, outer_cut2 = _split_trims(inner, outer, (20, 60), refs)
+    assert (inner_cut2, outer_cut2) == (set(range(20, 60)), set())
+
+
+def test_split_trims_left_right_pair_is_unchanged():
+    from sapphyre.outlier.genome_resolve import _split_trims
+    from sapphyre.utils.split_calc import build_ref_columns
+
+    ref = "MKVLAAGIFG" * 10
+    refs = build_ref_columns([ref, ref])
+    # a covers 0-59 and is wrong at 50-59; b covers 40-99 and is wrong at 40-44
+    a = _span(ref[:50] + "W" * 10 + "-" * 40)
+    b = _span("-" * 40 + "W" * 5 + ref[45:])
+    assert _split_trims(a, b, (40, 60), refs) == (50, set(range(50, 60)), set(range(40, 50)))
+
+
+def test_split_trims_leave_no_column_uncovered_after_an_inversion():
+    from itertools import combinations
+
+    from sapphyre_tools import find_index_pair
+
+    from sapphyre.outlier.genome_resolve import _split_trims, del_cols
+    from sapphyre.utils.split_calc import build_ref_columns
+
+    ref = "MKVLAAGIFG" * 10
+    refs = build_ref_columns([ref, ref])
+    put = lambda lo, hi, bad=(): _span("".join(
+        ("W" if i in bad else ref[i]) if lo <= i < hi else "-" for i in range(100)))
+    # A splits B at 60 and C at 50, so C then starts before B; the old rule then cut C over 50-59, which only C held
+    recs = [put(0, 70, range(50, 70)), put(40, 90, range(40, 60)), put(45, 100, range(45, 50))]
+    for prev, node in combinations(recs, 2):
+        ov = (max(prev.start, node.start), min(prev.end, node.end))
+        if ov[0] >= ov[1]:
+            continue
+        _k, cut_prev, cut_node = _split_trims(prev, node, ov, refs)
+        for r, cut in ((prev, cut_prev), (node, cut_node)):
+            r.sequence = del_cols(r.sequence, cut)
+            r.start, r.end = find_index_pair(r.sequence, "-")
+    assert {i for r in recs for i, c in enumerate(r.sequence) if c != "-"} == set(range(100))
