@@ -115,7 +115,7 @@ def add_new_result(
         raw, coords, win_index = meta
         parent = coords[0]
         rec_start = coords[1]
-        chomp_len = coords[4]
+        chomp_len = coords[4] + 1  # coords[4] is the record's last index
         target_node = None
         in_cluster_full = False
 

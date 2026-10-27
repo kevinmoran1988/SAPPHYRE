@@ -179,7 +179,8 @@ def add_new_result(
             return
         if isinstance(raw, bytes):
             raw = raw.decode()
-    chomp_len = len(raw) if scaffold_meta is None else scaffold_meta[4]
+    # scaffold_meta[4] is the record's last index
+    chomp_len = len(raw) if scaffold_meta is None else scaffold_meta[4] + 1
 
     for ali_from, ali_to, score, hmm_start, hmm_end, evalue in results:
         if scaffold_meta is None:
