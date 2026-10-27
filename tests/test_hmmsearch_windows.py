@@ -145,3 +145,14 @@ def test_rescue_skips_a_locus_bath_already_holds(monkeypatch, tmp_path):
             rescued = _rescues(monkeypatch, out, mode, strand)
             # only the separate exon is rescued; the ORF's second diamond hit is the BATH locus again
             assert len(rescued) == 1 and rescued[0][1] < 700, (mode, strand, rescued)
+
+
+def test_evalue_zero_is_the_strongest_hit():
+    from types import SimpleNamespace
+
+    from sapphyre.hmmsearch.exhaustive import _evalue_passes
+    from sapphyre.hmmsearch.windows import _locus_qualifies_for_expansion
+
+    assert _evalue_passes(0.0, 5) and _evalue_passes(1e-30, 5) and not _evalue_passes(1e-3, 5)
+    assert _locus_qualifies_for_expansion([SimpleNamespace(evalue=0.0)])
+    assert not _locus_qualifies_for_expansion([SimpleNamespace(evalue=1e-5)])

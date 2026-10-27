@@ -31,6 +31,11 @@ from ..utils.bhmm_cache import cache_dir
 from ..utils.checkpoint import ensure_flat_available
 
 
+def _evalue_passes(evalue, threshold):
+    """True when a Diamond E-value is at or below 1e-<threshold>; 0 is the strongest."""
+    return evalue <= 0 or math.floor(math.log10(evalue)) <= -threshold
+
+
 def scaffold_neighbour(sorted_ids, node, max_distance, coords):
     """A node of sorted_ids within max_distance node IDs of node and on node's own scaffold, else None."""
     meta = coords.get(str(node))
@@ -399,11 +404,7 @@ class Hmmsearch:
             hit_sign = 1 if hit.frame > 0 else -1
             if (hit.node, hit_sign) not in parents_done:
                 # Rescue diamond hits when nearby HMM hits suggest a valid region.
-                if self.force or (
-                    hit.evalue > 0
-                    and math.floor(math.log10(abs(hit.evalue)))
-                    <= -self.evalue_threshold
-                ):
+                if self.force or _evalue_passes(hit.evalue, self.evalue_threshold):
                     this_id = hit.node
                     has_neighbour = False
                     neighbour = None

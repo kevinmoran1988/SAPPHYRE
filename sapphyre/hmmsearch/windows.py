@@ -6,7 +6,6 @@ the prior hmmbuild + hmmsearch pipeline.
 """
 
 from bisect import bisect_left, bisect_right
-import math
 from collections import defaultdict
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
@@ -29,7 +28,7 @@ from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
 from ..utils.bhmm_cache import cache_dir
 from ..utils.checkpoint import ensure_flat_available
-from .exhaustive import _ScaffoldSeqs, scaffold_neighbour, search_in_processes
+from .exhaustive import _ScaffoldSeqs, _evalue_passes, scaffold_neighbour, search_in_processes
 
 
 
@@ -49,7 +48,7 @@ def _locus_qualifies_for_expansion(locus_hits):
         return True
     for hit in locus_hits:
         # A single very significant hit is sufficient.
-        if hit.evalue > 0 and hit.evalue < 1e-20:
+        if hit.evalue < 1e-20:
             return True
     return False
 
@@ -479,11 +478,7 @@ class Hmmsearch:
             hit_sign = 1 if hit.frame > 0 else -1
             if (hit.node, hit_sign) not in parents_done:
                 # Rescue diamond hits when nearby HMM hits suggest a valid region.
-                if self.force or (
-                    hit.evalue > 0
-                    and math.floor(math.log10(abs(hit.evalue)))
-                    <= -self.evalue_threshold
-                ):
+                if self.force or _evalue_passes(hit.evalue, self.evalue_threshold):
                     this_id = hit.node
                     has_neighbour = False
                     neighbour = None
