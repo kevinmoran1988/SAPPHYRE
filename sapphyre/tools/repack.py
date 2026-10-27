@@ -26,8 +26,8 @@ from ..utils.common import (
 )
 from ..utils.core import logerr, logv
 
-# Seconds per chunk for read, pack, verify and the final check; for --dry-run estimates.
-_SECS_PER_CHUNK = 200e-6
+# Seconds per chunk for read, pack, verify, compaction and the final check; for --dry-run estimates.
+_SECS_PER_CHUNK = 700e-6
 
 
 class RepackError(Exception):
