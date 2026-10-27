@@ -626,26 +626,19 @@ def _is_virtual_module_partner(rec, cluster_members):
     space for the standard direction check. One coding region split
     across two alignments is one cluster, not two.
     """
-    if rec.genomic_start is None:
+    if rec.genomic_start is None or rec.strand not in ("+", "-"):
         return False
-    rec_span = len(rec.seq_data_coords) * 3
-    if rec.strand == "+":
-        rec_lo, rec_hi = rec.genomic_start, rec.genomic_start + rec_span
-    elif rec.strand == "-":
-        rec_lo, rec_hi = rec.genomic_start - rec_span, rec.genomic_start
-    else:
-        return False
+    # genomic_start is GFF column 4, the low coordinate on both strands
+    rec_lo = rec.genomic_start
+    rec_hi = rec_lo + len(rec.seq_data_coords) * 3
 
     for m in cluster_members:
         if m.genomic_start is None:
             continue
         if m.parent != rec.parent or m.strand != rec.strand:
             continue
-        m_span = len(m.seq_data_coords) * 3
-        if m.strand == "+":
-            m_lo, m_hi = m.genomic_start, m.genomic_start + m_span
-        else:
-            m_lo, m_hi = m.genomic_start - m_span, m.genomic_start
+        m_lo = m.genomic_start
+        m_hi = m_lo + len(m.seq_data_coords) * 3
         if rec_lo < m_hi and m_lo < rec_hi:
             return True
     return False

@@ -91,3 +91,23 @@ def test__paralog_check():
 
 def test_compute_wall_positions():
     assert (dict((k, dict(v)) for k, v in compute_wall_positions([quick_rec('a|b|c|NODE_5|d', 1, 'AAA', 0, 3)], {'5': ('contigA', 100, '+'), '9': ('contigA', 200, '+'), '7': ('contigA', 50, '-')}).items())) == ({'contigA': {'+': [200], '-': [50]}})
+
+
+def _vm_pair(strand, e1, r):
+    frame = -1 if strand == "-" else 1
+    out = []
+    for node, (c0, c1, gs) in (("100", e1), ("101", r)):
+        seq = "-" * c0 + "A" * (c1 - c0) + "-" * (300 - c1)
+        out.append(quick_rec(f"g|t|t|NODE_{node}|x", frame, seq, c0, c1, gs, "ctg1"))
+    return out
+
+
+def test_virtual_module_overlap_is_the_same_on_both_strands():
+    from sapphyre.utils.directional_cluster.core import _is_virtual_module_partner
+    # (minus layout, plus mirror, overlaps): a 50 bp gap, then a 20 bp overlap
+    for minus, plus, overlaps in (
+            (((100, 200, 1000), (0, 50, 800)), ((100, 200, 1000), (0, 50, 1350)), False),
+            (((200, 300, 1000), (0, 20, 1280)), ((200, 300, 1000), (0, 20, 960)), True)):
+        for strand, (e1, r) in (("-", minus), ("+", plus)):
+            member, rec = _vm_pair(strand, e1, r)
+            assert _is_virtual_module_partner(rec, [member]) is overlaps
