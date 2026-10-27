@@ -465,7 +465,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, module_slots,
     # This guarantees suffix=None goes to the canonical "earliest
     # non-pseudogenic of each slot" combination regardless of where
     # pseudogenic variants happen to fall in iteration order.
-    if expand_slots and base_units and base_units[0] is not None:
+    if expand_slots and any(u is not None for u in base_units):
         iso_nodes = sorted(
             _shared_for(base_unit_names) | set(base_unit_names))
         row_key = tuple(iso_nodes)

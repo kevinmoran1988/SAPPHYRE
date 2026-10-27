@@ -82,3 +82,21 @@ def test_minus_strand_isoform_rows_mirror_plus():
     for layout, via_walk in ((s1, True), (s2, False)):
         assert _strand_rows(layout, 1, via_walk) == _strand_rows(layout, -1, via_walk)
 
+
+def test_base_copy_keeps_its_row_without_the_first_slot():
+    # three tandem copies on '-'; the most complete one (1012-1015) has no exon in the first slot
+    from sapphyre.utils.directional_cluster import cluster_gene
+    width = 900
+    spec = [(1003, 40, 99, 897700), (1004, 112, 169, 897600), (1005, 172, 219, 897500),
+            (1006, 220, 279, 897400), (1007, 280, 339, 897300), (1008, 112, 169, 895700),
+            (1009, 222, 279, 895600), (1010, 280, 339, 895500), (1011, 342, 387, 895400),
+            (1012, 170, 219, 891300), (1013, 222, 267, 891200), (1014, 280, 327, 891100),
+            (1015, 340, 397, 891000), (1016, 400, 479, 888400)]
+    cands, gff = [], {}
+    for node, a, b, gpos in spec:
+        cands.append((f"G|tax|tax|NODE_{node}|-1", -1, "-" * a + "A" * (b - a + 1) + "-" * (width - b - 1)))
+        gff[str(node)] = ("c1", gpos, "-")
+    res, _, _ = cluster_gene("G", cands, gff, set(range(width)), 480, width, output_csv=True)
+    for cr in res:
+        in_rows = set().union(*(r.nodes for r in cr.isoform_rows))
+        assert {m.rec.node.replace("NODE_", "") for m in cr.members} <= in_rows
