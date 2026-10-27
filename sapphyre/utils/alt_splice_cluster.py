@@ -1627,6 +1627,12 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
             cand_members = [ClusterMember(node_to_rec[n], "extending")
                             for n in sorted(cand["nodes"]) if n in node_to_rec]
             cand_members += [ClusterMember(s, "extending") for s in kept]
+            # chains hold extending members only; the source cluster's module variants and slots stay with the fold
+            module_slots = []
+            if cand["source"] == "cluster":
+                src = cluster_results[cand["cluster_idx"]]
+                cand_members += [m for m in src.members if m.role == "module"]
+                module_slots = [list(s) for s in src.module_slots]
             iso_num = host_iso_count.get(di, 0) + 1
             host_iso_count[di] = iso_num
             iso_row = IsoformRow(
@@ -1646,7 +1652,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
             alt_isoforms.append(iso_row)
             alt_results.append(ClusterResult(
                 members=cand_members, coverage=comb,
-                module_slots=[], isoform_rows=[iso_row]))
+                module_slots=module_slots, isoform_rows=[iso_row]))
             _log("[%s] ALT_SPLICE %s + anchor_exons from cluster[%d] cov=%.3f "
                  "iso=%d_%d mode=%s", gene, label, di, comb, di, iso_num, mode)
 

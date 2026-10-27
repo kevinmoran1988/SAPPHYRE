@@ -227,3 +227,22 @@ def test_ref_end_cuts_ignore_insert_columns():
     padded = _ref_end_cuts(set(range(40)) | set(range(90, 150)))
     assert plain == (9, 90)
     assert padded == (9, 140)  # the same reference position (rank 90)
+
+
+def test_folded_cluster_keeps_its_module_variants(monkeypatch):
+    import sapphyre.utils.alt_splice_cluster as asc
+    import sapphyre.utils.directional_cluster as dc
+    monkeypatch.setattr(dc, "cluster_ids", asc.cluster_ids)
+    width = 120
+    # a partial copy with alternative exon-2 variants 11 / 12, then a complete copy downstream
+    layout = [("NODE_10", 0, 30, 1000), ("NODE_11", 30, 60, 2000), ("NODE_12", 30, 60, 2500),
+              ("NODE_20", 0, 30, 10000), ("NODE_21", 30, 60, 11000), ("NODE_22", 60, 120, 12000)]
+    cands, gff = [], {}
+    for node, lo, hi, gpos in layout:
+        cands.append((f"g1|ref|taxA|{node}|1|1", 1, "-" * lo + "A" * (hi - lo) + "-" * (width - hi)))
+        gff[node.removeprefix("NODE_")] = ("chr1", gpos, "+")
+    res, _, csv = dc.cluster_gene("g1", cands, gff, frozenset(range(width)), width, width, output_csv=True)
+    in_csv = {"NODE_" + n for row in csv for n in row.split(",")[5].split("; ")}
+    assert in_csv <= set().union(*(c.node_set for c in res))
+    folded = next(c for c in res if "NODE_12" in c.node_set)
+    assert [m.role for m in folded.members if m.rec.node == "NODE_12"] == ["module"]
