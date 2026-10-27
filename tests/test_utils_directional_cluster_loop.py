@@ -103,3 +103,14 @@ def test_extension_starting_inside_the_cluster_still_joins():
             _sparse_rec(102, set(range(200, 290)), 3000)]
     res, _, _ = _cluster_ids_pass1("g", recs, 200, 150, set(range(300)), 300)
     assert sorted(sorted(cr.node_set) for cr in res) == [["NODE_100", "NODE_101", "NODE_102"]]
+
+
+def test_next_copy_head_inside_an_earlier_piece_starts_a_new_cluster():
+    # turtle Pcdh Gamma copies X and Y: Y's first piece re-walks columns of X's second piece,
+    # which the walk has passed, then Y continues past X's last column
+    x = [_sparse_rec(100, set(range(10, 61)), 1000), _sparse_rec(101, set(range(61, 131)), 1100),
+         _sparse_rec(102, set(range(140, 251)), 1300)]
+    y = [_sparse_rec(200, set(range(70, 121)), 2000), _sparse_rec(201, set(range(125, 281)), 2200)]
+    res, _, _ = _cluster_ids_pass1("g", x + y, 200, 150, set(range(300)), 300)
+    assert sorted(sorted(cr.node_set) for cr in res) == [
+        ["NODE_100", "NODE_101", "NODE_102"], ["NODE_200", "NODE_201"]]

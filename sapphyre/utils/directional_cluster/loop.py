@@ -763,6 +763,14 @@ def cluster_ids(
                             # shares no splice edge: redundant fragment, drop it.
                             # Breaking here strands the cluster and kills any
                             # module array that follows.
+                            # Unless the walk is already past that member: then rec
+                            # lies beyond it in the genome, the next copy re-walking
+                            # the profile, and starts a cluster of its own.
+                            if container_rec is not current_rec:
+                                _dbg("  => PATH B COPY HEAD %s (re-walks %s, behind "
+                                     "the frontier) -- next copy", rec_name,
+                                     _bare(container_rec.node))
+                                break_and_seed(rec)
                             continue
                         # Reverse containment (rec holds a member). If rec's data
                         # cols PROPERLY superset the whole cluster so far, the
