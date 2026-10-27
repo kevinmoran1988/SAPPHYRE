@@ -706,8 +706,18 @@ def _exonfill_findings(results, exonfill_dir, gff_nodes):
             exon_spans[cid][int(f[1]) - 1] = (f[2], int(f[4]), int(f[5]))
             if len(f) > 14 and f[14]:
                 exon_stops[cid] += [int(x) for x in f[14].split(",")]
+    # junctions.tsv numbers a chain's exons before exonfill joins split exons, exonscores.tsv after;
+    # joins.tsv gives each merged exon's member count
+    merged = {}       # chain -> {exon index after joins: exons merged into it}
+    path = os.path.join(exonfill_dir, "exonfill.joins.tsv")
+    if os.path.exists(path):
+        with open(path) as fp:
+            for line in fp:
+                f = line.rstrip("\n").split("\t")
+                if len(f) >= 3 and not line.startswith("#"):
+                    merged.setdefault(f[0], {})[int(f[1])] = f[2].count(";") + 1
     jx_gap = {}       # junction -> nt between exonfill's exons
-    jx_exons = {}     # (chain, junction) -> its two exon indices
+    jx_spans = {}     # junction -> its two exons' (scaffold, start, end); the id comes from their coordinates
     path = os.path.join(exonfill_dir, "exonfill.junctions.tsv")
     if os.path.exists(path):
         with open(path) as fp:
@@ -715,7 +725,11 @@ def _exonfill_findings(results, exonfill_dir, gff_nodes):
                 f = line.rstrip("\n").split("\t")
                 if len(f) >= 12:
                     jx_gap[f[11]] = int(f[6])
-                    jx_exons[(f[0], f[11])] = (int(f[3]), int(f[4]))
+                    ex, m = exon_spans.get(f[0], {}), merged.get(f[0], {})
+                    pre = [j for j in sorted(ex) for _ in range(m.get(j, 1))]  # pre-join index -> post-join
+                    ia, ib = int(f[3]), int(f[4])
+                    if ib < len(pre):
+                        jx_spans[f[11]] = (ex[pre[ia]], ex[pre[ib]])
     hits = _untrimmed_hits(exonfill_dir)
     by_chain = {}     # chain -> [(pos, kind, n, tight, junction)]
     path = os.path.join(exonfill_dir, "exonfill.disablements.tsv")
@@ -772,10 +786,10 @@ def _exonfill_findings(results, exonfill_dir, gff_nodes):
 
         def on_junction(cid, jx):
             # both exons are the row's, with none of its exons between them
-            pair, ex = jx_exons.get((cid, jx)), exon_spans[cid]
-            if pair is None or pair[0] not in ex or pair[1] not in ex:
+            pair = jx_spans.get(jx)
+            if pair is None:
                 return False
-            (sc, s1, e1), (_, s2, e2) = ex[pair[0]], ex[pair[1]]
+            (sc, s1, e1), (_, s2, e2) = pair
             lo, hi = min(e1, e2), max(s1, s2)
             return (holds(sc, s1, e1) and holds(sc, s2, e2)
                     and not any(s == sc and a > lo and b < hi for s, a, b in own))

@@ -96,6 +96,26 @@ def test_own_stops_read_from_the_last_exon_of_each_chain(tmp_path):
     assert _exonfill_own_stops(str(tmp_path)) == {("g", "0"), ("g", "0_2")}
 
 
+def test_a_split_row_reads_junctions_in_pre_join_numbering(tmp_path):
+    from sapphyre.outlier.pseudogene_detect import _exonfill_findings
+    # chain g#0 before the join: E0, E1a, E1b, E2, E3; exonfill joins E1a+E1b into E1, so exonscores has 4 exons
+    spans = [(100, 200), (300, 400), (600, 700), (900, 1000)]
+    (tmp_path / "exonfill.exonscores.tsv").write_text("".join(
+        f"g#0\t{i + 1}\ts\t+\t{a}\t{b}" + "\t0" * 8 + "\t\n" for i, (a, b) in enumerate(spans)))
+    (tmp_path / "exonfill.joins.tsv").write_text("g#0\t1\t300-350:input;353-400:input\n")
+    (tmp_path / "exonfill.junctions.tsv").write_text("".join(
+        f"g#0\ts\t+\t{i}\t{i + 1}\tok\t{gap}\t0\tAG\tGT\t0\tx{i}\n" for i, gap in ((0, 99), (1, 2), (2, 199), (3, 199))))
+    # frameshifts on E1b|E2 (x2) and E2|E3 (x3)
+    (tmp_path / "exonfill.disablements.tsv").write_text("g#0\ts\t+\tx2\tfs\t500\t1\t1\ng#0\ts\t+\tx3\tfs\t800\t1\t1\n")
+    gff = {"E0": ("s", 100, 200), "E1": ("s", 300, 400), "E2": ("s", 600, 700), "E3": ("s", 900, 1000)}
+    row = PseudoResult(cluster_id="g_0_1", family="g", cluster_idx="0_1", current_label="", isoform_type="IMX",
+                       scaffold="s", gff_start=100, gff_end=1000, csv_coverage=1.0, covered_cols=frozenset(),
+                       ref_columns=frozenset(), nodes_in_cluster="E0; E2; E3")
+    got = _exonfill_findings([row], str(tmp_path), gff)[("g", "0_1")]
+    # the row has no E1, so only the E2|E3 frameshift is its own
+    assert [p for p, *_ in got.frameshifts] == [800]
+
+
 def test_run_says_when_the_msa_folder_is_missing(tmp_path, monkeypatch):
     from sapphyre.outlier import pseudogene_detect
     errs = []
