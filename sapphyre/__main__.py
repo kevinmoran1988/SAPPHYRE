@@ -2728,25 +2728,36 @@ def subcmd_toolset(subparser):
     subcmd_decontam(sub_sub_parser)
 
 
-# Binaries the search stages shell out to. bathbuild/bathsearch/bathalign are
-# BATH: the hmmsearch stage searches with BATH, align aligns with it and
-# exonfill builds its models with it. HMMER's hmmsearch/hmmbuild remain for iterate.
-_REQUIRED_BINARIES = ("diamond", "hmmsearch", "hmmbuild", "bathbuild", "bathsearch", "bathalign")
+# Binaries each command shells out to, keyed by its handler's name.
+# bathbuild/bathsearch/bathalign are BATH: the hmmsearch stage searches with
+# BATH, align (and reconcile) aligns with it and exonfill (in outlier) builds its
+# models with it. HMMER's hmmsearch/hmmbuild remain for iterate. Commands not
+# listed (finalize, prepare, combine, merge, reporter, flexcull, the toolset)
+# call none of them, so they run on a machine with none of the search tools.
+_REQUIRED_BINARIES = {
+    "diamond": ("diamond",),
+    "hmmsearch": ("bathbuild", "bathsearch"),
+    "outlier": ("bathbuild",),
+    "align": ("bathbuild", "bathalign"),
+    "wrap_final": ("bathbuild", "bathalign"),
+    "run_iterate": ("diamond", "hmmsearch", "hmmbuild"),
+    "auto": ("diamond", "hmmsearch", "hmmbuild", "bathbuild", "bathsearch", "bathalign"),
+}
 
-# finalize only rewrites output that earlier stages already produced, so a
-# dataset can be finalised on a machine with none of the search tools.
-_BINARY_CHECK_EXEMPT = frozenset({"finalize"})
 
-
-def _check_required_binaries(command):
-    """Raise when a binary the pipeline needs is missing from PATH.
+def _check_required_binaries(args):
+    """Raise when a binary the selected command needs is missing from PATH.
 
     Reports every missing binary at once rather than failing on the first, so
     one run tells the user everything they have to install.
     """
-    if command in _BINARY_CHECK_EXEMPT:
-        return
-    missing = [binary for binary in _REQUIRED_BINARIES if not which(binary)]
+    command = args.func.__name__
+    required = _REQUIRED_BINARIES.get(command, ())
+    # makeref shells out to diamond only for --diamond (makedb) and to order
+    # the references of very large genes (--diamond and --ref-order-only).
+    if command == "makeref" and (args.diamond or args.all or args.ref_order_only):
+        required = ("diamond",)
+    missing = [binary for binary in required if not which(binary)]
     if missing:
         raise FileNotFoundError(
             f"Binary not found in PATH: {', '.join(missing)}. "
@@ -2962,7 +2973,7 @@ def main():
     # Polars sizes its thread pool once, at import, and otherwise takes every
     # core. Pin it to -p before any stage imports it.
     os.environ["POLARS_MAX_THREADS"] = str(max(1, args.processes))
-    _check_required_binaries(args.func.__name__)
+    _check_required_binaries(args)
     _OPTIONAL_ALIGNERS = {"mafft": "mafft", "clustal": "clustalo"}
     selected_aligner = getattr(args, "align_method", None)
     aligner_binary = _OPTIONAL_ALIGNERS.get(selected_aligner)
