@@ -237,7 +237,7 @@ def scan_gene(gene_file, blast_db_path, nt_input, external, exempt, overwrite=Fa
     """Pass 1: per-contig anchoring and per-pair evidence for one gene."""
     sequences, headers = {}, {}
     for header, seq in parse_fasta(os.path.join(nt_input, gene_file)):
-        key = _seq_key(header)
+        key = _seq_key(header, seq)
         sequences[key] = seq
         headers[key] = header
 
@@ -273,7 +273,7 @@ def scan_gene_foreign(gene_file, blast_db_path, nt_input, external, exempt, over
     """Contigs of one gene that match an exempt taxon better than any in-clade one."""
     sequences, headers = {}, {}
     for header, seq in parse_fasta(os.path.join(nt_input, gene_file)):
-        key = _seq_key(header)
+        key = _seq_key(header, seq)
         sequences[key] = seq
         headers[key] = header
     taxa_of = {key: _extract_taxa(header) for key, header in headers.items()}

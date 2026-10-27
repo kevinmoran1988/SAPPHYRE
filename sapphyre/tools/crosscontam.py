@@ -267,19 +267,21 @@ def _seq_depth(header):
         return None
 
 
-def _seq_key(header):
-    """Stable BLAST id for one sequence: its taxa plus a digest of its nodes.
+def _seq_key(header, seq):
+    """Stable BLAST id for one sequence: its taxa plus a digest of its nodes and sequence.
 
     Numbering by position instead makes every id depend on every sequence
     ahead of it, so one kick upstream silently re-points a cached hit table at
     the wrong sequences. Keyed this way an id follows its own sequence, and a
-    cached hit for a sequence that no longer exists simply finds no match.
-    Nodes are unique within a gene; the digest only has to stay unique there.
+    cached hit for a sequence that no longer exists, or has changed under the
+    same header, simply finds no match. Nodes are unique within a gene; the
+    digest only has to stay unique there.
     """
     parts = header.split("|")
     taxa = parts[2] if len(parts) > 2 else ""
     nodes = "|".join(parts[3:])
-    return f"{taxa}_{blake2b(nodes.encode(), digest_size=4).hexdigest()}"
+    digest = blake2b(f"{nodes}\0{seq}".encode(), digest_size=4).hexdigest()
+    return f"{taxa}_{digest}"
 def _format_filtered_result_txt(filtered_result):
     """Build a readable txt log entry for one kick decision."""
     return (
@@ -449,7 +451,7 @@ def _ensure_strong(blast_path):
 def _cache_covers(blast_path, sequences):
     """Is every sequence we are about to query already in this cache?
 
-    The ids name their own sequences, so a cache holding all of them is
+    The ids hash their own sequences, so a cache holding all of them is
     answering about the same molecules whatever else has changed around it.
     Anything missing means the locus gained sequence and has to be rerun.
     """
@@ -551,7 +553,7 @@ def scan_gene(gene_file, blast_db_path, nt_raw_input, overwrite=False):
     tax_bp = Counter()
     tax_depth = defaultdict(Counter)
     for header, seq in parse_fasta(gene_path):
-        key = _seq_key(header)
+        key = _seq_key(header, seq)
         sequences[key] = seq
         original_seq_names[key] = header
         taxa = _extract_taxa(header)
@@ -586,7 +588,7 @@ def scan_gene_global(gene_file, input_folders, blast_db_path, overwrite=False):
         if not os.path.exists(gene_path):
             continue
         for header, seq in parse_fasta(gene_path):
-            key = _seq_key(header)
+            key = _seq_key(header, seq)
             sequences[key] = seq
             original_seq_names[key] = header
             taxa = _extract_taxa(header)
@@ -747,7 +749,7 @@ def _load_gene(gene_file, sources):
         if not os.path.exists(path):
             continue
         for header, seq in parse_fasta(path):
-            key = _seq_key(header)
+            key = _seq_key(header, seq)
             seqs[key] = seq
             names[key] = header
     return seqs, names

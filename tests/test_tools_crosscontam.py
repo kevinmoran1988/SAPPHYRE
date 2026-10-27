@@ -24,3 +24,17 @@ def test_apply_gene_skips_aa_without_nt(tmp_path):
     assert (sorted(p.name for p in (tmp_path / "nt_out").iterdir()), sorted(p.name for p in (tmp_path / "aa_out").iterdir())) == (([], []))
     apply_gene("g1.nt.fa", set(), *dirs, False)
     assert (sorted(p.name for p in (tmp_path / "nt_out").iterdir()), sorted(p.name for p in (tmp_path / "aa_out").iterdir())) == ((['g1.nt.fa'], ['g1.aa.fa']))
+
+
+def test_blast_cache_misses_when_a_sequence_changes_under_its_header(tmp_path):
+    import gzip
+
+    from sapphyre.tools.crosscontam import _CACHE_HEADER, _cache_covers, _seq_key
+
+    h = "g|q|TAXA|NODE_1"
+    assert _seq_key(h, "ACGT") == _seq_key(h, "ACGT") != _seq_key(h, "ACGA")
+    cache = tmp_path / "g_blast_results.tsv.gz"
+    with gzip.open(cache, "wt") as f:
+        f.write(f"{_CACHE_HEADER}\n#\t{_seq_key(h, 'ACGT')}\n")
+    assert _cache_covers(str(cache), {_seq_key(h, "ACGT"): "ACGT"})
+    assert not _cache_covers(str(cache), {_seq_key(h, "ACGA"): "ACGA"})
