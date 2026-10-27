@@ -1,4 +1,4 @@
-"""Tests for the isoform tool's worker (sapphyre/tools/isoform.py), with famsa scoring."""
+"""Tests for the isoform tool's worker (sapphyre/tools/isoform.py) in famsa mode, which runs no external aligner."""
 
 import json
 
@@ -13,11 +13,9 @@ BAD = "ATGAAACTGGCGGGCGTGGAAAGCACCCCGCGCGATGCGTGGCTGGCGGGCGTG"   # MKLAGVESTPRDA
 
 @pytest.fixture
 def run(monkeypatch, tmp_path):
-    def mafft(cmd, *_a, stdout=None, **_kw):
-        # the final output alignment; the records are already the same length
-        stdout.write(open(cmd[-1]).read())
-        stdout.flush()
-    monkeypatch.setattr(isoform, "run_tool", mafft)
+    def no_external_aligner(cmd, *_a, **_kw):
+        raise AssertionError(f"famsa mode ran {cmd[0]}")
+    monkeypatch.setattr(isoform, "run_tool", no_external_aligner)
     og = tmp_path / "OG1.fa"
     og.write_text(">GENE_A {\"pub_gene_id\":\"GENE_A\"}\nMKLAGVESTPRDFWLAGV\n"
                   ">GENE_B {\"pub_gene_id\":\"GENE_B\"}\nMKLAGVESTPRDFWLAGV\n")

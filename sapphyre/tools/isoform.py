@@ -175,35 +175,38 @@ def worker(
         out_sequences.insert(i + inserted, (header, seq))
         inserted += 1
 
-    with (
-        NamedTemporaryFile(mode="w") as raw_fa_file,
-        NamedTemporaryFile(mode="w") as aln_file,
-    ):
-        short_to_full = {}
-        for header, _ in out_sequences:
-            short_to_full[header[:128]] = header
-        write_fasta(raw_fa_file.name, out_sequences)
-        if align_method == "clustal":
-            run_tool(
-                [
-                    "clustalo",
-                    "-i",
-                    raw_fa_file.name,
-                    "-o",
-                    aln_file.name,
-                    "--threads=1",
-                    "--force",
-                ],
-            )
-        else:
-            run_tool(
-                ["mafft", "--thread", "1", "--quiet", "--anysymbol", raw_fa_file.name],
-                stdout=aln_file,
-            )
-        out = []
-        for header, sequence in parse_fasta(aln_file.name, True):
-            out.append((short_to_full[header[:128]], sequence))
-        write_fasta(out_path, out)
+    if align_method == "famsa":
+        out = famsa_align(out_sequences)
+    else:
+        with (
+            NamedTemporaryFile(mode="w") as raw_fa_file,
+            NamedTemporaryFile(mode="w") as aln_file,
+        ):
+            short_to_full = {}
+            for header, _ in out_sequences:
+                short_to_full[header[:128]] = header
+            write_fasta(raw_fa_file.name, out_sequences)
+            if align_method == "clustal":
+                run_tool(
+                    [
+                        "clustalo",
+                        "-i",
+                        raw_fa_file.name,
+                        "-o",
+                        aln_file.name,
+                        "--threads=1",
+                        "--force",
+                    ],
+                )
+            else:
+                run_tool(
+                    ["mafft", "--thread", "1", "--quiet", "--anysymbol", raw_fa_file.name],
+                    stdout=aln_file,
+                )
+            out = []
+            for header, sequence in parse_fasta(aln_file.name, True):
+                out.append((short_to_full[header[:128]], sequence))
+    write_fasta(out_path, out)
 
     return log
 
