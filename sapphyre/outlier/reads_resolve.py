@@ -1104,24 +1104,6 @@ def do_gene(
             if len(tiebreak_cohort) >= 2:
                 # -- Real tie detected --
 
-                # (A) Kick anything outside the tie window immediately
-                inside_headers = {c.header for (c, _, _) in tiebreak_cohort}
-                outside_headers = set()
-                for contig, _, _ in rivals:
-                    if contig.header not in inside_headers:
-                        outside_headers.add(contig.header)
-                        outside_headers.update(contig.children)
-
-                for h in outside_headers:
-                    if h not in protected_headers:
-                        kicked_nodes.add(h)
-                        kick_reasons["outside the tie window"] += 1
-                        changes_made = True
-                        if debug:
-                            log_output.append(
-                                f"Kicked >{h} (outside tie window {tie_breaker_percent}x of best)"
-                            )
-
                 # (B) Apply the FLOOR within the tied cohort
                 best_set = [
                     contig
@@ -1130,23 +1112,23 @@ def do_gene(
                 ]
 
                 if not best_set:
-                    # Best < floor ⇒ everyone < floor → nuke all contig contributors for this region
-                    contributed_headers = set()
-                    for contig, _, _ in rivals:
-                        contributed_headers.add(contig.header)
-                        contributed_headers.update(contig.children)
-
-                    for h in contributed_headers:
-                        kicked_nodes.add(h)
-                    kick_reasons["every contig below the score floor"] += len(
-                        contributed_headers
+                    # Best < floor ⇒ everyone < floor → kick all unprotected contig contributors for this region
+                    already_kicked = len(kicked_nodes)
+                    changes_made_box = [changes_made]
+                    _kick_contributors(
+                        [c for (c, _, _) in rivals],
+                        protected_headers,
+                        kicked_nodes,
+                        changes_made_box,
+                        reason="every contig below the score floor",
+                        tally=kick_reasons,
                     )
-                    changes_made = True
+                    changes_made = changes_made_box[0]
 
                     if debug:
                         log_output.append(
                             f"[POST-TIEBREAK] best={best_score:.1f} < {tiebreak_min_score}; "
-                            f"all {len(contributed_headers)} contig reads kicked due to failing the floor."
+                            f"all {len(kicked_nodes) - already_kicked} contig reads kicked due to failing the floor."
                         )
                         log_output.append(
                             f"[DETAIL] Tie detected (n={len(tiebreak_cohort)}), but none met the minimum score threshold "
@@ -1161,6 +1143,22 @@ def do_gene(
                     retain_headers.add(contig.header)
                     retain_headers.update(contig.children)
                 protected_headers.update(retain_headers)
+
+                # (A) Kick rivals outside the tie window; a flank read they share
+                # with a winner is protected above.
+                inside_headers = {c.header for (c, _, _) in tiebreak_cohort}
+                changes_made_box = [changes_made]
+                _kick_contributors(
+                    [c for (c, _, _) in rivals if c.header not in inside_headers],
+                    protected_headers,
+                    kicked_nodes,
+                    changes_made_box,
+                    log_output=log_output,
+                    debug=debug,
+                    reason="outside the tie window",
+                    tally=kick_reasons,
+                )
+                changes_made = changes_made_box[0]
 
                 # Log the losers that failed the floor individually
                 losers = [
