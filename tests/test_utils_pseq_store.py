@@ -131,3 +131,22 @@ def test_diamond_window_reads(taxon):
     assert out.getvalue() == b"".join(b">%d\n%s\n" % (n, seq[s:s + c + 1]) for n, s, c in windows)
     chunks = _load_touched_chunks(PseqStore(_open(taxon)), 0, windows[1:2], 3)
     assert chunks == {0: seq[:PARENT_CHUNK_SIZE], 1: seq[PARENT_CHUNK_SIZE:2 * PARENT_CHUNK_SIZE]}
+
+
+def test_prepare_writes_2bit_chunks(tmp_path):
+    from sapphyre.utils.prepare import PrepareTaxaJob, map_taxa_runs
+
+    fa = tmp_path / "in" / "genome.fa"
+    fa.parent.mkdir()
+    fa.write_bytes(b"".join(b">%s some description\n%s\n" % (n.encode(), s) for n, s in SCAFFOLDS.items()))
+    map_taxa_runs(PrepareTaxaJob(
+        formatted_taxa_out="genome", components=[fa], secondary_directory=tmp_path / "out",
+        verbose=0, minimum_sequence_length=90, overlap_length=250, rename=True,
+        keep_prepared=False, map_mode=False, gene_finding_mode="multi", processes=1,
+        input_type="genomic", force_overwrite=False))
+    db = _open(tmp_path / "out" / "genome")
+    assert db.get(PARENT_SEQ_FORMAT_KEY) == PARENT_SEQ_FORMAT_PACKED
+    assert db.get_bytes("pseq:0:0") is None
+    store = PseqStore(db)
+    for sid, seq in enumerate(SCAFFOLDS.values()):
+        assert store.span(sid, 0, -(-len(seq) // PARENT_CHUNK_SIZE) - 1) == seq

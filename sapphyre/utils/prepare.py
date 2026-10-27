@@ -21,7 +21,8 @@ from .common import (
     NTBATCH_ABSENT_KEY,
     PARENT_CHUNK_SIZE,
     PARENT_SEQ_FORMAT_KEY,
-    PARENT_SEQ_FORMAT_CHUNKED,
+    PARENT_SEQ_FORMAT_PACKED,
+    PSEQ_PACKED_PREFIX,
 )
 from .parsers import parse_fasta
 
@@ -298,7 +299,7 @@ class GenomicProcessor:
         """Undo what one file stored before its parse failed."""
         for sid, entry in enumerate(self.scaffold_index[first_sid:], first_sid):
             for blk in range(-(-int(entry.rsplit("\t", 1)[1]) // PARENT_CHUNK_SIZE)):
-                self.nt_db.delete(f"pseq:{sid}:{blk}")
+                self.nt_db.delete(f"{PSEQ_PACKED_PREFIX}:{sid}:{blk}")
         del self.scaffold_index[first_sid:]
         coords = self.coords
         for column in (
@@ -319,15 +320,14 @@ class GenomicProcessor:
     def _put_chunk(self, chunk: bytes) -> None:
         """Store the open scaffold's next chunk.
 
-        In its ORIGINAL case (softmask preserved), matching the old parentbatch
-        blobs; readers uppercase. Chunks are keyed "pseq:{sid}:{blk}" so the
-        genome reporter can random-access a hit-region window instead of
-        decompressing a whole (up to chromosome-scale) blob.
+        In its ORIGINAL case (softmask preserved), 2-bit packed (chunk-v2) under
+        "pseq2:{sid}:{blk}", so readers can random-access a hit-region window
+        instead of decoding a whole (up to chromosome-scale) scaffold.
         """
         sc = self._scaffold
         if sc.dup:
             return
-        self.nt_db.put_bytes(f"pseq:{sc.sid}:{sc.blocks}", chunk)
+        self.nt_db.put_bytes(f"{PSEQ_PACKED_PREFIX}:{sc.sid}:{sc.blocks}", sapphyre_tools.pack_pseq(chunk))
         sc.blocks += 1
         if sc.kept is not None:
             sc.kept.append(chunk)
@@ -337,7 +337,7 @@ class GenomicProcessor:
         sc, self._scaffold = self._scaffold, None
         if sc is not None:
             for blk in range(sc.blocks):
-                self.nt_db.delete(f"pseq:{sc.sid}:{blk}")
+                self.nt_db.delete(f"{PSEQ_PACKED_PREFIX}:{sc.sid}:{blk}")
 
     def _end_scaffold(
         self, parent_len: int, saw_n: bool, runs: list, last_chunk: bytes,
@@ -1031,10 +1031,10 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
         # The scaffold_index stays 4-column -- name, sid, 0 (unused), bp_length
         # -- so _load_parent_lens (which reads only column 0 and 3) keeps working
         # unchanged. It and the format flag are the commit markers, written last
-        # (after every pseq chunk) so a half-written store never routes as
-        # chunk-v1.
+        # (after every pseq chunk) so a half-written store is never read as a
+        # finished one.
         nt_db.put("scaffold_index", "\n".join(processor.scaffold_index))
-        nt_db.put(PARENT_SEQ_FORMAT_KEY, PARENT_SEQ_FORMAT_CHUNKED)
+        nt_db.put(PARENT_SEQ_FORMAT_KEY, PARENT_SEQ_FORMAT_PACKED)
 
         coords = processor.coords
         input_tags = processor.input_tags
