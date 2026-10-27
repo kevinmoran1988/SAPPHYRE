@@ -72,3 +72,11 @@ def test_unrelated_held_piece_does_not_block_the_copy_head():
                                                          ["NODE_250", "NODE_350"]]
     assert set(kicks) == {"NODE_120"}
 
+
+def test_failed_rewind_keeps_the_held_tail():
+    # copy 1, then the next copy's first-exon fragment (held) and its continuation past a Path D break
+    recs = [_walk_rec(100, 0, 63, 1000), _walk_rec(101, 64, 129, 2000),
+            _walk_rec(250, 0, 25, 5000), _walk_rec(260, 280, 299, 6000)]
+    res, kicks, _ = _cluster_ids_pass1("g1", recs, 200, 150, set(range(300)), 300)
+    assert sorted(sorted(cr.node_set) for cr in res) == [["NODE_100", "NODE_101"], ["NODE_250", "NODE_260"]]
+    assert not kicks

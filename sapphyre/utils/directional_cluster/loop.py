@@ -115,9 +115,11 @@ def cluster_ids(
             last_rec = rec
             accept_snapshots.clear()
 
-        def accept(rec, role, direction):
+        def accept(rec, role, direction, restore=False):
             nonlocal current_direction, last_rec, held_tail
-            held_tail = None
+            # a rollback re-accept is not a later accept: the held tail stays
+            if not restore:
+                held_tail = None
             new_member = ClusterMember(rec, role)
             # Snapshot pre-accept state so a later rewind can undo this
             # accept cleanly.  We snapshot every "extending" accept;
@@ -325,7 +327,7 @@ def cluster_ids(
             if spike is not current_rec:
                 if spike is not None:
                     accept(spike, role=spike_snap["role"],
-                           direction=spike_snap["direction"])
+                           direction=spike_snap["direction"], restore=True)
                 return None
             # TRY: re-test the candidate against the restored frontier.
             # Keep the eviction only if it now joins as a module; a
@@ -351,7 +353,7 @@ def cluster_ids(
                 return spike
             # Not admitted: restore the spike, report no eviction.
             accept(spike, role=spike_snap["role"],
-                   direction=spike_snap["direction"])
+                   direction=spike_snap["direction"], restore=True)
             return None
 
         def _try_fragment_frontier_eviction(rec, current_rec):
@@ -408,7 +410,7 @@ def cluster_ids(
             # Undo did not return the frontier; restore and report no eviction.
             if fragment is not None:
                 accept(fragment, role=frag_snap["role"],
-                       direction=frag_snap["direction"])
+                       direction=frag_snap["direction"], restore=True)
             return False
 
         def _try_rewind(rec):
@@ -459,7 +461,7 @@ def cluster_ids(
             # module member keeps its role/slot instead of downgrading to
             # "extending".
             for r, snap in zip(reversed(rolled), reversed(snaps)):
-                accept(r, role=snap["role"], direction=snap["direction"])
+                accept(r, role=snap["role"], direction=snap["direction"], restore=True)
             return None, []
 
         for idx, rec in enumerate(strand_ids):
