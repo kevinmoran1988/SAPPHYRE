@@ -1062,6 +1062,7 @@ def outlier(argsobj):
     """
     from . import outlier
 
+    outlier.warn_recover_without_blosum(argsobj)
     if not outlier.main(argsobj):
         _show_format_help(argsobj, add_blank_line=True)
         return False

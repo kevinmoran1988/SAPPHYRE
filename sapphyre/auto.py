@@ -601,6 +601,7 @@ def main(args):
                     elif script == "outlier":
                         from . import outlier
 
+                        outlier.warn_recover_without_blosum(this_args)
                         # One call per taxon (outlier.main stops at its first
                         # failing taxon); a fresh namespace each time because
                         # outlier.main rewrites its INPUT in place.

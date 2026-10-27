@@ -23,6 +23,20 @@ _ARCHIVABLE_FOLDERS = {
 }
 
 
+def runs_blosum(args):
+    """True when the outlier stage runs blosum for these arguments."""
+    return args.force_blosum or (
+        not args.skip_blosum and args.gene_finding_mode not in {"exonfinder", "multi"}
+    )
+
+
+def warn_recover_without_blosum(args):
+    """Warn once that --enable-recover does nothing when blosum does not run."""
+    if getattr(args, "enable_recover", False) and not runs_blosum(args):
+        logv("WARNING: --enable-recover has no effect when blosum does not run "
+             "(recover re-admits blosum-kicked reads); ignoring it.", level=0)
+
+
 def main(argsobj):
     """Run the   init   entry point.
 
@@ -142,10 +156,7 @@ def main(argsobj):
                 logerr(f"Input folder not found at {os.path.join(orthoset_root, from_folder)}. Please make sure the previous stage (Align/Flexcull) has run for this taxa.")
                 return False
 
-            if argsobj.force_blosum or (
-                not argsobj.skip_blosum
-                and argsobj.gene_finding_mode not in {"exonfinder", "multi"}
-            ):
+            if runs_blosum(argsobj):
                 logv("Blosum62 Outlier Removal.")
                 blosum_passed = blosum.main(this_args, is_genome, from_folder)
                 if not blosum_passed:
