@@ -56,3 +56,19 @@ def test_scaffold_change_breaks_cluster():
             _rec_on("501", set(range(200, 380)), 1000, "scafB")]
     res, _, _ = _cluster_ids_pass1("g", recs, 200, 928, set(range(380)), 380)
     assert all(len(cr.node_set) == 1 for cr in res)
+
+
+def _walk_rec(node, lo, hi, gstart, width=300):
+    seq = "".join("A" if lo <= c <= hi else "-" for c in range(width))
+    return quick_rec(f"g|x|y|NODE_{node}|1", 1, seq, lo, hi + 1, gstart, "c1")
+
+
+def test_unrelated_held_piece_does_not_block_the_copy_head():
+    # a stray (120) sorts before the next copy's held first piece (250), which 350 continues
+    copy1 = [_walk_rec(100, 0, 49, 1000), _walk_rec(101, 50, 99, 2000), _walk_rec(102, 100, 149, 3000)]
+    recs = copy1 + [_walk_rec(120, 60, 70, 3500), _walk_rec(250, 0, 20, 5000), _walk_rec(350, 150, 200, 6000)]
+    res, kicks, _ = _cluster_ids_pass1("G", recs, 200, 150, set(range(300)), 300)
+    assert sorted(sorted(cr.node_set) for cr in res) == [["NODE_100", "NODE_101", "NODE_102"],
+                                                         ["NODE_250", "NODE_350"]]
+    assert set(kicks) == {"NODE_120"}
+

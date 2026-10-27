@@ -250,6 +250,9 @@ def cluster_ids(
                     chain.append(h)
             while chain and not _is_copy_head(chain[-1], rec):
                 chain.pop()
+            if not chain:
+                # a first piece that leads nowhere must not block a later one rec continues
+                chain = [h for h in heads[1:] if _is_copy_head(h, rec)][-1:]
             if held_stray is not None and all(h is not held_stray for h in chain):
                 held_seeds.append(held_stray)
             if chain:
