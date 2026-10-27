@@ -73,3 +73,34 @@ def test_drop_duplicate_rows():
                    "g.aa.fa,1_1,3,0.8,0,7; 9; 10,,N-terminal,,",
                    "g.aa.fa,2,2,0.7,0,4; 5,,,,"]
     assert sorted(dropped) == [("0_1", "0"), ("1_2", "1_1")]
+
+
+def test_serial_taxa_each_write_their_own_resolve_debug_log(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from sapphyre.outlier import genome_resolve as gr
+
+    monkeypatch.chdir(tmp_path)
+    taxa = []
+    for name in ("T1.fa", "T2.fa"):
+        taxon = tmp_path / "datasets" / name
+        (taxon / "sequences").mkdir(parents=True)
+        (taxon / "sequences" / "genomic.json").write_text('{"is_genome": true}')
+        blosum = taxon / "OS" / "iteration1" / "outlier" / "blosum"
+        for kind in ("aa", "nt"):
+            (blosum / kind).mkdir(parents=True)
+        (blosum / "aa" / "g1.aa.fa").write_text(
+            ">g1|r1|R|.\nMKVLAAGIFG\n>g1|q|T|NODE_1|1|1\nMKVLAAGIFG\n")
+        (blosum / "nt" / "g1.nt.fa").write_text(
+            ">g1|q|T|NODE_1|1|1\nATGAAAGTGCTGGCGGCGGGCATTTTTGGC\n")
+        (blosum / "OS_coords.gff").write_text(
+            "##gff-version 3\nsc1\tSapphyre\texon\t100\t129\t30.0\t+\t.\tName=1;Parent=g1;\n")
+        taxa.append(taxon)
+    args = dict(orthoset="OS", compress=False, debug=1, processes=1,
+                resolve_consensus=0.65, resolve_min_ambig=7, resolve_region_overlap=0.15)
+    for taxon in taxa:
+        gr.main(Namespace(INPUT=str(taxon), **args), "blosum")
+    assert gr._log_file is None
+    for taxon in taxa:
+        log = taxon / "OS" / "iteration1" / "logs" / "resolve_debug.log"
+        assert log.read_text().count("cluster_gene took") == 1

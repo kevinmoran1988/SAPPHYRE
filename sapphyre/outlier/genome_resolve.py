@@ -51,6 +51,14 @@ def _resolve_pool_init(node_to_gff_data):
     _RESOLVE_GFF_DATA = node_to_gff_data
 
 
+def _close_debug_log():
+    """Close this process's resolve_debug.log handle, if open."""
+    global _log_file
+    if _log_file is not None:
+        _log_file.close()
+        _log_file = None
+
+
 def _dbg(msg, *args):
     if _log_file is not None:
         if args:
@@ -824,15 +832,19 @@ def main(args, sub_dir):
     # copy per job. Pinned to fork -- the bare constructor is forkserver from
     # Python 3.14 on, which would pickle the map into every worker.
     _resolve_pool_init(node_to_gff_data)
-    if args.processes > 1:
-        with get_context("fork").Pool(
-            args.processes,
-            initializer=_resolve_pool_init,
-            initargs=(node_to_gff_data,),
-        ) as pool:
-            results = pool.starmap(worker, arguments)
-    else:
-        results = [worker(*arg) for arg in arguments]
+    try:
+        if args.processes > 1:
+            with get_context("fork").Pool(
+                args.processes,
+                initializer=_resolve_pool_init,
+                initargs=(node_to_gff_data,),
+            ) as pool:
+                results = pool.starmap(worker, arguments)
+        else:
+            results = [worker(*arg) for arg in arguments]
+    finally:
+        # The serial path opened it in this process; the next taxon logs to its own folder.
+        _close_debug_log()
 
     kicked_sequences = 0
     log_output = []
