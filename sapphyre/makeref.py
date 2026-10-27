@@ -515,8 +515,6 @@ def splice_overlap(
 
                     ka = ra.seq[overlap[0] : overlap[1]]
                     kb = rb.seq[overlap[0] : overlap[1]]
-                    if constrained_distance(ka, kb) == 0:
-                        continue
                     splice_idx = calculate_splice(
                         ka, kb, overlap[0], candidate_consensus,
                     )

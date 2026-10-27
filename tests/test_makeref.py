@@ -112,3 +112,20 @@ def test_run_local_check_marks_failed_records():
     assert [r.header for r in passed] == headers[:7]
     assert [(r.header, r.fail, r.all_mean) for r in failed] == [('1008_0:000007', 'local:1-30', 0.4)]
     assert math.isclose(failed[0].mean, 0.8461392847333482, abs_tol=1e-9)
+
+
+def test_splice_overlap_merges_fragments_with_an_identical_overlap():
+    from collections import defaultdict
+    from sapphyre.makeref import splice_overlap, DEFAULT_ALLOWED_ADJACENCY, DEFAULT_MAXIMUM_OVERLAP
+    full = "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRV"
+    # one taxon's gene model split in two, sharing 5 identical columns
+    a = AlignedRecord("7227_0:aa", full[:25] + "-" * 15, "g")
+    b = AlignedRecord("7227_0:bb", "-" * 20 + full[20:], "g")
+    consensus = defaultdict(list)
+    for rec in (a, b):
+        for i, let in enumerate(rec.seq[rec.start:rec.end], rec.start):
+            if let != "-":
+                consensus[i].append(let)
+    records, merged, logs = splice_overlap([a, b], consensus, DEFAULT_ALLOWED_ADJACENCY, DEFAULT_MAXIMUM_OVERLAP)
+    assert [(r.header, r.seq) for r in records] == [("7227_0:aa&&bb", full)]
+    assert any(line.startswith("Spliced") for line in logs)
