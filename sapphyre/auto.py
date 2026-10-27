@@ -624,19 +624,11 @@ def main(args):
                     elif script == "merge":
                         from . import consensus_merge
 
-                        def _merge(merge_args):
-                            if consensus_merge.main(merge_args):
-                                return True
-                            if iteration_remaining is None or is_final_iteration:
-                                return False
-                            # Iterate follows: recording the failure would also
-                            # stop iterate for this taxon, so only report it.
-                            logerr(f"Error: merge failed for {merge_args.INPUT}.")
-                            return True
-
+                        # A failed merge also keeps the taxon out of iterate, which
+                        # would otherwise read an earlier run's merge/.
                         for taxon in this_args.INPUT:
                             _run_taxon(
-                                input_path, "merge", _merge,
+                                input_path, "merge", consensus_merge.main,
                                 argparse.Namespace(**{**vars(this_args), "INPUT": taxon}),
                                 whole_input=args.solo,
                             )

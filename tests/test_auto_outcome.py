@@ -37,3 +37,36 @@ def test_prepare_only_input_counts_as_one_unit():
     failed = {"in/A": ("prepare", "x")}
     attempted = {"in/A": set(), "in/B": set()}
     assert _run_outcome(attempted, failed, failed_inputs) is PARTIAL
+
+
+def test_merge_failure_keeps_the_taxon_out_of_iterate(tmp_path, monkeypatch, capsys):
+    import sys
+
+    import sapphyre.__main__ as cli
+    from sapphyre import aligner, consensus_merge, hmmsearch, iterate, outlier
+    from sapphyre.genomic import diamond, reporter
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "raw" / "batch1").mkdir(parents=True)
+    for t in ("taxA.fa", "taxB.fa"):
+        (tmp_path / "datasets" / "batch1" / t / "sequences").mkdir(parents=True)
+        (tmp_path / "datasets" / "batch1" / t / "sequences" / "genomic.json").write_text('{"is_genome": true}')
+    merged, iterated = [], []
+    monkeypatch.setattr(cli, "_reexec_with_jemalloc", lambda: None)
+    # cli.main sets these; restore them after the test
+    for var in ("SAPPHYRE_ALT_SPLICE_CLUSTER", "POLARS_MAX_THREADS"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(cli, "_check_required_binaries", lambda _a: None)
+    for mod in (diamond, hmmsearch, reporter, aligner, outlier):
+        monkeypatch.setattr(mod, "main", lambda *_a, **_k: True)
+    # taxA's merge skips it (as with no outlier output); taxB merges
+    monkeypatch.setattr(consensus_merge, "main",
+                        lambda a: merged.append(a.INPUT) or not a.INPUT.endswith("taxA.fa"))
+    monkeypatch.setattr(iterate, "main", lambda a: iterated.append(list(a.INPUT)) or True)
+    monkeypatch.setattr(sys, "argv", ["sapphyre", "-gfm", "multi", "-os", "orth", "auto",
+                                      "--start", "merge", "--iterate", "2", "raw/batch1"])
+    cli.main()
+    # round 2 then stops at the stubbed run's missing orthoset; only round 1 matters here
+    assert iterated == [["datasets/batch1/taxB.fa"]]
+    assert merged.count("datasets/batch1/taxA.fa") == 1
+    assert "datasets/batch1/taxA.fa: failed at merge" in capsys.readouterr().out
