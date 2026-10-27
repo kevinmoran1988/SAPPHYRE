@@ -7,7 +7,7 @@ import gc
 import traceback
 
 from .utils.common import (
-    PARTIAL, expand_input_taxa,
+    PARTIAL, SEQUENCES_FOLDER_NAME, expand_input_taxa,
     _iteration_has_pipeline_data, get_orthoset, is_genome_by_flag, is_taxon_path,
     set_iteration_target_cap, set_taxa_log,
 )
@@ -127,12 +127,26 @@ def _scan_iteration_root(orthoset_root, orthoset):
     return max_n
 
 
-def _is_genome_input(input_path, in_folder):
+def _prepared_taxa(input_path, in_folder, prepare_out=None):
+    """Prepared taxa for ``input_path``: in ``prepare_out`` when this run prepares it, else under ``in_folder``."""
+    norm = os.path.normpath(input_path)
+    if prepare_out is not None:
+        # prepare writes to <out>/<last component of INPUT>
+        return glob(os.path.join(prepare_out, os.path.basename(norm), "*.fa"))
+    taxa = glob(os.path.join(in_folder, *norm.split(os.sep)[1:], "*.fa"))
+    if not taxa:
+        # INPUT may itself be the prepared dataset folder (e.g. an absolute path to it)
+        taxa = [t for t in glob(os.path.join(input_path, "*.fa"))
+                if os.path.isdir(os.path.join(t, SEQUENCES_FOLDER_NAME))]
+    return taxa
+
+
+def _is_genome_input(input_path, in_folder, prepare_out=None):
     """True when every taxon under ``input_path`` is a prepared genome."""
     if is_taxon_path(input_path):
         taxa = [input_path]
     else:
-        taxa = glob(os.path.join(in_folder, *os.path.normpath(input_path).split(os.sep)[1:], "*.fa"))
+        taxa = _prepared_taxa(input_path, in_folder, prepare_out)
     return bool(taxa) and all(is_genome_by_flag(t) for t in taxa)
 
 
@@ -275,6 +289,9 @@ def main(args):
             config = json.load(f)
 
     start_script = args.start.title()
+    # Where this run's prepare writes, so later stages look there.
+    prepare_out = (config.get("prepare", {}).get("out", args.in_folder)
+                   if start_script.lower() == "prepare" else None)
 
     global_args = {
         k: v for k, v in vars(args).items() if k not in ("config", "start")
@@ -410,7 +427,7 @@ def main(args):
                 continue
             # A genome's sequences DB is built once; later rounds have nothing to prepare.
             if script == "prepare" and iteration_i > 0 and all(
-                _is_genome_input(p, args.in_folder) for p in active_inputs
+                _is_genome_input(p, args.in_folder, prepare_out) for p in active_inputs
             ):
                 continue
             sargs = config.get(script, {})
@@ -468,7 +485,7 @@ def main(args):
                 if input_path in failed_inputs:
                     continue
 
-                if script == "prepare" and iteration_i > 0 and _is_genome_input(input_path, args.in_folder):
+                if script == "prepare" and iteration_i > 0 and _is_genome_input(input_path, args.in_folder, prepare_out):
                     continue
 
                 reset_elapsed()  # taxa boundary; module total untouched
@@ -486,15 +503,7 @@ def main(args):
                     # nothing / descend wrongly).
                     this_args.INPUT = [input_path]
                 else:
-                    this_args.INPUT = sorted(
-                        glob(
-                            os.path.join(
-                                args.in_folder,
-                                *os.path.normpath(input_path).split(os.sep)[1:],
-                                "*.fa",
-                            ),
-                        ),
-                    )
+                    this_args.INPUT = sorted(_prepared_taxa(input_path, args.in_folder, prepare_out))
 
                 if not args.solo and script != "prepare":
                     if not this_args.INPUT:
