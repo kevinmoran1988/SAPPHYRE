@@ -77,7 +77,8 @@ def worker(
                 )
             )
     if align_method == "famsa":
-        aligned_sequences = famsa_align(sequences)
+        # With the OG records, as the other aligners get them, so the consensus has data.
+        aligned_sequences = famsa_align(out_sequences + sequences)
     else:
         with (
             NamedTemporaryFile(mode="w") as raw_fa_file,
@@ -121,13 +122,14 @@ def worker(
 
     this_consensus = defaultdict(list)
     for header, sequence in aligned_sequences:
-        if "isoform" not in header:
+        # Every OG record, including one whose description mentions an isoform.
+        if not header.startswith("isoform_///"):
             for i, aa in enumerate(sequence):
                 this_consensus[i].append(aa)
 
     pub_to_transcripts = defaultdict(list)
     for header, sequence in aligned_sequences:
-        if "isoform_" in header:
+        if header.startswith("isoform_///"):
             _, pub_gene_id, description = header.split("///")
             pub_to_transcripts[pub_gene_id].append((description, sequence))
 
@@ -165,10 +167,12 @@ def worker(
 
     insertions.sort(key=lambda x: x[0])
     inserted = 0
-    for i, (header, seq), pub_gene_id in insertions:
-        out_sequences.insert(
-            i + inserted, (header + " - " + og_pubs[pub_gene_id][0], seq)
+    for i, (description, seq), pub_gene_id in insertions:
+        # The "<pub_gene_id> {json}" form every record has, so the output reads back in.
+        header = pub_gene_id + " " + json.dumps(
+            {"pub_gene_id": pub_gene_id, "description": description}
         )
+        out_sequences.insert(i + inserted, (header, seq))
         inserted += 1
 
     with (
