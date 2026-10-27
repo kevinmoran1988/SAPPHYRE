@@ -178,3 +178,45 @@ def test_json_headers_are_read_as_written(tmp_path):
     fa.write_text(">a5 {'organism_name': 'Apis', 'pub_og_id': \nMKV\n")
     with pytest.raises(ValueError, match="Failed to parse JSON"):
         generate_subset([str(fa)], set(), False, False)
+
+
+def test_rebuild_keeps_nothing_of_a_dropped_gene(tmp_path, monkeypatch):
+    import random
+    import sys
+
+    import wrap_rocks
+
+    import sapphyre.__main__ as cli
+    from sapphyre import makeref
+
+    monkeypatch.setattr(cli, "_reexec_with_jemalloc", lambda: None)
+    monkeypatch.setattr(cli, "_check_required_binaries", lambda _a: None)
+    for var in ("SAPPHYRE_ALT_SPLICE_CLUSTER", "POLARS_MAX_THREADS"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(makeref, "make_diamonddb", lambda *_a: {})
+    monkeypatch.setattr(makeref, "orthoset_orders", lambda *_a: {})
+    rng = random.Random(1)
+    aas = "ACDEFGHIKLMNPQRSTVWY"
+    core = {g: "".join(rng.choice(aas) for _ in range(80)) for g in ("g1", "g2")}
+    in_dir, sets = tmp_path / "in", tmp_path / "orthosets"
+    in_dir.mkdir(), sets.mkdir()
+
+    def build(genes):
+        for f in in_dir.iterdir():
+            f.unlink()
+        for g in genes:
+            (in_dir / f"{g}.fa").write_text("".join(f">{t}:1\n{core[g]}\n" for t in ("1001", "1002", "1003", "1004")))
+        monkeypatch.setattr(sys, "argv", ["sapphyre", "-p", "1", "makeref", str(in_dir), "-s", "S",
+                                          "-od", str(sets), "-all"])
+        cli.main()
+
+    build(["g1", "g2"])
+    (sets / "S" / "raw_nt").mkdir()  # NT from an earlier build with an NT input
+    build(["g1"])
+    assert sorted(p.name for p in (sets / "S" / "aln").iterdir()) == ["g1.aln.fa.gz"]
+    assert not (sets / "S" / "raw_nt").exists()
+    db = wrap_rocks.RocksDB(str(sets / "S" / "rocksdb"), read_only=True)
+    try:
+        assert db.get_bytes("getcore:g1") is not None and db.get_bytes("getcore:g2") is None
+    finally:
+        db.close()

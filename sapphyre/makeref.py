@@ -974,6 +974,10 @@ def generate_aln(
     if overwrite:
         rmtree(aln_path, ignore_errors=True)
     aln_path.mkdir(exist_ok=True)
+    # A gene no longer in the input keeps no alignment: aln/ is read when cleaned/ is absent.
+    for f in aln_path.iterdir():
+        if f.name.endswith((".aln.fa", ".aln.fa.gz")) and f.name.split(".aln.fa")[0] not in sequences:
+            f.unlink()
 
     trimmed_path = set_path / "trimmed"
     nt_trimmed_path = set_path / "trimmed_nt"
@@ -1465,6 +1469,9 @@ def main(args) -> bool:
 
     raw_path = set_path / "raw"
     raw_nt_path = (set_path / "raw_nt") if this_set.has_nt else None
+    if raw_nt_path is None:
+        # An earlier build's NT, which this input no longer has.
+        rmtree(set_path / "raw_nt", ignore_errors=True)
 
     logv("Generating raw")
     generate_raw(this_set, processes, raw_path, raw_nt_path, args.compress)
@@ -1493,6 +1500,11 @@ def main(args) -> bool:
                 fp.write(f"{taxon},{cnt}\n")
 
     logv("Writing core sequences to RocksDB")
+    if do_diamond:
+        # Every key is rewritten below, so start empty: getcore keys of genes no
+        # longer in the input would otherwise stay. Without --diamond the earlier
+        # targetreference must stay with the diamond DB it describes.
+        rmtree(set_path / "rocksdb", ignore_errors=True)
     rocksdb = wrap_rocks.RocksDB(str(set_path / "rocksdb"))
     encoder = json.Encoder()
 
