@@ -673,17 +673,17 @@ def run_local_check(
 
 @log_worker_errors
 def _write_raw_gene(gene, sequences, raw_path, raw_nt_path, compress):
-    """Write raw AA (and optionally NT) FASTA for a single gene."""
-    aa_file = raw_path / f"{gene}.fa"
-    if not aa_file.exists():
-        logv(f"Generating: {gene}", level=2)
-        write_fasta(aa_file, [s.seq_with_regen_data() for s in sequences], compress)
-    if raw_nt_path:
-        nt_file = raw_nt_path / f"{gene}.nt.fa"
-        if not nt_file.exists():
-            write_fasta(
-                nt_file, [s.seq_with_regen_data(nt=True) for s in sequences], compress
-            )
+    """Write raw AA (and optionally NT) FASTA for a single gene, always from the current input."""
+    logv(f"Generating: {gene}", level=2)
+    for path, nt in ((raw_path / f"{gene}.fa", False),
+                     (raw_nt_path / f"{gene}.nt.fa" if raw_nt_path else None, True)):
+        if path is None:
+            continue
+        # Drop the copy with the other extension, which aln_function would read first.
+        other = path if compress else path.with_name(path.name + ".gz")
+        if other.exists():
+            other.unlink()
+        write_fasta(path, [s.seq_with_regen_data(nt=nt) for s in sequences], compress)
 
 
 def generate_raw(
@@ -736,6 +736,13 @@ def _apply_nt_culling(seq: Sequence, cull_result: dict, internal_result: dict):
         )
 
 
+def _aln_matches_raw(aln_file, raw_seqs):
+    """True when a cached alignment holds exactly these raw records (headers cut at 127, as clustal does)."""
+    def ungapped(records):
+        return {h[:127]: seq.replace("-", "").upper() for h, seq in records}
+    return ungapped(parse_fasta(aln_file, True)) == ungapped(raw_seqs)
+
+
 @log_worker_errors
 def aln_function(
     args: AlnArgs,
@@ -762,6 +769,10 @@ def aln_function(
         else aln_file_gz if aln_file_gz.exists()
         else None
     )
+    if existing_aln is not None and not _aln_matches_raw(existing_aln, raw_seqs):
+        logv(f"Input changed for {args.gene}; realigning", level=2)
+        existing_aln.unlink()
+        existing_aln = None
 
     if existing_aln is None:
         logv(f"Generating: {args.gene}", level=2)

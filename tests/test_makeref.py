@@ -129,3 +129,29 @@ def test_splice_overlap_merges_fragments_with_an_identical_overlap():
     records, merged, logs = splice_overlap([a, b], consensus, DEFAULT_ALLOWED_ADJACENCY, DEFAULT_MAXIMUM_OVERLAP)
     assert [(r.header, r.seq) for r in records] == [("7227_0:aa&&bb", full)]
     assert any(line.startswith("Spliced") for line in logs)
+
+
+def test_raw_gene_is_rewritten_from_the_current_input(tmp_path):
+    from sapphyre.makeref import _write_raw_gene
+    from sapphyre.utils.parsers import parse_fasta
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "g1.fa").write_text(">1001:1 {}\nOLD\n")  # a plain copy from an earlier -c run
+    seqs = [Sequence("1001:1", "1001:1", "MKV", None, "1001", "g1"),
+            Sequence("1002:1", "1002:1", "MKL", None, "1002", "g1")]
+    _write_raw_gene("g1", seqs, raw, None, True)
+    assert sorted(p.name for p in raw.iterdir()) == ["g1.fa.gz"]
+    assert [s for _h, s in parse_fasta(raw / "g1.fa.gz")] == ["MKV", "MKL"]
+
+
+def test_cached_alignment_is_reused_only_for_the_same_input(tmp_path):
+    from sapphyre.makeref import _aln_matches_raw
+
+    aln = tmp_path / "g1.aln.fa"
+    aln.write_text(">1001:1\nMK-V\n>1002:1\nMKLV\n")
+    assert _aln_matches_raw(aln, [("1001:1", "MKV"), ("1002:1", "mklv")])
+    assert not _aln_matches_raw(aln, [("1001:1", "MKV"), ("1002:1", "MKLV"), ("1003:1", "MKV")])  # added
+    assert not _aln_matches_raw(aln, [("1001:1", "MMV"), ("1002:1", "MKLV")])  # edited
+    assert not _aln_matches_raw(aln, [("1001:1", "MKV")])  # removed
+
