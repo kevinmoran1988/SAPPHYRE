@@ -50,3 +50,22 @@ def test_has_long_sequence(tmp_path):
     assert (_has_long_sequence(long_fa, 50000, block=7)) == (True)
     assert (_has_long_sequence(reads_fa, 50000, block=7)) == (False)
     assert (_has_long_sequence(eof_fa, 50000, block=7)) == (True)
+
+
+def test_scaffold_names_skip_leading_whitespace_and_bad_names_are_refused():
+    from types import SimpleNamespace
+    import pytest
+    from sapphyre.utils.prepare import GenomicProcessor, _Scaffold
+    assert _Scaffold(" chr1 some description", 0, False, False).name == "chr1"
+    assert _Scaffold("\tNC_1.1|organism", 0, False, False).name == "NC_1.1"
+
+    def end(header, dup=False):
+        sc = _Scaffold(header, 0, dup, False)
+        fake = SimpleNamespace(_scaffold=sc, input_tags={}, scaffold_names=set())
+        GenomicProcessor._end_scaffold(fake, 0, False, [], b"", "g.fa", [])
+
+    for header in (" ", "|chr1|x", "chr 1|x"):
+        with pytest.raises(ValueError, match="a scaffold is named by"):
+            end(header)
+    with pytest.raises(ValueError, match="Duplicate scaffold name 'chr1'.*first word"):
+        end("chr1 copy", dup=True)

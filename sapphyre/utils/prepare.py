@@ -140,8 +140,10 @@ class _Scaffold:
     """The scaffold being read."""
 
     def __init__(self, raw_header: str, sid: int, dup: bool, keep: bool) -> None:
-        delimiter = "|" if "|" in raw_header else " "
-        self.name = raw_header.replace("\t", " ").split(delimiter)[0]
+        self.header = raw_header
+        header = raw_header.replace("\t", " ").lstrip()
+        self.pipe = "|" in header
+        self.name = header.split("|" if self.pipe else " ")[0]
         self.tags = (
             "chromosome:" in raw_header,
             "organelle: mitochondrion" in raw_header,
@@ -347,11 +349,18 @@ class GenomicProcessor:
         sc = self._scaffold
         trimmed_header = sc.name
         self.input_tags[trimmed_header] = sc.tags
+        rule = "its first '|' field" if sc.pipe else "its first word"
+        if not trimmed_header or any(c.isspace() for c in trimmed_header):
+            raise ValueError(
+                f"Scaffold header '{sc.header}' in {fa_file_path} gives the name "
+                f"'{trimmed_header}': a scaffold is named by {rule}, which must be "
+                f"non-empty and hold no spaces."
+            )
         if sc.dup:
             raise ValueError(
                 f"Duplicate scaffold name '{trimmed_header}' found in "
-                f"{fa_file_path}. Cannot store parent sequences with "
-                f"colliding names."
+                f"{fa_file_path} (header '{sc.header}'; a scaffold is named by "
+                f"{rule}). Cannot store parent sequences with colliding names."
             )
         self.scaffold_names.add(trimmed_header)
         file_names.append(trimmed_header)
