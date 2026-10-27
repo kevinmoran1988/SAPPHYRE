@@ -94,3 +94,18 @@ def test_own_stops_read_from_the_last_exon_of_each_chain(tmp_path):
         + exon.format(80, 89, "g#3@1", ";stop=1"))
     (tmp_path / "exonfill.alt_rows.tsv").write_text("g#0~m1\t0_2\n")
     assert _exonfill_own_stops(str(tmp_path)) == {("g", "0"), ("g", "0_2")}
+
+
+def test_run_says_when_the_msa_folder_is_missing(tmp_path, monkeypatch):
+    from sapphyre.outlier import pseudogene_detect
+    errs = []
+    monkeypatch.setattr(pseudogene_detect, "logerr", errs.append)
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "exonfill.exonscores.tsv").write_text("")
+    (tmp_path / "x.gff").write_text("##gff-version 3\ns\tSapphyre\texon\t1\t30\t.\t+\t.\tID=n1;Name=n1;Parent=g\n")
+    (tmp_path / "x.csv").write_text("gene,cluster_index,nodes_in_cluster\ng.aa.fa,0,n1\n")
+    rows = [{"gene": "g.aa.fa", "cluster_index": "0", "nodes_in_cluster": "n1", "cluster_coverage": "1.0",
+             "pseudogenic": "", "isoform_type": "BASE"}]
+    pseudogene_detect.run(gff_path=str(tmp_path / "x.gff"), csv_path=str(tmp_path / "x.csv"),
+                          aa_dir=str(tmp_path / "aa"), verbose=0, rows=rows, fieldnames=list(rows[0]))
+    assert any("no MSA folder" in e for e in errs)

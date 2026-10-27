@@ -209,3 +209,38 @@ def test_unclustered_fragments_keep_gff_order_under_any_hash_seed(tmp_path):
     got = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           env={**os.environ, "PYTHONHASHSEED": str(seed)}).stdout.strip().splitlines()[-1] for seed in range(6)}
     assert got == {"fragment_frag_203 fragment_frag_200 fragment_frag_202 fragment_frag_201"}
+
+
+def test_merge_opens_a_sealed_exonfill_for_the_pseudogene_checks_and_seals_it_again(tmp_path, monkeypatch):
+    import os, types
+    from sapphyre import consensus_merge as m
+    from sapphyre.outlier import mxm_label, pseudogene_detect
+    from sapphyre.utils.checkpoint import seal
+    taxa = tmp_path / "t"
+    ex = taxa / "os" / "iteration1" / "outlier" / "exonfill"
+    for sub in ("aa", "nt"):
+        os.makedirs(ex / sub)
+        os.makedirs(taxa / "os" / "iteration1" / "outlier" / "clusters" / sub)
+    (ex / "aa" / "g.aa.fa").write_text(">g|r|x|.\nMK\n")
+    (ex / "os_exonfill_coords.gff").write_text("##sequence-region s1 1 1000\ns1\tSapphyre\texon\t1\t6\t.\t+\t.\tID=n1;Name=n1;Parent=g\n")
+    (taxa / "os" / "iteration1" / "outlier" / "clusters" / "cluster_clusters.csv").write_text(
+        "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type\n"
+        "g.aa.fa,0,1,1.0,0,n1,,BASE\n")
+    seal(str(ex), True)
+    seen = []
+
+    def run(**kw):
+        seen.append(os.path.isdir(kw["aa_dir"]))
+        return kw["rows"], kw["fieldnames"]
+
+    monkeypatch.setattr(pseudogene_detect, "run", run)
+    monkeypatch.setattr(mxm_label, "run", lambda **kw: (kw["rows"], kw["fieldnames"]))
+    # a genome run, rooted at <taxa>/os/iteration1
+    monkeypatch.setattr(m, "is_genome_by_flag", lambda p: True)
+    monkeypatch.setattr(m, "run_root", lambda t, o: os.path.join(t, o, "iteration1"))
+    args = types.SimpleNamespace(gene_finding_mode="normal", orthoset="os", archive_checkpoints=True, processes=1,
+                                 verbose=0, cluster_min_coverage=0.5, compress=False, consensus_threshold=0.5, debug=0,
+                                 cluster_log_output=None)
+    assert m.do_folder(str(taxa), args)
+    assert seen == [True]
+    assert (ex / "aa.tar").exists() and not (ex / "aa").exists()

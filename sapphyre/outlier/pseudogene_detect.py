@@ -837,6 +837,8 @@ def run(
     all_node_seqs: Dict[str, Dict[str, Tuple[str, frozenset, str]]] = {}
     all_ref_columns: Dict[str, frozenset] = {}
 
+    if not os.path.isdir(aa_dir):
+        logerr(f"Pseudogene detect: no MSA folder at {aa_dir}; truncation, dead-end and containment checks see no sequences.")
     for family in sorted(csv_families):
         msa_path = _find_msa_file(aa_dir, family)
         if msa_path is not None:

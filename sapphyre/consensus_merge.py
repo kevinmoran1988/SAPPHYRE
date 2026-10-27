@@ -923,6 +923,8 @@ def do_folder(input_folder, args):
         from .outlier import mxm_label, pseudogene_detect
         from .outlier.exonfill_place import _is_recovered_token
         _exon_dir = path.join(orthoset_root, "outlier", "exonfill")
+        # outlier seals exonfill once cluster_consensus has read it; the checks below still read its aa/ MSAs
+        ensure_available(_exon_dir)
         _exon_gff = path.join(_exon_dir, f"{args.orthoset}_exonfill_coords.gff")
         _exon_aa = path.join(_exon_dir, "aa")
         with open(resolve_csv_path, newline="") as csv_fp:
@@ -1201,6 +1203,7 @@ def do_folder(input_folder, args):
 
     if consumed_input is not None:
         seal(consumed_input, args.archive_checkpoints)
+    seal(path.join(orthoset_root, "outlier", "exonfill"), args.archive_checkpoints)
 
     # Terminal stage: no consumer to seal it.
     seal(merge_root, args.archive_checkpoints)
