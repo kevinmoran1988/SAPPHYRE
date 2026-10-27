@@ -661,21 +661,27 @@ def cluster_ids(
                 # Gate on NOT-a-module (a real module is slotted by accept()
                 # below) and on non-advance (a genuine forward extension -- e.g.
                 # a dscam tiling exon -- reaches past the frontier and is kept).
+                # A record that restarts at the cluster's origin is the next copy
+                # even when it reaches past the frontier: a whole copy after a
+                # fragmented one ends past the fragments.
                 cluster_max = max(cluster_coords) if cluster_coords else -1
                 recover = (len(rec.seq_data_coords & cluster_coords)
                            / max(1, len(rec.seq_data_coords)))
+                restarts = (rec.min_data_col is not None and cluster_coords
+                            and rec.min_data_col <= min(cluster_coords) + _CONTAINMENT_EDGE_TOL)
                 if (recover >= 0.55
                         and rec.max_data_col is not None
-                        and rec.max_data_col <= cluster_max
+                        and (rec.max_data_col <= cluster_max or restarts)
                         and not _is_module_of_any(
                             rec, [m.rec for m in members_meta],
                             median_ref_length,
                             established_recs={id(m.rec) for m in members_meta
                                               if m.module_slot is not None},
                             ref_columns=ref_columns)):
-                    _dbg("  => PATH C COPY BREAK %s (re-covers %.2f, no MSA "
-                         "advance past %d, not a module -- next tandem copy)",
-                         rec_name, recover, cluster_max)
+                    _dbg("  => PATH C COPY BREAK %s (re-covers %.2f, %s, not a "
+                         "module -- next tandem copy)", rec_name, recover,
+                         "restarts at the cluster origin" if restarts
+                         else f"no MSA advance past {cluster_max}")
                     break_and_seed(rec)
                     continue
                 _dbg("  => PATH C accept %s (advances frontier past %d)",

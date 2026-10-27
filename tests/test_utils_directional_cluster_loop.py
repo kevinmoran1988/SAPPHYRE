@@ -80,3 +80,26 @@ def test_failed_rewind_keeps_the_held_tail():
     res, kicks, _ = _cluster_ids_pass1("g1", recs, 200, 150, set(range(300)), 300)
     assert sorted(sorted(cr.node_set) for cr in res) == [["NODE_100", "NODE_101"], ["NODE_250", "NODE_260"]]
     assert not kicks
+
+
+def _sparse_rec(node, cols, gstart, width=300):
+    seq = "".join("A" if c in cols else "-" for c in range(width))
+    return quick_rec(f"g|x|y|NODE_{node}|1", 1, seq, min(cols), max(cols) + 1, gstart, "c1")
+
+
+def test_whole_copy_after_a_fragmented_one_starts_a_new_cluster():
+    # turtle Pcdh Gamma shape: a frameshifted copy in pieces, each small next to the whole
+    # copy 5 kb on, which restarts at the profile's start and ends past the last piece
+    pieces = [_sparse_rec(100, set(range(10, 31)), 1000), _sparse_rec(101, set(range(35, 96)), 1150),
+              _sparse_rec(102, set(range(100, 291, 2)), 1330)]
+    res, _, _ = _cluster_ids_pass1("g", pieces + [_sparse_rec(200, set(range(300)), 6500)],
+                                   200, 150, set(range(300)), 300)
+    assert sorted(sorted(cr.node_set) for cr in res) == [["NODE_100", "NODE_101", "NODE_102"], ["NODE_200"]]
+
+
+def test_extension_starting_inside_the_cluster_still_joins():
+    # re-covers over half of itself and reaches past the frontier, but starts mid-profile
+    recs = [_sparse_rec(100, set(range(100)), 1000), _sparse_rec(101, set(range(100, 250)), 2000),
+            _sparse_rec(102, set(range(200, 290)), 3000)]
+    res, _, _ = _cluster_ids_pass1("g", recs, 200, 150, set(range(300)), 300)
+    assert sorted(sorted(cr.node_set) for cr in res) == [["NODE_100", "NODE_101", "NODE_102"]]
