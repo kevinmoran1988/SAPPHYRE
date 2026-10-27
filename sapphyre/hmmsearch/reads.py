@@ -4,7 +4,8 @@ Runs BATH (bathsearch) against the raw nucleotide sequence of each
 DIAMOND-hit read. BATH replaces the prior hmmbuild + per-frame
 translated hmmsearch pipeline. With BATH's internal 6-frame, frameshift-
 aware translation, we no longer enumerate per-frame query slices; each
-read contributes one NT record and BATH discovers the framing.
+diamond slice of a read (overlapping slices merged) is one NT record named
+``{node}_{offset}``, and BATH discovers the framing.
 
 Unlike the genomic paths (exhaustive / windows), reads-mode hits carry
 no scaffold / chomp metadata — there's no genomic coordinate mapping in
@@ -33,6 +34,21 @@ from ..utils.common import get_overlap_amount, get_score_difference
 from ..reads.diamond import ReporterHit as Hit
 from ..utils.bhmm_cache import cache_dir
 from ..utils.checkpoint import ensure_flat_available, seal_flat_folders
+
+
+def _node_segments(hits_for_node):
+    """(read offset, read-forward NT) of each diamond slice of one read, overlapping slices merged."""
+    segs = []
+    for h in sorted(hits_for_node, key=lambda h: min(h.qstart, h.qend)):
+        seq = h.seq.decode() if isinstance(h.seq, bytes) else h.seq
+        fwd = seq if h.frame > 0 else bio_revcomp(seq)
+        lo = min(h.qstart, h.qend) - 1
+        if segs and lo <= segs[-1][0] + len(segs[-1][1]):
+            off, s = segs[-1]
+            segs[-1] = (off, s + fwd[off + len(s) - lo:])
+        else:
+            segs.append((lo, fwd))
+    return segs
 
 
 def _canonical_node_seq(hits_for_node):
@@ -79,14 +95,17 @@ def add_new_result(
     BATH ali_from/ali_to are 1-based forward-strand coordinates relative to
     the canonical forward read NT we provided as input; ali_from greater
     than ali_to indicates a reverse-strand hit. Reads-mode has no chomp
-    math, so qstart/qend are just the input-NT positions of the slice.
+    math: qstart/qend are read positions, the record's offset plus the
+    input-NT positions.
     """
+    node_part, _, offset = target_name.partition("_")
     try:
-        target_node = int(target_name)
+        target_node = int(node_part)
+        offset = int(offset) if offset else 0
     except ValueError:
         return
 
-    raw = node_to_seq.get(target_node)
+    raw = node_to_seq.get(target_name)
     if raw is None:
         return
     chomp_len = len(raw)
@@ -126,10 +145,10 @@ def add_new_result(
         if map_full_sequence:
             sequence, qstart, qend = full_sequence_override(raw, strand_sign)
         else:
-            qstart = fwd_lo
-            qend = fwd_hi
+            qstart = offset + fwd_lo
+            qend = offset + fwd_hi
 
-        parents_done.add((target_node, strand_sign))
+        parents_done.add((target_name, strand_sign))
 
         output.append(HmmHit(
             node=target_node,
@@ -233,12 +252,26 @@ class Hmmsearch:
             hits_by_node[hit.node].append(hit)
 
         node_to_seq = {}
+        record_of = {}
         parents = {}
         for node, hit_list in hits_by_node.items():
-            canon = _canonical_node_seq(hit_list)
-            if canon is None:
-                continue
-            node_to_seq[node] = canon
+            if all(h.seq and len(h.seq) == abs(h.qend - h.qstart) + 1 for h in hit_list):
+                # every hit carries its diamond slice: search each slice, in read coordinates
+                segs = _node_segments(hit_list)
+                for off, seq in segs:
+                    node_to_seq[f"{node}_{off}"] = seq
+                for hit in hit_list:
+                    lo = min(hit.qstart, hit.qend) - 1
+                    off = next(o for o, s in segs if o <= lo < o + len(s))
+                    record_of[id(hit)] = f"{node}_{off}"
+            else:
+                # -mfs / mapreads: the hits carry the whole read
+                canon = _canonical_node_seq(hit_list)
+                if canon is None:
+                    continue
+                node_to_seq[str(node)] = canon
+                for hit in hit_list:
+                    record_of[id(hit)] = str(node)
             for hit in hit_list:
                 sign = 1 if hit.frame > 0 else -1
                 key = (node, sign)
@@ -260,10 +293,13 @@ class Hmmsearch:
             and (path.exists(this_tbl_output + ".gz") or path.exists(this_tbl_output))
         ):
             queries = get_bath_results(this_tbl_output)
+            # a table written before records were per slice names records this search lacks
+            if queries and not all(t in node_to_seq for t, _r in queries):
+                queries = None
 
         if queries is None:
-            # Build the per-gene NT FASTA: one record per node, named by
-            # the bare node id. BATH handles 6-frame translation.
+            # Build the per-gene NT FASTA: one record per diamond slice,
+            # named {node}_{offset}. BATH handles 6-frame translation.
             keep_input = self.debug > 2
             if keep_input:
                 nt_in_path = path.join(self.hmm_output_folder, f"{gene}_input.fa")
@@ -277,10 +313,10 @@ class Hmmsearch:
             wrote_any = False
             try:
                 with open(nt_in_path, "wb") as fp:
-                    for node, seq in node_to_seq.items():
+                    for name, seq in node_to_seq.items():
                         if not seq:
                             continue
-                        fp.write(f">{node}\n{seq}\n".encode())
+                        fp.write(f">{name}\n{seq}\n".encode())
                         wrote_any = True
 
                 if not wrote_any:
@@ -314,7 +350,7 @@ class Hmmsearch:
         diamond_kicks = []
         for hit in diamond_hits:
             hit_sign = 1 if hit.frame > 0 else -1
-            if (hit.node, hit_sign) not in parents_done:
+            if (record_of.get(id(hit)), hit_sign) not in parents_done:
                 if self.debug:
                     diamond_kicks.append(
                         hmm_log_template.format(
