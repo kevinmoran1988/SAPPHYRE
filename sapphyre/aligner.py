@@ -825,6 +825,7 @@ class Aligner:
                 # run, for any alignment path.
                 if exon_split_map and not self.is_second_run:
                     min_exon_res = 10
+                    orig_res_count = {h: len(s) - s.count("-") for h, s in output}
                     split_final = []
                     for header, aa_seq in final_records:
                         if header not in exon_split_map:
@@ -862,6 +863,21 @@ class Aligner:
 
                         if not use_split_headers:
                             gff_intron_split_map.pop(header, None)
+
+                        # a dropped exon leaves the GFF too: rebuild the edge trim and intron gaps from the survivors
+                        survivors = [ei for ei in range(n_exons) if exon_aa_chars[ei]]
+                        if not survivors:
+                            kicked_headers.add(header)
+                        elif len(survivors) < n_exons and header in orig_res_count:
+                            spans = []
+                            for ei in survivors:
+                                kept = [r for r in kept_orig_indices if orig_to_exon.get(r) == ei]
+                                spans.append((kept[0], kept[-1]))
+                            gff_cull_map[header] = (spans[0][0], orig_res_count[header] - spans[-1][1] - 1)
+                            if use_split_headers:
+                                gff_intron_split_map[header] = [
+                                    (a[1] + 1, b[0] - a[1] - 1) for a, b in zip(spans, spans[1:])
+                                ]
 
                         label = 0
                         for ei in emit_order:

@@ -152,3 +152,71 @@ def test_layout_matches_the_per_column_layout_on_random_alignments():
                     residues.append((rng.choice("LMNPQ"), None))
             placed.append((str(k), residues))
         assert _place_in_merged(refs, placed) == _place_in_merged_per_column(refs, placed)
+
+
+_CODON = dict(A="GCT", C="TGT", D="GAT", E="GAA", F="TTT", G="GGT", H="CAT", I="ATT", K="AAA", L="CTT",
+              M="ATG", N="AAT", P="CCT", Q="CAA", R="CGT", S="TCT", T="ACT", V="GTT", W="TGG", Y="TAT",
+              **{"*": "TAA"})
+_REF = "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDGTQDNLSGAEKAVQ"
+_INTRON = "GTRLSH*NNSFLAG"
+
+
+def _align_one(tmp_path, ref, cand, frame="1", nt=None, other=None):
+    """Genome-mode output_sequences on one candidate against three references; returns (ok, NT bp per
+    record, GFF (record, bp) rows after apply_gff_culls, whether the AA file is left)."""
+    import os
+    from sapphyre.aligner import Aligner
+    from sapphyre.utils.parsers import parse_fasta
+    from sapphyre_tools import apply_gff_culls
+    d = str(tmp_path)
+    os.makedirs(f"{d}/tmp", exist_ok=True)
+    h = f"g1|taxA|taxA|NODE_7|{frame}"
+    res = cand.replace("-", "")
+    cands = [(h, cand)] + ([("g1|taxA|taxA|NODE_8|1", other)] if other else [])
+    with open(f"{d}/g1.nt.fa", "w") as f:
+        f.write(f">{h}\n{nt or ''.join(_CODON[c] for c in res)}\n")
+        for oh, os_ in cands[1:]:
+            f.write(f">{oh}\n{''.join(_CODON[c] for c in os_.replace('-', ''))}\n")
+    al = Aligner(True, "", "", "", "", "", "", 1, f"{d}/tmp", False, 0, 0, 1, False, None)
+    aligned = [(f"r{k}|x|.", ref) for k in range(3)] + cands
+    names = {x: x for x, _ in cands}
+    ok, gc, gi = al.output_sequences(f"{d}/{{}}.aa.fa", f"{d}/{{}}.nt.fa", f"{d}/{{}}.out.nt.fa",
+                                     aligned, {}, "g1", names, {}, {x: i for i, (x, _) in enumerate(cands)})
+    strand = "-" if frame.startswith("-") else "+"
+    with open(f"{d}/src.gff", "w") as f:
+        f.write(f"chr1\tSapphyre\texon\t2001\t{2000 + 3 * len(res)}\t.\t{strand}\t.\tName=NODE_7;Parent=g1;Note={frame};\n")
+        if other:
+            f.write("chr1\tSapphyre\texon\t9001\t9100\t.\t+\t.\tName=NODE_8;Parent=g1;Note=1;\n")
+    wrote, _ = apply_gff_culls(f"{d}/src.gff", f"{d}/out.gff", gc, gi)
+    rows = []
+    for line in open(f"{d}/out.gff" if wrote else f"{d}/src.gff"):
+        r = line.split("\t")
+        if "NODE_8" not in r[8]:
+            rows.append((r[8].split(";")[0][5:], int(r[4]) - int(r[3]) + 1))
+    nt_out = f"{d}/g1.out.nt.fa"
+    nt = sorted((x.split("|")[3], len(s.replace("-", ""))) for x, s in parse_fasta(nt_out)
+                if not x.endswith(".") and "NODE_8" not in x) if os.path.exists(nt_out) else []
+    return ok, nt, sorted(rows), os.path.exists(f"{d}/g1.aa.fa")
+
+
+def test_column_cull_gff_matches_the_exons_the_aligner_keeps(tmp_path):
+    junk, gap = "WWPWWPW*", "-" * 14
+    cases = [
+        ("-----" + _REF, "GGGGG" + junk + _REF[8:], "1"),                    # an edge piece below 10 residues
+        ("-----" + _REF, "GGGGG" + junk + _REF[8:], "-2"),
+        (_REF[:42] + gap + "PILSRV", _REF[:42] + _INTRON + "PILSRV", "1"),  # a short last exon
+        (_REF[:6] + gap + _REF[6:30] + gap + _REF[30:], _REF[:6] + _INTRON + _REF[6:30] + _INTRON + _REF[30:], "1"),
+        (_REF[:6] + gap + _REF[6:30] + gap + _REF[30:], _REF[:6] + _INTRON + _REF[6:30] + _INTRON + _REF[30:], "-1"),
+    ]
+    for i, (ref, cand, frame) in enumerate(cases):
+        ok, nt, gff, _ = _align_one(tmp_path / str(i), ref, cand, frame)
+        assert ok and nt and gff == nt, (i, nt, gff)
+
+
+def test_record_whose_exons_are_all_short_leaves_no_gff_row(tmp_path):
+    gap = "-" * 14
+    # NODE_8, a normal record, keeps the gene alive
+    ref = _REF[:9] + gap + _REF[9:18]
+    ok, nt, gff, _ = _align_one(tmp_path, ref, _REF[:9] + _INTRON + _REF[9:18], other=_REF[:9] + gap + _REF[9:18])
+    assert ok and nt == [] and gff == []
+
