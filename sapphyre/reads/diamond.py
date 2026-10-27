@@ -47,6 +47,7 @@ from ..utils.diamond_utils import (
     get_head_to_seq,
     get_valid_variants,
     ref_taxa_index,
+    unknown_target_error,
     count_headers_per_taxon,
     top_ref_row_mask,
     select_hits,
@@ -326,7 +327,7 @@ def main(args: Namespace) -> bool:
 
     if missing is not None:
         # The per-target orthoset lookup raised here before.
-        raise KeyError(missing)
+        raise unknown_target_error(missing)
     valid_variants = get_valid_variants(
         df, gfm, target_to_taxon, present_genes, target_has_hit,
     )

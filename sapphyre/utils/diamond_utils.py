@@ -1092,6 +1092,16 @@ def ref_taxa_index(df, target_to_taxon):
     return (category_to_taxon, list(taxa[known])), target_has_hit, present_genes, missing
 
 
+def unknown_target_error(target):
+    """The error for a Diamond hit on a target the orthoset does not have."""
+    return RuntimeError(
+        f"Diamond hit references unknown target {target!r}. "
+        "This usually means the cached Diamond output at 'diamond/<sensitivity>.tsv[.gz]' "
+        "is stale relative to the current orthoset. Delete the cached file and rerun, "
+        "or regenerate the orthoset with Makeref --diamond."
+    )
+
+
 def gene_index(df, target_to_taxon):
     """Per-target-category gene code, built like ``ref_taxa_index``'s taxon code.
 
@@ -1253,17 +1263,9 @@ def select_hits(df, target_to_taxon, gene_taxons, *, genome, debug):
         target_id[code] = target_ids.setdefault(target, len(target_ids))
 
     if unknown:
+        # The Diamond mains raise this from ref_taxa_index's ``missing`` first.
         first = int(flatnonzero(isin(codes, unknown))[0])
-        key = categories[int(codes[first])]
-        if not genome:
-            raise KeyError(key)
-        print(
-            f"Diamond hit references unknown target {key!r} (header {df['header'][first]!r}). "
-            f"This usually means the cached Diamond output at 'diamond/<sensitivity>.tsv[.gz]' "
-            f"is stale relative to the current orthoset. Delete the cached file and rerun, "
-            f"or regenerate the orthoset with Makeref --diamond."
-        )
-        raise RuntimeError(f"Diamond hit references unknown target {key!r}")
+        raise unknown_target_error(categories[int(codes[first])])
 
     group = ["run", "frame"] if genome else ["run"]
     reverse = pl.col("frame") < 0

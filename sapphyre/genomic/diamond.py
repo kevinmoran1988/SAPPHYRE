@@ -47,6 +47,7 @@ from ..utils.diamond_utils import (
     get_valid_variants,
     ntbatch_absent,
     ref_taxa_index,
+    unknown_target_error,
     count_genes_per_taxon,
     gene_index,
     top_ref_row_mask,
@@ -586,7 +587,7 @@ def main(args: Namespace) -> bool:
     # DOING VARIANT FILTER
     if missing is not None:
         # The per-target orthoset lookup raised here before.
-        raise KeyError(missing)
+        raise unknown_target_error(missing)
     valid_variants = get_valid_variants(
         df, gfm, target_to_taxon, present_genes, target_has_hit,
     )
