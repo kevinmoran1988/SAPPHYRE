@@ -38,7 +38,12 @@ def close_all_pointers():
     """
     global rockdb_pointers
     for key in list(rockdb_pointers):
-        close_pointer(key)
+        # Called from crash handlers: a failed flush must not escape them.
+        try:
+            close_pointer(key)
+        except OSError as e:
+            from ..utils.core import logerr
+            logerr(f"Error: closing RocksDB pointer {key}: {e}")
 
 
 def get_rock(key):
