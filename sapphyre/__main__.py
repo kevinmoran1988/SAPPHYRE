@@ -1791,6 +1791,38 @@ def archive(argsobj):
         return False
 
 
+def subcmd_repack(sp):
+    """Register the repack subcommand parser."""
+    par = sp.add_parser(
+        "repack",
+        help="Convert genome sequence stores to 2-bit chunks (chunk-v2), in place.",
+        description="Convert each genome's sequences/nt store from text chunks (chunk-v1) to "
+        "2-bit chunks (chunk-v2). Each store is verified before and after; a store that fails "
+        "or is open in another process is left as it was. Code older than sapphyre_tools "
+        "0.13.20 cannot read converted stores.",
+    )
+    par.add_argument(
+        "INPUT",
+        help="Taxon folders, or folders of them (e.g. datasets/Arthropoda).",
+        action="extend",
+        nargs="+",
+    )
+    par.add_argument(
+        "--dry-run",
+        default=False,
+        action="store_true",
+        help="List what would be converted, with chunk counts and time estimates; write nothing.",
+    )
+    par.set_defaults(func=repack, formathelp=par.format_help)
+
+
+def repack(argsobj):
+    """Convert genome sequence stores to chunk-v2."""
+    from .tools import repack
+
+    return repack.main(argsobj)
+
+
 def subcmd_makeref(sp):
     """Register the makeref subcommand parser.
 
@@ -2682,6 +2714,7 @@ def subcmd_toolset(subparser):
     subcmd_download(sub_sub_parser)
     subcmd_isoform(sub_sub_parser)
     subcmd_archive(sub_sub_parser)
+    subcmd_repack(sub_sub_parser)
     subcmd_crosscontam(sub_sub_parser)
     subcmd_decontam(sub_sub_parser)
 
