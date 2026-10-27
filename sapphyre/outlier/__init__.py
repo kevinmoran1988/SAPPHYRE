@@ -85,6 +85,11 @@ def main(argsobj):
             }
             from_folder, script = default_path[script_name]
 
+            # blosum rewrites outlier/blosum from scratch, as a full run does; clear before the
+            # sealed scan so old archives are dropped, not unpacked and resealed
+            if script_name == "blosum":
+                rmtree(_folder_path("blosum"), ignore_errors=True)
+
             # A full run seals what it consumed; a lone stage reads several
             # of those folders, so open them all and put them back after.
             sealed = [
