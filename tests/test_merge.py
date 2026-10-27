@@ -57,3 +57,31 @@ def test_non_overlap_chunks():
 
 def test_calculate_split():
     assert (calculate_split('AAAAAAAAA-', '---BBBBBBB', {i: ({'A':10,'B':0} if i < 6 else {'A':0,'B':10}) for i in range(12)})) == (8)
+
+
+def _second_run_merge(tmp_path, cands):
+    """merge.do_gene as reconcile runs it; returns column 5's residue and codon."""
+    from sapphyre import merge
+    from sapphyre.utils.parsers import parse_fasta
+
+    ref = ("g|refsp|R1|.", *_k_run("K", "AAA"))
+    (tmp_path / "aa").mkdir(parents=True), (tmp_path / "nt").mkdir()
+    merge.directory_check(tmp_path)
+    for kind, col in (("aa", 1), ("nt", 2)):
+        (tmp_path / kind / f"g.{kind}.fa").write_text("".join(f">{r[0]}\n{r[col]}\n" for r in [ref, *cands]))
+    merge.do_gene("g.aa.fa", str(tmp_path), str(tmp_path / "aa" / "g.aa.fa"), str(tmp_path / "nt" / "g.nt.fa"),
+                  [], True, 0, 0.75, 4, 0, True, False, False, 0)
+    (_h, aa), = [r for r in parse_fasta(str(tmp_path / "merge" / "aa" / "g.aa.fa")) if not r[0].endswith(".")]
+    (_h, nt), = [r for r in parse_fasta(str(tmp_path / "merge" / "nt" / "g.nt.fa")) if not r[0].endswith(".")]
+    return aa[5], nt[15:18]
+
+
+def _k_run(aa5, codon5):
+    return "MKKKK" + aa5 + "KKKKKK", "ATG" + "AAA" * 4 + codon5 + "AAA" * 6
+
+
+def test_second_run_majority_counts_an_iupac_codon_as_its_residue(tmp_path):
+    a, c = ("g|refsp|T1|A|2", *_k_run("K", "AAA")), ("g|refsp|T1|C|1", *_k_run("R", "AGA"))
+    # B carries AAR (K), as consensus merge writes it: K holds 3 of 4 in both votes
+    assert _second_run_merge(tmp_path / "iupac", [a, ("g|refsp|T1|B|1", *_k_run("K", "AAR")), c]) == ("K", "AAA")
+    assert _second_run_merge(tmp_path / "plain", [a, ("g|refsp|T1|B|1", *_k_run("K", "AAG")), c]) == ("K", "AAA")

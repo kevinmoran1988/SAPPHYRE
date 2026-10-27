@@ -395,6 +395,7 @@ def do_protein(
     min_count,
     second_run,
     aa_order_feed=None,
+    aa_sequences=None,
 ):
     """Run protein.
 
@@ -414,6 +415,7 @@ def do_protein(
         min_count (Any): Count value for min count.
         second_run (Any): Value for second run.
         aa_order_feed (Any): Value for aa order feed.
+        aa_sequences (dict): Filled with candidate AA rows by the aa pass; the nt pass votes on them.
     Returns:
     -------
         Any: Computed result for do protein.
@@ -422,6 +424,8 @@ def do_protein(
         aa_order_feed = {}
 
     references, candidates = parse_fasta_file(gene_path)
+    if protein == "aa" and aa_sequences is not None:
+        aa_sequences.update(candidates)
 
     gene_out = []
 
@@ -685,7 +689,9 @@ def do_protein(
                     if header not in start_ends:
                         start_ends[header] = find_index_pair(sequence, "-")
                     start, end = start_ends[header]
-                    bounded_candidates.append((sequence, count, start, end))
+                    bounded_candidates.append(
+                        (sequence, (aa_sequences or {}).get(header), count, start, end)
+                    )
 
                 triplet_data_start = int(data_start / 3)
                 triplet_data_end = int(data_end / 3)
@@ -706,17 +712,20 @@ def do_protein(
                     nt_counts = {}
                     total_characters = 0
 
-                    for sequence, count, start, end in bounded_candidates:
+                    # Vote on the residue each row has in the AA file, so an
+                    # IUPAC codon counts as the AA pass counted it.
+                    for sequence, aa_seq, count, start, end in bounded_candidates:
                         if start <= i < end:
-                            this_char = sequence[i : i + 3]
+                            codon = sequence[i : i + 3]
+                            aa = aa_seq[raw_i] if aa_seq else DNA_CODONS.get(codon, "X")
                             total_characters += count
-                            nt_counts[this_char] = nt_counts.get(this_char, 0) + count
+                            key = (aa, codon)
+                            nt_counts[key] = nt_counts.get(key, 0) + count
 
                     if total_characters and total_characters >= minimum_mr_amount:
                         # Translate NT triplet counts into AA counts
                         aa_counts = {}
-                        for codon, cnt in nt_counts.items():
-                            aa = DNA_CODONS.get(codon, "X")
+                        for (aa, _codon), cnt in nt_counts.items():
                             aa_counts[aa] = aa_counts.get(aa, 0) + cnt
 
                         # Figure out what AA occurs the most
@@ -733,11 +742,8 @@ def do_protein(
                             # the first maximum, matching most_common(1).
                             mode_cand_raw_character = None
                             best_count = -1
-                            for codon, cnt in nt_counts.items():
-                                if (
-                                    DNA_CODONS.get(codon, "X") == most_occuring_translated_char
-                                    and cnt > best_count
-                                ):
+                            for (aa, codon), cnt in nt_counts.items():
+                                if aa == most_occuring_translated_char and cnt > best_count:
                                     mode_cand_raw_character = codon
                                     best_count = cnt
                             if mode_cand_raw_character != char:
@@ -813,6 +819,7 @@ def do_gene(
         None: None.
     """
     already_calculated_splits = {}
+    aa_sequences = {}
     logv(f"Doing: {gene}", level=2)
 
     aa_out_path, aa_data, aa_order_feed = do_protein(
@@ -829,6 +836,7 @@ def do_gene(
         debug,
         min_count,
         second_run,
+        aa_sequences=aa_sequences,
     )
 
     nt_out_path, nt_data, _ = do_protein(
@@ -846,6 +854,7 @@ def do_gene(
         min_count,
         second_run,
         aa_order_feed=aa_order_feed,
+        aa_sequences=aa_sequences,
     )
 
     if nt_data:
