@@ -36,6 +36,7 @@ from numpy import (
 )
 from isal import igzip as isal_gzip
 
+from .bhmm_cache import clear_search_caches
 from .checkpoint import ensure_flat_available, seal_flat
 from .common import (
     famsa_align,
@@ -43,6 +44,7 @@ from .common import (
     log_worker_errors,
     NTBATCH_ABSENT_KEY,
     PARENT_CHUNK_SIZE,
+    run_root,
     run_tool,
     top_dir,
 )
@@ -1748,4 +1750,5 @@ def _do_top_reference(
         quick_top_ref.update(top_ref_picked[gene])
 
     seal_flat(top_path)
+    clear_search_caches(run_root(input_path, args.orthoset))
     return top_ref_picked, quick_top_ref, ref_groups

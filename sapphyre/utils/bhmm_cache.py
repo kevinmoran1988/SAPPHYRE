@@ -14,7 +14,8 @@ hmmsearch is the only producer: it reads ``<orthoset_root>/top/<gene>.aln.fa``,
 which is the same file align resolves its iteration-1 references from, so
 align's pass 1 gets a hit for free.  Iteration 2 merges ``iteration<N>_*_group*``
 references and realigns them, and exonfill builds from the resolve references,
-so both build their own models and neither reads this cache.
+so both build their own models and neither reads this cache.  Diamond clears it
+whenever it rewrites ``top/``, so an entry always matches the current references.
 """
 
 from os import getpid, makedirs, path, remove, replace
@@ -40,6 +41,12 @@ def cache_dir(orthoset_root):
 def clear(bhmm_folder):
     """Drop every cached profile so the next lookup rebuilds from current refs."""
     rmtree(bhmm_folder, ignore_errors=True)
+
+
+def clear_search_caches(orthoset_root):
+    """Drop a run's profile models and hmmsearch tables, both built from top/, once diamond rewrites it."""
+    clear(cache_dir(orthoset_root))
+    rmtree(path.join(orthoset_root, "hmmsearch"), ignore_errors=True)
 
 
 def canonical_template(records):

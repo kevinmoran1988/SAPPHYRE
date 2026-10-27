@@ -28,7 +28,7 @@ from ..utils.hmmsearch_utils import (
     get_diamondhits,
     write_hmm_debug_logs,
 )
-from ..utils.bhmm_cache import cache_dir, clear
+from ..utils.bhmm_cache import cache_dir
 from ..utils.checkpoint import ensure_flat_available
 from .exhaustive import Hmmsearch, _ScaffoldSeqs, search_in_processes
 
@@ -149,10 +149,7 @@ def main(args):
         ensure_flat_available(hmm_output_folder)
     if not path.exists(hmm_output_folder):
         makedirs(hmm_output_folder, exist_ok=True)
-    if args.overwrite:
-        clear(cache_dir(orthoset_root))
-    else:
-        ensure_flat_available(cache_dir(orthoset_root))
+    ensure_flat_available(cache_dir(orthoset_root))
 
     aln_ref_location = top_dir(input_folder, args.orthoset)
     ensure_flat_available(aln_ref_location)

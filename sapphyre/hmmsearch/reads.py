@@ -31,7 +31,7 @@ from ..utils.core import logv, logerr, get_temp_dir, log_step, reset_lap
 from ..utils.hmmsearch_utils import *
 from ..utils.common import get_overlap_amount, get_score_difference
 from ..reads.diamond import ReporterHit as Hit
-from ..utils.bhmm_cache import cache_dir, clear
+from ..utils.bhmm_cache import cache_dir
 from ..utils.checkpoint import ensure_flat_available, seal_flat_folders
 
 
@@ -502,10 +502,7 @@ def _main(args):
         ensure_flat_available(hmm_output_folder)
     if not path.exists(hmm_output_folder):
         makedirs(hmm_output_folder, exist_ok=True)
-    if args.overwrite:
-        clear(cache_dir(orthoset_root))
-    else:
-        ensure_flat_available(cache_dir(orthoset_root))
+    ensure_flat_available(cache_dir(orthoset_root))
 
     aln_ref_location = top_dir(input_folder, args.orthoset)
     ensure_flat_available(aln_ref_location)
