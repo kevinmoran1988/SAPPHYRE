@@ -45,3 +45,40 @@ def test_a_member_outside_the_pair_on_the_genome_stays_out_of_the_slot():
     ]}
     _claim_spanned_members(list(m.values()))
     assert m["b"].module_slot is None
+
+
+def _strand_rows(layout, frame, via_walk):
+    import random
+    from sapphyre.utils.directional_cluster.core import quick_rec
+    from sapphyre.utils.directional_cluster.emit import finalize_cluster
+    from sapphyre.utils.directional_cluster.loop import cluster_ids
+    width = 200
+    rng = random.Random(7)
+    ref = "".join(rng.choice("ACDEFGHIKLMNPQRSTVWY") for _ in range(width))
+    recs = {}
+    for name, (node, lo, hi, gpos, slot) in layout.items():
+        seq = "".join(ref[c] if lo <= c < hi else "-" for c in range(width))
+        recs[name] = (quick_rec(f"G|t|x|NODE_{node}|{frame}", frame, seq, lo, hi,
+                                gpos if frame > 0 else 5000 - gpos, "chr1"), slot)
+    if via_walk:
+        res, _, _ = cluster_ids("G", [r for r, _ in recs.values()], 200, 100,
+                                set(range(width)), width, output_csv=True)
+    else:
+        res = []
+        members = [ClusterMember(r, "extending" if s is None else "module", s) for r, s in recs.values()]
+        finalize_cluster(0, members, set(range(width)), res, set(), 0.5, width, "G")
+    name_of = {r.node.replace("NODE_", ""): k for k, (r, _) in recs.items()}
+    return sorted((row.index_string(), row.label, tuple(sorted(name_of[n] for n in row.nodes)))
+                  for cr in res for row in cr.isoform_rows)
+
+
+def test_minus_strand_isoform_rows_mirror_plus():
+    # alternative exons a1/a2 and bX/b1/b2 between constitutive cup and cdn; tandem copies interleave
+    s1 = {"cup": (1, 0, 30, 500, None), "a1": (2, 40, 80, 1000, 0), "a2": (3, 40, 80, 1380, 0),
+          "bX": (4, 100, 140, 1200, 1), "b1": (5, 100, 140, 1600, 1), "b2": (6, 100, 140, 1800, 1),
+          "cdn": (7, 160, 200, 2500, None)}
+    s2 = {"cup": (1, 0, 30, 500, None), "a1": (2, 40, 80, 1000, 0), "a2": (3, 40, 80, 1800, 0),
+          "b1": (4, 100, 140, 1200, 1), "b2": (5, 100, 140, 1300, 1), "cdn": (6, 160, 200, 2500, None)}
+    for layout, via_walk in ((s1, True), (s2, False)):
+        assert _strand_rows(layout, 1, via_walk) == _strand_rows(layout, -1, via_walk)
+

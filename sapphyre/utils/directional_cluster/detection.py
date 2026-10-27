@@ -532,7 +532,7 @@ def _slot_msa_key(slot_units):
     return sum(cols) / len(cols) if cols else 0
 
 
-def _monotone_partners(focal_gi, focal_unit, expand_slots, base_units):
+def _monotone_partners(focal_gi, focal_unit, expand_slots, base_units, strand="+"):
     """Pick one unit per other slot for a per-variant isoform.
 
     Multi-copy paralog clusters are handled upstream by lane detection, so
@@ -540,38 +540,43 @@ def _monotone_partners(focal_gi, focal_unit, expand_slots, base_units):
     other slot at its base rep when that rep is monotone-compatible with the
     focal (the common case), otherwise re-pick the nearest compatible unit.
     """
+    def span(unit):
+        # reading-order span: '-' transcripts run toward lower coordinates
+        lo, hi = _unit_gpos_span(unit)
+        return (-hi, -lo) if strand == "-" else (lo, hi)
+
     n = len(expand_slots)
     order = sorted(range(n), key=lambda g: _slot_msa_key(expand_slots[g][0]))
     pos = order.index(focal_gi)
     chosen = {focal_gi: focal_unit}
 
-    prev_hi = _unit_gpos_span(focal_unit)[1]
+    prev_hi = span(focal_unit)[1]
     for g in order[pos + 1:]:
         base = base_units[g]
-        if base is not None and _unit_gpos_span(base)[0] > prev_hi:
+        if base is not None and span(base)[0] > prev_hi:
             pick = base
         else:
             later = [u for u in expand_slots[g][0]
-                     if _unit_gpos_span(u)[0] > prev_hi]
-            pick = (min(later, key=lambda u: _unit_gpos_span(u)[0])
+                     if span(u)[0] > prev_hi]
+            pick = (min(later, key=lambda u: span(u)[0])
                     if later else base)
         chosen[g] = pick
         if pick is not None:
-            prev_hi = max(prev_hi, _unit_gpos_span(pick)[1])
+            prev_hi = max(prev_hi, span(pick)[1])
 
-    next_lo = _unit_gpos_span(focal_unit)[0]
+    next_lo = span(focal_unit)[0]
     for g in reversed(order[:pos]):
         base = base_units[g]
-        if base is not None and _unit_gpos_span(base)[1] < next_lo:
+        if base is not None and span(base)[1] < next_lo:
             pick = base
         else:
             earlier = [u for u in expand_slots[g][0]
-                       if _unit_gpos_span(u)[1] < next_lo]
-            pick = (max(earlier, key=lambda u: _unit_gpos_span(u)[1])
+                       if span(u)[1] < next_lo]
+            pick = (max(earlier, key=lambda u: span(u)[1])
                     if earlier else base)
         chosen[g] = pick
         if pick is not None:
-            next_lo = min(next_lo, _unit_gpos_span(pick)[0])
+            next_lo = min(next_lo, span(pick)[0])
 
     return chosen
 
