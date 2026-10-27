@@ -182,6 +182,52 @@ def test__alt_label_tie_is_order_free():
     assert got == {"IMX"}
 
 
+def _merge_case(tmp_path, ambig):
+    """One genome gene, two clusters; in clus_0 a gap-kmer move puts NODE_8 ahead of NODE_7."""
+    import os
+    from sapphyre.consensus_merge import ConsensusMerge
+    from sapphyre.utils.parsers import parse_fasta
+    cod = {"A": "GCT", "C": "TGT", "D": "GAT", "E": "GAA", "F": "TTT", "G": "GGT", "H": "CAT", "I": "ATT", "K": "AAA",
+           "L": "CTT", "M": "ATG", "N": "AAT", "P": "CCT", "Q": "CAA", "R": "CGT", "S": "TCT", "T": "ACT", "V": "GTT",
+           "W": "TGG", "Y": "TAT", "-": "---"}
+    to_nt = lambda s: "".join(cod[c] for c in s)
+
+    def mk(*spans):
+        s = ["-"] * 24
+        for at, txt in spans:
+            s[at:at + len(txt)] = txt
+        return "".join(s)
+
+    ref = "ACDEFGPQRHIKLMNSTVWYACDE"
+    tail = ref[15:]
+    clus0 = [("NODE_5", mk((0, "ACDEFG"), (6, "PQR"), (15, tail))),
+             ("NODE_6", mk((0, "WWWWWW" if ambig else "ACDEFG"), (15, tail))),
+             ("NODE_7", mk((8, "R"), (15, tail[:6]))),
+             ("NODE_8", mk((12, "PQR"), (15, tail)))]
+    clus1 = [("NODE_20", ref), ("NODE_21", ref)]
+    d = tmp_path / ("b" if ambig else "a")
+    for sub in ("in/aa", "in/nt", "out/aa", "out/nt"):
+        os.makedirs(d / sub)
+    with open(d / "in/aa/g1.aa.fa", "w") as fa, open(d / "in/nt/g1.nt.fa", "w") as fn:
+        fa.write(f">g1|ref1|taxA|ref_1.\n{ref}\n")
+        fn.write(f">g1|ref1|taxA|ref_1.\n{to_nt(ref)}\n")
+        for node, seq in clus0 + clus1:
+            fa.write(f">g1|ref1|taxA|{node}|1|1\n{seq}\n")
+            fn.write(f">g1|ref1|taxA|{node}|1|1\n{to_nt(seq)}\n")
+    clusters = {"g1.aa.fa": [("0", 1.0, [n for n, _ in clus0], "", ""), ("1", 1.0, [n for n, _ in clus1], "", "")]}
+    ConsensusMerge(str(d / "in/aa"), str(d / "in/nt"), str(d / "out/aa"), str(d / "out/nt"),
+                   True, False, False, 0, 0.75, 0.5, {}, clusters).do_gene("g1.aa.fa", "g1.nt.fa")
+    return [[h for h, _ in parse_fasta(str(d / f"out/{k}/g1.{k}.fa")) if not h.endswith(".")] for k in ("aa", "nt")]
+
+
+def test_genome_merge_writes_the_same_headers_to_aa_and_nt_after_a_kmer_move(tmp_path):
+    aa, nt = _merge_case(tmp_path, False)
+    assert aa == nt and len(aa) == 2
+    # clus_0 fails the AA ambiguity check: it goes from NT too
+    aa, nt = _merge_case(tmp_path, True)
+    assert aa == nt and [h.rsplit("|", 1)[1] for h in aa] == ["clus_1"]
+
+
 def test_unclustered_fragments_keep_gff_order_under_any_hash_seed(tmp_path):
     import os, subprocess, sys
     taxa = tmp_path / "t"

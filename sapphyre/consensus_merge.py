@@ -651,6 +651,9 @@ class ConsensusMerge:
             # Apply moves to NT candidates
             candidates_subset = [Node(n.header, n.node, n.sequence, n.count, n.start, n.end)
                                  for n in candidates if cluster_set is None or n.node in cluster_set]
+            if use_cluster_iter:
+                # order NT like the AA group, which is sorted before the moves and not after
+                candidates_subset.sort(key=lambda x: x.start)
             for node in candidates_subset:
                 moves = move_record[node.header]
                 if moves:
@@ -664,7 +667,8 @@ class ConsensusMerge:
                     node.sequence = "".join(triplets)
                     node.start, node.end = find_index_pair(node.sequence, "-")
 
-            candidates_subset.sort(key=lambda x: x.start)
+            if not use_cluster_iter:
+                candidates_subset.sort(key=lambda x: x.start)
 
             if use_cluster_iter:
                 nt_overlap_groups = [candidates_subset]
