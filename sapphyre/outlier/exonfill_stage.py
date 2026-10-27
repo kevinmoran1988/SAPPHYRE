@@ -115,12 +115,19 @@ def _build_models(aa_dir, out_dir, dest, procs):
                 f.write("//\n")
         runs.append((hmm, subprocess.Popen(["bathbuild", "--nostats", "--informat", "stockholm", "--cpu", "1", hmm, sto],
                                            stdout=subprocess.DEVNULL)))
-    with open(dest, "wb") as o:
-        for hmm, pr in runs:
-            if pr.wait() != 0:
-                raise RuntimeError(f"bathbuild failed on {hmm}")
-            with open(hmm, "rb") as f:
-                shutil.copyfileobj(f, o, 1 << 24)
+    try:
+        with open(dest, "wb") as o:
+            for hmm, pr in runs:
+                if pr.wait() != 0:
+                    raise RuntimeError(f"bathbuild failed on {hmm}")
+                with open(hmm, "rb") as f:
+                    shutil.copyfileobj(f, o, 1 << 24)
+    finally:
+        # on a failure the later batches are still running: stop them
+        for _, pr in runs:
+            if pr.poll() is None:
+                pr.kill()
+                pr.wait()
     return exonfill_model_cols(dest, procs)
 
 
@@ -338,7 +345,11 @@ def do_folder(folder, args, sub_dir):
     os.makedirs(os.path.join(out, "models"), exist_ok=True)
     t0 = perf_counter()
 
-    cols = _build_models(aa_dir, os.path.join(out, "models"), os.path.join(out, "models.bhmm"), max(1, args.processes))
+    try:
+        cols = _build_models(aa_dir, os.path.join(out, "models"), os.path.join(out, "models.bhmm"), max(1, args.processes))
+    except RuntimeError as e:
+        logerr(f"exonfill failed: {e}")
+        return False
 
     chains = os.path.join(out, "chains.tsv")
     genome = DbGenome(folder)
