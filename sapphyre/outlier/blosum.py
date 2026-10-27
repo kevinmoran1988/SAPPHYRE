@@ -18,10 +18,9 @@ from sapphyre_tools import (
     blosum62_distance,
     find_index_pair,
 )
-from wrap_rocks import RocksDB
 
 from ..utils.directional_cluster.core import set_wall_info
-from ..utils.common import _write_filtered_gff, hits_db_path, log_worker_errors, require_db_value, run_root, to_percent
+from ..utils.common import _write_filtered_gff, log_worker_errors, run_root, to_percent
 from ..utils.directional_cluster import cluster_gene
 from ..utils.split_calc import build_ref_columns, cluster_row_metrics, conserved_ref_columns
 from ..utils.core import log_step, logerr, logv, reset_lap
@@ -519,7 +518,7 @@ class Blosum:
     def __init__(
         self, nt_input, output, nt_output, debug, verbose,
         compress, true_cluster_threshold, col_cull_percent, index_group_min_bp,
-        ref_gap_percent, ref_min_percent, is_genome, top_refs, threshold,
+        ref_gap_percent, ref_min_percent, is_genome, threshold,
         calibration_k, passing_rescue_percent, node_to_gff_data=None,
     ):
         self.nt_input = nt_input
@@ -537,7 +536,6 @@ class Blosum:
         self.calibration_k = calibration_k
         self.calibration = None          # fitted by do_folder between the two passes
         self.is_genome = is_genome
-        self.top_refs = top_refs
         self.passing_rescue_percent = passing_rescue_percent
         self.node_to_gff_data = node_to_gff_data or {}
 
@@ -982,17 +980,6 @@ def do_folder(folder, args, is_genome, gene_source):
             nt_input = nt_candidate
             break
 
-    rocks_db_path = Path(hits_db_path(str(folder), args.orthoset))
-    if not rocks_db_path.exists():
-        raise FileNotFoundError(f"cannot find hits database for {folder}/{args.orthoset}")
-    rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
-    raw_refs = require_db_value(rocksdb_db, "getall:valid_refs", "Diamond")
-    if raw_refs is None:
-        rocksdb_db.close()
-        return False
-    top_refs = set(raw_refs.split(",")[:1])
-    rocksdb_db.close()
-
     if aa_input is None:
         logv(f"WARNING: Can't find aa folder for taxa {folder}. Aborting", level=0)
         return True
@@ -1020,7 +1007,7 @@ def do_folder(folder, args, is_genome, gene_source):
         nt_input, output_path, nt_output_path,
         args.debug, args.verbose, args.compress, args.true_cluster_threshold,
         col_cull_percent, args.index_group_min_bp, ref_gap_percent,
-        ref_min_percent, is_genome, top_refs, args.threshold / 100,
+        ref_min_percent, is_genome, args.threshold / 100,
         args.calibration_k, args.rescue_passing_cluster,
         node_to_gff_data,
     )

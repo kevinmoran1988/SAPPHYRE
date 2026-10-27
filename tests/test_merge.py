@@ -116,3 +116,29 @@ def test_second_run_merge_keeps_each_fragment_where_it_matches(tmp_path):
     (_h, nt), = [r for r in parse_fasta(str(tmp_path / "merge" / "nt" / "g.nt.fa")) if not r[0].endswith(".")]
     assert aa == ref
     assert nt == "".join(_CODON[c] for c in ref)
+
+
+def test_merged_contig_names_the_gene_s_top_reference(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from msgspec import json
+    from wrap_rocks import RocksDB
+
+    from sapphyre import merge
+    from sapphyre.utils.parsers import parse_fasta
+
+    db = RocksDB(str(tmp_path / "hits"))
+    db.put_bytes("getall:valid_refs", json.encode({"g": ["taxB", "taxA"]}))
+    db.close()
+    monkeypatch.setattr(merge, "hits_db_path", lambda *_a: str(tmp_path / "hits"))
+    ref = "MKVLAAGIFGLL"
+    recs = [("g|refsp|R1|.", ref), ("g|taxA|T1|n1|1", ref[:6] + "-" * 6),
+            ("g|taxB|T1|n2|1", "--" + ref[2:9] + "---"), ("g|taxB|T1|n3|1", "-" * 5 + ref[5:])]
+    for kind, conv in (("aa", lambda s: s), ("nt", lambda s: "".join(_CODON[c] for c in s))):
+        (tmp_path / "align" / kind).mkdir(parents=True)
+        (tmp_path / "align" / kind / f"g.{kind}.fa").write_text("".join(f">{h}\n{conv(s)}\n" for h, s in recs))
+    merge.do_folder(tmp_path, Namespace(
+        orthoset="OS", second_run=True, debug=0, majority=0.75, majority_count=4, verbose=0,
+        ignore_overlap_chunks=True, special_merge=False, compress=False, min_count=0, processes=1))
+    (h, _s), = [r for r in parse_fasta(str(tmp_path / "merge" / "aa" / "g.aa.fa")) if not r[0].endswith(".")]
+    assert h.split("|")[1] == "taxB"

@@ -20,7 +20,7 @@ from wrap_rocks import RocksDB
 
 from .utils.parsers import make_nt_name, parse_fasta_file, write_fasta
 from .utils.core import log_step, logv, get_temp_dir, reset_elapsed
-from .utils.common import hits_db_path, log_worker_errors, require_db_value, run_root, set_taxa_log
+from .utils.common import decode_db, hits_db_path, log_worker_errors, run_root, set_taxa_log
 
 DNA_CODONS = {
     "GCT": "A",
@@ -408,7 +408,7 @@ def do_protein(
         protein (Literal['aa', 'nt']): Literal['aa', 'nt'] value for protein.
         gene_path (Any): Path to gene.
         output_dir (Path): Directory containing output.
-        ref_stats (Any): Value for ref stats.
+        ref_stats (list): Diamond's top reference taxa for this gene, best first.
         already_calculated_splits (Any): Value for already calculated splits.
         gene (Any): Gene identifier.
         majority (Any): Value for majority.
@@ -808,7 +808,7 @@ def do_gene(
         output_dir (Path): Directory containing output.
         aa_path (Any): Path to amino-acid FASTA data.
         nt_path (Any): Path to nucleotide FASTA data.
-        ref_stats (Any): Value for ref stats.
+        ref_stats (list): Diamond's top reference taxa for this gene, best first.
         second_run (Any): Value for second run.
         debug (Any): Debug level.
         majority (Any): Value for majority.
@@ -900,13 +900,14 @@ def do_folder(folder: Path, args):
     # The hits RocksDB only exists for a standard (first) run, and resolving
     # its path needs an orthoset. Reconcile / second run on flat combined
     # input has neither, so skip the lookup when no orthoset was given.
-    ref_stats = []
+    # Diamond's top reference taxa per gene, best first.
+    gene_refs = {}
     if args.orthoset:
         rocks_db_path = Path(hits_db_path(str(folder), args.orthoset))
         if rocks_db_path.exists():
             rocksdb_db = RocksDB(str(rocks_db_path), read_only=True)
-            raw_refs = require_db_value(rocksdb_db, "getall:valid_refs", "Diamond")
-            ref_stats = raw_refs.split(",") if raw_refs is not None else []
+            gene_refs = decode_db(rocksdb_db.get_bytes("getall:valid_refs"), dict[str, list],
+                                  "getall:valid_refs", "Diamond") or {}
             rocksdb_db.close()  # release the read-only handle
 
     if args.second_run:
@@ -951,7 +952,7 @@ def do_folder(folder: Path, args):
                     orthoset_root,
                     target_aa_path,
                     target_nt_path,
-                    ref_stats,
+                    gene_refs.get(target_gene.split(".")[0], []),
                     args.second_run,
                     args.debug,
                     args.majority,
@@ -974,7 +975,7 @@ def do_folder(folder: Path, args):
                 orthoset_root,
                 target_aa_path,
                 target_nt_path,
-                ref_stats,
+                gene_refs.get(target_gene.split(".")[0], []),
                 args.second_run,
                 args.debug,
                 args.majority,
