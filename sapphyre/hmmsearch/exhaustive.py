@@ -393,6 +393,8 @@ class Hmmsearch:
 
         diamond_kicks = []
         rescued_indices = []
+        # the gene's BATH hits: a diamond hit they already cover is the same locus on an overlapping window
+        covered = covered_spans(output, self.node_coords)
         for hit in diamond_hits:
             hit_sign = 1 if hit.frame > 0 else -1
             if (hit.node, hit_sign) not in parents_done:
@@ -430,6 +432,19 @@ class Hmmsearch:
                         else:
                             new_start = hit.qstart
                             new_end = new_start + len(hit.seq)
+
+                        meta = self.node_coords.get(str(hit.node))
+                        if meta is not None and rescue_is_covered(meta, hit.frame, new_start, new_end, covered):
+                            if self.debug:
+                                hmm_log.append(
+                                    hmm_log_template.format(
+                                        hit.gene,
+                                        hit.node,
+                                        hit.frame,
+                                        f"Not rescued: covered by HMM hits. Evalue: {hit.evalue}",
+                                    )
+                                )
+                            continue
 
                         new_hit = HmmHit(
                             node=hit.node,

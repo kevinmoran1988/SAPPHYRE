@@ -165,6 +165,47 @@ def attribute_to_window(index, parent, chomp_start, chomp_end):
     return node, children, win_start, win_len
 
 
+# A diamond hit whose span the gene's BATH hits already cover this much is the same locus seen
+# from an overlapping window, not a rescue.
+RESCUE_COVERED_FRAC = 0.5
+
+
+def hit_genomic_span(meta, frame, qstart, qend):
+    """(start, end) on the scaffold of a window-relative hit, mapped as assign_genomic_coords maps it."""
+    _parent, win_start, _win_end, _plen, chomp_len = meta
+    if frame < 0:
+        return (chomp_len - qend) + win_start, (chomp_len - qstart) + win_start - 1
+    return qstart + win_start, qend + win_start - 1
+
+
+def covered_spans(hits, coords):
+    """Merged scaffold spans of hits, keyed by (scaffold, strand sign)."""
+    spans = defaultdict(list)
+    for h in hits:
+        meta = coords.get(str(h.node))
+        if meta is not None:
+            spans[(meta[0], 1 if h.frame > 0 else -1)].append(hit_genomic_span(meta, h.frame, h.qstart, h.qend))
+    merged = {}
+    for key, v in spans.items():
+        v.sort()
+        out = [list(v[0])]
+        for lo, hi in v[1:]:
+            if lo <= out[-1][1] + 1:
+                out[-1][1] = max(out[-1][1], hi)
+            else:
+                out.append([lo, hi])
+        merged[key] = out
+    return merged
+
+
+def rescue_is_covered(meta, frame, qstart, qend, covered):
+    """True when covered_spans already hold RESCUE_COVERED_FRAC of this window-relative hit's span."""
+    lo, hi = hit_genomic_span(meta, frame, qstart, qend)
+    seen = sum(max(0, min(hi, b) - max(lo, a) + 1)
+               for a, b in covered.get((meta[0], 1 if frame > 0 else -1), ()))
+    return seen >= RESCUE_COVERED_FRAC * max(1, hi - lo + 1)
+
+
 def assign_genomic_coords(all_hits, original_coords, gene_based_results, klog, kick_log, all_rescued_uids):
     """Assign genomic chomp coords to each hit and collect per-gene results.
 
