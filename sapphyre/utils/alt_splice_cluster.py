@@ -1209,15 +1209,14 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
         n_kept += past > tol and not truncated_swap
     if not kept:
         return False, "nothing kept (cut=%d)" % cut
-    # A candidate record lying mostly inside the host's outermost kept exon means the
-    # candidate already has that terminal exon: a separate copy, not an alternative.
-    outer = (max(kept, key=lambda k: k.max_data_col) if mode == "N"
-             else min(kept, key=lambda k: k.min_data_col))
-    for r in cand["recs"]:
-        ov = len(r.seq_data_coords & outer.seq_data_coords)
-        # Slop scales with the candidate record, not the (often much larger) kept exon.
-        if ov > _seam_tol(r) and ov >= 0.5 * len(r.seq_data_coords):
-            return False, "candidate has its own %s (%s)" % (outer.node, r.node)
+    # A candidate record lying mostly inside a kept host exon means the candidate
+    # already has that exon: a separate copy, not an alternative.
+    for k in kept:
+        for r in cand["recs"]:
+            ov = len(r.seq_data_coords & k.seq_data_coords)
+            # Slop scales with the candidate record, not the (often much larger) kept exon.
+            if ov > _seam_tol(r) and ov >= 0.5 * len(r.seq_data_coords):
+                return False, "candidate has its own %s (%s)" % (k.node, r.node)
     host_cols = set().union(*(s.seq_data_coords for s in slots))
     if not replaced:
         # Completion: the candidate supplies a terminus the host lacks.

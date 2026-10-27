@@ -278,3 +278,23 @@ def test_folded_cluster_keeps_its_module_variants(monkeypatch):
     assert in_csv <= set().union(*(c.node_set for c in res))
     folded = next(c for c in res if "NODE_12" in c.node_set)
     assert [m.role for m in folded.members if m.rec.node == "NODE_12"] == ["module"]
+
+
+def test__term_eval_rejects_a_candidate_holding_an_inner_kept_exon():
+    from sapphyre.utils import alt_splice_cluster as asc
+    from sapphyre.utils.directional_cluster.core import quick_rec
+
+    def rec(node, cols, g):
+        seq = "".join("A" if i in cols else "-" for i in range(300))
+        return quick_rec(f"x|g|t|NODE_{node}|1|1", 1, seq, min(cols), max(cols) + 1, g, "chr")
+
+    # host copy Y: a head, an inner exon reaching past the cut, a last exon
+    host = [rec("61", set(range(50, 91)), 3000), rec("62", set(range(100, 201)), 3500),
+            rec("63", set(range(210, 291)), 5000)]
+    # candidate copy X ends inside h2: its c2 is h2's front, a second copy of that exon
+    c1, c2 = rec("51", set(range(10, 61)), 1000), rec("52", set(range(110, 151)), 1500)
+    cand = {"source": "cluster", "cluster_idx": 5, "recs": [c1, c2], "nodes": {c1.node, c2.node},
+            "cols": c1.seq_data_coords | c2.seq_data_coords, "ids": set(c1.ids) | set(c2.ids),
+            "cov": 0.3, "strand": "+", "parent": "chr"}
+    ok, why = asc._term_eval(cand, host, 0.9, 0, "N", frozenset(range(300)), 230, [], {}, None, (), 10**6)
+    assert not ok and why == "candidate has its own NODE_62 (NODE_52)"
