@@ -71,6 +71,18 @@ def test_stopcodon():
     assert (stopcodon([('h','A*C')], [('h','AAATAGCCC')], True)) == (([], []))
 
 
+def test_stopcodon_with_kept_references(capsys):
+    # -kr: the AA file leads with references, which have no nucleotide row
+    aa = [('g|r1|.', 'M*K'), ('g|r2|.', 'MKK'), ('g|q|T|1', 'A*C'), ('g|q|T|2', 'AKC')]
+    nt = [('g|q|T|1', 'AAATAGCCC'), ('g|q|T|2', 'AAAAAGCCC')]
+    assert stopcodon(aa, nt, False) == (
+        [('g|r1|.', 'M*K'), ('g|r2|.', 'MKK'), ('g|q|T|1', 'AXC'), ('g|q|T|2', 'AKC')],
+        [('g|q|T|1', 'AAANNNCCC'), ('g|q|T|2', 'AAAAAGCCC')])
+    assert stopcodon(aa, nt, True) == (
+        [('g|r1|.', 'M*K'), ('g|r2|.', 'MKK'), ('g|q|T|2', 'AKC')], [('g|q|T|2', 'AAAAAGCCC')])
+    assert "Warning" not in capsys.readouterr().out
+
+
 def test_kick_gene():
     assert (kick_gene({'a','b'}, 0.5, {'a','b','c','d'})) == (False)
     assert (kick_gene({'a','b','c'}, 0.5, {'a','b','c','d'})) == (False)

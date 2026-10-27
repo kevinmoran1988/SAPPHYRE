@@ -850,34 +850,38 @@ def stopcodon(aa_content: list, nt_content: list, is_gfm: bool) -> tuple:
     -------
         tuple: Tuple containing computed output values.
     """
+    # By header: kept references (header ends in ".") have no nucleotide row.
+    nt_by_header = dict(nt_content)
     aa_out = []
-    nt_out = []
+    dropped = set()
 
-    for (aa_header, aa_line), (nt_header, nt_line) in zip(aa_content, nt_content):
-        if aa_header != nt_header:
-            print(
-                "Warning STOPCODON: Nucleotide order doesn't match Amino Acid order",
-            )
-        elif STOPCODON in aa_line:
-            if is_gfm:
-                continue
+    for aa_header, aa_line in aa_content:
+        if aa_header.endswith(".") or STOPCODON not in aa_line:
+            aa_out.append((aa_header, aa_line))
+            continue
+        nt_line = nt_by_header.get(aa_header)
+        if nt_line is None:
+            print(f"Warning STOPCODON: no nucleotide record for {aa_header}")
+            aa_out.append((aa_header, aa_line))
+            continue
+        if is_gfm:
+            dropped.add(aa_header)
+            continue
 
-            aa_line = list(aa_line)
-            nt_line = list(nt_line)
-            for pos, char in enumerate(aa_line):
-                if char == STOPCODON:
-                    aa_line[pos] = AA_REPLACE
+        aa_line = list(aa_line)
+        nt_line = list(nt_line)
+        for pos, char in enumerate(aa_line):
+            if char == STOPCODON:
+                aa_line[pos] = AA_REPLACE
 
-                    nt_line[pos * 3] = NT_REPLACE
-                    nt_line[(pos * 3) + 1] = NT_REPLACE
-                    nt_line[(pos * 3) + 2] = NT_REPLACE
+                nt_line[pos * 3] = NT_REPLACE
+                nt_line[(pos * 3) + 1] = NT_REPLACE
+                nt_line[(pos * 3) + 2] = NT_REPLACE
 
-            aa_line = "".join(aa_line)
-            nt_line = "".join(nt_line)
+        aa_out.append((aa_header, "".join(aa_line)))
+        nt_by_header[aa_header] = "".join(nt_line)
 
-        aa_out.append((aa_header, aa_line))
-        nt_out.append((nt_header, nt_line))
-
+    nt_out = [(h, nt_by_header[h]) for h, _ in nt_content if h not in dropped]
     return aa_out, nt_out
 
 
