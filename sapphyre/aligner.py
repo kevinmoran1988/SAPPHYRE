@@ -384,6 +384,16 @@ def _is_coord_span(token: str) -> bool:
     return bool(sep) and left.isdigit() and right.isdigit()
 
 
+def _drop_gene_outputs(aa_path, temp_nt_path=None):
+    """Remove a gene's AA alignment (plain or gzipped) and its temporary NT handoff."""
+    for stale in (aa_path, aa_path + ".gz", temp_nt_path):
+        if stale:
+            try:
+                unlink(stale)
+            except OSError:
+                pass
+
+
 def _make_exon_header(header: str, exon_index: int) -> str:
     """Build a split-exon header by inserting ``_E{n}`` into the NODE field."""
     fields = header.split("|")
@@ -979,11 +989,7 @@ class Aligner:
             ]
             if missing_nt_headers:
                 logv(f"ERROR CAUGHT in {gene}: {len(missing_nt_headers)} AA header(s) are missing from the NT handoff after filtering", level=0)
-                if temp_nt is not None:
-                    try:
-                        unlink(nt_path_for_codon)
-                    except OSError:
-                        pass
+                _drop_gene_outputs(result_path, nt_path_for_codon if temp_nt is not None else None)
                 return False, {}, {}
 
             adjusted_nt = [
@@ -991,14 +997,18 @@ class Aligner:
             ]
             write_fasta(nt_path_for_codon, adjusted_nt, False)
 
-            codon_map_align_nt(
+            if not codon_map_align_nt(
                 result_path,
                 nt_path_for_codon,
                 nt_out,
                 self.table,
                 self.verbose,
                 self.compress,
-            )
+            ):
+                # an AA alignment with no NT would pass through every later stage half-made
+                logv(f"ERROR CAUGHT in {gene}: codon mapping failed, gene dropped", level=0)
+                _drop_gene_outputs(result_path, nt_path_for_codon if temp_nt is not None else None)
+                return True, {}, {}
 
             if not self.is_genome:
                 if temp_nt is not None:

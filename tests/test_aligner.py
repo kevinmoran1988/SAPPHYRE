@@ -220,3 +220,8 @@ def test_record_whose_exons_are_all_short_leaves_no_gff_row(tmp_path):
     ok, nt, gff, _ = _align_one(tmp_path, ref, _REF[:9] + _INTRON + _REF[9:18], other=_REF[:9] + gap + _REF[9:18])
     assert ok and nt == [] and gff == []
 
+
+def test_codon_mapping_failure_drops_the_gene(tmp_path):
+    nt = "".join(_CODON[c] for c in _REF)
+    ok, nt_rows, _, aa_left = _align_one(tmp_path, _REF, _REF, nt=nt[:9] + "CCC" + nt[12:])
+    assert ok and nt_rows == [] and not aa_left
