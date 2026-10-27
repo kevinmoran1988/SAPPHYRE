@@ -108,11 +108,12 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
             nt_seq_hash = xxh3_64(hit.seq.encode()).hexdigest()
             # Filter and save NT dupes
             if nt_seq_hash in seq_mapped_already:
+                # The holder's own iteration already renamed it (e.g. 100_1).
                 mapped_to = seq_mapped_already[nt_seq_hash]
-                dupes.setdefault(mapped_to, []).append(base_header)
+                dupes.setdefault(str(mapped_to.node), []).append(base_header)
                 hits[i] = None
                 continue
-            seq_mapped_already[nt_seq_hash] = base_header
+            seq_mapped_already[nt_seq_hash] = hit
 
         # If the sequence is unique
         if mapmodes or unique_hit not in exact_hit_mapped_already:
