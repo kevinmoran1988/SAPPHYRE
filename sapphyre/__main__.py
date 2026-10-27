@@ -16,7 +16,6 @@ import argparse
 import os
 from shutil import rmtree, which
 import sys
-from wrap_rocks import RocksDB
 
 from . import rocky
 from . import __version__
@@ -24,7 +23,7 @@ from .utils.core import (
     logv, start_log, configure_logging, close_log_file, reset_elapsed,
 )
 from .utils.worker_pool import close_shared_pool
-from .utils.common import get_orthoset, is_genome_by_flag, sequences_db_path, expand_input_taxa, set_taxa_log, NT_COMPRESSION_DEFAULT, HITS_COMPRESSION_DEFAULT, PARTIAL, stage_outcome
+from .utils.common import get_orthoset, is_genome_by_flag, expand_input_taxa, set_taxa_log, NT_COMPRESSION_DEFAULT, HITS_COMPRESSION_DEFAULT, PARTIAL, stage_outcome
 
 _ITERATE_ARG_EXCLUDE = {"func", "formathelp", "INPUT", "is_genome"}
 
@@ -128,41 +127,6 @@ def _show_format_help(args, add_blank_line=False):
     print(args.formathelp())
 
 
-def _is_genome_in_nt_db(path):
-    """Return whether genome in NT database.
-
-    Args:
-    ----
-        path (Any): Filesystem path.
-    Returns:
-    -------
-        Any: Computed result for  is genome in nt db.
-    """
-    nt_db_path = sequences_db_path(path)
-    if not os.path.exists(nt_db_path):
-        return False
-
-    nt_db = RocksDB(nt_db_path, read_only=True)
-    is_genome = nt_db.get("get:isgenome") == "True"
-    nt_db.close()
-    return is_genome
-
-
-def _write_genome_flag(path):
-    """Write genome flag.
-
-    Args:
-    ----
-        path (Any): Filesystem path.
-    Returns:
-    -------
-        None: None.
-    """
-    flag_path = os.path.join(path, "sequences", "genomic.json")
-    with open(flag_path, "w") as handle:
-        handle.write('{"is_genome": true}')
-
-
 def _run_by_input_type(args, genome_runner, reads_runner):
     """Run by input type.
 
@@ -202,13 +166,6 @@ def iterate_args_per_input(args):
             continue
 
         is_genome = is_genome_by_flag(path)
-
-        # Only probe the nt_db when the flag is unset: _is_genome_in_nt_db does a
-        # full read-only open of the (multi-GB) nt_db every call, and its result
-        # is used solely to backfill the flag. When the flag is already set the
-        # open was pure overhead, repeated once per stage dispatch.
-        if not is_genome and _is_genome_in_nt_db(path):
-            _write_genome_flag(path)
 
         # Taxa boundary: stage mains report `elapsed` as their own runtime,
         # so rebase it here or every taxa after the first reads as the sum of

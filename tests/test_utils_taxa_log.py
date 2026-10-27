@@ -111,3 +111,22 @@ def test_stage_dispatch_opens_the_taxa_log(tmp_path):
         close_log_file()
     log = taxa / "holom" / "iteration1" / "logs" / "run.log"
     assert "dispatched GCA_5.fa" in log.read_text()
+
+
+def test_stage_dispatch_reads_the_genome_flag_only(tmp_path):
+    """A sequences DB that says genome does not make a taxon a genome without the flag."""
+    from wrap_rocks import RocksDB
+
+    from sapphyre.__main__ import iterate_args_per_input
+    from sapphyre.utils.common import sequences_db_path
+
+    taxa = _taxa(tmp_path / "dataset", "GCA_6.fa")
+    db = RocksDB(sequences_db_path(str(taxa)))
+    db.put("get:isgenome", "True")
+    db.close()
+    args = _args(INPUT=[str(tmp_path / "dataset")], func=None, formathelp=None)
+    try:
+        assert [g for _a, g in iterate_args_per_input(args)] == [False]
+    finally:
+        close_log_file()
+    assert not (taxa / "sequences" / "genomic.json").exists()
