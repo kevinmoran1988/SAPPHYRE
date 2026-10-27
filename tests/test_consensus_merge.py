@@ -180,3 +180,32 @@ def test__alt_label_tie_is_order_free():
     got = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           env={**os.environ, "PYTHONHASHSEED": str(seed)}).stdout.strip() for seed in range(8)}
     assert got == {"IMX"}
+
+
+def test_unclustered_fragments_keep_gff_order_under_any_hash_seed(tmp_path):
+    import os, subprocess, sys
+    taxa = tmp_path / "t"
+    ex = taxa / "os" / "iteration1" / "outlier" / "exonfill"
+    for sub in ("aa", "nt"):
+        os.makedirs(ex / sub)
+    os.makedirs(taxa / "os" / "iteration1" / "outlier" / "clusters" / "aa")
+    os.makedirs(taxa / "os" / "iteration1" / "outlier" / "clusters" / "nt")
+    os.makedirs(ex / "work")
+    (ex / "work" / "exonfill.exonscores.tsv").write_text("")
+    # one clustered record, then four unclustered fragments on one start
+    (ex / "os_exonfill_coords.gff").write_text("##sequence-region s1 1 1000\ns1\tSapphyre\texon\t100\t200\t.\t+\t.\tID=k;Name=keep;Parent=g\n" + "".join(
+        f"s1\tSapphyre\texon\t500\t600\t.\t+\t.\tID=f{i};Name=frag_{i};Parent=g\n" for i in (203, 200, 202, 201)))
+    (taxa / "os" / "iteration1" / "outlier" / "clusters" / "cluster_clusters.csv").write_text(
+        "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type\n"
+        "g.aa.fa,0,1,1.0,0,keep,,BASE\n")
+    # a genome run, rooted at <taxa>/os/iteration1
+    code = ("import os, types; from sapphyre import consensus_merge as m\n"
+            "m.is_genome_by_flag = lambda p: True; m.run_root = lambda t, o: os.path.join(t, o, 'iteration1')\n"
+            "a = types.SimpleNamespace(gene_finding_mode='normal', orthoset='os', archive_checkpoints=False, processes=1,"
+            " verbose=0, cluster_min_coverage=0.5, compress=False, consensus_threshold=0.5, debug=0, cluster_log_output=None)\n"
+            f"m.do_folder({str(taxa)!r}, a)\n"
+            f"print(' '.join(l.split('ID=')[1].split(';')[0] for l in open({str(taxa / 'os' / 'iteration1' / 'merge' / 'os_coords_iter1.gff')!r})"
+            " if 'pseudogenic_exon' in l))")
+    got = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env={**os.environ, "PYTHONHASHSEED": str(seed)}).stdout.strip().splitlines()[-1] for seed in range(6)}
+    assert got == {"fragment_frag_203 fragment_frag_200 fragment_frag_202 fragment_frag_201"}

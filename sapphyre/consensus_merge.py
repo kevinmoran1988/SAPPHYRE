@@ -1157,7 +1157,8 @@ def do_folder(input_folder, args):
 
     # Emit unclustered nodes as pseudogenic_exon fragments
     if gff_data and resolve_clusters:
-        unclustered_nodes = set(gff_data.keys()) - all_clustered_nodes
+        # gff_data is in GFF file order, so fragments that share a start keep a fixed order
+        unclustered_nodes = [n for n in gff_data if n not in all_clustered_nodes]
         for node_name in unclustered_nodes:
             gff_parent, gff_start, gff_end, gff_frame = gff_data[node_name]
             fragment_id = f"fragment_{node_name}"
