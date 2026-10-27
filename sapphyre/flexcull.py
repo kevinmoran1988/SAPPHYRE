@@ -737,16 +737,14 @@ class Flexcull:
                     kept_headers.append(header)
                     kept_lines.append(out_line)
                     kept_trims.append(positions_to_trim)
-            nt_out.extend(zip(
-                kept_headers,
-                join_triplets_with_exclusions_many(kept_lines, kept_trims, this_column_cull),
-            ))
+            joined = join_triplets_with_exclusions_many(kept_lines, kept_trims, this_column_cull)
+            nt_out.extend(zip(kept_headers, joined))
 
             nt_out = align_col_removal(nt_out, aa_positions_to_keep)
             out_nt = list(align_to_aa_order(nt_out, aa_out))
             write_fasta(nt_out_path, out_nt, self.compress)
             if self.is_genome:
-                ends = _trimmed_ends(candidates_nt, out_nt, this_gene)
+                ends = _trimmed_ends(candidates_nt, zip(kept_headers, joined), this_gene)
 
         return log, culled_references, codon_log, ends
 
@@ -755,19 +753,16 @@ def _trimmed_ends(before, after, gene):
     """{(gene, node): (nt cut from the 5' end, nt cut from the 3' end)} of each
     candidate whose row lost bases at its ends."""
     ends = {}
-    old = {h: s.replace("-", "") for h, s in before if not h.endswith(".")}
+    old = {h: s for h, s in before if not h.endswith(".")}
     for h, s in after:
-        if h.endswith(".") or h not in old:
+        a = old.get(h)
+        if a is None or s.count("-") == len(s):
             continue
-        a, b = old[h], s.replace("-", "")
-        if not b or a == b:
-            continue
-        k = min(len(b), 30)
-        lead = a.find(b[:k])
-        tail = a.rfind(b[-k:])
-        if lead < 0 or tail < lead:
-            continue
-        trail = len(a) - tail - k
+        # after rows keep the before rows' columns: the trims are the before row's bases outside
+        # the after row's first..last data column, so codons blanked inside the row don't matter
+        start, end = find_index_pair(s, "-")
+        lead = start - a.count("-", 0, start)
+        trail = len(a) - end - a.count("-", end)
         if lead or trail:
             ends[(gene, h.split("|")[3])] = (lead, trail)
     return ends
