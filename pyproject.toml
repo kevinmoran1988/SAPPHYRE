@@ -56,9 +56,9 @@ dependencies = [
   "polars>=2.0.0",
   "pyfamsa>=0.5.3",
   "requests>=2.32.3",
-  "sapphyre_tools>=0.13.17",
+  "sapphyre_tools>=0.13.18",
   "scipy>=1.13",
-  "wrap_rocks>=0.7.7",
+  "wrap_rocks>=0.7.8",
   "xxhash>=3.4.1",
   "isal>=1.7.0",
 ]
