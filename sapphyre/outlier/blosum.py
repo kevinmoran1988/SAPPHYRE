@@ -916,8 +916,6 @@ class Blosum:
         }
 
         if passing:
-            write_two_line_fasta(aa_output, raw_regulars, self.compress)
-
             nt_file = filename.replace(".aa.", ".nt.")
             nt_input_path = path.join(self.nt_input, nt_file)
             if not path.exists(self.nt_output_folder):
@@ -931,8 +929,9 @@ class Blosum:
                     lines.append(sequence)
             except (ValueError, OSError):
                 logerr(f"[blosum] Failed to parse NT fasta '{nt_input_path}' for gene '{filename}'")
-                return logs, cluster_out, rescue_log
+                raise
 
+            write_two_line_fasta(aa_output, raw_regulars, self.compress)
             non_empty_lines = remove_excluded_sequences(lines, to_be_excluded)
             write_two_line_fasta(nt_output_path, non_empty_lines, self.compress)
 
