@@ -708,6 +708,28 @@ def _place_gene(fn):
     return fn, len(rec_rows), _gene_metrics_ctx(aa_out), _state(gene_toks)
 
 
+def _least_trims(spans):
+    """{native token: (left aa, right aa, new start, new end)}: per side, the least trim over the chains that trimmed
+    that side or found its splice site there; a chain whose junction found no site abstains."""
+    votes = {}  # token -> [left, right, strand, start, end]; a side is (aa trimmed, refined coordinate)
+    for name, st, s, e, ns, ne, acc, don in spans:
+        lo, hi = max(s, ns), min(e, ne)
+        ln, rn = (e - hi, lo - s) if st == "-" else (lo - s, e - hi)
+        lc, rc = (hi, lo) if st == "-" else (lo, hi)
+        v = votes.setdefault(name, [None, None, st, s, e])
+        for i, (n, c, site) in enumerate(((ln, lc, acc), (rn, rc, don))):
+            if n > 0 or site != "--":
+                vote = (-(-n // 3), c)
+                if v[i] is None or vote[0] < v[i][0]:
+                    v[i] = vote
+    trim = {}
+    for name, (lv, rv, st, s, e) in votes.items():
+        (l, lc), (r, rc) = lv or (0, e if st == "-" else s), rv or (0, s if st == "-" else e)
+        if l or r:
+            trim[name] = (l, r, rc, lc) if st == "-" else (l, r, lc, rc)
+    return trim
+
+
 def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols, alt_rows=None, moved=None):
     """chain_rows: chain id -> (gene, cluster_index); gene_cols: gene -> MAP column of each
     model node; moved: rows exonfill rebased, by old index (_moved_rows).
@@ -822,7 +844,7 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
     name_at = {}
     for name, (sc, s, e, st) in loc.items():
         name_at.setdefault((sc, st, s, e), name)
-    trim = {}  # native token -> (left aa, right aa, new start, new end), least trim over chains
+    spans = []  # (native token, strand, start, end, refined start, refined end, acceptor site, donor site) per chain
     grow = {}  # native token -> (new start, new end, frame): refined span reaches past the record
     frame = {(f[0], int(f[1]) - 1): (int(f[9]), [int(x) for x in f[13].split(",")] if len(f) > 13 and f[13] else [])
              for f in _tsv(os.path.join(bf, "exonfill.exonscores.tsv"))}
@@ -839,13 +861,8 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
         if (ns < s or ne > e) and name not in grow and fr >= 0 and nodes:
             grow[name] = (ns, ne, fr, nodes)
             continue
-        lo, hi = max(s, ns), min(e, ne)
-        ln, rn = (e - hi, lo - s) if st == "-" else (lo - s, e - hi)
-        t = (-(-ln // 3), -(-rn // 3), lo, hi)
-        if t[0] + t[1] == 0:
-            continue
-        old = trim.get(name)
-        trim[name] = t if old is None else (min(old[0], t[0]), min(old[1], t[1]), min(old[2], t[2]), max(old[3], t[3]))
+        spans.append((name, st, s, e, ns, ne, f[8], f[9]))
+    trim = _least_trims(spans)
     # joined exons: one record grows over the merged span, the others go
     absorbed = set()
     joined_into = {}  # absorbed record -> the record it went into

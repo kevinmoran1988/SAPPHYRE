@@ -5,7 +5,7 @@ which exons start or end every row they are in, and the kept piece of an exon ex
 
 from types import SimpleNamespace
 
-from sapphyre.outlier.exonfill_place import (_cut_pieces, _recovered, _is_recovered_token, _lay_row, _move_rows, _row_cds, _row_ends,
+from sapphyre.outlier.exonfill_place import (_cut_pieces, _least_trims, _recovered, _is_recovered_token, _lay_row, _move_rows, _row_cds, _row_ends,
                                              _shed_tokens, _split_terminal, _widening, write_layout, write_rows)
 from sapphyre.outlier.exonfill_stage import _moved_rows
 
@@ -373,3 +373,27 @@ def test_no_resolve_clusters_leaves_no_cluster_csv_and_no_rows(tmp_path):
     assert write_layout(str(tmp_path / "root"), "os", str(resolve), str(bf), {}, {}, args, {}, {}, {}) == 0
     assert not (out / "exonfill_clusters.csv").exists()
     assert write_rows(str(out), str(bf), {}, {}, args, {}) == {}
+
+
+def test_least_trims_a_chain_whose_junction_found_no_site_does_not_keep_the_record_whole():
+    # n1 101-190: chain 0 moves the acceptor 6 nt in, chain 1's junction found no acceptor
+    assert _least_trims([("n1", "+", 101, 190, 107, 190, "AG", "GT"), ("n1", "+", 101, 190, 101, 190, "--", "GT")]) \
+        == {"n1": (2, 0, 107, 190)}
+    # the same on '-', where the acceptor is the high end
+    assert _least_trims([("n1", "-", 101, 190, 101, 184, "AG", "GT"), ("n1", "-", 101, 190, 101, 190, "--", "GT")]) \
+        == {"n1": (2, 0, 101, 184)}
+
+
+def test_least_trims_a_chain_that_found_the_site_at_the_edge_keeps_the_record_whole():
+    for st, trimmed in (("+", (107, 190)), ("-", (101, 184))):
+        assert _least_trims([("n1", st, 101, 190, *trimmed, "AG", "GT"), ("n1", st, 101, 190, 101, 190, "AG", "GT")]) == {}
+
+
+def test_least_trims_merge_each_side_on_its_own():
+    # chain 0 trims the acceptor and found no donor; chain 1 trims the donor and found no acceptor
+    assert _least_trims([("n1", "+", 101, 190, 107, 190, "AG", "--"), ("n1", "+", 101, 190, 101, 181, "--", "GT")]) \
+        == {"n1": (2, 3, 107, 181)}
+    # a trim backed by a site still loses to a smaller one on the same side
+    assert _least_trims([("n1", "+", 101, 190, 110, 190, "AG", "GT"), ("n1", "+", 101, 190, 104, 190, "AG", "GT")]) \
+        == {"n1": (1, 0, 104, 190)}
+
