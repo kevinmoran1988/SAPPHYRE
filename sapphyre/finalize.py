@@ -235,15 +235,8 @@ def _after_completeness(aa_out, nt_out, taxa_global, completeness, minimum_bp):
         if nt_data >= minimum_bp:
             nt_final.append((head, seq))
             headers_with_minimum.add(head)
-    aa_final = [(head, seq) for head, seq in aa_out if head in headers_with_minimum]
-    taxa_local = get_taxa_local(aa_final)
-    # Minimum taxa count
-
-    if kick_gene(taxa_local, completeness, taxa_global):
-        return [], []
-
     # A kept reference has no nucleotide record to test, so it stays with
-    # the gene; it is not one of the taxa counted above.
+    # the gene. It is in taxa_global, so it counts toward the taxa test too.
     nt_headers = {head for head, _seq in nt_out}
     aa_final = [
         (head, seq)
@@ -251,6 +244,9 @@ def _after_completeness(aa_out, nt_out, taxa_global, completeness, minimum_bp):
         if head in headers_with_minimum
         or (head.endswith(".") and head not in nt_headers)
     ]
+    # Minimum taxa count
+    if kick_gene(get_taxa_local(aa_final), completeness, taxa_global):
+        return [], []
     return aa_final, nt_final
 
 

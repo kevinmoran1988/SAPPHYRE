@@ -122,6 +122,16 @@ def test_apply_global_completeness():
     assert (apply_global_completeness([('g|A|A','ABC'),('g|B|B','A-C')], [('g|A|A','GCTGCTGCT'),('g|B|B','GCT---GCT')], {'A','B'}, 0.5, 1)) == (([('g|A|A', 'ABC'), ('g|B|B', 'A-C')], [('g|A|A', 'GCTGCTGCT'), ('g|B|B', 'GCT---GCT')]))
 
 
+def test_completeness_counts_kept_references_in_the_taxa_test():
+    # -kr: 3 references and 2 complete samples; only R1 fills the last column
+    refs = [('g|R1|R1|.', 'MKLK'), ('g|R2|R2|.', 'MKL-'), ('g|R3|R3|.', 'MKL-')]
+    samples = [('g|A|A|n', 'MKL-'), ('g|B|B|n', 'MKL-')]
+    nt = [(h, 'ATGAAACTG---') for h, _ in samples]
+    aa, nt_out = apply_global_completeness(refs + samples, nt, {'R1', 'R2', 'R3', 'A', 'B'}, 0.5, 1)
+    assert aa == [(h, 'MKL') for h, _ in refs + samples]
+    assert nt_out == [(h, 'ATGAAACTG') for h, _ in samples]
+
+
 def test_gene_column_stats():
     assert (gene_column_stats([('g|A|A|n','ATGAAA'),('g|B|B|n','ATGAAN'),('g|C|C|n','ACG---')])) == (({0: (3, 3, 3, 3, False, False), 1: (3, 3, 2, 2, False, False), 2: (3, 3, 3, 3, False, False), 3: (3, 2, 2, 2, False, False), 4: (3, 2, 2, 2, False, False), 5: (3, 1, 2, 1, True, False)}, 3))
     assert (gene_column_stats([])) == (({}, 0))
