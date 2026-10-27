@@ -131,16 +131,18 @@ def test_splice_overlap_merges_fragments_with_an_identical_overlap():
     assert any(line.startswith("Spliced") for line in logs)
 
 
-def test_raw_gene_is_rewritten_from_the_current_input(tmp_path):
-    from sapphyre.makeref import _write_raw_gene
+def test_raw_holds_exactly_the_current_input(tmp_path):
+    from sapphyre.makeref import SequenceSet, generate_raw
     from sapphyre.utils.parsers import parse_fasta
 
     raw = tmp_path / "raw"
     raw.mkdir()
     (raw / "g1.fa").write_text(">1001:1 {}\nOLD\n")  # a plain copy from an earlier -c run
-    seqs = [Sequence("1001:1", "1001:1", "MKV", None, "1001", "g1"),
-            Sequence("1002:1", "1002:1", "MKL", None, "1002", "g1")]
-    _write_raw_gene("g1", seqs, raw, None, True)
+    (raw / "g0.fa.gz").write_bytes(b"")  # a gene no longer in the input
+    seq_set = SequenceSet("s")
+    for taxon, seq in (("1001", "MKV"), ("1002", "MKL")):
+        seq_set.add_sequence(Sequence(f"{taxon}:1", f"{taxon}:1", seq, None, taxon, "g1"))
+    generate_raw(seq_set, 1, raw, None, True)
     assert sorted(p.name for p in raw.iterdir()) == ["g1.fa.gz"]
     assert [s for _h, s in parse_fasta(raw / "g1.fa.gz")] == ["MKV", "MKL"]
 

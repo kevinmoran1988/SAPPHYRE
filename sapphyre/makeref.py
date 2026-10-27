@@ -673,34 +673,32 @@ def run_local_check(
 
 @log_worker_errors
 def _write_raw_gene(gene, sequences, raw_path, raw_nt_path, compress):
-    """Write raw AA (and optionally NT) FASTA for a single gene, always from the current input."""
+    """Write raw AA (and optionally NT) FASTA for a single gene."""
     logv(f"Generating: {gene}", level=2)
-    for path, nt in ((raw_path / f"{gene}.fa", False),
-                     (raw_nt_path / f"{gene}.nt.fa" if raw_nt_path else None, True)):
-        if path is None:
-            continue
-        # Drop the copy with the other extension, which aln_function would read first.
-        other = path if compress else path.with_name(path.name + ".gz")
-        if other.exists():
-            other.unlink()
-        write_fasta(path, [s.seq_with_regen_data(nt=nt) for s in sequences], compress)
+    write_fasta(raw_path / f"{gene}.fa", [s.seq_with_regen_data() for s in sequences], compress)
+    if raw_nt_path:
+        write_fasta(
+            raw_nt_path / f"{gene}.nt.fa",
+            [s.seq_with_regen_data(nt=True) for s in sequences],
+            compress,
+        )
 
 
 def generate_raw(
     seq_set: SequenceSet,
-    overwrite: bool,
     processes: int,
     raw_path: Path,
     raw_nt_path: Path | None,
     compress: bool,
 ):
-    """Write raw FASTA files for every gene in the set."""
+    """Write raw FASTA files for every gene in the set, and only those."""
     sequences = seq_set.get_gene_dict()
 
-    if overwrite:
-        rmtree(raw_path, ignore_errors=True)
-        if raw_nt_path:
-            rmtree(raw_nt_path, ignore_errors=True)
+    # Rewritten from the current input every run: a gene no longer in it, or a
+    # copy with the other extension (aln_function reads .fa first), must not stay.
+    rmtree(raw_path, ignore_errors=True)
+    if raw_nt_path:
+        rmtree(raw_nt_path, ignore_errors=True)
 
     raw_path.mkdir(exist_ok=True)
     if raw_nt_path:
@@ -1469,7 +1467,7 @@ def main(args) -> bool:
     raw_nt_path = (set_path / "raw_nt") if this_set.has_nt else None
 
     logv("Generating raw")
-    generate_raw(this_set, overwrite, processes, raw_path, raw_nt_path, args.compress)
+    generate_raw(this_set, processes, raw_path, raw_nt_path, args.compress)
 
     if do_align or do_cull:
         logv("Generating aln")
