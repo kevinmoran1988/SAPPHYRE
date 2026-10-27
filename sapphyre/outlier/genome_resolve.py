@@ -26,7 +26,7 @@ from ..utils.directional_cluster import (
     take_cluster_debug_log,
 )
 # After directional_cluster, whose Pass 2 swap imports alt_splice_cluster.
-from ..utils.alt_splice_cluster import enable_alt_splice_debug, take_alt_splice_log
+from ..utils.alt_splice_cluster import enable_alt_splice_debug, set_read_through_context, take_alt_splice_log
 
 from ..utils.common import log_worker_errors, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
@@ -40,6 +40,9 @@ _log_file = None
 # instead of being pickled into every per-gene task tuple. It can hold 1e5-1e6
 # entries; starmap would otherwise re-serialise the whole map once per gene.
 _RESOLVE_GFF_DATA = None
+# genome and record spans (name -> scaffold, start, end, strand) for Pass 2's read-through check
+_RESOLVE_GENOME = None
+_RESOLVE_LOCS = None
 
 
 def _resolve_pool_init(node_to_gff_data):
@@ -301,12 +304,24 @@ def _resolve_gene(
     ]
 
     alignment_len = len(aa_nodes[0].sequence) if aa_nodes else 0
+    if _RESOLVE_GENOME is not None:
+        rt = {}
+        for node in aa_nodes:
+            name = node.header.split("|")[3]
+            loc = _RESOLVE_LOCS.get(name.replace("NODE_", ""))
+            if loc is not None:
+                cols = [i for i, c in enumerate(node.sequence) if c != "-"]
+                rt[name] = (cols, "".join(node.nt_sequence[3 * i:3 * i + 3] for i in cols).upper(), loc)
+        set_read_through_context(rt, _RESOLVE_GENOME)
     _t_cluster_gene = time.perf_counter()
-    cluster_results, _, cluster_csv_data = cluster_gene(
-        gene.removesuffix(".gz"), candidates, node_to_gff_data, reference_cluster_data,
-        median(ref_lens), alignment_len, output_csv=True,
-        ref_columns=ref_consensus,
-    )
+    try:
+        cluster_results, _, cluster_csv_data = cluster_gene(
+            gene.removesuffix(".gz"), candidates, node_to_gff_data, reference_cluster_data,
+            median(ref_lens), alignment_len, output_csv=True,
+            ref_columns=ref_consensus,
+        )
+    finally:
+        set_read_through_context(None, None)
     _dt_cluster_gene = time.perf_counter() - _t_cluster_gene
     cluster_sets = [cr.node_set for cr in cluster_results]
 
@@ -739,6 +754,7 @@ def main(args, sub_dir):
 
     # Find the best upstream GFF: input folder > blosum > column_cull > base coords
     node_to_gff_data = {}
+    locs = {}
     wall_info = {}
     coords_dir = Path(orthoset_root, "coords")
     expected_gff_path = None
@@ -766,6 +782,7 @@ def main(args, sub_dir):
                 strand = fields[6]
                 name = re.search(r"Name=([^;]+);", fields[8]).group(1)
                 node_to_gff_data[name] = parent, start, strand
+                locs[name] = parent, start, int(fields[4]), strand
                 g = re.search(r"Parent=([^;]+)", fields[8])
                 try:
                     sc = float(fields[5])
@@ -774,6 +791,10 @@ def main(args, sub_dir):
                 wall_info[name] = (g.group(1) if g else None, sc)
 
     set_wall_info(wall_info)
+    global _RESOLVE_GENOME, _RESOLVE_LOCS
+    if path.isdir(path.join(folder, "sequences", "nt")):
+        from .exonfill_stage import DbGenome
+        _RESOLVE_GENOME, _RESOLVE_LOCS = DbGenome(folder), locs
     genes = [fasta for fasta in listdir(aa_input) if ".fa" in fasta]
 
     _debug = getattr(args, "debug", False)

@@ -15,6 +15,7 @@ from __future__ import annotations
 import bisect
 from collections import defaultdict, namedtuple
 
+from .read_through import read_through
 from .directional_cluster import (
     ClusterRec,
     ClusterMember,
@@ -29,6 +30,9 @@ from .directional_cluster import (
 
 
 _alt_splice_debug = False
+# record -> (columns, ungapped nt, (scaffold, start, end, strand)) and the genome, for the
+# read-through check at a kept-share refusal; None: no check
+_READ_THROUGH = None
 
 # Per-cluster info, computed once and reused. ``strand_coords`` maps strand ->
 # union of member data columns (precomputed for the host N-anchor filter).
@@ -73,6 +77,30 @@ def _make_synthetic_rec(members, largest):
         largest.header, largest.node, largest.seq, start, end,
         genomic_start, largest.parent, union_coords, strand,
     )
+
+
+def set_read_through_context(records, genome):
+    """Records and genome of the gene about to be clustered (None, None: no read-through check)."""
+    global _READ_THROUGH
+    _READ_THROUGH = (records, genome) if records is not None else None
+
+
+def _read_through_cut(cand, kept, mode):
+    """(candidate columns, kept columns) that are intron read-through at the join; None without."""
+    if _READ_THROUGH is None:
+        return None
+    ctx, genome = _READ_THROUGH
+    recs = [r for r in cand["recs"] if r.node in ctx and r.seq_data_coords]
+    ks = [s for s in kept if s.node in ctx and s.seq_data_coords]
+    if not recs or not ks:
+        return None
+    if mode == "N":
+        a, b = max(recs, key=lambda r: r.max_data_col), min(ks, key=lambda s: s.min_data_col)
+        rt = read_through(ctx[a.node], ctx[b.node], genome)
+        return rt and (rt[0], rt[1])
+    a, b = max(ks, key=lambda s: s.max_data_col), min(recs, key=lambda r: r.min_data_col)
+    rt = read_through(ctx[a.node], ctx[b.node], genome)
+    return rt and (rt[1], rt[0])
 
 
 def enable_alt_splice_debug(on=True):
@@ -1215,6 +1243,13 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
                 fit_c, fit_r, "; ".join(s.node for s in replaced))
     kept_cols = set().union(*(s.seq_data_coords for s in kept))
     share = len(kept_cols - cand_cols) / len(host_cols)
+    if n_kept < 2 and share < _TERM_MIN_KEPT_SHARE:
+        rt = _read_through_cut(cand, kept, mode)
+        if rt:
+            # read-through at the join is intron: neither the candidate's nor the kept exon's
+            c_rt, k_rt = rt
+            share = len((kept_cols - k_rt) - (cand_cols - c_rt)) / len(host_cols - k_rt)
+            _log("    host[%d] %s kept share %.2f without read-through (%d + %d cols)", di, mode, share, len(c_rt), len(k_rt))
     if n_kept < 2 and share < _TERM_MIN_KEPT_SHARE:
         return False, "kept share %.2f < %.2f (%s)" % (
             share, _TERM_MIN_KEPT_SHARE, "; ".join(s.node for s in kept))
