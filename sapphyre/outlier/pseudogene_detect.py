@@ -12,6 +12,7 @@ Detection features:
      and a member lacks)
   4. Dead-end C-terminal alternatives (a flank is recovered past the base's
      end but not the alternative's) -- dropped, not tagged
+  5. Repeat copies (repeat_copy.py), tagged ahead of truncation
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 from ..utils.core import logerr, logv
 from .exonfill_place import _is_recovered_token
+from .repeat_copy import detect_repeat_copies
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -55,10 +57,10 @@ _DEL_MIN_MISSING = 10
 _DEL_GAP_SLACK = 60
 
 # Kind of each pseudogenic tag part, for the summary line; a tag with several kinds is "mixed".
-_TAG_KINDS = {"truncated": "truncated", "deletion": "deletion", "stop": "stop",
+_TAG_KINDS = {"repeat_copy": "repeat_copy", "truncated": "truncated", "deletion": "deletion", "stop": "stop",
               "fs": "fs", "noncanonical": "noncanonical", "fragment": "fragment"}
-_TAG_ORDER = ("truncated", "deletion", "stop", "fs", "mixed", "noncanonical", "fragment", "other")
-_TAG_ALWAYS = frozenset(("truncated", "stop", "fs", "mixed"))
+_TAG_ORDER = ("repeat_copy", "truncated", "deletion", "stop", "fs", "mixed", "noncanonical", "fragment", "other")
+_TAG_ALWAYS = frozenset(("repeat_copy", "truncated", "stop", "fs", "mixed"))
 
 
 # ---------------------------------------------------------------------------
@@ -600,6 +602,29 @@ def _in_untrimmed(hits, pos):
     return any(b1 < pos < a2 and a2 - b1 - 1 < _FS_MIN_INTRON for (_, b1), (a2, _) in zip(hits, hits[1:]))
 
 
+def _repeat_copies(results, clusters, gff_path, gff_nodes, genome_dir, threads=1):
+    """cluster_ids that are repeat copies, read on search-hit coordinates (resolve's GFF, else exonfill's)."""
+    from .exonfill_stage import DbGenome
+    resolve_gff = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(gff_path))), "resolve",
+                               os.path.basename(gff_path).replace("_exonfill_coords.gff", "_resolve_coords.gff"))
+    coords = dict(gff_nodes)
+    if os.path.isfile(resolve_gff):
+        coords.update(parse_gff_nodes(resolve_gff))
+    genome, seqs = DbGenome(genome_dir), {}
+
+    def seq_of(node):
+        if node not in seqs:
+            c = coords.get(node)
+            try:
+                seqs[node] = genome.fetch(c[0], c[1], c[2]).upper() if c else None
+            except KeyError:
+                seqs[node] = None
+        return seqs[node]
+
+    rows = [(r.cluster_id, r.family, r.cluster_idx, clusters[r.cluster_id].node_names) for r in results]
+    return detect_repeat_copies(rows, seq_of, threads)
+
+
 def _exonfill_deletions(results, exonfill_dir):
     """(family, cluster_idx) of rows whose chain skips model positions its siblings
     (chains of the same base cluster) cover in one exon, across a gap with no intron."""
@@ -773,6 +798,8 @@ def run(
     verbose: int = 1,
     rows: Optional[list] = None,
     fieldnames: Optional[list] = None,
+    genome_dir: Optional[str] = None,
+    threads: int = 1,
 ):
     """Run pseudogene detection and tag the cluster CSV.
 
@@ -790,6 +817,9 @@ def run(
         aa_dir: Directory containing per-node protein MSA files.
         verbose: Verbosity level.
         rows, fieldnames: pre-parsed CSV rows/header for in-memory mode.
+        genome_dir: The taxon folder whose nt database holds the genome; without
+            it no row is tagged repeat_copy.
+        threads: Threads for the repeat-copy scoring.
     """
     in_memory = rows is not None
     if not os.path.isfile(gff_path) or (not in_memory and not os.path.isfile(csv_path)):
@@ -857,6 +887,7 @@ def run(
     # resolve's genomic isoform numbering, so it is dropped.
     exonfill_dir = os.path.join(os.path.dirname(os.path.abspath(gff_path)), "work")
     truncated_cids = detect_truncated_copies(results, _exonfill_own_stops(exonfill_dir))
+    repeat_cids = _repeat_copies(results, clusters, gff_path, gff_nodes, genome_dir, threads) if genome_dir else set()
 
     # Map contained (redundant) isoforms -> their container, recorded in the
     # contained_in column; finalize drops these under --keep-truncated.
@@ -864,8 +895,8 @@ def run(
 
     # Flag string per cluster: the disablements on exonfill's alignments where
     # no intron could fit. A non-empty string tags the cluster pseudogenic;
-    # truncated supersedes it, so truncated copies aren't read.
-    scanned = [r for r in results if r.cluster_id not in truncated_cids]
+    # repeat_copy and truncated supersede it, so those rows aren't read.
+    scanned = [r for r in results if r.cluster_id not in truncated_cids and r.cluster_id not in repeat_cids]
     found = _exonfill_findings(scanned, exonfill_dir, gff_nodes)
     deleted = _exonfill_deletions(scanned, exonfill_dir)
     deletion_cids = {r.cluster_id for r in scanned if (r.family, r.cluster_idx) in deleted}
@@ -915,9 +946,12 @@ def run(
         cid = _row_cluster_id(row)
         row["contained_in"] = contained_map.get(cid, "")
         row["splice_flags"] = gap_by_cid.get(cid, "")
-        # Truncated supersedes the flag string. isoform_type is left alone so
-        # the MXE/N-terminal call survives and re-runs agree.
-        if cid in truncated_cids:
+        # repeat_copy, then truncated, supersede the flag string. isoform_type is
+        # left alone so the MXE/N-terminal call survives and re-runs agree.
+        if cid in repeat_cids:
+            row["pseudogenic"] = "repeat_copy"
+            tags.append(row["pseudogenic"])
+        elif cid in truncated_cids:
             row["pseudogenic"] = "truncated"
             tags.append(row["pseudogenic"])
         elif flags_by_cid.get(cid):

@@ -937,6 +937,8 @@ def do_folder(input_folder, args):
             gff_path=_exon_gff, csv_path=resolve_csv_path, aa_dir=_exon_aa,
             verbose=getattr(args, "verbose", 1),
             rows=_rows, fieldnames=resolve_header,
+            genome_dir=input_folder if is_genome else None,
+            threads=args.processes,
         )
         _promoted = _promote_failed_bases(_rows, args.cluster_min_coverage, gff_data)
         for gene, old, new, retyped in _promoted:
@@ -1047,9 +1049,9 @@ def do_folder(input_folder, args):
         group_sizes = defaultdict(int)
         for line in this_cluster_csv:
             as_fields = line.split(",")
-            # Truncated tandem copies (pseudogene_detect, pseudogenic column)
+            # Repeat and truncated copies (pseudogene_detect, pseudogenic column)
             # must not count toward their cluster's asymmetric determination.
-            if len(as_fields) > 6 and as_fields[6].strip().lower() == "truncated":
+            if len(as_fields) > 6 and as_fields[6].strip().lower() in ("repeat_copy", "truncated"):
                 continue
             try:
                 cov = float(as_fields[3])

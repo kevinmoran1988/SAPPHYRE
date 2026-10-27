@@ -51,10 +51,11 @@ def test_tags_are_counted_by_kind():
     assert _tag_kind("fs:2") == "fs"
     assert _tag_kind("fs:1;stop:1") == _tag_kind("stop:1;fragment") == "mixed"
     assert _tag_kind("noncanonical:2") == "noncanonical"
+    assert _tag_kind("repeat_copy") == "repeat_copy"
     assert _tag_breakdown(["truncated", "stop:1", "stop:2", "fs:1", "fs:1;stop:1"]) == (
-        5, "1 truncated, 2 stop, 1 fs, 1 mixed")
-    assert _tag_breakdown(["fragment", "noncanonical:2"]) == (
-        2, "0 truncated, 0 stop, 0 fs, 0 mixed, 1 noncanonical, 1 fragment")
+        5, "0 repeat_copy, 1 truncated, 2 stop, 1 fs, 1 mixed")
+    assert _tag_breakdown(["fragment", "noncanonical:2", "repeat_copy"]) == (
+        3, "1 repeat_copy, 0 truncated, 0 stop, 0 fs, 0 mixed, 1 noncanonical, 1 fragment")
 
 
 from sapphyre.outlier.pseudogene_detect import PseudoResult, detect_truncated_copies, _exonfill_own_stops

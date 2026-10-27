@@ -466,7 +466,7 @@ def pick_best_isoforms(aa_content, nt_content):
 
 
 def _drop_truncated_isoforms(aa_content, nt_content, truncated):
-    """Drop sequences whose (taxa, cluster_index) is tagged isoform_type=truncated.
+    """Drop sequences whose (taxa, cluster_index) is tagged truncated or repeat_copy.
 
     ``truncated`` is the per-gene set of ``(taxa_id, cluster_index)`` from
     _load_cluster_metadata (pseudogene_detect's tag, carried through the
@@ -601,8 +601,8 @@ def _load_cluster_metadata(search_bases):
       ``taxa_id`` is ``clean_taxa(csv taxa)`` (matches a header's field-2) and
       ``exon_count`` is the number of ``; ``-separated node groups.
     * ``truncated``: ``gene -> {(taxa_id, cluster_index), ...}`` for copies tagged
-      "truncated" by pseudogene_detect in the ``pseudogenic`` column (located by
-      name).
+      "truncated" or "repeat_copy" by pseudogene_detect in the ``pseudogenic``
+      column (located by name).
 
     Returns ``({}, {})`` when no CSV is present (non-genome runs). ``truncated``
     stays empty when the CSV has no ``pseudogenic`` column.
@@ -644,7 +644,7 @@ def _load_cluster_metadata(search_bases):
             if (
                 tag_col is not None
                 and len(row) > tag_col
-                and row[tag_col].strip().lower() == "truncated"
+                and row[tag_col].strip().lower() in ("repeat_copy", "truncated")
             ):
                 taxa_id = clean_taxa(row[0])
                 gene = row[1].split(".")[0]

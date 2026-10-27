@@ -1632,7 +1632,7 @@ def subcmd_finalize(subparsers):
         "-kt",
         "--keep-truncated",
         action="store_true",
-        help="Keep isoforms tagged truncated by pseudogene detection (by default they are dropped).",
+        help="Keep isoforms tagged truncated or repeat_copy by pseudogene detection (by default they are dropped).",
     )
     par.add_argument(
         "-ct",

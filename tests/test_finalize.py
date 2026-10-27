@@ -172,3 +172,16 @@ def test_finalize_column_stats_follow_position(tmp_path):
     present, columns, concat = _run_finalize(tmp_path, _GENES, position="12")
     assert present == {'A': (2, 6), 'B': (2, 5), 'C': (1, 2), 'D': (1, 1)}
     assert (columns['g1']['Lax'], columns['g1']['Columns Above 50% Data']) == ('4', '6')
+
+
+def test_cluster_metadata_drops_repeat_and_truncated_copies(tmp_path):
+    from sapphyre.finalize import _load_cluster_metadata
+    with open(tmp_path / "x_combined_cluster.csv", "w", newline="") as fp:
+        w = csv.writer(fp)
+        w.writerow(["taxa", "gene", "cluster_index", "a", "b", "c", "nodes", "pseudogenic"])
+        w.writerow(["t1", "g.aa.fa", "0", "", "0.9", "", "n1; n2", ""])
+        w.writerow(["t1", "g.aa.fa", "0_1", "", "0.8", "", "n1; n3", "repeat_copy"])
+        w.writerow(["t1", "g.aa.fa", "0_2", "", "0.8", "", "n1; n4", "truncated"])
+        w.writerow(["t1", "g.aa.fa", "0_3", "", "0.8", "", "n1; n5", "fs:1"])
+    _, dropped, _ = _load_cluster_metadata([str(tmp_path)])
+    assert dropped["g"] == {("t1", "0_1"), ("t1", "0_2")}
