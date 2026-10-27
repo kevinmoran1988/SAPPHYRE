@@ -1184,19 +1184,23 @@ def _parse_one_record(
         raw_data = "{" + raw_data
         header = _dedup_header(header)
 
-        cleaned = (
-            re.sub(r'(".*?")', lambda m: m.group(1).replace("'", ""), raw_data)
-            .replace("'", '"')
-            .replace('""', '"')
-            .replace("True", "true")
-            .replace("False", "false")
-        )
         try:
-            data = json.decode(cleaned)
+            data = json.decode(raw_data)
         except DecodeError:
-            raise ValueError(
-                f"Failed to parse JSON in {raw_file}: {desc}\nCleaned: {cleaned}"
+            # Not strict JSON (e.g. a Python dict repr): normalise, then retry.
+            cleaned = (
+                re.sub(r'(".*?")', lambda m: m.group(1).replace("'", ""), raw_data)
+                .replace("'", '"')
+                .replace('""', '"')
+                .replace("True", "true")
+                .replace("False", "false")
             )
+            try:
+                data = json.decode(cleaned)
+            except DecodeError:
+                raise ValueError(
+                    f"Failed to parse JSON in {raw_file}: {desc}\nCleaned: {cleaned}"
+                )
 
         if data.get("exclusive") is True:
             exclusive_refs.add(header)

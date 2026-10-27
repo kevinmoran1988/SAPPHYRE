@@ -155,3 +155,24 @@ def test_cached_alignment_is_reused_only_for_the_same_input(tmp_path):
     assert not _aln_matches_raw(aln, [("1001:1", "MMV"), ("1002:1", "MKLV")])  # edited
     assert not _aln_matches_raw(aln, [("1001:1", "MKV")])  # removed
 
+
+def test_json_headers_are_read_as_written(tmp_path):
+    import json
+
+    import pytest
+
+    from sapphyre.makeref import generate_subset
+
+    rows = [("a1", {"organism_name": "TrueBug_1", "pub_og_id": "g1"}),
+            ("a2", {"organism_name": "drosophila o'neili", "pub_og_id": "g1", "note": ""}),
+            ("a3", {"organism_name": "Falsus", "pub_og_id": "g1", "exclusive": True})]
+    fa = tmp_path / "g1.fa"
+    fa.write_text("".join(f">{h} {json.dumps(d)}\nMKV\n" for h, d in rows)
+                  + ">a4 {'organism_name': 'Apis', 'pub_og_id': 'g1', 'exclusive': True}\nMKV\n")
+    subset, exclusive = generate_subset([str(fa)], set(), False, False)
+    assert [s.taxon for s in subset.get_gene_dict()["g1"]] == ["TrueBug_1", "drosophila_o'neili", "Falsus", "Apis"]
+    assert exclusive == {"a3", "a4"}
+
+    fa.write_text(">a5 {'organism_name': 'Apis', 'pub_og_id': \nMKV\n")
+    with pytest.raises(ValueError, match="Failed to parse JSON"):
+        generate_subset([str(fa)], set(), False, False)
