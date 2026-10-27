@@ -1,3 +1,25 @@
+import argparse
+import os
+
+MODE_STAMP = "hmmsearch.mode"
+
+
+def _mode_changed(root, mode):
+    """True when the cached BATH tables were searched in another mode; no stamp counts as this mode."""
+    stamp = os.path.join(root, MODE_STAMP)
+    if not os.path.exists(stamp):
+        return False
+    with open(stamp) as f:
+        return f.read().strip() != mode
+
+
+def _write_mode_stamp(root, mode):
+    """Record the mode the hmmsearch/ tables are searched in."""
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, MODE_STAMP), "w") as f:
+        f.write(mode)
+
+
 def main(args):
     """Run the   init   entry point.
 
@@ -31,6 +53,11 @@ def main(args):
     from ..utils.checkpoint import seal_flat_folders
     from ..utils.common import run_root
 
+    if not args.overwrite and _mode_changed(run_root(args.INPUT, args.orthoset), mode):
+        from ..utils.core import logv
+        logv(f"hmmsearch mode changed to {mode}; searching every gene again", level=0)
+        args = argparse.Namespace(**{**vars(args), "overwrite": True})
+    _write_mode_stamp(run_root(args.INPUT, args.orthoset), mode)
     result = searcher.main(args)
     seal_flat_folders(run_root(args.INPUT, args.orthoset))
     return result

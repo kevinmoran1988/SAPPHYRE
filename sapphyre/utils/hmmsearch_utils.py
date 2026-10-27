@@ -284,6 +284,9 @@ def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output
     the same ``ct`` local and cannot drift apart.
     """
     ct = str(table or 1)
+    # get_bath_results reads <tbl>.gz first; a rejected one would hide this search.
+    if path.exists(tbl_output + ".gz"):
+        remove(tbl_output + ".gz")
     cached = bool(bhmm_folder)
     if cached:
         _, bhmm_path = ensure_entry(bhmm_folder, gene, aln_file, ct)
