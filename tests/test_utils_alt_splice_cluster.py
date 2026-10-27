@@ -89,7 +89,7 @@ def test__final_host():
 
 
 def test__reparent_kept_isoforms_chain():
-    from sapphyre.utils.alt_splice_cluster import _final_host, _reparent_kept_isoforms
+    from sapphyre.utils.alt_splice_cluster import _chain_anchors, _final_host, _reparent_kept_isoforms
     from sapphyre.utils.directional_cluster.core import IsoformRow
 
     def row(ci, suf, nodes, label=""):
@@ -107,9 +107,41 @@ def test__reparent_kept_isoforms_chain():
             row(2, None, ["30"])]
     node_to_rec = {"10": rec(range(0, 10)), "20": rec(range(10, 20)), "21": rec(range(10, 20)),
                    "30": rec(range(20, 40))}
-    out = _reparent_kept_isoforms(rows, final, {0: {"20"}, 1: {"30"}}, {}, node_to_rec,
+    # each hop's host exons, composed along the chain as cluster_ids does
+    anchors = {c: _chain_anchors(c, chain, {0: {"20"}, 1: {"30"}}) for c in chain}
+    out = _reparent_kept_isoforms(rows, final, anchors, {}, node_to_rec,
                                   frozenset(range(40)), 40, {2: 0}, "g")
     assert sorted((r.cluster_index, r.isoform_suffix or 0) for r in out) == [(2, 0), (2, 1), (2, 2), (2, 3)]
+    # cluster 0's row reaches host 2 with both hops' anchors, not only host 1's
+    assert sorted(r.nodes for r in out if r.source_cluster == 0) == [["10", "20", "30"]]
+
+
+def test__chain_anchors():
+    from sapphyre.utils.alt_splice_cluster import _chain_anchors
+    assert _chain_anchors(0, {0: 1, 1: 2}, {0: {"b"}, 1: {"c"}}) == {"b", "c"}
+    assert _chain_anchors(1, {0: 1, 1: 2}, {0: {"b"}, 1: {"c"}}) == {"c"}
+    assert _chain_anchors(0, {0: 1, 1: 0}, {0: {"b"}, 1: {"a"}}) == {"a", "b"}
+
+
+def test__reparent_alt_isoforms_keeps_the_alternative_s_end():
+    from sapphyre.utils.alt_splice_cluster import _reparent_alt_isoforms, _retype_extended
+    from sapphyre.utils.directional_cluster.core import IsoformRow
+
+    rec = lambda g: type("R", (), {"seq_data_coords": {g}, "genomic_start": g, "strand": "+"})()
+    row = lambda ci, suf, nodes, label: IsoformRow(
+        gene="g", cluster_index=ci, isoform_suffix=suf, count=len(nodes), coverage=0.5,
+        ambiguous_positions=0, ambiguous_fraction=0.0, nodes=nodes, label=label, source_cluster=ci)
+    node_to_rec = {n: rec(int(n)) for n in ("100", "200", "300", "400")}
+    # a C-terminal alt of host 1 (its own last exon 400); host 1 was absorbed into host 2
+    alt = row(1, 1, ["300", "400"], "C-terminal")
+    moved = _reparent_alt_isoforms([alt], {1: 2}, {1: {"100", "200"}}, node_to_rec,
+                                   frozenset(range(500)), 40, {2: 0}, "g")
+    assert [(r.cluster_index, r.label) for r in moved] == [(2, "C-terminal")]  # not forced to N-terminal
+    # typed against host 2's BASE in genome order: its own exon 400 lies past the shared 100-300
+    rows = [row(2, None, ["100", "200", "300"], "BASE"), row(2, 1, ["100", "250"], "N-terminal"), *moved]
+    moved[0].label = "N-terminal"
+    _retype_extended(rows, {2}, {**node_to_rec, "250": rec(250)}, rows=moved)
+    assert [r.label for r in rows] == ["BASE", "N-terminal", "C-terminal"]  # only the moved row is retyped
 
 
 def _rec(node, cols):

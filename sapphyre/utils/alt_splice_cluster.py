@@ -1377,12 +1377,13 @@ def _extend_rows(isoforms, host_ext, final, p1_results, node_to_rec, ref_coords,
             or frozenset(iso.nodes) != base_nodes.get(iso.cluster_index)]
 
 
-def _retype_extended(isoforms, hosts, node_to_rec):
+def _retype_extended(isoforms, hosts, node_to_rec, rows=None):
     """Type the alternatives of extended hosts by where they differ from the BASE in genome
     order: own records all before the shared ones N-terminal, all after C-terminal, between
-    them IMX. Extension can put shared exons on both sides of a row typed at its join."""
+    them IMX. Extension can put shared exons on both sides of a row typed at its join.
+    ``rows`` limits the retyping to those rows (the BASEs still come from all of ``isoforms``)."""
     base = {iso.cluster_index: set(iso.nodes) for iso in isoforms if iso.isoform_suffix is None}
-    for iso in isoforms:
+    for iso in (isoforms if rows is None else rows):
         if (iso.isoform_suffix is None or iso.cluster_index not in hosts
                 or iso.label not in ("N-terminal", "C-terminal", "IMX")):
             continue
@@ -1413,6 +1414,18 @@ def _final_host(ci, merged_to_host):
         ci = merged_to_host[ci]
         seen.add(ci)
     return ci
+
+
+def _chain_anchors(ci, links, anchors):
+    """Anchor exons along ci's absorbed-into chain: every hop's host exons, not only the first."""
+    out, seen = set(), {ci}
+    while ci in links:
+        out |= anchors.get(ci, set())
+        ci = links[ci]
+        if ci in seen:
+            break
+        seen.add(ci)
+    return out
 
 
 def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
@@ -1793,9 +1806,10 @@ def _reparent_alt_isoforms(alt_isoforms, merged_to_host, merged_anchor_exons,
             if r is not None:
                 all_coords.update(r.seq_data_coords)
 
+        # Its own label for now; cluster_ids retypes it against the new host's BASE.
         fixed.append(_recombine_row(
             new_base, bare_nodes, all_coords, ref_coords,
-            median_ref_length, host_iso_count, gene, "N-terminal",
+            median_ref_length, host_iso_count, gene, iso.label or "N-terminal",
             iso.source_cluster, 0.0))
     return fixed
 
@@ -1959,7 +1973,9 @@ def cluster_ids(
         p1_results, p1_kicks, node_to_rec, ref_coords_set,
         median_ref_length, max_id_distance, gene,
         wall_positions=kwargs.get("wall_positions"))
-    # An absorbed cluster's rows go to the end of its chain, not to a host that was absorbed too.
+    # An absorbed cluster's rows go to the end of its chain, not to a host that was absorbed too,
+    # and take every hop's anchor exons on the way.
+    merged_anchor_exons = {c: _chain_anchors(c, merged_to_host, merged_anchor_exons) for c in merged_to_host}
     merged_to_host = {c: _final_host(c, merged_to_host) for c in merged_to_host}
 
     # ---- Merge Pass 1 + Pass 2 results ----
@@ -1983,10 +1999,15 @@ def cluster_ids(
     host_iso_count = _seed_iso_counts(
         [iso for iso in p1_isoforms if iso.cluster_index not in merged_to_host]
         + alt_isoforms)
+    # Keyed by the host each alt ends under, with the nodes it will have there
+    # (as _reparent_alt_isoforms builds it).
     alt_nodesets = defaultdict(set)
     for alt in alt_isoforms:
-        alt_nodesets[alt.cluster_index].add(
-            frozenset(_bare(n) for n in alt.nodes))
+        ci, nodes = alt.cluster_index, {_bare(n) for n in alt.nodes}
+        if ci in merged_to_host and merged_anchor_exons.get(ci):
+            nodes |= {_bare(n) for n in merged_anchor_exons[ci]}
+            ci = merged_to_host[ci]
+        alt_nodesets[ci].add(frozenset(nodes))
 
     kept_isoforms = _reparent_kept_isoforms(
         p1_isoforms, merged_to_host, merged_anchor_exons, alt_nodesets,
@@ -2004,6 +2025,11 @@ def cluster_ids(
         kept_isoforms + final_alt_isoforms, host_ext, merged_to_host, p1_results,
         node_to_rec, ref_coords_set, median_ref_length)
     _retype_extended(all_isoforms, {merged_to_host.get(di, di) for di in host_ext}, node_to_rec)
+    # Re-parented alternatives were labelled against the host that absorbed them;
+    # type them against the BASE they now sit under.
+    old_alts = {id(iso) for iso in alt_isoforms}
+    moved = [iso for iso in final_alt_isoforms if id(iso) not in old_alts]
+    _retype_extended(all_isoforms, {iso.cluster_index for iso in moved}, node_to_rec, rows=moved)
     _label_base_isoforms(all_isoforms)
     _renumber_isoforms(all_isoforms, node_to_rec)
     _assign_pass2_groups(all_isoforms)
