@@ -404,6 +404,9 @@ def internal_filter(this_args: InternalArgs) -> tuple[set, list, int]:
     internal_percent = 0.3
 
     for header_hits in this_args.this_hits:
+        # Strongest first, so of two overlapping hits the weaker (hit_b) is kicked;
+        # genome hits arrive in frame-visit order, not by score.
+        header_hits = sorted(header_hits, key=lambda h: -h.score)
         for hit_a, hit_b in combinations(header_hits, 2):
             if hit_a.uid in this_kicks or hit_b.uid in this_kicks:
                 continue

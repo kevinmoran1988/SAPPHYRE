@@ -195,3 +195,13 @@ def test__run_diamond_passes_translation_table(monkeypatch, tmp_path):
     du._run_diamond("db.dmnd", "reads.fa", out, "fast", Decimal("1e-6"), 10, 2, "normal", 0)
     assert ([cmd[cmd.index("--query-gencode") + 1] for cmd in calls]) == (['5', '1'])
     assert ([cmd[cmd.index("--min-orf") + 1] for cmd in calls]) == (['15', '30'])
+
+
+def test_internal_filter_kicks_the_weaker_of_two_overlapping_hits():
+    from sapphyre.utils.diamond_utils import Hit, InternalArgs, internal_filter
+
+    weak = Hit(7, "r1", 2, 1e-10, 49.3, 673, 1224, "g", "weak", "r")
+    strong = Hit(7, "r2", -1, 1e-12, 52.8, 782, 958, "g", "strong", "r")
+    # genome hits arrive in frame-visit order, so the weaker one can come first
+    for hits in ([weak, strong], [strong, weak]):
+        assert internal_filter(InternalArgs("g", [hits], False)).this_kicks == {"weak"}
