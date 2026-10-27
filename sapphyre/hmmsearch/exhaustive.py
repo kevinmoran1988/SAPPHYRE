@@ -17,6 +17,7 @@ from ..utils.packed_coords import decode_coords
 from ..utils.common import (
     PARENT_CHUNK_SIZE,
     HITS_COMPRESSION_DEFAULT,
+    PseqStore,
     decode_db,
     get_orthoset,
     hits_db_path,
@@ -54,10 +55,7 @@ class _ScaffoldSeqs:
     """Lazy scaffold lookup holding one scaffold at a time, not the genome."""
 
     def __init__(self, seq_db):
-        from ..utils.diamond_utils import _load_scaffold
-
-        self._db = seq_db
-        self._load = _load_scaffold
+        self._store = PseqStore(seq_db)
         self._meta = {}
         for row in (seq_db.get("scaffold_index") or "").splitlines():
             parts = row.split("\t")
@@ -77,10 +75,7 @@ class _ScaffoldSeqs:
         last = min(end // PARENT_CHUNK_SIZE, nchunks - 1)
         if first > last:
             return None
-        buf = b"".join(
-            self._db.get_bytes(f"pseq:{sid}:{b}") or b""
-            for b in range(first, last + 1)
-        )
+        buf = b"".join(self._store.chunk(sid, b) or b"" for b in range(first, last + 1))
         off = start - first * PARENT_CHUNK_SIZE
         out = buf[off:off + (end - start + 1)]
         return out.decode() if isinstance(out, bytes) else out
@@ -91,7 +86,7 @@ class _ScaffoldSeqs:
         meta = self._meta.get(name)
         if meta is None:
             return None
-        seq = self._load(self._db, meta[0], meta[1])
+        seq = self._store.span(meta[0], 0, meta[1] - 1)
         if isinstance(seq, bytes):
             seq = seq.decode()
         self._name, self._seq = name, seq
@@ -121,6 +116,7 @@ def build_scaffold_nt(out_path, seq_db, scaffolds=None, coords_only=False):
                 continue
             coords[name] = (name, 0, length - 1, length, length - 1)
         return coords
+    store = PseqStore(seq_db)
     with open(out_path, "wb") as out_fp:
         for row in index.splitlines():
             parts = row.split("\t")
@@ -133,7 +129,7 @@ def build_scaffold_nt(out_path, seq_db, scaffolds=None, coords_only=False):
             out_fp.write(f">{name}\n".encode())
             written = 0
             for b in range(nchunks):
-                chunk = seq_db.get_bytes(f"pseq:{sid}:{b}")
+                chunk = store.chunk(sid, b)
                 if not chunk:
                     continue
                 out_fp.write(chunk)

@@ -20,7 +20,7 @@ from time import perf_counter
 
 from sapphyre_tools import exonfill_model_cols, exonfill_run
 
-from ..utils.common import is_genome_by_flag, run_root
+from ..utils.common import PseqStore, is_genome_by_flag, run_root
 from ..utils.core import logv, logerr
 from ..utils.prepare import PARENT_CHUNK_SIZE
 from .exonfill_place import write_layout, write_rows
@@ -36,12 +36,13 @@ class DbGenome:
         self._dir = dataset_dir
         self._cache_chunks = cache_chunks
         self._pid = None
-        self._db = self._meta = None
+        self._db = self._meta = self._store = None
         self._chunks = {}
 
     def _open(self):
         import wrap_rocks
         self._db = wrap_rocks.RocksDB(f"{self._dir}/sequences/nt", read_only=True)
+        self._store = PseqStore(self._db)
         self._meta = {}
         for row in (self._db.get("scaffold_index") or "").splitlines():
             parts = row.split("\t")
@@ -54,10 +55,10 @@ class DbGenome:
         key = (sid, blk)
         got = self._chunks.get(key)
         if got is None:
-            raw = self._db.get_bytes(f"pseq:{sid}:{blk}")
+            raw = self._store.chunk(sid, blk, upper=True)
             if raw is None:
-                raise KeyError(f"pseq:{sid}:{blk} missing from the nt db")
-            got = raw.decode("ascii").upper()
+                raise KeyError(f"{self._store.prefix}:{sid}:{blk} missing from the nt db")
+            got = raw.decode("ascii")
             if len(self._chunks) >= self._cache_chunks:
                 self._chunks.clear()
             self._chunks[key] = got

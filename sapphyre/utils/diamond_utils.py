@@ -44,6 +44,7 @@ from .common import (
     log_worker_errors,
     NTBATCH_ABSENT_KEY,
     PARENT_CHUNK_SIZE,
+    PseqStore,
     run_root,
     run_tool,
     top_dir,
@@ -587,10 +588,6 @@ def _recon_meta(nt_db):
     return st
 
 
-def _load_scaffold(nt_db, sid, nchunks):
-    return b"".join(nt_db.get_bytes(f"pseq:{sid}:{b}") for b in range(nchunks))
-
-
 def _meta_lookup(meta, names):
     """``{name: (sid, nchunks)}`` for ``names``."""
     sub = meta.filter(pl.col("name").is_in(list(names)))
@@ -635,6 +632,7 @@ def _window_columns(oc, meta):
 def _render_windows(nt_db, cols, out):
     """Write a slice of windows as FASTA, reading only the chunks they touch."""
     nodes, sids, nchunks, starts, clens = cols
+    store = PseqStore(nt_db)
     n = len(nodes)
     bounds = [0, *(flatnonzero(sids[1:] != sids[:-1]) + 1).tolist(), n]
     nodes = nodes.tolist()
@@ -650,9 +648,7 @@ def _render_windows(nt_db, cols, out):
             nchunks[a] - 1,
         )
         sid = sids[a]
-        seq = b"".join(
-            nt_db.get_bytes(f"pseq:{sid}:{c}") for c in range(first, last + 1)
-        )
+        seq = store.span(sid, first, last)
         base = first * PARENT_CHUNK_SIZE
         for k in range(a, b):
             s = starts[k] - base
@@ -725,7 +721,7 @@ def write_reconstructed_windows(nt_db, nt_db_path, out, pool=None, workers=1):
             _append_file(result.get(), out.fileno())
 
 
-def _load_touched_chunks(nt_db, sid, items, nchunks):
+def _load_touched_chunks(store, sid, items, nchunks):
     """Fetch only the ``pseq`` chunks that ``items`` windows overlap.
 
     ``items`` is ``[(node, start, clen), ...]``; returns ``{block: bytes}``.
@@ -735,7 +731,7 @@ def _load_touched_chunks(nt_db, sid, items, nchunks):
         first = start // PARENT_CHUNK_SIZE
         last = min((start + clen) // PARENT_CHUNK_SIZE, nchunks - 1)
         blocks.update(range(first, last + 1))
-    return {b: nt_db.get_bytes(f"pseq:{sid}:{b}") for b in sorted(blocks)}
+    return {b: store.chunk(sid, b) for b in sorted(blocks)}
 
 
 def reconstruct_seqs(nt_db, needed):
@@ -753,9 +749,10 @@ def reconstruct_seqs(nt_db, needed):
             by_scaffold[v[0]].append((n, v[1], v[4]))
     out = {}
     lookup = _meta_lookup(meta, by_scaffold)
+    store = PseqStore(nt_db)
     for scaffold, items in by_scaffold.items():
         sid, nchunks = lookup[scaffold]
-        chunks = _load_touched_chunks(nt_db, sid, items, nchunks)
+        chunks = _load_touched_chunks(store, sid, items, nchunks)
         for n, start, clen in items:
             first = start // PARENT_CHUNK_SIZE
             last = min((start + clen) // PARENT_CHUNK_SIZE, nchunks - 1)

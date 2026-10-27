@@ -7,7 +7,7 @@ from msgspec import json, DecodeError, ValidationError
 from pyfamsa import Aligner as FamsaAligner, Sequence as FamsaSequence
 
 from .core import log_sink_fd, log_sink_path, logerr, set_log_file
-from sapphyre_tools import dumb_consensus_dupe, get_overlap
+from sapphyre_tools import dumb_consensus_dupe, get_overlap, unpack_pseq, unpack_pseq_many
 
 
 SEQUENCES_FOLDER_NAME = "sequences"
@@ -21,13 +21,50 @@ ISOFORM_IDENTITY_THRESHOLD = 0.95
 ISOFORM_CONTAINMENT_FRACTION = 0.80
 
 # Genome parent-scaffold store (prepare write side <-> genome reporter read
-# side). Scaffolds are stored uppercased, one fixed-size chunk per key
-# ("pseq:{sid}:{blk}"), so the reporter can random-access hit-region windows
-# without decompressing/decoding whole chromosomes. The chunk size MUST match
-# on both sides; the format is tagged in the DB under ``get:seq_format``.
+# side). Scaffolds are stored in their original case, one fixed-size chunk per
+# key, so readers can random-access hit-region windows without decoding whole
+# chromosomes. The chunk size MUST match on both sides; the format is tagged in
+# the DB under ``get:seq_format``: chunk-v1 keeps text under "pseq:{sid}:{blk}",
+# chunk-v2 2-bit packed values (sapphyre_tools.pack_pseq) under "pseq2:...".
 PARENT_CHUNK_SIZE = 65536
 PARENT_SEQ_FORMAT_KEY = "get:seq_format"
 PARENT_SEQ_FORMAT_CHUNKED = "chunk-v1"
+PARENT_SEQ_FORMAT_PACKED = "chunk-v2"
+PSEQ_PACKED_PREFIX = "pseq2"
+
+
+class PseqStore:
+    """A genome nt DB's scaffold chunks as text, from a chunk-v1 or chunk-v2 store."""
+
+    def __init__(self, nt_db):
+        fmt = nt_db.get(PARENT_SEQ_FORMAT_KEY)
+        if fmt not in (PARENT_SEQ_FORMAT_CHUNKED, PARENT_SEQ_FORMAT_PACKED):
+            raise ValueError(f"nt DB has parent sequence format {fmt!r}; rerun prepare")
+        self.db = nt_db
+        self.packed = fmt == PARENT_SEQ_FORMAT_PACKED
+        self.prefix = PSEQ_PACKED_PREFIX if self.packed else "pseq"
+
+    def chunk(self, sid, blk, upper=False):
+        """Chunk ``blk`` of scaffold ``sid`` as bytes, or None when it is missing."""
+        v = self.db.get_bytes(f"{self.prefix}:{sid}:{blk}")
+        if v is None:
+            return None
+        if self.packed:
+            return unpack_pseq(v, upper)
+        return v.upper() if upper else v
+
+    def span(self, sid, first, last, upper=False):
+        """Chunks ``first``..``last`` of scaffold ``sid`` joined; KeyError when one is missing."""
+        vals = []
+        for b in range(first, last + 1):
+            v = self.db.get_bytes(f"{self.prefix}:{sid}:{b}")
+            if v is None:
+                raise KeyError(f"{self.prefix}:{sid}:{b} missing from the nt db")
+            vals.append(v)
+        if self.packed:
+            return unpack_pseq_many(vals, upper)
+        out = b"".join(vals)
+        return out.upper() if upper else out
 
 # Genome prepares no longer store the chomped search windows (``ntbatch:{i}``)
 # -- each window is exactly a slice of its parent scaffold, so it is rebuilt

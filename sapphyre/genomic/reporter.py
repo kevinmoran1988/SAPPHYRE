@@ -21,6 +21,8 @@ from ..utils.common import (
     PARENT_CHUNK_SIZE,
     PARENT_SEQ_FORMAT_KEY,
     PARENT_SEQ_FORMAT_CHUNKED,
+    PARENT_SEQ_FORMAT_PACKED,
+    PseqStore,
 )
 from ..utils.checkpoint import clear_seal, ensure_available, flat_members, read_member, seal_flat
 from ..utils.bhmm_cache import cache_dir, entry_paths
@@ -760,20 +762,19 @@ class SparseParentSeq:
 
     Presents just enough of ``str`` for ``join_stop_split_hits`` /
     ``_calibrate_offset`` -- ``len()`` and ``[start:stop]`` slicing -- while
-    fetching only the fixed-size ``pseq:{sid}:{blk}`` chunks a requested window
-    actually touches (cached per scaffold). Nothing whole-genome is ever
+    fetching only the fixed-size chunks a requested window actually touches
+    (cached per scaffold, uppercased as read). Nothing whole-genome is ever
     decompressed or decoded. Chunks are stored in original case (softmask
-    preserved), so a slice uppercases to match
-    the legacy loader: ``chunk_bytes.decode("ascii").upper()``.
+    preserved); slices come back uppercased, matching the legacy loader.
 
     Fails loud (``KeyError``) if a covering chunk is missing -- a store bug
     surfaces as an exception, never as a silently-dropped fusion.
     """
 
-    __slots__ = ("_db", "_sid", "_len", "_cs", "_cache")
+    __slots__ = ("_store", "_sid", "_len", "_cs", "_cache")
 
-    def __init__(self, nt_db, sid: int, length: int, chunk_size: int):
-        self._db = nt_db
+    def __init__(self, store: PseqStore, sid: int, length: int, chunk_size: int):
+        self._store = store
         self._sid = sid
         self._len = length
         self._cs = chunk_size
@@ -789,9 +790,9 @@ class SparseParentSeq:
         for b in range(first, last + 1):
             if b in self._cache:
                 continue
-            val = self._db.get_bytes(f"pseq:{self._sid}:{b}")
+            val = self._store.chunk(self._sid, b, upper=True)
             if val is None:
-                raise KeyError(f"pseq:{self._sid}:{b} missing from nt_db")
+                raise KeyError(f"{self._store.prefix}:{self._sid}:{b} missing from nt_db")
             self._cache[b] = val
 
     def __getitem__(self, item) -> str:
@@ -812,7 +813,7 @@ class SparseParentSeq:
             lo = max(start, base) - base
             hi = min(stop, base + len(chunk)) - base
             parts.append(chunk[lo:hi])
-        return b"".join(parts).decode("ascii").upper()
+        return b"".join(parts).decode("ascii")
 
 
 def _load_parent_seqs(nt_db, needed: set[str]):
@@ -820,8 +821,9 @@ def _load_parent_seqs(nt_db, needed: set[str]):
 
     Dispatches on the DB's stored sequence format:
 
-    * ``chunk-v1`` (current prepare): lazy ``SparseParentSeq`` views that fetch
-      only the hit-region chunks the fuser touches -- no whole-scaffold decode.
+    * ``chunk-v1`` / ``chunk-v2`` (text / 2-bit chunks): lazy
+      ``SparseParentSeq`` views that fetch only the hit-region chunks the fuser
+      touches -- no whole-scaffold decode.
     * legacy (older prepared DBs, no format flag): slices scaffolds out of the
       ``parentbatch:N`` blobs and returns full uppercased ``str`` values.
 
@@ -830,7 +832,7 @@ def _load_parent_seqs(nt_db, needed: set[str]):
     if nt_db is None or not needed:
         return {}
     fmt = nt_db.get(PARENT_SEQ_FORMAT_KEY)
-    if fmt == PARENT_SEQ_FORMAT_CHUNKED:
+    if fmt in (PARENT_SEQ_FORMAT_CHUNKED, PARENT_SEQ_FORMAT_PACKED):
         return _load_parent_seqs_chunked(nt_db, needed)
     if fmt is None:
         # Pre-chunk prepared DB (no format flag): read the parentbatch blobs.
@@ -839,15 +841,17 @@ def _load_parent_seqs(nt_db, needed: set[str]):
     # silently returning {} and skipping every stop-split fusion.
     raise ValueError(
         f"nt_db has unknown parent sequence format {fmt!r}; "
-        f"this build understands {PARENT_SEQ_FORMAT_CHUNKED!r} or legacy."
+        f"this build understands {PARENT_SEQ_FORMAT_CHUNKED!r}, "
+        f"{PARENT_SEQ_FORMAT_PACKED!r} or legacy."
     )
 
 
 def _load_parent_seqs_chunked(nt_db, needed: set[str]) -> dict:
-    """Build lazy per-scaffold views from the chunked ``pseq:*`` store."""
+    """Build lazy per-scaffold views from the chunked store."""
     raw = nt_db.get("scaffold_index")
     if not raw:
         return {}
+    store = PseqStore(nt_db)
     out: dict = {}
     for row in raw.splitlines():
         parts = row.split("\t")
@@ -861,7 +865,7 @@ def _load_parent_seqs_chunked(nt_db, needed: set[str]) -> dict:
             length = int(parts[3])
         except ValueError:
             continue
-        out[name] = SparseParentSeq(nt_db, sid, length, PARENT_CHUNK_SIZE)
+        out[name] = SparseParentSeq(store, sid, length, PARENT_CHUNK_SIZE)
     return out
 
 
