@@ -226,7 +226,11 @@ def disperse_into_overlap_groups(taxa_pair: list) -> list[tuple]:
 def calculate_split(
     sequence_a: str, sequence_b: str, comparison_sequences: dict
 ) -> int:
-    """Iterates over each position in the overlap range of sequence A and sequence B and.
+    """Column where the merge hands over from A to B within their overlap.
+
+    The merge keeps A before the split and B from it on, so a split s scores
+    the reference counts of A over [start, s) plus B over [s, end); the last
+    best s wins.
 
     Args:
     ----
@@ -244,22 +248,22 @@ def calculate_split(
         pair_a[0], pair_a[1], pair_b[0], pair_b[1], 1
     )
 
-    base_score = 0
-    highest_scoring_pos = overlap_start
-
     # comparison_sequences[i] is a Counter; Counter[missing] == 0, so the
     # explicit membership tests are unnecessary (adding 0 is a no-op).
+    # Split at overlap_start: B over the whole overlap.
+    base_score = 0
     for i in range(overlap_start, overlap_end):
-        base_score += comparison_sequences[i][sequence_a[i]]
+        base_score += comparison_sequences[i][sequence_b[i]]
     highest_score = base_score
+    highest_scoring_pos = overlap_start
 
+    # Moving the split past column i hands that column from B to A.
     for i in range(overlap_start, overlap_end):
         col = comparison_sequences[i]
-        base_score -= col[sequence_a[i]]
-        base_score += col[sequence_b[i]]
+        base_score += col[sequence_a[i]] - col[sequence_b[i]]
         if base_score >= highest_score:
             highest_score = base_score
-            highest_scoring_pos = i
+            highest_scoring_pos = i + 1
     return highest_scoring_pos
 
 

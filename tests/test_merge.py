@@ -5,6 +5,8 @@ and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
 
+from collections import Counter
+
 from sapphyre.merge import _is_coord_span
 from sapphyre.merge import candidate_header_fields
 from sapphyre.merge import expand_region
@@ -56,7 +58,11 @@ def test_non_overlap_chunks():
 
 
 def test_calculate_split():
-    assert (calculate_split('AAAAAAAAA-', '---BBBBBBB', {i: ({'A':10,'B':0} if i < 6 else {'A':0,'B':10}) for i in range(12)})) == (8)
+    # references favour A up to column 5 and B from 6: A keeps 3-5, B takes 6 on
+    assert (calculate_split('AAAAAAAAA-', '---BBBBBBB', {i: ({'A':10,'B':0} if i < 6 else {'A':0,'B':10}) for i in range(12)})) == (6)
+    # a fragment matching the references across the whole overlap keeps all of it
+    assert (calculate_split('AAAAAAAAA-', '---BBBBBBB', {i: Counter(A=10) for i in range(12)})) == (9)
+    assert (calculate_split('AAAAAAAAA-', '---BBBBBBB', {i: Counter(B=10) for i in range(12)})) == (3)
 
 
 def _second_run_merge(tmp_path, cands):
@@ -85,3 +91,28 @@ def test_second_run_majority_counts_an_iupac_codon_as_its_residue(tmp_path):
     # B carries AAR (K), as consensus merge writes it: K holds 3 of 4 in both votes
     assert _second_run_merge(tmp_path / "iupac", [a, ("g|refsp|T1|B|1", *_k_run("K", "AAR")), c]) == ("K", "AAA")
     assert _second_run_merge(tmp_path / "plain", [a, ("g|refsp|T1|B|1", *_k_run("K", "AAG")), c]) == ("K", "AAA")
+
+
+_CODON = {"M": "ATG", "K": "AAA", "V": "GTG", "L": "CTG", "A": "GCT", "G": "GGT", "I": "ATT", "F": "TTT",
+          "W": "TGG", "P": "CCG", "-": "---"}
+
+
+def test_second_run_merge_keeps_each_fragment_where_it_matches(tmp_path):
+    from sapphyre import merge
+    from sapphyre.utils.parsers import parse_fasta
+
+    ref = "MKVLAAGIFGLL"
+    # A (cols 0-8) is wrong at 6-7, B (cols 3-11) at 3-4; each is right on its own side
+    a = "MKVLAAWWF---"
+    b = "---PPAGIFGLL"
+    recs = [("g|refsp|R1|.", ref), ("g|refsp|R2|.", ref), ("g|refsp|T1|A|1", a), ("g|refsp|T1|B|1", b)]
+    (tmp_path / "aa").mkdir(), (tmp_path / "nt").mkdir()
+    merge.directory_check(tmp_path)
+    (tmp_path / "aa" / "g.aa.fa").write_text("".join(f">{h}\n{s}\n" for h, s in recs))
+    (tmp_path / "nt" / "g.nt.fa").write_text("".join(f">{h}\n{''.join(_CODON[c] for c in s)}\n" for h, s in recs))
+    merge.do_gene("g.aa.fa", str(tmp_path), str(tmp_path / "aa" / "g.aa.fa"), str(tmp_path / "nt" / "g.nt.fa"),
+                  [], True, 0, 0.75, 4, 0, True, False, False, 0)
+    (_h, aa), = [r for r in parse_fasta(str(tmp_path / "merge" / "aa" / "g.aa.fa")) if not r[0].endswith(".")]
+    (_h, nt), = [r for r in parse_fasta(str(tmp_path / "merge" / "nt" / "g.nt.fa")) if not r[0].endswith(".")]
+    assert aa == ref
+    assert nt == "".join(_CODON[c] for c in ref)
