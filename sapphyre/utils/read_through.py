@@ -48,11 +48,12 @@ def acceptor_score(s, g):
 def _flank(genome, loc, after):
     """_FLANK bases of genome just after (or before) a record, on its strand."""
     sc, lo, hi, st = loc
+    # past a '+' record's end, or before a '-' record's start, is its high side
     try:
         if (st == "+") == after:
-            s = genome.fetch(sc, hi + 1, hi + _FLANK) if st == "+" else genome.fetch(sc, max(1, lo - _FLANK), lo - 1)
+            s = genome.fetch(sc, hi + 1, hi + _FLANK)
         else:
-            s = genome.fetch(sc, max(1, lo - _FLANK), lo - 1) if st == "+" else genome.fetch(sc, hi + 1, hi + _FLANK)
+            s = genome.fetch(sc, max(1, lo - _FLANK), lo - 1)
     except (KeyError, ValueError):
         return ""
     s = s.upper()

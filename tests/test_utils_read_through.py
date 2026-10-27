@@ -66,3 +66,17 @@ def test_kept_share_counts_without_the_read_through():
     finally:
         asc.set_read_through_context(None, None)
     assert ok, det
+
+
+def test_flanks_come_from_the_record_s_own_sides_on_both_strands():
+    from sapphyre.utils.read_through import _flank
+
+    class Genome:
+        # the base at p is "G" left of 100, "C" right of 200
+        def fetch(self, contig, a, b):
+            return "".join("G" if p < 100 else "C" if p > 200 else "A" for p in range(a, b + 1))
+
+    loc = lambda st: ("chr", 100, 200, st)
+    assert _flank(Genome(), loc("+"), True) == "C" * 16 and _flank(Genome(), loc("+"), False) == "G" * 16
+    # '-': past its end is the low side, before its start the high side, both reverse-complemented
+    assert _flank(Genome(), loc("-"), True) == "C" * 16 and _flank(Genome(), loc("-"), False) == "G" * 16
