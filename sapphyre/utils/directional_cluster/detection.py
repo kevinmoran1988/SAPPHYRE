@@ -20,7 +20,7 @@ from .core import (
     _MIN_MODULE_OVERLAP, _MIN_ESTABLISHED_SPAN_COOCC, _MIN_INTRON_BP,
     _SUB_GENE_FRACTION,
     _CONTAINMENT_EDGE_TOL, _MIN_PAIR_SPAN_OVERLAP, _MIN_TRIMMED_DATA_COLS,
-    _MODULE_PSEUDOGENE_RATIO, _MODULE_OUTLIER_GAP, _RETAINED_MAX_CODONS, _RETAINED_P,
+    _MODULE_PSEUDOGENE_RATIO, _MODULE_OUTLIER_GAP, _RETAINED_MAX_CODONS, _RETAINED_MIN_INTRON, _RETAINED_P,
 )
 
 _B62 = ncbi_blosum62()
@@ -125,7 +125,9 @@ def _retained_intron(container, rec, members=(), slot_of=None, ref_columns=None)
     shared = container.seq_data_coords & rec.seq_data_coords
     if not shared:
         return False
-    before = container.min_data_col < rec.min_data_col
+    # the container's own exon lies where most of its private columns are (a read-through can spill past rec)
+    own = container.seq_data_coords - rec.seq_data_coords
+    before = sum(c < min(shared) for c in own) > sum(c > max(shared) for c in own)
     a, b = (container, rec) if before else (rec, container)
     if a.genomic_start is None or b.genomic_start is None:
         return False
@@ -141,7 +143,8 @@ def _retained_intron(container, rec, members=(), slot_of=None, ref_columns=None)
            and m.strand == a.strand and lo < m.genomic_start < hi
            and (own is None or slot_of.get(id(m)) != own) for m in members):
         return False  # a retained intron reads into the next exon, not past one
-    rt = read_through(ctx[a.node], ctx[b.node], genome, max_tail=_RETAINED_MAX_CODONS, max_head=_RETAINED_MAX_CODONS)
+    rt = read_through(ctx[a.node], ctx[b.node], genome, max_tail=_RETAINED_MAX_CODONS, max_head=_RETAINED_MAX_CODONS,
+                      spill=True, min_intron=_RETAINED_MIN_INTRON)
     if rt is None:
         return False
     cut = rt[0] if before else rt[1]
@@ -259,8 +262,7 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
         return False
 
     full_ratio = min(len_a, len_b) / max(len_a, len_b)
-    if full_ratio < 0.50 and _retained_intron(*((rec_a, rec_b) if len_a > len_b else (rec_b, rec_a)),
-                                              cluster_members or (), None, ref_columns):
+    if _retained_intron(*((rec_a, rec_b) if len_a > len_b else (rec_b, rec_a)), cluster_members or (), None, ref_columns):
         return False
     if full_ratio < 0.50:
         _dbg("    => RESCUED module pair %s vs %s "

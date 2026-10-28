@@ -114,7 +114,7 @@ def _evict_subset_fragments(members_meta, median_ref_length, ref_columns=None):
                          _bare(rec_a.node), _bare(rec_b.node))
                     continue
                 shared = len(rec_a.seq_data_coords & rec_b.seq_data_coords)
-                if shared / len_a >= _FRAGMENT_SUBSET_THRESHOLD and len_a < 0.50 * len_b and _retained_intron(
+                if shared / len_a >= _FRAGMENT_SUBSET_THRESHOLD and _retained_intron(
                         rec_b, rec_a, [m.rec for m in members_meta],
                         {id(m.rec): m.module_slot for m in members_meta}, ref_columns):
                     _dbg("  SKIP eviction of %s -- inside %s's retained intron", _bare(rec_a.node), _bare(rec_b.node))

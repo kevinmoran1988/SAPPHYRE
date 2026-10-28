@@ -30,6 +30,7 @@ from sapphyre_tools import get_overlap
 
 _MIN_MODULE_OVERLAP = 0.80
 _RETAINED_MAX_CODONS = 80  # codons a retained intron may read past its donor (read_through's own cap is 40)
+_RETAINED_MIN_INTRON = 50  # nt between a retained intron's donor and acceptor (no real intron is shorter)
 _RETAINED_P = 0.05  # one-sided rank test: a retained intron's read-through scores below the next exon
 # Established-slot join: shared cols must be >= this fraction of the smaller
 # member's total data cols, so a consecutive different exon can't edge-graze in.

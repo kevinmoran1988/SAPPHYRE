@@ -15,6 +15,7 @@ _DONOR_MIN, _ACCEPTOR_MIN = 4.0, 0.0   # exonfill's lead-exon site floors (gate.
 _MIN_OVERLAP = 5                      # residues of a record's end on the next record's columns
 _MAX_TAIL, _MAX_HEAD = 40, 20          # codons read past a donor / before an acceptor
 _FLANK = 16                            # genome read past a record's end / before its start
+_SPILL_CODONS = 6                      # codons of b's read-in past a's columns (spill)
 _COMP = str.maketrans("ACGTN", "TGCAN")
 
 
@@ -60,10 +61,12 @@ def _flank(genome, loc, after):
     return s if st == "+" else s[::-1].translate(_COMP)
 
 
-def read_through(a, b, genome, acceptor_min=_ACCEPTOR_MIN, max_tail=_MAX_TAIL, max_head=_MAX_HEAD):
+def read_through(a, b, genome, acceptor_min=_ACCEPTOR_MIN, max_tail=_MAX_TAIL, max_head=_MAX_HEAD, spill=False, min_intron=0):
     """(columns of a past its donor, columns of b before its acceptor) when a's end runs onto b's
     columns and a scored donor in a is in phase with a scored acceptor at b's start; None otherwise.
-    a and b: (columns, ungapped nt, (scaffold, start, end, strand)), a before b in the protein."""
+    a and b: (columns, ungapped nt, (scaffold, start, end, strand)), a before b in the protein.
+    spill: the donor may sit at or just past a's end (a hit stopping short of its site) and b's head may read in
+    up to _SPILL_CODONS codons past a's columns."""
     a_cols, a_nt, a_loc = a
     b_cols, b_nt, b_loc = b
     if a_loc[0] != b_loc[0] or a_loc[3] != b_loc[3] or len(a_nt) != 3 * len(a_cols) or len(b_nt) != 3 * len(b_cols):
@@ -79,22 +82,25 @@ def read_through(a, b, genome, acceptor_min=_ACCEPTOR_MIN, max_tail=_MAX_TAIL, m
     pre = _flank(genome, b_loc, False)
     b_ext = pre + b_nt
     best = None
-    for x in range(3 * ov[0], len(a_nt)):
+    for x in range(3 * ov[0], len(a_nt) + (_FLANK - 2 if spill else 0)):
         if a_ext[x:x + 2] != "GT" or len(a_nt) - x > 3 * max_tail:
             continue
         ds = donor_score(a_ext, x)
         if ds < _DONOR_MIN:
             continue
-        for g in range(len(pre) - 1, min(len(b_ext) - 1, len(pre) + 3 * min(nh, max_head))):
+        for g in range(len(pre) - 1, min(len(b_ext) - 1, len(pre) + 3 * min(nh + (_SPILL_CODONS if spill else 0), max_head))):
             if b_ext[g - 1:g + 1] != "AG":
                 continue
             y = g + 1 - len(pre)           # first exon base, in b's nt
             if (x - y) % 3:
                 continue
+            # genomic intron between the donor and the acceptor
+            if min_intron and ((b_loc[1] + y) - (a_loc[1] + x) if a_loc[3] == "+" else (a_loc[2] - x) - (b_loc[2] - y)) < min_intron:
+                continue
             acs = acceptor_score(b_ext, g)
             if acs < acceptor_min:
                 continue
-            keep_a, from_b = x // 3, max(0, -(-y // 3))
+            keep_a, from_b = min(x // 3, len(a_cols)), max(0, -(-y // 3))
             if keep_a == 0 or from_b >= len(b_cols):
                 continue
             left = len(set(a_cols[:keep_a]) & set(b_cols[from_b:]))
