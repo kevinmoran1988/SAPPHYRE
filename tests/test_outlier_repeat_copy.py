@@ -31,10 +31,34 @@ def test_two_partial_copies_of_an_exon_are_repeat_copies():
     assert detect_repeat_copies(rows, seq_of) == {"g_0_1", "g_0_2"}
 
 
-def test_one_partial_copy_is_not():
+def test_one_partial_copy_is_a_repeat_copy():
     e = _seq(150, 11)
     rows, seq_of = _case([e[10:100]])
+    assert detect_repeat_copies(rows, seq_of) == {"g_0_1"}
+
+
+def test_a_copy_at_the_partial_bound_is_partial():
+    e = _seq(150, 11)
+    rows, seq_of = _case([e[15:135]])   # 120 of 150 nt
+    assert detect_repeat_copies(rows, seq_of) == {"g_0_1"}
+
+
+def test_siblings_of_a_repeat_locus_take_looser_copies():
+    e = _seq(150, 11)
+    full = [_mutate(e, 20), _mutate(e, 25)]   # same-length copies, too few on their own
+    rows, seq_of = _case(full)
     assert detect_repeat_copies(rows, seq_of) == set()
+    rows, seq_of = _case([e[10:100]] + full)
+    assert detect_repeat_copies(rows, seq_of) == {"g_0_1", "g_0_2", "g_0_3"}
+
+
+def test_a_repeat_locus_takes_looser_partial_copies():
+    e, e0 = _seq(150, 11), _seq(120, 10)
+    loose = _mutate(e0[10:100], 8)   # 88% identical, of an exon no other row copies
+    rows, seq_of = _case([loose])
+    assert detect_repeat_copies(rows, seq_of) == set()
+    rows, seq_of = _case([e[10:100], loose])
+    assert detect_repeat_copies(rows, seq_of) == {"g_0_1", "g_0_2"}
 
 
 def test_same_length_copies_need_four():
