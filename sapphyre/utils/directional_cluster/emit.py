@@ -11,7 +11,7 @@ from .core import (
 )
 from .detection import (
     _classify_module_slots, _coalesce_split_fragments, _detect_paralog_lanes,
-    _monotone_partners, _build_module_slots, _flag_module_pseudogenes,
+    _monotone_partners, _build_module_slots, _flag_module_pseudogenes, _retained_intron,
 )
 
 
@@ -51,7 +51,7 @@ def _claim_spanned_members(members_meta):
 # Subset-fragment eviction (post-loop)
 # ==========================================================================
 
-def _evict_subset_fragments(members_meta, median_ref_length):
+def _evict_subset_fragments(members_meta, median_ref_length, ref_columns=None):
     """Drop members whose columns are subsets of larger members at distinct loci.
 
     Pseudogenic echoes (e.g., from local duplications) can enter as the
@@ -114,6 +114,11 @@ def _evict_subset_fragments(members_meta, median_ref_length):
                          _bare(rec_a.node), _bare(rec_b.node))
                     continue
                 shared = len(rec_a.seq_data_coords & rec_b.seq_data_coords)
+                if shared / len_a >= _FRAGMENT_SUBSET_THRESHOLD and len_a < 0.50 * len_b and _retained_intron(
+                        rec_b, rec_a, [m.rec for m in members_meta],
+                        {id(m.rec): m.module_slot for m in members_meta}, ref_columns):
+                    _dbg("  SKIP eviction of %s -- inside %s's retained intron", _bare(rec_a.node), _bare(rec_b.node))
+                    continue
                 if shared / len_a >= _FRAGMENT_SUBSET_THRESHOLD:
                     left_flank = min(rec_a.seq_data_coords) - min(rec_b.seq_data_coords)
                     right_flank = max(rec_b.seq_data_coords) - max(rec_a.seq_data_coords)
@@ -675,7 +680,7 @@ def _compute_ambiguity(members_meta, cluster_data_cols):
 def finalize_cluster(
     cluster_index, members_meta, ref_coords,
     cluster_results, kicks, req_seq_coverage, median_ref_length, gene,
-    released_out=None,
+    released_out=None, ref_columns=None,
 ):
     """Finalize the current cluster: evict fragments, score, emit rows.
 
@@ -704,7 +709,7 @@ def finalize_cluster(
 
         _claim_spanned_members(members_meta)
         members_meta, released = _evict_subset_fragments(
-            members_meta, median_ref_length)
+            members_meta, median_ref_length, ref_columns)
         if released_out is not None:
             released_out.extend(released)
 

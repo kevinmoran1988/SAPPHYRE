@@ -11,7 +11,7 @@ from .core import (
 )
 from .detection import (
     classify_candidate, _is_module_of_any, _module_partners,
-    _log_decisive_rescue, _assign_module_slot, _tiling_pair,
+    _log_decisive_rescue, _assign_module_slot, _tiling_pair, _retained_intron,
 )
 from .emit import finalize_cluster
 
@@ -220,7 +220,7 @@ def cluster_ids(
             cluster_index = finalize_cluster(
                 cluster_index, members_meta, ref_coords,
                 cluster_results, kicks, req_seq_coverage,
-                median_ref_length, gene, released_out=released,
+                median_ref_length, gene, released_out=released, ref_columns=ref_columns,
             )
             # A fragment the finalize filter released (evicted, outside the
             # finished cluster's span) may seed/continue the next cluster via
@@ -819,6 +819,14 @@ def cluster_ids(
                                 and m.rec.seq_data_coords & rec.seq_data_coords
                                 for m in members_meta):
                             # Only rec contained in a member is the undersized piece.
+                            if ctn_dir == "forward" and _retained_intron(
+                                    container_rec, rec, [m.rec for m in members_meta],
+                                    {id(m.rec): m.module_slot for m in members_meta}, ref_columns):
+                                # contained only in the container's retained intron: the next exon
+                                _dbg("  => PATH B accept %s (next exon past %s's retained intron)",
+                                     rec_name, _bare(container_rec.node))
+                                accept(rec, role="extending", direction=direction)
+                                continue
                             if ctn_dir == "forward" and _lookahead_extends_walk(
                                     rec, idx, strand_ids, current_rec,
                                     max_id_distance):
@@ -1128,7 +1136,7 @@ def cluster_ids(
             cluster_index = finalize_cluster(
                 cluster_index, members_meta, ref_coords,
                 cluster_results, kicks, req_seq_coverage,
-                median_ref_length, gene, released_out=released,
+                median_ref_length, gene, released_out=released, ref_columns=ref_columns,
             )
             # End of strand: no following record to pair with, so a released
             # fragment seeds its own cluster via the held_seeds drain below.
@@ -1148,7 +1156,7 @@ def cluster_ids(
             cluster_index = finalize_cluster(
                 cluster_index, members_meta, ref_coords,
                 cluster_results, kicks, req_seq_coverage,
-                median_ref_length, gene,
+                median_ref_length, gene, ref_columns=ref_columns,
             )
 
         # Evicted frontier spikes seed their own singleton clusters; tiny
@@ -1158,7 +1166,7 @@ def cluster_ids(
             cluster_index = finalize_cluster(
                 cluster_index, members_meta, ref_coords,
                 cluster_results, kicks, req_seq_coverage,
-                median_ref_length, gene,
+                median_ref_length, gene, ref_columns=ref_columns,
             )
         members_meta = None
 

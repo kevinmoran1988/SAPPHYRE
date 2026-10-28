@@ -7,7 +7,11 @@
 
 from collections import Counter, defaultdict
 
+from scipy.stats import mannwhitneyu
+
+from ..blosum62 import ncbi_blosum62
 from ..split_calc import calculate_split
+from ..read_through import read_through
 from sapphyre_tools import get_overlap
 
 from .core import (
@@ -16,8 +20,23 @@ from .core import (
     _MIN_MODULE_OVERLAP, _MIN_ESTABLISHED_SPAN_COOCC, _MIN_INTRON_BP,
     _SUB_GENE_FRACTION,
     _CONTAINMENT_EDGE_TOL, _MIN_PAIR_SPAN_OVERLAP, _MIN_TRIMMED_DATA_COLS,
-    _MODULE_PSEUDOGENE_RATIO, _MODULE_OUTLIER_GAP,
+    _MODULE_PSEUDOGENE_RATIO, _MODULE_OUTLIER_GAP, _RETAINED_MAX_CODONS, _RETAINED_P,
 )
+
+_B62 = ncbi_blosum62()
+
+
+def _ref_scores(seq, cols, ref_columns):
+    """Per column of cols where seq has a residue: its mean BLOSUM62 score against the references' residues there."""
+    out = []
+    for c in cols:
+        ch, refs = seq[c], ref_columns.get(c)
+        if ch not in _B62 or not refs:
+            continue
+        n = sum(k for x, k in refs.items() if x in _B62)
+        if n:
+            out.append(sum(k * _B62[ch][x] for x, k in refs.items() if x in _B62) / n)
+    return out
 
 
 # ==========================================================================
@@ -86,6 +105,54 @@ def _monotone_with_cluster(cand, partner, cluster_members, module_rec_ids=None):
         gt = cand.genomic_start > m.genomic_start
         if (gt == cand_first) != minus:
             return False
+    return True
+
+
+def _retained_intron(container, rec, members=(), slot_of=None, ref_columns=None):
+    """True if container overlaps rec only by reading through its intron: an in-phase donor in container before rec's
+    columns and an acceptor at rec's start (or the mirror, container entering rec's columns before its acceptor), with
+    the read-through covering their shared columns. The pair must be genomically in that order with no member of
+    members between them, other than the container's co-alternatives (slot_of: id(record) -> module slot); two
+    alternatives of one slot never qualify, and over the read-through columns rec must match the references
+    significantly better than the container (an intron reads as noise; a copy or paralog reads as well as rec).
+    Rec is then the next exon."""
+    from .. import alt_splice_cluster as asc
+    if asc._READ_THROUGH is None:
+        return False
+    ctx, genome = asc._READ_THROUGH
+    if container.node not in ctx or rec.node not in ctx:
+        return False
+    shared = container.seq_data_coords & rec.seq_data_coords
+    if not shared:
+        return False
+    before = container.min_data_col < rec.min_data_col
+    a, b = (container, rec) if before else (rec, container)
+    if a.genomic_start is None or b.genomic_start is None:
+        return False
+    sgn = -1 if a.strand == "-" else 1
+    if sgn * (b.genomic_start - a.genomic_start) <= 0:
+        return False  # a splice runs downstream only
+    slot_of = slot_of or {}
+    own = slot_of.get(id(container))
+    if own is not None and slot_of.get(id(rec)) == own:
+        return False  # co-alternatives
+    lo, hi = sorted((a.genomic_start, b.genomic_start))
+    if any(m is not a and m is not b and m.genomic_start is not None and m.parent == a.parent
+           and m.strand == a.strand and lo < m.genomic_start < hi
+           and (own is None or slot_of.get(id(m)) != own) for m in members):
+        return False  # a retained intron reads into the next exon, not past one
+    rt = read_through(ctx[a.node], ctx[b.node], genome, max_tail=_RETAINED_MAX_CODONS, max_head=_RETAINED_MAX_CODONS)
+    if rt is None:
+        return False
+    cut = rt[0] if before else rt[1]
+    if len(shared & cut) < _MIN_MODULE_OVERLAP * len(shared) or ref_columns is None:
+        return False
+    span = range(min(cut), max(cut) + 1)
+    sc, sr = _ref_scores(container.seq, span, ref_columns), _ref_scores(rec.seq, span, ref_columns)
+    if len(sc) < 5 or len(sr) < 5 or mannwhitneyu(sc, sr, alternative="less").pvalue >= _RETAINED_P:
+        return False
+    _dbg("    => RETAINED INTRON %s %s %s (%d of %d shared cols are read-through)", _bare(container.node),
+         "before" if before else "after", _bare(rec.node), len(shared & cut), len(shared))
     return True
 
 
@@ -192,6 +259,9 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
         return False
 
     full_ratio = min(len_a, len_b) / max(len_a, len_b)
+    if full_ratio < 0.50 and _retained_intron(*((rec_a, rec_b) if len_a > len_b else (rec_b, rec_a)),
+                                              cluster_members or (), None, ref_columns):
+        return False
     if full_ratio < 0.50:
         _dbg("    => RESCUED module pair %s vs %s "
              "(size_ratio %.2f -> %.2f)",
