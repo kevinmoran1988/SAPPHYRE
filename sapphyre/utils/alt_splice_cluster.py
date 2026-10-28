@@ -85,8 +85,9 @@ def set_read_through_context(records, genome):
     _READ_THROUGH = (records, genome) if records is not None else None
 
 
-def _read_through_cut(cand, kept, mode):
-    """(candidate columns, kept columns) that are intron read-through at the join; None without."""
+def _read_through_cut(cand, kept, mode, acceptor_min=None):
+    """(candidate columns, kept columns) that are intron read-through at the join; None without.
+    acceptor_min: acceptor score floor (None: read_through's own)."""
     if _READ_THROUGH is None:
         return None
     ctx, genome = _READ_THROUGH
@@ -96,10 +97,10 @@ def _read_through_cut(cand, kept, mode):
         return None
     if mode == "N":
         a, b = max(recs, key=lambda r: r.max_data_col), min(ks, key=lambda s: s.min_data_col)
-        rt = read_through(ctx[a.node], ctx[b.node], genome)
+        rt = read_through(ctx[a.node], ctx[b.node], genome, *(() if acceptor_min is None else (acceptor_min,)))
         return rt and (rt[0], rt[1])
     a, b = max(ks, key=lambda s: s.max_data_col), min(recs, key=lambda r: r.min_data_col)
-    rt = read_through(ctx[a.node], ctx[b.node], genome)
+    rt = read_through(ctx[a.node], ctx[b.node], genome, *(() if acceptor_min is None else (acceptor_min,)))
     return rt and (rt[1], rt[0])
 
 
@@ -1089,6 +1090,10 @@ _TERM_MIN_FIT = 0.50
 # Merged coverage floor relative to the host's own coverage.
 _TERM_MIN_HOST_RATIO = 0.70
 _TERM_ARRAY_MIN_COV = 0.50   # merge's --cluster-min-coverage default
+# Acceptor score a truncated swap's read-through needs (the donor's floor): a looser one finds a split in exon.
+_SWAP_ACCEPTOR_MIN = 4.0
+# Share of a host's other alternatives that must keep an exon for a truncated swap to keep it (constitutive).
+_TERM_KEEP_VOTE = 0.50
 
 # Max genomic distance (bp) of an attachment from its host or the alternatives already attached.
 _TERM_MAX_LINK_BP = 50000
@@ -1184,9 +1189,11 @@ def _cols_past(s, cut, mode):
 
 
 def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
-               strand_walls, gpos_idx, array_span=None, iso_recs=(), c_end=None):
+               strand_walls, gpos_idx, array_span=None, iso_recs=(), c_end=None,
+               swap_keeps=None, force_swap=frozenset()):
     """Test one host in one mode: (True, (gap, cov, kept, replaced, cut)) or (False, reason).
-    iso_recs: records of the host's alternative rows."""
+    iso_recs: records of the host's alternative rows. swap_keeps (a set) collects host exons kept against a
+    truncated swap; force_swap: (host, mode, exon) the host's alternatives replace, so swapped here."""
     cand_cols = cand["cols"]
     lo, hi = min(cand_cols), max(cand_cols)
     cut = hi if mode == "N" else lo
@@ -1197,7 +1204,8 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
     # own modules; one outside it is more likely a separate (pseudogenic) copy.
     cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
     inside_array = bool(array_span and cg and array_span[0] < min(cg) and max(cg) < array_span[1])
-    for grp in _exon_groups(slots, cand["strand"]):
+    groups = _exon_groups(slots, cand["strand"])
+    for gi, grp in enumerate(groups):
         past = sum(_cols_past(s, cut, mode) for s in grp)
         cols = sum(len(s.seq_data_coords) for s in grp)
         tol = max(_ANCHOR_SEAM_TOL, int(_ANCHOR_SEAM_FRAC * cols))
@@ -1205,6 +1213,32 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
         # replaces the host exon it covers at least half of.
         covered = sum(len(s.seq_data_coords & cand_cols) for s in grp)
         truncated_swap = past > tol and covered >= _TERM_MIN_FIT * cols and inside_array
+        if truncated_swap and (di, mode, grp[0].node) in force_swap:
+            _log("    host[%d] %s truncated swap of %s: module exon (the host's alternatives replace it)", di, mode, grp[0].node)
+        elif truncated_swap:
+            # Read-through is intron, not cover: an exon overlapping the host's own exon on the candidate's side
+            # reads through its junction (kept); otherwise the candidate's own read-through columns don't count.
+            side = groups[:gi] if mode == "N" else groups[gi + 1:]
+            own = set().union(*(s.seq_data_coords for g in side for s in g))
+            grp_cols = set().union(*(s.seq_data_coords for s in grp))
+            ov_own = len(grp_cols & own)
+            beyond = [c for c in cand_cols if (c < min(grp_cols) if mode == "N" else c > max(grp_cols))]
+            rt = None
+            if ov_own > tol:
+                truncated_swap = False
+            elif len(beyond) >= tol:
+                # a candidate on one side of the exon may read past its donor onto it (C: before its acceptor):
+                # those columns are intron, not cover; both splice sites must score as a donor does
+                rt = _read_through_cut(cand, grp, mode, _SWAP_ACCEPTOR_MIN)
+                if rt:
+                    c_rt, k_rt = rt
+                    real = len(grp_cols - k_rt)
+                    truncated_swap = real > 0 and len((grp_cols - k_rt) & (cand_cols - c_rt)) >= _TERM_MIN_FIT * real
+            _log("    host[%d] %s truncated swap of %s: own-exon overlap %d (tol %d), candidate read-through %s: %s", di,
+                 mode, grp[0].node, ov_own, tol, "-" if ov_own > tol or not rt else "%d+%d cols" % (len(rt[0]), len(rt[1])),
+                 "swapped" if truncated_swap else "kept")
+            if not truncated_swap and swap_keeps is not None:
+                swap_keeps.add(grp[0].node)
         (kept if past > tol and not truncated_swap else replaced).extend(grp)
         n_kept += past > tol and not truncated_swap
     if not kept:
@@ -1429,9 +1463,9 @@ def _chain_anchors(ci, links, anchors):
 
 def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                     median_ref_length, max_id_distance, gene,
-                    wall_positions=None):
+                    wall_positions=None, force_swap=frozenset()):
     """Attach alternative starts (mode N) and ends (mode C) to host copies.
-    Same return shape as _pass2."""
+    Same return shape as _pass2. force_swap: (host, mode, exon) truncated swaps no longer kept (see the end)."""
     alt_results = []
     alt_isoforms = []
     merged_indices = set()
@@ -1514,6 +1548,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
     alt_pos = {}
     host_iso_count = _seed_iso_counts(
         iso for cr in cluster_results for iso in cr.isoform_rows)
+    accepted = []  # (host, mode, kept, replaced, kept against a truncated swap)
 
     # Rounds: a candidate with no host in reach waits until a frontier grows toward it.
     pending = cands
@@ -1581,9 +1616,20 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 span_pos += frontier_pos.get((di, strand, parent), [])
                 array_span = (min(span_pos), max(span_pos)) if span_pos else None
                 for mode in ("N", "C"):
+                    sk = set()
                     ok, det = _term_eval(cand, slots, chains[di].coverage, di, mode,
                                          ref_coords, median_ref_length,
-                                         strand_walls, gpos_idx, array_span, iso_recs, c_end)
+                                         strand_walls, gpos_idx, array_span, iso_recs, c_end,
+                                         sk, force_swap)
+                    if ok and sk:
+                        # a kept exon only completes a candidate the plain swap accepts; it never makes a join
+                        ok_swap, why = _term_eval(cand, slots, chains[di].coverage, di, mode,
+                                                  ref_coords, median_ref_length, strand_walls, gpos_idx,
+                                                  array_span, iso_recs, c_end, None,
+                                                  force_swap | {(di, mode, n) for n in sk})
+                        if not ok_swap:
+                            ok, det = False, "only with %s kept against a truncated swap (swapped: %s)" % (
+                                "; ".join(sorted(sk)), why)
                     if not ok:
                         _log("    host[%d] %s SKIP %s", di, mode, det)
                         continue
@@ -1595,13 +1641,14 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                          "; ".join(s.node for s in kept))
                     key = ((0, gap) if gap is not None else (1, dist), -comb, di)
                     if best is None or key < best[0]:
-                        best = (key, di, mode, comb, kept, replaced)
+                        best = (key, di, mode, comb, kept, replaced, sk)
             if best is None:
                 _log("    -> NO DONOR FOUND")
                 waiting.append(cand)
                 continue
 
-            _, di, mode, comb, kept, replaced = best
+            _, di, mode, comb, kept, replaced, sk = best
+            accepted.append((di, mode, {s.node for s in kept}, {s.node for s in replaced}, sk))
             frontier[(di, strand)].update(cand["ids"])
             cand_g = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
             frontier_pos.setdefault((di, strand, parent), []).extend(cand_g)
@@ -1673,6 +1720,20 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
         _log("  RETRY %d candidates", len(waiting))
         pending = waiting
 
+    # The constitutive region is what the host's alternatives share: an exon kept against a truncated swap
+    # that most of the host's other alternatives replace (or that none vote on) is module, and is swapped.
+    force = set()
+    for di, mode, _, _, sk in accepted:
+        for n in sk:
+            votes = [n in k for dj, mj, k, r, skj in accepted
+                     if dj == di and mj == mode and r and n not in skj and n in k | r]
+            if not votes or sum(votes) < _TERM_KEEP_VOTE * len(votes):
+                force.add((di, mode, n))
+    if force - force_swap:
+        _log("[%s] PASS2T again: module exons kept against a truncated swap: %s", gene,
+             "; ".join("host[%d] %s %s" % f for f in sorted(force - force_swap)))
+        return _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords, median_ref_length,
+                               max_id_distance, gene, wall_positions, force_swap | force)
     return (alt_results, alt_isoforms, merged_indices,
             merged_to_host, merged_anchor_exons, host_ext, merged_mode)
 

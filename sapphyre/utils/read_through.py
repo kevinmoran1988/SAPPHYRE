@@ -60,7 +60,7 @@ def _flank(genome, loc, after):
     return s if st == "+" else s[::-1].translate(_COMP)
 
 
-def read_through(a, b, genome):
+def read_through(a, b, genome, acceptor_min=_ACCEPTOR_MIN):
     """(columns of a past its donor, columns of b before its acceptor) when a's end runs onto b's
     columns and a scored donor in a is in phase with a scored acceptor at b's start; None otherwise.
     a and b: (columns, ungapped nt, (scaffold, start, end, strand)), a before b in the protein."""
@@ -92,7 +92,7 @@ def read_through(a, b, genome):
             if (x - y) % 3:
                 continue
             acs = acceptor_score(b_ext, g)
-            if acs < _ACCEPTOR_MIN:
+            if acs < acceptor_min:
                 continue
             keep_a, from_b = x // 3, max(0, -(-y // 3))
             if keep_a == 0 or from_b >= len(b_cols):
