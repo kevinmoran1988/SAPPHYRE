@@ -1594,13 +1594,10 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
             strand_walls = (wall_positions.get(parent, {}).get(strand, [])
                             if wall_positions else [])
             c_lo, c_hi = min(cand["ids"]), max(cand["ids"])
+            is_cluster = cand["source"] == "cluster"
             best = None
             for di in hosts_on.get(parent, ()):
                 if di == cand["cluster_idx"]:
-                    continue
-                # Joining a host already absorbed into this candidate would form a cycle.
-                if cand["source"] == "cluster" and _final_host(di, merged_to_host) == cand["cluster_idx"]:
-                    _log("    host[%d] SKIP cycle", di)
                     continue
                 slots = [r for r in chains[di].members
                          if r.strand == strand and r.parent == parent]
@@ -1608,9 +1605,16 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                     continue
                 fr = frontier.get((di, strand))
                 if fr is None:
-                    fr = frontier[(di, strand)] = {i for r in slots for i in r.ids}
+                    fr = {i for r in slots for i in r.ids}
+                    # a host's frontier starts at the first candidate that may join it
+                    if not (is_cluster and _final_host(di, merged_to_host) == cand["cluster_idx"]):
+                        frontier[(di, strand)] = fr
                 dist = _id_distance(c_lo, c_hi, cand["ids"], (min(fr), max(fr)), fr)
                 if dist > max_id_distance:
+                    continue
+                # Joining a host already absorbed into this candidate would form a cycle.
+                if is_cluster and _final_host(di, merged_to_host) == cand["cluster_idx"]:
+                    _log("    host[%d] SKIP cycle", di)
                     continue
                 fp = frontier_pos.get((di, strand, parent))
                 if fp is None:
