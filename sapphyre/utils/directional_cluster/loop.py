@@ -7,11 +7,12 @@ from .core import (
     _is_contained_fragment, _has_paralog_overlap, _find_containment,
     _container_overhang, _data_block_summary, _is_pseudogenic_fragment,
     _tiling_fragment_partner,
-    _SUB_GENE_FRACTION, _CONTAINMENT_EDGE_TOL,
+    _SUB_GENE_FRACTION, _CONTAINMENT_EDGE_TOL, _MIN_MODULE_OVERLAP,
 )
 from .detection import (
     classify_candidate, _is_module_of_any, _module_partners,
     _log_decisive_rescue, _assign_module_slot, _tiling_pair, _retained_intron,
+    _genomic_reach,
 )
 from .emit import finalize_cluster
 
@@ -175,6 +176,35 @@ def cluster_ids(
                 pass  # keep the wider in-band frontier
             else:
                 last_rec = rec
+
+        def _stray_by_lookahead(rec, idx, small, why):
+            # A small record that would end the cluster is a stray when the next record goes on with the
+            # cluster and not with it, or continues the cluster's frontier more closely than it.
+            if not small or idx + 1 >= len(strand_ids):
+                return False
+            nxt = strand_ids[idx + 1]
+            if nxt.parent != current_rec.parent or nxt.strand != current_rec.strand:
+                return False
+            members = [m.rec for m in members_meta]
+            ext, ov, _, _ = classify_candidate(
+                nxt, members, cluster_coords, current_rec, current_direction, max_gap,
+                max_candidate_overlap, min_new_fraction, min_new_coverage, median_ref_length)
+            module_join = not (ext and not ov)
+            if module_join and not (ov and _is_module_of_any(
+                    nxt, members, median_ref_length,
+                    established_recs={id(m.rec) for m in members_meta if m.module_slot is not None},
+                    ref_columns=ref_columns)):
+                return False
+            cont, _, _, _ = classify_candidate(
+                nxt, [rec], rec.seq_data_coords, rec, "forward", max_gap,
+                max_candidate_overlap, min_new_fraction, min_new_coverage, median_ref_length)
+            # next joining as the frontier's alternative and continuing rec: rec heads that alternative
+            if cont and (module_join or abs(nxt.min_data_col - rec.max_data_col)
+                         <= abs(nxt.min_data_col - current_rec.max_data_col)):
+                return False
+            held_seeds.append(rec)
+            _dbg("  => STRAY %s (%s; next %s goes on with the cluster)", _bare(rec.node), why, _bare(nxt.node))
+            return True
 
         def _sub_exon_fragment(rec):
             # Inside the cluster bar the edge tolerance, under half its member, not at the N-terminus.
@@ -531,6 +561,8 @@ def cluster_ids(
                 rec, cluster_members, cluster_coords, current_rec,
                 current_direction, max_gap, max_candidate_overlap,
                 min_new_fraction, min_new_coverage, median_ref_length,
+                # a held next-copy head sits between the frontier and rec: rec continues that copy
+                genome_gap=held_tail is None,
             )
             if debug_enabled():
                 _dbg("  classify: extends=%s, overlaps=%s, direction=%s, "
@@ -766,7 +798,8 @@ def cluster_ids(
                             # Unless the walk is already past that member: then rec
                             # lies beyond it in the genome, the next copy re-walking
                             # the profile, and starts a cluster of its own.
-                            if container_rec is not current_rec:
+                            if container_rec is not current_rec and not _stray_by_lookahead(
+                                    rec, idx, ratio < 0.50, f"re-walks {_bare(container_rec.node)}, behind the frontier"):
                                 _dbg("  => PATH B COPY HEAD %s (re-walks %s, behind "
                                      "the frontier) -- next copy", rec_name,
                                      _bare(container_rec.node))
@@ -1072,6 +1105,45 @@ def cluster_ids(
                              "-> slot %s", rec_name, _bare(next_rec.node),
                              new_member.module_slot)
                         continue
+                    # One of the two reads through the other's intron: rec is the next exon.
+                    slots_of = {id(m.rec): m.module_slot for m in members_meta}
+                    if (_retained_intron(current_rec, rec, cluster_members, slots_of, ref_columns)
+                            or _retained_intron(rec, current_rec, cluster_members, slots_of, ref_columns)):
+                        _dbg("  => PATH B accept %s (next exon past %s's retained intron)",
+                             rec_name, _bare(current_rec.node))
+                        accept(rec, role="extending", direction=direction)
+                        continue
+                    # A near-equal overlap of the frontier is its alternative when the next record extends
+                    # past both, cleanly and continuing each; otherwise break as before. As for any module
+                    # pair, a member must start before both: alternatives need an anchor.
+                    la, lb = len(rec.seq_data_coords), len(current_rec.seq_data_coords)
+                    pair_min = min(rec.min_data_col, current_rec.min_data_col) if la and lb else None
+                    nxt = strand_ids[idx + 1] if idx + 1 < len(strand_ids) else None
+                    if (nxt is not None and nxt.parent == rec.parent and nxt.strand == rec.strand
+                            and la and lb and min(la, lb) / max(la, lb) >= 0.50
+                            and any(m is not current_rec and m.seq_data_coords and m.min_data_col < pair_min
+                                    for m in cluster_members)
+                            and len(rec.seq_data_coords & current_rec.seq_data_coords) / min(la, lb)
+                            >= _MIN_MODULE_OVERLAP
+                            and (median_ref_length is None
+                                 or max(la, lb) < median_ref_length * _SUB_GENE_FRACTION)
+                            and not _retained_intron(*((current_rec, rec) if lb > la else (rec, current_rec)),
+                                                     cluster_members, None, ref_columns)):
+                        ext, ov, _, _ = classify_candidate(
+                            nxt, cluster_members, cluster_coords, current_rec, current_direction, max_gap,
+                            max_candidate_overlap, min_new_fraction, min_new_coverage, median_ref_length)
+                        cont, _, _, _ = classify_candidate(
+                            nxt, [rec], rec.seq_data_coords, rec, current_direction or "forward", max_gap,
+                            max_candidate_overlap, min_new_fraction, min_new_coverage, median_ref_length)
+                        if ext and not ov and cont:
+                            partner = current_rec
+                            accept(rec, role="module", direction=current_direction)
+                            new_member = members_meta[-1]
+                            if new_member.module_slot is None:
+                                _assign_module_slot(new_member, [partner], members_meta)
+                            _dbg("  => ALTERNATIVE %s of %s (next %s extends past both) -> slot %s",
+                                 rec_name, _bare(partner.node), _bare(nxt.node), new_member.module_slot)
+                            continue
                     _dbg("  => PATH B reject %s -- not a module", rec_name)
                 break_and_seed(rec)
                 continue
@@ -1128,6 +1200,25 @@ def cluster_ids(
             if _try_fragment_frontier_eviction(rec, current_rec):
                 continue
 
+            # a record filling columns the frontier skipped, new to the cluster, not restarting at its origin
+            # and within the cluster's reach of the frontier, is the exon the frontier jumped over
+            if (rec.seq_data_coords and rec.max_data_col <= current_rec.max_data_col
+                    and rec.min_data_col > min(cluster_coords) + _CONTAINMENT_EDGE_TOL
+                    and len(rec.seq_data_coords - cluster_coords) >= 0.90 * len(rec.seq_data_coords)
+                    and rec.genomic_start is not None and current_rec.genomic_start is not None
+                    and abs(rec.genomic_start - current_rec.genomic_start)
+                    <= _genomic_reach([m.rec for m in members_meta], rec.parent)):
+                frontier = current_rec
+                accept(rec, role="extending", direction=current_direction)
+                last_rec = frontier
+                _dbg("  => GAP FILL %s (columns %d-%d behind frontier %s, new to the cluster)",
+                     rec_name, rec.min_data_col, rec.max_data_col, _bare(frontier.node))
+                continue
+
+            sizes = sorted(len(m.rec.seq_data_coords) for m in members_meta)
+            if _stray_by_lookahead(rec, idx, len(rec.seq_data_coords) < 0.50 * sizes[len(sizes) // 2],
+                                   "neither extends nor overlaps"):
+                continue
             _dbg("  => PATH D break on %s", rec_name)
             break_and_seed(rec)
 

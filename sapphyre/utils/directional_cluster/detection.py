@@ -382,10 +382,16 @@ def _classify_module_slots(module_slots, shared_recs):
 # Two-axis (extends / overlaps) candidate classification
 # ==========================================================================
 
+def _genomic_reach(recs, parent):
+    """The largest step between the records' exons on parent, at least 10 kb."""
+    gpos = sorted(r.genomic_start for r in recs if r.genomic_start is not None and r.parent == parent)
+    return max([10000] + [b - a for a, b in zip(gpos, gpos[1:])])
+
+
 def classify_candidate(
     rec, cluster_members, cluster_coords, frontier_rec, current_direction,
     max_gap, max_candidate_overlap, min_new_fraction, min_new_coverage,
-    median_ref_length,
+    median_ref_length, genome_gap=False,
 ):
     """Compute (extends, overlaps, direction, metrics) for a candidate.
 
@@ -421,6 +427,16 @@ def classify_candidate(
             rec.start, rec.end, frontier_rec.start, frontier_rec.end,
             current_direction,
         )
+    # past the alignment gap cap, a forward join is the next exon when the genome puts it downstream within reach
+    if (genome_gap and direction is None and rec.start >= frontier_rec.end
+            and current_direction in (None, "forward")
+            and rec.genomic_start is not None and frontier_rec.genomic_start is not None
+            and rec.parent == frontier_rec.parent and rec.strand == frontier_rec.strand):
+        step = rec.genomic_start - frontier_rec.genomic_start
+        if rec.strand == "-":
+            step = -step
+        if 0 < step <= _genomic_reach(cluster_members, rec.parent):
+            direction = "forward"
 
     extends = (direction is not None) and has_new_content
 
