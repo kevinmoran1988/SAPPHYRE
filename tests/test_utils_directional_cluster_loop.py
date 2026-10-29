@@ -161,3 +161,39 @@ def test_exon_filling_columns_the_frontier_skipped_joins_within_reach():
                                        200, 150, set(range(400)), 400)
     assert sorted(sorted(cr.node_set) for cr in res) == [["NODE_100", "NODE_101", "NODE_102"]]
     assert set(kicks) == {"NODE_103"}
+
+
+def _read_through_walk(donor):
+    # exon 1 (cols 0-99) reads 44 codons past an in-frame donor onto exon 2's first columns (exon 2: cols 55-154);
+    # the read-through residues (W) don't match the references (L), exon 2's own residues do
+    from collections import Counter
+    import sapphyre.utils.alt_splice_cluster as asc
+    from test_utils_read_through import _Genome
+
+    def seq(res):
+        return "".join(res.get(i, "-") for i in range(160))
+    e1_res = {i: ("L" if i <= 55 else "W") for i in range(100)}
+    e2_res = {i: "L" for i in range(55, 155)}
+    e1 = quick_rec("x|g|t|NODE_100|1|1", 1, seq(e1_res), 0, 100, 900_000, "chr")
+    e2 = quick_rec("x|g|t|NODE_101|1|1", 1, seq(e2_res), 55, 155, 1_010_000, "chr")
+    e1_nt = "GCT" * 55 + "GCG" + ((donor + "ATTTAAATTTTCATTTAAATTTTT") * 6)[:132]
+    ctx = {e1.node: (list(range(100)), e1_nt, ("chr", 900_000, 900_299, "+")),
+           e2.node: (list(range(55, 155)), "GCT" * 100, ("chr", 1_010_000, 1_010_299, "+"))}
+    asc.set_read_through_context(ctx, _Genome())
+    try:
+        res, _, _ = _cluster_ids_pass1("g", [e1, e2], 200, 150, set(range(160)), 160,
+                                       ref_columns={c: Counter({"L": 10}) for c in range(160)})
+    finally:
+        asc.set_read_through_context(None, None)
+    return res
+
+
+def test_next_exon_past_a_read_through_is_not_a_paralog():
+    # exon 2 overlaps 45% of the lone exon 1, which reads that far into its intron: one gene, not two copies
+    res = _read_through_walk("GTAAGT")
+    assert any({"NODE_100", "NODE_101"} <= cr.node_set for cr in res)
+
+
+def test_overlap_without_a_scored_donor_still_breaks():
+    res = _read_through_walk("GTCCCC")
+    assert not any({"NODE_100", "NODE_101"} <= cr.node_set for cr in res)

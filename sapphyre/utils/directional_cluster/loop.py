@@ -215,6 +215,19 @@ def cluster_ids(
                 return False
             return sum(1 for c in cluster_coords if c < rec.min_data_col) > _CONTAINMENT_EDGE_TOL
 
+        def _read_through_accept(rec, direction):
+            # rec overlaps a member only by reading through the intron between them (either way): it is the next exon
+            members = [m.rec for m in members_meta]
+            slots_of = {id(m.rec): m.module_slot for m in members_meta}
+            for m in members:
+                if len(m.seq_data_coords & rec.seq_data_coords) > _CONTAINMENT_EDGE_TOL and (
+                        _retained_intron(m, rec, members, slots_of, ref_columns)
+                        or _retained_intron(rec, m, members, slots_of, ref_columns)):
+                    _dbg("  => READ-THROUGH accept %s (next exon past %s's retained intron)", _bare(rec.node), _bare(m.node))
+                    accept(rec, role="extending", direction=direction)
+                    return True
+            return False
+
         def _is_copy_head(pending, rec):
             """rec continues pending forward within the same locus."""
             return (
@@ -666,6 +679,8 @@ def cluster_ids(
                                         max_candidate_overlap,
                                         exclude_rec=current_rec,
                                         median_ref_length=median_ref_length):
+                    if _read_through_accept(rec, direction):
+                        continue
                     _dbg("  => PATH C reject %s as paralog", rec_name)
                     if _is_pseudogenic_fragment(
                             rec, cluster_members, cluster_coords,
@@ -710,6 +725,8 @@ def cluster_ids(
                             established_recs={id(m.rec) for m in members_meta
                                               if m.module_slot is not None},
                             ref_columns=ref_columns)):
+                    if _read_through_accept(rec, direction):
+                        continue
                     _dbg("  => PATH C COPY BREAK %s (re-covers %.2f, %s, not a "
                          "module -- next tandem copy)", rec_name, recover,
                          "restarts at the cluster origin" if restarts
@@ -1084,6 +1101,8 @@ def cluster_ids(
                             and _try_fragment_frontier_eviction(
                                 rec, current_rec)):
                         continue
+                    if _read_through_accept(rec, current_direction or "forward"):
+                        continue
                     _dbg("  => PATH B reject %s -- direction-incompatible "
                          "with frontier (monotonicity)", rec_name)
                 else:
@@ -1218,6 +1237,8 @@ def cluster_ids(
             sizes = sorted(len(m.rec.seq_data_coords) for m in members_meta)
             if _stray_by_lookahead(rec, idx, len(rec.seq_data_coords) < 0.50 * sizes[len(sizes) // 2],
                                    "neither extends nor overlaps"):
+                continue
+            if _read_through_accept(rec, current_direction or "forward"):
                 continue
             _dbg("  => PATH D break on %s", rec_name)
             break_and_seed(rec)
