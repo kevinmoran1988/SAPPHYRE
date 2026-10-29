@@ -298,3 +298,23 @@ def test__term_eval_rejects_a_candidate_holding_an_inner_kept_exon():
             "cov": 0.3, "strand": "+", "parent": "chr"}
     ok, why = asc._term_eval(cand, host, 0.9, 0, "N", frozenset(range(300)), 230, [], {}, None, (), 10**6)
     assert not ok and why == "candidate has its own NODE_62 (NODE_52)"
+
+
+def test__ext_crossing_blocks_a_junction_past_a_sibling_alternative():
+    from sapphyre.utils import alt_splice_cluster as asc
+    from sapphyre.utils.directional_cluster.core import quick_rec
+
+    def rec(node, cols, g):
+        seq = "".join("A" if i in cols else "-" for i in range(300))
+        return quick_rec(f"x|g|t|NODE_{node}|1|1", 1, seq, min(cols), max(cols) + 1, g, "chr")
+
+    ext = rec("1", set(range(0, 50)), 1000)          # candidate's first exon, owed to the BASE
+    own = rec("2", set(range(50, 150)), 1500)        # candidate's next exon: replaces the host's first
+    whole = rec("3", set(range(5, 149)), 3000)       # a sibling alternative covering both sides of the junction
+    host = [rec("4", set(range(60, 111)), 5000), rec("5", set(range(150, 201)), 6000)]
+    # a skipped alternative exon between the two is an ordinary array
+    assert asc._ext_crossing([ext], host, "N", [own]) is None
+    assert asc._ext_crossing([ext], host, "N", [own, whole]) is whole
+    # past the host exon it is not between them
+    late = rec("6", set(range(5, 149)), 5500)
+    assert asc._ext_crossing([ext], host, "N", [late]) is None

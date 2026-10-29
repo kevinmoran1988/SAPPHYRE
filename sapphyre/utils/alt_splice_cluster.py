@@ -1361,6 +1361,28 @@ def _base_extension(cand, slots, replaced, mode):
     return ext
 
 
+def _ext_crossing(ext, slots, mode, others):
+    """A record of others lying between the extension and the host exon it joins and covering both:
+    the junction would splice past that alternative. None if there is none."""
+    ext = [r for r in ext if r.genomic_start is not None and r.seq_data_coords]
+    host = [s for s in slots if s.genomic_start is not None and s.seq_data_coords]
+    if not ext or not host:
+        return None
+    sgn = -1 if ext[0].strand == "-" else 1
+    pos = lambda r: sgn * r.genomic_start
+    # N: the extension's last exon meets the host's first; C: the host's last meets the extension's first
+    a, b = (max(ext, key=pos), min(host, key=pos)) if mode == "N" else (min(ext, key=pos), max(host, key=pos))
+    g_lo, g_hi = sorted((a.genomic_start, b.genomic_start))
+    for r in others:
+        if (r.genomic_start is None or not r.seq_data_coords or r.parent != a.parent or r.strand != a.strand
+                or not g_lo < r.genomic_start < g_hi):
+            continue
+        if all(len(r.seq_data_coords & s.seq_data_coords)
+               >= 0.50 * min(len(r.seq_data_coords), len(s.seq_data_coords)) for s in (a, b)):
+            return r
+    return None
+
+
 def _extend_rows(isoforms, host_ext, final, p1_results, node_to_rec, ref_coords,
                  median_ref_length):
     """Add each join's extension records to the host's rows that hold the host exons it
@@ -1473,6 +1495,8 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
     merged_anchor_exons = {}
     # Candidate records that lie past a host's end, owed to the host's own rows.
     host_ext = defaultdict(list)
+    siblings = []  # (host, mode, replaced exons, candidate records) of each alternative join
+    ext_src = []  # (host, host_ext entry, replaced exons, candidate records, host slots)
     merged_mode = {}  # absorbed cluster -> end it joined at
 
     chains = _build_chains(cluster_results)
@@ -1669,6 +1693,9 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 path = [r for r in (_resolve_node(node_to_rec, n) for n in (base_row.nodes if base_row else ()))
                         if r is not None and r.strand == strand and r.parent == parent and r.seq_data_coords]
                 ext = path or ext
+            rep_nodes = frozenset(s.node for s in replaced)
+            if replaced:
+                siblings.append((di, mode, rep_nodes, cand["recs"]))
             if ext:
                 # each anchor exon, or a module-slot alternative of it, must be in a row it extends
                 mates = {}
@@ -1678,6 +1705,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                         mates[n] = group
                 anchors = [mates.get(_bare(n), frozenset([_bare(n)])) for n in kept_nodes]
                 host_ext[di].append((mode, ext, anchors, not replaced))
+                ext_src.append((di, host_ext[di][-1], rep_nodes, cand["recs"], slots))
                 _log("    EXTEND host[%d] %s base with %s", di, mode,
                      "; ".join(r.node for r in ext))
             if not replaced:
@@ -1719,6 +1747,20 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
             break
         _log("  RETRY %d candidates", len(waiting))
         pending = waiting
+
+    # An extension whose junction splices past another alternative of the same slot, covering both sides of it,
+    # is not the BASE's: the join keeps its row, the BASE is not extended.
+    for di, entry, rep, recs, slots in ext_src:
+        mode = entry[0]
+        others = [r for dj, mj, rj, rs in siblings if dj == di and mj == mode and rj & rep and rs is not recs
+                  for r in rs]
+        cross = _ext_crossing(entry[1], slots, mode, others)
+        if cross is not None:
+            _log("    EXTEND host[%d] %s dropped: %s crosses alternative %s", di, mode,
+                 "; ".join(r.node for r in entry[1]), cross.node)
+            host_ext[di] = [e for e in host_ext[di] if e is not entry]
+            if not host_ext[di]:
+                del host_ext[di]
 
     # The constitutive region is what the host's alternatives share: an exon kept against a truncated swap
     # that most of the host's other alternatives replace (or that none vote on) is module, and is swapped.
