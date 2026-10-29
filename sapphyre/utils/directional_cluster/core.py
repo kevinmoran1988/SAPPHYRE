@@ -797,24 +797,54 @@ def compute_wall_positions(cluster_recs, node_to_gff_data, gene=None):
     ``defaultdict({parent: {strand: sorted_list_of_positions}})``.
     """
     base = gene.split(".")[0] if gene else None
-    joining_nodes_by_strand = {"+": set(), "-": set()}
+    table, positions, own = _wall_table(node_to_gff_data)
+    # a gene's own records and its joining records on their own strand are not walls
+    skip = {"+": set(own.get(base, ())), "-": set(own.get(base, ()))}
     for rec in cluster_recs:
-        bare = rec.node.replace("NODE_", "")
         if rec.strand in ("+", "-"):
-            joining_nodes_by_strand[rec.strand].add(bare)
+            skip[rec.strand].add(rec.node.replace("NODE_", ""))
+    touched = set()
+    for strand, nodes in skip.items():
+        for node in nodes:
+            gff = node_to_gff_data.get(node)
+            if gff is not None and gff[2] == strand:
+                touched.add(gff[0])
 
+    # untouched contigs share the run's lists; callers only read them
     wall_positions = defaultdict(lambda: {"+": [], "-": []})
-    for node, (parent, start, gff_strand) in node_to_gff_data.items():
-        info = _WALL_INFO.get(node)
-        if info is not None and (info[0] == base or (info[1] is not None and info[1] < MIN_WALL_SCORE)):
+    for parent, by_strand in positions.items():
+        if parent not in touched:
+            wall_positions[parent] = by_strand
             continue
-        if gff_strand == "+" and node not in joining_nodes_by_strand["+"]:
-            wall_positions[parent]["+"].append(start)
-        elif gff_strand == "-" and node not in joining_nodes_by_strand["-"]:
-            wall_positions[parent]["-"].append(start)
-
-    for parent in wall_positions:
-        wall_positions[parent]["+"].sort()
-        wall_positions[parent]["-"].sort()
-
+        kept = {s: [start for start, node in table[parent][s] if node not in skip[s]] for s in ("+", "-")}
+        if kept["+"] or kept["-"]:
+            wall_positions[parent] = kept
     return wall_positions
+
+
+# (node map, wall info, map size, {parent: {strand: [(start, node)]}}, {parent: {strand: [start]}}, {gene: nodes})
+_WALL_TABLE = None
+
+
+def _wall_table(node_to_gff_data):
+    """The run's walls, built once per node map: sorted (start, node) per contig and strand, positions
+    alone, and each gene's own nodes. Hits under MIN_WALL_SCORE are never walls."""
+    global _WALL_TABLE
+    if (_WALL_TABLE is None or _WALL_TABLE[0] is not node_to_gff_data or _WALL_TABLE[1] is not _WALL_INFO
+            or _WALL_TABLE[2] != len(node_to_gff_data)):
+        table = defaultdict(lambda: {"+": [], "-": []})
+        own = defaultdict(set)
+        for node, (parent, start, gff_strand) in node_to_gff_data.items():
+            info = _WALL_INFO.get(node)
+            if info is not None:
+                own[info[0]].add(node)
+                if info[1] is not None and info[1] < MIN_WALL_SCORE:
+                    continue
+            if gff_strand in ("+", "-"):
+                table[parent][gff_strand].append((start, node))
+        for by_strand in table.values():
+            for lst in by_strand.values():
+                lst.sort()
+        positions = {p: {s: [start for start, _ in v[s]] for s in ("+", "-")} for p, v in table.items()}
+        _WALL_TABLE = (node_to_gff_data, _WALL_INFO, len(node_to_gff_data), dict(table), positions, dict(own))
+    return _WALL_TABLE[3:]
