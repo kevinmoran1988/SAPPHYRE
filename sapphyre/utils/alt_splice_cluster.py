@@ -1548,13 +1548,18 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
 
     host_parents = {di: {r.parent for r in chains[di].members} for di in hosts}
     host_bounds = {di: (min(chains[di].ids), max(chains[di].ids)) for di in hosts}
+    # hosts by contig, in host order: a candidate is only ever tested against hosts on its own contig
+    hosts_on = defaultdict(list)
+    for di in hosts:
+        for p in host_parents[di]:
+            hosts_on[p].append(di)
 
     def _nearest_host_dist(c):
         lo, hi = min(c["ids"]), max(c["ids"])
         best = float("inf")
-        for di in hosts:
+        for di in hosts_on.get(c["parent"], ()):
             # A cluster is never its own host; counting it would sort it first.
-            if di != c["cluster_idx"] and c["parent"] in host_parents[di]:
+            if di != c["cluster_idx"]:
                 best = min(best, _id_distance(lo, hi, c["ids"], host_bounds[di],
                                               chains[di].ids))
         return best
@@ -1590,8 +1595,8 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                             if wall_positions else [])
             c_lo, c_hi = min(cand["ids"]), max(cand["ids"])
             best = None
-            for di in hosts:
-                if di == cand["cluster_idx"] or parent not in host_parents[di]:
+            for di in hosts_on.get(parent, ()):
+                if di == cand["cluster_idx"]:
                     continue
                 # Joining a host already absorbed into this candidate would form a cycle.
                 if cand["source"] == "cluster" and _final_host(di, merged_to_host) == cand["cluster_idx"]:
