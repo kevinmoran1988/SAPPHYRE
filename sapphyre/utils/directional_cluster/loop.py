@@ -12,7 +12,7 @@ from .core import (
 from .detection import (
     classify_candidate, _is_module_of_any, _module_partners,
     _log_decisive_rescue, _assign_module_slot, _tiling_pair, _retained_intron,
-    _genomic_reach,
+    _genomic_reach, _ref_scores,
 )
 from .emit import finalize_cluster
 
@@ -227,6 +227,49 @@ def cluster_ids(
                     accept(rec, role="extending", direction=direction)
                     return True
             return False
+
+        def _inside_run_accept(rec, frontier, direction):
+            # fragments inside rec's columns, the frontier among them, give way to rec when the rest of the cluster
+            # stays clear of it, it is within reach of the frontier, and it matches the references at least as well there
+            nonlocal members_meta, current_indices, cluster_coords, last_rec
+            rc = rec.seq_data_coords
+            if ref_columns is None or not rc or rec.genomic_start is None:
+                return False
+            inside = [m for m in members_meta if m.rec.seq_data_coords
+                      and len(m.rec.seq_data_coords & rc) >= _FRAGMENT_SUBSET_THRESHOLD * len(m.rec.seq_data_coords)]
+            # only fragments give way: an established alternative or a piece half rec's size or more stays
+            if any(m.module_slot is not None or len(m.rec.seq_data_coords) >= 0.5 * len(rc) for m in inside):
+                return False
+            if not any(m.rec is frontier for m in inside):
+                return False
+            gone = {id(m) for m in inside}
+            keep = [m for m in members_meta if id(m) not in gone]
+            if not keep or any(len(m.rec.seq_data_coords & rc) > _CONTAINMENT_EDGE_TOL for m in keep):
+                return False
+            anchor = keep[-1].rec
+            if (frontier.parent != rec.parent or frontier.genomic_start is None
+                    or abs(rec.genomic_start - frontier.genomic_start)
+                    > _genomic_reach([m.rec for m in members_meta], rec.parent)):
+                return False
+            cols = sorted(set().union(*(m.rec.seq_data_coords for m in inside)) & rc)
+            s_rec = _ref_scores(rec.seq, cols, ref_columns)
+            s_in = [x for m in inside for x in _ref_scores(m.rec.seq, sorted(m.rec.seq_data_coords & rc), ref_columns)]
+            if not s_rec or not s_in or sum(s_rec) / len(s_rec) < sum(s_in) / len(s_in):
+                return False
+            members_meta = keep
+            current_indices = set().union(*(m.rec.ids for m in keep))
+            cluster_coords = set().union(*(m.rec.seq_data_coords for m in keep))
+            accept_snapshots.clear()
+            last_rec = anchor
+            run = [m.rec for m in inside]
+            if len(run) > 1:
+                held_runs.append(run)
+            else:
+                held_seeds.append(run[0])
+            _dbg("  => INSIDE-RUN %s replaces %s (inside its columns)", _bare(rec.node),
+                 "; ".join(_bare(r.node) for r in run))
+            accept(rec, role="extending", direction=direction)
+            return True
 
         def _is_copy_head(pending, rec):
             """rec continues pending forward within the same locus."""
@@ -681,6 +724,8 @@ def cluster_ids(
                                         median_ref_length=median_ref_length):
                     if _read_through_accept(rec, direction):
                         continue
+                    if _inside_run_accept(rec, current_rec, direction):
+                        continue
                     _dbg("  => PATH C reject %s as paralog", rec_name)
                     if _is_pseudogenic_fragment(
                             rec, cluster_members, cluster_coords,
@@ -726,6 +771,8 @@ def cluster_ids(
                                               if m.module_slot is not None},
                             ref_columns=ref_columns)):
                     if _read_through_accept(rec, direction):
+                        continue
+                    if _inside_run_accept(rec, current_rec, direction):
                         continue
                     _dbg("  => PATH C COPY BREAK %s (re-covers %.2f, %s, not a "
                          "module -- next tandem copy)", rec_name, recover,
@@ -1103,6 +1150,8 @@ def cluster_ids(
                         continue
                     if _read_through_accept(rec, current_direction or "forward"):
                         continue
+                    if _inside_run_accept(rec, current_rec, current_direction or "forward"):
+                        continue
                     _dbg("  => PATH B reject %s -- direction-incompatible "
                          "with frontier (monotonicity)", rec_name)
                 else:
@@ -1163,6 +1212,8 @@ def cluster_ids(
                             _dbg("  => ALTERNATIVE %s of %s (next %s extends past both) -> slot %s",
                                  rec_name, _bare(partner.node), _bare(nxt.node), new_member.module_slot)
                             continue
+                    if _inside_run_accept(rec, current_rec, current_direction or "forward"):
+                        continue
                     _dbg("  => PATH B reject %s -- not a module", rec_name)
                 break_and_seed(rec)
                 continue
@@ -1239,6 +1290,8 @@ def cluster_ids(
                                    "neither extends nor overlaps"):
                 continue
             if _read_through_accept(rec, current_direction or "forward"):
+                continue
+            if _inside_run_accept(rec, current_rec, current_direction or "forward"):
                 continue
             _dbg("  => PATH D break on %s", rec_name)
             break_and_seed(rec)

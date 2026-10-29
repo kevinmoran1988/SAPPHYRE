@@ -197,3 +197,31 @@ def test_next_exon_past_a_read_through_is_not_a_paralog():
 def test_overlap_without_a_scored_donor_still_breaks():
     res = _read_through_walk("GTCCCC")
     assert not any({"NODE_100", "NODE_101"} <= cr.node_set for cr in res)
+
+
+def _inside_pieces_walk(piece_res, exon_res):
+    # exon 1, then two short pieces (cols 66-80, 85-100) the walk takes first, then the full exon over their
+    # columns (60-150) and the exon after it; references read L everywhere
+    from collections import Counter
+
+    def rec(node, cols, g, res):
+        seq = "".join(res if c in cols else "-" for c in range(260))
+        return quick_rec(f"g|x|y|NODE_{node}|1", 1, seq, min(cols), max(cols) + 1, g, "c1")
+    recs = [rec(100, set(range(0, 60)), 1000, "L"), rec(101, set(range(66, 81)), 2000, piece_res),
+            rec(102, set(range(85, 101)), 2100, piece_res), rec(103, set(range(60, 151)), 2500, exon_res),
+            rec(104, set(range(151, 251)), 3500, "L")]
+    res, _, _ = _cluster_ids_pass1("g", recs, 200, 150, set(range(260)), 260,
+                                   ref_columns={c: Counter({"L": 10}) for c in range(260)})
+    return res
+
+
+def test_pieces_inside_the_full_exon_give_way_to_it():
+    # the pieces match the references worse than the exon whose columns they sit in
+    res = _inside_pieces_walk("W", "L")
+    assert any({"NODE_100", "NODE_103", "NODE_104"} <= cr.node_set for cr in res)
+    assert not any({"NODE_100", "NODE_101"} <= cr.node_set for cr in res)
+
+
+def test_pieces_matching_better_than_the_exon_stay():
+    res = _inside_pieces_walk("L", "W")
+    assert not any({"NODE_100", "NODE_103"} <= cr.node_set for cr in res)
