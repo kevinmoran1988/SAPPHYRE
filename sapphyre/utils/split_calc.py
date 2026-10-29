@@ -23,7 +23,7 @@ position wins (``>=`` comparison), so A keeps as much window as it
 legitimately scores for.
 """
 
-from collections import Counter, defaultdict
+from collections import Counter, _count_elements, defaultdict
 from typing import Dict, List
 
 from sapphyre_tools import find_index_pair
@@ -74,7 +74,9 @@ def build_ref_columns(ref_seqs: List[str]) -> Dict[int, Counter]:
     col_idx = 0
     for col_chars in zip(*ref_seqs):
         running += diff[col_idx]
-        counts = Counter(col_chars)
+        # Counter(col_chars) without its Python-level __init__/update: same counts, same order
+        counts = Counter.__new__(Counter)
+        _count_elements(counts, col_chars)
         if running:
             dash = counts.get("-", 0) - running
             if dash > 0:

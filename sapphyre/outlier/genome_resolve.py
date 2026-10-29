@@ -162,13 +162,31 @@ def del_cols(sequence, columns, nt=False):
     return "".join(seq)
 
 
+# byte -> 1 for data, 0 for a gap; and byte -> 1 for a gap, 0 for data
+_DATA_BYTE = bytes(0 if c == ord("-") else 1 for c in range(256))
+_GAP_BYTE = bytes(1 if c == ord("-") else 0 for c in range(256))
+
+
 def get_coverage(aa_seqs, ref_avg_len):
     """Return fraction of MSA columns with data relative to ref_avg_len."""
-    data_cols = sum(
-        1 for i in range(len(aa_seqs[0]))
-        if any(seq[i] != "-" for seq in aa_seqs)
-    )
-    return data_cols / ref_avg_len
+    # one byte per column, 1 where the row has data; OR the rows and count the set bits
+    n = len(aa_seqs[0])
+    mask = 0
+    for seq in aa_seqs:
+        mask |= int.from_bytes(seq[:n].encode("latin-1").translate(_DATA_BYTE), "big")
+    return mask.bit_count() / ref_avg_len
+
+
+def _non_gap_codons(seq):
+    """Codons of seq (a partial last one included) that are not '---'."""
+    if not seq:
+        return 0
+    b = seq.encode("latin-1").translate(_GAP_BYTE)
+    phases = [b[p::3] for p in range(3)]
+    n = len(phases[0])
+    gap_codons = (int.from_bytes(phases[0], "big") & int.from_bytes(phases[1].ljust(n, b"\0"), "big")
+                  & int.from_bytes(phases[2].ljust(n, b"\0"), "big"))
+    return n - gap_codons.bit_count()
 
 
 def count_trimmed_codons(raw_seq, final_seq):
@@ -185,14 +203,8 @@ def count_trimmed_codons(raw_seq, final_seq):
     first_kept = (len(final_seq) - len(kept)) // 3
     last_kept = (len(final_seq.rstrip("-")) - 1) // 3
 
-    head = raw_seq[: 3 * first_kept]
-    left_trim = sum(
-        1 for i in range(0, len(head), 3) if head[i:i + 3] != "---"
-    )
-    tail = raw_seq[3 * (last_kept + 1):]
-    right_trim = sum(
-        1 for i in range(0, len(tail), 3) if tail[i:i + 3] != "---"
-    )
+    left_trim = _non_gap_codons(raw_seq[: 3 * first_kept])
+    right_trim = _non_gap_codons(raw_seq[3 * (last_kept + 1):])
     return left_trim, right_trim
 
 
