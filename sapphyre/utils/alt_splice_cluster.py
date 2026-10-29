@@ -1571,6 +1571,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
         for iso in cr.isoform_rows:
             iso_nodes.setdefault(iso.cluster_index, set()).update(iso.nodes)
     frontier = {}
+    frontier_lim = {}  # (lowest, highest) id of each frontier, kept with it
     # Genomic positions in each host's family, per strand and contig.
     frontier_pos = {}
     # One position per attached alternative, for the array's step rhythm.
@@ -1611,10 +1612,14 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                 fr = frontier.get((di, strand))
                 if fr is None:
                     fr = {i for r in slots for i in r.ids}
+                    lim = (min(fr), max(fr))
                     # a host's frontier starts at the first candidate that may join it
                     if not (is_cluster and _final_host(di, merged_to_host) == cand["cluster_idx"]):
                         frontier[(di, strand)] = fr
-                dist = _id_distance(c_lo, c_hi, cand["ids"], (min(fr), max(fr)), fr)
+                        frontier_lim[(di, strand)] = lim
+                else:
+                    lim = frontier_lim[(di, strand)]
+                dist = _id_distance(c_lo, c_hi, cand["ids"], lim, fr)
                 if dist > max_id_distance:
                     continue
                 # Joining a host already absorbed into this candidate would form a cycle.
@@ -1688,6 +1693,8 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
             _, di, mode, comb, kept, replaced, sk = best
             accepted.append((di, mode, {s.node for s in kept}, {s.node for s in replaced}, sk))
             frontier[(di, strand)].update(cand["ids"])
+            lo, hi = frontier_lim[(di, strand)]
+            frontier_lim[(di, strand)] = (min(lo, c_lo), max(hi, c_hi))
             cand_g = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
             frontier_pos.setdefault((di, strand, parent), []).extend(cand_g)
             if cand_g:
