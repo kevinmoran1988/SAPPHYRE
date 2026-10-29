@@ -24,6 +24,7 @@ legitimately scores for.
 """
 
 from collections import Counter, _count_elements, defaultdict
+from itertools import compress
 from typing import Dict, List
 
 from sapphyre_tools import find_index_pair
@@ -90,6 +91,8 @@ def build_ref_columns(ref_seqs: List[str]) -> Dict[int, Counter]:
 
 
 REF_COL_THRESHOLD = 0.33
+# byte -> 1 for a residue, 0 for a gap ('-' or '.')
+_ROW_DATA = bytes(0 if c in (ord("-"), ord(".")) else 1 for c in range(256))
 
 
 def conserved_ref_columns(
@@ -136,54 +139,26 @@ def cluster_row_metrics(member_seqs, ref_coords, median_ref_len):
     """
     if not member_seqs or median_ref_len <= 0:
         return None
-    data_cols = set()
+    # one byte per column, 1 where the row has a residue; columns with data in any row and in 2+ rows
+    n = max(map(len, member_seqs))
+    any_data = two_data = 0
     for s in member_seqs:
-        for i, ch in enumerate(s):
-            if ch not in "-.":
-                data_cols.add(i)
+        m = int.from_bytes(s.encode("latin-1").translate(_ROW_DATA).ljust(n, b"\0"), "big")
+        two_data |= any_data & m
+        any_data |= m
+    data_cols = set(compress(range(n), any_data.to_bytes(n, "big")))
     coverage = len(data_cols & ref_coords) / median_ref_len
     total = len(data_cols)
     if total == 0:
         return coverage, 0, 0.0
+    # ambiguous: 2+ rows carry a residue there and they disagree
     ambig = 0
-    lens = [len(s) for s in member_seqs]
-    if min(lens) == max(lens):
-        # Uniform-length MSA rows (the common case): the col < len(s) guard is
-        # always satisfied, so drop it.  Track the first non-gap residue plus a
-        # "saw a different one" flag instead of building a set per column --
-        # that flag is True iff there are >= 2 distinct residues.
-        for col in data_cols:
-            first = None
-            support = 0
-            distinct = False
-            for s in member_seqs:
-                ch = s[col]
-                if ch not in "-.":
-                    support += 1
-                    if first is None:
-                        first = ch
-                    elif ch != first:
-                        distinct = True
-            if distinct and support >= 2:
-                ambig += 1
-    else:
-        # Ragged rows keep the per-cell length guard.
-        seqs_lens = list(zip(member_seqs, lens))
-        for col in data_cols:
-            first = None
-            support = 0
-            distinct = False
-            for s, ln in seqs_lens:
-                if col < ln:
-                    ch = s[col]
-                    if ch not in "-.":
-                        support += 1
-                        if first is None:
-                            first = ch
-                        elif ch != first:
-                            distinct = True
-            if distinct and support >= 2:
-                ambig += 1
+    for col in compress(range(n), two_data.to_bytes(n, "big")):
+        chars = {s[col] for s in member_seqs if col < len(s)}
+        chars.discard("-")
+        chars.discard(".")
+        if len(chars) > 1:
+            ambig += 1
     return coverage, ambig, ambig / total
 
 
