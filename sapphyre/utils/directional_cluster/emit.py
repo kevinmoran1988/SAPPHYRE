@@ -664,11 +664,11 @@ def _compute_ambiguity(members_meta, cluster_data_cols):
     ambig = 0
     seqs = [m.rec.seq for m in members_meta]
     if seqs and len(set(map(len, seqs))) == 1:
-        # equal-length rows: read each column once
-        columns = list(zip(*seqs))
+        # equal-length rows: read only the cluster's columns
+        width = len(seqs[0])
         for col in cluster_data_cols:
-            if col < len(columns):
-                chars = columns[col]
+            if col < width:
+                chars = [s[col] for s in seqs]
                 if len(chars) - chars.count("-") >= 2 and len(set(chars) - {"-"}) > 1:
                     ambig += 1
         return ambig, ambig / total
