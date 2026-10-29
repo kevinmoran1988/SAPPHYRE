@@ -1578,6 +1578,15 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
     host_iso_count = _seed_iso_counts(
         iso for cr in cluster_results for iso in cr.isoform_rows)
     accepted = []  # (host, mode, kept, replaced, kept against a truncated swap)
+    # (contig, strand) -> (host, its records there) for hosts with 2+ there, in host order; chains don't change here
+    host_slots = {}
+    for di in hosts:
+        by_place = defaultdict(list)
+        for r in chains[di].members:
+            by_place[(r.parent, r.strand)].append(r)
+        for place, recs in by_place.items():
+            if len(recs) >= 2:
+                host_slots.setdefault(place, []).append((di, recs))
 
     # Rounds: a candidate with no host in reach waits until a frontier grows toward it.
     pending = cands
@@ -1596,12 +1605,8 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
             c_lo, c_hi = min(cand["ids"]), max(cand["ids"])
             is_cluster = cand["source"] == "cluster"
             best = None
-            for di in hosts_on.get(parent, ()):
+            for di, slots in host_slots.get((parent, strand), ()):
                 if di == cand["cluster_idx"]:
-                    continue
-                slots = [r for r in chains[di].members
-                         if r.strand == strand and r.parent == parent]
-                if len(slots) < 2:
                     continue
                 fr = frontier.get((di, strand))
                 if fr is None:
