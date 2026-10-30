@@ -330,3 +330,13 @@ def test__ext_crossing_blocks_a_junction_past_a_sibling_alternative():
     # past the host exon it is not between them
     late = rec("6", set(range(5, 149)), 5500)
     assert asc._ext_crossing([ext], host, "N", [late]) is None
+
+
+def test__link_allowed():
+    from sapphyre.utils.alt_splice_cluster import _link_allowed
+    # within the bp limit: always, even across another gene's exon
+    assert _link_allowed(40_000, 50_000, 0, 40_000, 40_000, [20_000])
+    # past it: only across an empty gap and near the host's own exons
+    assert _link_allowed(120_000, 50_000, 0, 120_000, 300_000, [150_000])
+    assert not _link_allowed(120_000, 50_000, 0, 120_000, 300_000, [60_000])
+    assert not _link_allowed(120_000, 50_000, 0, 120_000, 600_000, [])

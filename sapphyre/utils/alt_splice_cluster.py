@@ -1102,14 +1102,24 @@ _SWAP_ACCEPTOR_MIN = 4.0
 # Share of a host's other alternatives that must keep an exon for a truncated swap to keep it (constitutive).
 _TERM_KEEP_VOTE = 0.50
 
-# Max genomic distance (bp) of an attachment from its host or the alternatives already attached.
+# Max genomic distance (bp) of an attachment from its host or the alternatives already attached,
+# where another gene's exon lies between them.
 _TERM_MAX_LINK_BP = 50000
+# Across an empty gap the attachment may go further, but stays this close to the host's own exons.
+_TERM_MAX_HOST_BP = 500000
 # An established array (this many alternatives attached) earns momentum: a link may
 # reach this many times its median step between alternatives.
 _TERM_MOMENTUM_MIN = 5
 _TERM_MOMENTUM_FACTOR = 8
 
 Chain = namedtuple("Chain", "members ids coverage")
+
+
+def _link_allowed(link, allowed, near, far, host_gap, strand_walls):
+    """A link past the bp limit passes only with no other gene's exon between its ends
+    and within _TERM_MAX_HOST_BP of the host's own exons."""
+    return link <= allowed or (host_gap <= _TERM_MAX_HOST_BP
+                               and not _has_wall_between(strand_walls, near, far))
 
 
 # Pieces this close in the genome (bp) and alignment (cols) are one exon, not two.
@@ -1639,14 +1649,14 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                         r.genomic_start for r in slots if r.genomic_start is not None]
                 # Within node-ID reach of a host whose array is in motion (>= _TERM_MOMENTUM_MIN
                 # alternatives attached): any distance (long introns). Otherwise the link to the
-                # host or its attached alternatives is bp-limited.
+                # host or its attached alternatives is bp-limited across another gene's exon.
                 host_ids = {i for r in slots for i in r.ids}
                 in_reach = _id_distance(c_lo, c_hi, cand["ids"], (min(host_ids), max(host_ids)),
                                         host_ids) <= max_id_distance
                 in_motion = len(alt_pos.get((di, strand, parent), ())) >= _TERM_MOMENTUM_MIN
                 cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
                 if fp and cg and not (in_reach and in_motion):
-                    link = min(abs(a - b) for a in cg for b in fp)
+                    link, ca, hb = min((abs(a - b), a, b) for a in cg for b in fp)
                     allowed = _TERM_MAX_LINK_BP
                     ap = sorted(alt_pos.get((di, strand, parent), ()))
                     if len(ap) >= _TERM_MOMENTUM_MIN:
@@ -1654,8 +1664,12 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                         allowed = max(allowed,
                                       _TERM_MOMENTUM_FACTOR * steps[len(steps) // 2])
                     if link > allowed:
-                        _log_host("    host[%d] SKIP link %d bp > %d", di, link, allowed)
-                        continue
+                        hp = [r.genomic_start for r in slots if r.genomic_start is not None]
+                        host_gap = min((abs(a - b) for a in cg for b in hp), default=link)
+                        if not _link_allowed(link, allowed, ca, hb, host_gap, strand_walls):
+                            _log_host("    host[%d] SKIP link %d bp > %d (host %d bp)", di, link, allowed, host_gap)
+                            continue
+                        _log_host("    host[%d] link %d bp > %d, no wall in the gap", di, link, allowed)
                 span_pos = [r.genomic_start for r in slots if r.genomic_start is not None]
                 iso_recs = []
                 for n in iso_nodes.get(di, ()):
