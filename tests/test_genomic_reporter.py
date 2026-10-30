@@ -15,6 +15,7 @@ from sapphyre.genomic.reporter import log_count_change
 from sapphyre.genomic.reporter import _format_change_log
 from sapphyre.genomic.reporter import Hit
 from sapphyre.genomic.reporter import cluster_correct_hits
+from sapphyre.genomic.reporter import flanking_consensus_overrides
 from sapphyre.genomic.reporter import merge_gene_subgroups
 
 
@@ -162,3 +163,23 @@ def test_cluster_correct_hits_unplaced_locus_stays_with_its_copy():
     calls = _cluster_of(hits, model_len_by_gene={"Alpha": 1000, "Beta": 1000})
     assert calls[32] == calls[33] == calls[34] and calls[32][1] == "Beta"
     assert calls[30] == calls[31] and calls[30][0] != calls[32][0]
+
+
+def _locus(node, start, scores):
+    return [_model_hit(node, gene, score, start, start + 2400, (10, 780)) for gene, score in scores.items()]
+
+
+def test_flanking_consensus_overrides_needs_nearby_majority():
+    # Lungfish Pcdh: gamma clusters megabases away outvoted lone alpha exons and turned an alpha exon gamma.
+    tie = {"Alpha": 900.0, "Gamma": 895.0}
+    far = [_locus(1, 1000, tie)]
+    far += [_locus(10 + i, 3_000_000 + 50_000 * i, {"Gamma": 900.0, "Alpha": 600.0}) for i in range(3)]
+    assert flanking_consensus_overrides(far) == {}
+    assert flanking_consensus_overrides(far, max_bp=10_000_000) == {0: "Gamma"}
+    # Three of six nearby is a plurality, not a majority.
+    near = [_locus(1, 1000, tie)]
+    for i, gene in enumerate(("Gamma", "Gamma", "Gamma", "Alpha", "Alpha", "Delta")):
+        near.append(_locus(20 + i, 10_000 * (i + 1), {gene: 900.0, "Epsilon": 500.0}))
+    assert flanking_consensus_overrides(near) == {}
+    near[-1] = _locus(25, 60_000, {"Gamma": 900.0, "Epsilon": 500.0})
+    assert flanking_consensus_overrides(near) == {0: "Gamma"}
