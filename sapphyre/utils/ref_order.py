@@ -4,7 +4,7 @@ Makeref stores each over-cap gene's order once (``getall:reforder``); a genome
 cuts its own hit references from that order into groups of similar references.
 """
 
-import gzip
+from isal import igzip as isal_gzip
 import os
 import subprocess
 from collections import defaultdict
@@ -102,7 +102,7 @@ def cut_order(order, present, cap=GROUP_CAP):
 
 
 def _read_ungapped(path):
-    opener = gzip.open if path.endswith(".gz") else open
+    opener = isal_gzip.open if path.endswith(".gz") else open
     seqs, header = {}, None
     with opener(path, "rt") as fp:
         for line in fp:

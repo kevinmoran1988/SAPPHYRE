@@ -1,4 +1,4 @@
-import gzip
+from isal import igzip as isal_gzip
 import time
 from collections import defaultdict
 from functools import partial
@@ -993,7 +993,7 @@ def main(args, sub_dir):
                 fp.write("\n\n")
 
     if alt_splice_by_gene:
-        with gzip.open(path.join(log_dir, "alt_splice_resolve.log.gz"), "wt") as fp:
+        with isal_gzip.open(path.join(log_dir, "alt_splice_resolve.log.gz"), "wt") as fp:
             for gene_name, lines in alt_splice_by_gene:
                 fp.write(f"### {gene_name}\n")
                 fp.write("\n".join(lines))

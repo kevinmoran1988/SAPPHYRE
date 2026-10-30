@@ -10,7 +10,7 @@ The stage's output (aa, nt, GFF, cluster CSV) goes one level up (exonfill_place)
 import bisect
 import csv
 from collections import defaultdict
-import gzip
+from isal import igzip as isal_gzip
 import os
 import shutil
 import subprocess
@@ -85,7 +85,7 @@ class DbGenome:
 
 
 def _read_msa(path):
-    op = gzip.open if path.endswith(".gz") else open
+    op = isal_gzip.open if path.endswith(".gz") else open
     recs = []
     for line in op(path, "rt"):
         line = line.rstrip()

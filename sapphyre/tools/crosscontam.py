@@ -2,7 +2,7 @@ from array import array
 from collections import defaultdict, Counter
 import statistics
 import csv
-import gzip
+from isal import igzip as isal_gzip
 from hashlib import blake2b
 from multiprocessing import Pool
 import os
@@ -411,7 +411,7 @@ def _write_cache(blast_path, sequences, hits_path):
     of the table.
     """
     strong_path = _strong_path(blast_path)
-    with gzip.open(blast_path, "wt") as out, gzip.open(strong_path, "wt") as strong:
+    with isal_gzip.open(blast_path, "wt") as out, isal_gzip.open(strong_path, "wt") as strong:
         out.write(f"{_CACHE_HEADER}\t{len(sequences)}\n")
         for key in sequences:
             out.write(f"#\t{key}\n")
@@ -437,7 +437,7 @@ def _ensure_strong(blast_path):
     strong_path = _strong_path(blast_path)
     if os.path.exists(strong_path):
         return
-    with gzip.open(strong_path, "wt") as strong:
+    with isal_gzip.open(strong_path, "wt") as strong:
         for line in _read_hits(blast_path):
             cols = line.split("\t", 3)
             if len(cols) > 2:
@@ -459,7 +459,7 @@ def _cache_covers(blast_path, sequences):
         return False
     wanted = set(sequences)
     try:
-        with gzip.open(blast_path, "rt") as infile:
+        with isal_gzip.open(blast_path, "rt") as infile:
             first = infile.readline()
             if not first.startswith(_CACHE_HEADER):
                 return False
@@ -474,7 +474,7 @@ def _cache_covers(blast_path, sequences):
 
 def _read_hits(blast_path):
     """Yield the hit rows, skipping the id manifest."""
-    with gzip.open(blast_path, "rt") as infile:
+    with isal_gzip.open(blast_path, "rt") as infile:
         for line in infile:
             if line.startswith("#"):
                 continue
@@ -485,7 +485,7 @@ def _read_strong_hits(blast_path):
     """Yield only the hits pass 2 can act on, from the companion if written."""
     strong_path = _strong_path(blast_path)
     if os.path.exists(strong_path):
-        with gzip.open(strong_path, "rt") as infile:
+        with isal_gzip.open(strong_path, "rt") as infile:
             for line in infile:
                 yield line
         return
