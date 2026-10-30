@@ -1498,7 +1498,7 @@ def flanking_consensus_overrides(
     flank_k: int = 6,
     tie_frac: float = 0.03,
     max_bp: int = 250_000,
-    min_votes: int = 3,
+    min_votes: int = 2,
     debug_sink: list[dict] | None = None,
 ) -> dict[int, str]:
     """Reassign a thin near-tie lone exon to its neighbours' subtype.
@@ -1506,10 +1506,11 @@ def flanking_consensus_overrides(
     In a tandem paralog array (e.g. clustered protocadherins) one exon can
     match several references within noise, so a lone exon whose top barely
     beats the runner-up is unreliable. When such a cluster has under two
-    supporting nodes and the clean calls among the nearest flank_k exons
-    within max_bp on the same parent/strand give one of its near-tie
-    candidates a strict majority of at least min_votes polled, adopt that
-    call. A multi-node cluster is anchored unless its win is a *true* tie
+    supporting nodes, poll the clean calls among the nearest flank_k exons
+    within max_bp on the same parent/strand. Only calls naming one of its
+    near-tie candidates count (unrelated neighbouring genes abstain); if at
+    least min_votes do and one candidate holds a strict majority of them,
+    adopt it. A multi-node cluster is anchored unless its win is a *true* tie
     (within ``tie_frac``) where the winning label is arbitrary -- it too then
     defers to the flanking consensus. Clean-margin exons never move.
 
@@ -1522,8 +1523,8 @@ def flanking_consensus_overrides(
         tie_frac (float): Margin below which a multi-node cluster's win counts
             as a true tie (arbitrary label), so it too defers to the flank.
         max_bp (int): Farthest a clean cluster may sit and still vote.
-        min_votes (int): Clean clusters that must vote before the majority
-            call can override.
+        min_votes (int): Votes for near-tie candidates needed before their
+            majority call can override.
     Returns:
         dict[int, str]: cluster index -> overriding winning_norm.
     """
@@ -1605,25 +1606,24 @@ def flanking_consensus_overrides(
                 rec["outcome"] = "no_override:no_flank_in_reach"
             continue
         votes = Counter(prelim[i]["top"] for _p, i in nearest)
-        dom, n_dom = votes.most_common(1)[0]
+        # Only calls the exon could take count; a plurality or a tie among them is no consensus.
+        cand_votes = Counter({g: v for g, v in votes.items() if g in info["cands"]})
+        n_cand = sum(cand_votes.values())
+        dom, n_dom = cand_votes.most_common(1)[0] if cand_votes else ("", 0)
         if rec is not None:
             rec["pool_size"] = len(pool)
             rec["votes"] = ";".join(f"{k}:{v}" for k, v in votes.most_common())
             rec["dom"] = dom
-        # A plurality or a tie is no consensus: the call needs a strict majority of a quorum.
-        if len(nearest) < min_votes or n_dom * 2 <= len(nearest):
+        if n_cand < min_votes or n_dom * 2 <= n_cand:
             if rec is not None:
                 rec["outcome"] = "no_override:no_majority"
             continue
-        if dom != info["top"] and dom in info["cands"]:
+        if dom != info["top"]:
             overrides[idx] = dom
             if rec is not None:
                 rec["outcome"] = f"OVERRIDE->{dom}"
         elif rec is not None:
-            rec["outcome"] = (
-                "no_override:dom==top" if dom == info["top"]
-                else "no_override:dom_not_in_cands"
-            )
+            rec["outcome"] = "no_override:dom==top"
     return overrides
 
 
@@ -1640,7 +1640,7 @@ def cluster_correct_hits(
     flanking_consensus_k: int = 6,
     flanking_tie_frac: float = 0.03,
     flanking_max_bp: int = 250_000,
-    flanking_min_votes: int = 3,
+    flanking_min_votes: int = 2,
     flank_debug_sink: list[dict] | None = None,
     family_run_smooth_k: int = 3,
     family_run_vote_frac: float = 0.30,
@@ -1669,8 +1669,8 @@ def cluster_correct_hits(
         flanking_tie_frac (float): Tighter margin below which a multi-node
             cluster's win is a true tie and also defers to the flank.
         flanking_max_bp (int): Farthest a clean cluster may sit and still vote.
-        flanking_min_votes (int): Clean votes needed before their majority
-            call can override.
+        flanking_min_votes (int): Votes for near-tie candidates needed before
+            their majority call can override.
         family_run_smooth_k (int): Voters polled on each side when smoothing a
             node's own family call before cutting a cluster into runs.
         family_run_vote_frac (float): Fraction of a cluster's best score a node

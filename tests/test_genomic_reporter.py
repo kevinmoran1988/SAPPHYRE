@@ -176,10 +176,20 @@ def test_flanking_consensus_overrides_needs_nearby_majority():
     far += [_locus(10 + i, 3_000_000 + 50_000 * i, {"Gamma": 900.0, "Alpha": 600.0}) for i in range(3)]
     assert flanking_consensus_overrides(far) == {}
     assert flanking_consensus_overrides(far, max_bp=10_000_000) == {0: "Gamma"}
-    # Three of six nearby is a plurality, not a majority.
-    near = [_locus(1, 1000, tie)]
+    # Three of six nearby candidate votes is a plurality, not a majority.
+    near = [_locus(1, 1000, {**tie, "Delta": 890.0})]
     for i, gene in enumerate(("Gamma", "Gamma", "Gamma", "Alpha", "Alpha", "Delta")):
         near.append(_locus(20 + i, 10_000 * (i + 1), {gene: 900.0, "Epsilon": 500.0}))
     assert flanking_consensus_overrides(near) == {}
     near[-1] = _locus(25, 60_000, {"Gamma": 900.0, "Epsilon": 500.0})
     assert flanking_consensus_overrides(near) == {0: "Gamma"}
+
+
+def test_flanking_consensus_overrides_ignores_unrelated_neighbours():
+    # Cubilin (vertebrateODB12): two nearby clean calls for the right gene, two for unrelated genes; only candidates vote.
+    loci = [_locus(1, 1000, {"og_a": 900.0, "og_b": 880.0})]
+    for i, gene in enumerate(("og_b", "og_b", "og_x", "og_y")):
+        loci.append(_locus(20 + i, 10_000 * (i + 1), {gene: 900.0, "og_z": 500.0}))
+    assert flanking_consensus_overrides(loci) == {0: "og_b"}
+    # One candidate vote is not enough.
+    assert flanking_consensus_overrides(loci[:2] + loci[3:]) == {}
