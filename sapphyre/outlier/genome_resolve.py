@@ -240,13 +240,13 @@ def _is_module_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
 
 @log_worker_errors
 def log_resolved_consensus(*args, debug=False, log_dir=None):
-    """Resolve one gene; at -dd also return its buffered alt-splice log."""
-    enable_alt_splice_debug(debug >= 2)
+    """Resolve one gene; at -dd also return its buffered alt-splice log (per-host rejections at -ddd)."""
+    enable_alt_splice_debug(debug)
     try:
         result = _resolve_gene(*args, debug=debug, log_dir=log_dir)
     finally:
         alt_log = take_alt_splice_log()
-        enable_alt_splice_debug(False)
+        enable_alt_splice_debug(0)
     return (*result, alt_log)
 
 

@@ -79,6 +79,18 @@ def test_alt_splice_log_buffer():
     assert asc.take_alt_splice_log() == []
 
 
+def test_host_rejections_need_debug_3():
+    import sapphyre.utils.alt_splice_cluster as asc
+    for level, want in ((2, ["kept"]), (3, ["kept", "host 1"])):
+        asc.enable_alt_splice_debug(level)
+        asc._dbg_lines = []
+        asc._log("kept")
+        asc._log_host("host %d", 1)
+        assert asc._dbg_lines == want
+    asc.enable_alt_splice_debug(0)
+    asc._dbg_lines = None
+
+
 def test__final_host():
     from sapphyre.utils.alt_splice_cluster import _final_host
     assert _final_host(0, {}) == 0

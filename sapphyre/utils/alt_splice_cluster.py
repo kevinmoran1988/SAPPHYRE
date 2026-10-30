@@ -30,6 +30,7 @@ from .directional_cluster import (
 
 
 _alt_splice_debug = False
+_host_debug = False  # per-host rejection lines (-ddd)
 # record -> (columns, ungapped nt, (scaffold, start, end, strand)) and the genome, for the
 # read-through check at a kept-share refusal; None: no check
 _READ_THROUGH = None
@@ -104,12 +105,12 @@ def _read_through_cut(cand, kept, mode, acceptor_min=None):
     return rt and (rt[1], rt[0])
 
 
-def enable_alt_splice_debug(on=True):
-    """Buffer this process's alt-splice debug lines (drained per gene with
-    take_alt_splice_log). Set inside each resolve worker, so no other stage or
-    taxon writes them."""
-    global _alt_splice_debug
-    _alt_splice_debug = on
+def enable_alt_splice_debug(level=2):
+    """Buffer this process's alt-splice debug lines from debug level 2 (drained per gene
+    with take_alt_splice_log), per-host rejections from level 3. Set inside each resolve
+    worker, so no other stage or taxon writes them."""
+    global _alt_splice_debug, _host_debug
+    _alt_splice_debug, _host_debug = level >= 2, level >= 3
 
 
 _dbg_lines = None
@@ -128,6 +129,12 @@ def _log(fmt, *args):
     the substitution is skipped when logging is off."""
     if _dbg_lines is not None:
         _dbg_lines.append(fmt % args if args else fmt)
+
+
+def _log_host(fmt, *args):
+    """A host-rejection line: one per candidate and host, most of the log, so only at -ddd."""
+    if _host_debug:
+        _log(fmt, *args)
 
 
 # ---------------------------------------------------------------------------
@@ -225,7 +232,7 @@ def _within_flank_bracket(ci, module_strand, cand_gpos, cand_lo_v, cand_hi, di):
         lo_g = min(n_flank_g, c_flank_g)
         hi_g = max(n_flank_g, c_flank_g)
         if not (lo_g < cand_gpos < hi_g):
-            _log("    host[%d] SKIP internal monotonicity "
+            _log_host("    host[%d] SKIP internal monotonicity "
                  "(cand gpos %d outside flank bracket %d-%d, MSA %d-%d)",
                  di, cand_gpos, lo_g, hi_g, cand_lo_v, cand_hi)
             return False
@@ -270,7 +277,7 @@ def _progression_ok(anchor_mems, cand_coords, cand_gpos, module_strand, di):
                 past = sum(1 for c in s.seq_data_coords if c < cand_min_col)
                 violating = 0 if past > _seam_tol(s) else s_total - past
         if violating / s_total >= 0.50:
-            _log("    host[%d] SKIP anchor exon %s failed progression "
+            _log_host("    host[%d] SKIP anchor exon %s failed progression "
                  "(%.1f%% violating)",
                  di, s.node, 100 * violating / s_total)
             return False
@@ -295,7 +302,7 @@ def _direction_ok(anchor_mems, cand_gpos, module_strand, c_anchored, di):
         bad = (avg_anchor_gpos < cand_gpos if module_strand == "-"
                else avg_anchor_gpos > cand_gpos)
     if bad:
-        _log("    host[%d] SKIP genomic direction "
+        _log_host("    host[%d] SKIP genomic direction "
              "(%s strand, c_anchored=%s, avg_anchor=%.0f, cand=%.0f)",
              di, module_strand, c_anchored, avg_anchor_gpos, cand_gpos)
         return False
@@ -389,7 +396,7 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                 fdist = get_min_distance(
                     cand_ids, _frontier_ids(frontier, di, module_strand, info))
                 if fdist > max_id_distance:
-                    _log("    host[%d] SKIP frontier gap "
+                    _log_host("    host[%d] SKIP frontier gap "
                          "(base_dist=%d, frontier_dist=%d > %d)",
                          di, dist, fdist, max_id_distance)
                     continue
@@ -408,7 +415,7 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
             cand_hi = max(cand_coords)
             msa_gap = max(d_lo - cand_hi, cand_lo_v - d_hi, 0)
             if msa_gap > 0:
-                _log("    host[%d] SKIP MSA-disjoint "
+                _log_host("    host[%d] SKIP MSA-disjoint "
                      "(cand MSA %d-%d, host MSA %d-%d, gap=%d)",
                      di, cand_lo_v, cand_hi, d_lo, d_hi, msa_gap)
                 continue
@@ -443,7 +450,7 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                         and cand_lo_v >= a_hi
                         and (d_hi - cand_hi) <= 0.05 * d_span)
                 if not (n_ok or c_ok):
-                    _log("    host[%d] SKIP not anchored "
+                    _log_host("    host[%d] SKIP not anchored "
                          "(cand %d-%d, anchor_exons %d-%d)",
                          di, cand_lo_v, cand_hi, a_lo, a_hi)
                     continue
@@ -455,7 +462,7 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
             ov = len(cand_coords & ci.largest.seq_data_coords)
             denom = min(len(cand_coords), len(ci.largest.seq_data_coords))
             if ov / max(1, denom) < 0.50:
-                _log("    host[%d] SKIP module_overlap=%.3f < 0.50",
+                _log_host("    host[%d] SKIP module_overlap=%.3f < 0.50",
                      di, ov / max(1, denom))
                 continue
 
@@ -483,14 +490,14 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                 )
                 for s in same_strand
             ) or "no same-strand anchor"
-            _log("    host[%d] SKIP no acceptor exons "
+            _log_host("    host[%d] SKIP no acceptor exons "
                  "(cand cols %d-%d; anchors: %s)",
                  di, min(cand_coords), max(cand_coords), detail)
             continue
 
         # Paralog: most anchor_exons get filtered, only a tail/head escapes.
         if len(anchor_mems) / len(ci.anchor_exons) < 0.20:
-            _log("    host[%d] SKIP paralog signature "
+            _log_host("    host[%d] SKIP paralog signature "
                  "(only %d/%d anchor_exons non-overlapping)",
                  di, len(anchor_mems), len(ci.anchor_exons))
             continue
@@ -504,13 +511,13 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                     if _no_wall(s, cand_gpos, cand_rec.parent,
                                 strand_walls)]
                 if not anchor_mems:
-                    _log("    host[%d] SKIP wall enforcement", di)
+                    _log_host("    host[%d] SKIP wall enforcement", di)
                     continue
 
         pre_mono = len(anchor_mems)
         anchor_mems = _check_monotonicity(cand_rec, anchor_mems, module_strand)
         if not anchor_mems:
-            _log("    host[%d] SKIP monotonicity (%d -> 0)", di, pre_mono)
+            _log_host("    host[%d] SKIP monotonicity (%d -> 0)", di, pre_mono)
             continue
 
         if not _progression_ok(anchor_mems, cand_coords, cand_gpos,
@@ -525,7 +532,7 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
 
         ms_ov = len(cand_coords & anchor_coords)
         if ms_ov / max(1, min(len(cand_coords), len(anchor_coords))) >= 0.50:
-            _log("    host[%d] SKIP module/anchor exon overlap=%.3f >= 0.50",
+            _log_host("    host[%d] SKIP module/anchor exon overlap=%.3f >= 0.50",
                  di, ms_ov / max(1, min(len(cand_coords), len(anchor_coords))))
             continue
 
@@ -533,12 +540,12 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
             len((cand_coords | anchor_coords) & ref_coords)
             / median_ref_length)
         if combined_cov <= cand_cov:
-            _log("    host[%d] SKIP no coverage improvement "
+            _log_host("    host[%d] SKIP no coverage improvement "
                  "(combined=%.3f <= cand=%.3f)", di, combined_cov, cand_cov)
             continue
         # Merged coverage must be >= 70% of the host's original.
         if combined_cov < ci.coverage * 0.70:
-            _log("    host[%d] SKIP substitute weaker than host "
+            _log_host("    host[%d] SKIP substitute weaker than host "
                  "(combined=%.3f < host=%.3f * 0.70)",
                  di, combined_cov, ci.coverage)
             continue
@@ -578,7 +585,7 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
                     if crossed is not None:
                         break
                 if crossed is not None:
-                    _log("    host[%d] SKIP crosses intervening complete "
+                    _log_host("    host[%d] SKIP crosses intervening complete "
                          "module cluster[%d] body %s (gpos %d in gap %d-%d)",
                          di, crossed[0], crossed[1], crossed[2], g_lo, g_hi)
                     continue
@@ -1624,7 +1631,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                     continue
                 # Joining a host already absorbed into this candidate would form a cycle.
                 if is_cluster and _final_host(di, merged_to_host) == cand["cluster_idx"]:
-                    _log("    host[%d] SKIP cycle", di)
+                    _log_host("    host[%d] SKIP cycle", di)
                     continue
                 fp = frontier_pos.get((di, strand, parent))
                 if fp is None:
@@ -1647,7 +1654,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                         allowed = max(allowed,
                                       _TERM_MOMENTUM_FACTOR * steps[len(steps) // 2])
                     if link > allowed:
-                        _log("    host[%d] SKIP link %d bp > %d", di, link, allowed)
+                        _log_host("    host[%d] SKIP link %d bp > %d", di, link, allowed)
                         continue
                 span_pos = [r.genomic_start for r in slots if r.genomic_start is not None]
                 iso_recs = []
@@ -1674,7 +1681,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                             ok, det = False, "only with %s kept against a truncated swap (swapped: %s)" % (
                                 "; ".join(sorted(sk)), why)
                     if not ok:
-                        _log("    host[%d] %s SKIP %s", di, mode, det)
+                        _log_host("    host[%d] %s SKIP %s", di, mode, det)
                         continue
                     gap, comb, kept, replaced, cut = det
                     _log("    host[%d] %s ACCEPT %s dist=%d gap=%s cov=%.3f cut=%d "
