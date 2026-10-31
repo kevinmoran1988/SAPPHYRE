@@ -9,7 +9,7 @@ The stage's output (aa, nt, GFF, cluster CSV) goes one level up (exonfill_place)
 """
 import bisect
 import csv
-from collections import defaultdict
+from collections import Counter, defaultdict
 from isal import igzip as isal_gzip
 import os
 import shutil
@@ -337,6 +337,49 @@ def _alt_rows(bf, rows, resolve, moved=None):
     return alts
 
 
+def _share_acceptors(bf):
+    """Rows holding one input exon take its commonest in-frame acceptor; returns (groups, rows moved)."""
+    ref_p, sc_p = os.path.join(bf, "exonfill.refined.tsv"), os.path.join(bf, "exonfill.exonscores.tsv")
+    ref = [l.rstrip("\n").split("\t") for l in open(ref_p)]
+    scores = [l.rstrip("\n").split("\t") for l in open(sc_p)]
+    at = {(f[0], int(f[1]) - 1): f for f in scores if not f[0].startswith("#") and len(f) > 13}
+    groups = defaultdict(list)
+    for f in ref:
+        if len(f) > 13 and f[13] == "input" and "#" in f[0]:
+            gene, ck = f[0].split("#", 1)
+            plus = f[2] == "+"
+            groups[(gene, ck.split("_")[0], f[1], f[2], f[4], f[5], f[7] if plus else f[6])].append(f)
+    n_groups = n_rows = 0
+    for key, rows in groups.items():
+        plus = key[3] == "+"
+        acc = lambda f: int(f[6] if plus else f[7])
+        votes = Counter(acc(f) for f in rows)
+        if len(votes) < 2 or any((a - b) % 3 for a in votes for b in votes):
+            continue
+        inp = int(key[4] if plus else key[5])
+        target = min(votes, key=lambda a: (-votes[a], abs(a - inp)))
+        model = next(f for f in rows if acc(f) == target)
+        m_score = at.get((model[0], int(model[3])))
+        n_groups += 1
+        for f in rows:
+            shift = (acc(f) - target) if plus else (target - acc(f))  # nt the row must gain at its 5' end
+            s = at.get((f[0], int(f[3])))
+            if not shift or s is None or m_score is None or not s[13] or not m_score[13]:
+                continue
+            nodes = s[13].split(",")
+            n = abs(shift) // 3
+            nodes = m_score[13].split(",")[:n] + nodes if shift > 0 else nodes[n:]
+            s[13] = ",".join(nodes)
+            s[10] = str(len(nodes))
+            f[6 if plus else 7] = str(target)
+            n_rows += 1
+    with open(ref_p, "w") as fp:
+        fp.writelines("\t".join(f) + "\n" for f in ref)
+    with open(sc_p, "w") as fp:
+        fp.writelines("\t".join(f) + "\n" for f in scores)
+    return n_groups, n_rows
+
+
 def do_folder(folder, args, sub_dir):
     if not is_genome_by_flag(folder):
         logv(f"Skipping {folder}: not a genome assembly.")
@@ -376,6 +419,7 @@ def do_folder(folder, args, sub_dir):
         shutil.rmtree(os.path.join(out, "models"), ignore_errors=True)
         os.remove(os.path.join(out, "models.bhmm"))
     logv(f"exonfill: done ({perf_counter() - t1:.1f}s)")
+    logv("exonfill: shared acceptors in %d groups, %d rows moved" % _share_acceptors(out))
     t2 = perf_counter()
     named = dict(rows)
     moved = _moved_rows(out, rows, resolve)
