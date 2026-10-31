@@ -100,3 +100,16 @@ def test_base_copy_keeps_its_row_without_the_first_slot():
     for cr in res:
         in_rows = set().union(*(r.nodes for r in cr.isoform_rows))
         assert {m.rec.node.replace("NODE_", "") for m in cr.members} <= in_rows
+
+
+def test_module_slot_stands_with_the_partner_a_container_reads_through(monkeypatch):
+    import sapphyre.utils.directional_cluster.emit as emit
+    a = _member("a", range(100, 132), 5000, slot=0)
+    b = _member("b", range(100, 133), 6000, slot=0)
+    host = _member("host", range(90, 136), 7000)
+    monkeypatch.setattr(emit, "_retained_intron", lambda c, r, *_: c is host.rec and r is b.rec)
+    kept, _ = emit._evict_subset_fragments([a, b, host], None, ref_columns=None)
+    assert a in kept and b in kept
+    a.module_slot = None
+    kept, _ = emit._evict_subset_fragments([a, b, host], None, ref_columns=None)
+    assert a not in kept

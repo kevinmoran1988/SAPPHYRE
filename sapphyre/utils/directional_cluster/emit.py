@@ -119,6 +119,14 @@ def _evict_subset_fragments(members_meta, median_ref_length, ref_columns=None):
                         {id(m.rec): m.module_slot for m in members_meta}, ref_columns):
                     _dbg("  SKIP eviction of %s -- inside %s's retained intron", _bare(rec_a.node), _bare(rec_b.node))
                     continue
+                # a module partner is what the container reads through: the slot stands together
+                if (shared / len_a >= _FRAGMENT_SUBSET_THRESHOLD and mem_a.module_slot is not None
+                        and any(m.module_slot == mem_a.module_slot and m is not mem_a and _retained_intron(
+                            rec_b, m.rec, [x.rec for x in members_meta],
+                            {id(x.rec): x.module_slot for x in members_meta}, ref_columns)
+                            for m in members_meta)):
+                    _dbg("  SKIP eviction of %s -- its slot sits in %s's retained intron", _bare(rec_a.node), _bare(rec_b.node))
+                    continue
                 if shared / len_a >= _FRAGMENT_SUBSET_THRESHOLD:
                     left_flank = min(rec_a.seq_data_coords) - min(rec_b.seq_data_coords)
                     right_flank = max(rec_b.seq_data_coords) - max(rec_a.seq_data_coords)
