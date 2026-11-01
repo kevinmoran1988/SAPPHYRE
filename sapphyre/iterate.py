@@ -11,6 +11,7 @@ from shutil import rmtree
 import shutil
 from tempfile import NamedTemporaryFile
 from isal import igzip
+import numpy as np
 
 from .utils.core import log_step, logerr, logv
 from .utils.checkpoint import (
@@ -40,6 +41,12 @@ from . import makeref
 # stronger multi-signal assignment the previous iteration already made; a move
 # only happens when a different gene is a clear winner.
 REASSIGN_MARGIN = 0.10
+
+# A tandem run: 30-residue windows with >= 21 matches one period back, >= 60 residues long.
+TANDEM_PERIODS = range(4, 41)
+TANDEM_WINDOW = 30
+TANDEM_MIN_MATCHES = 21
+TANDEM_MIN_RUN = 60
 
 
 def clean(string):
@@ -145,6 +152,35 @@ def group_balanced_mix(clusters, target):
         bisect.insort(tracker, (new_size, group_idx))
 
     return groups
+
+
+def _best_run(matches) -> int:
+    """Length of the best-scoring stretch (match +1, mismatch -2), so a window's overhang isn't counted."""
+    score = peak = length = first = 0
+    for i, hit in enumerate(matches):
+        score += 1 if hit else -2
+        if score <= 0:
+            score, first = 0, i + 1
+        elif score > peak:
+            peak, length = score, i - first + 1
+    return length
+
+
+def has_tandem_run(seq: str) -> bool:
+    """True if seq holds a tandem run of any period in TANDEM_PERIODS."""
+    aa = np.frombuffer(seq.encode(), dtype=np.uint8)
+    for period in TANDEM_PERIODS:
+        if len(aa) < period + TANDEM_WINDOW:
+            break
+        matches = (aa[:-period] == aa[period:]).astype(int)
+        windows = np.convolve(matches, np.ones(TANDEM_WINDOW, dtype=int), "valid") >= TANDEM_MIN_MATCHES
+        if not windows.any():
+            continue
+        edges = np.diff(np.r_[0, windows.astype(int), 0])
+        for start, end in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)):
+            if _best_run(matches[start:end - 1 + TANDEM_WINDOW]) + period >= TANDEM_MIN_RUN:
+                return True
+    return False
 
 
 def _gene_dom_scores(gtop: str, fasta: str) -> dict[int, float]:
@@ -296,6 +332,7 @@ def _iterate(folder, args):
     genes_skipped_no_seqs = 0
     genes_with_hmm_hits = 0
     total_seqs_passed_hmm = 0
+    tandem_skipped = 0
     with (
         NamedTemporaryFile() as temp_to_diamond,
         NamedTemporaryFile() as temp_db_path,
@@ -335,6 +372,9 @@ def _iterate(folder, args):
                 this_seq = seq.upper().replace("-", "").replace("X", "N")
                 if "*" in this_seq:
                     continue  # nor is a sequence that holds a stop
+                if has_tandem_run(this_seq):
+                    tandem_skipped += 1
+                    continue  # nor is a satellite read through in frame
                 this_seqs[len(this_seqs)] = (rank, this_header + "|" + rank, this_seq)
 
             if not this_seqs:
@@ -444,6 +484,7 @@ def _iterate(folder, args):
             f"{genes_skipped_no_seqs} skipped (no seqs), "
             f"{genes_with_hmm_hits} had HMM hits, "
             f"{total_seqs_passed_hmm} total sequences passed filtering, "
+            f"{tandem_skipped} tandem runs skipped, "
             f"{len(out)} sequences for diamond clustering.", level=0)
 
         if not out:
