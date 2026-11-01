@@ -24,6 +24,8 @@ from ..utils.common import PseqStore, is_genome_by_flag, run_root
 from ..utils.core import logv, logerr
 from ..utils.prepare import PARENT_CHUNK_SIZE
 from .exonfill_place import write_layout, write_rows
+from .pseudogene_detect import _TRUNC_CHECK_TYPES, _TRUNC_MIN_RUN, _exonfill_own_stops
+from .repeat_copy import detect_repeat_copies
 
 
 class DbGenome:
@@ -337,8 +339,64 @@ def _alt_rows(bf, rows, resolve, moved=None):
     return alts
 
 
-def _share_acceptors(bf):
-    """Rows holding one input exon take its commonest in-frame acceptor; returns (groups, rows moved)."""
+def _tagged_chains(bf, seqs, resolve, threads):
+    """Chains merge's repeat and truncated checks would tag, read early from the chains and exon scores."""
+    chains, where = defaultdict(list), {}
+    for line in open(os.path.join(bf, "exonfill.chains.tsv")):
+        f = line.rstrip("\n").split("\t")
+        if f[0] == "G":
+            where[f[1]] = (f[3], f[4])
+        elif f[0] == "E" and len(f) > 6 and f[6] == "input":
+            chains[f[1]].append((int(f[2]), int(f[3])))
+    fams = defaultdict(list)
+    for gid in chains:
+        if "#" in gid:
+            gene, ck = gid.split("#", 1)
+            fams[(gene, ck.split("_")[0])].append((gid, ck))
+
+    def seq_of(node):
+        sc, _, a, b = node
+        return seqs[sc][a - 1:b].upper() if sc in seqs else None
+
+    rows = [(gid, g, ck, [(*where[gid], a, b) for a, b in chains[gid]]) for (g, _), v in fams.items() for gid, ck in v]
+    tagged = set(detect_repeat_copies(rows, seq_of, threads))
+    cov = defaultdict(set)
+    for line in open(os.path.join(bf, "exonfill.exonscores.tsv")):
+        f = line.rstrip("\n").split("\t")
+        if len(f) > 13 and not f[0].startswith("#") and f[13]:
+            cov[f[0]].update(int(x) for x in f[13].split(",") if x != "0")
+    # the last run's file: this run's is written after this pass
+    Path(bf, "exonfill.alt_rows.tsv").unlink(missing_ok=True)
+    own_stop = _exonfill_own_stops(bf)
+    meta = {}
+    for r in csv.DictReader(open(os.path.join(resolve, "resolve_clusters.csv"))):
+        meta[(r["gene"].split(".")[0], r["cluster_index"])] = (r["isoform_type"].strip(), (r["pass2_group"] or "").strip(), float(r["cluster_coverage"]))
+    groups = defaultdict(list)
+    for (g, base), v in fams.items():
+        for gid, ck in v:
+            if (g, ck) in meta:
+                groups[(g, base, meta[(g, ck)][1])].append((gid, g, ck))
+    for v in groups.values():
+        yard = max(v, key=lambda r: (meta[(r[1], r[2])][2], len(cov[r[0]])))
+        for gid, g, ck in v:
+            kind = meta[(g, ck)][0]
+            if gid == yard[0] or kind not in _TRUNC_CHECK_TYPES:
+                continue
+            cols = cov[yard[0]] - cov[gid]
+            if kind == "C-terminal" and (g, ck) in own_stop and cov[gid]:
+                cols = {c for c in cols if c <= max(cov[gid])}
+            cols = sorted(cols)
+            run = best = 1 if cols else 0
+            for a, b in zip(cols, cols[1:]):
+                run = run + 1 if b == a + 1 else 1
+                best = max(best, run)
+            if best >= _TRUNC_MIN_RUN:
+                tagged.add(gid)
+    return tagged
+
+
+def _share_acceptors(bf, skip=frozenset()):
+    """Rows holding one input exon take the commonest in-frame acceptor among rows not in skip; returns (groups, rows moved)."""
     ref_p, sc_p = os.path.join(bf, "exonfill.refined.tsv"), os.path.join(bf, "exonfill.exonscores.tsv")
     ref = [l.rstrip("\n").split("\t") for l in open(ref_p)]
     scores = [l.rstrip("\n").split("\t") for l in open(sc_p)]
@@ -356,6 +414,7 @@ def _share_acceptors(bf):
         votes = Counter(acc(f) for f in rows)
         if len(votes) < 2 or any((a - b) % 3 for a in votes for b in votes):
             continue
+        votes = Counter(acc(f) for f in rows if f[0] not in skip) or votes
         inp = int(key[4] if plus else key[5])
         target = min(votes, key=lambda a: (-votes[a], abs(a - inp)))
         model = next(f for f in rows if acc(f) == target)
@@ -419,7 +478,10 @@ def do_folder(folder, args, sub_dir):
         shutil.rmtree(os.path.join(out, "models"), ignore_errors=True)
         os.remove(os.path.join(out, "models.bhmm"))
     logv(f"exonfill: done ({perf_counter() - t1:.1f}s)")
-    logv("exonfill: shared acceptors in %d groups, %d rows moved" % _share_acceptors(out))
+    t_s = perf_counter()
+    skip = _tagged_chains(out, seqs, resolve, max(1, args.processes))
+    logv("exonfill: shared acceptors in %d groups, %d rows moved" % _share_acceptors(out, skip)
+         + f" ({len(skip)} tagged rows without a vote, {perf_counter() - t_s:.1f}s)")
     t2 = perf_counter()
     named = dict(rows)
     moved = _moved_rows(out, rows, resolve)

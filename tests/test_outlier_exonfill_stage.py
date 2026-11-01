@@ -1,5 +1,6 @@
 """Shared acceptor pass in exonfill_stage."""
-from sapphyre.outlier.exonfill_stage import _share_acceptors
+from sapphyre.outlier import exonfill_stage
+from sapphyre.outlier.exonfill_stage import _share_acceptors, _tagged_chains
 
 
 def _refined(row, start, end="140979007", input_start="140978946"):
@@ -43,3 +44,45 @@ def test_rows_with_different_ends_stay_apart(tmp_path):
     _write(tmp_path, [_refined("", "140978925"), _refined("_1", "140978949", "140979010")],
            [_scores("", 19, nodes), _scores("_1", 19, nodes)])
     assert _share_acceptors(str(tmp_path)) == (0, 0)
+
+
+def test_a_tagged_row_gets_no_vote_but_still_moves(tmp_path):
+    nodes = ",".join(str(n) for n in range(797, 816))
+    _write(tmp_path, [_refined("", "140978925"), _refined("_1", "140978949"), _refined("_2", "140978949")],
+           [_scores("", 19, nodes), _scores("_1", 19, nodes), _scores("_2", 19, nodes)])
+    assert _share_acceptors(str(tmp_path), {"Alpha#24_1", "Alpha#24_2"}) == (1, 2)
+    assert [f[6] for f in _read(tmp_path, "exonfill.refined.tsv")] == ["140978925"] * 3
+
+
+def test_a_group_of_tagged_rows_still_votes(tmp_path):
+    nodes = ",".join(str(n) for n in range(797, 816))
+    _write(tmp_path, [_refined("", "140978925"), _refined("_1", "140978949"), _refined("_2", "140978949")],
+           [_scores("", 19, nodes), _scores("_1", 19, nodes), _scores("_2", 19, nodes)])
+    assert _share_acceptors(str(tmp_path), {"Alpha#24", "Alpha#24_1", "Alpha#24_2"}) == (1, 1)
+    assert [f[6] for f in _read(tmp_path, "exonfill.refined.tsv")] == ["140978949"] * 3
+
+
+def _chain_files(tmp_path, rows):
+    """rows: (cluster index, isoform type, coverage, first node, last node)."""
+    chains, scores, csv_rows = [], [], ["gene,cluster_index,isoform_type,pass2_group,cluster_coverage\n"]
+    for ck, kind, coverage, a, b in rows:
+        chains += [f"G\tAlpha#{ck}\tAlpha\tNC_1\t+\t1\t100\n", f"E\tAlpha#{ck}\t101\t130\t1\t10\tinput\n"]
+        nodes = ",".join(str(n) for n in range(a, b + 1))
+        scores.append("\t".join([f"Alpha#{ck}", "1", "NC_1", "+", "101", "130", "1", "10", "input", "0", "10", "NaN", "NaN", nodes]) + "\n")
+        csv_rows.append(f"Alpha.aa.fa,{ck},{kind},,{coverage}\n")
+    (tmp_path / "exonfill.chains.tsv").write_text("".join(chains))
+    (tmp_path / "exonfill.exonscores.tsv").write_text("".join(scores))
+    (tmp_path / "resolve_clusters.csv").write_text("".join(csv_rows))
+
+
+def test_tagged_chains_lists_repeat_copies_and_truncated_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(exonfill_stage, "detect_repeat_copies", lambda rows, seq_of, threads: {"Alpha#24_3"})
+    _chain_files(tmp_path, [("24", "BASE", 0.9, 1, 40), ("24_1", "IMX", 0.8, 1, 30), ("24_2", "IMX", 0.8, 1, 31), ("24_3", "IMX", 0.8, 1, 40)])
+    assert _tagged_chains(str(tmp_path), {"NC_1": "A" * 200}, str(tmp_path), 1) == {"Alpha#24_1", "Alpha#24_3"}
+
+
+def test_a_row_ending_at_its_own_stop_is_measured_to_its_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(exonfill_stage, "detect_repeat_copies", lambda rows, seq_of, threads: set())
+    _chain_files(tmp_path, [("24", "BASE", 0.9, 1, 40), ("24_1", "C-terminal", 0.8, 1, 20)])
+    (tmp_path / "exonfill.gff3").write_text("NC_1\tx\texon\t101\t130\t.\t+\t.\tParent=Alpha#24_1;stop=1\n")
+    assert _tagged_chains(str(tmp_path), {"NC_1": "A" * 200}, str(tmp_path), 1) == set()
