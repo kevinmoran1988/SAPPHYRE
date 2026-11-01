@@ -48,7 +48,8 @@ _TRUNC_CHECK_TYPES = frozenset({"IMX", "C-terminal"})
 _SPLICE_MIN_DISABLEMENTS = 2
 # A frameshift in a gap this short counts as confident (no real intron is this short),
 # as does one inside, or between, the untrimmed hits (column cull trims the residues
-# either side of a frameshift, widening the gap exonfill sees).
+# either side of a frameshift, widening the gap exonfill sees), unless a real intron
+# fits the gap between the row's exons (hits can read into a short intron).
 _FS_MIN_INTRON = 50
 # A split module where no intron fits (neither side has a splice site) and a sibling
 # chain covers the missing model positions in one exon is a deletion, when the gap
@@ -672,7 +673,22 @@ def _exonfill_deletions(results, exonfill_dir):
     return out
 
 
-def _exonfill_findings(results, exonfill_dir, gff_nodes):
+def _intron_fits(genome, pair, strand):
+    """The gap between a junction's two exons is intron length, with a GT or GC donor and an AG acceptor."""
+    (sc, s1, e1), (_, s2, e2) = pair
+    lo, hi = min(e1, e2) + 1, max(s1, s2) - 1
+    if hi - lo + 1 < _FS_MIN_INTRON:
+        return False
+    try:
+        seq = genome.fetch(sc, lo, hi).upper()
+    except KeyError:
+        return False
+    if strand == "+":
+        return seq[:2] in ("GT", "GC") and seq[-2:] == "AG"
+    return seq[:2] == "CT" and seq[-2:] in ("AC", "GC")
+
+
+def _exonfill_findings(results, exonfill_dir, gff_nodes, genome=None):
     """Findings per (family, cluster_idx) from exonfill's alignments:
     frameshifts, stops and non-canonical introns on the refined junction paths
     (disablements.tsv), plus in-frame stops inside each exon (exonscores.tsv,
@@ -741,8 +757,10 @@ def _exonfill_findings(results, exonfill_dir, gff_nodes):
                     continue
                 pos, tight = int(f[5]), f[7] == "1"
                 if f[4] == "fs" and not tight:
+                    pair = jx_spans.get(f[3])
                     tight = (jx_gap.get(f[3], _FS_MIN_INTRON) < _FS_MIN_INTRON
-                             or _in_untrimmed(hits.get((f[1], f[2], f[0].split("#", 1)[0]), ()), pos))
+                             or (_in_untrimmed(hits.get((f[1], f[2], f[0].split("#", 1)[0]), ()), pos)
+                                 and not (genome and pair and _intron_fits(genome, pair, f[2]))))
                 by_chain.setdefault(f[0], []).append((pos, f[4], int(f[6]), tight, f[3]))
 
     def collect(chains, on_junction=None, in_exon=None):
@@ -913,7 +931,8 @@ def run(
     # no intron could fit. A non-empty string tags the cluster pseudogenic;
     # repeat_copy and truncated supersede it, so those rows aren't read.
     scanned = [r for r in results if r.cluster_id not in truncated_cids and r.cluster_id not in repeat_cids]
-    found = _exonfill_findings(scanned, exonfill_dir, gff_nodes)
+    from .exonfill_stage import DbGenome
+    found = _exonfill_findings(scanned, exonfill_dir, gff_nodes, DbGenome(genome_dir) if genome_dir else None)
     deleted = _exonfill_deletions(scanned, exonfill_dir)
     deletion_cids = {r.cluster_id for r in scanned if (r.family, r.cluster_idx) in deleted}
     logv(f"  exonfill alignments: {len(found)} clusters")

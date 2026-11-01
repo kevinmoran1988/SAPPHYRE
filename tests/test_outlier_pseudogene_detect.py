@@ -5,6 +5,8 @@ and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
 
+import pytest
+
 from sapphyre.outlier.pseudogene_detect import _suffix_rank
 
 
@@ -114,6 +116,49 @@ def test_a_split_row_reads_junctions_in_pre_join_numbering(tmp_path):
     got = _exonfill_findings([row], str(tmp_path), gff)[("g", "0_1")]
     # the row has no E1, so only the E2|E3 frameshift is its own
     assert [p for p, *_ in got.frameshifts] == [800]
+
+
+def _frameshift_in_a_hit(tmp_path, strand):
+    """A loose frameshift at 230 inside a raw hit, in the 58 nt gap between two exons."""
+    work = tmp_path / "it" / "outlier" / "exonfill"
+    work.mkdir(parents=True)
+    (tmp_path / "coords").mkdir()
+    (tmp_path / "coords" / "o_coords.gff").write_text(f"s\tSapphyre\texon\t100\t400\t.\t{strand}\t.\tName=n;Parent=g\n")
+    (work / "exonfill.exonscores.tsv").write_text("".join(
+        f"g#0\t{i + 1}\ts\t{strand}\t{a}\t{b}" + "\t0" * 8 + "\t\n" for i, (a, b) in enumerate(((100, 200), (259, 400)))))
+    (work / "exonfill.junctions.tsv").write_text(f"g#0\ts\t{strand}\t0\t1\tok\t58\t0\t--\t--\t-1\tx0\n")
+    (work / "exonfill.disablements.tsv").write_text(f"g#0\ts\t{strand}\tx0\tfs\t230\t1\t0\n")
+    row = PseudoResult(cluster_id="g_0", family="g", cluster_idx="0", current_label="", isoform_type="BASE", scaffold="s",
+                       gff_start=100, gff_end=400, csv_coverage=1.0, covered_cols=frozenset(), ref_columns=frozenset(),
+                       nodes_in_cluster="E0; E1")
+    return row, str(work)
+
+
+class _Gap:
+    def __init__(self, seq):
+        self.seq = seq
+
+    def fetch(self, contig, a, b):
+        assert (a, b) == (201, 258)
+        return self.seq
+
+
+@pytest.mark.parametrize("strand,gap,tight", [("+", "GT" + "A" * 54 + "AG", False), ("-", "CT" + "A" * 54 + "AC", False),
+                                              ("+", "GC" + "A" * 54 + "AG", False), ("-", "CT" + "A" * 54 + "GC", False),
+                                              ("+", "A" * 58, True), ("-", "GT" + "A" * 54 + "AG", True)])
+def test_a_frameshift_in_a_hit_is_not_counted_where_an_intron_fits(tmp_path, strand, gap, tight):
+    from sapphyre.outlier.pseudogene_detect import _exonfill_findings
+    row, work = _frameshift_in_a_hit(tmp_path, strand)
+    gff = {"E0": ("s", 100, 200), "E1": ("s", 259, 400)}
+    got = _exonfill_findings([row], work, gff, _Gap(gap))[("g", "0")]
+    assert [t for *_, t in got.frameshifts] == [tight]
+
+
+def test_a_frameshift_in_a_hit_counts_without_the_genome(tmp_path):
+    from sapphyre.outlier.pseudogene_detect import _exonfill_findings
+    row, work = _frameshift_in_a_hit(tmp_path, "+")
+    gff = {"E0": ("s", 100, 200), "E1": ("s", 259, 400)}
+    assert [t for *_, t in _exonfill_findings([row], work, gff)[("g", "0")].frameshifts] == [True]
 
 
 def test_run_says_when_the_msa_folder_is_missing(tmp_path, monkeypatch):
