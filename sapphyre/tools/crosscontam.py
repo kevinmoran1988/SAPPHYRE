@@ -12,6 +12,7 @@ from shutil import rmtree
 import subprocess
 from sys import intern
 from tempfile import NamedTemporaryFile
+import numpy as np
 from openpyxl import load_workbook
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.common import log_worker_errors, run_tool
@@ -244,6 +245,25 @@ CONTAM_PAIR_IDENTITY = 97.0
 # Points the donor must beat the sequence's own group by. Below IDENTICAL the
 # hit alone does not say whose sequence it is.
 CONTAM_PAIR_MARGIN = 1.0
+
+# Pass 3 runs on what pass 2 left, before merge, because a sequence can hold a
+# foreign block that pass 2 cannot see whole. A block is built from k-mers of
+# this length.
+BLOCK_K = 27
+# Fewest libraries of another group that must hold a k-mer for it to be theirs.
+BLOCK_DONORS = 2
+# Shortest block, and the widest break in k-mer cover inside one. A mismatch to
+# the donor breaks the cover without ending the block.
+BLOCK_MIN_BASES = 40
+BLOCK_MERGE_GAP = 30
+# A block must also sit badly in its own columns, or it is conserved sequence
+# both groups hold. Columns need two other rows to be judged.
+BLOCK_MATCH = 0.90
+BLOCK_MIN_EVALUATED = 20
+# Below this, the rest of a sequence holding a block is off its columns too, so
+# the whole sequence goes. Above it, the block sits on a native contig and only
+# the block goes.
+BLOCK_REST_MATCH = 0.85
 
 ACTION_REPORT = "report_only"
 ACTION_INVESTIGATE = "investigate"
@@ -1111,6 +1131,221 @@ def apply_gene_global(gene_file, input_folders, kicked_headers, compress):
     return True
 
 
+_BASE_CODE = np.full(256, 4, dtype=np.uint8)
+for _i, _c in enumerate(b"ACGT"):
+    _BASE_CODE[_c] = _i
+
+
+def _base_codes(seq):
+    return _BASE_CODE[np.frombuffer(seq.encode(), dtype=np.uint8)]
+
+
+def _kmer_windows(row):
+    """Start column and value of every BLOCK_K-mer holding only ACGT."""
+    n = len(row)
+    none = (np.empty(0, np.int64), np.empty(0, np.uint64))
+    if n < BLOCK_K:
+        return none
+    bad = row >= 4
+    seen = np.concatenate(([0], np.cumsum(bad)))
+    clean = np.flatnonzero(seen[BLOCK_K:] == seen[:-BLOCK_K])
+    if not len(clean):
+        return none
+    powers = np.uint64(4) ** np.arange(BLOCK_K - 1, -1, -1, dtype=np.uint64)
+    values = np.lib.stride_tricks.sliding_window_view(row, BLOCK_K)[clean].astype(np.uint64) @ powers
+    return clean, values
+
+
+def _shared_kmers(gene_file, input_folders, groups):
+    """K-mers two or more groups hold at this gene, and how many libraries of each."""
+    held = defaultdict(lambda: defaultdict(list))
+    for folder in input_folders:
+        path = os.path.join(folder, "nt_blasted", gene_file)
+        if not os.path.exists(path):
+            continue
+        for header, seq in parse_fasta(path):
+            taxa = _extract_taxa(header)
+            if header.endswith(".") or taxa in _CC_EXTERNAL or taxa not in groups:
+                continue
+            _, values = _kmer_windows(_base_codes(seq))
+            if len(values):
+                held[groups[taxa]][taxa].append(values)
+    if len(held) < 2:
+        return None
+    order = sorted(held)
+    tables = []
+    for group in order:
+        per_taxa = [np.unique(np.concatenate(v)) for v in held[group].values()]
+        tables.append(np.unique(np.concatenate(per_taxa), return_counts=True))
+    values, seen_in = np.unique(np.concatenate([t[0] for t in tables]), return_counts=True)
+    shared = values[seen_in >= 2]
+    if not len(shared):
+        return None
+    holders = np.zeros((len(shared), len(order)), dtype=float)
+    for i, (kmers, counts) in enumerate(tables):
+        pos = np.searchsorted(kmers, shared).clip(max=len(kmers) - 1)
+        hit = kmers[pos] == shared
+        holders[hit, i] = counts[pos[hit]]
+    return order, shared, holders
+
+
+def _column_match(row, cols, counts):
+    """Rows matching the majority of the other rows, and rows that could be judged."""
+    cols = cols[row[cols] < 4]
+    if not len(cols):
+        return 0, 0
+    bases = row[cols]
+    others = counts[:, cols].copy()
+    others[bases, np.arange(len(cols))] -= 1
+    judged = others.sum(0) >= 2
+    match = judged & (others[bases, np.arange(len(cols))] == others.max(0))
+    return int(match.sum()), int(judged.sum())
+
+
+def _foreign_blocks(row, own, panel, group_size, counts):
+    """Yield (first column, last column, donor group) for each foreign block on a row."""
+    order, shared, holders = panel
+    if own not in order:
+        return
+    start, values = _kmer_windows(row)
+    if not len(values):
+        return
+    pos = np.searchsorted(shared, values).clip(max=len(shared) - 1)
+    hit = shared[pos] == values
+    if not hit.any():
+        return
+    start, held = start[hit], holders[pos[hit]].copy()
+    d = order.index(own)
+    size = np.array([group_size[g] for g in order], dtype=float)
+    # the row's own library always holds its own k-mers
+    own_share = np.maximum(held[:, d] - 1, 0) / max(1, size[d] - 1)
+    held[:, d] = 0
+    share = held / size
+    top = share.argmax(1)
+    donors = held[np.arange(len(top)), top]
+    best = share[np.arange(len(top)), top]
+    foreign = (donors >= BLOCK_DONORS) & (best > own_share) & (own_share < OWN_GROUP_SUPPORT)
+    if not foreign.any():
+        return
+    start, top = start[foreign], top[foreign]
+    cover = np.zeros(len(row) + 1, dtype=int)
+    np.add.at(cover, start, 1)
+    np.add.at(cover, start + BLOCK_K, -1)
+    covered = np.flatnonzero(np.cumsum(cover)[:-1] > 0)
+    for run in np.split(covered, np.flatnonzero(np.diff(covered) > BLOCK_MERGE_GAP + 1) + 1):
+        cols = np.arange(run[0], run[-1] + 1)
+        if (row[cols] < 4).sum() < BLOCK_MIN_BASES:
+            continue
+        match, judged = _column_match(row, cols, counts)
+        if judged >= BLOCK_MIN_EVALUATED and match / judged < BLOCK_MATCH:
+            inside = (start >= cols[0]) & (start <= cols[-1])
+            yield int(cols[0]), int(cols[-1]), order[int(np.bincount(top[inside]).argmax())]
+
+
+def _library_counts(reads, width):
+    """Column base counts over one row per library, deepest sequence on top."""
+    rows = defaultdict(lambda: np.full(width, 4, dtype=np.uint8))
+    for header, seq in sorted(reads, key=lambda r: _seq_depth(r[0]) or 0):
+        codes = _base_codes(seq)
+        have = codes < 4
+        rows[_extract_taxa(header)][have] = codes[have]
+    matrix = np.array(list(rows.values()))
+    return np.stack([(matrix == b).sum(0) for b in range(4)])
+
+
+def block_gene(gene_file, input_folders, groups, group_size):
+    """Pass 3: take this gene's foreign blocks out of nt_blasted and aa_blasted.
+
+    A sequence that is mostly foreign, or whose remainder is also off its columns,
+    goes whole. Otherwise whole codons of the block are gapped, so aa and nt stay
+    in step and the native contig stays. Merge then runs on what is left.
+    """
+    panel = _shared_kmers(gene_file, input_folders, groups)
+    if panel is None:
+        return []
+    out = []
+    for folder in input_folders:
+        nt_path = os.path.join(folder, "nt_blasted", gene_file)
+        if not os.path.exists(nt_path):
+            continue
+        reads = list(parse_fasta(nt_path))
+        widths = {len(seq) for _, seq in reads}
+        if len(widths) != 1:
+            continue
+        counts = _library_counts(reads, widths.pop())
+        kicked, cuts = set(), {}
+        for header, seq in reads:
+            taxa = _extract_taxa(header)
+            if header.endswith(".") or taxa in _CC_EXTERNAL or taxa not in groups:
+                continue
+            row = _base_codes(seq)
+            blocks = list(_foreign_blocks(row, groups[taxa], panel, group_size, counts))
+            if not blocks:
+                continue
+            inside = np.zeros(len(row), dtype=bool)
+            for first, last, _ in blocks:
+                inside[first:last + 1] = True
+            residues = row < 4
+            match, judged = _column_match(row, np.flatnonzero(residues & ~inside), counts)
+            whole = (
+                (residues & inside).sum() >= OUTLIER_COVERAGE * residues.sum()
+                or (judged >= BLOCK_MIN_EVALUATED and match / judged < BLOCK_REST_MATCH)
+            )
+            if whole:
+                kicked.add(header)
+            else:
+                cuts[header] = [(first // 3, last // 3 + 1) for first, last, _ in blocks]
+            for first, last, donor in blocks:
+                out.append((gene_file, taxa, groups[taxa], donor, first, last,
+                            int(residues[first:last + 1].sum()), "kick" if whole else "cut"))
+        if not kicked and not cuts:
+            continue
+        aa_path = os.path.join(folder, "aa_blasted", gene_file.replace(".nt.", ".aa."))
+        for path, step in ((nt_path, 3), (aa_path, 1)):
+            if not os.path.exists(path):
+                continue
+            kept = []
+            for header, seq in parse_fasta(path):
+                if header in kicked:
+                    continue
+                if header in cuts:
+                    row = bytearray(seq.encode())
+                    for lo, hi in cuts[header]:
+                        row[lo * step:hi * step] = b"-" * ((hi - lo) * step)
+                    seq = row.decode()
+                    if not seq.strip("-"):
+                        continue
+                kept.append((header, seq))
+            if step == 3 and not kept:
+                os.remove(nt_path)
+                if os.path.exists(aa_path):
+                    os.remove(aa_path)
+                break
+            write_fasta(path, kept, path.endswith(".gz"))
+    return out
+
+
+def remove_foreign_blocks(args, genes, groups, external):
+    """Pass 3 over every gene, across all input folders."""
+    group_size = Counter(groups.values())
+    jobs = [(gene, args.INPUT, groups, group_size) for gene in genes]
+    if args.processes <= 1:
+        _init_cc_worker(external)
+        blocks = [b for job in jobs for b in block_gene(*job)]
+    else:
+        with Pool(
+            args.processes, initializer=_init_cc_worker, initargs=(external,)
+        ) as pool:
+            blocks = [b for batch in pool.starmap(block_gene, jobs) for b in batch]
+    with open(os.path.join(args.INPUT[0], "foreign_blocks.global.csv"), "w", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["gene", "taxa", "group", "donor", "first", "last", "bases", "action"])
+        writer.writerows(blocks)
+    print(f"Foreign blocks: {len(blocks)} across {len({b[1] for b in blocks})} libraries; "
+          f"{sum(b[6] for b in blocks)} bases, "
+          f"{sum(b[7] == 'kick' for b in blocks)} in sequences removed whole")
+
+
 def _write_reports(
     out_root,
     suffix,
@@ -1413,6 +1648,9 @@ def global_main(args):
     else:
         with Pool(args.processes) as pool:
             pool.starmap(apply_gene_global, apply_jobs)
+
+    if not args.skip_foreign_blocks:
+        remove_foreign_blocks(args, genes, groups, external)
 
     out_root = args.INPUT[0]
     if generate_names and names_file is not None:

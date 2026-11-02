@@ -2364,6 +2364,11 @@ def subcmd_crosscontam(subparser):
         help="Run one BLAST check per gene across all input folders.",
     )
     parser.add_argument(
+        "--skip-foreign-blocks",
+        action="store_true",
+        help="With --global-check, keep sequence blocks that belong to another group.",
+    )
+    parser.add_argument(
         "--similarity-log-format",
         choices=["txt", "csv"],
         default="txt",
