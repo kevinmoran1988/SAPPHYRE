@@ -236,6 +236,15 @@ OWN_GROUP_SUPPORT = 0.34
 # so it assembles shallow where the library's real sequence is deep.
 OUTLIER_DEPTH = 0.5
 
+# Inside a pair pass 1 called contamination, a shallow sequence need not be the
+# same molecule as its donor. Carryover from a relative of the donor sits just
+# under IDENTICAL. Keep this at or above OWN_GROUP_IDENTITY, the floor of the
+# strong hits pass 2 reads.
+CONTAM_PAIR_IDENTITY = 97.0
+# Points the donor must beat the sequence's own group by. Below IDENTICAL the
+# hit alone does not say whose sequence it is.
+CONTAM_PAIR_MARGIN = 1.0
+
 ACTION_REPORT = "report_only"
 ACTION_INVESTIGATE = "investigate"
 
@@ -316,11 +325,14 @@ def _write_similarity_results(outfile, log_format, filtered_results, csv_writer=
 # Whitelisted taxa, exempt from the screen. Published to workers through the
 # pool initializer rather than copied onto every job.
 _CC_EXTERNAL = frozenset()
+# Library pairs pass 1 called contamination, published the same way.
+_CC_PAIRS = frozenset()
 
 
-def _init_cc_worker(external):
-    global _CC_EXTERNAL
+def _init_cc_worker(external, pairs=frozenset()):
+    global _CC_EXTERNAL, _CC_PAIRS
     _CC_EXTERNAL = external
+    _CC_PAIRS = pairs
 
 
 def _run_blast(gene_file, blast_db_path, sequences, overwrite):
@@ -637,6 +649,15 @@ def _entity_groups(pair_rows, group_data, all_tax_ids):
 
 
 @log_worker_errors
+def _contaminated_pairs(pair_rows):
+    """Library pairs pass 1 called contamination."""
+    return frozenset(
+        frozenset((row["taxa_a"], row["taxa_b"]))
+        for row in pair_rows
+        if row["classification"] == CLASS_CONTAMINATION
+    )
+
+
 def outlier_gene(gene_file, sources, blast_db_path, groups, depth_floor):
     """Pass 2: sequences at this locus that belong to somebody else.
 
@@ -660,7 +681,10 @@ def outlier_gene(gene_file, sources, blast_db_path, groups, depth_floor):
 
     other = defaultdict(float)
     own_support = defaultdict(set)
+    own_best = defaultdict(float)
+    paired = defaultdict(float)
     donor = {}
+    paired_donor = {}
     for line in _read_strong_hits(blast_path):
         cols = line.rstrip("\n").split("\t")
         if len(cols) < 7 or cols[0] == cols[1]:
@@ -697,38 +721,50 @@ def outlier_gene(gene_file, sources, blast_db_path, groups, depth_floor):
             if group == other_group:
                 if identity >= OWN_GROUP_IDENTITY:
                     own_support[header].add(theirs[1])
+                    own_best[header] = max(own_best[header], identity)
             elif mine[2] and mine[5] / mine[2] >= OUTLIER_COVERAGE:
                 if identity > other[header]:
                     other[header] = identity
                     donor[header] = (mine, theirs)
+                if (
+                    identity > paired[header]
+                    and frozenset((mine[1], theirs[1])) in _CC_PAIRS
+                ):
+                    paired[header] = identity
+                    paired_donor[header] = (mine, theirs)
 
     out = []
     for header, best_other in other.items():
-        if best_other < IDENTICAL:
-            continue
         taxa = _extract_taxa(header)
         floor = depth_floor.get(taxa)
         seq_depth = _seq_depth(header)
         measured = floor is not None and seq_depth is not None
         deep = measured and seq_depth >= floor
         mates = len(present.get(groups.get(taxa), ())) - 1
-        if mates > 0:
-            # Its own group can speak for it, so both have to agree: the
-            # group no longer recognises it, and it is too shallow to be the
-            # library's own. A sequence carrying no depth is judged on the
-            # group alone.
-            if len(own_support[header]) >= OWN_GROUP_SUPPORT * mates:
-                continue
-            if deep:
-                continue
-        elif deep:
-            # One library per organism, so nothing of its own to compare
-            # against. Depth decides where the library is deep enough for the
-            # ratio to mean anything; where it is not, identity and span are
-            # all there is, and a lone library is the case contamination is
-            # least likely to be caught any other way.
+        # Its own group can speak for it, so both have to agree: the group no
+        # longer recognises it, and it is too shallow to be the library's own.
+        # A sequence carrying no depth is judged on the group alone. With one
+        # library per organism there is nothing of its own to compare against.
+        # Depth decides where the library is deep enough for the ratio to mean
+        # anything; where it is not, identity and span are all there is, and a
+        # lone library is the case contamination is least likely to be caught
+        # any other way.
+        if mates > 0 and len(own_support[header]) >= OWN_GROUP_SUPPORT * mates:
             continue
-        mine, theirs = donor[header]
+        if best_other >= IDENTICAL and not deep:
+            mine, theirs = donor[header]
+        elif (
+            measured
+            and seq_depth < floor / OUTLIER_DEPTH
+            and paired[header] >= CONTAM_PAIR_IDENTITY
+            and paired[header] >= own_best[header] + CONTAM_PAIR_MARGIN
+        ):
+            # Under the library's median depth, from a pair already judged
+            # contaminated, and closer to the donor than to its own group.
+            mine, theirs = paired_donor[header]
+            best_other = paired[header]
+        else:
+            continue
         out.append({
             "gene": gene_file,
             "header": header,
@@ -1227,6 +1263,8 @@ def main(args):
         del identities, longest, folded
         groups = _entity_groups(pair_rows, group_data, all_tax_ids)
         depth_floor = _depth_floors(depths)
+        initargs = (external, _contaminated_pairs(pair_rows))
+        _init_cc_worker(*initargs)
         out_jobs = [(gene, [nt_input], blast_db_path, groups, depth_floor) for gene in genes]
         if args.processes <= 1:
             records = [r for job in out_jobs for r in outlier_gene(*job)]
@@ -1347,6 +1385,8 @@ def global_main(args):
     groups = _entity_groups(pair_rows, group_data, all_tax_ids)
     sources = [os.path.join(folder, "nt") for folder in args.INPUT]
     depth_floor = _depth_floors(depths)
+    initargs = (external, _contaminated_pairs(pair_rows))
+    _init_cc_worker(*initargs)
     out_jobs = [(gene, sources, blast_db_path, groups, depth_floor) for gene in genes]
     if args.processes <= 1:
         records = [r for job in out_jobs for r in outlier_gene(*job)]
