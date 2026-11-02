@@ -1,7 +1,8 @@
 """Per-gene BATH profile cache shared by hmmsearch and align.
 
 An entry is a pair: the gzipped ``.bhmm.gz`` model and the exact MSA it was
-built from.  BATH reads a ``.gz`` model directly through ``gzip -dc``.
+built from, gzipped as ``.template.afa.gz``.  BATH reads a ``.gz`` model directly
+through ``gzip -dc``; align unpacks the template to scratch for ``--mapali``.
 ``bathalign --mapali`` recomputes that MSA's checksum and dies with
 ``--mapali MSA <f> isn't same as the one HMM came from (checksum mismatch)``
 when it disagrees, so the two only ever travel together.
@@ -77,24 +78,27 @@ def entry_paths(bhmm_folder, gene, table):
     miss rather than reuse.
     """
     stem = path.join(bhmm_folder, f"{gene}.ct{table}.v{CACHE_VERSION}")
-    return f"{stem}.template.afa", f"{stem}.bhmm.gz"
+    return f"{stem}.template.afa.gz", f"{stem}.bhmm.gz"
 
 
 def lookup(bhmm_folder, gene, table):
     """Return an existing ``(template_path, model_path)`` pair, or ``None``.
 
     A half-written entry reads as a miss -- a model without its template is
-    unusable, and vice versa.  An uncompressed ``.bhmm`` from an older run
-    still counts as a hit.
+    unusable, and vice versa.  Uncompressed files from an older run still
+    count as a hit.
     """
     if not bhmm_folder:
         return None
     template_path, model_path = entry_paths(bhmm_folder, gene, table)
-    if not path.isfile(template_path):
+    for template in (template_path, template_path.removesuffix(".gz")):
+        if path.isfile(template):
+            break
+    else:
         return None
     for candidate in (model_path, model_path.removesuffix(".gz")):
         if path.isfile(candidate):
-            return template_path, candidate
+            return template, candidate
     return None
 
 
@@ -104,8 +108,8 @@ def build_entry(bhmm_folder, gene, aln_file, table):
     Both files land via ``replace`` so a crashed build can't leave a torn pair
     for the next stage to pick up.  Unlike the align-only models built inside
     ``hmm_align``, this one keeps the full E-value fits: bathsearch reads those
-    STATS lines.  bathbuild only writes plain text, so the model is gzipped
-    here before it lands.
+    STATS lines.  bathbuild only handles plain text, so both are gzipped here
+    before they land.
     """
     makedirs(bhmm_folder, exist_ok=True)
     template_path, model_path = entry_paths(bhmm_folder, gene, table)
@@ -113,11 +117,12 @@ def build_entry(bhmm_folder, gene, aln_file, table):
     records = canonical_template(list(parse_fasta(aln_file, True)))
 
     # Per-process suffix so concurrent workers can't collide on a temp name.
+    template_plain = f"{template_path}.{getpid()}.plain.tmp"
     template_tmp = f"{template_path}.{getpid()}.tmp"
     plain_tmp = f"{model_path}.{getpid()}.plain.tmp"
     model_tmp = f"{model_path}.{getpid()}.tmp"
     try:
-        write_fasta(template_tmp, records)
+        write_fasta(template_plain, records)
         run_tool(
             [
                 "bathbuild",
@@ -130,21 +135,22 @@ def build_entry(bhmm_folder, gene, aln_file, table):
                 "-n",
                 gene,
                 plain_tmp,
-                template_tmp,
+                template_plain,
             ],
             "bathbuild",
             context=f"for {gene}",
             stdout=DEVNULL,
             stderr=PIPE,
         )
-        # Models are plain ASCII and compress well.
-        with open(plain_tmp, "rb") as plain, isal_gzip.open(model_tmp, "wb") as packed:
-            copyfileobj(plain, packed)
+        # Both are plain ASCII and compress well.
+        for source, target in ((template_plain, template_tmp), (plain_tmp, model_tmp)):
+            with open(source, "rb") as plain, isal_gzip.open(target, "wb") as packed:
+                copyfileobj(plain, packed)
         # Template first: a reader that sees the model must also see its pair.
         replace(template_tmp, template_path)
         replace(model_tmp, model_path)
     finally:
-        for leftover in (template_tmp, plain_tmp, model_tmp):
+        for leftover in (template_plain, template_tmp, plain_tmp, model_tmp):
             if path.exists(leftover):
                 remove(leftover)
 

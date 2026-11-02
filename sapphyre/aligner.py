@@ -631,24 +631,40 @@ class Aligner:
             data = isal_gzip.decompress(data)
         return ((record.id, record.seq) for record in parse_fastx_string(data.decode()))
 
+    def _scratch_copy(self, name, data, scratch):
+        """Write a cache file to scratch for bathalign, unpacking a gzipped template."""
+        if name.endswith(".afa.gz"):
+            data = isal_gzip.decompress(data)
+            name = name.removesuffix(".gz")
+        with NamedTemporaryFile(
+            dir=self.tmpdir, prefix="bhmm_", suffix="_" + name, delete=False
+        ) as fp:
+            scratch.append(fp.name)
+            fp.write(data)
+        return fp.name
+
     def _cached_profile(self, gene, scratch):
-        """A gene's cached (template, model) paths or None; copies out of a sealed bhmm are added to scratch."""
+        """A gene's cached (template, model) paths or None; a gzipped template or copies out of a
+        sealed bhmm are added to scratch."""
         table = str(self.table or 1)
         if self.bhmm_members is None:
-            return lookup(self.bhmm_folder, gene, table)
+            cached = lookup(self.bhmm_folder, gene, table)
+            if not cached or not cached[0].endswith(".gz"):
+                return cached
+            with open(cached[0], "rb") as fp:
+                return self._scratch_copy(path.basename(cached[0]), fp.read(), scratch), cached[1]
         template, model = map(path.basename, entry_paths(self.bhmm_folder, gene, table))
+        if template not in self.bhmm_members:
+            template = template.removesuffix(".gz")
         if model not in self.bhmm_members:
             model = model.removesuffix(".gz")
         if template not in self.bhmm_members or model not in self.bhmm_members:
             return None
         # bathalign needs real files, so the pair goes to scratch for this gene.
-        for name in (template, model):
-            with NamedTemporaryFile(
-                dir=self.tmpdir, prefix="bhmm_", suffix="_" + name, delete=False
-            ) as fp:
-                scratch.append(fp.name)
-                fp.write(read_member(*self.bhmm_members[name]))
-        return scratch[-2], scratch[-1]
+        return tuple(
+            self._scratch_copy(name, read_member(*self.bhmm_members[name]), scratch)
+            for name in (template, model)
+        )
 
     def _group_ref_paths(self, gene, ref_dir, suffix):
         """Sorted ``iteration<N>_<gene>_group<k><suffix>[.gz]`` paths in ``ref_dir``.
