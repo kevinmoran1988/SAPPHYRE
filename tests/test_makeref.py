@@ -26,37 +26,34 @@ def test_calculate_splice():
 
 
 def test_cull():
-    assert ([(r.header, r.seq) for r in cull([AlignedRecord('a','--ABC--','g'), AlignedRecord('b','--ABD--','g')], 0.5, False)[1]]) == ([('a', 'ABC'), ('b', 'ABD')])
+    assert ([(r.header, r.seq) for r in cull([AlignedRecord('a','--ABC--','g'), AlignedRecord('b','--ABD--','g')], 0.5)]) == ([('a', 'ABC'), ('b', 'ABD')])
 
 
-def test_cull_reports_nt_flanks():
-    nt_flanks, kept = cull([AlignedRecord('a', '-AB-C-', 'g'), AlignedRecord('b', 'XAB-CY', 'g')], 0.6, True)
-    assert nt_flanks == {'a': (0, 0), 'b': (1, 1)}
+def test_cull_trims_to_the_columns_that_pass():
+    kept = cull([AlignedRecord('a', '-AB-C-', 'g'), AlignedRecord('b', 'XAB-CY', 'g')], 0.6)
     assert [(r.header, r.seq) for r in kept] == [('a', 'AB-C'), ('b', 'AB-C')]
 
 
 def test_cull_no_column_meets_threshold():
-    assert cull([AlignedRecord('a', 'A--', 'g'), AlignedRecord('b', '--C', 'g')], 0.9, False) == ({}, [])
+    assert cull([AlignedRecord('a', 'A--', 'g'), AlignedRecord('b', '--C', 'g')], 0.9) == []
 
 
 def test_internal_cull():
-    assert ([(r.header, r.seq) for r in internal_cull([AlignedRecord('a','A-C','g'), AlignedRecord('b','A-C','g')], 0.4, False)[1]]) == ([('a', 'AC'), ('b', 'AC')])
+    assert ([(r.header, r.seq) for r in internal_cull([AlignedRecord('a','A-C','g'), AlignedRecord('b','A-C','g')], 0.4)]) == ([('a', 'AC'), ('b', 'AC')])
 
 
-def test_internal_cull_reports_nt_codon_offsets():
-    nt_culls, kept = internal_cull(
+def test_internal_cull_drops_mostly_gap_columns():
+    kept = internal_cull(
         [AlignedRecord('a', 'AB-CD', 'g'), AlignedRecord('b', 'A--CD', 'g'), AlignedRecord('c', 'ABX-D', 'g')],
-        0.4, True,
+        0.4,
     )
-    # Column 2 is two-thirds gaps; only 'c' has a residue there, its third (codon offset 6).
-    assert nt_culls == {'a': set(), 'b': set(), 'c': {6}}
+    # Column 2 is two-thirds gaps; only 'c' has a residue there.
     assert [(r.header, r.seq, r.start, r.end) for r in kept] == [('a', 'ABCD', 0, 4), ('b', 'A-CD', 0, 4), ('c', 'AB-D', 0, 4)]
 
 
 def test_internal_cull_at_full_threshold_keeps_everything():
     records = [AlignedRecord('a', 'A-C', 'g'), AlignedRecord('b', 'A-T', 'g')]
-    nt_culls, kept = internal_cull(records, 1.0, True)
-    assert nt_culls == {'a': set(), 'b': set()}
+    kept = internal_cull(records, 1.0)
     assert kept is records
     assert [(r.header, r.seq) for r in kept] == [('a', 'A-C'), ('b', 'A-T')]
 
@@ -107,7 +104,7 @@ def test_run_local_check_marks_failed_records():
     taxa = [f'{1001 + k}_0' for k in range(8)]
     headers = [f'{taxon}:{k:06d}' for k, taxon in enumerate(taxa)]
     records = [AlignedRecord(h, s, 'g') for h, s in zip(headers, seqs)]
-    sequences = [Sequence(h, h, s, None, taxon, 'g') for h, s, taxon in zip(headers, seqs, taxa)]
+    sequences = [Sequence(h, h, s, taxon, 'g') for h, s, taxon in zip(headers, seqs, taxa)]
     passed, failed = run_local_check(records, sequences, 0.4, 0.5)
     assert [r.header for r in passed] == headers[:7]
     assert [(r.header, r.fail, r.all_mean) for r in failed] == [('1008_0:000007', 'local:1-30', 0.4)]
@@ -141,8 +138,8 @@ def test_raw_holds_exactly_the_current_input(tmp_path):
     (raw / "g0.fa.gz").write_bytes(b"")  # a gene no longer in the input
     seq_set = SequenceSet("s")
     for taxon, seq in (("1001", "MKV"), ("1002", "MKL")):
-        seq_set.add_sequence(Sequence(f"{taxon}:1", f"{taxon}:1", seq, None, taxon, "g1"))
-    generate_raw(seq_set, 1, raw, None, True)
+        seq_set.add_sequence(Sequence(f"{taxon}:1", f"{taxon}:1", seq, taxon, "g1"))
+    generate_raw(seq_set, 1, raw, True)
     assert sorted(p.name for p in raw.iterdir()) == ["g1.fa.gz"]
     assert [s for _h, s in parse_fasta(raw / "g1.fa.gz")] == ["MKV", "MKL"]
 
@@ -211,10 +208,11 @@ def test_rebuild_keeps_nothing_of_a_dropped_gene(tmp_path, monkeypatch):
         cli.main()
 
     build(["g1", "g2"])
-    (sets / "S" / "raw_nt").mkdir()  # NT from an earlier build with an NT input
+    for legacy in ("raw_nt", "trimmed_nt", "cleaned_nt"):
+        (sets / "S" / legacy).mkdir(exist_ok=True)  # left by a build from when references carried NT
     build(["g1"])
     assert sorted(p.name for p in (sets / "S" / "aln").iterdir()) == ["g1.aln.fa.gz"]
-    assert not (sets / "S" / "raw_nt").exists()
+    assert not any((sets / "S" / legacy).exists() for legacy in ("raw_nt", "trimmed_nt", "cleaned_nt"))
     db = wrap_rocks.RocksDB(str(sets / "S" / "rocksdb"), read_only=True)
     try:
         assert db.get_bytes("getcore:g1") is not None and db.get_bytes("getcore:g2") is None

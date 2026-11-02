@@ -11,7 +11,6 @@ from sapphyre.utils.codon_map_nt import _parse_aligned_result
 
 
 def test__reconcile_pair_lengths():
-    assert (_reconcile_pair_lengths('G', 'ref.', 'AB-C', 'XXXXXX', 0)) == (('AB-C', 'XXXXXX'))
     assert (_reconcile_pair_lengths('G', 'h', 'A-B', 'XXXYYY', 0)) == (('A-B', 'XXXYYY'))
     assert (_reconcile_pair_lengths('G', 'h', 'A-B', 'XXXYYYZZZ', 0)) == (('A-B', 'XXXYYY'))
     assert (_reconcile_pair_lengths('G', 'h', 'ABC', 'XXXYYY', 0)) == (('AB-', 'XXXYYY'))

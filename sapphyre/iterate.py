@@ -854,7 +854,6 @@ def _iterate(folder, args):
         "skip_violation_filter": False,
         "local_check_drop": 0.4,
         "local_check_whole_gap": 0.5,
-        "nt_input": None,
         "align": False,
         "count": False,
         "cull_percent": 0,

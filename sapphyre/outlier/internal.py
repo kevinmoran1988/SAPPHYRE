@@ -203,7 +203,7 @@ def run_internal_records(
         None, consensus_threshold, distance_threshold, no_dupes,
         minimum_depth, minimum_length, minimum_overlap, records=aa_records,
     )
-    nt_passing, nt_failing, nt_references, nt_fail_dict, nt_consensus = do_internal(
+    nt_passing, nt_failing, _, nt_fail_dict, nt_consensus = do_internal(
         None, consensus_threshold_nt, distance_threshold_nt, no_dupes,
         minimum_depth, minimum_length, minimum_overlap,
         existing_fails=aa_failing, records=nt_records,
@@ -212,7 +212,7 @@ def run_internal_records(
     if not aa_passing:
         return [], [], aa_fail_dict, nt_fail_dict, aa_consensus, nt_consensus
     aa_out = [rec.get_pair() for rec in aa_references + aa_passing]
-    nt_out = [rec.get_pair() for rec in nt_references + nt_passing]
+    nt_out = [rec.get_pair() for rec in nt_passing]
     return aa_out, nt_out, aa_fail_dict, nt_fail_dict, aa_consensus, nt_consensus
 
 
@@ -269,7 +269,7 @@ def run_internal(
         minimum_overlap,
     )
 
-    nt_passing, nt_failing, nt_references, nt_fail_dict, nt_consensus = do_internal(
+    nt_passing, nt_failing, _, nt_fail_dict, nt_consensus = do_internal(
         Path(nt_input, path.basename(gene).replace(".aa.", ".nt.")),
         consensus_threshold_nt,
         distance_threshold_nt,
@@ -307,7 +307,7 @@ def run_internal(
         return
 
     aa_out = [rec.get_pair() for rec in aa_references + aa_passing]
-    nt_out = [rec.get_pair() for rec in nt_references + nt_passing]
+    nt_out = [rec.get_pair() for rec in nt_passing]
 
     aa_output = Path(output_path, "aa", path.basename(gene))
     write_fasta(

@@ -1894,13 +1894,6 @@ def subcmd_makeref(sp):
         "is at least this. {DEFAULT: 0.5}",
     )
     par.add_argument(
-        "-nt",
-        "--nt-input",
-        type=str,
-        help="Path to NT input.",
-        default=None,
-    )
-    par.add_argument(
         "-aln",
         "--align",
         action="store_true",

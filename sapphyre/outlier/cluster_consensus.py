@@ -423,7 +423,7 @@ def do_gene(
     ]
     nt_out = [
         (h, s) for h, s in parse_fasta(path.join(nt_gene_input_path, nt_gene_name))
-        if h.endswith(".") or h in allowed
+        if h in allowed
     ]
 
     write_fasta(path.join(aa_gene_output_path, gene), aa_out, compress=compress)

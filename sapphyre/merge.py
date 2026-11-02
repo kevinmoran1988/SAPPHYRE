@@ -439,9 +439,8 @@ def do_protein(
     comparison_sequences = defaultdict(Counter)
     for header, sequence in references:
         gene_out.append((header, sequence))
-        if protein == "aa":
-            for i, let in enumerate(sequence):
-                comparison_sequences[i][let] += 1
+        for i, let in enumerate(sequence):
+            comparison_sequences[i][let] += 1
 
     # Grab all the candidate sequences and sort into taxa id based groups
     taxa_groups = {}

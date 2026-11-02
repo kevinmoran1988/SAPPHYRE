@@ -29,12 +29,8 @@ def _reconcile_pair_lengths(
 
     Rather than let that happen, trim the unsupported tail off whichever side is
     longer so the pair is internally consistent, and log the header + delta so
-    the true upstream source can be pinned on a real run. Refs (headers ending
-    in ``.``) are returned untouched.
+    the true upstream source can be pinned on a real run.
     """
-    if header.endswith("."):
-        return aa_seq, nt_seq
-
     aa_residues = sum(1 for c in aa_seq if c not in "-.")
     expected_nt = aa_residues * 3
     if len(nt_seq) == expected_nt:
@@ -105,22 +101,13 @@ def _resolve_fasta_path(
     return None
 
 
-def _load_nt_records(nt_file: str) -> tuple[dict[str, NTRecord], bool]:
-    """Load NT records and detect whether the NT file starts with refs."""
-    nt_records: dict[str, NTRecord] = {}
-    nt_has_refs = False
-
-    for i, (nt_header, nt_seq) in enumerate(parse_fasta(nt_file)):
-        if i == 0 and nt_header.endswith("."):
-            nt_has_refs = True
-        nt_records[nt_header] = (nt_header, nt_seq)
-
-    return nt_records, nt_has_refs
+def _load_nt_records(nt_file: str) -> dict[str, NTRecord]:
+    """Load NT records keyed by header."""
+    return {nt_header: (nt_header, nt_seq) for nt_header, nt_seq in parse_fasta(nt_file)}
 
 
-def _load_aa_records(aa_file: str) -> tuple[list[AARecord], list[AARecord], list[str]]:
-    """Load AA records split into refs and candidates plus the original order."""
-    aa_refs: list[AARecord] = []
+def _load_aa_records(aa_file: str) -> tuple[list[AARecord], list[str]]:
+    """Load AA candidate records, without references, plus their original order."""
     aa_candidates: list[AARecord] = []
     aa_order: list[str] = []
 
@@ -129,7 +116,6 @@ def _load_aa_records(aa_file: str) -> tuple[list[AARecord], list[AARecord], list
         clean_seq = aa_seq.strip().replace(".", "-")
 
         if clean_header.endswith("."):
-            aa_refs.append((clean_header, clean_seq))
             continue
 
         aa_order.append(clean_header)
@@ -137,7 +123,7 @@ def _load_aa_records(aa_file: str) -> tuple[list[AARecord], list[AARecord], list
 
     # Sort candidates by first and last non-gap positions.
     aa_candidates.sort(key=lambda record: find_index_pair(record[1], "-"))
-    return aa_refs, aa_candidates, aa_order
+    return aa_candidates, aa_order
 
 
 def _parse_aligned_result(aligned_result: str) -> list[tuple[str, str]]:
@@ -164,21 +150,19 @@ def _read_and_convert_fasta_files(
     verbose: int,
 ) -> tuple[Pn2CodonInput | None, list[str]]:
     """Load AA/NT pairs and convert them into pn2codon's expected input shape."""
-    nt_records, nt_has_refs = _load_nt_records(nt_file)
-    aa_refs, aa_candidates, aa_order = _load_aa_records(aa_file)
+    nt_records = _load_nt_records(nt_file)
+    aa_candidates, aa_order = _load_aa_records(aa_file)
 
-    aa_final = aa_refs + aa_candidates if nt_has_refs else aa_candidates
-
-    if len(nt_records) > len(aa_final):
+    if len(nt_records) > len(aa_candidates):
         logv((
                 f"ERROR CAUGHT in {gene}: There are more headers in NUC sequence FASTA "
                 f"({len(nt_records)}) file than in PEP sequence FASTA file "
-                f"({len(aa_final)})"
+                f"({len(aa_candidates)})"
             ), level=0)
         return None, []
 
     result: Pn2CodonInput = {}
-    for header, aa_seq in aa_final:
+    for header, aa_seq in aa_candidates:
         if header not in nt_records:
             logv((
                     f"ERROR CAUGHT in {gene}: There is a single header in PEP sequence "
@@ -273,34 +257,30 @@ def align_nt_from_records(
     logv(f"Doing: {gene}", level=2)
 
     nt_map: dict[str, NTRecord] = {h: (h, s) for h, s in nt_records}
-    nt_has_refs = any(h.endswith(".") for h in nt_map)
 
-    aa_refs: list[AARecord] = []
     aa_cands: list[AARecord] = []
     aa_order: list[str] = []
     for header, seq in aa_records:
         clean_header = header.strip()
         clean_seq = seq.strip().replace(".", "-")
         if clean_header.endswith("."):
-            aa_refs.append((clean_header, clean_seq))
             continue
         aa_order.append(clean_header)
         aa_cands.append((clean_header, clean_seq))
 
     # pn2codon expects candidates sorted by (first_non_gap, last_non_gap).
     aa_cands.sort(key=lambda record: find_index_pair(record[1], "-"))
-    aa_final = aa_refs + aa_cands if nt_has_refs else aa_cands
 
-    if len(nt_map) > len(aa_final):
+    if len(nt_map) > len(aa_cands):
         logv((
                 f"ERROR CAUGHT in {gene}: There are more headers in NUC sequence FASTA "
                 f"({len(nt_map)}) file than in PEP sequence FASTA file "
-                f"({len(aa_final)})"
+                f"({len(aa_cands)})"
             ), level=0)
         return False
 
     seqs: Pn2CodonInput = {}
-    for header, aa_seq in aa_final:
+    for header, aa_seq in aa_cands:
         if header not in nt_map:
             logv((
                     f"ERROR CAUGHT in {gene}: There is a single header in PEP sequence "

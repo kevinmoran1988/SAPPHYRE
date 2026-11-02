@@ -721,10 +721,10 @@ class Flexcull:
 
             nt_file_name = aa_file.replace(".aa.", ".nt.")
             gene_path = path.join(self.nt_input, nt_file_name)
-            references_nt, candidates_nt = parse_fasta_file(gene_path)
+            _, candidates_nt = parse_fasta_file(gene_path)
 
             nt_out_path = path.join(self.output, "nt", nt_file_name.rstrip(".gz"))
-            nt_out = references_nt.copy()
+            nt_out = []
 
             kept_headers, kept_lines, kept_trims = [], [], []
             for header, sequence in candidates_nt:
@@ -753,7 +753,7 @@ def _trimmed_ends(before, after, gene):
     """{(gene, node): (nt cut from the 5' end, nt cut from the 3' end)} of each
     candidate whose row lost bases at its ends."""
     ends = {}
-    old = {h: s for h, s in before if not h.endswith(".")}
+    old = dict(before)
     for h, s in after:
         a = old.get(h)
         if a is None or s.count("-") == len(s):

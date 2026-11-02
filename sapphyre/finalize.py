@@ -237,12 +237,10 @@ def _after_completeness(aa_out, nt_out, taxa_global, completeness, minimum_bp):
             headers_with_minimum.add(head)
     # A kept reference has no nucleotide record to test, so it stays with
     # the gene. It is in taxa_global, so it counts toward the taxa test too.
-    nt_headers = {head for head, _seq in nt_out}
     aa_final = [
         (head, seq)
         for head, seq in aa_out
-        if head in headers_with_minimum
-        or (head.endswith(".") and head not in nt_headers)
+        if head in headers_with_minimum or head.endswith(".")
     ]
     # Minimum taxa count
     if kick_gene(get_taxa_local(aa_final), completeness, taxa_global):
@@ -915,13 +913,7 @@ def rename_taxon(
 
     gene = aa_candidates[0][0].split("|")[0]
 
-    nt_candidates = []
-    for header, seq in nt_content:
-        if header.endswith("."):
-            new_nt_content.append((header, seq))
-        else:
-            nt_candidates.append((header, seq))
-    for (aa_header, aa_line), (nt_header, nt_line) in zip(aa_candidates, nt_candidates):
+    for (aa_header, aa_line), (nt_header, nt_line) in zip(aa_candidates, nt_content):
         if not aa_header.endswith("."):
             if aa_header != nt_header:
                 print("Warning RENAME: Nucleotide order doesn't match Amino Acid order")
@@ -1160,7 +1152,7 @@ def kick_ambigs(aa_content, nt_content, kick_ambiguities):
     nt_out = [
         (nt_header, nt_line)
         for nt_header, nt_line in nt_content
-        if nt_header.endswith(".") or nt_header not in kicks
+        if nt_header not in kicks
     ]
 
     return aa_out, nt_out, log
@@ -1201,11 +1193,7 @@ def clean_gene(gene_config: GeneConfig, scan: bool = False):
             if headers_only:
                 nt_content = [(header, "") for header, _ in aa_content]
             else:
-                nt_content = [
-                    pair
-                    for pair in parse_fasta(str(gene_config.nt_file))
-                    if not pair[0].endswith(".")
-                ]
+                nt_content = list(parse_fasta(str(gene_config.nt_file)))
     except (ValueError, OSError):
         logerr(f"Error parsing FASTA for gene {gene_config.gene}")
         return None
@@ -1266,7 +1254,7 @@ def clean_gene(gene_config: GeneConfig, scan: bool = False):
         passed_headers = {h for h, _ in aa_content if not h.endswith(".")}
         nt_content = [
             (h, s) for (h, s) in nt_content
-            if h.endswith(".") or h in passed_headers
+            if h in passed_headers
         ]
 
 
@@ -1492,13 +1480,9 @@ def get_taxa_local(aa_content: list) -> set:
 def gene_column_stats(nt_content: list) -> tuple[dict, int]:
     """Return per-column statistics and the candidate count for one gene's NT records."""
     column_stats = {}
-    candidate_count = 0
+    candidate_count = len(nt_content)
     has_ambig = {}
-    raw_seqs = []
-    for header, sequence in nt_content:
-        if not header.endswith("."):
-            candidate_count += 1
-        raw_seqs.append(sequence)
+    raw_seqs = [sequence for _, sequence in nt_content]
 
     # Coverage normalization only: X, ? and N are missing, as Dietz et
     # al. (2023, Methods in Ecology and Evolution 14:543-555) count

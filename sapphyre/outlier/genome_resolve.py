@@ -729,8 +729,6 @@ def _resolve_gene(
         write_fasta(nt_out, nt_output, compress)
 
         for header, final_seq in nt_output:
-            if header.endswith("."):
-                continue
             raw_seq = raw_sequences[header]
             trims = count_trimmed_codons(raw_seq, final_seq)
             if trims is None:

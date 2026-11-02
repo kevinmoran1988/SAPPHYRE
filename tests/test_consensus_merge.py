@@ -182,7 +182,7 @@ def test__alt_label_tie_is_order_free():
     assert got == {"IMX"}
 
 
-def _merge_case(tmp_path, ambig):
+def _merge_case(tmp_path, ambig, stale_nt_ref=False, bad_count=False):
     """One genome gene, two clusters; in clus_0 a gap-kmer move puts NODE_8 ahead of NODE_7."""
     import os
     from sapphyre.consensus_merge import ConsensusMerge
@@ -210,14 +210,28 @@ def _merge_case(tmp_path, ambig):
         os.makedirs(d / sub)
     with open(d / "in/aa/g1.aa.fa", "w") as fa, open(d / "in/nt/g1.nt.fa", "w") as fn:
         fa.write(f">g1|ref1|taxA|ref_1.\n{ref}\n")
-        fn.write(f">g1|ref1|taxA|ref_1.\n{to_nt(ref)}\n")
+        if stale_nt_ref:
+            fn.write(f">g1|ref1|taxA|ref_1.\n{to_nt(ref)}\n")
+        count = "x" if bad_count else "1"
         for node, seq in clus0 + clus1:
-            fa.write(f">g1|ref1|taxA|{node}|1|1\n{seq}\n")
-            fn.write(f">g1|ref1|taxA|{node}|1|1\n{to_nt(seq)}\n")
+            fa.write(f">g1|ref1|taxA|{node}|1|{count}\n{seq}\n")
+            fn.write(f">g1|ref1|taxA|{node}|1|{count}\n{to_nt(seq)}\n")
     clusters = {"g1.aa.fa": [("0", 1.0, [n for n, _ in clus0], "", ""), ("1", 1.0, [n for n, _ in clus1], "", "")]}
     ConsensusMerge(str(d / "in/aa"), str(d / "in/nt"), str(d / "out/aa"), str(d / "out/nt"),
                    True, False, False, 0, 0.75, 0.5, {}, clusters).do_gene("g1.aa.fa", "g1.nt.fa")
     return [[h for h, _ in parse_fasta(str(d / f"out/{k}/g1.{k}.fa")) if not h.endswith(".")] for k in ("aa", "nt")]
+
+
+def test_merge_skips_a_reference_row_in_an_old_nt_file(tmp_path, capsys):
+    aa, nt = _merge_case(tmp_path, False, stale_nt_ref=True)
+    assert aa == nt and len(aa) == 2
+    assert "Malformed header" in capsys.readouterr().out
+
+
+def test_merge_defaults_a_bad_count_to_one_in_aa_and_nt(tmp_path, capsys):
+    aa, nt = _merge_case(tmp_path, False, bad_count=True)
+    assert aa == nt and len(aa) == 2
+    assert "Defaulting count to 1" in capsys.readouterr().out
 
 
 def test_genome_merge_writes_the_same_headers_to_aa_and_nt_after_a_kmer_move(tmp_path):

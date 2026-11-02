@@ -65,16 +65,13 @@ AlnArgs = namedtuple(
         "raw_path",
         "aln_path",
         "trimmed_path",
-        "nt_trimmed_path",
         "cleaned_path",
-        "cleaned_nt_path",
         "align_method",
         "align_threads",
         "do_cull",
         "do_internal",
         "cull_percent",
         "cull_internal",
-        "has_nt",
         "skip_deviation_filter",
         "skip_violation_filter",
         "realign",
@@ -121,41 +118,36 @@ class AlignedRecord:
 
 
 class Sequence:
-    """An input sequence (AA + optional NT) with taxon/gene metadata."""
+    """An input sequence with taxon/gene metadata."""
 
-    __slots__ = ("raw_head", "header", "aa_sequence", "nt_sequence", "taxon", "gene")
+    __slots__ = ("raw_head", "header", "aa_sequence", "taxon", "gene")
 
     def __init__(
         self,
         raw_head: str | None,
         header: str,
         aa_sequence: str,
-        nt_sequence: str | None,
         taxon: str,
         gene: str,
     ):
         self.raw_head = raw_head
         self.header = header
         self.aa_sequence = aa_sequence.replace("-", "").upper().replace("U", "X")
-        self.nt_sequence = (
-            nt_sequence if nt_sequence is None else nt_sequence.replace("-", "").upper()
-        )
         invalid = set(self.aa_sequence) - VALID_CHARACTERS
         if invalid:
             raise ValueError(f"Invalid characters in sequence {header}: {invalid}")
         self.taxon = taxon
         self.gene = gene
 
-    def seq_with_regen_data(self, nt: bool = False) -> tuple[str, str]:
+    def seq_with_regen_data(self) -> tuple[str, str]:
         """Return (header_with_metadata, sequence) for raw file output."""
-        sequence = self.nt_sequence if nt else self.aa_sequence
         if self.raw_head:
-            return self.raw_head, sequence
+            return self.raw_head, self.aa_sequence
         meta_header = (
             f'{self.header} {{"organism_name": "{self.taxon}", '
             f'"pub_og_id": "{self.gene}"}}'
         )
-        return meta_header, sequence
+        return meta_header, self.aa_sequence
 
 
 class SequenceSet:
@@ -166,11 +158,8 @@ class SequenceSet:
         self.sequences: list[Sequence] = []
         self.aligned_sequences: dict[str, list[Sequence]] = {}
         self.has_aligned = False
-        self.has_nt = False
 
     def add_sequence(self, seq: Sequence):
-        if not self.has_nt and seq.nt_sequence:
-            self.has_nt = True
         self.sequences.append(seq)
 
     def get_gene_taxon_count(self) -> Counter:
@@ -197,10 +186,8 @@ class SequenceSet:
     def get_core_sequences(self) -> dict:
         core: dict = {}
         for seq in self._flat_sequences():
-            entry = core.setdefault(seq.gene, {"aa": [], "nt": []})
+            entry = core.setdefault(seq.gene, {"aa": []})
             entry["aa"].append((seq.taxon, seq.header, seq.aa_sequence))
-            if seq.nt_sequence:
-                entry["nt"].append((seq.taxon, seq.header, seq.nt_sequence))
         return core
 
     def get_diamond_data(self) -> tuple[str, dict]:
@@ -217,8 +204,6 @@ class SequenceSet:
         """Merge another SequenceSet into this one."""
         if other.has_aligned:
             self.has_aligned = True
-        if other.has_nt:
-            self.has_nt = True
         self.sequences.extend(other.sequences)
         self.aligned_sequences.update(other.aligned_sequences)
 
@@ -263,61 +248,37 @@ def _alignment_matrix(records: list[AlignedRecord]) -> np.ndarray:
     return frombuffer("".join(r.seq for r in records).encode(), dtype=uint8).reshape(len(records), -1)
 
 
-def internal_cull(
-    records: list[AlignedRecord], cull_internal: float, has_nt: bool
-) -> tuple[dict, list[AlignedRecord]]:
+def internal_cull(records: list[AlignedRecord], cull_internal: float) -> list[AlignedRecord]:
     """Remove highly-gapped internal columns (gap fraction > cull_internal)."""
     block = _alignment_matrix(records)
     keep = (block == DASH_ORD).sum(0) / len(records) <= cull_internal
     if keep.all():
-        return ({rec.header: set() for rec in records} if has_nt else {}), records
-
-    cull_result: dict = {}
-    if has_nt:
-        # NT culls are codon offsets of the dropped residues in each ungapped sequence.
-        residue = block != DASH_ORD
-        residue_index = np.cumsum(residue, 1) - 1
-        for rec, index_row, dropped_row in zip(records, residue_index, residue & ~keep):
-            cull_result[rec.header] = set((index_row[dropped_row] * 3).tolist())
+        return records
 
     for rec, row in zip(records, block[:, keep]):
         rec.seq = row.tobytes().decode()
         rec.remake_indices()
-    return cull_result, records
+    return records
 
 
-def cull(
-    records: list[AlignedRecord], percent: float, has_nt: bool
-) -> tuple[dict, list[AlignedRecord]]:
+def cull(records: list[AlignedRecord], percent: float) -> list[AlignedRecord]:
     """Trim alignment edges to columns with >= *percent* occupancy."""
     if not records:
-        return {}, []
+        return []
 
     block = _alignment_matrix(records)
     passing = np.flatnonzero((block != DASH_ORD).sum(0) / len(records) >= percent)
     if len(passing) == 0:
         # No column meets the threshold
-        return {}, []
+        return []
     cull_start, cull_end = int(passing[0]), int(passing[-1]) + 1
     has_residues = (block[:, cull_start:cull_end] != DASH_ORD).any(1)
 
-    cull_result: dict = {}
-    out = []
-    for rec, keep in zip(records, has_residues):
-        if not keep:
-            continue
-        trimmed = rec.seq[cull_start:cull_end]
-        new_rec = AlignedRecord(rec.header, trimmed, rec.gene)
-        if has_nt:
-            left_flank = rec.seq[:cull_start]
-            right_flank = rec.seq[cull_end:]
-            cull_result[rec.header] = (
-                len(left_flank) - left_flank.count("-"),
-                len(right_flank) - right_flank.count("-"),
-            )
-        out.append(new_rec)
-
-    return cull_result, out
+    return [
+        AlignedRecord(rec.header, rec.seq[cull_start:cull_end], rec.gene)
+        for rec, keep in zip(records, has_residues)
+        if keep
+    ]
 
 
 def delete_empty_columns(references: list[AlignedRecord]) -> None:
@@ -672,23 +633,16 @@ def run_local_check(
 
 
 @log_worker_errors
-def _write_raw_gene(gene, sequences, raw_path, raw_nt_path, compress):
-    """Write raw AA (and optionally NT) FASTA for a single gene."""
+def _write_raw_gene(gene, sequences, raw_path, compress):
+    """Write the raw FASTA for a single gene."""
     logv(f"Generating: {gene}", level=2)
     write_fasta(raw_path / f"{gene}.fa", [s.seq_with_regen_data() for s in sequences], compress)
-    if raw_nt_path:
-        write_fasta(
-            raw_nt_path / f"{gene}.nt.fa",
-            [s.seq_with_regen_data(nt=True) for s in sequences],
-            compress,
-        )
 
 
 def generate_raw(
     seq_set: SequenceSet,
     processes: int,
     raw_path: Path,
-    raw_nt_path: Path | None,
     compress: bool,
 ):
     """Write raw FASTA files for every gene in the set, and only those."""
@@ -697,15 +651,10 @@ def generate_raw(
     # Rewritten from the current input every run: a gene no longer in it, or a
     # copy with the other extension (aln_function reads .fa first), must not stay.
     rmtree(raw_path, ignore_errors=True)
-    if raw_nt_path:
-        rmtree(raw_nt_path, ignore_errors=True)
-
     raw_path.mkdir(exist_ok=True)
-    if raw_nt_path:
-        raw_nt_path.mkdir(exist_ok=True)
 
     args_list = [
-        (gene, fasta, raw_path, raw_nt_path, compress)
+        (gene, fasta, raw_path, compress)
         for gene, fasta in sequences.items()
     ]
 
@@ -715,23 +664,6 @@ def generate_raw(
     else:
         for a in args_list:
             _write_raw_gene(*a)
-
-
-def _apply_nt_culling(seq: Sequence, cull_result: dict, internal_result: dict):
-    """Apply edge and internal cull results to a Sequence's NT data in place."""
-    if cull_result:
-        left_rm, right_rm = cull_result.get(seq.header, (0, 0))
-        if left_rm:
-            seq.nt_sequence = seq.nt_sequence[left_rm * 3:]
-        if right_rm:
-            seq.nt_sequence = seq.nt_sequence[:-right_rm * 3]
-    if internal_result:
-        remove = internal_result.get(seq.header, set())
-        seq.nt_sequence = "".join(
-            seq.nt_sequence[i : i + 3]
-            for i in range(0, len(seq.nt_sequence), 3)
-            if i not in remove
-        )
 
 
 def _aln_matches_raw(aln_file, raw_seqs):
@@ -755,7 +687,6 @@ def aln_function(
     aln_file = args.aln_path / f"{args.gene}.aln.fa"
     aln_file_gz = args.aln_path / f"{args.gene}.aln.fa.gz"
     trimmed_path = args.trimmed_path / f"{args.gene}.aln.fa"
-    nt_trimmed_path = args.nt_trimmed_path / f"{args.gene}.nt.aln.fa"
 
     # Map truncated headers back to full headers (clustal truncates at 127)
     raw_seqs = list(parse_fasta(raw_fa))
@@ -846,9 +777,8 @@ def aln_function(
     ]
 
     # Edge culling
-    cull_result: dict = {}
     if args.do_cull:
-        cull_result, aligned_result = cull(aligned_result, args.cull_percent, args.has_nt)
+        aligned_result = cull(aligned_result, args.cull_percent)
 
     # Violation filter
     violation_log: list[str] = []
@@ -862,17 +792,7 @@ def aln_function(
     ]
 
     # Build first trimmed output
-    nt_result = []
-    if args.has_nt:
-        trimmed_headers = {r.header for r in aligned_result}
-        for seq in sequences:
-            if seq.header in trimmed_headers:
-                _apply_nt_culling(seq, cull_result, {})
-                nt_result.append((seq.header, seq.nt_sequence))
-
     write_fasta(trimmed_path, [(r.header, r.seq) for r in aligned_result], args.compress)
-    if nt_result:
-        write_fasta(nt_trimmed_path, nt_result, args.compress)
 
     # Distance filter (local check)
     passed = aligned_result
@@ -882,11 +802,9 @@ def aln_function(
         passed, failed = run_local_check(
             aligned_result, sequences, args.local_check_drop, args.local_check_whole_gap,
         )
-        # NT is stored ungapped and an all-gap column holds no residues, so NT needs no matching change.
         delete_empty_columns(passed)
 
     # Optional realignment of passing sequences
-    realign_cull: dict = {}
     if args.realign:
         if len(passed) == 1:
             realigned = {r.header: r.seq for r in passed}
@@ -910,33 +828,24 @@ def aln_function(
             rec.remake_indices()
         # Realignment makes new columns, so edge-cull the new alignment.
         if args.do_cull:
-            realign_cull, passed = cull(passed, args.cull_percent, args.has_nt)
+            passed = cull(passed, args.cull_percent)
 
     # Internal culling runs after the kicks and any realignment, so each column's
     # gap fraction is judged on the sequences that are kept.
-    internal_result: dict = {}
     if args.do_internal and passed:
-        internal_result, passed = internal_cull(passed, args.cull_internal, args.has_nt)
+        passed = internal_cull(passed, args.cull_internal)
     passed = [r for r in passed if len(r.seq) - r.seq.count("-") >= 10]
 
     # Final cleaned output: sequences in input order, carrying their cleaned alignment
     clean_dict = {r.header: r.seq for r in passed}
     output: list[Sequence] = []
-    nt_result = []
     for seq in sequences:
         if seq.header in clean_dict:
             seq.aa_sequence = clean_dict[seq.header]
-            if args.has_nt:
-                _apply_nt_culling(seq, realign_cull, internal_result)
-                nt_result.append((seq.header, seq.nt_sequence))
             output.append(seq)
 
     clean_file = args.cleaned_path / f"{args.gene}.aln.fa"
-    clean_nt_file = args.cleaned_nt_path / f"{args.gene}.nt.aln.fa"
-
     write_fasta(clean_file, [(r.header, r.seq) for r in passed], args.compress)
-    if nt_result:
-        write_fasta(clean_nt_file, nt_result, args.compress)
 
     log = [
         f"{r.header.split()[0]},{r.end - r.start},{r.fail},{r.mean},{r.all_mean},{r.gene}\n"
@@ -958,7 +867,6 @@ def generate_aln(
     do_internal: bool,
     cull_internal: float,
     cull_percent: float,
-    has_nt: bool,
     skip_deviation_filter: bool,
     skip_violation_filter: bool,
     realign: bool,
@@ -980,20 +888,14 @@ def generate_aln(
             f.unlink()
 
     trimmed_path = set_path / "trimmed"
-    nt_trimmed_path = set_path / "trimmed_nt"
     cleaned_path = set_path / "cleaned"
-    cleaned_nt_path = set_path / "cleaned_nt"
 
     # Ensure clean slate for output dirs
-    for p in [trimmed_path, nt_trimmed_path, cleaned_path, cleaned_nt_path]:
+    for p in [trimmed_path, cleaned_path]:
         if p.exists():
             rmtree(p)
     trimmed_path.mkdir(exist_ok=True)
     cleaned_path.mkdir(exist_ok=True)
-
-    if has_nt:
-        cleaned_nt_path.mkdir(exist_ok=True)
-        nt_trimmed_path.mkdir(exist_ok=True)
 
     # Build per-gene alignment arguments
     aln_args_list = []
@@ -1001,10 +903,10 @@ def generate_aln(
     for gene, fasta in sequences.items():
         aln_args_list.append((
             AlnArgs(
-                gene, raw_path, aln_path, trimmed_path, nt_trimmed_path,
-                cleaned_path, cleaned_nt_path, align_method, align_threads,
+                gene, raw_path, aln_path, trimmed_path,
+                cleaned_path, align_method, align_threads,
                 do_cull, do_internal, cull_percent,
-                cull_internal, has_nt, skip_deviation_filter,
+                cull_internal, skip_deviation_filter,
                 skip_violation_filter, realign, skip_splice,
                 compress, local_check_drop, local_check_whole_gap,
             ),
@@ -1029,7 +931,6 @@ def generate_aln(
     # Attach the aligned sequences and drop each gene's duplicate records. This is
     # bookkeeping only, so it runs here rather than round-tripping through a pool.
     merged = SequenceSet(seq_set.name)
-    merged.has_nt = seq_set.has_nt
     merged.has_aligned = True
     for gene, gene_sequences in sequences.items():
         dupes = dupes_in_genes[gene]
@@ -1091,21 +992,12 @@ def generate_subset(
     taxon_to_kick: set[str],
     skip_multi_headers: bool,
     gfm: bool,
-    nt_input: str | None = None,
 ) -> tuple[SequenceSet, set[str]]:
     """Parse FASTA files into a SequenceSet subset."""
     subset = SequenceSet("subset")
     exclusive_refs: set[str] = set()
 
     for raw_file in file_paths:
-        nt_seqs: dict[str, str] = {}
-        if nt_input:
-            gene_as_nt = os.path.join(
-                nt_input, os.path.basename(raw_file).replace(".aa.", ".nt.")
-            )
-            if os.path.exists(gene_as_nt):
-                nt_seqs = dict(parse_fasta(gene_as_nt))
-
         counter = Counter()
 
         # Detect multi-headers
@@ -1130,7 +1022,7 @@ def generate_subset(
         for desc, seq in parse_fasta(raw_file):
             _parse_one_record(
                 desc, seq, raw_file, gfm, multiheaders, counter,
-                taxon_to_kick, nt_seqs, subset, exclusive_refs,
+                taxon_to_kick, subset, exclusive_refs,
             )
 
     return subset, exclusive_refs
@@ -1147,7 +1039,7 @@ def _open_fasta(p):
 
 def _parse_one_record(
     desc, seq, raw_file, gfm, multiheaders, counter,
-    taxon_to_kick, nt_seqs, subset, exclusive_refs,
+    taxon_to_kick, subset, exclusive_refs,
 ):
     """Parse one FASTA record into *subset* (mutates in place)."""
 
@@ -1166,7 +1058,7 @@ def _parse_one_record(
             taxon = taxon[len(gene) + 1 :]
         header = _dedup_header(header)
         subset.add_sequence(
-            Sequence(None, header, seq, nt_seqs.get(desc), taxon, gene)
+            Sequence(None, header, seq, taxon, gene)
         )
 
     elif "|" in desc and " " not in desc:
@@ -1177,7 +1069,7 @@ def _parse_one_record(
         if taxon.lower().strip() in taxon_to_kick:
             return
         subset.add_sequence(
-            Sequence(None, header, seq, nt_seqs.get(desc), taxon, gene)
+            Sequence(None, header, seq, taxon, gene)
         )
 
     elif "{" in desc and "organism_name" in desc:
@@ -1215,7 +1107,7 @@ def _parse_one_record(
         subset.add_sequence(
             Sequence(
                 f"{header} {dumps(data)}", header,
-                seq, nt_seqs.get(desc), taxon, gene,
+                seq, taxon, gene,
             )
         )
 
@@ -1246,7 +1138,7 @@ def _parse_one_record(
         if taxid.lower().strip() in taxon_to_kick:
             return
         subset.add_sequence(
-            Sequence(header, header, seq, nt_seqs.get(desc), taxid, gene)
+            Sequence(header, header, seq, taxid, gene)
         )
 
 
@@ -1255,13 +1147,13 @@ def _parse_one_record(
 # ---------------------------------------------------------------------------
 
 
-def _resolve_inputs(input_file: str, nt_input: str | None, sealed: list):
-    """Resolve input_file (possibly a directory) into (aa_path, nt_path) pairs.
+def _resolve_inputs(input_file: str, sealed: list) -> list[str]:
+    """Resolve input_file (possibly a directory) into its AA input paths.
 
     Stage folders found sealed are unpacked and appended to ``sealed``.
     """
     if not os.path.isdir(input_file):
-        return [(input_file, nt_input)]
+        return [input_file]
 
     def _open(stage_root):
         if is_sealed(stage_root):
@@ -1272,21 +1164,18 @@ def _resolve_inputs(input_file: str, nt_input: str | None, sealed: list):
         _open(os.path.join(input_file, subdir))
         candidate = os.path.join(input_file, subdir, "aa")
         if os.path.exists(candidate):
-            return [(candidate, os.path.join(input_file, subdir, "nt"))]
+            return [candidate]
 
     # Super-directory: each child has merge/aa
     subdirs = os.listdir(input_file)
     for d in subdirs:
         _open(os.path.join(input_file, d, "merge"))
-    pairs = [
-        (
-            os.path.join(input_file, d, "merge", "aa"),
-            os.path.join(input_file, d, "merge", "nt"),
-        )
+    merged = [
+        os.path.join(input_file, d, "merge", "aa")
         for d in subdirs
         if os.path.exists(os.path.join(input_file, d, "merge", "aa"))
     ]
-    return pairs or [(input_file, nt_input)]
+    return merged or [input_file]
 
 
 def _load_file_set(path: str) -> set[str]:
@@ -1362,7 +1251,6 @@ def main(args) -> bool:
 
     align_method = args.align_method
     align_threads = args.align_threads
-    nt_input = args.nt_input
     processes = args.processes
     overwrite = args.overwrite
     do_align = args.align or args.all
@@ -1393,9 +1281,9 @@ def main(args) -> bool:
     gfm = args.gene_finding_mode != "normal"
 
     sealed_inputs = []
-    inputs = _resolve_inputs(input_file, nt_input, sealed_inputs)
+    inputs = _resolve_inputs(input_file, sealed_inputs)
 
-    for inp_file, inp_nt in inputs:
+    for inp_file in inputs:
         logv(f"Reading files from {inp_file}")
 
         ext = inp_file.rsplit(".", 1)[-1]
@@ -1416,23 +1304,17 @@ def main(args) -> bool:
                 db_path = SETS_DIR / inp_file
 
             con = sqlite3.connect(db_path)
-            nt_data = dict(
-                con.execute("SELECT n.id, n.sequence FROM orthograph_ntseqs AS n")
-            )
             rows = con.execute(
-                """SELECT p.nt_seq, t.name, o.ortholog_gene_id, a.header, a.sequence
+                """SELECT t.name, o.ortholog_gene_id, a.header, a.sequence
                    FROM orthograph_orthologs AS o
                    INNER JOIN orthograph_sequence_pairs AS p ON o.sequence_pair = p.id
                    INNER JOIN orthograph_aaseqs AS a ON a.id = p.aa_seq
                    INNER JOIN orthograph_taxa AS t ON a.taxid = t.id"""
             )
-            for nt_id, taxon, gene, header, aa_seq in rows:
+            for taxon, gene, header, aa_seq in rows:
                 if taxon in kick:
                     continue
-                nt_seq = nt_data.get(nt_id)
-                this_set.add_sequence(
-                    Sequence(None, header, aa_seq, nt_seq, taxon, gene)
-                )
+                this_set.add_sequence(Sequence(None, header, aa_seq, taxon, gene))
 
         else:
             logv("Input Detected: Folder containing Fasta")
@@ -1449,7 +1331,7 @@ def main(args) -> bool:
 
             per_thread = ceil(len(file_paths) / processes)
             chunks = [
-                (file_paths[i : i + per_thread], kick, args.skip_multi_headers, gfm, inp_nt)
+                (file_paths[i : i + per_thread], kick, args.skip_multi_headers, gfm)
                 for i in range(0, len(file_paths), per_thread)
             ]
 
@@ -1468,20 +1350,19 @@ def main(args) -> bool:
     logv("Got input!")
 
     raw_path = set_path / "raw"
-    raw_nt_path = (set_path / "raw_nt") if this_set.has_nt else None
-    if raw_nt_path is None:
-        # An earlier build's NT, which this input no longer has.
-        rmtree(set_path / "raw_nt", ignore_errors=True)
+    # References no longer carry NT; a set built when they did keeps these folders.
+    for legacy_nt in ("raw_nt", "trimmed_nt", "cleaned_nt"):
+        rmtree(set_path / legacy_nt, ignore_errors=True)
 
     logv("Generating raw")
-    generate_raw(this_set, processes, raw_path, raw_nt_path, args.compress)
+    generate_raw(this_set, processes, raw_path, args.compress)
 
     if do_align or do_cull:
         logv("Generating aln")
         this_set = generate_aln(
             this_set, align_method, align_threads, overwrite, processes,
             set_path, raw_path, do_cull, do_internal, cull_internal,
-            cull_percent, this_set.has_nt, skip_deviation_filter,
+            cull_percent, skip_deviation_filter,
             skip_violation_filter, realign, args.skip_splice, args.compress,
             args.local_check_drop, args.local_check_whole_gap,
         )

@@ -515,21 +515,18 @@ class ConsensusMerge:
         module_positions = []
         try:
             for header, seq in parse_fasta(nt_gene_path):
-                if header.endswith("."):
-                    nt_out.append((header, seq))
-                else:
-                    fields = header.split("|")
-                    if len(fields) < 6:
-                        print(f"Warning: Malformed header in {raw_gene}: {header}. Skipping sequence.")
-                        continue
-                    try:
-                        count = int(fields[5])
-                    except (ValueError, IndexError):
-                        print(f"Warning: Bad header format in {raw_gene}, sequence {header}. Defaulting count to 1.")
-                        count = 1
-                    candidates.append(
-                        Node(header, fields[3], seq, count, *find_index_pair(seq, "-"))
-                    )
+                fields = header.split("|")
+                if len(fields) < 6:
+                    print(f"Warning: Malformed header in {raw_gene}: {header}. Skipping sequence.")
+                    continue
+                try:
+                    count = int(fields[5])
+                except (ValueError, IndexError):
+                    print(f"Warning: Bad header format in {raw_gene}, sequence {header}. Defaulting count to 1.")
+                    count = 1
+                candidates.append(
+                    Node(header, fields[3], seq, count, *find_index_pair(seq, "-"))
+                )
         except (ValueError, OSError):
             logerr(f"Error parsing NT FASTA for {raw_gene} ({nt_gene_path})")
             return raw_gene, [], [], [], set(), []
