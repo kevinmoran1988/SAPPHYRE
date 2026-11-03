@@ -368,7 +368,6 @@ class Hmmsearch:
         return gene, output, hmm_log, diamond_kicks
 
 
-@log_worker_errors
 def _multi_filter_jobs(header_based_results, debug, keep_all_mappings):
     """Reads hitting several genes, for the multi filter; none when every mapping is kept."""
     if keep_all_mappings:
@@ -381,6 +380,7 @@ def _multi_filter_jobs(header_based_results, debug, keep_all_mappings):
     return jobs
 
 
+@log_worker_errors
 def reads_miniscule_multi_filter(hits, debug, genes_present):
     """Kick weak multi-gene read hits that overlap the master hit.
 
