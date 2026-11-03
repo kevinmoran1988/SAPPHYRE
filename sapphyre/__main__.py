@@ -2694,6 +2694,46 @@ def flanks(args):
     return True
 
 
+def subcmd_refine(subparser):
+    """Register the refine subcommand parser."""
+    parser = subparser.add_parser(
+        "refine",
+        help="Realign each contig to the other samples' contigs at the same gene, keep moves that "
+        "match them clearly better, then rerun merge.",
+    )
+    parser.add_argument(
+        "INPUT",
+        help="Reconcile output folders",
+        action="extend",
+        nargs="+",
+    )
+    merge_args(parser, True, True, False)
+    parser.add_argument(
+        "-smr", "--skip-merge-rerun", action="store_true", help="Skip rerunning merge"
+    )
+    parser.set_defaults(func=refine, formathelp=parser.format_help)
+
+
+def refine(args):
+    """Run alignment refinement and optionally rerun Merge."""
+    from .tools import refine as refine_tool
+
+    if not refine_tool.main(args):
+        print()
+        print(args.formathelp())
+        return
+
+    if args.skip_merge_rerun:
+        return
+
+    print("Triggering Merge.")
+    from . import merge
+
+    if not merge.main(args):
+        print()
+        print(args.formathelp())
+
+
 def subcmd_taxonomy_filler(subparser):
     """Register the taxonomy filler subcommand parser.
 
@@ -2820,6 +2860,7 @@ def subcmd_toolset(subparser):
     subcmd_crosscontam(sub_sub_parser)
     subcmd_decontam(sub_sub_parser)
     subcmd_flanks(sub_sub_parser)
+    subcmd_refine(sub_sub_parser)
 
 
 # Binaries each command shells out to, keyed by its handler's name.
