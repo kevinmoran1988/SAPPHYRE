@@ -55,3 +55,15 @@ def test_mfs_is_refused_where_hits_come_from_scaffold_records():
     from sapphyre.hmmsearch import main
     for mode, gfm in (("exhaustive", "normal"), ("global_windows", "normal"), ("normal", "multi")):
         assert main(SimpleNamespace(mode=mode, gene_finding_mode=gfm, map_full_seq=True)) is False
+
+
+def test_multi_filter_only_sees_multi_gene_reads():
+    one_gene = [SimpleNamespace(gene="G1"), SimpleNamespace(gene="G1")]
+    two_genes = [SimpleNamespace(gene="G1"), SimpleNamespace(gene="G2")]
+    jobs = reads._multi_filter_jobs({1: one_gene, 2: two_genes}, 0, False)
+    assert jobs == [(two_genes, 0, {"G1", "G2"})]
+
+
+def test_keep_all_mappings_skips_the_multi_filter():
+    two_genes = [SimpleNamespace(gene="G1"), SimpleNamespace(gene="G2")]
+    assert reads._multi_filter_jobs({2: two_genes}, 0, True) == []

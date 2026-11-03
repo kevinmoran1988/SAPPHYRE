@@ -105,8 +105,10 @@ Global flags:
 	-t, --table             NCBI translation table ID. {DEFAULT: 1}
 	-c, --compress          Write plain fasta; output is gzip-compressed by default.
 	-gfm, --gene-finding-mode
-	                        normal, multi, map, mapmulti, exonfinder, prokka, mapreads.
+	                        normal, multi, exonfinder.
 	                        {DEFAULT: normal}
+	--keep-all-mappings     Reads only: keep every mapping of a read. Skips the hmmsearch
+	                        multi-gene filter and the reporter's duplicate removal.
 
 ## Tests
 

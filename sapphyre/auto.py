@@ -415,15 +415,9 @@ def main(args):
         scripts_to_run = scripts[scripts.index(start_script.lower()) :]
 
         for script_idx, script in enumerate(scripts_to_run):
-            if gfm == "map" and (script == "merge" or script == "flexcull"):
-                continue
-            elif gfm == "prokka" and (script == "outlier" or script == "flexcull"):
-                continue
-            elif gfm in {"multi", "exonfinder"} and script == "flexcull":
+            if gfm in {"multi", "exonfinder"} and script == "flexcull":
                 if gfm == "exonfinder":
                     break
-                continue
-            elif gfm in {"mapmulti", "mapreads"} and script == "hmmsearch":
                 continue
             # A genome's sequences DB is built once; later rounds have nothing to prepare.
             if script == "prepare" and iteration_i > 0 and all(

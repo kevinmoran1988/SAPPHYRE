@@ -31,7 +31,6 @@ from ..utils.diamond_utils import (
     DIAMOND_EXTENSIONS,
     GROUPED_MODES,
     Hit,
-    MAP_MODES,
     NodeWindow,
     coords_scaffold,
     ReporterHit,
@@ -57,12 +56,11 @@ from ..utils.diamond_utils import (
 )
 
 
-def count_taxa(df, taxon_index, gfm, genome_score_filter, evalue_thresh, target_to_taxon):
+def count_taxa(df, taxon_index, gfm, genome_score_filter, target_to_taxon):
     """Count the genes each reference taxon hits, after applying score/evalue filters.
 
     Filters the DataFrame according to the gene-finding-mode:
       - "normal": keep hits where score > genome_score_filter
-      - "map"/"mapmulti": keep hits where evalue <= evalue_thresh
       - other: no filter
 
     Returns:
@@ -73,13 +71,7 @@ def count_taxa(df, taxon_index, gfm, genome_score_filter, evalue_thresh, target_
     combined_count = Counter()
 
     # Apply score filters as a row mask; None keeps every row.
-    if gfm != "normal":
-        if gfm in {"mapmulti", "map"}:
-            rows = df["evalue"].to_numpy() <= evalue_thresh
-        else:
-            rows = None
-    else:
-        rows = df["score"].to_numpy() > genome_score_filter
+    rows = df["score"].to_numpy() > genome_score_filter if gfm == "normal" else None
 
     logv(f"Hits after filter: {len(df) if rows is None else int(rows.sum())}")
 
@@ -333,7 +325,7 @@ def _write_hits_to_db(
         out = []
         for hit in hits:
             hit.seq = _extract_hit_sequence(
-                hit, head_to_seq, args.map_full_seq, args.gene_finding_mode
+                hit, head_to_seq, args.map_full_seq
             )
             out.append(hit)
         present_genes.append((gene, len(out)))
@@ -487,8 +479,6 @@ def main(args: Namespace) -> bool:
     nt_db = RocksDB(nt_db_path, read_only=True)
 
     hit_evalue_threshold = args.hit_evalue
-    if args.gene_finding_mode in MAP_MODES:
-        hit_evalue_threshold = 15
 
     precise_hit_threshold = Decimal("0.1") ** Decimal(
         hit_evalue_threshold,
@@ -576,7 +566,7 @@ def main(args: Namespace) -> bool:
     # Average evalue
     logv(f"Average evalue: {df['evalue'].mean()}")
     most_common = count_taxa(
-        df, taxon_index, gfm, genome_score_filter, hit_threshold_f, target_to_taxon,
+        df, taxon_index, gfm, genome_score_filter, target_to_taxon,
     )
 
     with open(path.join(orthoset_root, "diamond_top_ref.csv"), "w") as fp:

@@ -33,7 +33,6 @@ from ..utils.kraken_filter import DEFAULT_CONFIDENCE, DEFAULT_TAXA, kraken_conta
 from ..utils.diamond_utils import (
     DIAMOND_EXTENSIONS,
     Hit,
-    MAP_MODES,
     ReporterHit,
     THREAD_CAP,
     _do_top_reference,
@@ -192,8 +191,6 @@ def main(args: Namespace) -> bool:
     nt_db = RocksDB(nt_db_path, read_only=True)
 
     hit_evalue_threshold = args.hit_evalue
-    if gfm in MAP_MODES:
-        hit_evalue_threshold = 15
 
     precise_hit_threshold = Decimal("0.1") ** Decimal(hit_evalue_threshold)
     precise_diamond_threshold = Decimal("0.1") ** Decimal(args.diamond_evalue)
@@ -561,8 +558,7 @@ def _write_hits_to_db(
                 hit.ref, hit.score, hit.uid, None,
             )
             reporter.seq = _extract_hit_sequence(
-                reporter, head_to_seq,
-                args.map_full_seq, args.gene_finding_mode,
+                reporter, head_to_seq, args.map_full_seq,
             )
             out.append(reporter)
             dupe_divy_headers[gene].add(hit.node)

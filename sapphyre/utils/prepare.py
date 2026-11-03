@@ -225,7 +225,6 @@ class GenomicProcessor:
         overlap_length: int,
         rename: bool,
         prepared_output,
-        map_mode: bool,
         nt_db: wrap_rocks.RocksDB,
     ) -> None:
         self.coords = CoordColumns()
@@ -239,7 +238,6 @@ class GenomicProcessor:
         self.verbose = verbose
         self.overlap_length = overlap_length
         self.rename = rename
-        self.map_mode = map_mode
         self.this_index = Counter1()
         self.final = 0
         self._scaffold: _Scaffold | None = None
@@ -287,8 +285,6 @@ class GenomicProcessor:
                     pass
                 raise
         except (NeedletailError, FastaError) as e:
-            if self.map_mode:
-                raise
             self._drop_scaffold()
             self._roll_back(first_sid, first_window, first_node, first_final, prepared_pos, file_names)
             logv(f"Failed to parse {fa_file_path} with error:\n\t{e}\n", level=0)
@@ -374,7 +370,7 @@ class GenomicProcessor:
 
         # Windows are offsets into the scaffold; its sequence is only kept
         # when -k writes them.
-        if self.map_mode or not saw_n:
+        if not saw_n:
             runs = [(0, parent_len)]
         coords = self.coords
         count, columns = sapphyre_tools.genome_windows(
@@ -866,7 +862,6 @@ class PrepareTaxaJob:
     overlap_length: int
     rename: bool
     keep_prepared: bool
-    map_mode: bool
     gene_finding_mode: str
     processes: int
     input_type: str
@@ -920,14 +915,13 @@ def _detect_is_genome(job: PrepareTaxaJob) -> bool:
     if len(job.components) == 1 and looks_like_fastq(job.components[0]):
         return False
     # FALLBACK: sequence-length scan, stopping at the first long record
-    if not job.map_mode:
-        GENOMIC_SIZE_THRESHOLD = 50000
-        for file in job.components:
-            try:
-                if _has_long_sequence(file, GENOMIC_SIZE_THRESHOLD):
-                    return True
-            except OSError as e:
-                logv(f"Failed to read {file} with error:\n\t{e}\n", level=0)
+    GENOMIC_SIZE_THRESHOLD = 50000
+    for file in job.components:
+        try:
+            if _has_long_sequence(file, GENOMIC_SIZE_THRESHOLD):
+                return True
+        except OSError as e:
+            logv(f"Failed to read {file} with error:\n\t{e}\n", level=0)
     return False
 
 
@@ -1013,7 +1007,6 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             job.overlap_length,
             job.rename,
             prepared_file,
-            job.map_mode,
             nt_db,
         )
 
@@ -1138,7 +1131,6 @@ def main(args):
                 overlap_length=args.overlap_length,
                 rename=not args.no_rename,
                 keep_prepared=args.keep_prepared,
-                map_mode=args.gene_finding_mode in {"map", "mapmulti"},
                 gene_finding_mode=args.gene_finding_mode,
                 processes=args.processes,
                 input_type=args.input_type,

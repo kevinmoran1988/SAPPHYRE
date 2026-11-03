@@ -797,12 +797,7 @@ def main(args, is_genome):
     orthoset_non_coding_genes = orthoset_db.get("getall:nc_genes")
     non_coding_gene = set(orthoset_non_coding_genes.split(",")) if orthoset_non_coding_genes else set()
 
-    if args.gene_finding_mode in {"map", "mapmulti"}:
-        input_seq_root = path.join(orthoset_root, "coverage", "pass")
-        seal_input = False
-    else:
-        input_seq_root = path.join(orthoset_root, "align")
-        seal_input = True
+    input_seq_root = path.join(orthoset_root, "align")
     aa_path = path.join(input_seq_root, "aa")
     nt_path = path.join(input_seq_root, "nt")
 
@@ -891,8 +886,7 @@ def main(args, is_genome):
         codon_log_global.insert(0, "Header,Index\n")
         _write_lines(path.join(output_path, "Codon_culls.csv"), codon_log_global)
 
-    if seal_input:
-        seal(input_seq_root, args.archive_checkpoints)
+    seal(input_seq_root, args.archive_checkpoints)
 
     log_step("Done!", elapsed=True)
     return True

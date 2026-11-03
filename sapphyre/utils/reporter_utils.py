@@ -29,7 +29,6 @@ def get_hmmresults(
     list_of_wanted_genes: list,
     blacklist: set,
     verbose,
-    is_map_or_mapreads,
 ) -> list[tuple[str, bytes]]:
     """Returns a dictionary of gene to corresponding hits.
 
@@ -39,7 +38,6 @@ def get_hmmresults(
         list_of_wanted_genes (set): Set of genes to filter by
         blacklist (set): Set of genes to exclude
         verbose (int): Verbosity level
-        is_map_or_mapreads (bool): Whether the hits are from map or mapreads mode
     Returns:
         list[tuple[str, bytes]]: list of (gene, encoded-hits) pairs
     """
@@ -57,13 +55,12 @@ def get_hmmresults(
     if blacklist:
         genes_to_process = [gene for gene in genes_to_process if gene not in blacklist]
 
-    prefix = "gethits:" if is_map_or_mapreads else "gethmmhits:"
     # Per-key get_bytes, deliberately not a batched MultiGet: benchmarked at
     # 1.4-2.2x SLOWER here because it copies every key in and builds every
     # result PyBytes at once, while per-key borrows and streams.
     gene_based_results = []
     for gene in genes_to_process:
-        gene_result = rocks_hits_db.get_bytes(f"{prefix}{gene}")
+        gene_result = rocks_hits_db.get_bytes(f"gethmmhits:{gene}")
         if not gene_result:
             logv(f"WARNING: No hits found for {gene}. If you are using a gene list file this may be a non-issue")
             continue

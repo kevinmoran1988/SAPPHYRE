@@ -793,40 +793,29 @@ class ConsensusMerge:
 
 def do_folder(input_folder, args):
     """Run the merge pipeline on a single input folder."""
-    alternative_gene_finding_mode = args.gene_finding_mode not in {"normal", "map", "mapreads"}
+    alternative_gene_finding_mode = args.gene_finding_mode != "normal"
     print("Processing:", input_folder)
 
     orthoset_root = run_root(input_folder, args.orthoset)
     iter_num = path.basename(orthoset_root).removeprefix("iteration")
 
-    consumed_input = None
-    if args.gene_finding_mode == "prokka":
-        aa_gene_input = path.join(orthoset_root, "coverage", "pass", "aa")
-        nt_gene_input = path.join(orthoset_root, "coverage", "pass", "nt")
-        if not path.exists(aa_gene_input):
-            consumed_input = path.join(orthoset_root, "align")
-            ensure_available(consumed_input)
-            aa_gene_input = path.join(consumed_input, "aa")
-            nt_gene_input = path.join(consumed_input, "nt")
-    else:
-        p_path = None
-        for p_folder in [
-            "clusters", "exonfill",
-            "resolve", "hmmfilter", "blosum",
-        ]:
-            candidate = path.join(orthoset_root, "outlier", p_folder)
-            if path.exists(candidate):
-                p_path = candidate
-                break
+    p_path = None
+    for p_folder in [
+        "clusters", "exonfill",
+        "resolve", "hmmfilter", "blosum",
+    ]:
+        candidate = path.join(orthoset_root, "outlier", p_folder)
+        if path.exists(candidate):
+            p_path = candidate
+            break
 
-        if p_path is None:
-            logerr(f"Outlier output not found under {path.join(orthoset_root, 'outlier')}. Please make sure Outlier has run for this taxa.")
-            return False
+    if p_path is None:
+        logerr(f"Outlier output not found under {path.join(orthoset_root, 'outlier')}. Please make sure Outlier has run for this taxa.")
+        return False
 
-        ensure_available(p_path)
-        consumed_input = p_path
-        aa_gene_input = path.join(p_path, "aa")
-        nt_gene_input = path.join(p_path, "nt")
+    ensure_available(p_path)
+    aa_gene_input = path.join(p_path, "aa")
+    nt_gene_input = path.join(p_path, "nt")
 
     is_genome = is_genome_by_flag(input_folder)
 
@@ -1202,8 +1191,7 @@ def do_folder(input_folder, args):
                 for log_line, _ in log_distances:
                     f.write(log_line)
 
-    if consumed_input is not None:
-        seal(consumed_input, args.archive_checkpoints)
+    seal(p_path, args.archive_checkpoints)
     seal(path.join(orthoset_root, "outlier", "exonfill"), args.archive_checkpoints)
 
     # Terminal stage: no consumer to seal it.

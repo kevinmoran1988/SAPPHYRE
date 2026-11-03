@@ -3,14 +3,11 @@ from collections import Counter, defaultdict
 from multiprocessing import get_context
 from os import makedirs, path
 from shutil import rmtree
-from msgspec import json
 from wrap_rocks import RocksDB
 from xxhash import xxh3_64
 from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
-from ..utils.diamond_utils import ReporterHit
 from ..utils.core import log_step, logv, logerr, reset_lap
-from ..utils.packed_coords import decode_coords
 from ..utils.parsers import write_fasta
 from ..utils.reporter_utils import *
 from ..utils.common import decode_db, hits_db_path, log_worker_errors, require_db_bytes, run_root, sequences_db_path
@@ -20,12 +17,6 @@ from ..utils.checkpoint import clear_seal, ensure_available, seal_flat
 class Hit(HmmHit):  # , frozen=True):
     header: str = None
     coords: list[tuple[int, int]] = None
-    base_header: str = None
-    aa_sequence: str = None
-
-
-class MapHit(ReporterHit):
-    header: str = None
     base_header: str = None
     aa_sequence: str = None
 
@@ -74,7 +65,7 @@ def tag(
     return output
 
 
-def do_dupe_check(hits, header_template, taxa_id, mapmodes):
+def do_dupe_check(hits, header_template, taxa_id, keep_all_mappings):
     """Run dupe check.
 
     Args:
@@ -82,7 +73,7 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
         hits (Any): Collection of hits to process.
         header_template (Any): Value for header template.
         taxa_id (Any): Value for taxa id.
-        mapmodes (Any): Value for mapmodes.
+        keep_all_mappings (bool): Keep duplicate and contained mappings of a read.
     Returns:
     -------
         Any: Tuple containing computed output values.
@@ -100,7 +91,7 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
             hit.gene, hit.query, taxa_id, hit.node, hit.frame
         )
         unique_hit = None
-        if not mapmodes:
+        if not keep_all_mappings:
             # Hash the NT sequence and the AA sequence + base header
             unique_hit = xxh3_64(
                 (base_header + hit.aa_sequence).encode()
@@ -116,7 +107,7 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
             seq_mapped_already[nt_seq_hash] = hit
 
         # If the sequence is unique
-        if mapmodes or unique_hit not in exact_hit_mapped_already:
+        if keep_all_mappings or unique_hit not in exact_hit_mapped_already:
             # Remove subsequence dupes from same read
             if base_header in base_header_mapped_already:
                 (
@@ -124,7 +115,7 @@ def do_dupe_check(hits, header_template, taxa_id, mapmodes):
                     already_mapped_hit,
                 ) = base_header_mapped_already[base_header]
 
-                if not mapmodes:
+                if not keep_all_mappings:
                     already_mapped_sequence = already_mapped_hit.aa_sequence
                     if len(hit.aa_sequence) > len(already_mapped_sequence):
                         if already_mapped_sequence in hit.aa_sequence:
@@ -170,8 +161,7 @@ class Reporter:
         minimum_bp,
         debug,
         table,
-        gene_finding_mode,
-        map_modes,
+        keep_all_mappings,
         list_of_wanted_genes,
         blacklist,
     ):
@@ -188,8 +178,7 @@ class Reporter:
             minimum_bp (Any): Minimum number of non-gap bases/residues required.
             debug (Any): Debug level.
             table (Any): Value for table.
-            gene_finding_mode (Any): Value for gene finding mode.
-            map_modes (Any): Value for map modes.
+            keep_all_mappings (bool): Keep every mapping of a read.
             list_of_wanted_genes (Any): Value for list of wanted genes.
             blacklist (Any): Value for blacklist.
         Returns:
@@ -205,8 +194,7 @@ class Reporter:
         self.minimum_bp = minimum_bp
         self.debug = debug
         self.table = table
-        self.gene_finding_mode = gene_finding_mode
-        self.map_modes = map_modes
+        self.keep_all_mappings = keep_all_mappings
 
         self.list_of_wanted_genes = list_of_wanted_genes
         self.blacklist = blacklist
@@ -231,17 +219,12 @@ class Reporter:
         logv(f"Doing output for: {gene}", level=2)
 
         # Unpack the hits
-        if self.gene_finding_mode in {"map", "mapmulti", "mapreads"}:
-            this_hits = decode_db(list_of_hits, list[MapHit], f"gethits:{gene}", "Diamond")
-        else:
-            this_hits = decode_db(list_of_hits, list[Hit], f"gethmmhits:{gene}", "Hmmsearch")
+        this_hits = decode_db(list_of_hits, list[Hit], f"gethmmhits:{gene}", "Hmmsearch")
         if this_hits is None:
             raise ValueError(f"Corrupt hit data for gene {gene!r}")
 
         for hit in this_hits:
             hit.seq = hit.seq.upper()
-
-        gene_nodes = [hit.node for hit in this_hits]
 
         # Get reference sequences
         core_sequences = get_core_sequences(
@@ -265,15 +248,8 @@ class Reporter:
             this_hits,
             header_template,
             self.taxa_id,
-            self.gene_finding_mode in self.map_modes,
+            self.keep_all_mappings,
         )
-
-        header_to_score = {}
-        if self.gene_finding_mode == "map":
-            for hit in this_hits:
-                header_to_score[hit.node] = max(
-                    header_to_score.get(hit.node, 0), hit.score
-                )
 
         # Trim and save the sequences
         aa_output, nt_output = print_unmerged_sequences(
@@ -302,8 +278,6 @@ class Reporter:
         return (
             gene,
             len(this_hits),
-            header_to_score,
-            gene_nodes,
         )
 
 
@@ -365,8 +339,6 @@ def main(args: Namespace):
 
     num_threads = args.processes
 
-    map_modes = {"map", "mapmulti"}
-
     # Grab gene list file if present
     list_of_wanted_genes = read_gene_set(args.whitelist)
     blacklist = read_gene_set(args.blacklist)
@@ -402,7 +374,6 @@ def main(args: Namespace):
         list_of_wanted_genes,
         blacklist,
         args.verbose,
-        args.gene_finding_mode in map_modes or args.gene_finding_mode == "mapreads",
     )
 
     log_step("Got hits.", "Grabbing reference data.", lap=True, elapsed=True)
@@ -438,8 +409,7 @@ def main(args: Namespace):
         args.min_bp,
         args.debug,
         args.table,
-        args.gene_finding_mode,
-        map_modes,
+        args.keep_all_mappings,
         list_of_wanted_genes,
         blacklist,
     )
@@ -476,58 +446,7 @@ def main(args: Namespace):
     else:
         recovered = [reporter.report_hits(*i) for i in arguments]
 
-    log_step("Done!", "Writing coord data.", lap=True, elapsed=True)
-
-    final_count = 0
-    this_gene_based_scores = {}
-    global_out = []
-
-    original_coords = {}
-    original_parents = []
-    if args.gene_finding_mode in map_modes:
-        raw_data = rocky.get_rock("rocks_nt_db").get_bytes("getall:original_coords")
-
-        if raw_data:
-            original_coords = decode_coords(
-                raw_data, dict[str, tuple[str, int, int, int, int]],
-                "getall:original_coords",
-            )
-
-    for gene, amount, scores, nodes in recovered:
-        out_data = defaultdict(list)
-        if original_coords:
-            for node in nodes:
-                tup = original_coords.get(str(node), None)
-                if tup:
-                    parent, chomp_start, chomp_end, input_len, chomp_len = tup
-                    original_parents.append(f"{gene},{node},{parent}")
-                    out_data[parent].append((node, chomp_start, chomp_end))
-
-            if out_data:
-                global_out.append(f"### {gene} ###")
-                for og, data in out_data.items():
-                    data.sort(key=lambda x: (x[1]))
-                    global_out.append(f">{og}\n")
-                    for node, start, end in data:
-                        global_out.append(f"{node}\t{start}-{end}\n")
-
-        final_count += amount
-        this_gene_based_scores[gene] = scores
-
-    if args.debug and global_out:
-        with open(path.join(orthoset_root, "coords.txt"), "w") as fp:
-            fp.write("\n".join(global_out))
-    if args.gene_finding_mode in map_modes:
-        with open(path.join(orthoset_root, "original_parents.txt"), "w") as fp:
-            fp.write("\n".join(original_parents))
-
-    key = "getall:hmm_gene_scores"
-    data = json.encode(this_gene_based_scores)
-    rocky.get_rock("rocks_hits_db").put_bytes(key, data)
-
-    # No flush() here: close_pointer() below flushes the memtable to SST, and
-    # flush() additionally runs an unbounded wait_for_compact drain for no
-    # durability benefit (single-key write).
+    final_count = sum(amount for _gene, amount in recovered)
     log_step("Done!", f"Found {final_count} sequences.", elapsed=True)
 
     rocky.close_pointer("rocks_nt_db")

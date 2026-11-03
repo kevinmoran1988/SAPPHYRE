@@ -106,7 +106,7 @@ def test_an_over_cap_gene_is_cut_into_reference_groups_from_its_order(monkeypatc
     refs, target_to_taxon, top = _top_refs(monkeypatch, tmp_path, 5)
     order = ["r3", "r0", "r4", "r1", "r2"]
     gene, picked, groups = top_reference_realign(
-        set(), False, "multi", str(tmp_path), ".fa", {}, target_to_taxon, refs,
+        set(), False, str(tmp_path), ".fa", {}, target_to_taxon, refs,
         str(top), "g", -1, 2, 500, "famsa", order, True,
     )
     assert groups == {
@@ -127,7 +127,7 @@ def test_an_iterate_group_gene_is_cut_without_a_second_prefix(monkeypatch, tmp_p
     refs, target_to_taxon, top = _top_refs(monkeypatch, tmp_path, 3)
     (tmp_path / "iteration2_g_group0.fa").write_text((tmp_path / "g.fa").read_text())
     _, _, groups = top_reference_realign(
-        set(), False, "multi", str(tmp_path), ".fa", {}, target_to_taxon, refs,
+        set(), False, str(tmp_path), ".fa", {}, target_to_taxon, refs,
         str(top), "iteration2_g_group0", -1, 2, 500, "famsa", refs, True,
     )
     assert list(groups) == ["iteration2_g_group0_group0", "iteration2_g_group0_group1"]
@@ -141,7 +141,7 @@ def test_a_gene_under_the_cap_or_not_grouped_keeps_one_top_file(monkeypatch, tmp
 
     def run(cap, grouped):
         return top_reference_realign(
-            set(), False, "multi", str(tmp_path), ".fa", {}, target_to_taxon, refs,
+            set(), False, str(tmp_path), ".fa", {}, target_to_taxon, refs,
             str(top), "g", -1, cap, 500, "famsa", None, grouped,
         )
 

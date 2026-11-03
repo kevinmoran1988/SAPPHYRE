@@ -63,9 +63,6 @@ def main(argsobj):
 
         is_genome = is_genome_by_flag(folder)
 
-        if argsobj.gene_finding_mode == "prokka":
-            return True
-
         orthoset_root = run_root(folder, argsobj.orthoset)
         archive_enabled = argsobj.archive_checkpoints
 
@@ -81,7 +78,7 @@ def main(argsobj):
                 "blosum": (
                     (
                         "align"
-                        if argsobj.gene_finding_mode in {"map", "multi", "exonfinder"}
+                        if argsobj.gene_finding_mode in {"multi", "exonfinder"}
                         else "trimmed"
                     ),
                     blosum.main,
@@ -141,7 +138,7 @@ def main(argsobj):
                 print()
                 print(argsobj.formathelp())
 
-            if argsobj.gene_finding_mode in {"exonfinder", "map"}:
+            if argsobj.gene_finding_mode == "exonfinder":
                 from_folder = "coverage/pass"
                 if not os.path.exists(os.path.join(orthoset_root, from_folder)):
                     from_folder = "align"
@@ -165,21 +162,7 @@ def main(argsobj):
                 _mark_consumed(from_folder)
                 from_folder = "blosum"
 
-            if argsobj.gene_finding_mode in {"mapreads", "mapmulti"}:
-                _seal_consumed_folders()
-                continue
-
-            if argsobj.gene_finding_mode == "map":
-                logv("Filtering Using Hmmsearch Scores.")
-                if not hmmfilter.main(this_args, from_folder):
-                    _abort()
-                    return
-                _mark_consumed(from_folder)
-                from_folder = "hmmfilter"
-                _seal_consumed_folders()
-                continue
-
-            elif is_genome:
+            if is_genome:
                 logv("Detecting and Resolving Ambiguous Regions.")
                 resolve_passed = genome_resolve.main(this_args, from_folder)
                 if not resolve_passed:

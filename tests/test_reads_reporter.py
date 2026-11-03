@@ -31,3 +31,22 @@ def test_nt_dupe_goes_to_the_renamed_hit_that_holds_the_sequence():
     assert _tagged([(100, 1, *S1), (100, -2, *S2), (200, 1, *S2)], {200: 4}) == [
         "G1|q1|TAXA|100|1|1", "G1|q1|TAXA|100_1|-2|6"]
     assert _tagged([(100, -2, *S2), (200, 1, *S2)], {200: 4}) == ["G1|q1|TAXA|100|-2|6"]
+
+
+def _kept(keep_all_mappings):
+    hits = [SimpleNamespace(node=n, frame=1, gene="G1", query="q1", seq=nt, aa_sequence=aa)
+            for n, nt, aa in ((100, *S1), (100, *S1), (200, *S1))]
+    kept, dupes = do_dupe_check(hits, "{}|{}|{}|{}|{}", "TAXA", keep_all_mappings)
+    return [h.header for h in kept], dupes
+
+
+def test_duplicate_mappings_are_removed_by_default():
+    headers, dupes = _kept(False)
+    assert headers == ["G1|q1|TAXA|100|1"]
+    assert dupes == {"100": ["100", "200"]}
+
+
+def test_keep_all_mappings_keeps_every_mapping_of_a_read():
+    headers, dupes = _kept(True)
+    assert headers == ["G1|q1|TAXA|100|1", "G1|q1|TAXA|100_1|1", "G1|q1|TAXA|200|1"]
+    assert not dupes

@@ -1929,7 +1929,7 @@ def process_folder(args, input_path):
     )
 
     id_generation = None
-    if args.gene_finding_mode in {"multi", "exonfinder", "prokka"}:
+    if args.gene_finding_mode in {"multi", "exonfinder"}:
         logv("Generating copy IDs for isoforms.", level=0)
         id_generation = generate_copy_ids(aa_folder, truncated_clusters)
 

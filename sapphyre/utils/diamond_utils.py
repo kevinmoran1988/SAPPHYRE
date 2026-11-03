@@ -60,7 +60,6 @@ from .ref_order import coherent_order, cut_order
 
 # Due to the thread bottleneck of chunking a ceiling is set on the threads post reporter
 THREAD_CAP = 32
-MAP_MODES = frozenset({"map", "mapmulti"})
 # Modes whose over-cap genes are searched as several reference groups.
 GROUPED_MODES = frozenset({"multi", "exonfinder"})
 DIAMOND_EXTENSIONS = [".tsv.gz", ".tsv.tar.gz", ".tsv"]
@@ -182,7 +181,6 @@ def get_valid_variants(
 def top_reference_realign(
     exclusive_refs,
     compress,
-    gfm,
     ortho_path,
     suffix,
     most_common_taxon,
@@ -206,7 +204,6 @@ def top_reference_realign(
     ----
         exclusive_refs (Any): Value for exclusive refs.
         compress (Any): Whether to gzip-compress output files.
-        gfm (Any): Value for gfm.
         ortho_path (Any): Path to ortho.
         suffix (Any): Value for suffix.
         most_common_taxon (Any): Value for most common taxon.
@@ -240,14 +237,6 @@ def top_reference_realign(
         return gene, [], None
     top_chosen = []
     ref_to_seq = defaultdict(list)
-    special_logic_for = {
-        "normal",
-        "exonfinder",
-        "prokka",
-        "multi",
-        "mapmulti",
-        "mapreads",
-    }
     out_path = path.join(top_path, gene + ".aln.fa")
     valid_variants_set = set(valid_variants)
     target_to_taxon_get = target_to_taxon.get
@@ -284,7 +273,7 @@ def top_reference_realign(
         if 0 < top_ref_arg_max <= current_count:
             break
 
-    if gfm in special_logic_for and len(out) < top_ref_arg_min:
+    if len(out) < top_ref_arg_min:
         out = []
         top_chosen = []
         for header, seq in source:
@@ -1489,12 +1478,11 @@ def _extract_hit_sequence(
     hit: ReporterHit,
     head_to_seq: dict,
     map_full_sequence: bool,
-    gfm: str,
 ) -> str:
     """Extract and orient the NT sequence for a single hit."""
     raw = head_to_seq[hit.node]
 
-    if map_full_sequence or gfm == "mapreads":
+    if map_full_sequence:
         seq = raw.decode()
         if hit.frame < 0:
             seq = bio_revcomp(seq)
@@ -1714,7 +1702,6 @@ def _do_top_reference(
         (
             exclusive_refs,
             args.compress,
-            args.gene_finding_mode,
             ortho_path,
             suffix,
             most_common_lookup,

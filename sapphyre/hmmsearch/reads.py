@@ -265,7 +265,7 @@ class Hmmsearch:
                     off = next(o for o, s in segs if o <= lo < o + len(s))
                     record_of[id(hit)] = f"{node}_{off}"
             else:
-                # -mfs / mapreads: the hits carry the whole read
+                # -mfs: the hits carry the whole read
                 canon = _canonical_node_seq(hit_list)
                 if canon is None:
                     continue
@@ -369,6 +369,18 @@ class Hmmsearch:
 
 
 @log_worker_errors
+def _multi_filter_jobs(header_based_results, debug, keep_all_mappings):
+    """Reads hitting several genes, for the multi filter; none when every mapping is kept."""
+    if keep_all_mappings:
+        return []
+    jobs = []
+    for hits in header_based_results.values():
+        genes_present = {hit.gene for hit in hits}
+        if len(genes_present) > 1:
+            jobs.append((hits, debug, genes_present))
+    return jobs
+
+
 def reads_miniscule_multi_filter(hits, debug, genes_present):
     """Kick weak multi-gene read hits that overlap the master hit.
 
@@ -610,12 +622,9 @@ def _main(args):
     mlog = ["Gene,Node,Score,Start,End,Reason,Master Gene,Header,Score,Start,End"]
     mkicks = 0
 
-    multi_filter_args = []
-
-    for hits in header_based_results.values():
-        genes_present = {hit.gene for hit in hits}
-        if len(genes_present) > 1:
-            multi_filter_args.append((hits, args.debug, genes_present))
+    multi_filter_args = _multi_filter_jobs(
+        header_based_results, args.debug, args.keep_all_mappings,
+    )
 
     del header_based_results
     if args.processes <= 1 or len(multi_filter_args) < MULTI_FILTER_MIN_PARALLEL:

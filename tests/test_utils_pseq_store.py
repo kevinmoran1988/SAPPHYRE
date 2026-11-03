@@ -142,7 +142,7 @@ def test_prepare_writes_2bit_chunks(tmp_path):
     map_taxa_runs(PrepareTaxaJob(
         formatted_taxa_out="genome", components=[fa], secondary_directory=tmp_path / "out",
         verbose=0, minimum_sequence_length=90, overlap_length=250, rename=True,
-        keep_prepared=False, map_mode=False, gene_finding_mode="multi", processes=1,
+        keep_prepared=False, gene_finding_mode="multi", processes=1,
         input_type="genomic", force_overwrite=False))
     db = _open(tmp_path / "out" / "genome")
     assert db.get(PARENT_SEQ_FORMAT_KEY) == PARENT_SEQ_FORMAT_PACKED

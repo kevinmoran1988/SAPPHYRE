@@ -246,21 +246,17 @@ def _combine(args, inputs, blacklist, pool):
             )
             if taxa_root is None:
                 continue
-            if args.gene_finding_mode in {"map", "mapmulti"}:
-                aa_path = Path(taxa_root, "outlier", "blosum", "aa")
-                nt_path = Path(taxa_root, "outlier", "blosum", "nt")
-            else:
-                aa_path = Path(taxa_root, "merge", "aa")
-                nt_path = Path(taxa_root, "merge", "nt")
-                # Genome mode: collect per-taxa cluster CSV for combined output.
-                iter_num = taxa_root.name.removeprefix("iteration")
-                csv_path = Path(taxa_root, "merge", f"{orthoset}_cluster_iter{iter_num}.csv")
-                if csv_path.exists():
-                    cluster_csv_entries.append((taxa.name, csv_path))
-                # Grab the per-taxa coords GFF from the same merge folder.
-                # Short-read taxa don't emit one, so only take it if present.
-                for gff_path in sorted(Path(taxa_root, "merge").glob("*.gff")):
-                    gff_entries.append((taxa.name, gff_path))
+            aa_path = Path(taxa_root, "merge", "aa")
+            nt_path = Path(taxa_root, "merge", "nt")
+            # Genome mode: collect per-taxa cluster CSV for combined output.
+            iter_num = taxa_root.name.removeprefix("iteration")
+            csv_path = Path(taxa_root, "merge", f"{orthoset}_cluster_iter{iter_num}.csv")
+            if csv_path.exists():
+                cluster_csv_entries.append((taxa.name, csv_path))
+            # Grab the per-taxa coords GFF from the same merge folder.
+            # Short-read taxa don't emit one, so only take it if present.
+            for gff_path in sorted(Path(taxa_root, "merge").glob("*.gff")):
+                gff_entries.append((taxa.name, gff_path))
             taxa_dirs.append((aa_path, nt_path))
 
         # Sealed inputs are read from their tars in place, never unpacked.

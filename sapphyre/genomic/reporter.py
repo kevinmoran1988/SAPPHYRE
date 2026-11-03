@@ -31,7 +31,6 @@ from sapphyre_tools import bio_revcomp, get_overlap
 from ..utils.directional_cluster import determine_direction, node_to_ids
 from .. import rocky
 from ..utils.hmmsearch_utils import HmmHit
-from ..utils.diamond_utils import ReporterHit
 from ..utils.core import log_step, logv, logerr, reset_lap
 from ..utils.reporter_utils import *
 from ..utils.parsers import write_fasta
@@ -68,21 +67,6 @@ class Hit(HmmHit):  # , frozen=True):
     aa_sequence: str = None
     children: list = field(default_factory=list)
     raw_children: list = field(default_factory=list)
-
-
-class MapHit(ReporterHit):
-    """Reporter hit wrapper for map/mapreads modes.
-
-    Attributes:
-    ----
-        header (str): Output header string.
-        base_header (str): Original header prior to merging.
-        aa_sequence (str): Translated amino-acid sequence.
-    """
-
-    header: str = None
-    base_header: str = None
-    aa_sequence: str = None
 
 
 def get_merge_header(hit):
@@ -2785,7 +2769,6 @@ class Reporter:
         minimum_bp,
         debug,
         table,
-        gene_finding_mode,
         parent_lens,
         skip_merge=False,
     ):
@@ -2798,7 +2781,6 @@ class Reporter:
             minimum_bp (int): Minimum non-gap bases required per hit.
             debug (int): Debug level.
             table (int): Translation table number.
-            gene_finding_mode (str): Gene finding mode string.
             parent_lens (dict[str, int]): Per-scaffold bp lengths.
             skip_merge (bool): If True, skip the per-gene merge_hits stage.
         """
@@ -2807,7 +2789,6 @@ class Reporter:
         self.minimum_bp = minimum_bp
         self.debug = debug
         self.table = table
-        self.gene_finding_mode = gene_finding_mode
         self.skip_merge = skip_merge
         self.parent_lens = parent_lens
 
@@ -2828,10 +2809,7 @@ class Reporter:
         change_log = []
 
         # Unpack the hits
-        if self.gene_finding_mode in {"map", "mapmulti", "mapreads"}:
-            this_hits = decode_db(list_of_hits, list[MapHit], f"gethits:{gene}", "Diamond")
-        else:
-            this_hits = decode_db(list_of_hits, list[Hit], f"gethmmhits:{gene}", "Hmmsearch")
+        this_hits = decode_db(list_of_hits, list[Hit], f"gethmmhits:{gene}", "Hmmsearch")
         if this_hits is None:
             raise ValueError(f"Corrupt hit data for gene {gene!r}")
 
@@ -2990,7 +2968,8 @@ def main(args: Namespace):
 
     num_threads = args.processes
 
-    map_modes = {"map", "mapmulti"}
+    if getattr(args, "keep_all_mappings", False):
+        logv("--keep-all-mappings only applies to reads, so it has no effect on this genome.", level=0)
 
     # Load gene filters (if provided).
     list_of_wanted_genes = read_gene_set(args.whitelist)
@@ -3027,7 +3006,6 @@ def main(args: Namespace):
         list_of_wanted_genes,
         blacklist,
         args.verbose,
-        args.gene_finding_mode in map_modes or args.gene_finding_mode == "mapreads",
     )
     if transcripts_mapped_to:
         transcripts_mapped_to.sort(key=lambda item: item[0])
@@ -3061,7 +3039,6 @@ def main(args: Namespace):
         args.min_bp,
         args.debug,
         args.table,
-        args.gene_finding_mode,
         parent_lens,
         skip_merge=args.skip_merge,
     )
@@ -3265,7 +3242,6 @@ def main(args: Namespace):
     end_bp = {}
     gff_output = ["##gff-version 3"]
     original_coords = {}
-    original_parents = []
     input_tags = {}
     n_data = {}
     gff_score_by_key = {}
@@ -3350,7 +3326,6 @@ def main(args: Namespace):
                 tup = original_coords.get(str(node), None)
                 if tup:
                     parent, chomp_start, chomp_end, input_len, chomp_len = tup
-                    original_parents.append(f"{gene},{node},{parent}")
                     if parent not in end_bp:
                         end_bp[parent] = input_len
 
@@ -3579,10 +3554,6 @@ def main(args: Namespace):
     if gff_output:
         with open(path.join(coords_path, args.orthoset + "_coords.gff"), "w") as fp:
             fp.write("\n".join(gff_output))
-
-    if args.gene_finding_mode in map_modes:
-        with open(path.join(orthoset_root, "original_parents.txt"), "w") as fp:
-            fp.write("\n".join(original_parents))
 
     log_step("Done!", f"Found {final_count} sequences.", lap=True, elapsed=True)
 

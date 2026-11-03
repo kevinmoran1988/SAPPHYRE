@@ -431,14 +431,14 @@ def diamond_args(par):
         "--top-ref-limit",
         type=int,
         default=500,
-        help="During the top-ref-min fallback, drop the gene entirely once it reaches this many references. Only applies to the normal/multi/exonfinder/prokka/map* modes. {DEFAULT: 500}",
+        help="During the top-ref-min fallback, drop the gene entirely once it reaches this many references. {DEFAULT: 500}",
     )
     par.add_argument(
         "-tmin",
         "--top-ref-min",
         type=int,
         default=5,
-        help="Minimum reference sequences per gene; if the top-ref-max selection yields fewer, fall back to taking all references. Only applies to the normal/multi/exonfinder/prokka/map* modes. {DEFAULT: 5}",
+        help="Minimum reference sequences per gene; if the top-ref-max selection yields fewer, fall back to taking all references. {DEFAULT: 5}",
     )
     par.add_argument(
         "-kdb",
@@ -2816,13 +2816,9 @@ def main():
         choices=[
             "normal",
             "multi",
-            "map",
-            "mapmulti",
             "exonfinder",
-            "prokka",
-            "mapreads",
         ],
-        help="Pipeline behaviour preset; branches stage logic throughout the run. map/mapmulti/mapreads are the mapping modes. {DEFAULT: normal}",
+        help="Pipeline behaviour preset; branches stage logic throughout the run. {DEFAULT: normal}",
     )
     parser.add_argument(
         "-t",
@@ -2896,6 +2892,11 @@ def main():
         "--map-full-seq",
         action="store_true",
         help="Emit the full parent sequence for each hmmsearch hit instead of only the mapped region.",
+    )
+    parser.add_argument(
+        "--keep-all-mappings",
+        action="store_true",
+        help="Reads only: keep every mapping of a read. Skips the hmmsearch multi-gene filter and the reporter's duplicate removal. Later stages still apply.",
     )
     parser.add_argument(
         "-cd",
