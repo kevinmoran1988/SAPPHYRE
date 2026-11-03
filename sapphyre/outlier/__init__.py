@@ -7,7 +7,6 @@ from . import (
     blosum,
     cluster_consensus,
     genome_resolve,
-    hmmfilter,
     internal,
     reads_resolve,
     recover,
@@ -18,7 +17,7 @@ from ..utils.core import log_step, logv, logerr
 
 _PRE_INPUT_FOLDERS = {"trimmed", "align", "coverage/pass"}
 _ARCHIVABLE_FOLDERS = {
-    "trimmed", "align", "blosum", "hmmfilter", "resolve",
+    "trimmed", "align", "blosum", "resolve",
     "exonfill", "clusters",
 }
 
@@ -83,7 +82,6 @@ def main(argsobj):
                     ),
                     blosum.main,
                 ),
-                "hmmfilter": ("blosum", hmmfilter.main),
                 "resolve": (
                     "blosum",
                     genome_resolve.main,

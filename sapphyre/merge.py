@@ -920,7 +920,6 @@ def do_folder(folder: Path, args):
         for subfolder in [
             "resolve",
             "clusters",
-            "hmmfilter",
             "blosum",
         ]:
             if Path(orthoset_root, "outlier", subfolder).exists():

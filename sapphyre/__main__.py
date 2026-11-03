@@ -777,7 +777,6 @@ def outlier_args(par):
         "--solo",
         choices=[
             "blosum",
-            "hmmfilter",
             "resolve",
             "exonfill",
             "clusters",
@@ -874,39 +873,6 @@ def outlier_args(par):
         type=int,
         default=100,
         help="Largest distance between two IDs to be considered in the same cluster. {DEFAULT: 100}",
-    )
-
-    # Hmmfilter-specific arguments
-    hmmfilter_args = par.add_argument_group(
-        "Hmmfilter-specific arguments - Assembly only!"
-    )
-    hmmfilter_args.add_argument(
-        "-moh",
-        "--min-overlap-hmmfilter",
-        type=float,
-        default=0.6,
-        help="Min overlap percent between reads for internal kick. {DEFAULT: 0.6}",
-    )
-    hmmfilter_args.add_argument(
-        "-hc",
-        "--hmmfilter-consensus",
-        type=float,
-        default=0.65,
-        help="Min fraction of sequences that must agree on a character for it to enter the hmmfilter consensus. {DEFAULT: 0.65}",
-    )
-    hmmfilter_args.add_argument(
-        "-mcp",
-        "--matching-consensus-percent",
-        type=float,
-        default=0.3,
-        help="Min percent of similar columns required for candidates to match consensus. {DEFAULT: 0.3}",
-    )
-    hmmfilter_args.add_argument(
-        "-sdi",
-        "--score-diff-internal",
-        type=float,
-        default=1.15,
-        help="Min score difference between reads for internal overlap filter. {DEFAULT: 1.15}",
     )
 
     # Cluster-specific arguments

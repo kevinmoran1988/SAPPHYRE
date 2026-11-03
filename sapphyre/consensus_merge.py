@@ -802,7 +802,7 @@ def do_folder(input_folder, args):
     p_path = None
     for p_folder in [
         "clusters", "exonfill",
-        "resolve", "hmmfilter", "blosum",
+        "resolve", "blosum",
     ]:
         candidate = path.join(orthoset_root, "outlier", p_folder)
         if path.exists(candidate):
