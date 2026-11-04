@@ -191,6 +191,7 @@ class Hmmsearch:
         force,
         table,
         bhmm_folder=None,
+        min_orf=None,
     ):
         """Initialize a search runner with configuration and dependencies.
 
@@ -206,6 +207,7 @@ class Hmmsearch:
             force (Any): Whether to force rerun even when cached output exists.
             table (int): NCBI translation table ID, passed to ``bathbuild`` and ``bathsearch`` as ``--ct``.
             bhmm_folder (Any): bhmm cache folder; the built model is kept there for align to reuse.
+            min_orf (int | None): bathsearch ``-l``, shortest ORF in amino acids; None keeps BATH's default.
         Returns:
         -------
             None: None.
@@ -220,6 +222,7 @@ class Hmmsearch:
         self.force = force
         self.table = table
         self.bhmm_folder = bhmm_folder
+        self.min_orf = min_orf
 
     def search(self, gene, raw_hits):
         """Run bathsearch for one gene's DIAMOND hits.
@@ -324,7 +327,7 @@ class Hmmsearch:
 
                 run_bath(gene, aln_file, nt_in_path, this_tbl_output, self.table,
                          self.debug, self.hmm_output_folder, get_temp_dir(),
-                         self.bhmm_folder)
+                         self.bhmm_folder, min_orf=self.min_orf)
             finally:
                 if not keep_input and path.exists(nt_in_path):
                     remove(nt_in_path)
@@ -575,6 +578,7 @@ def _main(args):
         args.force_rescue,
         args.table,
         cache_dir(orthoset_root),
+        getattr(args, "bath_min_orf", None),
     )
 
     logv("Running bathsearch")

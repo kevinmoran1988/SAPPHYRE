@@ -643,6 +643,15 @@ def hmmsearch_args(par):
         help="Magnitude evalue threshold for rescue. Genome only! {DEFAULT: 5}",
     )
     par.add_argument(
+        "-bmo",
+        "--bath-min-orf",
+        type=int,
+        default=20,
+        help="Shortest open reading frame, in amino acids, that bathsearch searches (its -l). Reads "
+        "only. Lower it with prepare's --min-seq-length and diamond's --min-orf for short-insert "
+        "libraries. {DEFAULT: 20}",
+    )
+    par.add_argument(
         "-cd",
         "--cluster-max-distance",
         type=int,

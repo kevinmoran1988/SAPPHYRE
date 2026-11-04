@@ -264,7 +264,7 @@ def write_hmm_debug_logs(orthoset_root, gene_based_results, klog, kick_log, all_
 
 
 def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output_folder,
-             temp_dir, bhmm_folder=None):
+             temp_dir, bhmm_folder=None, min_orf=None):
     """Build a per-gene HMM and run BATH bathsearch against ``nt_input_path``.
 
     Writes hits to ``tbl_output``.
@@ -282,6 +282,9 @@ def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output
     it into the model as ``CODON TABLE``; bathsearch defaults to ``--ct 1`` and
     aborts outright when that disagrees with the model, so both flags come off
     the same ``ct`` local and cannot drift apart.
+
+    ``min_orf`` is bathsearch ``-l``, the shortest ORF in amino acids it
+    searches; None leaves BATH's default (20), which no read under 60 nt passes.
     """
     ct = str(table or 1)
     # get_bath_results reads <tbl>.gz first; a rejected one would hide this search.
@@ -324,6 +327,7 @@ def run_bath(gene, aln_file, nt_input_path, tbl_output, table, debug, hmm_output
             tbl_output,
             "-o",
             main_out,
+            *(["-l", str(min_orf)] if min_orf is not None else []),
             bhmm_path,
             nt_input_path,
         ]
