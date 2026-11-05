@@ -43,6 +43,10 @@ STRAY_JUMP = 5
 STRAY_MAX = 7
 _CTX = {}  # write_layout's state, read by _place_gene in forked workers
 _ROWS_CTX = {}  # write_rows' state, read by _write_gene_rows in forked workers
+# write_rows' two per-taxon tables (format 2, 2026-11-05 trial); merge also reads the per-gene files of earlier runs
+ROWS_TABLE, EXONS_TABLE = "rows.tsv", "exons.tsv"
+ROWS_HEADER = ("# exonfill rows 2: W gene width widening(col:new,...) | R gene cluster_index aligned_aa aligned_nt protein cds\n")
+EXONS_HEADER = "# gene cluster_index exon record start end strand first_residue last_residue split_in split_out fs\n"
 
 
 def _min_aa(src):
@@ -65,7 +69,7 @@ def _gene_metrics_ctx(records):
     node_data, ref_seqs, ref_lens = {}, [], []
     for header, seq in records:
         if header.endswith("."):
-            ref_lens.append(sum(1 for c in seq if c != "-"))
+            ref_lens.append(len(seq) - seq.count("-"))
             ref_seqs.append(seq)
             continue
         parts = header.split("|")
@@ -369,13 +373,23 @@ def _widening(plans, width):
     after the existing column they follow, those filled from the left ("new", after, k)
     first, then those filled from the right ("newr", after, k), k counted back from the next
     column. A row widens k characters per column (3 for codon-aligned rows)."""
+    return _widening_from(_widening_need(plans), width)
+
+
+def _widening_need(plans):
+    """{existing column (-1: before the first): new columns after it} of the plans."""
     need_l, need_r = defaultdict(int), defaultdict(int)
     for pl in plans:
         for c in pl:
             if not isinstance(c, int):
                 d = need_l if c[0] == "new" else need_r
                 d[c[1]] = max(d[c[1]], c[2] + 1)
-    need = defaultdict(int, {a: need_l[a] + need_r[a] for a in set(need_l) | set(need_r)})
+    return {a: need_l[a] + need_r[a] for a in set(need_l) | set(need_r)}
+
+
+def _widening_from(need, width):
+    """_widening for a known need (see _widening_need); merge widens exonfill's MSA from it."""
+    need = defaultdict(int, need)
     pos, shift = [], need.get(-1, 0)
     for c in range(width):
         pos.append(c + shift)
@@ -487,7 +501,8 @@ def _place_gene(fn):
         for step in (1, -1):
             while True:
                 at = [j for j in range(n) if col[j] is not None][::step]
-                cut = next((q for q in range(1, len(at)) if bisect.bisect_left(mcols, max(col[at[q - 1]], col[at[q]]))
+                # only a jump within the first STRAY_MAX residues can cut (a later one breaks the loop anyway)
+                cut = next((q for q in range(1, min(len(at), STRAY_MAX + 1)) if bisect.bisect_left(mcols, max(col[at[q - 1]], col[at[q]]))
                             - bisect.bisect_right(mcols, min(col[at[q - 1]], col[at[q]])) >= STRAY_JUMP), None)
                 if cut is None or cut > STRAY_MAX or any(fixed[j] is not None for j in at[:cut]):
                     break
@@ -557,8 +572,13 @@ def _place_gene(fn):
             span = span.translate(_COMP)[::-1]
         q = span.find(ntd.get(th, "").replace("-", "").upper())
         if q >= 0:
-            for n_, c in enumerate(i for i, x in enumerate(ts) if x != "-"):
-                into.setdefault(key_of(st, os_, oe, q + 3 * n_), c)
+            cols = [i for i, x in enumerate(ts) if x != "-"]
+            if st == "-":
+                for n_, c in enumerate(cols):
+                    into.setdefault(oe - q - 3 * n_, c)
+            else:
+                for n_, c in enumerate(cols):
+                    into.setdefault(os_ + q + 3 * n_, c)
         return into
 
     def record_codons(tok):
@@ -630,8 +650,12 @@ def _place_gene(fn):
             keep = [n for n in range(len(rs)) if q >= 0 and lo <= ext(key_of(st, os_, oe, q + 3 * n))[0]
                     and ext(key_of(st, os_, oe, q + 3 * n))[1] <= hi]
             if len(keep) >= MIN_AA:
-                ks, num = set(keep), {i: n for n, i in enumerate(rs)}
-                a = "".join(c if c == "-" or num[i] in ks else "-" for i, c in enumerate(a))
+                ks = set(keep)
+                la = list(a)
+                for n, i in enumerate(rs):
+                    if n not in ks:
+                        la[i] = "-"
+                a = "".join(la)
                 ntu = "".join(ntu[3 * n:3 * n + 3] for n in keep)
             else:
                 loc[tok] = loc0[tok]
@@ -1118,9 +1142,9 @@ def _same_aa(a, b):
 
 def write_rows(out, bf, seqs, chain_rows, args, gene_cols):
     """Each row's own isoform, from its chain's refined exons, in outlier/exonfill/rows/:
-    <gene>.pep.fa and .cds.fa exact (codons across an intron included), .rows.aa.fa and
-    .rows.nt.fa the same aligned, .aa.fa and .nt.fa the gene's MSA widened for them and
-    .exons.tsv each row exon's record, span and residues. A residue whose codon a row
+    rows.tsv (per gene a W line, the widening of its MSA for its rows, then one R line per row:
+    aligned aa and nt, exact protein and CDS, codons across an intron included) and exons.tsv
+    (each row exon's record, span and residues). A residue whose codon a row
     record holds takes that record's column. A row whose chain does not hold exactly its
     records has none, and merge builds it from its records. Returns Counter of rows written
     and of rows left out, by reason. The folder is then gzipped and sealed into its
@@ -1165,8 +1189,14 @@ def write_rows(out, bf, seqs, chain_rows, args, gene_cols):
     pool = get_context("fork").Pool(procs) if procs > 1 else None
     try:
         # genes in order, so the counts keep the serial order of their reasons
-        for g in (pool.imap(_write_gene_rows, fns, chunksize=8) if pool else map(_write_gene_rows, fns)):
-            got.update(g)
+        with open(os.path.join(rows_dir, ROWS_TABLE), "w") as rt, open(os.path.join(rows_dir, EXONS_TABLE), "w") as et:
+            rt.write(ROWS_HEADER)
+            et.write(EXONS_HEADER)
+            for g, made in (pool.imap(_write_gene_rows, fns, chunksize=8) if pool else map(_write_gene_rows, fns)):
+                got.update(g)
+                if made:
+                    rt.write(made[0])
+                    et.write(made[1])
     finally:
         if pool:
             pool.close()
@@ -1188,7 +1218,7 @@ def _write_gene_rows(fn):
     nt = dict(parse_fasta(os.path.join(out, "nt", nt_fn)))
     recs = {h.split("|")[3]: (h, s) for h, s in aa if not h.endswith(".")}
     if not recs:
-        return got
+        return got, None
     width, mcols = len(aa[0][1]), gene_cols.get(gene, [])
     taxon = next(iter(recs.values()))[0].split("|")[2]
     anchor = {}
@@ -1275,28 +1305,15 @@ def _write_gene_rows(fn):
         made.append((ck, keys, res, codons, ex_rows))
         got["written"] += 1
     if not made:
-        return got
-    at, widen, nwidth = _widening([k for _, k, _, _, _ in made], width)
-    base_aa, base_nt = os.path.join(rows_dir, fn.removesuffix(".gz")), os.path.join(rows_dir, nt_fn.removesuffix(".gz"))
-    write_fasta(base_aa, [(h, widen(s)) for h, s in aa], args.compress)
-    write_fasta(base_nt, [(h, widen(s, 3)) for h, s in nt.items()], args.compress)
-    aln_aa, aln_nt, pep, cds = [], [], [], []
+        return got, None
+    need = _widening_need([k for _, k, _, _, _ in made])
+    at, widen, nwidth = _widening_from(need, width)
+    # the gene's MSA widened for its rows is not written: merge widens exonfill's aa/nt from the W line
+    lines = [f"W\t{gene}\t{width}\t" + ",".join(f"{a}:{n}" for a, n in sorted(need.items())) + "\n"]
     for ck, keys, res, codons, _ in made:
-        h = f"{gene}|row|{taxon}|clus_{ck}"
         a, n_ = ["-"] * nwidth, ["---"] * nwidth
         for k, x, cod in zip(keys, res, codons):
             a[at(k)], n_[at(k)] = x, cod
-        aln_aa.append((h, "".join(a)))
-        aln_nt.append((h, "".join(n_)))
-        pep.append((h, "".join(res)))
-        cds.append((h, "".join(codons)))
-    for suffix, recs_ in ((".rows.aa.fa", aln_aa), (".pep.fa", pep)):
-        write_fasta(base_aa.replace(".aa.fa", suffix), recs_, args.compress)
-    for suffix, recs_ in ((".rows.nt.fa", aln_nt), (".cds.fa", cds)):
-        write_fasta(base_nt.replace(".nt.fa", suffix), recs_, args.compress)
-    with open(os.path.join(rows_dir, f"{gene}.exons.tsv"), "w") as fp:
-        fp.write("# cluster_index exon record start end strand first_residue last_residue split_in split_out fs\n")
-        for ck, _, _, _, ex_rows in made:
-            for x in ex_rows:
-                fp.write("\t".join(map(str, (ck,) + x)) + "\n")
-    return got
+        lines.append(f"R\t{gene}\t{ck}\t{''.join(a)}\t{''.join(n_)}\t{''.join(res)}\t{''.join(codons)}\n")
+    ex_lines = ["\t".join(map(str, (gene, ck) + x)) + "\n" for ck, _, _, _, ex_rows in made for x in ex_rows]
+    return got, ("".join(lines), "".join(ex_lines))

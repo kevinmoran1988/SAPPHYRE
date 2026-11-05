@@ -313,3 +313,35 @@ def test_merge_opens_a_sealed_exonfill_for_the_pseudogene_checks_and_seals_it_ag
     assert m.do_folder(str(taxa), args)
     assert seen == [True]
     assert (ex / "aa.tar").exists() and not (ex / "aa").exists()
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_exonfill_rows_tables_read_like_the_per_gene_files(tmp_path, packed):
+    """format 2 (rows.tsv + exons.tsv): the same rows, residues and spans as the per-gene files above, and the
+    gene's MSA widened from exonfill's own aa / nt by the W line"""
+    from sapphyre.consensus_merge import RowsTable, _open_rows, _read_rows, _row_spans
+    from sapphyre.outlier.exonfill_place import EXONS_HEADER, ROWS_HEADER, _widening_from
+    from sapphyre.utils.checkpoint import pack_flat
+    ef = tmp_path / "exonfill"
+    rows, aa, nt = ef / "rows", ef / "aa", ef / "nt"
+    for d in (rows, aa, nt):
+        d.mkdir(parents=True)
+    (aa / "g.aa.fa").write_text(">g|ref|r|.\nMKL\n>g|t|tax|r1|1|1\nMK-\n")
+    (nt / "g.nt.fa").write_text(">g|ref|r|.\nATGAAACTG\n>g|t|tax|r1|1|1\nATGAAA---\n")
+    (rows / "rows.tsv").write_text(ROWS_HEADER + "W\tg\t3\t-1:1,1:1\n" + "R\tg\t0_2\t-MK-L\t---ATGAAA---CTG\tMKL\tATGAAACTG\n")
+    (rows / "exons.tsv").write_text(EXONS_HEADER + "g\t0_2\t1\tr1\t100\t106\t+\t1\t2\t0\t1\t0\n"
+                                    "g\t0_2\t2\tr1\t200\t205\t+\t3\t3\t1\t0\t0\n")
+    if packed:
+        pack_flat(rows)
+    table = _open_rows(str(rows))
+    assert isinstance(table, RowsTable)
+    got, residues = _read_rows(table, "g.aa.fa", "g.nt.fa")
+    assert got == {"0_2": ("-MK-L", "---ATGAAA---CTG", "MKL", "ATGAAACTG")}
+    assert residues == {("0_2", "r1"): (1, 3)}
+    assert _row_spans(table) == {("g", "0_2", "r1"): (100, 205)}
+    assert _read_rows(table, "h.aa.fa", "h.nt.fa") is None
+    widen = _widening_from({-1: 1, 1: 1}, 3)[1]
+    assert widen("MKL") == "-MK-L" and widen("ATGAAACTG", 3) == "---ATGAAA---CTG"
+    assert table.widened("g.aa.fa.gz", "g.nt.fa.gz") == (
+        [("g|ref|r|.", "-MK-L"), ("g|t|tax|r1|1|1", "-MK--")],
+        [("g|ref|r|.", "---ATGAAA---CTG"), ("g|t|tax|r1|1|1", "---ATGAAA------")])

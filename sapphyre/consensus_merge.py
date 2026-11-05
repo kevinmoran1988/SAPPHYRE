@@ -299,6 +299,52 @@ def _row_name(name, suffix):
     return base
 
 
+class RowsTable:
+    """exonfill's rows in its per-taxon tables (exonfill_place.write_rows, format 2): rows.tsv and exons.tsv in
+    the rows folder, read once; each gene's MSA widened for its rows is rebuilt from exonfill's own aa / nt.
+    Holds only plain data, so forked merge workers share it."""
+
+    def __init__(self, folder):
+        from .outlier.exonfill_place import ROWS_TABLE, EXONS_TABLE
+        self.folder = folder.folder
+        self.widening, self.rows, self.exons = {}, defaultdict(dict), defaultdict(list)
+        for line in folder.lines(ROWS_TABLE):
+            if line.startswith("#"):
+                continue
+            f = line.rstrip("\n").split("\t")
+            if f[0] == "W":
+                self.widening[f[1]] = (int(f[2]), {int(a): int(n) for a, n in (x.split(":") for x in f[3].split(",") if x)})
+            elif f[0] == "R":
+                self.rows[f[1]][f[2]] = (f[3], f[4], f[5], f[6])
+        for line in folder.lines(EXONS_TABLE):
+            if line.startswith("#"):
+                continue
+            f = line.rstrip("\n").split("\t")
+            self.exons[f[0]].append(f[1:])
+        base = path.dirname(self.folder)
+        self.aa, self.nt = FlatFolder(path.join(base, "aa")), FlatFolder(path.join(base, "nt"))
+
+    @staticmethod
+    def gene_of(aa_gene):
+        return aa_gene.removesuffix(".gz").split(".aa.fa")[0]
+
+    def widened(self, aa_gene, nt_gene):
+        """(aa records, nt records) of the gene's MSA widened for its rows, as exonfill wrote them before format 2."""
+        from .outlier.exonfill_place import _widening_from
+        width, need = self.widening[self.gene_of(aa_gene)]
+        widen = _widening_from(need, width)[1]
+        aa = [(r.id, widen(r.seq)) for r in parse_fastx_string(self.aa.read(aa_gene.removesuffix(".gz")).decode())]
+        nt = dict((r.id, r.seq) for r in parse_fastx_string(self.nt.read(nt_gene.removesuffix(".gz")).decode()))
+        return aa, [(h, widen(x, 3)) for h, x in nt.items()]
+
+
+def _open_rows(rows_dir):
+    """exonfill's rows folder: a RowsTable for format 2, else the FlatFolder of per-gene files (earlier runs)."""
+    from .outlier.exonfill_place import ROWS_TABLE
+    folder = FlatFolder(rows_dir)
+    return RowsTable(folder) if ROWS_TABLE in folder else folder
+
+
 def _row_records(rows, name, suffix):
     """(header, sequence) of name's suffix file in exonfill's rows folder (a FlatFolder: loose or
     sealed, gzipped or not)"""
@@ -310,6 +356,16 @@ def _read_rows(rows, aa_gene, nt_gene):
     """A gene's isoforms as exonfill wrote them (exonfill_place.write_rows): {cluster index:
     (aligned aa, aligned nt, exact protein, exact CDS)} and {(cluster index, record): (first,
     last residue)}; None when it wrote none for the gene. rows: the rows folder as a FlatFolder."""
+    if isinstance(rows, RowsTable):
+        gene = rows.gene_of(aa_gene)
+        if gene not in rows.rows:
+            return None
+        residues = {}
+        for f in rows.exons[gene]:
+            first, last = int(f[6]), int(f[7])
+            old = residues.get((f[0], f[2]))
+            residues[(f[0], f[2])] = (first, last) if old is None else (min(old[0], first), max(old[1], last))
+        return dict(rows.rows[gene]), residues
     if _row_name(aa_gene, ".rows.aa.fa") not in rows:
         return None
     by_ck = lambda name, suffix: {h.rsplit("|clus_", 1)[1]: x for h, x in _row_records(rows, name, suffix)}
@@ -331,6 +387,13 @@ def _row_spans(rows):
     """{(gene, cluster index, record): (start, end)}: where each isoform's exons on a record lie.
     rows: the rows folder as a FlatFolder."""
     out = {}
+    if isinstance(rows, RowsTable):
+        for gene, lines in rows.exons.items():
+            for f in lines:
+                key, s, e = (gene, f[0], f[2]), int(f[3]), int(f[4])
+                old = out.get(key)
+                out[key] = (s, e) if old is None else (min(old[0], s), max(old[1], e))
+        return out
     for fn in rows.listdir():
         if not fn.endswith(".exons.tsv"):
             continue
@@ -484,7 +547,11 @@ class ConsensusMerge:
         got = _read_rows(self.rows, aa_gene, nt_gene) if self.rows and self.is_genome else None
         row_seqs, row_residues = got if got else ({}, {})
         aa_records, nt_records = parse_fasta(aa_gene_path), parse_fasta(nt_gene_path)
-        if got:
+        if got and isinstance(self.rows, RowsTable):
+            aa_records, nt_records = self.rows.widened(aa_gene, nt_gene)
+            aa_gene_path = f"{path.join(path.dirname(self.rows.folder), 'aa', aa_gene)} (widened)"
+            nt_gene_path = f"{path.join(path.dirname(self.rows.folder), 'nt', nt_gene)} (widened)"
+        elif got:
             aa_records, nt_records = _row_records(self.rows, aa_gene, ".aa.fa"), _row_records(self.rows, nt_gene, ".nt.fa")
             aa_gene_path = path.join(self.rows.folder, _row_name(aa_gene, ".aa.fa"))
             nt_gene_path = path.join(self.rows.folder, _row_name(nt_gene, ".nt.fa"))
@@ -841,7 +908,7 @@ def do_folder(input_folder, args):
     rows_dir = (path.join(orthoset_root, "outlier", "exonfill", "rows")
                 if is_genome and path.basename(path.dirname(aa_gene_input)) in ("clusters", "exonfill") else None)
     # read in place, loose or sealed by the exonfill stage (checkpoint.pack_flat)
-    rows = FlatFolder(rows_dir) if rows_dir and path.isdir(rows_dir) else None
+    rows = _open_rows(rows_dir) if rows_dir and path.isdir(rows_dir) else None
     exact_output = path.join(merge_root, "exact") if rows else None
     if exact_output:
         makedirs(exact_output)
