@@ -214,6 +214,8 @@ def _write_chains(resolve, aa_dir, cols, out):
 # fetch all of it, plus margin
 FLANK, FLANK_ROUNDS = 15000, 3
 REACH = FLANK * (FLANK_ROUNDS + 1) + 1000
+# share of the replaced exon's bits an alternative-search exon needs (exonfill default 0.15)
+ALT_SCORE_RATIO = 0.3
 
 
 class _Scaffold:
@@ -469,7 +471,8 @@ def do_folder(folder, args, sub_dir):
     try:
         exonfill_run(os.path.join(out, "models.bhmm"), chains, {sc: (v.length, v.segs) for sc, v in seqs.items()},
                      os.path.join(out, "exonfill"), {"cpu": float(max(1, args.processes)), "table": float(args.table),
-                                                     "flank": float(FLANK), "flank_rounds": float(FLANK_ROUNDS)})
+                                                     "flank": float(FLANK), "flank_rounds": float(FLANK_ROUNDS),
+                                                     "alt_score_ratio": ALT_SCORE_RATIO})
     except RuntimeError as e:
         logerr(f"exonfill failed: {e}")
         return False
