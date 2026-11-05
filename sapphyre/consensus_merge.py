@@ -10,9 +10,10 @@ from os import makedirs, path, listdir
 from shutil import rmtree
 
 from msgspec import Struct
+from needletail import parse_fastx_string
 from sapphyre_tools import find_index_pair, get_overlap
 from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand_input_taxa, sequence_region, set_taxa_log, stage_outcome
-from .utils.checkpoint import ensure_available, seal
+from .utils.checkpoint import FlatFolder, ensure_available, seal
 
 from .utils.core import log_step, logerr, logv, reset_elapsed
 from .utils.parsers import make_nt_name, parse_fasta, write_fasta
@@ -289,49 +290,52 @@ _MERGE_JOBS = None
 _MERGE = None
 
 
-def _row_file(rows_dir, name, suffix):
-    """name's file in rows_dir with its .aa.fa / .nt.fa part swapped for suffix, compressed or not"""
+def _row_name(name, suffix):
+    """name with its .aa.fa / .nt.fa part swapped for suffix and any .gz dropped"""
     base = name.removesuffix(".gz")
     for ext in (".aa.fa", ".nt.fa"):
         if ext in base:
             base = base.replace(ext, suffix)
-    for p in (path.join(rows_dir, base), path.join(rows_dir, base + ".gz")):
-        if path.exists(p):
-            return p
-    return None
+    return base
 
 
-def _read_rows(rows_dir, aa_gene, nt_gene):
+def _row_records(rows, name, suffix):
+    """(header, sequence) of name's suffix file in exonfill's rows folder (a FlatFolder: loose or
+    sealed, gzipped or not)"""
+    for record in parse_fastx_string(rows.read(_row_name(name, suffix)).decode()):
+        yield record.id, record.seq
+
+
+def _read_rows(rows, aa_gene, nt_gene):
     """A gene's isoforms as exonfill wrote them (exonfill_place.write_rows): {cluster index:
     (aligned aa, aligned nt, exact protein, exact CDS)} and {(cluster index, record): (first,
-    last residue)}; None when it wrote none for the gene."""
-    p = _row_file(rows_dir, aa_gene, ".rows.aa.fa")
-    if p is None:
+    last residue)}; None when it wrote none for the gene. rows: the rows folder as a FlatFolder."""
+    if _row_name(aa_gene, ".rows.aa.fa") not in rows:
         return None
-    by_ck = lambda q: {h.rsplit("|clus_", 1)[1]: x for h, x in parse_fasta(q)}
-    aa, nt = by_ck(p), by_ck(_row_file(rows_dir, nt_gene, ".rows.nt.fa"))
-    pep, cds = by_ck(_row_file(rows_dir, aa_gene, ".pep.fa")), by_ck(_row_file(rows_dir, nt_gene, ".cds.fa"))
-    rows = {ck: (aa[ck], nt[ck], pep[ck], cds[ck]) for ck in aa}
+    by_ck = lambda name, suffix: {h.rsplit("|clus_", 1)[1]: x for h, x in _row_records(rows, name, suffix)}
+    aa, nt = by_ck(aa_gene, ".rows.aa.fa"), by_ck(nt_gene, ".rows.nt.fa")
+    pep, cds = by_ck(aa_gene, ".pep.fa"), by_ck(nt_gene, ".cds.fa")
+    rows_ = {ck: (aa[ck], nt[ck], pep[ck], cds[ck]) for ck in aa}
     residues = {}
-    ex = path.join(rows_dir, f"{aa_gene.split('.aa.fa')[0]}.exons.tsv")
-    for line in (open(ex) if path.exists(ex) else ()):
+    for line in rows.lines(f"{aa_gene.split('.aa.fa')[0]}.exons.tsv"):
         if line.startswith("#"):
             continue
         f = line.rstrip("\n").split("\t")
         first, last = int(f[6]), int(f[7])
         old = residues.get((f[0], f[2]))
         residues[(f[0], f[2])] = (first, last) if old is None else (min(old[0], first), max(old[1], last))
-    return rows, residues
+    return rows_, residues
 
 
-def _row_spans(rows_dir):
-    """{(gene, cluster index, record): (start, end)}: where each isoform's exons on a record lie"""
+def _row_spans(rows):
+    """{(gene, cluster index, record): (start, end)}: where each isoform's exons on a record lie.
+    rows: the rows folder as a FlatFolder."""
     out = {}
-    for fn in listdir(rows_dir):
+    for fn in rows.listdir():
         if not fn.endswith(".exons.tsv"):
             continue
         gene = fn.removesuffix(".exons.tsv").split(".")[0]
-        for line in open(path.join(rows_dir, fn)):
+        for line in rows.lines(fn):
             if line.startswith("#"):
                 continue
             f = line.rstrip("\n").split("\t")
@@ -450,7 +454,7 @@ class ConsensusMerge:
     def __init__(
         self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
         is_genome, is_gfm, compress, debug, threshold, req_seq_coverage,
-        node_to_gff_data, resolve_clusters, rows_dir=None, exact_output=None,
+        node_to_gff_data, resolve_clusters, rows=None, exact_output=None,
         kept_under_floor=frozenset(),
     ):
         self.aa_gene_input = aa_gene_input
@@ -465,7 +469,7 @@ class ConsensusMerge:
         self.req_seq_coverage = req_seq_coverage
         self.node_to_gff_data = node_to_gff_data
         self.resolve_clusters = resolve_clusters
-        self.rows_dir = rows_dir
+        self.rows = rows  # exonfill's rows folder as a FlatFolder, or None
         self.exact_output = exact_output
         self.kept_under_floor = kept_under_floor
 
@@ -477,17 +481,19 @@ class ConsensusMerge:
         aa_gene_path = path.join(self.aa_gene_input, aa_gene)
         nt_gene_path = path.join(self.nt_gene_input, nt_gene)
         # exonfill's own isoforms, in its MSA widened for them
-        got = _read_rows(self.rows_dir, aa_gene, nt_gene) if self.rows_dir and self.is_genome else None
+        got = _read_rows(self.rows, aa_gene, nt_gene) if self.rows and self.is_genome else None
         row_seqs, row_residues = got if got else ({}, {})
+        aa_records, nt_records = parse_fasta(aa_gene_path), parse_fasta(nt_gene_path)
         if got:
-            aa_gene_path = _row_file(self.rows_dir, aa_gene, ".aa.fa")
-            nt_gene_path = _row_file(self.rows_dir, nt_gene, ".nt.fa")
+            aa_records, nt_records = _row_records(self.rows, aa_gene, ".aa.fa"), _row_records(self.rows, nt_gene, ".nt.fa")
+            aa_gene_path = path.join(self.rows.folder, _row_name(aa_gene, ".aa.fa"))
+            nt_gene_path = path.join(self.rows.folder, _row_name(nt_gene, ".nt.fa"))
         exact_out = []
 
         aa_out = []
         aa_candidates = []
         try:
-            for header, seq in parse_fasta(aa_gene_path):
+            for header, seq in aa_records:
                 if header.endswith("."):
                     aa_out.append((header, seq))
                 else:
@@ -514,7 +520,7 @@ class ConsensusMerge:
         merged_aa_nodes = set()
         module_positions = []
         try:
-            for header, seq in parse_fasta(nt_gene_path):
+            for header, seq in nt_records:
                 fields = header.split("|")
                 if len(fields) < 6:
                     print(f"Warning: Malformed header in {raw_gene}: {header}. Skipping sequence.")
@@ -834,12 +840,12 @@ def do_folder(input_folder, args):
     # the clusters stage only drops exonfill's records and rows, so its rows still stand
     rows_dir = (path.join(orthoset_root, "outlier", "exonfill", "rows")
                 if is_genome and path.basename(path.dirname(aa_gene_input)) in ("clusters", "exonfill") else None)
-    if rows_dir and not path.isdir(rows_dir):
-        rows_dir = None
-    exact_output = path.join(merge_root, "exact") if rows_dir else None
+    # read in place, loose or sealed by the exonfill stage (checkpoint.pack_flat)
+    rows = FlatFolder(rows_dir) if rows_dir and path.isdir(rows_dir) else None
+    exact_output = path.join(merge_root, "exact") if rows else None
     if exact_output:
         makedirs(exact_output)
-    row_spans = _row_spans(rows_dir) if rows_dir else {}
+    row_spans = _row_spans(rows) if rows else {}
 
     expected_gff_path = path.join(orthoset_root, "coords", args.orthoset + "_coords.gff")
     for tag in ("column_cull", "flexcull"):
@@ -981,7 +987,7 @@ def do_folder(input_folder, args):
         aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
         is_genome, alternative_gene_finding_mode, args.compress, args.debug,
         args.consensus_threshold, args.cluster_min_coverage,
-        node_to_gff_data, resolve_clusters, rows_dir, exact_output,
+        node_to_gff_data, resolve_clusters, rows, exact_output,
         kept_under_floor,
     )
 

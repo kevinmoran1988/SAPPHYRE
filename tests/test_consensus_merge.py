@@ -5,6 +5,8 @@ and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
 
+import pytest
+
 from sapphyre.consensus_merge import get_IUPAC
 from sapphyre.consensus_merge import expand_region
 from sapphyre.consensus_merge import get_header_parts, Node
@@ -57,8 +59,10 @@ def test_detect_ambig_with_gaps():
     assert (detect_ambig_with_gaps([Node('h|r|t|1','1','AAAA',1,0,4), Node('h|r|t|4','4','AAAA',1,0,4)], 0.25)) == ([])
 
 
-def test_exonfill_rows_are_read_by_cluster_index(tmp_path):
+@pytest.mark.parametrize("packed", [False, True])
+def test_exonfill_rows_are_read_by_cluster_index(tmp_path, packed):
     from sapphyre.consensus_merge import _read_rows, _row_spans
+    from sapphyre.utils.checkpoint import FlatFolder, pack_flat
     rows = tmp_path / "rows"
     rows.mkdir()
     h = ">g|row|tax|clus_0_2\n"
@@ -68,11 +72,16 @@ def test_exonfill_rows_are_read_by_cluster_index(tmp_path):
     (rows / "g.cds.fa").write_text(h + "ATGAAACTG\n")
     (rows / "g.exons.tsv").write_text("# header\n0_2\t1\tr1\t100\t106\t+\t1\t2\t0\t1\t0\n"
                                       "0_2\t2\tr1\t200\t205\t+\t3\t3\t1\t0\t0\n")
-    got, residues = _read_rows(str(rows), "g.aa.fa", "g.nt.fa")
+    if packed:
+        # as the exonfill stage leaves it: every file gzipped, sealed into one tar
+        pack_flat(rows)
+        assert sorted(p.name for p in rows.iterdir()) == [".checkpoint.tar"]
+    folder = FlatFolder(rows)
+    got, residues = _read_rows(folder, "g.aa.fa", "g.nt.fa")
     assert got == {"0_2": ("-MK-L", "---ATGAAA---CTG", "MKL", "ATGAAACTG")}
     assert residues == {("0_2", "r1"): (1, 3)}
-    assert _row_spans(str(rows)) == {("g", "0_2", "r1"): (100, 205)}
-    assert _read_rows(str(rows), "h.aa.fa", "h.nt.fa") is None
+    assert _row_spans(folder) == {("g", "0_2", "r1"): (100, 205)}
+    assert _read_rows(folder, "h.aa.fa", "h.nt.fa") is None
 
 
 def _rows_for(*specs):

@@ -259,3 +259,34 @@ def test_a_gff_frame_that_fits_is_not_a_jump(tmp_path):
     gff = tmp_path / "c.gff"
     gff.write_text("s\tSapphyre\texon\t100\t199\t1.0\t+\t.\tName=a;Parent=g;Note=1;\n")
     assert _exonfill_phase_jumps([_result("0")], str(tmp_path), str(gff)) == {}
+
+
+def test_phase_jumps_read_alike_from_a_sealed_work_folder(tmp_path):
+    from sapphyre.outlier.pseudogene_detect import _exonfill_phase_jumps
+    from sapphyre.utils.checkpoint import pack_flat
+    _refined(tmp_path, "g#0", [(100, 199, 0), (300, 400, 1), (600, 700, 2)])
+    _refined(tmp_path, "g#0~m1", [(100, 199, 0), (500, 560, 2), (600, 700, 0)])
+    (tmp_path / "exonfill.alt_rows.tsv").write_text("g#0~m1\t0_2\n")
+    (tmp_path / "exonfill.junctions.tsv").write_text("g#0\ts\t+\t0\t1\tok\t100\t0\tAG\tGT\t1\tx0\n"
+                                                     "g#0\ts\t+\t1\t2\tok\t199\t0\tAG\tGT\t2\tx1\n")
+    (tmp_path / "exonfill.disablements.tsv").write_text("g#0\ts\t+\tx1\tfs\t450\t1\t0\n")
+    results = [_result("0"), _result("0_2")]
+    loose = _exonfill_phase_jumps(results, str(tmp_path))
+    pack_flat(tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == [".checkpoint.tar"]
+    assert _exonfill_phase_jumps(results, str(tmp_path)) == loose == {("g", "0_2"): 1}
+
+
+def test_run_reads_a_sealed_work_folder(tmp_path):
+    from sapphyre.outlier import pseudogene_detect
+    from sapphyre.utils.checkpoint import pack_flat
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "exonfill.exonscores.tsv").write_text("")
+    _refined(tmp_path / "work", "g#0", [(1, 30, 0), (101, 130, 2)])
+    pack_flat(tmp_path / "work")
+    (tmp_path / "x.gff").write_text("##gff-version 3\ns\tSapphyre\texon\t1\t30\t.\t+\t.\tID=n1;Name=n1;Parent=g\n")
+    rows = [{"gene": "g.aa.fa", "cluster_index": "0", "nodes_in_cluster": "n1", "cluster_coverage": "1.0",
+             "pseudogenic": "", "isoform_type": "BASE"}]
+    pseudogene_detect.run(gff_path=str(tmp_path / "x.gff"), csv_path=str(tmp_path / "x.csv"),
+                          aa_dir=str(tmp_path / "aa"), verbose=0, rows=rows, fieldnames=list(rows[0]))
+    assert rows[0]["splice_flags"] == "phase_jump:1" and rows[0]["pseudogenic"] == ""

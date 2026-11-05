@@ -24,6 +24,7 @@ from sapphyre_tools import translate
 from ..utils.codon_map_nt import align_nt_from_records
 from ..utils.common import sequence_region
 from ..utils.core import logv
+from ..utils.checkpoint import pack_flat
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.split_calc import build_ref_columns, cluster_row_metrics, conserved_ref_columns
 from .genome_resolve import drop_duplicate_rows
@@ -1122,7 +1123,8 @@ def write_rows(out, bf, seqs, chain_rows, args, gene_cols):
     .exons.tsv each row exon's record, span and residues. A residue whose codon a row
     record holds takes that record's column. A row whose chain does not hold exactly its
     records has none, and merge builds it from its records. Returns Counter of rows written
-    and of rows left out, by reason."""
+    and of rows left out, by reason. The folder is then gzipped and sealed into its
+    .checkpoint.tar (checkpoint.pack_flat); merge reads it in place."""
     rows_dir = os.path.join(out, "rows")
     shutil.rmtree(rows_dir, ignore_errors=True)
     os.makedirs(rows_dir)
@@ -1170,6 +1172,7 @@ def write_rows(out, bf, seqs, chain_rows, args, gene_cols):
             pool.close()
             pool.join()
         _ROWS_CTX = {}
+    pack_flat(rows_dir)
     return got
 
 

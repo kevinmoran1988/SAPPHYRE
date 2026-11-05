@@ -17,6 +17,7 @@ Detection features:
 from __future__ import annotations
 
 import csv
+import io
 from collections import Counter, defaultdict
 from isal import igzip as isal_gzip
 import os
@@ -24,6 +25,7 @@ import re
 import numpy as np
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
+from ..utils.checkpoint import FlatFolder
 from ..utils.core import logerr, logv
 from .exonfill_place import _is_recovered_token
 from .repeat_copy import detect_repeat_copies
@@ -407,20 +409,35 @@ def detect_truncated_copies(results: List[PseudoResult],
     return truncated
 
 
+
+def _work_has(path):
+    """Whether one of exonfill's work/ files exists, loose or inside work's sealed tar (checkpoint.pack_flat)."""
+    return os.path.basename(path) in FlatFolder(os.path.dirname(path))
+
+
+def _work_open(path):
+    """One of exonfill's work/ files as a text stream, as open() gives it, whether loose (plain or gzipped) or
+    read in place from work's sealed tar (checkpoint.pack_flat)."""
+    data = FlatFolder(os.path.dirname(path)).read(os.path.basename(path))
+    if data is None:
+        raise FileNotFoundError(path)
+    return io.StringIO(data.decode(), newline=None)
+
+
 def _exonfill_own_stops(exonfill_dir: str) -> frozenset:
     """(family, cluster_idx) of rows whose chain's last exon exonfill read on to
     its own in-frame stop (stop=1 in exonfill.gff3); rows split across contigs
     are left out."""
     path = os.path.join(exonfill_dir, "exonfill.gff3")
-    if not os.path.exists(path):
+    if not _work_has(path):
         return frozenset()
     alt_row = {}
     alt_path = os.path.join(exonfill_dir, "exonfill.alt_rows.tsv")
-    if os.path.exists(alt_path):
-        with open(alt_path) as fp:
+    if _work_has(alt_path):
+        with _work_open(alt_path) as fp:
             alt_row = dict(line.rstrip("\n").split("\t") for line in fp if "\t" in line)
     last_stop = {}   # chain -> whether its last exon so far carries stop=1
-    with open(path) as fp:
+    with _work_open(path) as fp:
         for line in fp:
             f = line.rstrip("\n").split("\t")
             if len(f) < 9 or f[2] != "exon":
@@ -631,15 +648,15 @@ def _exonfill_deletions(results, exonfill_dir):
     """(family, cluster_idx) of rows whose chain skips model positions its siblings
     (chains of the same base cluster) cover in one exon, across a gap with no intron."""
     path = os.path.join(exonfill_dir, "exonfill.gff3")
-    if not os.path.exists(path):
+    if not _work_has(path):
         return set()
     alt_row = {}
     alt_path = os.path.join(exonfill_dir, "exonfill.alt_rows.tsv")
-    if os.path.exists(alt_path):
-        with open(alt_path) as fp:
+    if _work_has(alt_path):
+        with _work_open(alt_path) as fp:
             alt_row = dict(line.rstrip("\n").split("\t") for line in fp if "\t" in line)
     exons = {}   # chain -> [(start, end, first node, last node, acceptor, donor)]
-    with open(path) as fp:
+    with _work_open(path) as fp:
         for line in fp:
             f = line.rstrip("\n").split("\t")
             if len(f) < 9 or f[2] != "exon":
@@ -696,8 +713,8 @@ def _junction_spans(exonfill_dir, exon_spans):
     # joins.tsv gives each merged exon's member count
     merged = {}       # chain -> {exon index after joins: exons merged into it}
     path = os.path.join(exonfill_dir, "exonfill.joins.tsv")
-    if os.path.exists(path):
-        with open(path) as fp:
+    if _work_has(path):
+        with _work_open(path) as fp:
             for line in fp:
                 f = line.rstrip("\n").split("\t")
                 if len(f) >= 3 and not line.startswith("#"):
@@ -705,8 +722,8 @@ def _junction_spans(exonfill_dir, exon_spans):
     jx_gap = {}       # junction -> nt between exonfill's exons
     jx_spans = {}     # junction -> its two exons' (scaffold, start, end); the id comes from their coordinates
     path = os.path.join(exonfill_dir, "exonfill.junctions.tsv")
-    if os.path.exists(path):
-        with open(path) as fp:
+    if _work_has(path):
+        with _work_open(path) as fp:
             for line in fp:
                 f = line.rstrip("\n").split("\t")
                 if len(f) >= 12:
@@ -759,18 +776,18 @@ def _exonfill_phase_jumps(results, exonfill_dir, gff_path=None):
     of 3, or reads an exon out of register. The offset is (3 - phase) % 3 from refined.tsv, or the coords GFF frame
     where exonfill has no phase. Rows with no chain of their own are not read."""
     path = os.path.join(exonfill_dir, "exonfill.refined.tsv")
-    if not os.path.exists(path):
+    if not _work_has(path):
         return {}
     want = {(r.family, r.cluster_idx) for r in results}
     alt_row = {}
     alt_path = os.path.join(exonfill_dir, "exonfill.alt_rows.tsv")
-    if os.path.exists(alt_path):
-        with open(alt_path) as fp:
+    if _work_has(alt_path):
+        with _work_open(alt_path) as fp:
             alt_row = dict(line.rstrip("\n").split("\t") for line in fp if "\t" in line)
     gff_off = _gff_offsets(gff_path)
     exons = defaultdict(dict)       # chain -> {exon index: (refined start, refined end, offset or -1)}
     exon_spans = defaultdict(dict)  # chain -> {exon index: (scaffold, start, end)} as exonscores.tsv has them
-    with open(path) as fp:
+    with _work_open(path) as fp:
         for line in fp:
             f = line.rstrip("\n").split("\t")
             if len(f) < 14 or "#" not in f[0] or "#r" in f[0]:
@@ -783,8 +800,8 @@ def _exonfill_phase_jumps(results, exonfill_dir, gff_path=None):
     fs_at = defaultdict(set)        # chain -> {(exon index, next exon index)} with a frameshift recorded
     index_of = {}                   # chain -> {(scaffold, start, end): exon index}
     dis_path = os.path.join(exonfill_dir, "exonfill.disablements.tsv")
-    if os.path.exists(dis_path):
-        with open(dis_path) as fp:
+    if _work_has(dis_path):
+        with _work_open(dis_path) as fp:
             for line in fp:
                 f = line.rstrip("\n").split("\t")
                 if len(f) >= 8 and f[4] == "fs" and f[3] in jx_spans and f[0] in exon_spans:
@@ -819,13 +836,13 @@ def _exonfill_findings(results, exonfill_dir, gff_nodes, genome=None):
     want = {(r.family, r.cluster_idx) for r in results}
     alt_row = {}
     path = os.path.join(exonfill_dir, "exonfill.alt_rows.tsv")
-    if os.path.exists(path):
-        with open(path) as fp:
+    if _work_has(path):
+        with _work_open(path) as fp:
             alt_row = dict(line.rstrip("\n").split("\t") for line in fp if "\t" in line)
     exon_stops = {}   # chain -> [positions]
     exon_spans = {}   # chain -> {exon index: (scaffold, start, end)}
     row_chains = {}   # (family, idx) -> [chains]
-    with open(os.path.join(exonfill_dir, "exonfill.exonscores.tsv")) as fp:
+    with _work_open(os.path.join(exonfill_dir, "exonfill.exonscores.tsv")) as fp:
         for line in fp:
             if line.startswith("#"):
                 continue
@@ -846,8 +863,8 @@ def _exonfill_findings(results, exonfill_dir, gff_nodes, genome=None):
     hits = _untrimmed_hits(exonfill_dir)
     by_chain = {}     # chain -> [(pos, kind, n, tight, junction)]
     path = os.path.join(exonfill_dir, "exonfill.disablements.tsv")
-    if os.path.exists(path):
-        with open(path) as fp:
+    if _work_has(path):
+        with _work_open(path) as fp:
             for line in fp:
                 f = line.rstrip("\n").split("\t")
                 if len(f) < 8:

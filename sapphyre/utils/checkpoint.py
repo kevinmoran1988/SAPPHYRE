@@ -25,10 +25,13 @@ dominated by per-file framing and byte copying -- work GNU tar does entirely in 
 while ``tarfile`` does it per-member in the interpreter. ``tar`` is present on
 every Linux host and needs no install, unlike a linked native library.
 """
+import io
 import os
 import subprocess
 import tarfile
 from shutil import rmtree
+
+from isal import igzip as isal_gzip
 
 # The per-gene subfolders that carry the inode pressure. Aggregate files that
 # live beside them in the stage folder are deliberately left loose.
@@ -375,3 +378,91 @@ def ensure_flat_available(folder):
     _extract_archive(tar_path, folder)
     _flush_extracted(folder)
     os.remove(tar_path)
+
+
+# ---------------------------------------------------------------------------
+# Exonfill's rows/ and work/ folders are sealed like the flat folders above, but
+# by the exonfill stage itself, and their files are read in place afterwards:
+# each file is gzipped first (pack_flat), so the tar stays store-only and one
+# gene's file is read without unpacking anything (FlatFolder).
+# ---------------------------------------------------------------------------
+
+
+def pack_flat(folder):
+    """Gzip every plain file in a flat folder (isal), then seal it into its in-folder tar.
+
+    A file already ending in .gz is kept as it is; subfolders are sealed as they are.
+    No-op when the folder is missing.
+
+    Args:
+    ----
+        folder (Any): Path to the flat folder to pack.
+    Returns:
+    -------
+        None: None.
+    """
+    folder = str(folder)
+    if not os.path.isdir(folder):
+        return
+    ensure_flat_available(folder)
+    for name in os.listdir(folder):
+        p = os.path.join(folder, name)
+        if name.endswith(".gz") or not os.path.isfile(p):
+            continue
+        with open(p, "rb") as fp:
+            data = fp.read()
+        with open(p + ".gz", "wb") as fp:
+            fp.write(isal_gzip.compress(data))
+        os.remove(p)
+    seal_flat(folder)
+
+
+class FlatFolder:
+    """The files of a flat folder, read where they are: loose, or inside its .checkpoint.tar.
+
+    A name is found as stored or with .gz added, and read decompressed either way, so runs
+    from before pack_flat (plain or gzipped loose files) and after it read alike. Holds only
+    plain data, so a forked or spawned worker can take it from its parent.
+    """
+
+    def __init__(self, folder):
+        self.folder = str(folder)
+        self.members = flat_members(self.folder) if os.path.isdir(self.folder) else None
+        if self.members is not None:
+            self.names = frozenset(self.members)
+        elif os.path.isdir(self.folder):
+            self.names = frozenset(n for n in os.listdir(self.folder) if n != _FLAT_TAR_NAME)
+        else:
+            self.names = frozenset()
+
+    def stored(self, name):
+        """The name a file is kept under (name or name.gz), or None when it is absent."""
+        for n in (name, name + ".gz"):
+            if n in self.names:
+                return n
+        return None
+
+    def __contains__(self, name):
+        return self.stored(name) is not None
+
+    def listdir(self):
+        """Every file's name, with any .gz dropped."""
+        return sorted({n.removesuffix(".gz") for n in self.names})
+
+    def read(self, name):
+        """A file's bytes, decompressed; None when it is absent."""
+        n = self.stored(name)
+        if n is None:
+            return None
+        if self.members is not None:
+            data = read_member(*self.members[n])
+        else:
+            with open(os.path.join(self.folder, n), "rb") as fp:
+                data = fp.read()
+        return isal_gzip.decompress(data) if n.endswith(".gz") else data
+
+    def lines(self, name):
+        """A file's lines with their newlines, as open() in text mode gives them; [] when it is absent."""
+        data = self.read(name)
+        return [] if data is None else list(io.StringIO(data.decode(), newline=None))
+

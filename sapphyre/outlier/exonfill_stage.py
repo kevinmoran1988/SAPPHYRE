@@ -20,6 +20,7 @@ from time import perf_counter
 
 from sapphyre_tools import exonfill_model_cols, exonfill_run
 
+from ..utils.checkpoint import pack_flat
 from ..utils.common import PseqStore, is_genome_by_flag, run_root
 from ..utils.core import logv, logerr
 from ..utils.prepare import PARENT_CHUNK_SIZE
@@ -449,7 +450,9 @@ def do_folder(folder, args, sub_dir):
     resolve = os.path.join(root, "outlier", sub_dir)
     aa_dir = os.path.join(resolve, "aa")
     out = os.path.join(root, "outlier", "exonfill", "work")
-    os.makedirs(os.path.join(out, "models"), exist_ok=True)
+    # every file here is rewritten each run: nothing (loose or in a sealed tar) is kept from the last one
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(os.path.join(out, "models"))
     t0 = perf_counter()
 
     try:
@@ -501,6 +504,8 @@ def do_folder(folder, args, sub_dir):
     left = ", ".join(f"{v} {k}" for k, v in sorted(got.items()) if k != "written")
     logv(f"exonfill: {got['written']} rows written as their own isoforms" + (f"; left to merge: {left}" if left else "")
          + f" ({perf_counter() - t3:.1f}s)")
+    # merge's pseudogene calls read these files in place (checkpoint.FlatFolder)
+    pack_flat(out)
     return True
 
 
