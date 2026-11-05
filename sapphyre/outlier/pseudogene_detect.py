@@ -20,6 +20,7 @@ import csv
 from collections import Counter, defaultdict
 from isal import igzip as isal_gzip
 import os
+import re
 import numpy as np
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
@@ -718,10 +719,45 @@ def _junction_spans(exonfill_dir, exon_spans):
     return jx_gap, jx_spans
 
 
-def _exonfill_phase_jumps(results, exonfill_dir):
-    """Junctions per (family, cluster_idx) where the frame entering an exon (refined.tsv phase) is not the one the
-    exon before it leaves, (phase + length) % 3, and no frameshift is recorded there: the row skips an exon whose
-    length is not a multiple of 3, or reads an exon out of register. Rows with no chain of their own are not read."""
+def _gff_offsets(gff_path):
+    """{(family, scaffold, start, end): nt from the exon's 5' end to its first codon} from a coords GFF's frames.
+    A search hit's frame (Note=+-1..3) counts on the whole scaffold, from its end on the minus strand (length from
+    ##sequence-region); a recovered exon's (ExonFinder, FlankScan; frame=) counts from its own 5' end."""
+    offsets, length = {}, {}
+    if not gff_path or not os.path.isfile(gff_path):
+        return offsets
+    with open(gff_path) as fp:
+        for line in fp:
+            if line.startswith("##sequence-region"):
+                p = line.split()
+                if len(p) == 4:
+                    length[p[1]] = int(p[3])
+                continue
+            p = line.rstrip("\n").split("\t")
+            if len(p) < 9 or p[2] != "exon":
+                continue
+            m = re.search(r"Note=(-?\d)(?:;|$)", p[8]) or re.search(r"frame=(-?\d)", p[8])
+            parent = re.search(r"Parent=([^;]+)", p[8])
+            if not m or not parent:
+                continue
+            frame, start, end = abs(int(m.group(1))), int(p[3]), int(p[4])
+            if p[1] in ("ExonFinder", "FlankScan"):
+                off = frame - 1
+            elif p[6] == "+":
+                off = (frame - start) % 3
+            elif p[0] in length:
+                off = (frame - (length[p[0]] - end + 1)) % 3
+            else:
+                continue
+            offsets[(parent.group(1), p[0], start, end)] = off
+    return offsets
+
+
+def _exonfill_phase_jumps(results, exonfill_dir, gff_path=None):
+    """Junctions per (family, cluster_idx) where an exon is read from an offset the exon before it does not leave,
+    (offset - length) % 3, and no frameshift is recorded there: the row skips an exon whose length is not a multiple
+    of 3, or reads an exon out of register. The offset is (3 - phase) % 3 from refined.tsv, or the coords GFF frame
+    where exonfill has no phase. Rows with no chain of their own are not read."""
     path = os.path.join(exonfill_dir, "exonfill.refined.tsv")
     if not os.path.exists(path):
         return {}
@@ -731,15 +767,17 @@ def _exonfill_phase_jumps(results, exonfill_dir):
     if os.path.exists(alt_path):
         with open(alt_path) as fp:
             alt_row = dict(line.rstrip("\n").split("\t") for line in fp if "\t" in line)
-    exons = defaultdict(dict)       # chain -> {exon index: (refined start, refined end, phase in)}
+    gff_off = _gff_offsets(gff_path)
+    exons = defaultdict(dict)       # chain -> {exon index: (refined start, refined end, offset or -1)}
     exon_spans = defaultdict(dict)  # chain -> {exon index: (scaffold, start, end)} as exonscores.tsv has them
     with open(path) as fp:
         for line in fp:
             f = line.rstrip("\n").split("\t")
             if len(f) < 14 or "#" not in f[0] or "#r" in f[0]:
                 continue
-            j = int(f[3])
-            exons[f[0]][j] = (int(f[6]), int(f[7]), int(f[10]))
+            j, start, end, phase = int(f[3]), int(f[6]), int(f[7]), int(f[10])
+            off = (3 - phase) % 3 if phase >= 0 else gff_off.get((f[0].split("#", 1)[0], f[1], start, end), -1)
+            exons[f[0]][j] = (start, end, off)
             exon_spans[f[0]][j] = (f[1], int(f[4]), int(f[5]))
     _, jx_spans = _junction_spans(exonfill_dir, exon_spans)
     fs_at = defaultdict(set)        # chain -> {(exon index, next exon index)} with a frameshift recorded
@@ -764,8 +802,8 @@ def _exonfill_phase_jumps(results, exonfill_dir):
         for j in sorted(xs):
             if j + 1 not in xs or (j, j + 1) in fs_at[cid]:
                 continue
-            (s0, e0, p0), (_, _, p1) = xs[j], xs[j + 1]
-            if p0 >= 0 and p1 >= 0 and (p0 + e0 - s0 + 1) % 3 != p1:
+            (s0, e0, o0), (_, _, o1) = xs[j], xs[j + 1]
+            if o0 >= 0 and o1 >= 0 and (o0 - (e0 - s0 + 1)) % 3 != o1:
                 out[key] += 1
     return dict(out)
 
@@ -1016,7 +1054,7 @@ def run(
         if parts:
             gap_by_cid[r.cluster_id] = " | ".join(parts)
     # phase jumps go to splice_flags only: the row is wrong there, not the gene disabled
-    jumps = _exonfill_phase_jumps(results, exonfill_dir)
+    jumps = _exonfill_phase_jumps(results, exonfill_dir, gff_path)
     n_jump = 0
     for r in results:
         n = jumps.get((r.family, r.cluster_idx))

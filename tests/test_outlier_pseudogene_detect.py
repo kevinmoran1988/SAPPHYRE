@@ -225,3 +225,37 @@ def test_run_writes_a_phase_jump_to_splice_flags(tmp_path):
     pseudogene_detect.run(gff_path=str(tmp_path / "x.gff"), csv_path=str(tmp_path / "x.csv"),
                           aa_dir=str(tmp_path / "aa"), verbose=0, rows=rows, fieldnames=list(rows[0]))
     assert rows[0]["splice_flags"] == "phase_jump:1" and rows[0]["pseudogenic"] == ""
+
+
+def test_gff_offsets_read_each_frame_convention(tmp_path):
+    from sapphyre.outlier.pseudogene_detect import _gff_offsets
+    gff = tmp_path / "c.gff"
+    gff.write_text("##gff-version 3\n##sequence-region s 1 1000\n"
+                   # search hit, + strand: whole-scaffold frame 2, first codon at 101
+                   "s\tSapphyre\texon\t100\t200\t1.0\t+\t.\tName=a;Parent=g;Note=2;LargsetNlen=1;\n"
+                   # search hit, - strand: frame -3 counted from the scaffold end, first codon at 200
+                   "s\tSapphyre\texon\t100\t200\t1.0\t-\t.\tName=b;Parent=h;Note=-3;LargsetNlen=1;\n"
+                   # recovered exon: frame counted from its own 5' end
+                   "s\tExonFinder\texon\t300\t360\t.\t-\t.\tID=GAP_g_0;Name=GAP_g_0;Parent=g;Note=gap_recovered,frame=-2,aa_len=20\n"
+                   # - strand hit on a scaffold with no length: left out
+                   "t\tSapphyre\texon\t100\t200\t1.0\t-\t.\tName=c;Parent=g;Note=-1;\n")
+    assert _gff_offsets(str(gff)) == {("g", "s", 100, 200): 1, ("h", "s", 100, 200): 0, ("g", "s", 300, 360): 1}
+
+
+@pytest.mark.parametrize("with_gff,jumps", [(False, {}), (True, {("g", "0"): 1})])
+def test_an_exon_without_a_refined_phase_takes_its_gff_frame(tmp_path, with_gff, jumps):
+    from sapphyre.outlier.pseudogene_detect import _exonfill_phase_jumps
+    # exon 0 has no refined phase; frame 1 puts its first codon at 100 (offset 0), so 100 nt leave offset 2 (phase 1)
+    _refined(tmp_path, "g#0", [(100, 199, -1), (300, 400, 0)])
+    gff = tmp_path / "c.gff"
+    gff.write_text("s\tSapphyre\texon\t100\t199\t1.0\t+\t.\tName=a;Parent=g;Note=1;\n")
+    got = _exonfill_phase_jumps([_result("0")], str(tmp_path), str(gff) if with_gff else None)
+    assert got == jumps
+
+
+def test_a_gff_frame_that_fits_is_not_a_jump(tmp_path):
+    from sapphyre.outlier.pseudogene_detect import _exonfill_phase_jumps
+    _refined(tmp_path, "g#0", [(100, 199, -1), (300, 400, 1)])
+    gff = tmp_path / "c.gff"
+    gff.write_text("s\tSapphyre\texon\t100\t199\t1.0\t+\t.\tName=a;Parent=g;Note=1;\n")
+    assert _exonfill_phase_jumps([_result("0")], str(tmp_path), str(gff)) == {}
