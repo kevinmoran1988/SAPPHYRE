@@ -134,6 +134,89 @@ def _extract_archive(tar_path, folder):
     _run_tar(["-xf", _tp(tar_path), "-C", _tp(folder)])
 
 
+# Regular-file type flags (tarfile's isfile): "0", NUL (old tar) and "7" (contiguous file).
+_TAR_FILE_TYPES = (b"0", b"\x00", b"7")
+
+
+def _tar_number(field):
+    """A tar header's numeric field: octal text, or GNU base-256 when the top bit is set."""
+    if field[0] & 0x80:
+        n = int.from_bytes(field[1:], "big")
+        return -n if field[0] & 0x40 else n
+    text = field.split(b"\x00", 1)[0].strip()
+    return int(text, 8) if text else 0
+
+
+def _tar_text(field):
+    return field.split(b"\x00", 1)[0].decode("utf-8", "surrogateescape")
+
+
+def _pax_records(data):
+    """{key: value} of a pax extended header's "len key=value\\n" records."""
+    out, i = {}, 0
+    while i < len(data):
+        sp = data.index(b" ", i)
+        n = int(data[i:sp])
+        key, _, value = data[sp + 1:i + n - 1].partition(b"=")
+        out[key.decode()] = value.decode("utf-8", "surrogateescape")
+        i += n
+    return out
+
+
+def _scan_tar(tar_path):
+    """[(name, offset, size)] of every regular file in a tar, in archive order, read from the 512-byte headers
+    alone: a store-only checkpoint tar of thousands of members indexes in a fraction of tarfile's time. Handles
+    ustar, GNU (././@LongLink names) and pax (path, size) headers; None for anything else, so the caller falls
+    back to tarfile."""
+    out = []
+    long_name = pax = None
+    with open(tar_path, "rb") as fp:
+        pos = 0
+        while True:
+            fp.seek(pos)
+            hdr = fp.read(512)
+            if len(hdr) < 512 or hdr == b"\x00" * 512:
+                return out
+            size = _tar_number(hdr[124:136])
+            flag = hdr[156:157]
+            data_at = pos + 512
+            pos = data_at + (size + 511) // 512 * 512
+            if flag in (b"L", b"x", b"g"):
+                fp.seek(data_at)
+                body = fp.read(size)
+                if flag == b"L":
+                    long_name = _tar_text(body)
+                elif flag == b"x":
+                    pax = _pax_records(body)
+                continue
+            name = _tar_text(hdr[0:100])
+            if hdr[257:263] == b"ustar\x00":  # POSIX ustar: a name prefix field (GNU puts times there)
+                prefix = _tar_text(hdr[345:500])
+                if prefix:
+                    name = prefix + "/" + name
+            if long_name is not None:
+                name = long_name
+            if pax:
+                name = pax.get("path", name)
+                if "size" in pax:
+                    size = int(pax["size"])
+                    pos = data_at + (size + 511) // 512 * 512
+            long_name = pax = None
+            if flag in _TAR_FILE_TYPES:
+                out.append((name, data_at, size))
+            elif flag not in (b"5", b"1", b"2"):  # directories and links hold no file data; anything else: tarfile
+                return None
+
+
+def _tar_files(tar_path):
+    """[(name, offset, size)] of a tar's regular files, as tarfile gives them (member.name, offset_data, size)."""
+    got = _scan_tar(tar_path)
+    if got is not None:
+        return [(name.rstrip("/"), offset, size) for name, offset, size in got]
+    with tarfile.open(tar_path, "r:") as tar:
+        return [(m.name, m.offset_data, m.size) for m in tar if m.isfile()]
+
+
 def _subtar_path(folder, sub):
     """Return the in-folder ``<folder>/<sub>.tar`` path for a per-gene subdir."""
     return os.path.join(str(folder), sub + ".tar")
@@ -150,12 +233,7 @@ def sealed_members(folder, sub):
     if not os.path.isfile(tar_path):
         return None
     # Store-only, so each file is one byte range that can be read in place.
-    with tarfile.open(tar_path, "r:") as tar:
-        return [
-            (tar_path, os.path.basename(member.name), member.offset_data, member.size)
-            for member in tar
-            if member.isfile()
-        ]
+    return [(tar_path, os.path.basename(name), offset, size) for name, offset, size in _tar_files(tar_path)]
 
 
 def seal(folder, enabled=False):
@@ -335,12 +413,7 @@ def flat_members(folder):
     tar_path = _flat_tar_path(folder)
     if not os.path.isfile(tar_path):
         return None
-    with tarfile.open(tar_path, "r:") as tar:
-        return {
-            os.path.normpath(member.name): (tar_path, member.offset_data, member.size)
-            for member in tar
-            if member.isfile()
-        }
+    return {os.path.normpath(name): (tar_path, offset, size) for name, offset, size in _tar_files(tar_path)}
 
 
 def read_member(tar_path, offset, size):
@@ -388,6 +461,10 @@ def ensure_flat_available(folder):
 # ---------------------------------------------------------------------------
 
 
+# isal level for pack_flat: as write_fasta's gzip; level 3 costs ~2.7x the time for ~9% less (human work/: 0.19 s vs 0.07 s)
+PACK_LEVEL = 2
+
+
 def pack_flat(folder):
     """Gzip every plain file in a flat folder (isal), then seal it into its in-folder tar.
 
@@ -412,7 +489,7 @@ def pack_flat(folder):
         with open(p, "rb") as fp:
             data = fp.read()
         with open(p + ".gz", "wb") as fp:
-            fp.write(isal_gzip.compress(data))
+            fp.write(isal_gzip.compress(data, compresslevel=PACK_LEVEL))
         os.remove(p)
     seal_flat(folder)
 
