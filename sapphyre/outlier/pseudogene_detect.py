@@ -17,7 +17,7 @@ Detection features:
 from __future__ import annotations
 
 import csv
-from collections import Counter
+from collections import Counter, defaultdict
 from isal import igzip as isal_gzip
 import os
 import numpy as np
@@ -688,6 +688,88 @@ def _intron_fits(genome, pair, strand):
     return seq[:2] == "CT" and seq[-2:] in ("AC", "GC")
 
 
+def _junction_spans(exonfill_dir, exon_spans):
+    """(nt between the exons, the two exons' (scaffold, start, end)) per junction id of junctions.tsv.
+    exon_spans: chain -> {exon index after joins: (scaffold, start, end)}."""
+    # junctions.tsv numbers a chain's exons before exonfill joins split exons, exonscores.tsv after;
+    # joins.tsv gives each merged exon's member count
+    merged = {}       # chain -> {exon index after joins: exons merged into it}
+    path = os.path.join(exonfill_dir, "exonfill.joins.tsv")
+    if os.path.exists(path):
+        with open(path) as fp:
+            for line in fp:
+                f = line.rstrip("\n").split("\t")
+                if len(f) >= 3 and not line.startswith("#"):
+                    merged.setdefault(f[0], {})[int(f[1])] = f[2].count(";") + 1
+    jx_gap = {}       # junction -> nt between exonfill's exons
+    jx_spans = {}     # junction -> its two exons' (scaffold, start, end); the id comes from their coordinates
+    path = os.path.join(exonfill_dir, "exonfill.junctions.tsv")
+    if os.path.exists(path):
+        with open(path) as fp:
+            for line in fp:
+                f = line.rstrip("\n").split("\t")
+                if len(f) >= 12:
+                    jx_gap[f[11]] = int(f[6])
+                    ex, m = exon_spans.get(f[0], {}), merged.get(f[0], {})
+                    pre = [j for j in sorted(ex) for _ in range(m.get(j, 1))]  # pre-join index -> post-join
+                    ia, ib = int(f[3]), int(f[4])
+                    if ib < len(pre):
+                        jx_spans[f[11]] = (ex[pre[ia]], ex[pre[ib]])
+    return jx_gap, jx_spans
+
+
+def _exonfill_phase_jumps(results, exonfill_dir):
+    """Junctions per (family, cluster_idx) where the frame entering an exon (refined.tsv phase) is not the one the
+    exon before it leaves, (phase + length) % 3, and no frameshift is recorded there: the row skips an exon whose
+    length is not a multiple of 3, or reads an exon out of register. Rows with no chain of their own are not read."""
+    path = os.path.join(exonfill_dir, "exonfill.refined.tsv")
+    if not os.path.exists(path):
+        return {}
+    want = {(r.family, r.cluster_idx) for r in results}
+    alt_row = {}
+    alt_path = os.path.join(exonfill_dir, "exonfill.alt_rows.tsv")
+    if os.path.exists(alt_path):
+        with open(alt_path) as fp:
+            alt_row = dict(line.rstrip("\n").split("\t") for line in fp if "\t" in line)
+    exons = defaultdict(dict)       # chain -> {exon index: (refined start, refined end, phase in)}
+    exon_spans = defaultdict(dict)  # chain -> {exon index: (scaffold, start, end)} as exonscores.tsv has them
+    with open(path) as fp:
+        for line in fp:
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 14 or "#" not in f[0] or "#r" in f[0]:
+                continue
+            j = int(f[3])
+            exons[f[0]][j] = (int(f[6]), int(f[7]), int(f[10]))
+            exon_spans[f[0]][j] = (f[1], int(f[4]), int(f[5]))
+    _, jx_spans = _junction_spans(exonfill_dir, exon_spans)
+    fs_at = defaultdict(set)        # chain -> {(exon index, next exon index)} with a frameshift recorded
+    index_of = {}                   # chain -> {(scaffold, start, end): exon index}
+    dis_path = os.path.join(exonfill_dir, "exonfill.disablements.tsv")
+    if os.path.exists(dis_path):
+        with open(dis_path) as fp:
+            for line in fp:
+                f = line.rstrip("\n").split("\t")
+                if len(f) >= 8 and f[4] == "fs" and f[3] in jx_spans and f[0] in exon_spans:
+                    if f[0] not in index_of:
+                        index_of[f[0]] = {v: k for k, v in exon_spans[f[0]].items()}
+                    a, b = (index_of[f[0]].get(s) for s in jx_spans[f[3]])
+                    if a is not None and b is not None:
+                        fs_at[f[0]].add((a, b))
+    out = Counter()
+    for cid, xs in exons.items():
+        fam, rest = cid.split("#", 1)
+        key = (fam, alt_row.get(cid, rest.split("@")[0]))
+        if key not in want:
+            continue
+        for j in sorted(xs):
+            if j + 1 not in xs or (j, j + 1) in fs_at[cid]:
+                continue
+            (s0, e0, p0), (_, _, p1) = xs[j], xs[j + 1]
+            if p0 >= 0 and p1 >= 0 and (p0 + e0 - s0 + 1) % 3 != p1:
+                out[key] += 1
+    return dict(out)
+
+
 def _exonfill_findings(results, exonfill_dir, gff_nodes, genome=None):
     """Findings per (family, cluster_idx) from exonfill's alignments:
     frameshifts, stops and non-canonical introns on the refined junction paths
@@ -722,30 +804,7 @@ def _exonfill_findings(results, exonfill_dir, gff_nodes, genome=None):
             exon_spans[cid][int(f[1]) - 1] = (f[2], int(f[4]), int(f[5]))
             if len(f) > 14 and f[14]:
                 exon_stops[cid] += [int(x) for x in f[14].split(",")]
-    # junctions.tsv numbers a chain's exons before exonfill joins split exons, exonscores.tsv after;
-    # joins.tsv gives each merged exon's member count
-    merged = {}       # chain -> {exon index after joins: exons merged into it}
-    path = os.path.join(exonfill_dir, "exonfill.joins.tsv")
-    if os.path.exists(path):
-        with open(path) as fp:
-            for line in fp:
-                f = line.rstrip("\n").split("\t")
-                if len(f) >= 3 and not line.startswith("#"):
-                    merged.setdefault(f[0], {})[int(f[1])] = f[2].count(";") + 1
-    jx_gap = {}       # junction -> nt between exonfill's exons
-    jx_spans = {}     # junction -> its two exons' (scaffold, start, end); the id comes from their coordinates
-    path = os.path.join(exonfill_dir, "exonfill.junctions.tsv")
-    if os.path.exists(path):
-        with open(path) as fp:
-            for line in fp:
-                f = line.rstrip("\n").split("\t")
-                if len(f) >= 12:
-                    jx_gap[f[11]] = int(f[6])
-                    ex, m = exon_spans.get(f[0], {}), merged.get(f[0], {})
-                    pre = [j for j in sorted(ex) for _ in range(m.get(j, 1))]  # pre-join index -> post-join
-                    ia, ib = int(f[3]), int(f[4])
-                    if ib < len(pre):
-                        jx_spans[f[11]] = (ex[pre[ia]], ex[pre[ib]])
+    jx_gap, jx_spans = _junction_spans(exonfill_dir, exon_spans)
     hits = _untrimmed_hits(exonfill_dir)
     by_chain = {}     # chain -> [(pos, kind, n, tight, junction)]
     path = os.path.join(exonfill_dir, "exonfill.disablements.tsv")
@@ -956,6 +1015,14 @@ def run(
             parts.append("gap " + f.flags(gap=True))
         if parts:
             gap_by_cid[r.cluster_id] = " | ".join(parts)
+    # phase jumps go to splice_flags only: the row is wrong there, not the gene disabled
+    jumps = _exonfill_phase_jumps(results, exonfill_dir)
+    n_jump = 0
+    for r in results:
+        n = jumps.get((r.family, r.cluster_idx))
+        if n:
+            n_jump += 1
+            gap_by_cid[r.cluster_id] = " | ".join(p for p in (gap_by_cid.get(r.cluster_id, ""), f"phase_jump:{n}") if p)
 
     # Tag rows: set pseudogenic + contained_in. File mode re-reads the CSV;
     # in-memory mode mutates the passed rows/fieldnames.
@@ -1005,6 +1072,6 @@ def run(
     tagged, breakdown = _tag_breakdown(tags)
     logv(f"Pseudogene detect: {len(results)} clusters analyzed, "
         f"{tagged} tagged pseudogenic ({breakdown}; exonfill alignments), "
-        f"{len(dead_end_cids)} dead-end C-terminal isoforms dropped.")
+        f"{len(dead_end_cids)} dead-end C-terminal isoforms dropped, {n_jump} with a phase jump (splice_flags).")
 
     return (target_rows, fieldnames) if in_memory else True

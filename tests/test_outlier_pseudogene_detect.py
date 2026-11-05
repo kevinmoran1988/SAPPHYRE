@@ -174,3 +174,54 @@ def test_run_says_when_the_msa_folder_is_missing(tmp_path, monkeypatch):
     pseudogene_detect.run(gff_path=str(tmp_path / "x.gff"), csv_path=str(tmp_path / "x.csv"),
                           aa_dir=str(tmp_path / "aa"), verbose=0, rows=rows, fieldnames=list(rows[0]))
     assert any("no MSA folder" in e for e in errs)
+
+
+def _refined(tmp_path, chain, exons):
+    """refined.tsv rows for one chain: exons = [(start, end, phase in)], chain spans = refined spans."""
+    with open(tmp_path / "exonfill.refined.tsv", "a") as fp:
+        for j, (a, b, p) in enumerate(exons):
+            fp.write(f"{chain}\ts\t+\t{j}\t{a}\t{b}\t{a}\t{b}\tAG\tGT\t{p}\t0\tboth\tinput\n")
+
+
+def _result(idx):
+    return PseudoResult(cluster_id=f"g_{idx}", family="g", cluster_idx=idx, current_label="", isoform_type="BASE",
+                        scaffold="s", gff_start=100, gff_end=700, csv_coverage=1.0, covered_cols=frozenset(),
+                        ref_columns=frozenset(), nodes_in_cluster="E0; E1; E2")
+
+
+@pytest.mark.parametrize("last_phase,jumps", [(0, {}), (2, {("g", "0"): 1})])
+def test_a_phase_that_the_exon_before_does_not_leave_is_a_jump(tmp_path, last_phase, jumps):
+    from sapphyre.outlier.pseudogene_detect import _exonfill_phase_jumps
+    # 100 nt from phase 0 leaves phase 1; 101 nt from phase 1 leaves phase 0
+    _refined(tmp_path, "g#0", [(100, 199, 0), (300, 400, 1), (600, 700, last_phase)])
+    assert _exonfill_phase_jumps([_result("0")], str(tmp_path)) == jumps
+
+
+def test_a_jump_where_a_frameshift_is_recorded_is_not_counted(tmp_path):
+    from sapphyre.outlier.pseudogene_detect import _exonfill_phase_jumps
+    _refined(tmp_path, "g#0", [(100, 199, 0), (300, 400, 1), (600, 700, 2)])
+    (tmp_path / "exonfill.junctions.tsv").write_text("g#0\ts\t+\t0\t1\tok\t100\t0\tAG\tGT\t1\tx0\n"
+                                                     "g#0\ts\t+\t1\t2\tok\t199\t0\tAG\tGT\t2\tx1\n")
+    (tmp_path / "exonfill.disablements.tsv").write_text("g#0\ts\t+\tx1\tfs\t450\t1\t0\n")
+    assert _exonfill_phase_jumps([_result("0")], str(tmp_path)) == {}
+
+
+def test_an_alternative_chain_flags_its_own_row(tmp_path):
+    from sapphyre.outlier.pseudogene_detect import _exonfill_phase_jumps
+    _refined(tmp_path, "g#0", [(100, 199, 0), (300, 400, 1), (600, 700, 0)])
+    _refined(tmp_path, "g#0~m1", [(100, 199, 0), (500, 560, 2), (600, 700, 0)])
+    (tmp_path / "exonfill.alt_rows.tsv").write_text("g#0~m1\t0_2\n")
+    assert _exonfill_phase_jumps([_result("0"), _result("0_2")], str(tmp_path)) == {("g", "0_2"): 1}
+
+
+def test_run_writes_a_phase_jump_to_splice_flags(tmp_path):
+    from sapphyre.outlier import pseudogene_detect
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "exonfill.exonscores.tsv").write_text("")
+    _refined(tmp_path / "work", "g#0", [(1, 30, 0), (101, 130, 2)])
+    (tmp_path / "x.gff").write_text("##gff-version 3\ns\tSapphyre\texon\t1\t30\t.\t+\t.\tID=n1;Name=n1;Parent=g\n")
+    rows = [{"gene": "g.aa.fa", "cluster_index": "0", "nodes_in_cluster": "n1", "cluster_coverage": "1.0",
+             "pseudogenic": "", "isoform_type": "BASE"}]
+    pseudogene_detect.run(gff_path=str(tmp_path / "x.gff"), csv_path=str(tmp_path / "x.csv"),
+                          aa_dir=str(tmp_path / "aa"), verbose=0, rows=rows, fieldnames=list(rows[0]))
+    assert rows[0]["splice_flags"] == "phase_jump:1" and rows[0]["pseudogenic"] == ""
