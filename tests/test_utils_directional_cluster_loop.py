@@ -225,3 +225,31 @@ def test_pieces_inside_the_full_exon_give_way_to_it():
 def test_pieces_matching_better_than_the_exon_stay():
     res = _inside_pieces_walk("L", "W")
     assert not any({"NODE_100", "NODE_103"} <= cr.node_set for cr in res)
+
+
+def _short_spike_walk(spike_lo, spike_hi, nxt_lo=85):
+    # exon 1, then a record jumping ahead (an intron hit), then the real exon 2 and the rest of the gene
+    recs = [_walk_rec(100, 20, 87, 1000), _walk_rec(101, spike_lo, spike_hi, 2000),
+            _walk_rec(102, nxt_lo, 121, 3000), _walk_rec(103, 122, 166, 4000), _walk_rec(104, 167, 227, 5000),
+            _walk_rec(105, 228, 290, 6000)]
+    res, kicks, _ = _cluster_ids_pass1("g", recs, 200, 150, set(range(300)), 300)
+    return next(cr for cr in res if "NODE_100" in cr.node_set), res
+
+
+def test_short_spike_held_in_a_one_member_cluster():
+    # a 13-col hit jumping from exon 1 (to col 87) to cols 150-162: held aside, exon 2 continues the gene
+    gene, _ = _short_spike_walk(150, 162)
+    assert {"NODE_102", "NODE_103", "NODE_104", "NODE_105"} <= gene.node_set
+    assert "NODE_101" not in gene.node_set
+
+
+def test_long_jump_in_a_one_member_cluster_still_accepted():
+    # a 61-col record past the frontier is real structure in a small cluster: accepted as before
+    gene, _ = _short_spike_walk(150, 210)
+    assert "NODE_101" in gene.node_set
+
+
+def test_short_spike_kept_when_next_does_not_continue():
+    # exon 2 restarts at the cluster's first columns (a new copy), so the short jump is not a stray
+    gene, _ = _short_spike_walk(150, 162, nxt_lo=20)
+    assert "NODE_101" in gene.node_set

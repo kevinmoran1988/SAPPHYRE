@@ -71,6 +71,10 @@ def cluster_ids(
     # Frontier-spike eviction is skipped on tiny clusters, where a
     # disjoint frontier is more likely real structure than a stray.
     _MIN_SPIKE_EVICT_MEMBERS = 3
+    # ...except a short spike: a stray of this many data columns or fewer is held
+    # even in a 1-2 member cluster (a 12-col intron hit accepted after exon 1 made
+    # the real exon 2 look out of order and split the gene).
+    _SHORT_SPIKE_COLS = 40
     # A spike jumps a large MSA distance past its predecessor; a normal
     # exon boundary abuts it. Fraction of max_gap the jump must exceed.
     _SPIKE_GAP_FRACTION = 0.25
@@ -699,7 +703,8 @@ def cluster_ids(
                 # re-covering second copy, not a continuation) and actually
                 # extends the walk past the frontier (not a terminal same-slot
                 # retread), and rec jumped a real span past the frontier.
-                if (len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
+                if ((len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
+                     or len(rec.seq_data_coords) <= _SHORT_SPIKE_COLS)
                         and not (rec.seq_data_coords & cluster_coords)
                         and spike_next is not None
                         and spike_next.parent == current_rec.parent
