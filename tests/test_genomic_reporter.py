@@ -53,6 +53,16 @@ def test_should_emit_gene():
     assert (should_emit_gene('g', set(), set())) == (True)
 
 
+def test_is_blacklisted():
+    from sapphyre.genomic.reporter import is_blacklisted
+    assert is_blacklisted('g', set(), {'g'})
+    assert not is_blacklisted('h', set(), {'g'})
+    assert not is_blacklisted('g', set(), set())
+    # a whitelist takes precedence, as in should_emit_gene: the blacklist is not applied
+    assert not is_blacklisted('g', {'g'}, {'g'})
+    assert not is_blacklisted('h', {'g'}, {'h'})
+
+
 def test_log_count_change():
     assert ((lambda l: (log_count_change(l,'EOG','merge',10,7), l)[1])([])) == (['EOG: merge: 10 -> 7 (3 removed)'])
 

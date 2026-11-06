@@ -604,6 +604,16 @@ def should_emit_gene(gene: str, whitelist: set[str], blacklist: set[str]) -> boo
     return True
 
 
+def is_blacklisted(gene: str, whitelist: set[str], blacklist: set[str]) -> bool:
+    """True if the blacklist drops this gene (a whitelist, when given, takes precedence as in should_emit_gene).
+
+    A blacklisted gene is left out of the coords GFF as well as the output, so its hits are not walls for
+    clustering. Repeat-derived references (an Alu-derived exon in WDR27, a transposase in TIGD1) hit thousands
+    of repeat copies inside other genes' introns, and each such hit would cut those genes apart.
+    """
+    return not whitelist and gene in blacklist
+
+
 def get_primary_node_int(hit: Hit) -> int:
     """Extract a numeric node id from a hit.
 
@@ -3321,7 +3331,7 @@ def main(args: Namespace):
                     merged_top_refs,
                 )
 
-        if original_coords:
+        if original_coords and not is_blacklisted(gene, list_of_wanted_genes, blacklist):
             for node in gene_nodes:
                 tup = original_coords.get(str(node), None)
                 if tup:
