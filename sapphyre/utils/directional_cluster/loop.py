@@ -3,7 +3,7 @@
 from .core import (
     _FRAGMENT_SUBSET_THRESHOLD,
     _dbg, debug_enabled, get_min_distance, _bare, ClusterMember,
-    _at_frontier_position, _lookahead_extends_walk, _has_wall_between,
+    _at_frontier_position, _lookahead_extends_walk, _nothing_past_frontier, _has_wall_between,
     _is_contained_fragment, _has_paralog_overlap, _find_containment,
     _container_overhang, _data_block_summary, _is_pseudogenic_fragment,
     _tiling_fragment_partner,
@@ -467,6 +467,16 @@ def cluster_ids(
                     (cluster_coords or set()) - current_rec.seq_data_coords)
                 if len(back_reach) > _CONTAINMENT_EDGE_TOL:
                     return False
+            # a frontier that module-pairs with the candidate is its alternative, not a fragment to evict
+            if _is_module_of_any(
+                    rec, [current_rec] + [m.rec for m in members_meta if m.rec is not current_rec],
+                    median_ref_length,
+                    established_recs={id(m.rec) for m in members_meta if m.module_slot is not None},
+                    ref_columns=ref_columns):
+                _dbg("  => MODULE accept %s (frontier %s is its module partner, not a fragment)",
+                     _bare(rec.node), _bare(current_rec.node))
+                accept(rec, role="module", direction=current_direction)
+                return True
             frag_snap = accept_snapshots[-1]
             fragment = _undo_last_accept()
             if fragment is current_rec:
@@ -642,6 +652,11 @@ def cluster_ids(
             # proves backbone monotonicity, upstream anchor, sub-gene cap.
             gate_passed = (direction is not None or at_frontier
                            or not metrics["has_new_content"])
+            # in the last exon slot no forward chain can confirm a module pair: let it through
+            if (not gate_passed and overlaps
+                    and _nothing_past_frontier(rec, idx, strand_ids, cluster_coords, max_id_distance)):
+                gate_passed = True
+                _dbg("  -> terminal module gate: nothing past the frontier for %s", rec_name)
             # Module geometry relaxes only vs actual slot members.
             established_recs = {
                 id(m.rec) for m in members_meta

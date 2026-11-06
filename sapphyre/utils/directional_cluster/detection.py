@@ -223,9 +223,18 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
             abs(ea_s - eb_s) <= _CONTAINMENT_EDGE_TOL
             or abs(ea_e - eb_e) <= _CONTAINMENT_EDGE_TOL
         )
+    # a truncated partner: the shorter record shares an edge and lies inside the other's span, so the span and size
+    # ratios (which reject a small piece of a big record) do not apply
+    truncated = False
+    if shares_edge:
+        small, big = (rec_a, rec_b) if len_a <= len_b else (rec_b, rec_a)
+        truncated = (len(small.seq_data_coords) >= _MIN_TRIMMED_DATA_COLS
+                     and small.start >= big.start - _CONTAINMENT_EDGE_TOL
+                     and small.end <= big.end + _CONTAINMENT_EDGE_TOL)
     if not in_established_slot:
         larger_span = max(rec_a.end - rec_a.start, rec_b.end - rec_b.start)
-        if larger_span > 0 and (msa_hi - msa_lo) / larger_span < _MIN_PAIR_SPAN_OVERLAP:
+        if (larger_span > 0 and (msa_hi - msa_lo) / larger_span < _MIN_PAIR_SPAN_OVERLAP
+                and not truncated):
             return False
         if not shares_edge:
             return False
@@ -237,7 +246,7 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
 
     smaller_in = min(len(a_in), len(b_in))
     if not in_established_slot:
-        if smaller_in / max(len(a_in), len(b_in)) < 0.50:
+        if smaller_in / max(len(a_in), len(b_in)) < 0.50 and not truncated:
             return False
     if len(a_in & b_in) / smaller_in < _MIN_MODULE_OVERLAP:
         return False

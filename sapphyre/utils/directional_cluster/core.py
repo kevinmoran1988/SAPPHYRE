@@ -666,6 +666,28 @@ def _chain_step_ok(peek, prev):
     return overlap / smaller >= 0.50
 
 
+def _nothing_past_frontier(rec, idx, strand_ids, cluster_coords, max_id_distance):
+    """rec reaches the cluster's last columns and no later record in its ID neighbourhood (same scaffold
+    and strand) has columns past them: rec sits in the gene's last exon slot, where no forward chain
+    can exist to confirm it. Same neighbourhood rule as _lookahead_extends_walk."""
+    if not cluster_coords or rec.max_data_col is None:
+        return False
+    last = max(cluster_coords)
+    if rec.max_data_col < last - _CONTAINMENT_EDGE_TOL:
+        return False
+    edge = max(last, rec.max_data_col)
+    rec_id_set = {rec.get_first_id()}
+    for j in range(idx + 1, len(strand_ids)):
+        peek = strand_ids[j]
+        if peek.parent != rec.parent or peek.strand != rec.strand:
+            break
+        if get_min_distance(rec_id_set, peek.ids) > max_id_distance:
+            continue
+        if peek.max_data_col is not None and peek.max_data_col > edge + _CONTAINMENT_EDGE_TOL:
+            return False
+    return True
+
+
 def _lookahead_extends_walk(rec, idx, strand_ids, frontier_rec,
                              max_id_distance):
     """Chain walk forward from rec; True if some peek extends past frontier.
