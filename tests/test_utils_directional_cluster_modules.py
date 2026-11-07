@@ -1,4 +1,4 @@
-"""Module-pair geometry for truncated alternatives in sapphyre/utils/directional_cluster."""
+"""Module-pair geometry for short pieces and the last exon slot in sapphyre/utils/directional_cluster."""
 
 from sapphyre.utils.directional_cluster.core import _nothing_past_frontier, quick_rec
 from sapphyre.utils.directional_cluster.detection import _is_module_pair
@@ -9,14 +9,15 @@ def _mod_rec(node, lo, hi, gstart, width=300):
     return quick_rec(f"g|x|y|NODE_{node}|1", 1, seq, lo, hi + 1, gstart, "c1")
 
 
-def test_truncated_partner_pairs_with_the_full_exon():
-    # a 14-col piece sharing the full exon's start edge (CCT8 C-terminal alternative): span overlap 14/36 < 0.40
-    up = _mod_rec(100, 0, 99, 1000)
-    full, piece = _mod_rec(102, 100, 135, 5000), _mod_rec(101, 100, 113, 3000)
-    assert _is_module_pair(piece, full, cluster_members=[up])
-    # one not touching either edge, or under 10 cols, still is not
-    assert not _is_module_pair(_mod_rec(101, 108, 121, 3000), full, cluster_members=[up])
-    assert not _is_module_pair(_mod_rec(101, 100, 108, 3000), full, cluster_members=[up])
+def test_short_piece_inside_a_longer_record_is_not_a_module_partner():
+    # Drosophila straw (stw): A/F's last exon (cols 936-970) shares the end edge of D's single last exon (674-967)
+    # because A/F's three-exon block tiles D's columns; it is not a truncated copy and must not pair (span overlap
+    # 32/293 < 0.40). The truncated-partner exemption that paired it (2cafba49) was reverted.
+    up = _mod_rec(100, 0, 600, 1000, width=1000)
+    d_last, af_last = _mod_rec(102, 674, 967, 9000, width=1000), _mod_rec(101, 936, 970, 5000, width=1000)
+    assert not _is_module_pair(af_last, d_last, cluster_members=[up])
+    # the same piece at the start edge is not a partner either
+    assert not _is_module_pair(_mod_rec(101, 674, 708, 5000, width=1000), d_last, cluster_members=[up])
 
 
 def test_nothing_past_frontier_only_in_the_last_slot():
