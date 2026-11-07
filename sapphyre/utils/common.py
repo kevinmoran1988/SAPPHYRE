@@ -157,8 +157,11 @@ def _restore_masked(aligned: str, extra: dict) -> str:
     return "".join(out)
 
 
-def famsa_align(sequences: list, threads: int = 1) -> list:
+def famsa_align(sequences: list, threads: int = 1, refine=None) -> list:
     """Align (header, sequence) pairs with FAMSA. Strips gaps before aligning.
+
+    refine=False turns FAMSA's refinement off: refined alignments differ between calls on the same input,
+    unrefined ones do not. None keeps FAMSA's default.
 
     Sequences carrying residues outside FAMSA's alphabet are aligned masked and
     restored on the way out, so unusual characters survive the round trip
@@ -176,7 +179,7 @@ def famsa_align(sequences: list, threads: int = 1) -> list:
             extras[header] = extra
         famsa_seqs.append(FamsaSequence(header.encode(), masked.encode()))
 
-    msa = FamsaAligner(threads=threads).align(famsa_seqs)
+    msa = FamsaAligner(threads=threads, **({} if refine is None else {"refine": refine})).align(famsa_seqs)
 
     result = []
     for seq in msa:

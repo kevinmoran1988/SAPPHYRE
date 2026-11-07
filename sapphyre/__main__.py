@@ -2583,6 +2583,117 @@ def decontam(args):
         return False
 
 
+def subcmd_flanks(subparser):
+    """Register the flanks subcommand parser."""
+    parser = subparser.add_parser(
+        "flanks",
+        help="Optional: recover flanks and introns from the reads behind each merged row "
+        "and write them beside the coding columns.",
+    )
+    parser.add_argument(
+        "INPUT",
+        help="Reconcile output folders, after crosscontam",
+        action="extend",
+        nargs="+",
+    )
+    parser.add_argument(
+        "--reads",
+        required=True,
+        help="Folder holding each sample's prepared <sample>.fa folder, directly or under a "
+        "subfolder named like the input folder.",
+    )
+    parser.add_argument(
+        "--out",
+        required=True,
+        help="Output root. Each input folder is written to <out>/<folder>/merge/nt.",
+    )
+    parser.add_argument(
+        "--rounds",
+        type=int,
+        default=4,
+        help="Extension rounds over all reads of a sample after the first pass. {DEFAULT: 4}",
+    )
+    parser.add_argument(
+        "--no-introns",
+        action="store_true",
+        help="Recover flanks past the row ends only.",
+    )
+    parser.add_argument(
+        "--no-trim",
+        action="store_true",
+        help="Keep every flank and intron column: no identity or occupancy trim.",
+    )
+    parser.add_argument(
+        "--occupancy",
+        type=float,
+        default=0.65,
+        help="Share of a gene's samples a column needs: intron columns held by fewer are dropped, and "
+        "flanks are cut back to their last such column. 0 keeps every column. {DEFAULT: 0.65}",
+    )
+    parser.add_argument(
+        "--agree",
+        type=float,
+        default=0.7,
+        help="Share of reads that must agree for growth to continue at a column. Below it a row-end "
+        "flank stops and an intron follows the majority base; at 0.5 flanks follow it too. {DEFAULT: 0.7}",
+    )
+    parser.add_argument(
+        "--side-align",
+        choices=["place", "add", "group"],
+        default="place",
+        help="How unjoined intron sides join their block: place puts each side alone on the block's consensus, "
+        "add aligns all sides together with the block (MAFFT --add, L-INS-i), group aligns each kind of side "
+        "among itself and places the group. {DEFAULT: place}",
+    )
+    parser.add_argument(
+        "--depth-jump",
+        type=float,
+        default=3.0,
+        help="Stop growing an edge when its reads in a later round exceed both this many times its first round's "
+        "and that count plus --depth-jump-floor: growth into a repeat. 0 turns it off. {DEFAULT: 3}",
+    )
+    parser.add_argument(
+        "--depth-jump-floor",
+        type=int,
+        default=20,
+        help="Reads above an edge's first-round count needed before --depth-jump can stop it, so edges at low "
+        "depth are not stopped by a few extra reads. {DEFAULT: 20}",
+    )
+    parser.add_argument(
+        "--side-trim",
+        type=int,
+        default=10,
+        help="Bases dropped from the open end of each one-sided intron piece, where its reads thin out. 0 keeps "
+        "them. {DEFAULT: 10}",
+    )
+    parser.add_argument(
+        "--block-fit",
+        choices=["slide", "none"],
+        default="slide",
+        help="A sample's intron whose own exon junction is not at its block's column: slide moves it over junction "
+        "bases its attached end shares with the exon, so its sequence is kept; none writes it as is. {DEFAULT: slide}",
+    )
+    parser.add_argument(
+        "--block-column",
+        choices=["ranges", "fewest", "median"],
+        default="ranges",
+        help="Column an intron block goes after: ranges, the one the most pieces can slide to; fewest, the one "
+        "leaving the fewest bases between junction and block; median of the samples' junctions. {DEFAULT: ranges}",
+    )
+    parser.set_defaults(func=flanks, formathelp=parser.format_help)
+
+
+def flanks(args):
+    """Run flank and intron recovery."""
+    from .tools import flanks as flank_tool
+
+    if not flank_tool.main(args):
+        print()
+        print(args.formathelp())
+        return False
+    return True
+
+
 def subcmd_taxonomy_filler(subparser):
     """Register the taxonomy filler subcommand parser.
 
@@ -2708,6 +2819,7 @@ def subcmd_toolset(subparser):
     subcmd_repack(sub_sub_parser)
     subcmd_crosscontam(sub_sub_parser)
     subcmd_decontam(sub_sub_parser)
+    subcmd_flanks(sub_sub_parser)
 
 
 # Binaries each command shells out to, keyed by its handler's name.
@@ -2724,6 +2836,7 @@ _REQUIRED_BINARIES = {
     "wrap_final": ("bathbuild", "bathalign"),
     "run_iterate": ("diamond", "hmmsearch", "hmmbuild"),
     "auto": ("diamond", "hmmsearch", "hmmbuild", "bathbuild", "bathsearch", "bathalign"),
+    "flanks": ("grep",),
 }
 
 
