@@ -159,6 +159,24 @@ def _retained_intron(container, rec, members=(), slot_of=None, ref_columns=None)
     return True
 
 
+_TILED_FRACTION = 0.50   # other members covering more than this of a partner's private columns tile it
+
+
+def _partner_tiled(small, big, members, rec_a, rec_b):
+    """True if members other than the pair cover more than _TILED_FRACTION of big's columns that small lacks: members of
+    big's scaffold/strand with at least half their columns inside big's MSA span."""
+    priv = big.seq_data_coords - small.seq_data_coords
+    if not priv:
+        return False
+    held = set()
+    for m in members:
+        if m is rec_a or m is rec_b or not m.seq_data_coords or m.parent != big.parent or m.strand != big.strand:
+            continue
+        if sum(big.start <= c <= big.end for c in m.seq_data_coords) >= 0.5 * len(m.seq_data_coords):
+            held |= m.seq_data_coords & priv
+    return len(held) > _TILED_FRACTION * len(priv)
+
+
 def _is_module_pair(rec_a, rec_b, median_ref_length=None,
                       cluster_members=None,
                       in_established_slot=False, ref_columns=None,
@@ -223,9 +241,23 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
             abs(ea_s - eb_s) <= _CONTAINMENT_EDGE_TOL
             or abs(ea_e - eb_e) <= _CONTAINMENT_EDGE_TOL
         )
+    # a truncated partner: the shorter record shares the other's START edge (the slot's acceptor column, as an
+    # alternative last exon ending at its own stop) and lies inside its span, so the span and size ratios (which reject a
+    # small piece of a big record) do not apply. A piece sharing only the END edge starts inside its partner: it is a
+    # truncated copy or the last exon of a multi-exon block (Drosophila straw), and is not exempt. Neither is a piece
+    # whose partner's other columns are held by other members (the partner reads through them, or a block of them
+    # tiles it: Pogonognathellus Dscam1 27777).
+    truncated = False
+    if shares_edge:
+        small, big = (rec_a, rec_b) if len_a <= len_b else (rec_b, rec_a)
+        truncated = (len(small.seq_data_coords) >= _MIN_TRIMMED_DATA_COLS
+                     and abs(small.start - big.start) <= _CONTAINMENT_EDGE_TOL
+                     and small.end <= big.end + _CONTAINMENT_EDGE_TOL
+                     and not _partner_tiled(small, big, cluster_members or (), rec_a, rec_b))
     if not in_established_slot:
         larger_span = max(rec_a.end - rec_a.start, rec_b.end - rec_b.start)
-        if larger_span > 0 and (msa_hi - msa_lo) / larger_span < _MIN_PAIR_SPAN_OVERLAP:
+        if (larger_span > 0 and (msa_hi - msa_lo) / larger_span < _MIN_PAIR_SPAN_OVERLAP
+                and not truncated):
             return False
         if not shares_edge:
             return False
@@ -237,7 +269,7 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
 
     smaller_in = min(len(a_in), len(b_in))
     if not in_established_slot:
-        if smaller_in / max(len(a_in), len(b_in)) < 0.50:
+        if smaller_in / max(len(a_in), len(b_in)) < 0.50 and not truncated:
             return False
     if len(a_in & b_in) / smaller_in < _MIN_MODULE_OVERLAP:
         return False
