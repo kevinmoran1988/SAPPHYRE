@@ -400,6 +400,7 @@ def do_protein(
     second_run,
     aa_order_feed=None,
     aa_sequences=None,
+    nfill=False,
 ):
     """Run protein.
 
@@ -758,6 +759,26 @@ def do_protein(
                                         else mode_cand_raw_character
                                     )
 
+                    # N-fill: a codon left holding a masked N (merge's row-end fix) has its N bases filled from another
+                    # row's codon here that matches its other bases and codes the same residue; most reads wins.
+                    if nfill and "N" in new_merge[raw_i]:
+                        cur = new_merge[raw_i]
+                        cur_aa = next(((a_s[raw_i] if a_s else DNA_CODONS.get(sq[i:i + 3], "X"))
+                                       for sq, a_s, _c, st, en in bounded_candidates if st <= i < en and sq[i:i + 3] == cur), None)
+                        best, best_count = None, -1
+                        for sq, a_s, cnt, st, en in bounded_candidates:
+                            if not st <= i < en:
+                                continue
+                            cod = sq[i:i + 3]
+                            if "N" in cod or "-" in cod or any(c != f for c, f in zip(cur, cod) if c != "N"):
+                                continue
+                            if cur_aa is not None and (a_s[raw_i] if a_s else DNA_CODONS.get(cod, "X")) != cur_aa:
+                                continue
+                            if cnt > best_count:
+                                best, best_count = cod, cnt
+                        if best is not None:
+                            new_merge[raw_i] = best
+
             # str.join, not Seq.join: new_merge holds plain codon strings and
             # the result was str()'d anyway. Seq.join isinstance-checks every
             # element, which dominated this loop.
@@ -798,6 +819,7 @@ def do_gene(
     special_merge,
     compress,
     min_count,
+    nfill=True,
 ) -> None:
     """Merge main loop. Opens fasta file, parses sequences and merges based on taxa.
 
@@ -858,6 +880,7 @@ def do_gene(
         second_run,
         aa_order_feed=aa_order_feed,
         aa_sequences=aa_sequences,
+        nfill=nfill and second_run,
     )
 
     if nt_data:
@@ -960,6 +983,7 @@ def do_folder(folder: Path, args):
                     args.special_merge,
                     args.compress,
                     args.min_count,
+                    not getattr(args, "no_nfill", False),
                 ),
             )
         with Pool(args.processes) as pool:
@@ -983,6 +1007,7 @@ def do_folder(folder: Path, args):
                 args.special_merge,
                 args.compress,
                 args.min_count,
+                not getattr(args, "no_nfill", False),
             )
     log_step("Done!", elapsed=True)
 

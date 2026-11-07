@@ -1104,6 +1104,19 @@ def merge_args(
         default=4,
         help="Minimum present candidates to trigger majority. {DEFAULT: 4}",
     )
+    par.add_argument(
+        "--no-rowend-fix",
+        action="store_true",
+        default=False,
+        help="Reads mode: turn off the row-end fix (intron bases at row ends removed or masked, single-read edge bases "
+             "that disagree with the reads masked).",
+    )
+    par.add_argument(
+        "--no-nfill",
+        action="store_true",
+        default=False,
+        help="Reconcile: turn off filling masked N bases from another row's matching codon.",
+    )
 
 
 def Merge(args):

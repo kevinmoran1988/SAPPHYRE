@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from csv import DictReader
 from itertools import combinations
@@ -9,9 +10,10 @@ from multiprocessing import get_context
 from os import makedirs, path, listdir
 from shutil import rmtree
 
+import wrap_rocks
 from msgspec import Struct
 from needletail import parse_fastx_string
-from sapphyre_tools import find_index_pair, get_overlap
+from sapphyre_tools import NtBatchScanner, bio_revcomp, find_index_pair, get_overlap
 from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand_input_taxa, sequence_region, set_taxa_log, stage_outcome
 from .utils.checkpoint import FlatFolder, ensure_available, seal
 
@@ -26,6 +28,134 @@ IUPAC_COMBINATIONS = {
 NT_FILTER_ORDER = ('A','C','G','T','R','Y','K','M','S','W','B','D','H','V','N')
 NT_ALLOWED = frozenset((*NT_FILTER_ORDER, "-"))
 NT_ORDER_INDEX = {nt: i for i, nt in enumerate(NT_FILTER_ORDER)}
+
+
+# Row-end fix (reads mode). A BATH hit can run past an exon end when the bases there code the amino acid the profile
+# expects next, so a row's last bases can be intron. The genome past a row end is read from the row's own reads (their
+# raw bases beyond the hit): an intron start GTRAG inside the row's last ROWEND_WIN bases marks the bases from its G on
+# as intron, removed as whole codons or masked to N in a partly kept codon. A base only one read holds within the first
+# or last ROWEND_WIN bases that differs from that genome is masked to N. Trialled on copies of nine datasets, 2026-11-06.
+ROWEND_WIN = 6
+ROWEND_MORE = 20
+ROWEND_MIN_READS = 3
+ROWEND_AGREE = 0.7
+ROWEND_DONOR = re.compile(r"GT[AG]AG")
+READ_BATCH = 500_000
+
+
+def fetch_reads(sample_dir, ids):
+    """Raw reads by id from the sample's prepared read store, reading only the batches that hold them."""
+    db_path = path.join(sample_dir, "sequences", "nt")
+    if not ids or not path.isdir(db_path):
+        return {}
+    db = wrap_rocks.RocksDB(db_path, read_only=True)
+    batches = [b for b in str(db.get("getall:batches")).split(",") if b]
+    need = defaultdict(list)
+    for n in ids:
+        i = (n - 1) // READ_BATCH
+        need[batches[i] if i < len(batches) else None].append(n)
+    found = {}
+    for b, ns in need.items():
+        if b is not None:
+            NtBatchScanner(ns).scan_into(db.get_bytes(f"ntbatch:{b}"), found)
+    missing = [n for n in ids if n not in found]
+    if missing:
+        scanner = NtBatchScanner(missing)
+        for b in batches:
+            scanner.scan_into(db.get_bytes(f"ntbatch:{b}"), found)
+    return {n: (q.decode() if isinstance(q, bytes) else q).upper() for n, q in found.items()}
+
+
+def _read_id(node):
+    head = node.split("_")[0]
+    return int(head) if head.isdigit() else None
+
+
+def _rowend_majority(conts, n):
+    out = []
+    for j in range(n):
+        c = Counter(x[j] for x in conts if len(x) > j)
+        tot = sum(c.values())
+        base, k = c.most_common(1)[0] if c else ("?", 0)
+        out.append(base if tot >= ROWEND_MIN_READS and k / tot >= ROWEND_AGREE else "?")
+    return "".join(out)
+
+
+def fix_row_ends(row, group, raw_reads):
+    """The row with its end intron bases removed and single-read edge bases that disagree with the genome masked.
+
+    Returns (row, codon indices to remove from the aa row, [(action, codon index, bases)]).
+    """
+    cols = [i for i, x in enumerate(row) if x != "-"]
+    n = len(cols)
+    if n < 2 * ROWEND_WIN + ROWEND_MORE or not raw_reads:
+        return row, set(), []
+    placed = []
+    for node in group:
+        rid = _read_id(node.node)
+        r0 = raw_reads.get(rid) if rid is not None else None
+        if not r0:
+            continue
+        part = node.sequence.replace("-", "")
+        for o in (r0, bio_revcomp(r0)):
+            p = o.find(part)
+            if p >= 0:
+                placed.append((node.sequence, o, p))
+                break
+    if not placed:
+        return row, set(), []
+
+    def depth(c):
+        return sum(1 for q, _, _ in placed if len(q) > c and q[c] != "-")
+
+    def genome(c, forward):
+        conts = []
+        for q, o, p in placed:
+            if len(q) <= c or q[c] == "-":
+                continue
+            i = c - q[:c].count("-")
+            conts.append(o[p + i:p + i + ROWEND_WIN + ROWEND_MORE] if forward
+                         else o[max(0, p + i - ROWEND_WIN - ROWEND_MORE + 1):p + i + 1][::-1])
+        conts = [x for x in conts if len(x) >= (ROWEND_WIN + 6 if forward else ROWEND_WIN + 13)]
+        g = _rowend_majority(conts, ROWEND_WIN + ROWEND_MORE)
+        return (g if forward else g[::-1]), len(conts)
+
+    cut, mask = set(), set()
+    g, k = genome(cols[n - ROWEND_WIN], True)
+    if k >= ROWEND_MIN_READS and "?" not in g[:ROWEND_WIN]:
+        hits = [j for j in range(ROWEND_WIN) if ROWEND_DONOR.match(g, j)]
+        c0 = hits[0] if len(hits) == 1 else None
+        if c0 is not None:
+            cut = set(cols[n - ROWEND_WIN + c0:])
+        for j in range(c0 if c0 is not None else ROWEND_WIN):
+            c = cols[n - ROWEND_WIN + j]
+            if depth(c) == 1 and g[j] != row[c]:
+                mask.add(c)
+    g, k = genome(cols[ROWEND_WIN - 1], False)
+    if k >= ROWEND_MIN_READS and "?" not in g[-ROWEND_WIN:]:
+        for j in range(ROWEND_WIN):
+            c = cols[j]
+            if depth(c) == 1 and g[len(g) - ROWEND_WIN + j] != row[c]:
+                mask.add(c)
+    if not cut and not mask:
+        return row, set(), []
+    out, drop_codons, changes = list(row), set(), []
+    for cd in sorted({c // 3 for c in cut}):
+        covered = [c for c in range(3 * cd, 3 * cd + 3) if c < len(row) and row[c] != "-"]
+        gone = [c for c in covered if c in cut]
+        if gone and len(gone) == len(covered):
+            for c in gone:
+                out[c] = "-"
+            drop_codons.add(cd)
+            changes.append(("codon removed", cd, "".join(row[c] for c in gone)))
+        else:
+            for c in gone:
+                out[c] = "N"
+            changes.append(("cut to N", cd, "".join(row[c] for c in gone)))
+    for c in sorted(mask):
+        out[c] = "N"
+        changes.append(("mask", c // 3, row[c]))
+    return "".join(out), drop_codons, changes
 
 
 def get_IUPAC(combination_set):
@@ -518,7 +648,7 @@ class ConsensusMerge:
         self, aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
         is_genome, is_gfm, compress, debug, threshold, req_seq_coverage,
         node_to_gff_data, resolve_clusters, rows=None, exact_output=None,
-        kept_under_floor=frozenset(),
+        kept_under_floor=frozenset(), raw_reads=None,
     ):
         self.aa_gene_input = aa_gene_input
         self.nt_gene_input = nt_gene_input
@@ -535,6 +665,8 @@ class ConsensusMerge:
         self.rows = rows  # exonfill's rows folder as a FlatFolder, or None
         self.exact_output = exact_output
         self.kept_under_floor = kept_under_floor
+        # reads mode: raw reads by id for the row-end fix; None turns the fix off
+        self.raw_reads = raw_reads
 
     @log_worker_errors
     def do_gene(self, aa_gene, nt_gene):
@@ -578,11 +710,12 @@ class ConsensusMerge:
                     )
         except (ValueError, OSError):
             logerr(f"Error parsing AA FASTA for {raw_gene} ({aa_gene_path})")
-            return raw_gene, [], [], [], set(), []
+            return raw_gene, [], [], [], set(), [], []
 
         nt_out = []
         candidates = []
         move_log = []
+        rowend_log = []
         cluster_coords = []
         merged_aa_nodes = set()
         module_positions = []
@@ -602,7 +735,7 @@ class ConsensusMerge:
                 )
         except (ValueError, OSError):
             logerr(f"Error parsing NT FASTA for {raw_gene} ({nt_gene_path})")
-            return raw_gene, [], [], [], set(), []
+            return raw_gene, [], [], [], set(), [], []
 
         this_cluster_csv = []
         module_node_ids = set()
@@ -641,7 +774,7 @@ class ConsensusMerge:
                 module_node_ids |= set().union(*isos.values()) - shared
 
             if not final_clusters:
-                return raw_gene, [], cluster_coords, this_cluster_csv, set(), []
+                return raw_gene, [], cluster_coords, this_cluster_csv, set(), [], []
 
         for cluster_set, cluster_index in final_clusters:
             # the row's own copies: the k-mer moves below change them
@@ -851,6 +984,18 @@ class ConsensusMerge:
 
                 new_seq = ("-" * min_start) + "".join(out_seq)
                 new_seq += "-" * (msa_end - len(new_seq))
+                if self.raw_reads is not None:
+                    new_seq, drop_codons, changes = fix_row_ends(new_seq, group, self.raw_reads)
+                    if drop_codons:
+                        ai = next((k for k, (h, _) in enumerate(aa_out) if h == new_header), None)
+                        if ai is not None and len(aa_out[ai][1]) * 3 == len(new_seq):
+                            aa_row = list(aa_out[ai][1])
+                            for cd in drop_codons:
+                                aa_row[cd] = "-"
+                            aa_out[ai] = (new_header, "".join(aa_row))
+                        else:
+                            changes.append(("aa row not found", -1, ""))
+                    rowend_log.extend((raw_gene, new_header, a, cd, b) for a, cd, b in changes)
                 nt_out.append((new_header, new_seq))
 
         if nt_out:
@@ -861,7 +1006,7 @@ class ConsensusMerge:
             write_fasta(path.join(self.exact_output, f"{base}.pep.fa"), [(h, p) for h, p, _ in exact_out], self.compress)
             write_fasta(path.join(self.exact_output, f"{base}.cds.fa"), [(h, c) for h, _, c in exact_out], self.compress)
 
-        return raw_gene, move_log, cluster_coords, this_cluster_csv, merged_aa_nodes, module_positions
+        return raw_gene, move_log, cluster_coords, this_cluster_csv, merged_aa_nodes, module_positions, rowend_log
 
 
 def do_folder(input_folder, args):
@@ -1050,12 +1195,26 @@ def do_folder(input_folder, args):
         contained_in_col = resolve_header.index("contained_in") if "contained_in" in resolve_header else None
         splice_flags_col = resolve_header.index("splice_flags") if "splice_flags" in resolve_header else None
 
+    raw_reads = None
+    if not is_genome and not alternative_gene_finding_mode and not getattr(args, "no_rowend_fix", False):
+        # the row-end fix reads each row's reads whole: fetch every merge-input read once, before the workers fork
+        ids = set()
+        for nt_file in listdir(nt_gene_input):
+            for header, _ in parse_fasta(path.join(nt_gene_input, nt_file)):
+                fields = header.split("|")
+                if not header.endswith(".") and len(fields) > 3:
+                    rid = _read_id(fields[3])
+                    if rid is not None:
+                        ids.add(rid)
+        raw_reads = fetch_reads(input_folder, ids)
+        logv(f"Row-end fix: {len(raw_reads)} of {len(ids)} merge-input reads fetched", level=2)
+
     consensus_merge = ConsensusMerge(
         aa_gene_input, nt_gene_input, aa_gene_output, nt_gene_output,
         is_genome, alternative_gene_finding_mode, args.compress, args.debug,
         args.consensus_threshold, args.cluster_min_coverage,
         node_to_gff_data, resolve_clusters, rows, exact_output,
-        kept_under_floor,
+        kept_under_floor, raw_reads,
     )
 
     logs = []
@@ -1089,7 +1248,9 @@ def do_folder(input_folder, args):
     gene_to_merged_aa_nodes = defaultdict(set)
     module_by_row = defaultdict(list)
 
-    for gene, log, clusters, cluster_csv, merged_aa_nodes, module_positions in logs:
+    rowend_rows = []
+    for gene, log, clusters, cluster_csv, merged_aa_nodes, module_positions, rowend in logs:
+        rowend_rows.extend(rowend)
         gene_to_cluster_coords[gene].extend(clusters)
         for ci, c_node, c_start, c_end in module_positions:
             module_by_row[(gene, ci)].append(f"{c_node}:{c_start}-{c_end}")
@@ -1099,6 +1260,14 @@ def do_folder(input_folder, args):
             this_cluster_csv.extend(cluster_csv)
         if args.debug and log:
             log_output.extend(log)
+
+    if raw_reads is not None:
+        with open(path.join(orthoset_root, "merge", "rowend_changes.csv"), "w") as fh:
+            fh.write("gene,row,action,codon,bases\n")
+            fh.writelines(f"{g},{h},{a},{cd},{b}\n" for g, h, a, cd, b in rowend_rows)
+        logv(f"Row-end fix: {len(rowend_rows)} changes "
+             f"({sum(r[2] == 'codon removed' for r in rowend_rows)} codons removed, "
+             f"{sum(r[2] == 'cut to N' for r in rowend_rows)} cut to N, {sum(r[2] == 'mask' for r in rowend_rows)} masked)", level=1)
 
     # In normal mode, do_gene doesn't iterate resolve_clusters, so the cluster CSV is empty.
     # Synthesize it from the loaded resolve_clusters so gene/pseudogene features still get emitted.
