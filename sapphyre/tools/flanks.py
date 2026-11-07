@@ -43,7 +43,6 @@ MIN_PIECE = 10     # shortest leftover run kept
 DEPTH = 2          # reads needed at every extended column
 AGREE = 0.7        # majority needed at every extended column
 SEED = 25          # grep seed length
-EDGE = 45          # seeds come from this many outer bases
 READ_AGREE = 0.9   # a recruited read must match the end this well over the overlap
 MAX_HITS = 300     # more reads than this on one end is a repeat; stop the end
 MAX_GROW = 1000    # longest growth past the row or into an intron
@@ -1037,7 +1036,7 @@ def gene_job(job):
                          for s, a in al.items()]
         width = len(records[0][1])
         order = sorted(screened, key=lambda b: b[0] if b[0] is not None else width)
-        rows, col, cuts = {h: [] for h, _ in records}, 0, []
+        rows, col = {h: [] for h, _ in records}, 0
         layout_here = []
         prev = 0
         for at, name, al in order:

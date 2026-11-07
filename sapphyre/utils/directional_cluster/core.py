@@ -401,24 +401,6 @@ def _edge_touches(contained_rec, container_rec):
     return left <= _CONTAINMENT_EDGE_TOL or right <= _CONTAINMENT_EDGE_TOL
 
 
-def _reverse_contained_union_size(rec, members_meta):
-    """Total unique data cols across all cluster members the candidate
-    reverse-contains.  See main directional_cluster for details.
-    """
-    rec_cols = rec.seq_data_coords
-    if not rec_cols:
-        return 0
-    union = set()
-    for m in members_meta:
-        m_rec = m.rec
-        if m_rec is rec or not m_rec.seq_data_coords:
-            continue
-        if (m_rec.start >= rec.start and m_rec.end <= rec.end
-                and m_rec.seq_data_coords.issubset(rec_cols)):
-            union |= m_rec.seq_data_coords
-    return len(union)
-
-
 def _find_containment(rec, members_meta):
     """Return (member_rec, direction, ratio) for a containing/contained match.
 

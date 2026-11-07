@@ -1209,7 +1209,7 @@ def write_rows(out, bf, seqs, chain_rows, args, gene_cols):
 def _write_gene_rows(fn):
     """write_rows for one gene file (run in a forked worker); Counter of its rows by outcome."""
     c = _ROWS_CTX
-    out, rows_dir, seqs, args, gene_cols = c["out"], c["rows_dir"], c["seqs"], c["args"], c["gene_cols"]
+    out, seqs, args, gene_cols = c["out"], c["seqs"], c["args"], c["gene_cols"]
     chains, span, frame, gid_of, loc, row_toks = c["chains"], c["span"], c["frame"], c["gid_of"], c["loc"], c["row_toks"]
     got = Counter()
     gene = fn.split(".aa.fa")[0]
@@ -1220,7 +1220,6 @@ def _write_gene_rows(fn):
     if not recs:
         return got, None
     width, mcols = len(aa[0][1]), gene_cols.get(gene, [])
-    taxon = next(iter(recs.values()))[0].split("|")[2]
     anchor = {}
 
     def anchors(t):

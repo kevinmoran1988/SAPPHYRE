@@ -679,14 +679,6 @@ def require_db_bytes(db, key, producer):
     return val
 
 
-def require_db_value(db, key, producer):
-    """Return ``db.get(key)``; log and return None when the key is absent."""
-    val = db.get(key)
-    if val is None:
-        logerr(f"Database key '{key}' is missing. Please make sure {producer} has run for this taxa.")
-    return val
-
-
 def decode_db(raw, type_, key, producer):
     """Decode a DB blob; log and return None when it is missing or corrupt/unreadable."""
     if raw is None:

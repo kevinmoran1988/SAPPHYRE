@@ -912,16 +912,6 @@ def cluster_ids(
                             for m in members_meta
                         )
                         effective_ratio = ratio
-                        # Untested union-ratio rescue for reverse direction;
-                        # held back for a separate patch.
-                        # if ctn_dir == "reverse":
-                        #     union_size = _reverse_contained_union_size(
-                        #         rec, members_meta)
-                        #     rec_len = len(rec.seq_data_coords)
-                        #     if rec_len > 0:
-                        #         union_ratio = union_size / rec_len
-                        #         if union_ratio > effective_ratio:
-                        #             effective_ratio = union_ratio
                         # Bypass the contained size check when rec already
                         # shares columns with an established slot member;
                         # computed inline here (its only consumer) to avoid the

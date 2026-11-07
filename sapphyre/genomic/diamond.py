@@ -30,7 +30,6 @@ from ..utils.diamond_utils import (
     ConvertReturn,
     DIAMOND_EXTENSIONS,
     GROUPED_MODES,
-    Hit,
     NodeWindow,
     coords_scaffold,
     ReporterHit,

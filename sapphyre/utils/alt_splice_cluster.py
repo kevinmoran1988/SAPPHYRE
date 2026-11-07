@@ -198,7 +198,7 @@ def _seam_tol(anchor):
 
 def _frontier_ids(frontier, di, strand, info):
     """Growing same-strand node-ID frontier for host ``di``: seeded from its
-    same-strand member ids, extended by _pass2 as modules fold in. Keyed by
+    same-strand member ids, extended as modules fold in. Keyed by
     strand so a reverse-strand walk can't bridge a forward one."""
     key = (di, strand)
     ids = frontier.get(key)
@@ -365,7 +365,7 @@ def _find_best_host(cand_rec, cand_ids, cand_cov, module_strand,
 
     cand_coords = cand_rec.seq_data_coords
     cand_gpos = cand_rec.genomic_start
-    # Body-size threshold for the contiguity guard (matches _pass2).
+    # Body-size threshold for the contiguity guard.
     large_thresh = median_ref_length * 0.40
     # Built once per gene by the caller; only a direct call rebuilds them.
     if host_index is None:
@@ -842,250 +842,6 @@ def _build_candidates(cluster_results, info, p1_kicks, node_to_rec,
 
 
 # ---------------------------------------------------------------------------
-# Pass 2 - main loop
-# ---------------------------------------------------------------------------
-
-def _pass2(cluster_results, p1_kicks, node_to_rec, ref_coords,
-           median_ref_length, max_id_distance, gene,
-           wall_positions=None):
-    """Find alt-splice modules and pair them with host anchor_exons.
-    Returns (alt_results, alt_isoforms, merged_indices, merged_to_host,
-    merged_anchor_exons)."""
-    large_thresh = median_ref_length * 0.40
-    _log("[%s] large_thresh=%.1f (median_ref=%.1f)", gene, large_thresh,
-         median_ref_length)
-
-    alt_results = []
-    alt_isoforms = []
-    merged_indices = set()
-    merged_to_host = {}
-    merged_anchor_exons = {}
-
-    info = _build_cluster_info(cluster_results, large_thresh, ref_coords)
-
-    # Host eligibility: has anchor_exons AND (>=3 members OR cov >= floor).
-    # The two arms are complementary: anchors are a subset of members, so a
-    # cluster with >=3 anchors is admitted on count alone -- which is what lets
-    # an MXE array in, where alternatives stack on the same columns and drive
-    # coverage down. The coverage arm therefore only ever decides 1- and
-    # 2-member clusters, so the floor is safe to set for that case alone.
-    hosts = [ci for ci in range(len(cluster_results))
-              if info[ci] is not None
-              and info[ci].anchor_exons
-              and (len(info[ci].members) >= 3
-                   or cluster_results[ci].coverage >= _HOST_MIN_COVERAGE)]
-
-    # Why an anchored cluster missed the gate. Without this the failing arm has
-    # to be inferred from coverage printed elsewhere, which is a different
-    # quantity and straddles the threshold.
-    for ci in range(len(cluster_results)):
-        if info[ci] is None or not info[ci].anchor_exons or ci in hosts:
-            continue
-        _log("  cluster[%d] NOT a host: members=%d (<3) cov=%.4f (<%.2f) "
-             "anchors=%d", ci, len(info[ci].members),
-             cluster_results[ci].coverage, _HOST_MIN_COVERAGE,
-             len(info[ci].anchor_exons))
-
-    _log("[%s] PASS2 hosts=%d", gene, len(hosts))
-
-    candidates = _build_candidates(
-        cluster_results, info, p1_kicks, node_to_rec,
-        ref_coords, median_ref_length, large_thresh)
-
-    # Frontier walk for tandem arrays: per-(host, strand) node-ID set, extended
-    # as modules fold in. Sorting candidates nearest-host-first (same-parent
-    # only) lets a far array member bridge through its accepted neighbors while
-    # a lone far fragment stays rejected.
-    frontier = {}
-
-    # info is fixed for the gene, so every per-cluster set the candidate loop
-    # needs is built once here and shared by the sort key and _find_best_host.
-    host_index = _build_host_index(info, median_ref_length, large_thresh)
-    _host_parent_sets = host_index[2]
-    host_parents = [(di, _host_parent_sets[di]) for di in hosts]
-
-    host_bounds = host_index[5]
-
-    def _nearest_host_dist(cand):
-        parents = cand["parents"]
-        ids = cand["ids"]
-        lo = min(ids) if ids else 0
-        hi = max(ids) if ids else 0
-        best = float("inf")
-        for di, di_parents in host_parents:
-            if not (parents & di_parents):
-                continue
-            d = _id_distance(lo, hi, ids, host_bounds[di], info[di].ids)
-            if d < best:
-                best = d
-        return best
-
-    candidates.sort(key=_nearest_host_dist)
-
-    # Seed iso counters from Pass 1 so Pass 2 suffixes don't collide.
-    host_iso_count = _seed_iso_counts(
-        iso for cr in cluster_results for iso in cr.isoform_rows)
-
-    for cand in candidates:
-        rec = cand["rec"]
-        cand_label = rec.node
-        if "original_nodes" in cand:
-            cand_label = "+".join(sorted(cand["original_nodes"]))
-        _log("  EVAL %s (source=%s, cluster=%s, strand=%s, "
-             "cols=%d, cov=%.3f, gpos=%s)",
-             cand_label, cand["source"], cand.get("cluster_idx"),
-             rec.strand, len(rec.seq_data_coords), cand["cov"],
-             rec.genomic_start)
-
-        eligible_hosts = [di for di in hosts
-                           if di != cand["exclude_host"]]
-
-        # Tiling cands restrict to nearest body host (cov >= 0.50) to
-        # avoid sibling-lock with tandem modules.
-        if cand.get("is_tiling"):
-            cand_ids_set = cand["ids"]
-            cand_ids_lo = min(cand_ids_set) if cand_ids_set else 0
-            cand_ids_hi = max(cand_ids_set) if cand_ids_set else 0
-            cand_strand = rec.strand
-            cand_parents = cand["parents"]
-            cand_idx_local = cand["cluster_idx"]
-            nearest_ci = None
-            nearest_dist = float("inf")
-            for ci_other in range(len(cluster_results)):
-                if ci_other == cand_idx_local:
-                    continue
-                if ci_other in merged_indices:
-                    continue
-                c_other = info[ci_other]
-                if c_other is None:
-                    continue
-                if cluster_results[ci_other].coverage < 0.50:
-                    continue
-                if not (cand_parents & host_index[2][ci_other]):
-                    continue
-                if cand_strand not in host_index[3][ci_other]:
-                    continue
-                d = _id_distance(cand_ids_lo, cand_ids_hi, cand_ids_set,
-                                 host_bounds[ci_other], c_other.ids)
-                if d < nearest_dist:
-                    nearest_dist = d
-                    nearest_ci = ci_other
-            if nearest_ci is not None and nearest_ci in eligible_hosts:
-                eligible_hosts = [nearest_ci]
-                _log("    tiling: nearest_ci=%d is host, restricting",
-                     nearest_ci)
-            else:
-                _log("    tiling: nearest_ci=%s not a host -> SKIP",
-                     nearest_ci)
-                continue
-
-        _log("    eligible_hosts=%d", len(eligible_hosts))
-        (best_host, best_anchor_nodes, best_anchor_members, best_cov,
-         best_c_anchored) = (
-            _find_best_host(
-                rec, cand["ids"], cand["cov"], rec.strand,
-                eligible_hosts, info, ref_coords, median_ref_length,
-                max_id_distance, cand["parents"],
-                wall_positions=wall_positions,
-                is_kicked=(cand["source"] == "kicked"),
-                cand_cluster_idx=cand.get("cluster_idx"),
-                cand_multiexon=len(cand.get("original_nodes") or ()) >= 2,
-                frontier=frontier,
-                host_index=host_index,
-            )
-        )
-
-        # Audit: re-run without the internal-monotonicity gate; flag (MONO-KICK)
-        # when that gate alone changes the outcome.
-        if _dbg_lines is not None:
-            nogate_host = _find_best_host(
-                rec, cand["ids"], cand["cov"], rec.strand,
-                eligible_hosts, info, ref_coords, median_ref_length,
-                max_id_distance, cand["parents"],
-                wall_positions=wall_positions,
-                is_kicked=(cand["source"] == "kicked"),
-                cand_cluster_idx=cand.get("cluster_idx"),
-                cand_multiexon=len(cand.get("original_nodes") or ()) >= 2,
-                apply_mono_gate=False,
-                frontier=frontier,
-                host_index=host_index,
-            )[0]
-            if nogate_host != best_host:
-                if best_host is None:
-                    _log("    MONO-KICK %s -- gate alone kicks it "
-                         "(would attach to host[%s])", rec.node, nogate_host)
-                else:
-                    _log("    MONO-KICK %s -- gate re-homes it "
-                         "(host[%s] -> host[%s])",
-                         rec.node, nogate_host, best_host)
-
-        if best_host is None:
-            _log("    -> NO DONOR FOUND")
-            continue
-
-        # Extend the host's frontier so the next (farther) array member can
-        # bridge through it. Every acceptance counts, near ones included.
-        _frontier_ids(frontier, best_host, rec.strand, info).update(cand["ids"])
-
-        cand_nodes = cand.get("original_nodes", {rec.node})
-        new_nodes = cand_nodes | best_anchor_nodes
-        cand_members = []
-        for n in cand_nodes:
-            nr = node_to_rec.get(n)
-            if nr is not None:
-                cand_members.append(ClusterMember(nr, "extending"))
-        for s in best_anchor_members:
-            cand_members.append(ClusterMember(s, "extending"))
-
-        iso_num = host_iso_count.get(best_host, 0) + 1
-        host_iso_count[best_host] = iso_num
-
-        sorted_node_names = sorted(_bare(n) for n in new_nodes)
-        iso_row = IsoformRow(
-            gene=gene,
-            cluster_index=best_host,
-            isoform_suffix=iso_num,
-            count=len(cand_nodes) + len(best_anchor_members),
-            coverage=best_cov,
-            ambiguous_positions=0,
-            ambiguous_fraction=0.0,
-            nodes=sorted_node_names,
-            pseudo_tag="",
-            label="C-terminal" if best_c_anchored else "N-terminal",
-            # provenance for the pass2 fold group: the folded cluster, or a
-            # per-node token for a kicked stray so it still stands out.
-            source_cluster=(cand["cluster_idx"] if cand["source"] == "cluster"
-                            else f"k{rec.node}"),
-        )
-        alt_isoforms.append(iso_row)
-
-        alt_results.append(ClusterResult(
-            members=cand_members,
-            coverage=best_cov,
-            module_slots=[],
-            isoform_rows=[iso_row],
-        ))
-
-        if cand["source"] == "cluster":
-            merged_indices.add(cand["cluster_idx"])
-            merged_to_host[cand["cluster_idx"]] = best_host
-            merged_anchor_exons[cand["cluster_idx"]] = best_anchor_nodes
-
-        if "original_nodes" in cand:
-            label = "+".join(sorted(cand["original_nodes"]))
-        else:
-            label = rec.node
-            if cand["source"] == "kicked":
-                label += " (kicked)"
-        _log("[%s] ALT_SPLICE %s + anchor_exons "
-             "from cluster[%d] cov=%.3f iso=%d_%d",
-             gene, label, best_host, best_cov, best_host, iso_num)
-
-    return (alt_results, alt_isoforms, merged_indices,
-            merged_to_host, merged_anchor_exons)
-
-
-# ---------------------------------------------------------------------------
 # Pass 2, terminal-only: one cut rule for alternative starts and ends
 # ---------------------------------------------------------------------------
 
@@ -1504,7 +1260,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                     median_ref_length, max_id_distance, gene,
                     wall_positions=None, force_swap=frozenset()):
     """Attach alternative starts (mode N) and ends (mode C) to host copies.
-    Same return shape as _pass2. force_swap: (host, mode, exon) truncated swaps no longer kept (see the end)."""
+    Returns (alt_results, alt_isoforms, merged_indices, merged_to_host, merged_anchor_exons). force_swap: (host, mode, exon) truncated swaps no longer kept (see the end)."""
     alt_results = []
     alt_isoforms = []
     merged_indices = set()
