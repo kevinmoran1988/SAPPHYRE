@@ -12,7 +12,7 @@ from shutil import rmtree
 
 import wrap_rocks
 from msgspec import Struct
-from needletail import parse_fastx_string
+from needletail import parse_fastx_file, parse_fastx_string
 from sapphyre_tools import NtBatchScanner, bio_revcomp, find_index_pair, get_overlap
 from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand_input_taxa, sequence_region, set_taxa_log, stage_outcome
 from .utils.checkpoint import FlatFolder, ensure_available, seal
@@ -43,32 +43,64 @@ ROWEND_DONOR = re.compile(r"GT[AG]AG")
 READ_BATCH = 500_000
 
 
-def fetch_reads(sample_dir, ids):
-    """Raw reads by id from the sample's prepared read store, reading only the batches that hold them."""
+_FETCH_SCANNER = None
+
+
+def _scan_batch(job):
+    db_path, key = job
+    found = {}
+    _FETCH_SCANNER.scan_into(wrap_rocks.RocksDB(db_path, read_only=True).get_bytes(key), found)
+    return found
+
+
+def fetch_reads(sample_dir, ids, processes=1):
+    """Raw reads by id from the sample's prepared read store, reading only the batches that hold them.
+
+    get_bytes holds the GIL, so batches are read in forked workers, not threads.
+    """
+    global _FETCH_SCANNER
     db_path = path.join(sample_dir, "sequences", "nt")
     if not ids or not path.isdir(db_path):
         return {}
     db = wrap_rocks.RocksDB(db_path, read_only=True)
     batches = [b for b in str(db.get("getall:batches")).split(",") if b]
-    need = defaultdict(list)
-    for n in ids:
-        i = (n - 1) // READ_BATCH
-        need[batches[i] if i < len(batches) else None].append(n)
+    keys = [f"ntbatch:{batches[i]}" for i in sorted({(n - 1) // READ_BATCH for n in ids}) if i < len(batches)]
     found = {}
-    for b, ns in need.items():
-        if b is not None:
-            NtBatchScanner(ns).scan_into(db.get_bytes(f"ntbatch:{b}"), found)
-    missing = [n for n in ids if n not in found]
-    if missing:
+    _FETCH_SCANNER = NtBatchScanner(list(ids))
+    try:
+        if processes > 1 and len(keys) > 1:
+            with get_context("fork").Pool(min(processes, len(keys))) as pool:
+                for part in pool.imap_unordered(_scan_batch, [(db_path, k) for k in keys]):
+                    found.update(part)
+        else:
+            for k in keys:
+                _FETCH_SCANNER.scan_into(db.get_bytes(k), found)
+    finally:
+        _FETCH_SCANNER = None
+    if len(found) < len(ids):
+        missing = [n for n in ids if n not in found]
         scanner = NtBatchScanner(missing)
         for b in batches:
             scanner.scan_into(db.get_bytes(f"ntbatch:{b}"), found)
-    return {n: (q.decode() if isinstance(q, bytes) else q).upper() for n, q in found.items()}
+    return found  # raw bytes; fix_row_ends decodes the few it uses
 
 
 def _read_id(node):
     head = node.split("_")[0]
     return int(head) if head.isdigit() else None
+
+
+def _file_read_ids(nt_file):
+    """Read ids in one merge-input nt file, from its headers alone."""
+    out = []
+    for record in parse_fastx_file(nt_file):
+        header = record.id
+        fields = header.split("|")
+        if not header.endswith(".") and len(fields) > 3:
+            rid = _read_id(fields[3])
+            if rid is not None:
+                out.append(rid)
+    return out
 
 
 def _rowend_majority(conts, n):
@@ -90,13 +122,19 @@ def fix_row_ends(row, group, raw_reads):
     n = len(cols)
     if n < 2 * ROWEND_WIN + ROWEND_MORE or not raw_reads:
         return row, set(), []
+    # only reads covering the first or last ROWEND_WIN columns enter the genome windows and depths below
+    ends = cols[:ROWEND_WIN] + cols[n - ROWEND_WIN:]
     placed = []
     for node in group:
+        q = node.sequence
+        if not any(len(q) > c and q[c] != "-" for c in ends):
+            continue
         rid = _read_id(node.node)
         r0 = raw_reads.get(rid) if rid is not None else None
         if not r0:
             continue
-        part = node.sequence.replace("-", "")
+        r0 = (r0.decode() if isinstance(r0, bytes) else r0).upper()
+        part = q.replace("-", "")
         for o in (r0, bio_revcomp(r0)):
             p = o.find(part)
             if p >= 0:
@@ -1199,14 +1237,15 @@ def do_folder(input_folder, args):
     if not is_genome and not alternative_gene_finding_mode and not getattr(args, "no_rowend_fix", False):
         # the row-end fix reads each row's reads whole: fetch every merge-input read once, before the workers fork
         ids = set()
-        for nt_file in listdir(nt_gene_input):
-            for header, _ in parse_fasta(path.join(nt_gene_input, nt_file)):
-                fields = header.split("|")
-                if not header.endswith(".") and len(fields) > 3:
-                    rid = _read_id(fields[3])
-                    if rid is not None:
-                        ids.add(rid)
-        raw_reads = fetch_reads(input_folder, ids)
+        nt_files = [path.join(nt_gene_input, f) for f in listdir(nt_gene_input)]
+        if args.processes > 1:
+            with get_context("fork").Pool(args.processes) as pool:
+                for part in pool.imap_unordered(_file_read_ids, nt_files, chunksize=8):
+                    ids.update(part)
+        else:
+            for nt_file in nt_files:
+                ids.update(_file_read_ids(nt_file))
+        raw_reads = fetch_reads(input_folder, ids, args.processes)
         logv(f"Row-end fix: {len(raw_reads)} of {len(ids)} merge-input reads fetched", level=2)
 
     consensus_merge = ConsensusMerge(
