@@ -304,6 +304,37 @@ def prepare_args(par):
         help="Disable adapter trimming and quality filtering of reads. "
         "Trimming is on by default and never runs on genomic input.",
     )
+    par.add_argument(
+        "-kdb",
+        "--kraken-db",
+        type=str,
+        default=None,
+        help="Kraken2 database directory. When set, every prepared read taxon is classified in one Kraken2 pass after "
+        "insertion and reads under --kraken-taxa are removed from its sequences db. Genomes are skipped. {DEFAULT: off}",
+    )
+    par.add_argument(
+        "--kraken-confidence",
+        type=float,
+        default=0.1,
+        help="Kraken2 confidence threshold. {DEFAULT: 0.1}",
+    )
+    par.add_argument(
+        "--kraken-taxa",
+        type=lambda s: [int(taxid) for taxid in s.split(",")],
+        default=[2, 2157, 10239, 4751, 9606],
+        help="Comma-separated NCBI taxids whose reads are dropped, descendants included. {DEFAULT: 2,2157,10239,4751,9606 = Bacteria, Archaea, Viruses, Fungi, human}",
+    )
+    par.add_argument(
+        "--kraken-bin",
+        type=str,
+        default="kraken2",
+        help="Kraken2 executable. {DEFAULT: kraken2 on PATH}",
+    )
+    par.add_argument(
+        "--kraken-vertebrate",
+        action="store_true",
+        help="Ingroup is vertebrate: human (9606) reads are kept. The standard Kraken2 databases hold no vertebrate genome but human, so vertebrate ingroup reads land on human. {DEFAULT: off}",
+    )
 
 
 def prepare(args):
@@ -458,6 +489,17 @@ def diamond_args(par):
         type=lambda s: [int(taxid) for taxid in s.split(",")],
         default=[2, 2157, 10239, 4751, 9606],
         help="Comma-separated NCBI taxids whose reads are dropped, descendants included. {DEFAULT: 2,2157,10239,4751,9606 = Bacteria, Archaea, Viruses, Fungi, human}",
+    )
+    par.add_argument(
+        "--kraken-bin",
+        type=str,
+        default="kraken2",
+        help="Kraken2 executable. {DEFAULT: kraken2 on PATH}",
+    )
+    par.add_argument(
+        "--kraken-vertebrate",
+        action="store_true",
+        help="Ingroup is vertebrate: human (9606) reads are kept. The standard Kraken2 databases hold no vertebrate genome but human, so vertebrate ingroup reads land on human. {DEFAULT: off}",
     )
 
 
@@ -2845,6 +2887,50 @@ def isoform(args):
         print(args.formathelp())
 
 
+def subcmd_kraken_screen(subparser):
+    """Register toolset kraken-screen: the prepare Kraken2 screen on already-prepared datasets."""
+    parser = subparser.add_parser(
+        "kraken-screen",
+        help="Classify prepared read taxa with Kraken2 in one pass and save each taxon's kicks (kraken_kicks.tsv.gz); "
+        "reads are not changed. Run again with --apply to remove the saved kicks. Genomes are skipped.",
+    )
+    parser.add_argument("INPUT", nargs="+", help="Dataset folders holding prepared taxa (or taxa folders).")
+    parser.add_argument("-kdb", "--kraken-db", type=str, help="Kraken2 database directory. Required unless --apply.")
+    parser.add_argument("--apply", action="store_true",
+                        help="Remove the saved kicks from the sequences dbs. Kraken2 is not run.")
+    parser.add_argument("--kraken-confidence", type=float, default=0.1, help="Kraken2 confidence threshold. {DEFAULT: 0.1}")
+    parser.add_argument(
+        "--kraken-taxa",
+        type=lambda s: [int(taxid) for taxid in s.split(",")],
+        default=[2, 2157, 10239, 4751, 9606],
+        help="Comma-separated NCBI taxids whose reads are dropped, descendants included. {DEFAULT: 2,2157,10239,4751,9606 = Bacteria, Archaea, Viruses, Fungi, human}",
+    )
+    parser.add_argument("--kraken-bin", type=str, default="kraken2", help="Kraken2 executable. {DEFAULT: kraken2 on PATH}")
+    parser.add_argument("--kraken-vertebrate", action="store_true", help="Ingroup is vertebrate: human (9606) reads are kept. The standard Kraken2 databases hold no vertebrate genome but human, so vertebrate ingroup reads land on human. {DEFAULT: off}")
+    parser.set_defaults(func=kraken_screen, formathelp=parser.format_help)
+
+
+def kraken_screen(args):
+    """Run the Kraken2 screen on prepared taxa."""
+    from pathlib import Path
+    from .utils.common import sequences_db_path
+    from .utils.kraken_screen import apply_kicks, classify_taxa, dropped_taxa
+
+    if not args.apply and not args.kraken_db:
+        logv("ERROR: --kraken-db is required unless --apply is set.", level=0)
+        return False
+    ok = True
+    for folder in args.INPUT:
+        folder = Path(folder)
+        taxa = [folder] if Path(sequences_db_path(str(folder))).exists() else sorted(
+            d for d in folder.iterdir() if d.is_dir() and Path(sequences_db_path(str(d))).exists()
+        )
+        ok &= apply_kicks(taxa, args.kraken_vertebrate) if args.apply else classify_taxa(
+            taxa, args.kraken_db, dropped_taxa(args.kraken_taxa, args.kraken_vertebrate), args.kraken_confidence,
+            args.processes, args.kraken_bin)
+    return ok
+
+
 def subcmd_toolset(subparser):
     """Register the toolset subcommand parser.
 
@@ -2870,6 +2956,7 @@ def subcmd_toolset(subparser):
     subcmd_decontam(sub_sub_parser)
     subcmd_flanks(sub_sub_parser)
     subcmd_refine(sub_sub_parser)
+    subcmd_kraken_screen(sub_sub_parser)
 
 
 # Binaries each command shells out to, keyed by its handler's name.

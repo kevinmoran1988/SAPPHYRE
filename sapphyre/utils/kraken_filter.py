@@ -40,7 +40,7 @@ def _clade_roots(report_path: str, roots: set[int]) -> dict[int, int]:
 
 def kraken_contaminants(
     nt_db, recipe, nodes, nt_db_path, kraken_db, taxa, confidence, threads,
-    scan_threads, out_dir,
+    scan_threads, out_dir, kraken_bin="kraken2",
 ) -> tuple[dict, set[int]]:
     """Classify the reads in *nodes* with Kraken2.
 
@@ -66,7 +66,7 @@ def kraken_contaminants(
         # cache carries over to the next taxa instead of reloading the DB.
         run_tool(
             [
-                "kraken2", "--db", kraken_db, "--threads", str(threads),
+                kraken_bin, "--db", kraken_db, "--threads", str(threads),
                 "--memory-mapping", "--confidence", str(confidence),
                 "--report", report_path, "--output", calls, fasta,
             ],

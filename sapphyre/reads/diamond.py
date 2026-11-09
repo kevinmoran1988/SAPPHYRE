@@ -30,6 +30,7 @@ from ..utils.core import get_temp_dir, log_step, logv, logerr, reset_lap
 from ..utils.worker_pool import get_shared_pool
 from ..utils.packed_dupes import decode_dupes
 from ..utils.kraken_filter import DEFAULT_CONFIDENCE, DEFAULT_TAXA, kraken_contaminants
+from ..utils.kraken_screen import dropped_taxa
 from ..utils.diamond_utils import (
     DIAMOND_EXTENSIONS,
     Hit,
@@ -281,12 +282,21 @@ def main(args: Namespace) -> bool:
     hit_seqs = None
     kraken_db = getattr(args, "kraken_db", None)
     if kraken_db:
+        from ..utils.kraken_screen import screen_status
+        status = screen_status(nt_db)
+        if status and status.get("status") == "done":
+            logv("Kraken2: reads already screened at prepare; Diamond hit filter skipped.")
+            kraken_db = None
+        elif status:
+            logv("WARNING: Kraken2 screen at prepare is pending (interrupted); filtering Diamond hits instead.", level=0)
+    if kraken_db:
         hit_seqs, contaminants = kraken_contaminants(
             nt_db, recipe, df["header"].unique().to_list(), nt_db_path,
             kraken_db,
-            getattr(args, "kraken_taxa", DEFAULT_TAXA),
+            dropped_taxa(getattr(args, "kraken_taxa", DEFAULT_TAXA), getattr(args, "kraken_vertebrate", False)),
             getattr(args, "kraken_confidence", DEFAULT_CONFIDENCE),
             num_threads, post_threads, orthoset_root,
+            getattr(args, "kraken_bin", "kraken2"),
         )
         if contaminants:
             df = df.filter(

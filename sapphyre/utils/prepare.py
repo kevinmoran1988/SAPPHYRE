@@ -1192,6 +1192,16 @@ def main(args):
         for job in jobs:
             _prepare_taxa_job(job)
 
+    if getattr(args, "kraken_db", None):
+        # Optional: one Kraken2 pass over every prepared read taxon, then repack.
+        from .kraken_screen import screen_taxa
+        if not screen_taxa(
+            [job.secondary_directory / job.formatted_taxa_out for job in jobs],
+            args.kraken_db, args.kraken_taxa, args.kraken_confidence, args.processes,
+            getattr(args, "kraken_bin", "kraken2"), getattr(args, "kraken_vertebrate", False),
+        ):
+            return False
+
     log_step("Finished!", "overall.", module=True, level=0)
 
     return True
