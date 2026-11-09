@@ -335,6 +335,13 @@ def prepare_args(par):
         action="store_true",
         help="Ingroup is vertebrate: human (9606) reads are kept. The standard Kraken2 databases hold no vertebrate genome but human, so vertebrate ingroup reads land on human. {DEFAULT: off}",
     )
+    par.add_argument(
+        "--kraken-chunk-size",
+        type=float,
+        default=None,
+        help="Load the Kraken2 table this many GB at a time; calls are unchanged and all reads are held in memory. "
+        "Needs a Kraken2 build with --chunk-size (see --kraken-bin). {DEFAULT: off, full table}",
+    )
 
 
 def prepare(args):
@@ -2893,6 +2900,7 @@ def subcmd_kraken_screen(subparser):
     )
     parser.add_argument("--kraken-bin", type=str, default="kraken2", help="Kraken2 executable. {DEFAULT: kraken2 on PATH}")
     parser.add_argument("--kraken-vertebrate", action="store_true", help="Ingroup is vertebrate: human (9606) reads are kept. The standard Kraken2 databases hold no vertebrate genome but human, so vertebrate ingroup reads land on human. {DEFAULT: off}")
+    parser.add_argument("--kraken-chunk-size", type=float, default=None, help="Load the Kraken2 table this many GB at a time; calls are unchanged and all reads are held in memory. Needs a Kraken2 build with --chunk-size (see --kraken-bin). {DEFAULT: off, full table}")
     parser.set_defaults(func=kraken_screen, formathelp=parser.format_help)
 
 
@@ -2913,7 +2921,7 @@ def kraken_screen(args):
         )
         ok &= apply_kicks(taxa, args.kraken_vertebrate) if args.apply else classify_taxa(
             taxa, args.kraken_db, dropped_taxa(args.kraken_taxa, args.kraken_vertebrate), args.kraken_confidence,
-            args.processes, args.kraken_bin)
+            args.processes, args.kraken_bin, args.kraken_chunk_size)
     return ok
 
 

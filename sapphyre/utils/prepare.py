@@ -1199,6 +1199,7 @@ def main(args):
             [job.secondary_directory / job.formatted_taxa_out for job in jobs],
             args.kraken_db, args.kraken_taxa, args.kraken_confidence, args.processes,
             getattr(args, "kraken_bin", "kraken2"), getattr(args, "kraken_vertebrate", False),
+            getattr(args, "kraken_chunk_size", None),
         ):
             return False
 

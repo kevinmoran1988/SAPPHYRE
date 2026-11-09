@@ -13,6 +13,7 @@ import json
 import os
 import struct
 import subprocess
+import tempfile
 import threading
 from collections import Counter
 from pathlib import Path
@@ -74,12 +75,14 @@ def taxonomy(kraken_db, dropped) -> dict[int, tuple[str, int | None]]:
     return out
 
 
-def classify_taxa(taxa_dirs, kraken_db, taxa, confidence, threads, kraken_bin="kraken2") -> bool:
+def classify_taxa(taxa_dirs, kraken_db, taxa, confidence, threads, kraken_bin="kraken2", chunk_size=None) -> bool:
     """Classify the read taxa in ``taxa_dirs`` with one Kraken2 run and save each taxon's kicks.
 
     One sequences db is open at a time. Batches go to Kraken2's stdin unchanged; Kraken2 writes one line per read
     in input order. The feeder records a taxon's read count before it sends the next taxon, so the reader knows
     where each taxon ends and only one taxon's kick file is open at a time.
+    ``chunk_size`` (GB) loads the Kraken2 table in slices and holds all reads in memory; this needs a Kraken2 build
+    with --chunk-size and gives the same calls as a full load.
     """
     todo = []
     for d in map(Path, taxa_dirs):
@@ -108,10 +111,13 @@ def classify_taxa(taxa_dirs, kraken_db, taxa, confidence, threads, kraken_bin="k
     version = _kraken_version(kraken_bin)
     tax = taxonomy(kraken_db, taxa)
     logv(f"Kraken2 screen: classifying {len(todo)} read taxa in one pass ({version}, db {kraken_db}, confidence {confidence}).")
+    errfile = tempfile.TemporaryFile()  # read only at exit; a pipe could fill and stall Kraken2
     proc = subprocess.Popen(
         [kraken_bin, "--db", kraken_db, "--threads", str(threads), "--memory-mapping",
-         "--confidence", str(confidence), "/dev/stdin"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1 << 20,
+         "--confidence", str(confidence)]
+        + (["--chunk-size", str(chunk_size)] if chunk_size else [])
+        + ["/dev/stdin"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errfile, bufsize=1 << 20,
     )
     counts = []  # reads sent per taxon, in feed order
     write_error = []
@@ -173,7 +179,10 @@ def classify_taxa(taxa_dirs, kraken_db, taxa, confidence, threads, kraken_bin="k
             cur.kick(f[1], int(f[2]))
         total += 1
     writer.join()
-    err = proc.stderr.read().decode(errors="replace")
+    proc.wait()
+    errfile.seek(0)
+    err = errfile.read().decode(errors="replace")
+    errfile.close()
     if proc.wait() != 0 or write_error or len(counts) != len(todo) or total != sum(counts):
         cur.fp.close()
         cur.tmp.unlink(missing_ok=True)
@@ -250,9 +259,11 @@ def apply_kicks(taxa_dirs, vertebrate=False) -> bool:
     return ok
 
 
-def screen_taxa(taxa_dirs, kraken_db, taxa, confidence, threads, kraken_bin="kraken2", vertebrate=False) -> bool:
+def screen_taxa(taxa_dirs, kraken_db, taxa, confidence, threads, kraken_bin="kraken2", vertebrate=False,
+                chunk_size=None) -> bool:
     """Classify, then apply the kicks."""
-    return classify_taxa(taxa_dirs, kraken_db, dropped_taxa(taxa, vertebrate), confidence, threads, kraken_bin) \
+    return classify_taxa(taxa_dirs, kraken_db, dropped_taxa(taxa, vertebrate), confidence, threads, kraken_bin,
+                         chunk_size) \
         and apply_kicks(taxa_dirs, vertebrate)
 
 
