@@ -265,10 +265,6 @@ BLOCK_MIN_EVALUATED = 20
 # the block goes.
 BLOCK_REST_MATCH = 0.85
 
-# --internal-only needs no other dataset. Columns count only when two other
-# libraries hold them, and a sequence needs this many to be judged.
-INTERNAL_MIN_JUDGED = 30
-
 ACTION_REPORT = "report_only"
 ACTION_INVESTIGATE = "investigate"
 
@@ -1348,69 +1344,6 @@ def remove_foreign_blocks(args, genes, groups, external):
     print(f"Foreign blocks: {len(blocks)} across {len({b[1] for b in blocks})} libraries; "
           f"{sum(b[6] for b in blocks)} bases, "
           f"{sum(b[7] == 'kick' for b in blocks)} in sequences removed whole")
-
-
-def internal_scores(gene_file, folder):
-    """Match of each aligned sequence to the other libraries' majority, by column."""
-    reads = [r for r in parse_fasta(os.path.join(folder, "align", "nt", gene_file))
-             if not r[0].endswith(".")]
-    widths = {len(seq) for _, seq in reads}
-    if len(widths) != 1:
-        return []
-    width = widths.pop()
-    counts = _library_counts(reads, width)
-    rows = defaultdict(lambda: np.full(width, 4, dtype=np.uint8))
-    for header, seq in sorted(reads, key=lambda r: _seq_depth(r[0]) or 0):
-        codes = _base_codes(seq)
-        have = codes < 4
-        rows[_extract_taxa(header)][have] = codes[have]
-    out = []
-    for header, seq in reads:
-        codes = _base_codes(seq)
-        residues = np.flatnonzero(codes < 4)
-        if not len(residues):
-            continue
-        others = counts.copy()
-        row = rows[_extract_taxa(header)]
-        held = row < 4
-        others[row[held], np.flatnonzero(held)] -= 1
-        column = others[:, residues]
-        judged = column.sum(0) >= 2
-        if judged.sum() >= INTERNAL_MIN_JUDGED:
-            hit = column[codes[residues], np.arange(len(residues))] == column.max(0)
-            out.append((header, float((judged & hit).sum() / judged.sum())))
-    return out
-
-
-def internal_main(args):
-    """Filter each input folder on its own rows, with no search or other dataset."""
-    drop = args.internal_drop
-    for folder in args.INPUT:
-        _prepare_output_dirs(folder)
-        genes = sorted(name for name in os.listdir(os.path.join(folder, "align", "nt"))
-                       if name.endswith((".fa", ".fa.gz")))
-        jobs = [(gene, folder) for gene in genes]
-        if args.processes <= 1:
-            scores = [internal_scores(*job) for job in jobs]
-        else:
-            with Pool(args.processes) as pool:
-                scores = pool.starmap(internal_scores, jobs)
-        matches = [m for gene in scores for _, m in gene]
-        if not matches:
-            print(f"{os.path.basename(os.path.normpath(folder))}: no sequence could be judged")
-            continue
-        median = statistics.median(matches)
-        flagged = [frozenset(h for h, m in gene if median - m >= drop) for gene in scores]
-        apply_jobs = [(gene, [folder], kicked, args.compress) for gene, kicked in zip(genes, flagged)]
-        if args.processes <= 1:
-            for job in apply_jobs:
-                apply_gene_global(*job)
-        else:
-            with Pool(args.processes) as pool:
-                pool.starmap(apply_gene_global, apply_jobs)
-        print(f"{os.path.basename(os.path.normpath(folder))}: median match {median:.3f}, "
-              f"{sum(map(len, flagged))} of {sum(map(len, scores))} sequences removed")
-    return True
 
 
 def _write_reports(

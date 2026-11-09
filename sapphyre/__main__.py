@@ -2428,18 +2428,6 @@ def subcmd_crosscontam(subparser):
         help="Run one BLAST check per gene across all input folders.",
     )
     parser.add_argument(
-        "--internal-only",
-        action="store_true",
-        help="Screen each input folder on its own rows, with no BLAST and no other dataset.",
-    )
-    parser.add_argument(
-        "--internal-drop",
-        type=float,
-        default=0.10,
-        help="With --internal-only, remove a sequence matching its columns this far below "
-        "the folder's median match. {DEFAULT: 0.10}",
-    )
-    parser.add_argument(
         "--skip-foreign-blocks",
         action="store_true",
         help="With --global-check, keep sequence blocks that belong to another group.",
@@ -2466,9 +2454,7 @@ def crosscontam(args):
     from .tools import crosscontam
 
     # Decide which mode to run
-    if args.internal_only:
-        ok = crosscontam.internal_main(args)
-    elif args.global_check:
+    if args.global_check:
         ok = crosscontam.global_main(args)
     else:
         ok = crosscontam.main(args)  # current per-folder behavior
