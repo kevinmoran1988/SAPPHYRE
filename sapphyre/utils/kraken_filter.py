@@ -62,12 +62,10 @@ def kraken_contaminants(
             for node, seq in head_to_seq.items():
                 fp.write(b">%d\n%b\n" % (node, seq))
 
-        # Memory mapping: only a small read set is looked up, and the page
-        # cache carries over to the next taxa instead of reloading the DB.
         run_tool(
             [
                 kraken_bin, "--db", kraken_db, "--threads", str(threads),
-                "--memory-mapping", "--confidence", str(confidence),
+                "--confidence", str(confidence),
                 "--report", report_path, "--output", calls, fasta,
             ],
             "Kraken2",
