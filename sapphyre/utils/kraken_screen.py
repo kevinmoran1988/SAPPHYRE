@@ -119,7 +119,7 @@ def classify_taxa(taxa_dirs, kraken_db, taxa, confidence, threads, kraken_bin="k
              f"confidence {confidence}" + (f", {chunk_size} GB slices" if chunk_size else "") + ").")
         errfile = tempfile.TemporaryFile()  # read only at exit; a pipe could fill and stall Kraken2
         proc = subprocess.Popen(
-            [kraken_bin, "--db", kraken_db, "--threads", str(threads), "--memory-mapping",
+            [kraken_bin, "--db", kraken_db, "--threads", str(threads),
              "--confidence", str(confidence)]
             + (["--chunk-size", str(chunk_size)] if chunk_size else [])
             + ["/dev/stdin"],
