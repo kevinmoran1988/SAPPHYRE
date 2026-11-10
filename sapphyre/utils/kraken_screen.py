@@ -15,6 +15,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -81,8 +82,8 @@ def classify_taxa(taxa_dirs, kraken_db, taxa, confidence, threads, kraken_bin="k
     One sequences db is open at a time. Batches go to Kraken2's stdin unchanged; Kraken2 writes one line per read
     in input order. The feeder records a taxon's read count before it sends the next taxon, so the reader knows
     where each taxon ends and only one taxon's kick file is open at a time.
-    ``chunk_size`` (GB) loads the Kraken2 table in slices and holds all reads in memory; this needs a Kraken2 build
-    with --chunk-size and gives the same calls as a full load.
+    ``chunk_size`` (GB) loads the Kraken2 table in slices, with one Kraken2 run per taxon; this needs a Kraken2
+    build with --chunk-size and gives the same calls as a full load.
     """
     todo = []
     for d in map(Path, taxa_dirs):
@@ -110,90 +111,101 @@ def classify_taxa(taxa_dirs, kraken_db, taxa, confidence, threads, kraken_bin="k
 
     version = _kraken_version(kraken_bin)
     tax = taxonomy(kraken_db, taxa)
-    logv(f"Kraken2 screen: classifying {len(todo)} read taxa in one pass ({version}, db {kraken_db}, confidence {confidence}).")
-    errfile = tempfile.TemporaryFile()  # read only at exit; a pipe could fill and stall Kraken2
-    proc = subprocess.Popen(
-        [kraken_bin, "--db", kraken_db, "--threads", str(threads), "--memory-mapping",
-         "--confidence", str(confidence)]
-        + (["--chunk-size", str(chunk_size)] if chunk_size else [])
-        + ["/dev/stdin"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errfile, bufsize=1 << 20,
-    )
-    counts = []  # reads sent per taxon, in feed order
-    write_error = []
+    # A full-table load is the costly step, so all taxa share one Kraken2 run. A chunked run holds the distinct
+    # minimizers of its whole input, so with chunk_size each taxon gets its own run and memory stays per taxon.
+    def run(todo):
+        t0 = time.time()
+        logv(f"Kraken2 screen: classifying {len(todo)} read taxa in one Kraken2 run ({version}, db {kraken_db}, "
+             f"confidence {confidence}" + (f", {chunk_size} GB slices" if chunk_size else "") + ").")
+        errfile = tempfile.TemporaryFile()  # read only at exit; a pipe could fill and stall Kraken2
+        proc = subprocess.Popen(
+            [kraken_bin, "--db", kraken_db, "--threads", str(threads), "--memory-mapping",
+             "--confidence", str(confidence)]
+            + (["--chunk-size", str(chunk_size)] if chunk_size else [])
+            + ["/dev/stdin"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errfile, bufsize=1 << 20,
+        )
+        counts = []  # reads sent per taxon, in feed order
+        write_error = []
 
-    def feed():
-        try:
-            for _, path, recipe in todo:
-                db = RocksDB(path, read_only=True)
-                n = 0
-                for b in recipe:
-                    batch = db.get_bytes(f"ntbatch:{b}")
-                    if batch:
-                        n += batch.count(b">")
-                        proc.stdin.write(batch)
-                db.close()
-                counts.append(n)
-            proc.stdin.close()
-        except OSError as e:  # Kraken2 died; reported below
-            write_error.append(e)
+        def feed():
+            try:
+                for _, path, recipe in todo:
+                    db = RocksDB(path, read_only=True)
+                    n = 0
+                    for b in recipe:
+                        batch = db.get_bytes(f"ntbatch:{b}")
+                        if batch:
+                            n += batch.count(b">")
+                            proc.stdin.write(batch)
+                    db.close()
+                    counts.append(n)
+                proc.stdin.close()
+            except OSError as e:  # Kraken2 died; reported below
+                write_error.append(e)
 
-    class Taxon:
-        def __init__(self, k):
-            self.dir, _, self.recipe = todo[k]
-            self.tmp = self.dir / (KICKS + ".tmp")
-            self.fp = isal_gzip.open(self.tmp, "wb")
-            self.clade, self.named = Counter(), Counter()
+        class Taxon:
+            def __init__(self, k):
+                self.dir, _, self.recipe = todo[k]
+                self.tmp = self.dir / (KICKS + ".tmp")
+                self.fp = isal_gzip.open(self.tmp, "wb")
+                self.clade, self.named = Counter(), Counter()
 
-        def kick(self, node, taxid):
-            name, root = tax.get(taxid, (str(taxid), None))
-            if root is not None:
-                self.fp.write(b"%s\t%d\t%d\n" % (node, taxid, root))
-                self.clade[root] += 1
-                self.named[name] += 1
+            def kick(self, node, taxid):
+                name, root = tax.get(taxid, (str(taxid), None))
+                if root is not None:
+                    self.fp.write(b"%s\t%d\t%d\n" % (node, taxid, root))
+                    self.clade[root] += 1
+                    self.named[name] += 1
 
-        def finish(self, reads):
-            self.fp.close()
-            os.replace(self.tmp, self.dir / KICKS)
-            removed = sum(self.clade.values())
-            summary = {"kraken": version, "db": str(kraken_db), "confidence": confidence, "dropped_taxa": list(taxa),
-                       "reads_in": reads, "removed": removed,
-                       "removed_by_clade": {tax[c][0]: m for c, m in self.clade.most_common()},
-                       "top_removed": self.named.most_common(5), "recipe": self.recipe}
-            (self.dir / (KICKS_JSON + ".tmp")).write_text(json.dumps(summary))
-            os.replace(self.dir / (KICKS_JSON + ".tmp"), self.dir / KICKS_JSON)
-            logv(f"Kraken2 screen: {self.dir.name}: {removed} of {reads} reads to remove"
-                 + (f" ({', '.join(f'{c}: {m}' for c, m in summary['removed_by_clade'].items())})" if removed else "") + ".")
+            def finish(self, reads):
+                self.fp.close()
+                os.replace(self.tmp, self.dir / KICKS)
+                removed = sum(self.clade.values())
+                summary = {"kraken": version, "db": str(kraken_db), "confidence": confidence, "dropped_taxa": list(taxa),
+                           "reads_in": reads, "removed": removed,
+                           "removed_by_clade": {tax[c][0]: m for c, m in self.clade.most_common()},
+                           "top_removed": self.named.most_common(5), "recipe": self.recipe}
+                (self.dir / (KICKS_JSON + ".tmp")).write_text(json.dumps(summary))
+                os.replace(self.dir / (KICKS_JSON + ".tmp"), self.dir / KICKS_JSON)
+                logv(f"Kraken2 screen: {self.dir.name}: {removed} of {reads} reads to remove"
+                     + (f" ({', '.join(f'{c}: {m}' for c, m in summary['removed_by_clade'].items())})" if removed else "") + ".")
 
-    writer = threading.Thread(target=feed)
-    writer.start()
-    k, start, total, cur = 0, 0, 0, Taxon(0)
-    for line in proc.stdout:
-        while k < len(counts) and total >= start + counts[k]:  # this line belongs to a later taxon
+        writer = threading.Thread(target=feed)
+        writer.start()
+        k, start, total, cur = 0, 0, 0, Taxon(0)
+        for line in proc.stdout:
+            while k < len(counts) and total >= start + counts[k]:  # this line belongs to a later taxon
+                cur.finish(counts[k])
+                start += counts[k]
+                k += 1
+                cur = Taxon(k)
+            if line[0] == 67:  # "C"
+                f = line.split(b"\t", 3)
+                cur.kick(f[1], int(f[2]))
+            total += 1
+        writer.join()
+        proc.wait()
+        errfile.seek(0)
+        err = errfile.read().decode(errors="replace")
+        errfile.close()
+        if proc.wait() != 0 or write_error or len(counts) != len(todo) or total != sum(counts):
+            cur.fp.close()
+            cur.tmp.unlink(missing_ok=True)
+            logv(f"ERROR: Kraken2 screen failed at {cur.dir.name}; taxa before it keep their kicks.\n{err[-2000:]}", level=0)
+            return False
+        while True:
             cur.finish(counts[k])
-            start += counts[k]
             k += 1
+            if k == len(todo):
+                logv(f"Kraken2 screen: Kraken2 run over {len(todo)} read taxa took {time.time() - t0:.1f}s.")
+                return True
             cur = Taxon(k)
-        if line[0] == 67:  # "C"
-            f = line.split(b"\t", 3)
-            cur.kick(f[1], int(f[2]))
-        total += 1
-    writer.join()
-    proc.wait()
-    errfile.seek(0)
-    err = errfile.read().decode(errors="replace")
-    errfile.close()
-    if proc.wait() != 0 or write_error or len(counts) != len(todo) or total != sum(counts):
-        cur.fp.close()
-        cur.tmp.unlink(missing_ok=True)
-        logv(f"ERROR: Kraken2 screen failed at {cur.dir.name}; taxa before it keep their kicks.\n{err[-2000:]}", level=0)
-        return False
-    while True:
-        cur.finish(counts[k])
-        k += 1
-        if k == len(todo):
-            return True
-        cur = Taxon(k)
+
+    for group in ([t] for t in todo) if chunk_size else [todo]:
+        if not run(group):
+            return False
+    return True
 
 
 def apply_kicks(taxa_dirs, vertebrate=False) -> bool:
