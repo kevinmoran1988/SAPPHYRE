@@ -41,6 +41,11 @@ READ_KICK_MISMATCH_RATE = 0.02
 # the reference, so one sitting elsewhere loses on extent alone and is kicked.
 MIN_RIVAL_OVERLAP = 0.25
 
+# A rival takes the lead when it matches the references this much better on the
+# columns both contigs share; the summed score favours the longer contig.
+CHALLENGE_MARGIN = 1.1
+CHALLENGE_MIN_COLS = 60
+
 # Above this many reads, sweep instead of restarting the scan per merge. The
 # restart earns its keep (see sweep_extend) but is quadratic at this depth.
 ASSEMBLY_SWEEP_READS = 4000
@@ -760,6 +765,48 @@ def get_score(
     return with_identity
 
 
+def _shared_score(node, lo, hi, flex_consensus_counts, max_score):
+    """Reference-match score of one contig over columns lo..hi."""
+    total = 0
+    for i in range(lo, hi):
+        col_counts = flex_consensus_counts.get(i)
+        if col_counts is not None:
+            total += min(col_counts[node.sequence[i]], max_score)
+    return total
+
+
+def _shared_column_challenge(ranked, flex_consensus_counts, max_score):
+    """Return the leading (contig, score, length) entry and the headers it beat.
+
+    Starts from the top summed score; any contig contesting the leader with at
+    least CHALLENGE_MIN_COLS shared columns, and scoring CHALLENGE_MARGIN times
+    better against the references on those columns, takes the lead.
+    """
+    def shared_score(node, lo, hi):
+        return _shared_score(node, lo, hi, flex_consensus_counts, max_score)
+
+    best = ranked[0]
+    beaten = set()
+    changed = True
+    while changed:
+        changed = False
+        lead = best[0]
+        for entry in ranked:
+            other = entry[0]
+            if other is lead or other.header in beaten:
+                continue
+            lo, hi = max(lead.start, other.start), min(lead.end, other.end)
+            shorter = min(lead.end - lead.start, other.end - other.start)
+            if hi - lo < CHALLENGE_MIN_COLS or (hi - lo) / shorter < MIN_RIVAL_OVERLAP:
+                continue
+            if shared_score(other, lo, hi) >= CHALLENGE_MARGIN * shared_score(lead, lo, hi):
+                beaten.add(lead.header)
+                best = entry
+                changed = True
+                break
+    return best, beaten
+
+
 def do_gene(
     gene,
     aa_input,
@@ -841,13 +888,18 @@ def do_gene(
     # --- Build flexible consensus from AA reads ---
     # Per-column Counter map; replaces prior defaultdict(list) so get_score
     # can do O(1) lookups instead of list.count() per character.
+    # One vote per reference taxon: a taxon with n variants gives each 1/n.
     flex_consensus_counts: dict = defaultdict(Counter)
     raw_aa = list(parse_fasta(aa_gene))
+    ref_taxon_variants = Counter(
+        header.split("|")[1] for header, _ in raw_aa if header.endswith(".")
+    )
     for header, sequence in raw_aa:
         if header.endswith("."):
+            weight = 1 / ref_taxon_variants[header.split("|")[1]]
             start, end = find_index_pair(sequence, "-")
             for i, bp in enumerate(sequence[start:end], start):
-                flex_consensus_counts[i][bp] += 1
+                flex_consensus_counts[i][bp] += weight
             continue
 
         if header in nodes:
@@ -965,6 +1017,12 @@ def do_gene(
                 debug,
             )
             with_identity.sort(key=lambda x: x[1], reverse=True)
+            lead, beaten = _shared_column_challenge(
+                with_identity, flex_consensus_counts, max_score
+            )
+            if beaten:
+                stats["contigs_beaten_on_shared_columns"] += len(beaten)
+                with_identity = [lead] + [e for e in with_identity if e is not lead]
             best_contig, best_score, _ = with_identity[0]
             import os as _os
             if _os.environ.get("DUMP_CONTIGS") and gene.startswith(_os.environ["DUMP_CONTIGS"]):
@@ -1099,6 +1157,7 @@ def do_gene(
                 (contig, score, meta)
                 for (contig, score, meta) in rivals
                 if get_score_difference(best_score, score) < tie_breaker_percent
+                and contig.header not in beaten
             ]
 
             if len(tiebreak_cohort) >= 2:
