@@ -1290,7 +1290,6 @@ class Aligner:
 # ---------------------------------------------------------------------------
 
 def main(args, is_genome, is_second_run):
-    overwrite = args.overwrite or is_genome or is_second_run
     input_folder = args.INPUT
 
     orthoset_input = args.orthoset_input
@@ -1366,11 +1365,9 @@ def main(args, is_genome, is_second_run):
         _reseal()
         return False
 
+    # Always realigned from scratch: kept outputs would hide changes upstream or in align itself.
     align_path = path.join(orthoset_root, "align")
-    if overwrite:
-        rmtree(align_path, ignore_errors=True)
-    else:
-        ensure_available(align_path)
+    rmtree(align_path, ignore_errors=True)
 
     aa_result_path = path.join(orthoset_root, "align", "aa", "{}.aa.fa")
     nt_result_path = path.join(orthoset_root, "align", "nt", "{}.nt.fa")
@@ -1412,18 +1409,9 @@ def main(args, is_genome, is_second_run):
         for gene in listdir(path.join(input_seq_root, "aa"))
         if gene.rsplit(".", 1)[-1] in {"fa", "gz", "fq", "fastq", "fasta"}
     ]
-    ran_genes = []
-
-    def _skip_existing(g):
-        return not overwrite and (
-            path.exists(aa_result_path.format(g))
-            or path.exists(aa_result_path.format(g) + ".gz")
-        )
-
     if available_processes > 1:
         logv(f"Aligning on {available_processes} cores.", level=2)
-        jobs_to_run = [gene for gene in genes if not _skip_existing(gene)]
-        ran_genes = list(jobs_to_run)
+        jobs_to_run = list(genes)
 
         # Iteration-group genes split into one job per reference file plus one for the merged
         # references' FAMSA, so a gene's groups align side by side rather than in turn.
@@ -1451,9 +1439,6 @@ def main(args, is_genome, is_second_run):
     else:
         cluster_logs = []
         for gene in genes:
-            if _skip_existing(gene):
-                continue
-            ran_genes.append(gene)
             cluster_logs.append(aligner.align(gene))
 
     gff_culls = {}
@@ -1470,12 +1455,11 @@ def main(args, is_genome, is_second_run):
         else:
             success = success and bool(result)
 
-    can_write_gff = overwrite or len(ran_genes) == len(genes)
     # flexcull's GFF describes the previous alignment's rows
     stale = path.join(orthoset_root, "coords", f"{args.orthoset}_flexcull_coords.gff")
-    if can_write_gff and path.exists(stale):
+    if path.exists(stale):
         unlink(stale)
-    if (gff_culls or gff_intron_culls) and can_write_gff:
+    if gff_culls or gff_intron_culls:
         source_gff = path.join(orthoset_root, "coords", f"{args.orthoset}_coords.gff")
         output_gff = path.join(
             orthoset_root, "coords", f"{args.orthoset}_column_cull_coords.gff"
@@ -1489,7 +1473,7 @@ def main(args, is_genome, is_second_run):
                 kicked_node_fields = {
                     f"{n}" for n in contained_kicked
                 }
-                for gene in ran_genes:
+                for gene in genes:
                     for fasta_path in (
                         aa_result_path.format(gene),
                         nt_result_path.format(gene),

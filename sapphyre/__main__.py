@@ -1344,7 +1344,7 @@ def align_args(par, realign_default=False):
         "-ovw",
         "--overwrite",
         action="store_true",
-        help="Overwrite existing files.",
+        help="No effect: align always overwrites. Kept so existing commands still parse.",
     )
     par.add_argument(
         "--no-column-cull",
